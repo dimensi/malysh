@@ -27,6 +27,7 @@ struct AdaptiveStatisticsView: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.scenePhase) private var scenePhase
     let store: AppStore
+    let edit: (CareEvent) -> Void
     @State private var selectedDay = StatisticsDaySelection.today
     @State private var selectedEventID: UUID?
     @State private var clockAnchor = Date()
@@ -36,6 +37,9 @@ struct AdaptiveStatisticsView: View {
             statistics(now: Date(), calendar: .autoupdatingCurrent)
         }
         .navigationTitle("Статистика")
+        .navigationDestination(for: CareObservationRoute.self) { route in
+            CareObservationDestination(store: store, route: route, edit: edit)
+        }
         .onChange(of: store.selectedID) { selectedEventID = nil }
         .onAppear { refreshClock() }
         .onChange(of: scenePhase) { _, phase in
@@ -84,6 +88,7 @@ struct AdaptiveStatisticsView: View {
         return DiaryAdaptiveLayout(paneInset: AppDesign.Spacing.contentInset) { isExpanded in
             DiaryPanes(isExpanded: isExpanded) {
                 List {
+                    CareObservationSection(store: store)
                     Section {
                         DatePicker(
                             isToday ? "Сегодня" : "За день",
