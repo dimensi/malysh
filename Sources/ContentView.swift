@@ -64,6 +64,7 @@ struct ContentView: View {
     @State private var showWidgetSleep = false
     @State private var showSettings = false
     @State private var inviteOnOpen = false
+    @State private var todayObservationPath: [CareObservationRoute] = []
     @State private var childPath = NavigationPath()
     @State private var editingMeasurement: MeasurementPresentation?
     @State private var showPhotos = false
@@ -83,7 +84,7 @@ struct ContentView: View {
 
     var body: some View {
         TabView(selection: $tab) {
-            NavigationStack { today }
+            NavigationStack(path: $todayObservationPath) { today }
                 .tabItem { Label("Сегодня", systemImage: "sun.max.fill") }.tag(0)
             NavigationStack {
                 AdaptiveHistoryView(
@@ -94,7 +95,7 @@ struct ContentView: View {
                 )
             }
             .tabItem { Label("История", systemImage: "clock.fill") }.tag(1)
-            NavigationStack { AdaptiveStatisticsView(store: store) }
+            NavigationStack { AdaptiveStatisticsView(store: store, edit: edit) }
                 .tabItem { Label("Статистика", systemImage: "chart.bar.fill") }.tag(2)
             NavigationStack(path: $childPath) {
                 ChildProfileView(
@@ -155,6 +156,7 @@ struct ContentView: View {
             savedSleep = nil
             showReminderFeed = false
             todayEventID = nil
+            todayObservationPath.removeAll()
             childPath = NavigationPath()
             editingMeasurement = nil
             showPhotos = false
@@ -218,6 +220,9 @@ struct ContentView: View {
             }
         }
         .navigationTitle("Сегодня")
+        .navigationDestination(for: CareObservationRoute.self) { route in
+            CareObservationDestination(store: store, route: route, edit: edit)
+        }
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button { showSettings = true } label: { Image(systemName: "gearshape") }
@@ -310,6 +315,9 @@ struct ContentView: View {
                             id: "action.summary"
                         ) { tab = 2 }
                     }
+                    if let observation = store.careObservationSnapshot.active.first {
+                        CareObservationHomeCard(observation: observation)
+                    }
                     if !isExpanded {
                         TodayRecentEvents(store: store, openHistory: { tab = 1 }, openEvent: edit)
                     }
@@ -325,6 +333,7 @@ struct ContentView: View {
             .onAppear {
                 if let route = pendingWidgetRoute {
                     scrollProxy.scrollTo("widget." + route.destination.rawValue, anchor: .center)
+                    openPendingWidgetRoute()
                 }
                 if tab == 0, activityTargetTab == 0, let activityScrollTarget,
                    handledTodayActivityScrollRequest != activityScrollRequest
@@ -575,6 +584,11 @@ struct ContentView: View {
             openActivityRoute(route)
             return
         }
+        if route.destination != .history, !todayObservationPath.isEmpty {
+            todayObservationPath.removeAll()
+            tab = 0
+            return
+        }
         let needsAction = route.destination == .breast || route.destination == .diaper ||
             (route.destination == .sleep && !store.active.contains(where: { $0.kind == .sleep }))
         if needsAction, !visibleWidgetActions.contains(route.destination.rawValue) {
@@ -635,6 +649,9 @@ struct ContentView: View {
         showWidgetSleep = false
         activityScrollTarget = event.id
         activityTargetTab = event.isActive ? 0 : 1
+        if activityTargetTab == 0 {
+            todayObservationPath.removeAll()
+        }
         tab = activityTargetTab
         activityScrollRequest += 1
     }

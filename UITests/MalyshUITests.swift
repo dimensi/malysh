@@ -45,7 +45,7 @@ final class MalyshUITests: XCTestCase {
 
     private func reveal(_ element: XCUIElement, in app: XCUIApplication) {
         for _ in 0 ..< 6 {
-            if element.isHittable {
+            if element.exists, element.isHittable {
                 return
             }
             let scrollView = app.scrollViews.firstMatch
@@ -103,6 +103,57 @@ final class MalyshUITests: XCTestCase {
             object: button(app, prefix: "event.")
         )
         XCTAssertEqual(XCTWaiter.wait(for: [absent], timeout: 5), .completed)
+    }
+
+    func testCareObservationsOptInInspectAndHide() throws {
+        let app = launch(appearance: ["--observations-fixture", "--light-mode"])
+        XCTAssertFalse(app.buttons["observations.home"].exists)
+        app.tabBars.buttons["Статистика"].tap()
+        tap(app, id: "observations.settings")
+        let enabled = app.switches["observations.enabled"]
+        XCTAssertTrue(enabled.waitForExistence(timeout: 5))
+        let control = enabled.switches.firstMatch
+        if control.exists {
+            control.tap()
+        } else {
+            enabled.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
+        }
+        XCTAssertEqual(enabled.value as? String, "1")
+        tap(app, id: "observations.coverage.breast")
+        let allFeedings = app.sheets.buttons["observations.coverage.all"].firstMatch
+        XCTAssertTrue(allFeedings.waitForExistence(timeout: 5))
+        allFeedings.tap()
+        app.navigationBars.buttons.firstMatch.tap()
+        tap(app, id: "observations.active.breast")
+        XCTAssertTrue(app.navigationBars["Наблюдение"].waitForExistence(timeout: 5))
+        capture(app, name: "Подробности наблюдения · светлая тема")
+        tap(app, id: "observations.events")
+        XCTAssertTrue(app.navigationBars["Записи кормлений"].waitForExistence(timeout: 5))
+        XCTAssertTrue(button(app, prefix: "event.").waitForExistence(timeout: 5))
+        XCTAssertTrue(button(app, prefix: "event.").label.contains("Грудь"))
+        XCTAssertFalse(app.buttons.containing(NSPredicate(format: "label CONTAINS %@", "Бутылочка")).firstMatch.exists)
+
+        app.terminate()
+        app.launchArguments = ["--ui-testing", "--dark-mode", "--large-text"]
+        app.launch()
+        tap(app, id: "observations.home")
+        XCTAssertTrue(app.navigationBars["Наблюдение"].waitForExistence(timeout: 5))
+        capture(app, name: "Подробности наблюдения · тёмная тема и крупный текст")
+        try app.open(XCTUnwrap(URL(string: "malysh://widget/today")))
+        XCTAssertTrue(app.navigationBars["Сегодня"].waitForExistence(timeout: 5))
+        tap(app, id: "observations.home")
+        reveal(app.buttons["observations.missing.breast"], in: app)
+        tap(app, id: "observations.missing.breast")
+        tap(app, id: "observations.missing.toggle", label: "Отметить пропуски")
+        XCTAssertTrue(app.buttons["Вернуть день в сравнение"].waitForExistence(timeout: 5))
+        tap(app, id: "observations.missing.toggle", label: "Вернуть день в сравнение")
+        app.navigationBars.buttons.firstMatch.tap()
+        reveal(app.buttons["observations.hide"], in: app)
+        tap(app, id: "observations.hide")
+        XCTAssertTrue(app.navigationBars["Сегодня"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["observations.home"].exists)
+        app.tabBars.buttons["Статистика"].tap()
+        XCTAssertFalse(app.buttons["observations.active.breast"].exists)
     }
 
     func testBreastAndSleepTimersSurviveRestart() {
