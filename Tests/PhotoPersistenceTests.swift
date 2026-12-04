@@ -50,7 +50,9 @@ final class PhotoPersistenceTests: XCTestCase {
     }
 
     func testSharedStoreRoutingAndCascadeWithoutChangingOtherChildren() async throws {
-        let persistence = Persistence(inMemory: true)
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let persistence = Persistence(directory: directory, cloudEnabled: true) { $0.cloudKitContainerOptions = nil }
         try await persistence.load()
         let baby = Baby(name: "Общий")
         let context = persistence.container.viewContext
@@ -112,7 +114,7 @@ final class PhotoPersistenceTests: XCTestCase {
             {
                 try old.persistentStoreCoordinator.remove(store)
             }
-            let migrated = Persistence(directory: directory)
+            let migrated = Persistence(directory: directory, cloudEnabled: true) { $0.cloudKitContainerOptions = nil }
             try await migrated.load()
             XCTAssertEqual(try migrated.babies(), [baby])
             XCTAssertEqual(try migrated.events(babyID: baby.id), [event])

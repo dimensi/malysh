@@ -226,20 +226,21 @@ final class Persistence {
     func currentEventAuthor(babyID: UUID) throws -> EventAuthor? {
         guard let record = try babyObject(id: babyID) else { throw Failure.missingBaby }
         let baby: Baby = try decode(record)
-        if let family = try? familySnapshot(babyID: babyID),
-           let current = family.members.first(where: \.isCurrentUser),
-           current.id == "owner" || current.id.hasPrefix("user-")
-        {
-            let profile = baby.parentProfiles[current.id]
-            let author = EventAuthor(id: current.id,
-                                     nameSnapshot: profile?.name ?? (current.name.isEmpty ? nil : current.name),
-                                     role: profile?.role)
-            try? eventAuthorCache.remember(author, babyID: babyID)
-            return author
-        }
+        let share = (try? container.fetchShares(matching: [record.objectID]))?[record.objectID]
         if privateStore != nil, record.objectID.persistentStore == privateStore {
             let profile = baby.parentProfiles["owner"]
-            return EventAuthor(id: "owner", nameSnapshot: profile?.name, role: profile?.role)
+            let name = FamilyMember.displayName(share?.owner.userIdentity.nameComponents)
+            return EventAuthor(id: "owner", nameSnapshot: profile?.name ?? name, role: profile?.role)
+        }
+        if let participant = share?.currentUserParticipant,
+           let recordName = FamilyMember.stableRecordName(participant.userIdentity.userRecordID?.recordName)
+        {
+            let id = "user-\(recordName)"
+            let profile = baby.parentProfiles[id]
+            let name = FamilyMember.displayName(participant.userIdentity.nameComponents)
+            let author = EventAuthor(id: id, nameSnapshot: profile?.name ?? name, role: profile?.role)
+            try? eventAuthorCache.remember(author, babyID: babyID)
+            return author
         }
         // A shared store never proves the owner is the person using this device.
         guard let cached = try? eventAuthorCache.author(babyID: babyID),
@@ -257,11 +258,38 @@ final class Persistence {
     }
 
     func events(babyID: UUID) throws -> [CareEvent] {
+        try eventRecords(babyID: babyID).map { try decode($0) }
+    }
+
+    /// For display only. The original payload is still used for mutations and export.
+    func diaryEvents(for baby: Baby, family: FamilySnapshot?) throws -> [CareEvent] {
+        let objects = try eventRecords(babyID: baby.id)
+        let events: [CareEvent] = try objects.map { try decode($0) }
+        guard cloudEnabled else { return events }
+        let missingIDs = zip(objects, events).compactMap { object, event in
+            event.createdBy == nil ? object.objectID : nil
+        }
+        guard !missingIDs.isEmpty else { return events }
+        let records = container.records(for: missingIDs)
+        return zip(objects, events).map { object, event in
+            guard let record = records[object.objectID] else { return event }
+            var displayed = event
+            displayed.createdBy = FamilySnapshot.recoveredEventAuthor(
+                creatorRecordName: record.creatorUserRecordID?.recordName,
+                zoneOwnerName: record.recordID.zoneID.ownerName,
+                family: family,
+                profiles: baby.parentProfiles
+            )
+            return displayed
+        }
+    }
+
+    private func eventRecords(babyID: UUID) throws -> [NSManagedObject] {
         try objects(
             entity: "EventRecord",
             predicate: NSPredicate(format: "babyID == %@", babyID as NSUUID),
             sort: "start"
-        ).map { try decode($0) }
+        )
     }
 
     func measurements(babyID: UUID) throws -> [ChildMeasurement] {
@@ -316,9 +344,21 @@ final class Persistence {
             .first?.value(forKey: thumbnail ? "thumbnailData" : "imageData") as? Data
     }
 
+    @discardableResult
+    func requirePhotoWriteAccess(babyID: UUID) throws -> NSManagedObject {
+        guard let baby = try babyObject(id: babyID) else { throw Failure.missingBaby }
+        if baby.objectID.persistentStore == sharedStore, !cloudEnabled {
+            throw PhotoFailure.sharedDiaryUnavailable
+        }
+        guard container.canUpdateRecord(forManagedObjectWith: baby.objectID)
+        else { throw PhotoFailure.diaryReadOnly }
+        return baby
+    }
+
     func savePhoto(_ photo: BabyPhoto, imageData: Data, thumbnailData: Data) throws {
         try transaction {
-            let object = try photoObject(for: photo, create: true)
+            let baby = try requirePhotoWriteAccess(babyID: photo.babyID)
+            let object = try photoObject(for: photo, baby: baby, create: true)
             try writePhotoMetadata(photo, to: object)
             object.setValue(imageData, forKey: "imageData")
             object.setValue(thumbnailData, forKey: "thumbnailData")
@@ -327,7 +367,8 @@ final class Persistence {
 
     func updatePhoto(_ photo: BabyPhoto) throws {
         try transaction {
-            let object = try photoObject(for: photo, create: false)
+            guard let baby = try babyObject(id: photo.babyID) else { throw Failure.missingBaby }
+            let object = try photoObject(for: photo, baby: baby, create: false)
             try writePhotoMetadata(photo, to: object)
         }
     }
@@ -340,8 +381,7 @@ final class Persistence {
         }
     }
 
-    private func photoObject(for photo: BabyPhoto, create: Bool) throws -> NSManagedObject {
-        guard let baby = try babyObject(id: photo.babyID) else { throw Failure.missingBaby }
+    private func photoObject(for photo: BabyPhoto, baby: NSManagedObject, create: Bool) throws -> NSManagedObject {
         let existing = try objects(entity: "PhotoRecord",
                                    predicate: NSPredicate(format: "id == %@", photo.id as NSUUID)).first
         if let existing {

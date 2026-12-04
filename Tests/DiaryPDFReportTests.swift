@@ -81,9 +81,11 @@ final class DiaryPDFReportTests: XCTestCase {
 
     func testMeasurementsUseLatestAtPeriodEndAndDeltaOnlyWithinPeriod() throws {
         let calendar = try calendar(in: "UTC")
-        let birthday = try date(1, 0, in: calendar)
+        let birthday = try date(1, 12, in: calendar)
         var baby = Baby(name: "Малыш", birthDate: birthday, birthDateConfirmed: true)
         baby.birthDay = CivilDay(date: birthday, timeZone: calendar.timeZone)
+        baby.birthTime = CivilTime(date: birthday, calendar: calendar)
+        baby.birthTimeZoneIdentifier = calendar.timeZone.identifier
         let start = try date(3, 0, in: calendar)
         let end = try date(5, 0, in: calendar)
         let generatedAt = try date(9, 12, in: calendar)

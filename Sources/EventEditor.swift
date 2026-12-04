@@ -88,7 +88,7 @@ struct EventEditor: View {
                     }
                 case .sleep:
                     Section {
-                        Text("Продолжительность: \(sleepDuration)")
+                        Text("Продолжительность: \(sleepDurationText(from: draft.start, to: sleepEnd.wrappedValue))")
                     }
                 }
 
@@ -171,11 +171,6 @@ struct EventEditor: View {
 
     private var rightMinutes: Binding<Double> {
         Binding(get: { draft.rightSeconds / 60 }, set: { draft.rightSeconds = $0 * 60 })
-    }
-
-    private var sleepDuration: String {
-        let minutes = max(0, Int((sleepEnd.wrappedValue.timeIntervalSince(draft.start)) / 60))
-        return "\(minutes / 60) ч \(minutes % 60) мин"
     }
 
     private func durationLabel(_ title: String, seconds: TimeInterval) -> some View {

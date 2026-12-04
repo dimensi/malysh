@@ -1,3 +1,4 @@
+import CoreData
 import Foundation
 import ImageIO
 @testable import Malysh
@@ -44,11 +45,11 @@ final class PhotoWorkflowTests: XCTestCase {
         }
     }
 
-    private func image() -> Data {
+    private func image(color: UIColor = .orange) -> Data {
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
         return UIGraphicsImageRenderer(size: CGSize(width: 16, height: 16), format: format).image { c in
-            UIColor.orange.setFill(); c.fill(CGRect(x: 0, y: 0, width: 16, height: 16))
+            color.setFill(); c.fill(CGRect(x: 0, y: 0, width: 16, height: 16))
         }.jpegData(compressionQuality: 0.9)!
     }
 
@@ -123,7 +124,15 @@ final class PhotoWorkflowTests: XCTestCase {
             pixelWidth: 16,
             pixelHeight: 16
         )
+        let unknownAuthorPhoto = BabyPhoto(
+            babyID: baby.id,
+            capturedAt: Date(),
+            addedBy: "",
+            pixelWidth: 16,
+            pixelHeight: 16
+        )
         try persistence.savePhoto(photo, imageData: image(), thumbnailData: image())
+        try persistence.savePhoto(unknownAuthorPhoto, imageData: image(), thumbnailData: image())
         let writer = Writer()
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -131,6 +140,9 @@ final class PhotoWorkflowTests: XCTestCase {
         await gallery.saveReceivedIfEnabled(); XCTAssertEqual(writer.calls, 0)
         await gallery.setAutoSaveReceived(true); XCTAssertEqual(writer.calls, 1)
         await gallery.saveReceivedIfEnabled(); XCTAssertEqual(writer.calls, 1)
+        XCTAssertFalse(gallery.hasLocalAsset(unknownAuthorPhoto))
+        await gallery.saveToPhotos(unknownAuthorPhoto)
+        XCTAssertEqual(writer.calls, 2)
     }
 
     func testFamilyMediaKeepsOriginalDimensionsDateAndStripsGPS() throws {
@@ -187,6 +199,9 @@ final class PhotoWorkflowTests: XCTestCase {
         let writer = Writer()
         writer.onSave = { try persistence.deleteBabyAndEvents(ids: [baby.id]) }
         let gallery = PhotoGalleryStore(persistence: persistence, library: writer, directory: directory)
+        await gallery.importPhoto(data: image(), assetIdentifier: nil, babyID: UUID(), capturedAt: Date())
+        XCTAssertEqual(writer.calls, 0)
+        XCTAssertEqual(gallery.pendingCount, 0)
         await gallery.capture(data: image(), babyID: baby.id)
         XCTAssertEqual(writer.calls, 1)
         XCTAssertNil(try persistence.babyObject(id: baby.id))
@@ -197,6 +212,58 @@ final class PhotoWorkflowTests: XCTestCase {
         await reopened.retryPending()
         XCTAssertEqual(writer.calls, 1)
         XCTAssertEqual(try reopened.photos(babyID: baby.id).count, 1)
+    }
+
+    func testSharedDiaryCaptureSucceedsWithoutCurrentAuthor() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let persistence = Persistence(directory: directory, cloudEnabled: true) { $0.cloudKitContainerOptions = nil }
+        try await persistence.load()
+        let baby = Baby(name: "Общий")
+        let context = persistence.container.viewContext
+        let sharedStore = try XCTUnwrap(persistence.sharedStore)
+        let root = NSEntityDescription.insertNewObject(forEntityName: "BabyRecord", into: context)
+        context.assign(root, to: sharedStore)
+        root.setValue(baby.id, forKey: "id")
+        try root.setValue(JSONEncoder().encode(baby), forKey: "payload")
+        try context.save()
+        XCTAssertNil(try persistence.currentEventAuthor(babyID: baby.id))
+
+        let writer = Writer()
+        let photoDirectory = directory.appendingPathComponent("Photos")
+        let gallery = PhotoGalleryStore(persistence: persistence, library: writer, directory: photoDirectory)
+        await gallery.capture(data: image(), babyID: baby.id)
+        await gallery.retryPending()
+
+        let photos = try gallery.photos(babyID: baby.id)
+        XCTAssertEqual(photos.map(\.addedBy), [""])
+        let records = try XCTUnwrap(root.value(forKey: "photos") as? Set<NSManagedObject>)
+        XCTAssertEqual(records.first?.objectID.persistentStore, sharedStore)
+        XCTAssertEqual(gallery.pendingCount, 0)
+        XCTAssertNil(gallery.errorMessage)
+        XCTAssertEqual(writer.calls, 1)
+
+        try persistence.switchCloud(to: false)
+        let secondImage = image(color: .blue)
+        await gallery.importPhoto(data: secondImage, assetIdentifier: nil, babyID: baby.id, capturedAt: Date())
+        XCTAssertEqual(gallery.errorMessage, PhotoFailure.sharedDiaryUnavailable.localizedDescription)
+        XCTAssertEqual(gallery.pendingCount, 0)
+
+        await gallery.capture(data: secondImage, babyID: baby.id)
+        let pending = try XCTUnwrap(gallery.pendingPhotos.first)
+        XCTAssertEqual(gallery.pendingCount, 1)
+        let original = photoDirectory.appendingPathComponent(pending.id.uuidString + ".original")
+        XCTAssertEqual(try Data(contentsOf: original), secondImage)
+        XCTAssertEqual(try gallery.photos(babyID: baby.id), photos)
+        XCTAssertEqual(writer.calls, 1)
+
+        try persistence.switchCloud(to: true)
+        let reopened = PhotoGalleryStore(persistence: persistence, library: writer, directory: photoDirectory)
+        await reopened.retryPending()
+        await reopened.retryPending()
+        XCTAssertEqual(reopened.pendingCount, 0)
+        XCTAssertEqual(try reopened.photos(babyID: baby.id).count, 2)
+        XCTAssertEqual(writer.calls, 2)
     }
 
     func testImportWithoutAssetIdentifierStillNeverWritesBackToPhotos() async throws {

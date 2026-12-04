@@ -1,3 +1,4 @@
+import CloudKit
 import CoreData
 @testable import Malysh
 import XCTest
@@ -68,5 +69,26 @@ final class EventAuthorTests: XCTestCase {
         XCTAssertNil(store.eventAuthorLabel(for: saved))
         XCTAssertEqual(store.authorLabel(for: nil, babyID: shared.id), "Автор не указан")
         XCTAssertEqual(store.selectedID, local.id)
+    }
+
+    func testMissingAuthorUsesCloudCreatorAndNeverTheCurrentParticipant() {
+        let family = FamilySnapshot(isOwner: false, members: [
+            FamilyMember(id: "owner", name: "Никита", role: "Папа", status: "В семье", isCurrentUser: false),
+            FamilyMember(id: "user-mother", name: "Юлия", role: "Мама", status: "В семье", isCurrentUser: true),
+        ], ownerRecordName: "owner-record")
+        let profiles = ["owner": ParentProfile(name: "Никита", role: .father)]
+        let cases: [(String?, EventAuthor?)] = [
+            ("owner-record", EventAuthor(id: "owner", nameSnapshot: "Никита", role: .father)),
+            ("zone-owner", EventAuthor(id: "owner", nameSnapshot: "Никита", role: .father)),
+            ("mother", EventAuthor(id: "user-mother", nameSnapshot: "Юлия")),
+            ("unknown", nil),
+            (CKCurrentUserDefaultName, nil),
+            (nil, nil),
+        ]
+        for (creator, expected) in cases {
+            XCTAssertEqual(FamilySnapshot.recoveredEventAuthor(
+                creatorRecordName: creator, zoneOwnerName: "zone-owner", family: family, profiles: profiles
+            ), expected)
+        }
     }
 }

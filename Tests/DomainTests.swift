@@ -50,6 +50,23 @@ final class DomainTests: XCTestCase {
         XCTAssertEqual(stats.dirtyDiapers, 1)
     }
 
+    func testSleepDisplayMatchesTimesShownWithoutSeconds() throws {
+        let minute = try XCTUnwrap(Calendar.current.dateInterval(of: .minute, for: origin)?.start)
+        let fortyMinutes: TimeInterval = 40 * 60
+        func check(start: TimeInterval, end: TimeInterval, elapsed: TimeInterval, detail: String,
+                   line: UInt = #line)
+        {
+            let event = CareEvent(babyID: babyID, kind: .sleep, start: minute.addingTimeInterval(start),
+                                  end: minute.addingTimeInterval(end))
+            XCTAssertEqual(event.elapsed(), elapsed, line: line)
+            XCTAssertEqual(event.detail, detail, line: line)
+        }
+
+        check(start: 48, end: fortyMinutes + 3, elapsed: fortyMinutes - 45, detail: "≈40 мин")
+        check(start: 3, end: fortyMinutes + 48, elapsed: fortyMinutes + 45, detail: "40 мин")
+        check(start: 0, end: fortyMinutes, elapsed: fortyMinutes, detail: "40 мин")
+    }
+
     func testDaylightSavingDaysUseCalendarBoundaries() throws {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = try XCTUnwrap(TimeZone(identifier: "America/New_York"))

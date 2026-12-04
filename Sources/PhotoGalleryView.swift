@@ -56,7 +56,16 @@ struct PhotoAddButton: View {
     @State private var importTask: Task<Void, Never>?
 
     var body: some View {
-        Button { sourceDialog = true; isPresenting = true } label: {
+        Button {
+            guard let babyID = store.baby?.id else { return }
+            do {
+                try store.persistence.requirePhotoWriteAccess(babyID: babyID)
+                sourceDialog = true
+                isPresenting = true
+            } catch {
+                localError = error.localizedDescription
+            }
+        } label: {
             if showsTitle {
                 Group {
                     if isImporting {
@@ -441,7 +450,7 @@ struct PhotoGalleryView: View {
                                 }
                             }
                         }
-                        Button("Повторить сохранение в Фото") { Task { await store.photoGallery.retryPending() } }
+                        Button("Повторить сохранение") { Task { await store.photoGallery.retryPending() } }
                             .accessibilityIdentifier("photo.pending.retry")
                     }
                 }

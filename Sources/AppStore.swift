@@ -464,9 +464,11 @@ final class AppStore {
         if let joinedID {
             selectedID = joinedID
         }
-        events = try selectedID.map { try persistence.events(babyID: $0).sorted { $0.start > $1.start } } ?? []
+        let loadedFamily = selectedID.flatMap { try? persistence.familySnapshot(babyID: $0) }
+        events = try baby
+            .map { try persistence.diaryEvents(for: $0, family: loadedFamily).sorted { $0.start > $1.start } } ?? []
         measurements = try selectedID.map { try persistence.measurements(babyID: $0) } ?? []
-        family = selectedID.flatMap { try? persistence.familySnapshot(babyID: $0) }
+        family = loadedFamily
         // Warm per-diary actor knowledge for cold background Live Activity actions.
         for baby in babies {
             _ = try? persistence.currentEventAuthor(babyID: baby.id)

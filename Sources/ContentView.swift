@@ -25,6 +25,16 @@ func durationText(_ seconds: TimeInterval) -> String {
     return minutes >= 60 ? "\(minutes / 60) ч \(minutes % 60) мин" : "\(minutes) мин"
 }
 
+func sleepDurationText(from start: Date, to end: Date) -> String {
+    // The time pickers show whole minutes. Compare the same endpoints the user sees.
+    let calendar = Calendar.current
+    let startMinute = calendar.dateInterval(of: .minute, for: start)?.start ?? start
+    let endMinute = calendar.dateInterval(of: .minute, for: end)?.start ?? end
+    let displayed = durationText(endMinute.timeIntervalSince(startMinute))
+    let actual = durationText(end.timeIntervalSince(start))
+    return displayed == actual ? displayed : "≈\(displayed)"
+}
+
 extension CareEvent {
     var detail: String {
         switch kind {
@@ -33,7 +43,7 @@ extension CareEvent {
             return "Л \(durationText(sides.left)) · П \(durationText(sides.right))"
         case .bottle: return "\(bottleType.label) · \(volumeML) мл"
         case .diaper: return diaperType.label
-        case .sleep: return end == nil ? "Спит сейчас" : durationText(elapsed())
+        case .sleep: return end.map { sleepDurationText(from: start, to: $0) } ?? "Спит сейчас"
         }
     }
 
@@ -210,7 +220,7 @@ struct ContentView: View {
                                             .accessibilityIdentifier("family.header")
                                     }
                                 }
-                                TimelineView(.periodic(from: .now, by: 60)) { context in
+                                TimelineView(.everyMinute) { context in
                                     if let age = store.baby?.ageLabel(now: context.date) {
                                         Text(age).foregroundStyle(.secondary)
                                     } else {
@@ -237,7 +247,7 @@ struct ContentView: View {
                         inviteSuggestion
                     }
                     if store.active.isEmpty {
-                        lastFeed
+                        latestCareSummary
                     } else {
                         ForEach(store.active) { event in
                             TimerCard(
@@ -397,18 +407,39 @@ struct ContentView: View {
         }
     }
 
-    private var lastFeed: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            if let event = store.events.first(where: { $0.kind == .breast || $0.kind == .bottle }) {
+    private var latestCareSummary: some View {
+        let lastFeed = store.events
+            .filter { $0.kind == .bottle || ($0.kind == .breast && $0.end != nil) }
+            .max { $0.feedingReferenceDate < $1.feedingReferenceDate }
+        let lastSleep = store.events
+            .filter { $0.kind == .sleep && $0.end != nil }
+            .max { ($0.end ?? $0.start) < ($1.end ?? $1.start) }
+        let wakeTime = lastSleep?.end
+        let showSleep = wakeTime.map { $0 >= (lastFeed?.feedingReferenceDate ?? .distantPast) } ?? false
+
+        return VStack(alignment: .leading, spacing: AppDesign.Spacing.cardContent) {
+            if showSleep, let lastSleep, let wakeTime {
+                Label("Последний сон", systemImage: EventKind.sleep.symbol).font(.headline)
+                TimelineView(.periodic(from: .now, by: 60)) { context in
+                    Text("\(durationText(context.date.timeIntervalSince(wakeTime))) назад")
+                        .font(.title.bold()).monospacedDigit()
+                }
+                Text("\(lastSleep.detail) · до \(wakeTime.formatted(date: .omitted, time: .shortened))")
+                    .font(.subheadline)
+                if let lastFeed {
+                    let time = lastFeed.feedingReferenceDate.formatted(date: .omitted, time: .shortened)
+                    Text("Последнее кормление в \(time)")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+            } else if let lastFeed {
                 Label("Последнее кормление", systemImage: "heart.fill").font(.headline)
                 TimelineView(.periodic(from: .now, by: 60)) { context in
-                    Text(
-                        "\(durationText(context.date.timeIntervalSince(event.feedingReferenceDate))) назад"
-                    )
-                    .font(.title.bold()).monospacedDigit()
+                    Text("\(durationText(context.date.timeIntervalSince(lastFeed.feedingReferenceDate))) назад")
+                        .font(.title.bold()).monospacedDigit()
                 }
                 Text(
-                    "\(event.kind.label) · \(event.start.formatted(date: .omitted, time: .shortened)) · \(event.detail)"
+                    "\(lastFeed.kind.label) · \(lastFeed.start.formatted(date: .omitted, time: .shortened)) · \(lastFeed.detail)"
                 )
                 .font(.subheadline)
             } else {
@@ -417,7 +448,7 @@ struct ContentView: View {
             }
         }
         .foregroundStyle(AppDesign.Palette.primaryText)
-        .diaryCard(color: AppDesign.Palette.feeding)
+        .diaryCard(color: showSleep ? AppDesign.Palette.sleep : AppDesign.Palette.feeding)
     }
 
     private var inviteSuggestion: some View {
@@ -535,6 +566,10 @@ struct ContentView: View {
             store.errorMessage = "Запись недоступна. Возможно, она была удалена или доступ к дневнику изменился."
             return
         }
+        showActivity(event)
+    }
+
+    private func showActivity(_ event: CareEvent) {
         showFeed = false
         showDiaper = false
         showWidgetSleep = false
@@ -569,8 +604,8 @@ struct ContentView: View {
     }
 
     private func edit(_ event: CareEvent) {
-        guard !event.isActive else {
-            store.errorMessage = "Сначала завершите таймер на экране «Сегодня», затем исправьте запись в истории."
+        if event.isActive {
+            showActivity(event)
             return
         }
         editing = event
