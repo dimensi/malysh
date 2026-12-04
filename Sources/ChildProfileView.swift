@@ -93,7 +93,7 @@ struct ChildProfileView: View {
                 Text(baby.name).font(.title2.bold())
                     .accessibilityAddTraits(.isHeader)
                     .accessibilityIdentifier("child.profile.name")
-                TimelineView(.periodic(from: .now, by: 60)) { context in
+                TimelineView(.everyMinute) { context in
                     if let age = baby.ageLabel(now: context.date) {
                         Text(age)
                             .accessibilityIdentifier("child.profile.age")

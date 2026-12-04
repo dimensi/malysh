@@ -115,7 +115,8 @@ struct DiaryPDFReport: Sendable {
         }
 
         name = snapshot.baby.name
-        age = snapshot.baby.ageLabel(now: endDate, calendar: calendar)
+        let reportEnd = min(generatedAt, endExclusive.addingTimeInterval(-1))
+        age = snapshot.baby.ageLabel(now: reportEnd, calendar: calendar)
         self.startDate = startDate
         self.endDate = endDate
         self.generatedAt = generatedAt

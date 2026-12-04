@@ -4,16 +4,30 @@ public extension Baby {
     func ageLabel(now: Date = Date(), calendar: Calendar = .current) -> String? {
         guard birthDateConfirmed else { return nil }
         var gregorian = Calendar(identifier: .gregorian)
-        gregorian.timeZone = calendar.timeZone
-        let birthday = (birthDay ?? CivilDay(date: birthDate, timeZone: calendar.timeZone)).date(calendar: gregorian)
-        guard let birthday else { return nil }
-        let today = gregorian.startOfDay(for: now)
-        let start = min(birthday, today)
-        let days = gregorian.dateComponents([.day], from: start, to: today).day ?? 0
+        gregorian.timeZone = birthTimeZoneIdentifier.flatMap(TimeZone.init(identifier:)) ?? calendar.timeZone
+        let day = birthDay ?? CivilDay(date: birthDate, timeZone: gregorian.timeZone)
+        let start: Date
+        let end: Date
+        let days: Int
+        if let birth = birthTime?.date(on: day, calendar: gregorian) {
+            start = birth
+            end = max(now, birth)
+            let minutes = Int(end.timeIntervalSince(start) / 60)
+            days = minutes / 1440
+            if days == 0 {
+                let hours = minutes / 60
+                return hours == 0 ? "\(minutes) мин." : "\(hours) ч. \(minutes % 60) мин."
+            }
+        } else {
+            guard let birthday = day.date(calendar: gregorian) else { return nil }
+            end = gregorian.startOfDay(for: now)
+            start = min(birthday, end)
+            days = gregorian.dateComponents([.day], from: start, to: end).day ?? 0
+        }
         if days < 7 {
             return "\(days) дн."
         }
-        let parts = gregorian.dateComponents([.year, .month], from: start, to: today)
+        let parts = gregorian.dateComponents([.year, .month], from: start, to: end)
         let years = parts.year ?? 0
         let months = parts.month ?? 0
         if years == 0, months == 0 {

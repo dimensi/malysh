@@ -237,6 +237,10 @@ final class PhotoGalleryStore {
                 pixelWidth: media.width,
                 pixelHeight: media.height
             )
+            // The picker retains its source. A camera original needs a durable retry after access changes.
+            if !camera {
+                try persistence.requirePhotoWriteAccess(babyID: babyID)
+            }
             try prepareDirectory()
             try data.write(
                 to: originalURL(photo.id),
@@ -263,6 +267,7 @@ final class PhotoGalleryStore {
         let original = try Data(contentsOf: originalURL(id))
         if pending.needsPhotos, pending.assetID == nil {
             guard !pending.writing else { throw PhotoFailure.unknownWrite }
+            try persistence.requirePhotoWriteAccess(babyID: pending.photo.babyID)
             journal.pending[index].writing = true
             try persist()
             do {
@@ -287,10 +292,9 @@ final class PhotoGalleryStore {
                 throw error
             }
         }
-        if pending.photo.addedBy.isEmpty {
-            guard let author = try persistence.currentEventAuthor(babyID: pending.photo.babyID) else {
-                throw PhotoFailure.missingAuthor
-            }
+        if pending.photo.addedBy.isEmpty,
+           let author = try? persistence.currentEventAuthor(babyID: pending.photo.babyID)
+        {
             pending.photo.addedBy = author.id
             journal.pending[index].photo = pending.photo
             try persist()
@@ -348,7 +352,7 @@ final class PhotoGalleryStore {
         do {
             for baby in try persistence.babies() {
                 guard let current = try persistence.currentEventAuthor(babyID: baby.id)?.id else { continue }
-                for photo in try photos(babyID: baby.id) where photo.addedBy != current {
+                for photo in try photos(babyID: baby.id) where !photo.addedBy.isEmpty && photo.addedBy != current {
                     guard autoSaveReceived else { return }
                     await saveToPhotosImpl(photo, requestPermission: false)
                 }

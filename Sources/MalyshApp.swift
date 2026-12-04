@@ -1,5 +1,6 @@
 @preconcurrency import CloudKit
 @preconcurrency import CoreData
+import OSLog
 import SwiftUI
 import UIKit
 import UserNotifications
@@ -21,7 +22,7 @@ struct MalyshApp: App {
                 .task { await CareActivityRuntime.shared.ensureReady() }
                 .onChange(of: store.cloudMirroringEnabled, initial: true) { _, enabled in
                     if enabled {
-                        UIApplication.shared.registerForRemoteNotifications()
+                        delegate.registerForCloudNotifications()
                     }
                 }
                 .onChange(of: scenePhase) { _, phase in
@@ -58,6 +59,7 @@ struct MalyshApp: App {
 @MainActor
 final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
     private var watchBridge: WatchPhoneBridge?
+    private var requestedCloudNotifications = false
 
     func application(
         _: UIApplication,
@@ -69,10 +71,29 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         SystemFeedingReminderScheduler.registerCategories()
         let arguments = ProcessInfo.processInfo.arguments
         if !arguments.contains("--ui-testing"), !arguments.contains("--initialize-cloudkit-schema") {
-            watchBridge = WatchPhoneBridge(runtime: .shared)
+            let runtime = CareActivityRuntime.shared
+            if runtime.store.cloudRequested {
+                registerForCloudNotifications()
+                // CloudKit can wake the process without creating a SwiftUI scene.
+                Task { await runtime.ensureReady(checkCloudAccount: false) }
+            }
+            watchBridge = WatchPhoneBridge(runtime: runtime)
             watchBridge?.activate()
         }
         return true
+    }
+
+    func registerForCloudNotifications() {
+        guard !requestedCloudNotifications else { return }
+        requestedCloudNotifications = true
+        UIApplication.shared.registerForRemoteNotifications()
+    }
+
+    func application(_: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: any Error) {
+        requestedCloudNotifications = false
+        let detail = error as NSError
+        Logger(subsystem: Bundle.main.bundleIdentifier ?? "dev.dimensi.malysh", category: "CloudKit")
+            .error("APNs registration failed: \(detail.domain, privacy: .public) \(detail.code)")
     }
 
     nonisolated func userNotificationCenter(

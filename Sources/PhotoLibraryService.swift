@@ -15,7 +15,7 @@ extension PhotoLibraryWriting {
 }
 
 enum PhotoFailure: LocalizedError, Equatable {
-    case permission, invalidImage, unknownWrite, missingAuthor, storageFull, missingDate
+    case permission, invalidImage, unknownWrite, diaryReadOnly, sharedDiaryUnavailable, storageFull, missingDate
     var errorDescription: String? {
         switch self {
         case .permission: "Разрешите добавление фотографий в настройках iPhone."
@@ -23,7 +23,9 @@ enum PhotoFailure: LocalizedError, Equatable {
         case .unknownWrite: "Сохранение в Фото было прервано. Проверьте медиатеку: повторное сохранение остановлено, чтобы избежать дубликата."
         case .missingDate: "У фотографии нет доступной даты съёмки. Выберите дату перед добавлением."
         case .storageFull: "Недостаточно места для новых снимков. Завершите сохранение ожидающих фотографий и повторите."
-        case .missingAuthor: "Не удалось определить автора фотографии. Повторите после загрузки дневника."
+        case .diaryReadOnly: "Для добавления фото попросите владельца дневника дать вам право на изменения."
+        case .sharedDiaryUnavailable:
+            "Синхронизация iCloud недоступна. Проверьте её состояние в настройках приложения."
         }
     }
 }

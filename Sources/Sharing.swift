@@ -67,10 +67,7 @@ struct FamilyMember: Identifiable, Equatable {
         profile: ParentProfile? = nil,
         canEdit: Bool = true
     ) -> FamilyMember {
-        let formattedName = nameComponents.map {
-            PersonNameComponentsFormatter.localizedString(from: $0, style: .default)
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-        } ?? ""
+        let formattedName = displayName(nameComponents) ?? ""
         let status = switch acceptanceStatus {
         case .accepted: "В семье"
         case .pending: "Приглашение отправлено"
@@ -88,11 +85,37 @@ struct FamilyMember: Identifiable, Equatable {
             canEdit: canEdit
         )
     }
+
+    static func displayName(_ components: PersonNameComponents?) -> String? {
+        guard let components else { return nil }
+        let name = PersonNameComponentsFormatter.localizedString(from: components, style: .default)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return name.isEmpty ? nil : name
+    }
+
+    static func stableRecordName(_ name: String?) -> String? {
+        guard let name, !name.isEmpty, name != CKCurrentUserDefaultName,
+              name != CKRecordZone.default().zoneID.ownerName else { return nil }
+        return name
+    }
 }
 
 struct FamilySnapshot {
     let isOwner: Bool
     let members: [FamilyMember]
+    var ownerRecordName: String?
+
+    static func recoveredEventAuthor(
+        creatorRecordName: String?, zoneOwnerName: String, family: Self?, profiles: [String: ParentProfile]
+    ) -> EventAuthor? {
+        guard let creator = FamilyMember.stableRecordName(creatorRecordName) else { return nil }
+        let id = creator == family?.ownerRecordName || creator == zoneOwnerName ? "owner" : "user-\(creator)"
+        let profile = profiles[id]
+        let member = family?.members.first { $0.id == id }
+        let name = [profile?.name, member?.name].compactMap(\.self).first { !$0.isEmpty }
+        guard name != nil || profile != nil else { return nil }
+        return EventAuthor(id: id, nameSnapshot: name, role: profile?.role)
+    }
 }
 
 @MainActor
@@ -143,7 +166,7 @@ extension Persistence {
             // Owner is stable within this diary; other profiles use CloudKit's user identity,
             // never participant array order, email addresses or contact names.
             let recordName = participant.userIdentity.userRecordID?.recordName
-            let stableIdentity = recordName.flatMap { $0.isEmpty || $0 == CKCurrentUserDefaultName ? nil : $0 }
+            let stableIdentity = FamilyMember.stableRecordName(recordName)
             let identity = participantIsOwner ? "owner" : stableIdentity.map { "user-\($0)" } ?? "pending-\(index)"
             return FamilyMember.make(
                 id: identity,
@@ -155,7 +178,9 @@ extension Persistence {
                 canEdit: participantIsOwner || stableIdentity != nil
             )
         }
-        return FamilySnapshot(isOwner: isOwner, members: members)
+        return FamilySnapshot(isOwner: isOwner, members: members,
+                              ownerRecordName: FamilyMember
+                                  .stableRecordName(owner.userIdentity.userRecordID?.recordName))
     }
 
     func share(babyID: UUID) async throws -> CKShare {
