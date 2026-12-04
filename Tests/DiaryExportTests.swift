@@ -7,7 +7,7 @@ final class DiaryExportTests: XCTestCase {
     func testSelectedDiaryExportContainsOfflineDataWithoutCloudIdentityOrPhotos() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         addTeardownBlock { try FileManager.default.removeItem(at: directory) }
-        let persistence = Persistence(directory: directory)
+        let persistence = Persistence(directory: directory, cloudEnabled: true) { $0.cloudKitContainerOptions = nil }
         try await persistence.load()
 
         let date = Date(timeIntervalSince1970: 1_704_067_200.125)
@@ -52,6 +52,9 @@ final class DiaryExportTests: XCTestCase {
         try context.assign(foreignRecord, to: XCTUnwrap(persistence.privateStore))
         foreignRecord.setValue(baby.id, forKey: "babyID")
         try context.save()
+
+        try persistence.switchCloud(to: false)
+        XCTAssertEqual(try persistence.photos(babyID: baby.id).map(\.id), [photoID])
 
         let snapshot = try await persistence.readDiarySnapshot(id: baby.id)
         XCTAssertEqual(snapshot.baby.id, baby.id)

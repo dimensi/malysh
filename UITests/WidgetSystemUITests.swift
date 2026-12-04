@@ -44,7 +44,7 @@ final class WidgetSystemUITests: XCTestCase {
         let medium = widgetHost("Быстрые действия", in: springboard)
         installWidget("Быстрые действия", in: springboard, within: medium)
         app.terminate()
-        tapWidget(
+        tapDiaperWidget(
             "widget.diaper.wet",
             label: "Мокрый подгузник",
             in: springboard,
@@ -52,7 +52,6 @@ final class WidgetSystemUITests: XCTestCase {
             repeated: true,
             within: medium
         )
-        waitForDiaperFeedback("widget.diaper.wet", label: "Мокрый подгузник", in: medium, app: app)
         // Observe the first committed save before sending another independent action.
         relaunch(app)
         XCTAssertTrue(events(app).firstMatch.waitForExistence(timeout: 10))
@@ -61,8 +60,7 @@ final class WidgetSystemUITests: XCTestCase {
         XCTAssertTrue(events(app).firstMatch.label.contains("Мокрый"))
         _ = home()
         app.terminate()
-        tapWidget("widget.diaper.dirty", label: "Стул", in: springboard, app: app, within: medium)
-        waitForDiaperFeedback("widget.diaper.dirty", label: "Стул", in: medium, app: app)
+        tapDiaperWidget("widget.diaper.dirty", label: "Стул", in: springboard, app: app, within: medium)
         attach(springboard, stage: "Interactive diapers — stool feedback persisted on Home")
         relaunch(app)
         let committed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "count == 2"), object: events(app))
@@ -169,17 +167,33 @@ final class WidgetSystemUITests: XCTestCase {
         logTiming("wait.observed", control: identifier)
     }
 
-    private func waitForDiaperFeedback(_ identifier: String, label: String,
-                                       in host: XCUIElement, app: XCUIApplication)
+    private func tapDiaperWidget(_ identifier: String, label: String, in springboard: XCUIApplication,
+                                 app: XCUIApplication, repeated: Bool = false, within host: XCUIElement)
     {
-        let control = widgetControl(identifier, label: label, in: host)
+        let control = host.buttons.matching(NSPredicate(format: "identifier == %@ OR label == %@", identifier, label))
+            .firstMatch
+        XCTAssertTrue(control.waitForExistence(timeout: 30), host.debugDescription)
+        let previousValue = control.value as? String ?? ""
+        tapWidget(identifier, label: label, in: springboard, app: app, repeated: repeated, within: host)
         logTiming("feedback.wait.begin", control: identifier)
+        // SpringBoard may flatten the tile's child text. Read the timestamp from the control itself.
         let feedback = XCTNSPredicateExpectation(
-            predicate: NSPredicate(format: "count >= 2"), object: control.staticTexts
+            predicate: NSPredicate(
+                format: "value MATCHES %@ AND value != %@",
+                #"Последняя запись: .*\p{Nd}.*"#,
+                previousValue
+            ),
+            object: control
         )
-        XCTAssertEqual(XCTWaiter.wait(for: [feedback], timeout: 30), .completed,
-                       "The installed diaper button must render its committed timestamp before opening the app")
+        // Allow the same cold App Intent and WidgetKit recovery time as the sleep controls.
+        let result = XCTWaiter.wait(for: [feedback], timeout: 90)
+        if result != .completed {
+            attach(springboard, stage: "Interactive diapers — missing timestamp for " + identifier)
+        }
+        XCTAssertEqual(result, .completed,
+                       "The diaper button must expose its committed timestamp to accessibility before opening the app")
         XCTAssertNotEqual(app.state, .runningForeground)
+        XCTAssertTrue(springboard.wait(for: .runningForeground, timeout: 5))
         logTiming("feedback.observed", control: identifier)
     }
 
