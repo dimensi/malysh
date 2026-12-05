@@ -79,6 +79,15 @@ final class WatchSyncTests: XCTestCase {
         XCTAssertEqual(state.pending, [second])
         state.receive(WatchReceipt(operationID: second.id, rejection: .diaryUnavailable, snapshot: replacement))
         XCTAssertTrue(state.pending.isEmpty)
+        let fallback = WatchDiary(id: UUID(), name: "Личный", canWrite: true, events: [])
+        let restored = WatchSnapshot(streamID: replacement.streamID, revision: 2, generatedAt: Date(),
+                                     selectedID: fallback.id, diaries: [fallback] + authorized.diaries)
+        state.receive(restored)
+        XCTAssertEqual(state.rejection, .diaryUnavailable)
+        state.acknowledgeRejection()
+        let acknowledged = try JSONEncoder().encode(state)
+        state = try JSONDecoder().decode(WatchLocalState.self, from: acknowledged)
+        XCTAssertNil(state.rejection)
     }
 
     func testPhoneRetriesAfterCommitAndDeletionWithoutResurrectingEvent() async throws {
@@ -155,16 +164,7 @@ final class WatchSyncTests: XCTestCase {
         try store.createFirstDiary(name: "Личный", birthDate: nil)
         let privateID = try XCTUnwrap(store.baby?.id)
 
-        let shared = Baby(name: "Семейный")
-        let context = persistence.container.viewContext
-        let record = NSEntityDescription.insertNewObject(forEntityName: "BabyRecord", into: context)
-        try context.assign(record, to: XCTUnwrap(persistence.sharedStore))
-        record.setValue(shared.id, forKey: "id")
-        record.setValue(shared.name, forKey: "name")
-        record.setValue(shared.birthDate, forKey: "birthDate")
-        try record.setValue(JSONEncoder().encode(shared), forKey: "payload")
-        try context.save()
-        try store.reload()
+        let shared = try insertCachedSharedDiary(in: store)
         XCTAssertTrue(store.visibleBabies.contains { $0.id == shared.id })
 
         let sync = WatchPhoneSync(store: store, directory: directory.appending(path: "receipts"))
@@ -177,6 +177,99 @@ final class WatchSyncTests: XCTestCase {
         let pendingPrivate = WatchOperation(babyID: privateID, action: .bottle(.expressed, 120))
         XCTAssertNil(try sync.receive(pendingPrivate).rejection)
         XCTAssertEqual(try persistence.events(babyID: privateID).map(\.id), [pendingPrivate.id])
+    }
+
+    func testPhoneRetriesSharedOperationWhenWriteAccessBecomesKnown() async throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let persistence = Persistence(directory: directory)
+        defer { closeStores(persistence) }
+        let store = AppStore(persistence: persistence)
+        await store.load(checkCloudAccount: false)
+        try store.createFirstDiary(name: "Личный", birthDate: nil)
+        let privateID = try XCTUnwrap(store.baby?.id)
+        let shared = try insertCachedSharedDiary(in: store)
+        try store.selectAndReload(shared.id)
+        let receipts = directory.appending(path: "receipts")
+        var access: WatchPhoneSync.DiaryAccess = .readWrite
+        let sync = WatchPhoneSync(store: store, directory: receipts, sharedAccess: { _, _ in access })
+        var state = WatchLocalState()
+        try state.receive(sync.snapshot())
+        state.select(shared.id)
+        let operation = WatchOperation(babyID: shared.id, action: .startSleep)
+        try state.enqueue(operation)
+
+        // An older phone snapshot omitted the diary and an older Watch stored an untagged warning.
+        var legacyState = state
+        access = .unavailable
+        try legacyState.receive(sync.snapshot())
+        XCTAssertEqual(legacyState.rejection, .diaryUnavailable)
+        var taggedState = legacyState
+        let saved = try JSONEncoder().encode(legacyState)
+        var legacyJSON = try XCTUnwrap(JSONSerialization.jsonObject(with: saved) as? [String: Any])
+        legacyJSON.removeValue(forKey: "rejectionSource")
+        let legacyData = try JSONSerialization.data(withJSONObject: legacyJSON)
+        legacyState = try JSONDecoder().decode(WatchLocalState.self, from: legacyData)
+
+        access = .resolving
+        XCTAssertThrowsError(try sync.receive(operation))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: receipts.appending(path: operation.id.uuidString).path))
+        XCTAssertTrue(try persistence.events(babyID: shared.id).isEmpty)
+
+        let resolving = try sync.snapshot()
+        let message = try JSONEncoder().encode(resolving)
+        try state.receive(JSONDecoder().decode(WatchSnapshot.self, from: message))
+        XCTAssertEqual(state.diaries.map(\.id), [privateID])
+        XCTAssertEqual(state.selectedID, shared.id)
+        XCTAssertNil(state.selectedDiary)
+        XCTAssertTrue(state.isResolvingSelectedDiary)
+        XCTAssertEqual(state.pending, [operation])
+        XCTAssertNil(state.rejection)
+
+        var coldState = WatchLocalState()
+        coldState.receive(resolving)
+        XCTAssertEqual(coldState.selectedID, shared.id)
+        XCTAssertNil(coldState.selectedDiary)
+        var manuallySwitched = coldState
+        manuallySwitched.select(privateID)
+        XCTAssertEqual(manuallySwitched.selectedDiary?.id, privateID)
+        try store.selectAndReload(privateID)
+        try coldState.receive(sync.snapshot())
+        XCTAssertEqual(coldState.selectedDiary?.id, privateID)
+        try store.selectAndReload(shared.id)
+        legacyState.receive(resolving)
+        XCTAssertEqual(legacyState.rejection, .diaryUnavailable)
+
+        access = .readWrite
+        let receipt = try sync.receive(operation)
+        state.receive(receipt)
+        legacyState.receive(receipt)
+        XCTAssertNil(legacyState.rejection)
+        taggedState.receive(receipt)
+        XCTAssertNil(taggedState.rejection)
+        manuallySwitched.receive(receipt.snapshot)
+        XCTAssertEqual(manuallySwitched.selectedID, privateID)
+        XCTAssertNil(receipt.rejection)
+        XCTAssertTrue(state.pending.isEmpty)
+        XCTAssertEqual(state.selectedID, shared.id)
+        XCTAssertEqual(state.selectedDiary?.active(.sleep)?.id, operation.id)
+        XCTAssertNil(try sync.receive(operation).rejection)
+        XCTAssertEqual(try persistence.events(babyID: shared.id).map(\.id), [operation.id])
+    }
+
+    private func insertCachedSharedDiary(in store: AppStore) throws -> Baby {
+        let persistence = store.persistence
+        let shared = Baby(name: "Семейный")
+        let context = persistence.container.viewContext
+        let record = NSEntityDescription.insertNewObject(forEntityName: "BabyRecord", into: context)
+        try context.assign(record, to: XCTUnwrap(persistence.sharedStore))
+        record.setValue(shared.id, forKey: "id")
+        record.setValue(shared.name, forKey: "name")
+        record.setValue(shared.birthDate, forKey: "birthDate")
+        try record.setValue(JSONEncoder().encode(shared), forKey: "payload")
+        try context.save()
+        try store.reload()
+        return shared
     }
 
     private let streamID = UUID()

@@ -116,12 +116,10 @@ private struct WatchDiaryView: View {
                 ? "Таймер завершён или недоступен." : "Этот дневник недоступен."
         }
         .onChange(of: store.statusMessage, initial: true) {
-            if store.statusMessage != nil {
-                errorPresented = true
-            }
+            errorPresented = store.statusMessage != nil
         }
         .alert("Дневник", isPresented: $errorPresented, presenting: store.statusMessage) { _ in
-            Button("OK", role: .cancel) {}
+            Button("OK", role: .cancel) { store.acknowledgeRejection() }
         } message: { message in
             Text(message)
         }
@@ -136,9 +134,7 @@ private struct WatchDiaryView: View {
     @ViewBuilder
     private func diaryHeader(_ diary: WatchDiary) -> some View {
         if store.diaries.count > 1 {
-            Button {
-                showDiaries = true
-            } label: {
+            diaryPicker {
                 HStack(spacing: AppDesign.Spacing.related) {
                     diaryName(diary)
                     Image(systemName: "chevron.down")
@@ -150,17 +146,25 @@ private struct WatchDiaryView: View {
                 .contentShape(.rect)
             }
             .buttonStyle(.plain)
-            .disabled(isLuminanceReduced)
-            .accessibilityIdentifier("watch.diary")
             .accessibilityHint("Выбрать дневник")
-            .confirmationDialog("Дневник", isPresented: $showDiaries, titleVisibility: .visible) {
-                ForEach(store.diaries) { candidate in
-                    Button(candidate.name) { store.select(candidate.id) }
-                }
-                Button("Отмена", role: .cancel) {}
-            }
         } else {
             diaryName(diary)
+        }
+    }
+
+    private func diaryPicker(@ViewBuilder label: () -> some View) -> some View {
+        Button {
+            showDiaries = true
+        } label: {
+            label()
+        }
+        .disabled(isLuminanceReduced)
+        .accessibilityIdentifier("watch.diary")
+        .confirmationDialog("Дневник", isPresented: $showDiaries, titleVisibility: .visible) {
+            ForEach(store.diaries) { candidate in
+                Button(candidate.name) { store.select(candidate.id) }
+            }
+            Button("Отмена", role: .cancel) {}
         }
     }
 
@@ -248,6 +252,11 @@ private struct WatchDiaryView: View {
                 Text("Установите «Малыш» на iPhone.")
             } else if !store.hasSnapshot {
                 Text("Откройте «Малыш» на iPhone.")
+            } else if store.isResolvingSelectedDiary {
+                Text("Проверяем доступ к дневнику.")
+                if !store.diaries.isEmpty {
+                    diaryPicker { Text("Выбрать дневник") }
+                }
             } else {
                 Text("Нет доступных дневников. Проверьте доступ в «Малыше» на iPhone.")
             }

@@ -137,7 +137,12 @@ final class MalyshUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["Сегодня"].waitForExistence(timeout: 5))
         XCTAssertTrue(finishSleep.isHittable)
         finishSleep.tap()
-        XCTAssertTrue(app.staticTexts["Последний сон"].waitForExistence(timeout: 5))
+        let savedSleep = app.descendants(matching: .any).matching(identifier: "today.sleep.saved").firstMatch
+        XCTAssertTrue(savedSleep.waitForExistence(timeout: 3))
+        XCTAssertTrue(app.staticTexts["После пробуждения"].waitForExistence(timeout: 5))
+        let lastFeed = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Последнее кормление "))
+        XCTAssertTrue(lastFeed.firstMatch.exists)
+        capture(app, name: "Сегодня после завершения сна")
         app.tabBars.buttons["История"].tap()
         XCTAssertTrue(sleepRow.waitForExistence(timeout: 5))
         capture(app, name: "История кормления и сна")
@@ -163,9 +168,60 @@ final class MalyshUITests: XCTestCase {
         app.tabBars.buttons["Сегодня"].tap()
         XCTAssertTrue(app.buttons[nextTimerIdentifier].waitForExistence(timeout: 5))
 
+        tap(app, id: "action.feed")
+        tap(app, id: "feed.left", label: "Левая грудь")
+        XCTAssertTrue(button(app, prefix: "timer.switch.").waitForExistence(timeout: 5))
+        if !app.buttons[nextTimerIdentifier].isHittable {
+            app.scrollViews.firstMatch.swipeDown()
+        }
+        tap(app, id: nextTimerIdentifier)
+        XCTAssertTrue(savedSleep.waitForExistence(timeout: 3))
+        XCTAssertTrue(button(app, prefix: "timer.switch.").exists)
+
         app.tabBars.buttons["Статистика"].tap()
         XCTAssertTrue(app.navigationBars["Статистика"].waitForExistence(timeout: 5))
         capture(app, name: "Статистика кормления и сна")
+        verifyStatisticsReturnToToday(in: app)
+    }
+
+    private func verifyStatisticsReturnToToday(in app: XCUIApplication) {
+        let picker = app.datePickers["statistics.date"]
+        XCTAssertTrue(picker.waitForExistence(timeout: 5))
+        let todayButton = app.buttons["statistics.today"]
+        XCTAssertFalse(todayButton.exists)
+        guard let today = picker.buttons.firstMatch.value as? String else {
+            XCTFail("У текущей даты отсутствует значение")
+            return
+        }
+        chooseYesterday(in: picker, app: app, title: "Статистика")
+        XCTAssertTrue(todayButton.waitForExistence(timeout: 5))
+        XCTAssertNotEqual(picker.buttons.firstMatch.value as? String, today)
+        todayButton.tap()
+        XCTAssertTrue(todayButton.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(picker.buttons.firstMatch.value as? String, today)
+    }
+
+    private func chooseYesterday(in picker: XCUIElement, app: XCUIApplication, title: String) {
+        picker.buttons.firstMatch.tap()
+        let calendar = Calendar.current
+        let now = Date()
+        guard let yesterday = calendar.date(byAdding: .day, value: -1, to: now) else {
+            XCTFail("Не удалось вычислить вчерашний день")
+            return
+        }
+        if !calendar.isDate(now, equalTo: yesterday, toGranularity: .month) {
+            app.buttons["DatePicker.PreviousMonth"].tap()
+        }
+        let dayNumber = String(calendar.component(.day, from: yesterday))
+        let calendarGrid = app.datePickers.containing(.button, identifier: "DatePicker.NextMonth")
+            .firstMatch.collectionViews.firstMatch
+        let previousDay = calendarGrid.buttons.containing(.staticText, identifier: dayNumber).firstMatch
+        XCTAssertTrue(previousDay.waitForExistence(timeout: 5))
+        previousDay.tap()
+        if calendarGrid.exists {
+            app.navigationBars[title].coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            XCTAssertTrue(calendarGrid.waitForNonExistence(timeout: 5))
+        }
     }
 
     func testRedundantProfileCleanupRequiresConfirmationAndPreservesFamily() {
@@ -342,6 +398,32 @@ final class MalyshUITests: XCTestCase {
         )
         XCTAssertEqual(XCTWaiter.wait(for: [scheduled], timeout: 5), .completed)
         capture(restored, name: "Напоминания — запланировано")
+        verifyTodayReminder(in: restored)
+    }
+
+    private func verifyTodayReminder(in app: XCUIApplication) {
+        let settings = app.navigationBars["Настройки"]
+        settings.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)).press(
+            forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.95))
+        )
+        app.tabBars.buttons["История"].tap()
+        let bottle = button(app, prefix: "event.")
+        XCTAssertTrue(bottle.waitForExistence(timeout: 5))
+        bottle.tap()
+        let start = app.datePickers["editor.start"]
+        XCTAssertTrue(start.waitForExistence(timeout: 5))
+        chooseYesterday(in: start, app: app, title: "Бутылочка")
+        tap(app, id: "editor.save")
+
+        app.tabBars.buttons["Сегодня"].tap()
+        let reminder = app.buttons["today.reminder.feed"]
+        XCTAssertTrue(reminder.waitForExistence(timeout: 5))
+        reveal(reminder, in: app)
+        capture(app, name: "Напоминание на «Сегодня» с крупным текстом")
+        reminder.tap()
+        tap(app, id: "feed.left", label: "Левая грудь")
+        XCTAssertTrue(button(app, prefix: "timer.switch.").waitForExistence(timeout: 5))
+        XCTAssertFalse(reminder.exists)
     }
 
     func testFeedingReminderSettingsOfferSystemSettingsWhenDenied() {

@@ -135,6 +135,7 @@ final class FeedingReminderServiceTests: XCTestCase {
 
         var nursing = fixture.event(.breast, startMinutes: -5)
         service.update(babyID: fixture.babyID, events: feeds + [nursing])
+        XCTAssertNil(service.inAppReminderDueAt(babyID: fixture.babyID))
         await service.flush()
         XCTAssertEqual(service.status, .feedingActive)
         XCTAssertNil(fixture.scheduler.pending)
@@ -153,6 +154,8 @@ final class FeedingReminderServiceTests: XCTestCase {
         service.update(babyID: fixture.babyID, events: [editedBottle])
         await service.flush()
         XCTAssertEqual(service.status, .overdue)
+        XCTAssertEqual(service.inAppReminderDueAt(babyID: fixture.babyID), fixture.now)
+        XCTAssertNil(service.inAppReminderDueAt(babyID: UUID()))
         XCTAssertNil(fixture.scheduler.pending)
     }
 
@@ -262,11 +265,13 @@ final class FeedingReminderServiceTests: XCTestCase {
         await restored.flush()
         XCTAssertNil(fixture.scheduler.pending)
         XCTAssertTrue(restored.canOpen(token: first.token, babyID: fixture.babyID))
+        XCTAssertEqual(restored.inAppReminderDueAt(babyID: fixture.babyID), fixture.now)
 
         await restored.snooze(token: first.token)
         let snoozed = try XCTUnwrap(fixture.scheduler.pending)
         XCTAssertNotEqual(snoozed.token, first.token)
         XCTAssertEqual(snoozed.due, fixture.now.addingTimeInterval(15 * 60))
+        XCTAssertEqual(restored.inAppReminderDueAt(babyID: fixture.babyID), snoozed.due)
         XCTAssertNil(fixture.scheduler.delivered)
         await restored.snooze(token: first.token)
         XCTAssertEqual(fixture.scheduler.pending, snoozed)
@@ -349,6 +354,7 @@ final class FeedingReminderServiceTests: XCTestCase {
         XCTAssertEqual(scheduler.liveActivityRequests.count, 1)
         XCTAssertEqual(scheduler.activities.first?.id, initialActivity.id)
         XCTAssertTrue(restored.canOpen(token: first.token, babyID: fixture.babyID))
+        XCTAssertEqual(restored.inAppReminderDueAt(babyID: fixture.babyID), fixture.now)
 
         await restored.snooze(token: first.token)
         let replacement = try XCTUnwrap(scheduler.liveActivityRequests.last)

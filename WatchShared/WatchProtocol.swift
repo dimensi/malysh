@@ -152,6 +152,7 @@ struct WatchSnapshot: Codable, Equatable, Sendable {
     let generatedAt: Date
     let selectedID: UUID?
     let diaries: [WatchDiary]
+    var resolvingDiaryIDs: Set<UUID>?
 
     var staleAt: Date {
         generatedAt.addingTimeInterval(Self.freshnessInterval)
