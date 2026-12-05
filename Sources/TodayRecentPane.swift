@@ -55,10 +55,19 @@ struct TodayRecentEvents: View {
                 Text("Запишите кормление, смену подгузника или начало сна. Всё сохранится на iPhone сразу.")
                     .foregroundStyle(.secondary)
             } else {
-                ForEach(recent) { event in
-                    EventRow(event: event, authorLabel: store.eventAuthorLabel(for: event)) { openEvent(event) }
-                    if event.id != recent.last?.id {
-                        Divider()
+                TimelineView(.everyMinute) { _ in
+                    let now = Date.now
+                    VStack(alignment: .leading, spacing: AppDesign.Spacing.row) {
+                        ForEach(recent) { event in
+                            EventRow(event: event, authorLabel: store.eventAuthorLabel(for: event),
+                                     referenceDate: now)
+                            {
+                                openEvent(event)
+                            }
+                            if event.id != recent.last?.id {
+                                Divider()
+                            }
+                        }
                     }
                 }
             }
