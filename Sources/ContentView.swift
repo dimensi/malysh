@@ -58,6 +58,8 @@ struct ContentView: View {
     @State private var tab = 0
     @State private var actionGridFitsTwoColumns = true
     @State private var showFeed = false
+    @State private var showReminderFeed = false
+    @State private var savedSleep: CareEvent?
     @State private var showDiaper = false
     @State private var showWidgetSleep = false
     @State private var showSettings = false
@@ -141,7 +143,15 @@ struct ContentView: View {
                 isPresenting: .constant(false)
             ) }
         }
+        .task(id: savedSleep?.id) {
+            guard savedSleep != nil else { return }
+            try? await Task.sleep(for: .seconds(5))
+            guard !Task.isCancelled else { return }
+            savedSleep = nil
+        }
         .onChange(of: store.selectedID) {
+            savedSleep = nil
+            showReminderFeed = false
             childPath = NavigationPath()
             editingMeasurement = nil
             showPhotos = false
@@ -246,17 +256,24 @@ struct ContentView: View {
                     if let suggestionID = store.inviteSuggestionID, suggestionID == store.selectedID {
                         inviteSuggestion
                     }
-                    if store.active.isEmpty {
-                        latestCareSummary
-                    } else {
-                        ForEach(store.active) { event in
-                            TimerCard(
-                                event: event,
-                                finish: { store.finish(event) },
-                                switchSide: { store.switchSide(event) }
-                            )
-                            .id("activity.\(event.id.uuidString)")
-                        }
+                    ForEach(store.active) { event in
+                        TimerCard(
+                            event: event,
+                            finish: { finishTimer(event) },
+                            switchSide: { store.switchSide(event) }
+                        )
+                        .id("activity.\(event.id.uuidString)")
+                    }
+                    if let savedSleep, savedSleep.babyID == store.selectedID {
+                        let message = "Сон сохранён · \(savedSleep.detail)"
+                        Label(message, systemImage: "checkmark.circle")
+                            .font(.subheadline)
+                            .foregroundStyle(AppDesign.Palette.primaryText)
+                            .diaryCard(color: AppDesign.Palette.sleep)
+                            .accessibilityIdentifier("today.sleep.saved")
+                    }
+                    if !store.active.contains(where: { $0.kind == .breast }) {
+                        currentCareSummary
                     }
 
                     LazyVGrid(columns: dynamicTypeSize.isAccessibilitySize || !actionGridFitsTwoColumns
@@ -276,11 +293,7 @@ struct ContentView: View {
                                 visible: $0
                             ) }
                             .confirmationDialog("Кормление", isPresented: $showFeed, titleVisibility: .visible) {
-                                Button("Левая грудь") { store.start(.breast, side: .left) }
-                                    .accessibilityIdentifier("feed.left")
-                                Button("Правая грудь") { store.start(.breast, side: .right) }
-                                    .accessibilityIdentifier("feed.right")
-                                Button("Бутылочка") { addManual(.bottle) }.accessibilityIdentifier("feed.bottle")
+                                feedingOptions
                             }
                         ActionTile(
                             title: "Подгузник",
@@ -407,48 +420,90 @@ struct ContentView: View {
         }
     }
 
-    private var latestCareSummary: some View {
-        let lastFeed = store.events
-            .filter { $0.kind == .bottle || ($0.kind == .breast && $0.end != nil) }
-            .max { $0.feedingReferenceDate < $1.feedingReferenceDate }
-        let lastSleep = store.events
-            .filter { $0.kind == .sleep && $0.end != nil }
-            .max { ($0.end ?? $0.start) < ($1.end ?? $1.start) }
-        let wakeTime = lastSleep?.end
-        let showSleep = wakeTime.map { $0 >= (lastFeed?.feedingReferenceDate ?? .distantPast) } ?? false
+    @ViewBuilder
+    private var feedingOptions: some View {
+        Button("Левая грудь") { store.start(.breast, side: .left) }
+            .accessibilityIdentifier("feed.left")
+        Button("Правая грудь") { store.start(.breast, side: .right) }
+            .accessibilityIdentifier("feed.right")
+        Button("Бутылочка") { addManual(.bottle) }
+            .accessibilityIdentifier("feed.bottle")
+    }
 
-        return VStack(alignment: .leading, spacing: AppDesign.Spacing.cardContent) {
-            if showSleep, let lastSleep, let wakeTime {
-                Label("Последний сон", systemImage: EventKind.sleep.symbol).font(.headline)
-                TimelineView(.periodic(from: .now, by: 60)) { context in
-                    Text("\(durationText(context.date.timeIntervalSince(wakeTime))) назад")
-                        .font(.title.bold()).monospacedDigit()
+    private var currentCareSummary: some View {
+        let feedTimes = store.events
+            .filter { $0.kind == .bottle || ($0.kind == .breast && $0.end != nil) }
+            .map(\.feedingReferenceDate)
+        let wakeTimes = store.events.filter { $0.kind == .sleep }.compactMap(\.end)
+        let activeSleep = store.active.contains { $0.kind == .sleep }
+
+        let reminderDueAt = store.feedingReminders.inAppReminderDueAt(babyID: store.selectedID)
+
+        return TimelineView(.everyMinute) { _ in
+            let now = Date()
+            let lastFeed = feedTimes.filter { $0 <= now }.max()
+            let wakeTime = wakeTimes.filter { $0 <= now }.max()
+            let reminderDue = reminderDueAt.map { $0 <= now } ?? false
+            if reminderDue || !activeSleep {
+                VStack(alignment: .leading, spacing: AppDesign.Spacing.cardContent) {
+                    if reminderDue {
+                        Label("Напоминание о кормлении", systemImage: "bell.fill")
+                            .font(.headline)
+                        if let lastFeed {
+                            Text("После кормления прошло \(durationText(now.timeIntervalSince(lastFeed)))")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                        }
+                        if !activeSleep, let wakeTime {
+                            Text("После пробуждения прошло \(durationText(now.timeIntervalSince(wakeTime)))")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                        }
+                        Button("Записать кормление") { showReminderFeed = true }
+                            .buttonStyle(.bordered)
+                            .controlSize(.large)
+                            .accessibilityIdentifier("today.reminder.feed")
+                            .confirmationDialog(
+                                "Кормление", isPresented: $showReminderFeed, titleVisibility: .visible
+                            ) {
+                                feedingOptions
+                            }
+                    } else if let wakeTime {
+                        Label("После пробуждения", systemImage: "sun.max")
+                            .font(.headline)
+                        Text(durationText(now.timeIntervalSince(wakeTime)))
+                            .font(.title.bold()).monospacedDigit()
+                        if let lastFeed {
+                            Text("Последнее кормление \(durationText(now.timeIntervalSince(lastFeed))) назад")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                        }
+                    } else if let lastFeed {
+                        Label("Последнее кормление", systemImage: "heart.fill")
+                            .font(.headline)
+                        Text("\(durationText(now.timeIntervalSince(lastFeed))) назад")
+                            .font(.title.bold()).monospacedDigit()
+                    } else {
+                        Label("Пока нет записей о сне и кормлении", systemImage: "heart.fill")
+                            .font(.headline)
+                    }
                 }
-                Text("\(lastSleep.detail) · до \(wakeTime.formatted(date: .omitted, time: .shortened))")
-                    .font(.subheadline)
-                if let lastFeed {
-                    let time = lastFeed.feedingReferenceDate.formatted(date: .omitted, time: .shortened)
-                    Text("Последнее кормление в \(time)")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                }
-            } else if let lastFeed {
-                Label("Последнее кормление", systemImage: "heart.fill").font(.headline)
-                TimelineView(.periodic(from: .now, by: 60)) { context in
-                    Text("\(durationText(context.date.timeIntervalSince(lastFeed.feedingReferenceDate))) назад")
-                        .font(.title.bold()).monospacedDigit()
-                }
-                Text(
-                    "\(lastFeed.kind.label) · \(lastFeed.start.formatted(date: .omitted, time: .shortened)) · \(lastFeed.detail)"
-                )
-                .font(.subheadline)
-            } else {
-                Label("Рядом, день за днём", systemImage: "heart.fill").font(.title2.bold())
-                Text("Всё важное о кормлении, сне и заботе — в одном месте.").font(.body)
+                .foregroundStyle(AppDesign.Palette.primaryText)
+                .diaryCard(color: reminderDue || wakeTime == nil ? AppDesign.Palette.feeding : AppDesign.Palette.sleep)
             }
         }
-        .foregroundStyle(AppDesign.Palette.primaryText)
-        .diaryCard(color: showSleep ? AppDesign.Palette.sleep : AppDesign.Palette.feeding)
+    }
+
+    private func finishTimer(_ event: CareEvent) {
+        let requestedEnd = Date()
+        store.perform {
+            try store.finish(eventID: event.id, babyID: event.babyID, at: requestedEnd)
+            guard event.kind == .sleep, event.babyID == store.selectedID,
+                  let saved = store.events.first(where: { $0.id == event.id && $0.end == requestedEnd })
+            else { return }
+            savedSleep = saved
+            AccessibilityNotification.Announcement("Сон сохранён · \(saved.detail)").post()
+        }
     }
 
     private var inviteSuggestion: some View {
@@ -527,6 +582,7 @@ struct ContentView: View {
         pendingWidgetRoute = nil
         activityScrollTarget = nil
         showFeed = false
+        showReminderFeed = false
         showDiaper = false
         showWidgetSleep = false
         tab = route.destination == .history ? 1 : 0
@@ -571,6 +627,7 @@ struct ContentView: View {
 
     private func showActivity(_ event: CareEvent) {
         showFeed = false
+        showReminderFeed = false
         showDiaper = false
         showWidgetSleep = false
         activityScrollTarget = event.id
@@ -713,32 +770,96 @@ private struct HistoryView: View {
     }
 }
 
+enum StatisticsDaySelection {
+    case today
+    case historical(day: DateComponents, selectedOn: DateComponents)
+
+    private static let dayComponents: Set<Calendar.Component> = [.era, .year, .month, .day]
+
+    init(day: Date, now: Date, calendar: Calendar) {
+        let selected = calendar.dateComponents(Self.dayComponents, from: day)
+        let current = calendar.dateComponents(Self.dayComponents, from: now)
+        self = calendar.compare(day, to: now, toGranularity: .day) == .orderedAscending
+            ? .historical(day: selected, selectedOn: current) : .today
+    }
+
+    func day(at now: Date, calendar: Calendar) -> Date {
+        guard case let .historical(day, selectedOn) = self,
+              selectedOn == calendar.dateComponents(Self.dayComponents, from: now),
+              let date = calendar.date(from: day)
+        else { return now }
+        return date
+    }
+}
+
 private struct StatisticsView: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.scenePhase) private var scenePhase
     @Bindable var store: AppStore
-    @State private var day = Date()
-    private var stats: DailyStatistics {
-        DailyStatistics(events: store.events, day: day)
-    }
+    @State private var selectedDay = StatisticsDaySelection.today
+    @State private var clockAnchor = Date()
 
-    private var dayInterval: DateInterval {
-        Calendar.current.dateInterval(of: .day, for: day) ?? DateInterval(start: day, duration: 86400)
-    }
-
-    private var dayEvents: [CareEvent] {
-        store.events.filter { event in
-            guard event.start <= Date() else { return false }
-            if event.kind == .sleep {
-                return event.start < dayInterval.end && (event.end ?? Date()) > dayInterval.start
+    var body: some View {
+        TimelineView(.periodic(from: clockAnchor, by: 60)) { _ in
+            let now = Date()
+            let calendar = Calendar.autoupdatingCurrent
+            let day = selectedDay.day(at: now, calendar: calendar)
+            statistics(for: day, now: now, calendar: calendar)
+        }
+        .navigationTitle("Статистика")
+        .onAppear { refreshClock() }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active {
+                refreshClock()
             }
-            return dayInterval.contains(event.start) && event.start < dayInterval.end
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)
+            .merge(with: NotificationCenter.default.publisher(for: .NSSystemTimeZoneDidChange))
+            .merge(with: NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification))
+            .receive(on: DispatchQueue.main))
+        { _ in
+            refreshClock()
         }
     }
 
-    var body: some View {
-        List {
+    private func refreshClock() {
+        let now = Date()
+        let calendar = Calendar.autoupdatingCurrent
+        if calendar.isDate(selectedDay.day(at: now, calendar: calendar), inSameDayAs: now) {
+            selectedDay = .today
+        }
+        clockAnchor = now
+    }
+
+    private func statistics(for day: Date, now: Date, calendar: Calendar) -> some View {
+        let stats = DailyStatistics(events: store.events, day: day, calendar: calendar, now: now)
+        let interval = calendar.dateInterval(of: .day, for: day) ?? DateInterval(start: day, duration: 0)
+        let dayEvents = store.events.filter { event in
+            guard event.start <= now else { return false }
+            if event.kind == .sleep {
+                return max(event.start, interval.start) < min(event.end ?? now, now, interval.end)
+            }
+            return event.start >= interval.start && event.start < interval.end
+        }
+        let isToday = calendar.isDate(day, inSameDayAs: now)
+        let selection = Binding(get: { day }, set: { selected in
+            selectedDay = StatisticsDaySelection(day: selected, now: Date(), calendar: calendar)
+        })
+        return List {
             Section {
-                DatePicker("За день", selection: $day, in: ...Date(), displayedComponents: .date)
+                DatePicker(
+                    isToday ? "Сегодня" : "За день",
+                    selection: selection,
+                    in: ...now,
+                    displayedComponents: .date
+                )
+                .accessibilityIdentifier("statistics.date")
+                if !isToday {
+                    Button("Сегодня") {
+                        selectedDay = .today
+                    }
+                    .accessibilityIdentifier("statistics.today")
+                }
             }
             Section("Итоги дня") {
                 metric("Кормления", value: "\(stats.feeds)", symbol: "heart.fill")
@@ -754,8 +875,8 @@ private struct StatisticsView: View {
                     Chart(dayEvents) { event in
                         if event.kind == .sleep {
                             RuleMark(
-                                xStart: .value("Начало", max(event.start, dayInterval.start)),
-                                xEnd: .value("Конец", min(event.end ?? Date(), Date(), dayInterval.end)),
+                                xStart: .value("Начало", max(event.start, interval.start)),
+                                xEnd: .value("Конец", min(event.end ?? now, now, interval.end)),
                                 y: .value("Событие", event.kind.label)
                             )
                             .lineStyle(StrokeStyle(lineWidth: 8, lineCap: .round))
@@ -765,7 +886,7 @@ private struct StatisticsView: View {
                                 .foregroundStyle(by: .value("Тип", event.kind.label)).symbolSize(90)
                         }
                     }
-                    .chartXScale(domain: dayInterval.start ... dayInterval.end)
+                    .chartXScale(domain: interval.start ... interval.end)
                     .chartForegroundStyleScale(
                         domain: ["Грудь", "Бутылочка", "Подгузник", "Сон"],
                         range: [
@@ -792,7 +913,7 @@ private struct StatisticsView: View {
                     }
                 }
             }
-        }.navigationTitle("Статистика")
+        }
     }
 
     private func metric(_ label: String, value: String, symbol: String) -> some View {

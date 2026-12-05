@@ -36,6 +36,10 @@ final class WatchStore: NSObject, WCSessionDelegate {
         state.selectedID
     }
 
+    var isResolvingSelectedDiary: Bool {
+        state.isResolvingSelectedDiary
+    }
+
     var pendingCount: Int {
         state.pending.count
     }
@@ -60,6 +64,17 @@ final class WatchStore: NSObject, WCSessionDelegate {
             DispatchQueue.main.async { self?.completeBackgroundTasksIfReady() }
         }
         session.activate()
+    }
+
+    func acknowledgeRejection() {
+        guard storageMessage == nil, loadState() else { return }
+        if actionRejection != nil {
+            actionRejection = nil
+            return
+        }
+        var updated = state
+        updated.acknowledgeRejection()
+        persist(updated)
     }
 
     func select(_ id: UUID) {

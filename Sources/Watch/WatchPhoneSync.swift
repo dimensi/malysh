@@ -17,8 +17,12 @@ final class WatchPhoneSync {
     let store: AppStore
     private let directory: URL
     private var lastSnapshot: WatchSnapshot?
+    private let sharedAccess: (NSManagedObjectID, Persistence) -> DiaryAccess
 
-    init(store: AppStore, directory: URL? = nil) {
+    init(store: AppStore, directory: URL? = nil,
+         sharedAccess: ((NSManagedObjectID, Persistence) -> DiaryAccess)? = nil)
+    {
+        self.sharedAccess = sharedAccess ?? Self.checkSharedAccess
         self.store = store
         self.directory = directory ?? URL.applicationSupportDirectory.appending(
             path: "WatchSync",
@@ -28,8 +32,19 @@ final class WatchPhoneSync {
 
     func snapshot(refresh: Bool = false) throws -> WatchSnapshot {
         try checkReady()
+        var resolving: [UUID] = []
         let diaries = try store.visibleBabies.compactMap { baby -> WatchDiary? in
-            guard let canWrite = try access(babyID: baby.id) else { return nil }
+            let access = try access(babyID: baby.id)
+            switch access {
+            case .resolving:
+                resolving.append(baby.id)
+                return nil
+            case .unavailable:
+                return nil
+            case .readOnly, .readWrite:
+                break
+            }
+            let canWrite = access == .readWrite
             var diary = try WatchDiary(id: baby.id, name: baby.name, canWrite: canWrite,
                                        events: store.persistence.events(babyID: baby.id))
             var included = Set<UUID>()
@@ -50,9 +65,17 @@ final class WatchPhoneSync {
             }
             return diary
         }
-        let selectedID = diaries.first { $0.id == store.selectedID }?.id ?? diaries.first?.id
+        let resolvingDiaryIDs = resolving.isEmpty ? nil : Set(resolving)
+        let selectedID = if let id = store.selectedID,
+                            resolvingDiaryIDs?.contains(id) == true || diaries.contains(where: { $0.id == id })
+        {
+            id
+        } else {
+            diaries.first?.id
+        }
         if let lastSnapshot, !refresh, lastSnapshot.staleAt > .now,
-           lastSnapshot.diaries == diaries, lastSnapshot.selectedID == selectedID
+           lastSnapshot.diaries == diaries, lastSnapshot.selectedID == selectedID,
+           lastSnapshot.resolvingDiaryIDs == resolvingDiaryIDs
         {
             return lastSnapshot
         }
@@ -71,7 +94,8 @@ final class WatchPhoneSync {
             revision: stream.revision,
             generatedAt: Date(),
             selectedID: selectedID,
-            diaries: diaries
+            diaries: diaries,
+            resolvingDiaryIDs: resolvingDiaryIDs
         )
         try write(stream, to: streamURL)
         lastSnapshot = snapshot
@@ -106,14 +130,14 @@ final class WatchPhoneSync {
         guard store.visibleBabies.contains(where: { $0.id == operation.babyID }) else {
             throw WatchRejection.diaryUnavailable
         }
-        let persistence = store.persistence
-        let record = try persistence.babyObject(id: operation.babyID)
-        if record?.objectID.persistentStore == persistence.sharedStore,
-           persistence.cloudStartupError != nil, !persistence.cloudEnabled
-        {
+        switch try access(babyID: operation.babyID) {
+        case .readWrite:
+            break
+        case .readOnly, .unavailable:
+            throw WatchRejection.diaryUnavailable
+        case .resolving:
             throw Retry.storeUnavailable
         }
-        guard try access(babyID: operation.babyID) == true else { throw WatchRejection.diaryUnavailable }
         let events = try store.persistence.events(babyID: operation.babyID)
         if operation.action.createsEvent, events.contains(where: { $0.id == operation.id }) {
             return
@@ -144,19 +168,55 @@ final class WatchPhoneSync {
         return !transactions.isEmpty
     }
 
-    /// A shared store may have several shares with different permissions.
-    private func access(babyID: UUID) throws -> Bool? {
+    enum DiaryAccess {
+        case unavailable, resolving, readOnly, readWrite
+    }
+
+    private func access(babyID: UUID) throws -> DiaryAccess {
         let persistence = store.persistence
-        guard let record = try persistence.babyObject(id: babyID) else { return nil }
-        if record.objectID.persistentStore == persistence.privateStore {
-            return true
+        guard let record = try persistence.babyObject(id: babyID),
+              let persistentStore = record.objectID.persistentStore else { return .unavailable }
+        if persistentStore == persistence.privateStore {
+            return .readWrite
         }
-        // The same shared SQLite is retained when mirroring is off or fails to start.
-        guard persistence.cloudEnabled else { return nil }
-        let shares = try persistence.container.fetchShares(matching: [record.objectID])
-        guard let participant = shares[record.objectID]?.currentUserParticipant,
-              participant.acceptanceStatus == .accepted else { return nil }
-        return participant.permission == .readWrite
+        guard persistentStore == persistence.sharedStore else { return .unavailable }
+        return sharedAccess(record.objectID, persistence)
+    }
+
+    private static func checkSharedAccess(_ objectID: NSManagedObjectID, persistence: Persistence) -> DiaryAccess {
+        // The cached shared SQLite can also be open without CloudKit mirroring.
+        guard persistence.cloudEnabled else {
+            return persistence.cloudStartupError == nil ? .unavailable : .resolving
+        }
+        let container = persistence.container
+        let participant = (try? container.fetchShares(matching: [objectID]))?[objectID]?.currentUserParticipant
+        if let access = participantAccess(status: participant?.acceptanceStatus, permission: participant?.permission) {
+            return access
+        }
+        // The per-record API can verify a write even if CKShare lacks the current participant.
+        // For a local-only or temporary record, Core Data's result can't establish CloudKit permission.
+        guard !objectID.isTemporaryID, let storeURL = objectID.persistentStore?.url,
+              container.persistentStoreDescriptions.contains(where: {
+                  $0.url == storeURL && $0.cloudKitContainerOptions?.databaseScope == .shared
+              }),
+              container.canUpdateRecord(forManagedObjectWith: objectID)
+        else { return .resolving }
+        return .readWrite
+    }
+
+    static func participantAccess(
+        status: CKShare.ParticipantAcceptanceStatus?,
+        permission: CKShare.ParticipantPermission?
+    ) -> DiaryAccess? {
+        if status == .removed || permission == CKShare.ParticipantPermission.none {
+            return .unavailable
+        }
+        guard status == .accepted else { return nil }
+        switch permission {
+        case .readOnly: return .readOnly
+        case .readWrite: return .readWrite
+        default: return nil
+        }
     }
 
     private func checkReady() throws {

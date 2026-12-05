@@ -24,6 +24,19 @@ final class DomainTests: XCTestCase {
         calendar.timeZone = try XCTUnwrap(TimeZone(secondsFromGMT: 0))
         let midnight = calendar.startOfDay(for: origin)
         let now = midnight.addingTimeInterval(3600)
+        let yesterday = midnight.addingTimeInterval(-60)
+        let today = StatisticsDaySelection(day: yesterday, now: yesterday, calendar: calendar)
+        XCTAssertEqual(today.day(at: now, calendar: calendar), now)
+        let past = calendar.startOfDay(for: yesterday.addingTimeInterval(-86400))
+        let historical = StatisticsDaySelection(day: past, now: yesterday, calendar: calendar)
+        XCTAssertEqual(historical.day(at: yesterday, calendar: calendar), past)
+        XCTAssertEqual(historical.day(at: now, calendar: calendar), now)
+        var east = calendar
+        east.timeZone = try XCTUnwrap(TimeZone(secondsFromGMT: 3600))
+        XCTAssertEqual(historical.day(at: yesterday, calendar: east), yesterday)
+        let midday = yesterday.addingTimeInterval(-43200)
+        let earlier = StatisticsDaySelection(day: past, now: midday, calendar: calendar)
+        XCTAssertEqual(earlier.day(at: midday, calendar: east), past.addingTimeInterval(-3600))
         let events = [
             CareEvent(
                 babyID: babyID,
@@ -42,7 +55,8 @@ final class DomainTests: XCTestCase {
             CareEvent(babyID: babyID, kind: .diaper, start: midnight, diaperType: .mixed),
             CareEvent(babyID: babyID, kind: .bottle, start: now.addingTimeInterval(1)),
         ]
-        let stats = DailyStatistics(events: events, day: midnight, calendar: calendar, now: now)
+        let stats = DailyStatistics(events: events, day: today.day(at: now, calendar: calendar), calendar: calendar,
+                                    now: now)
         XCTAssertEqual(stats.sleepSeconds, 3000)
         XCTAssertEqual(stats.feeds, 1)
         XCTAssertEqual(stats.bottleML, 90)

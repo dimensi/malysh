@@ -1,11 +1,17 @@
 import Foundation
 
 struct WatchLocalState: Codable, Equatable, Sendable {
+    private enum RejectionSource: Codable, Equatable, Sendable {
+        case snapshot(UUID)
+        case receipt
+    }
+
     private(set) var snapshot: WatchSnapshot?
     private var retiredStreams: Set<UUID> = []
     private(set) var pending: [WatchOperation] = []
     private(set) var preferredDiaryID: UUID?
     private(set) var rejection: WatchRejection?
+    private var rejectionSource: RejectionSource?
 
     static var fileURL: URL? {
         guard let group = Bundle.main.object(forInfoDictionaryKey: "MalyshAppGroup") as? String else {
@@ -18,7 +24,14 @@ struct WatchLocalState: Codable, Equatable, Sendable {
     var selectedID: UUID? {
         guard let snapshot else { return nil }
         let candidates = [preferredDiaryID, snapshot.selectedID, snapshot.diaries.first?.id]
-        return candidates.compactMap(\.self).first { id in snapshot.diaries.contains { $0.id == id } }
+        return candidates.compactMap(\.self).first { id in
+            snapshot.resolvingDiaryIDs?.contains(id) == true || snapshot.diaries.contains { $0.id == id }
+        }
+    }
+
+    var isResolvingSelectedDiary: Bool {
+        guard let selectedID else { return false }
+        return snapshot?.resolvingDiaryIDs?.contains(selectedID) == true
     }
 
     var selectedDiary: WatchDiary? {
@@ -67,7 +80,12 @@ struct WatchLocalState: Codable, Equatable, Sendable {
         }
         _ = try operation.applying(to: diary.events)
         pending.append(operation)
+        acknowledgeRejection()
+    }
+
+    mutating func acknowledgeRejection() {
         rejection = nil
+        rejectionSource = nil
     }
 
     mutating func receive(_ snapshot: WatchSnapshot) {
@@ -79,11 +97,35 @@ struct WatchLocalState: Codable, Equatable, Sendable {
                 retiredStreams.insert(current.streamID)
             }
         }
-        if let selectedID, !snapshot.diaries.contains(where: { $0.id == selectedID }) {
+        clearRecoveredAccessNotice(with: snapshot)
+        if let diaryID = preferredDiaryID ?? selectedID,
+           snapshot.resolvingDiaryIDs?.contains(diaryID) != true,
+           !snapshot.diaries.contains(where: { $0.id == diaryID })
+        {
             preferredDiaryID = nil
-            rejection = .diaryUnavailable
+            if rejectionSource != .receipt {
+                rejection = .diaryUnavailable
+                rejectionSource = .snapshot(diaryID)
+            }
         }
         self.snapshot = snapshot
+    }
+
+    private mutating func clearRecoveredAccessNotice(with snapshot: WatchSnapshot) {
+        guard rejection == .diaryUnavailable else { return }
+        let recoveryID: UUID? = switch rejectionSource {
+        case let .snapshot(id): id
+        case .receipt: nil
+        case nil:
+            // Older state files have no source. A pending operation identifies the
+            // missing diary whose access can be restored.
+            pending.first.map(\.babyID).flatMap { id in
+                self.snapshot?.diaries.contains(where: { $0.id == id }) == false ? id : nil
+            }
+        }
+        if let recoveryID, snapshot.diaries.contains(where: { $0.id == recoveryID && $0.canWrite }) {
+            acknowledgeRejection()
+        }
     }
 
     mutating func receive(_ receipt: WatchReceipt) {
@@ -94,6 +136,7 @@ struct WatchLocalState: Codable, Equatable, Sendable {
         pending.removeFirst()
         if let rejection = receipt.rejection {
             self.rejection = rejection
+            rejectionSource = .receipt
         }
     }
 }

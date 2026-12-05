@@ -249,7 +249,7 @@ final class FeedingReminderService {
     @ObservationIgnored private var babyName: String?
     @ObservationIgnored private var events: [CareEvent] = []
     @ObservationIgnored private var hasSnapshot = false
-    @ObservationIgnored private var plan: Plan? {
+    private var plan: Plan? {
         didSet { defaults.set(plan.flatMap { try? JSONEncoder().encode($0) }, forKey: Key.plan) }
     }
 
@@ -321,6 +321,16 @@ final class FeedingReminderService {
             && (plan.delivered || (plan.channel != .liveActivity && plan.installed && plan.due <= now()))
     }
 
+    func inAppReminderDueAt(babyID: UUID?) -> Date? {
+        guard enabled, hasSnapshot, babyID == self.babyID,
+              case let .feeding(feeding) = Self.target(babyID: babyID, events: events, at: now())
+        else { return nil }
+        if let plan, plan.feeding == feeding, plan.interval == intervalMinutes {
+            return plan.delivered ? min(plan.due, now()) : plan.due
+        }
+        return deadline(for: feeding)
+    }
+
     func snooze(token: String) async {
         await flush()
         guard let plan,
@@ -384,6 +394,10 @@ final class FeedingReminderService {
         }
         guard let latest else { return .inactive(.noFeeding) }
         return .feeding(latest)
+    }
+
+    private func deadline(for feeding: Feeding) -> Date {
+        feeding.completedAt.addingTimeInterval(TimeInterval(intervalMinutes * 60))
     }
 
     private func isCurrent(_ plan: Plan) -> Bool {
@@ -457,7 +471,7 @@ final class FeedingReminderService {
         let notification = await scheduler.notificationState()
         guard revision == self.revision else { return }
         let date = now()
-        let due = feeding.completedAt.addingTimeInterval(TimeInterval(intervalMinutes * 60))
+        let due = deadline(for: feeding)
         var current = plan
         if current?.feeding != feeding || current?.interval != intervalMinutes {
             current = due > date ? Plan(feeding: feeding, interval: intervalMinutes, token: UUID().uuidString,
