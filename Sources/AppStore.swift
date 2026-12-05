@@ -501,6 +501,13 @@ final class AppStore {
         watchSnapshotDidChange?()
     }
 
+    func reloadAfterStoreChange(storeID: String?, token: NSPersistentHistoryToken?) throws {
+        guard !diaryRemovalInProgress,
+              !persistence.consumeRefreshedChange(storeID: storeID, token: token) else { return }
+        try reload()
+        persistence.acknowledgeReloadedChange(storeID: storeID, token: token)
+    }
+
     func createFirstDiary(name: String, birthDate: Date?) throws {
         guard launchState == .welcome, !diaryRemovalInProgress else { return }
         // Re-read the store before writing in case a CloudKit import just committed.
@@ -892,7 +899,7 @@ final class AppStore {
             normalized.end = normalized.start
         }
         try normalized.validate()
-        let existing = try persistence.events(babyID: normalized.babyID).first { $0.id == normalized.id }
+        let existing = try persistence.event(id: normalized.id, babyID: normalized.babyID)
         let author = try? persistence.currentEventAuthor(babyID: normalized.babyID)
         let now = Date()
         if let existing {
@@ -905,8 +912,11 @@ final class AppStore {
             normalized.lastEditedBy = nil
         }
         normalized.modifiedAt = now
-        try persistence.saveEvent(normalized, transactionAuthor: transactionAuthor)
+        let commit = try persistence.saveEvent(normalized, transactionAuthor: transactionAuthor, trackRefresh: true)
         try reload()
+        if let commit, !diaryRemovalInProgress {
+            persistence.acknowledgeRefreshedEvent(commit)
+        }
     }
 
     func authorLabel(for author: EventAuthor?, babyID: UUID) -> String {

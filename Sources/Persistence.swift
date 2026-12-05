@@ -25,6 +25,17 @@ final class Persistence {
     private(set) var isLoaded = false
     private(set) var generation = UUID()
     private var attemptedLoad = false
+    private var storeHistory: [String: StoreHistory] = [:]
+
+    private struct StoreHistory {
+        var token: NSPersistentHistoryToken?
+        var refreshedContexts: Set<String> = []
+    }
+
+    struct EventCommit {
+        fileprivate let storeID: String
+        fileprivate let contextName: String
+    }
 
     enum Failure: LocalizedError {
         case missingModel, notLoaded, missingBaby, missingStore, cloudDisabled, diaryChanged
@@ -166,7 +177,13 @@ final class Persistence {
         if let error = result.error {
             throw error
         }
-        guard container.persistentStoreCoordinator.persistentStores.count == 2 else { throw Failure.missingStore }
+        let coordinator = container.persistentStoreCoordinator
+        guard coordinator.persistentStores.count == 2 else { throw Failure.missingStore }
+        if !inMemory {
+            storeHistory = Dictionary(uniqueKeysWithValues: coordinator.persistentStores.map { store in
+                (store.identifier, StoreHistory(token: coordinator.currentPersistentHistoryToken(fromStores: [store])))
+            })
+        }
         self.cloudEnabled = cloudEnabled
         generation = UUID()
         isLoaded = true
@@ -174,6 +191,7 @@ final class Persistence {
 
     private func detachStores() throws {
         isLoaded = false
+        storeHistory.removeAll()
         try autoreleasepool {
             guard let activeContainer else { return }
             activeContainer.viewContext.reset()
@@ -259,6 +277,15 @@ final class Persistence {
 
     func events(babyID: UUID) throws -> [CareEvent] {
         try eventRecords(babyID: babyID).map { try decode($0) }
+    }
+
+    func event(id: UUID, babyID: UUID) throws -> CareEvent? {
+        try objects(
+            entity: "EventRecord",
+            predicate: NSPredicate(format: "id == %@ AND babyID == %@", id as NSUUID, babyID as NSUUID),
+            sort: "start",
+            limit: 1
+        ).first.map { try decode($0) }
     }
 
     /// For display only. The original payload is still used for mutations and export.
@@ -448,16 +475,31 @@ final class Persistence {
         return merged.parentProfiles
     }
 
-    func saveEvent(_ event: CareEvent, transactionAuthor: String? = nil) throws {
+    @discardableResult
+    func saveEvent(_ event: CareEvent, transactionAuthor: String? = nil,
+                   trackRefresh: Bool = false) throws -> EventCommit?
+    {
         guard isLoaded else { throw Failure.notLoaded }
         let context = container.viewContext
         let previousAuthor = context.transactionAuthor
+        let previousName = context.name
+        let contextName = trackRefresh && !inMemory ? UUID().uuidString : nil
+        if let contextName {
+            context.name = contextName
+        }
         if let transactionAuthor {
             context.transactionAuthor = transactionAuthor
         }
-        defer { context.transactionAuthor = previousAuthor }
+        defer {
+            context.transactionAuthor = previousAuthor
+            context.name = previousName
+        }
+        var commit: EventCommit?
         try transaction {
             guard let baby = try babyObject(id: event.babyID) else { throw Failure.missingBaby }
+            if let contextName, let store = baby.objectID.persistentStore {
+                commit = EventCommit(storeID: store.identifier, contextName: contextName)
+            }
             let existing = try objects(
                 entity: "EventRecord",
                 predicate: NSPredicate(format: "id == %@", event.id as NSUUID)
@@ -473,6 +515,48 @@ final class Persistence {
             try object.setValue(JSONEncoder().encode(event), forKey: "payload")
             object.setValue(baby, forKey: "baby")
         }
+        return commit
+    }
+
+    func acknowledgeRefreshedEvent(_ commit: EventCommit) {
+        storeHistory[commit.storeID]?.refreshedContexts.insert(commit.contextName)
+    }
+
+    func consumeRefreshedChange(storeID: String?, token: NSPersistentHistoryToken?) -> Bool {
+        guard let storeID, let token, var history = storeHistory[storeID] else { return false }
+        if token == history.token {
+            return true
+        }
+        guard !history.refreshedContexts.isEmpty,
+              let store = container.persistentStoreCoordinator.persistentStores
+                  .first(where: { $0.identifier == storeID })
+        else { return false }
+
+        let request = NSPersistentHistoryChangeRequest.fetchHistory(after: history.token)
+        request.affectedStores = [store]
+        request.resultType = .transactionsOnly
+        guard let result = try? container.viewContext.execute(request) as? NSPersistentHistoryResult,
+              let transactions = result.result as? [NSPersistentHistoryTransaction],
+              let end = transactions.first(where: { $0.token == token })
+        else { return false }
+
+        // A notice can cover multiple saves. Any unacknowledged write still needs a reload.
+        let covered = transactions.filter { $0.transactionNumber <= end.transactionNumber }
+        let contexts = covered.compactMap(\.contextName)
+        guard contexts.count == covered.count, history.refreshedContexts.isSuperset(of: contexts) else { return false }
+        history.refreshedContexts.subtract(contexts)
+        history.token = token
+        storeHistory[storeID] = history
+        return true
+    }
+
+    func acknowledgeReloadedChange(storeID: String?, token: NSPersistentHistoryToken?) {
+        guard let storeID, var history = storeHistory[storeID] else { return }
+        if let token {
+            history.token = token
+        }
+        history.refreshedContexts.removeAll()
+        storeHistory[storeID] = history
     }
 
     func deleteBabyAndEvents(ids: Set<UUID>) throws {
@@ -584,10 +668,13 @@ final class Persistence {
         try objects(entity: "BabyRecord", predicate: NSPredicate(format: "id == %@", id as NSUUID)).first
     }
 
-    private func objects(entity: String, predicate: NSPredicate?, sort: String? = nil) throws -> [NSManagedObject] {
+    private func objects(entity: String, predicate: NSPredicate?, sort: String? = nil, limit: Int = 0) throws
+        -> [NSManagedObject]
+    {
         guard isLoaded else { throw Failure.notLoaded }
         let request = NSFetchRequest<NSManagedObject>(entityName: entity)
         request.predicate = predicate
+        request.fetchLimit = limit
         if let sort {
             request.sortDescriptors = [NSSortDescriptor(key: sort, ascending: true)]
         }
