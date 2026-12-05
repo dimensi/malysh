@@ -123,8 +123,7 @@ struct EventRow: View {
 
     private var recency: String? {
         guard let referenceDate, !event.isActive else { return nil }
-        let end = intervalEnd
-        let date = end ?? event.start
+        let date = intervalEnd ?? event.start
         let elapsed = referenceDate.timeIntervalSince(date)
         guard elapsed >= 0 else { return nil }
 
@@ -140,9 +139,6 @@ struct EventRow: View {
         }
 
         let age = ago.replacingOccurrences(of: " ", with: "\u{00A0}")
-        if end != nil, event.kind != .sleep {
-            return "Завершено \(age)"
-        }
         return age.prefix(1).uppercased() + age.dropFirst()
     }
 }
