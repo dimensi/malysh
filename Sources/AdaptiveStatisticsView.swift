@@ -213,7 +213,8 @@ private struct StatisticsRhythm: View {
     }
 
     private var chart: some View {
-        Chart {
+        let hasSelectedSleep = events.contains { $0.id == selectedID && $0.event.kind == .sleep }
+        return Chart {
             if let currentTime {
                 RectangleMark(xStart: .value("Сейчас", currentTime), xEnd: .value("Конец дня", day.end))
                     .foregroundStyle(AppDesign.Palette.secondaryText.opacity(0.12))
@@ -227,8 +228,8 @@ private struct StatisticsRhythm: View {
                         xEnd: .value("Конец", item.end),
                         y: .value("Событие", lane)
                     )
-                    .lineStyle(StrokeStyle(lineWidth: item.id == selectedID ? 12 : 8, lineCap: .round))
-                    .foregroundStyle(item.chartColor)
+                    .lineStyle(StrokeStyle(lineWidth: 8, lineCap: .butt))
+                    .foregroundStyle(item.chartColor.opacity(hasSelectedSleep && item.id != selectedID ? 0.6 : 1))
                 } else {
                     PointMark(x: .value("Время", item.start), y: .value("Событие", lane))
                         .foregroundStyle(item.chartColor)
