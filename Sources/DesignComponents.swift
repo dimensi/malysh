@@ -26,14 +26,19 @@ struct ActionTile: View {
 }
 
 struct EventRow: View {
+    @Environment(\.calendar) private var calendar
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.locale) private var locale
+    @Environment(\.timeZone) private var timeZone
     let event: CareEvent
     let authorLabel: String?
+    let referenceDate: Date?
     let action: () -> Void
 
-    init(event: CareEvent, authorLabel: String? = nil, action: @escaping () -> Void) {
+    init(event: CareEvent, authorLabel: String? = nil, referenceDate: Date? = nil, action: @escaping () -> Void) {
         self.event = event
         self.authorLabel = authorLabel
+        self.referenceDate = referenceDate
         self.action = action
     }
 
@@ -43,15 +48,8 @@ struct EventRow: View {
                 if dynamicTypeSize.isAccessibilitySize {
                     VStack(alignment: .leading, spacing: AppDesign.Spacing.group) {
                         Label(event.kind.label, systemImage: event.kind.symbol).font(AppDesign.Typography.itemTitle)
-                        Text(event.detail).font(AppDesign.Typography.detail).foregroundStyle(.secondary)
-                        Text(event.start, format: .dateTime.hour().minute())
-                            .font(AppDesign.Typography.detail).monospacedDigit()
-                        if !event.note.isEmpty {
-                            Text(event.note).font(AppDesign.Typography.note).foregroundStyle(.secondary)
-                        }
-                        if let authorLabel, !authorLabel.isEmpty {
-                            Text(authorLabel).font(AppDesign.Typography.note).foregroundStyle(.secondary)
-                        }
+                        eventDetails
+                        eventTiming
                     }.frame(maxWidth: .infinity, alignment: .leading)
                 } else {
                     HStack(alignment: .center, spacing: AppDesign.Spacing.row) {
@@ -61,22 +59,90 @@ struct EventRow: View {
                             .accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
                             Text(event.kind.label).font(AppDesign.Typography.itemTitle)
-                            Text(event.detail).font(AppDesign.Typography.detail).foregroundStyle(.secondary)
-                            if !event.note.isEmpty {
-                                Text(event.note).font(AppDesign.Typography.note).foregroundStyle(.secondary)
-                            }
-                            if let authorLabel, !authorLabel.isEmpty {
-                                Text(authorLabel).font(AppDesign.Typography.note).foregroundStyle(.secondary)
-                            }
+                            eventDetails
                         }
-                        Spacer(minLength: AppDesign.Spacing.related)
-                        Text(event.start, format: .dateTime.hour().minute())
-                            .font(AppDesign.Typography.detail).monospacedDigit()
-                    }.frame(minHeight: 56).foregroundStyle(AppDesign.Palette.primaryText).contentShape(Rectangle())
+                        .frame(maxWidth: .infinity, alignment: .leading)
+
+                        VStack(alignment: .trailing, spacing: AppDesign.Spacing.related) {
+                            eventTiming
+                        }
+                        .multilineTextAlignment(.trailing)
+                    }.frame(maxWidth: .infinity, minHeight: 56, alignment: .leading)
                 }
             }.foregroundStyle(AppDesign.Palette.primaryText).contentShape(Rectangle())
         }
         .buttonStyle(.plain).accessibilityIdentifier("event.\(event.id.uuidString)")
         .accessibilityElement(children: .combine).accessibilityHint("Открыть запись")
+    }
+
+    @ViewBuilder
+    private var eventDetails: some View {
+        Text(event.detail).font(AppDesign.Typography.detail).foregroundStyle(.secondary)
+        if !event.note.isEmpty {
+            Text(event.note).font(AppDesign.Typography.note).foregroundStyle(.secondary)
+        }
+        if let authorLabel, !authorLabel.isEmpty {
+            Text(authorLabel).font(AppDesign.Typography.note).foregroundStyle(.secondary)
+        }
+    }
+
+    @ViewBuilder
+    private var eventTiming: some View {
+        let timing = timingLabel
+        Text(timing.visible)
+            .font(AppDesign.Typography.detail).monospacedDigit()
+            .accessibilityLabel(Text(timing.spoken))
+        if let recency {
+            Text(recency).font(AppDesign.Typography.detail).foregroundStyle(.secondary)
+        }
+    }
+
+    private var intervalEnd: Date? {
+        guard let end = event.end else { return nil }
+        return end > event.start || event.kind == .sleep || event.kind == .breast ? end : nil
+    }
+
+    private var timingLabel: (visible: String, spoken: String) {
+        let crossesMidnight = intervalEnd.map { !calendar.isDate(event.start, inSameDayAs: $0) } ?? false
+        let includesDay = crossesMidnight ||
+            (referenceDate.map { !calendar.isDate(event.start, inSameDayAs: $0) } ?? false)
+        let format = Date.FormatStyle(locale: locale, calendar: calendar, timeZone: timeZone).hour().minute()
+        let start = event.start.formatted(includesDay ? format.day().month(.abbreviated) : format)
+            .replacingOccurrences(of: " ", with: "\u{00A0}")
+
+        if let end = intervalEnd {
+            let endTime = end.formatted(crossesMidnight ? format.day().month(.abbreviated) : format)
+                .replacingOccurrences(of: " ", with: "\u{00A0}")
+            return ("\(start)\u{00A0}– \(endTime)", "Начало \(start), окончание \(endTime)")
+        }
+        if event.isActive {
+            return ("С \(start)", "Начало \(start)")
+        }
+        return (start, "Время события \(start)")
+    }
+
+    private var recency: String? {
+        guard let referenceDate, !event.isActive else { return nil }
+        let end = intervalEnd
+        let date = end ?? event.start
+        let elapsed = referenceDate.timeIntervalSince(date)
+        guard elapsed >= 0 else { return nil }
+
+        let ago: String
+        if elapsed < 60 {
+            ago = "только что"
+        } else if elapsed < 24 * 60 * 60 {
+            ago = "\(durationText(elapsed)) назад"
+        } else {
+            let formatter = RelativeDateTimeFormatter()
+            formatter.locale = locale
+            ago = formatter.localizedString(for: date, relativeTo: referenceDate)
+        }
+
+        let age = ago.replacingOccurrences(of: " ", with: "\u{00A0}")
+        if end != nil, event.kind != .sleep {
+            return "Завершено \(age)"
+        }
+        return age.prefix(1).uppercased() + age.dropFirst()
     }
 }
