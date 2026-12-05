@@ -4,11 +4,12 @@ struct DiaryAdaptiveLayout<Content: View>: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @ScaledMetric(relativeTo: .body) private var minimumPaneWidth = 300.0
 
+    var paneInset: CGFloat = 0
     @ViewBuilder let content: (Bool) -> Content
 
     var body: some View {
         GeometryReader { geometry in
-            let fits = geometry.size.width >= minimumPaneWidth * 2 + AppDesign.Spacing.row
+            let fits = geometry.size.width >= 2 * (minimumPaneWidth + paneInset) + AppDesign.Spacing.row
             content(fits && !dynamicTypeSize.isAccessibilitySize)
         }
     }

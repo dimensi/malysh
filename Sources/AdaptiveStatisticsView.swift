@@ -81,7 +81,7 @@ struct AdaptiveStatisticsView: View {
             selectedID: $selectedEventID
         )
 
-        return DiaryAdaptiveLayout { isExpanded in
+        return DiaryAdaptiveLayout(paneInset: AppDesign.Spacing.contentInset) { isExpanded in
             DiaryPanes(isExpanded: isExpanded) {
                 List {
                     Section {
@@ -297,7 +297,7 @@ private struct StatisticsRhythm: View {
             } else {
                 Text(item.start, style: .time)
             }
-            Text(event.detail)
+            Text(displayedDetail(item))
             if !event.note.isEmpty {
                 Text(event.note).foregroundStyle(.secondary)
             }
@@ -316,7 +316,7 @@ private struct StatisticsRhythm: View {
         return layout {
             Text(item.start, style: .time).monospacedDigit()
             Text(event.kind.label).frame(maxWidth: .infinity, alignment: .leading)
-            Text(event.detail).foregroundStyle(.secondary)
+            Text(displayedDetail(item)).foregroundStyle(.secondary)
         }
         .font(AppDesign.Typography.detail)
         .frame(minHeight: AppDesign.Metrics.minimumTouch)
@@ -329,6 +329,11 @@ private struct StatisticsRhythm: View {
             : nil
         let note = item.event.note.isEmpty ? nil : item.event.note
         return [end, note].compactMap(\.self).joined(separator: ". ")
+    }
+
+    private func displayedDetail(_ item: RhythmEvent) -> String {
+        guard item.event.kind == .sleep, !item.event.isActive || currentTime == nil else { return item.event.detail }
+        return sleepDurationText(from: item.start, to: item.end)
     }
 
     private func lane(for kind: EventKind) -> Double {
