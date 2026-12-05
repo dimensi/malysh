@@ -345,7 +345,8 @@ struct PhotoGalleryView: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var photos: [BabyPhoto] = []
     @State private var loadError: String?
-    @State private var selected: BabyPhoto?
+    @State private var selectedID: UUID?
+    @State private var showingViewer = false
     @State private var adding = false
     @State private var recoveryPhoto: BabyPhoto?
     @State private var recoveryItem: PhotosPickerItem?
@@ -357,8 +358,106 @@ struct PhotoGalleryView: View {
         Array(Set(photos.map { Calendar.current.startOfDay(for: $0.capturedAt) })).sorted(by: >)
     }
 
+    private var selectedPhoto: BabyPhoto? {
+        guard loadError == nil else { return nil }
+        return photos.first { $0.id == selectedID } ?? photos.first
+    }
+
     var body: some View {
-        ScrollView {
+        DiaryAdaptiveLayout { isExpanded in
+            let showsPreview = isExpanded && selectedPhoto != nil
+            DiaryPanes(isExpanded: showsPreview) {
+                thumbnails(showsPreview: showsPreview)
+            } detail: {
+                if let photo = selectedPhoto {
+                    preview(photo)
+                }
+            }
+            .onChange(of: showsPreview, initial: true) { _, visible in
+                if visible, selectedID == nil {
+                    selectedID = selectedPhoto?.id
+                }
+            }
+        }
+        .background(AppDesign.Palette.groupedBackground)
+        .navigationTitle("Фотографии малыша")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if isPresentedModally {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Готово") { dismiss() }.accessibilityIdentifier("photo.gallery.close")
+                }
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                PhotoAddButton(store: store, isPresenting: $adding, onDismiss: presentationDidDismiss)
+            }
+        }
+        .photosPicker(isPresented: $recoveryPicker, selection: $recoveryItem, matching: .images,
+                      preferredItemEncoding: .current)
+        .onChange(of: recoveryItem) { _, item in
+            guard let item, let photo = recoveryPhoto else { return }
+            guard let identifier = item.itemIdentifier else {
+                store.photoGallery.errorMessage = "Не удалось определить снимок в Фото. Выберите его снова."
+                return
+            }
+            Task {
+                await store.photoGallery.reconcilePending(photo.id, existingAssetIdentifier: identifier)
+                recoveryPhoto = nil; recoveryItem = nil
+            }
+        }
+        .onAppear { reload() }
+        .onChange(of: store.photoGallery.revision) { reload() }
+        .onChange(of: store.selectedID) {
+            selectedID = nil
+            showingViewer = false
+            adding = false
+            dismiss()
+        }
+        .onChange(of: adding) { _, presenting in
+            if presenting {
+                isPresenting = true
+            }
+        }
+        .onChange(of: recoveryPicker) { _, presenting in
+            if !presenting {
+                presentationDidDismiss()
+            }
+        }
+        .onChange(of: isPresenting) { _, presenting in
+            if !presenting {
+                recoveryPhoto = nil
+                recoveryPicker = false
+                adding = false
+                sharing = false
+                showingViewer = false
+            }
+        }
+        .sheet(isPresented: $sharing, onDismiss: {
+            cleanupShare()
+            presentationDidDismiss()
+        }) {
+            if let sharedFile {
+                PhotoShareSheet(url: sharedFile)
+            }
+        }
+        .fullScreenCover(isPresented: $showingViewer, onDismiss: presentationDidDismiss) {
+            PhotoViewer(store: store, selection: $selectedID)
+        }
+        .alert("Не удалось выполнить действие", isPresented: Binding(
+            get: { store.photoGallery.errorMessage != nil },
+            set: {
+                if !$0 {
+                    store.photoGallery.errorMessage = nil
+                }
+            }
+        )) {
+            Button("Понятно", role: .cancel) { store.photoGallery.errorMessage = nil }
+        } message: { Text(store.photoGallery.errorMessage ?? "") }
+    }
+
+    private func thumbnails(showsPreview: Bool) -> some View {
+        let highlightedID = showsPreview ? selectedPhoto?.id : selectedID
+        return ScrollView {
             VStack(alignment: .leading, spacing: AppDesign.Spacing.section) {
                 if store.photoGallery.isBusy {
                     ProgressView("Сохраняем фотографии…").accessibilityIdentifier("photo.loading")
@@ -387,9 +486,14 @@ struct PhotoGalleryView: View {
                                 ForEach(photos
                                     .filter { Calendar.current.isDate($0.capturedAt, inSameDayAs: date) })
                                 { photo in
+                                    let isSelected = photo.id == highlightedID
+                                    let shape = RoundedRectangle(cornerRadius: 12)
                                     Button {
-                                        isPresenting = true
-                                        selected = photo
+                                        if showsPreview {
+                                            selectedID = photo.id
+                                        } else {
+                                            openViewer(photo)
+                                        }
                                     } label: {
                                         PhotoImage(gallery: store.photoGallery, photo: photo, thumbnail: true)
                                             .frame(height: 120).frame(maxWidth: .infinity).clipped()
@@ -399,7 +503,13 @@ struct PhotoGalleryView: View {
                                                         .background(.regularMaterial, in: Circle()).padding(4)
                                                 }
                                             }
-                                            .clipShape(RoundedRectangle(cornerRadius: 12))
+                                            .clipShape(shape)
+                                            .overlay {
+                                                if isSelected {
+                                                    shape.strokeBorder(AppDesign.Palette.accent, lineWidth: 3)
+                                                        .allowsHitTesting(false)
+                                                }
+                                            }
                                     }
                                     .buttonStyle(.plain)
                                     .contextMenu {
@@ -426,6 +536,7 @@ struct PhotoGalleryView: View {
                                     .accessibilityLabel(
                                         "Фотография, \(photo.capturedAt.formatted(date: .long, time: .shortened))"
                                     )
+                                    .accessibilityAddTraits(isSelected ? .isSelected : [])
                                     .accessibilityIdentifier("photo.grid.\(photo.id)")
                                 }
                             }
@@ -456,75 +567,59 @@ struct PhotoGalleryView: View {
                 }
             }.padding(AppDesign.Spacing.contentInset)
         }
-        .background(AppDesign.Palette.groupedBackground)
-        .navigationTitle("Фотографии малыша")
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            if isPresentedModally {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Готово") { dismiss() }.accessibilityIdentifier("photo.gallery.close")
+    }
+
+    private func preview(_ photo: BabyPhoto) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: AppDesign.Spacing.row) {
+                Text(photo.capturedAt, format: .dateTime.day().month(.wide).year().hour().minute())
+                    .font(.headline)
+                    .accessibilityAddTraits(.isHeader)
+                PhotoImage(gallery: store.photoGallery, photo: photo, thumbnail: false)
+                    .frame(maxWidth: .infinity)
+                    .containerRelativeFrame(.vertical) { height, _ in height * 0.6 }
+                    .background(AppDesign.Palette.cardBackground,
+                                in: RoundedRectangle(cornerRadius: AppDesign.Radius.card))
+                    .clipShape(RoundedRectangle(cornerRadius: AppDesign.Radius.card))
+                    .accessibilityIdentifier("photo.preview.\(photo.id)")
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: AppDesign.Spacing.group) {
+                        previewActions(photo)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                    VStack(alignment: .leading, spacing: AppDesign.Spacing.group) {
+                        previewActions(photo)
+                    }
                 }
             }
-            ToolbarItem(placement: .topBarTrailing) {
-                PhotoAddButton(store: store, isPresenting: $adding, onDismiss: presentationDidDismiss)
-            }
+            .padding(AppDesign.Spacing.contentInset)
         }
-        .photosPicker(isPresented: $recoveryPicker, selection: $recoveryItem, matching: .images,
-                      preferredItemEncoding: .current)
-        .onChange(of: recoveryItem) { _, item in
-            guard let item, let photo = recoveryPhoto else { return }
-            guard let identifier = item.itemIdentifier else {
-                store.photoGallery.errorMessage = "Не удалось определить снимок в Фото. Выберите его снова."
-                return
-            }
-            Task {
-                await store.photoGallery.reconcilePending(photo.id, existingAssetIdentifier: identifier)
-                recoveryPhoto = nil; recoveryItem = nil
-            }
+    }
+
+    @ViewBuilder
+    private func previewActions(_ photo: BabyPhoto) -> some View {
+        Button {
+            openViewer(photo)
+        } label: {
+            Label("На весь экран", systemImage: "arrow.up.left.and.arrow.down.right")
+                .frame(minHeight: AppDesign.Metrics.minimumTouch)
         }
-        .onAppear { reload() }
-        .onChange(of: store.photoGallery.revision) { reload() }
-        .onChange(of: store.selectedID) { selected = nil; adding = false; dismiss() }
-        .onChange(of: adding) { _, presenting in
-            if presenting {
-                isPresenting = true
-            }
+        .buttonStyle(.bordered)
+        .accessibilityIdentifier("photo.preview.fullscreen")
+        Button {
+            share(photo)
+        } label: {
+            Label("Поделиться", systemImage: "square.and.arrow.up")
+                .frame(minHeight: AppDesign.Metrics.minimumTouch)
         }
-        .onChange(of: recoveryPicker) { _, presenting in
-            if !presenting {
-                presentationDidDismiss()
-            }
-        }
-        .onChange(of: isPresenting) { _, presenting in
-            if !presenting {
-                recoveryPhoto = nil
-                recoveryPicker = false
-                adding = false
-                sharing = false
-                selected = nil
-            }
-        }
-        .sheet(isPresented: $sharing, onDismiss: {
-            cleanupShare()
-            presentationDidDismiss()
-        }) {
-            if let sharedFile {
-                PhotoShareSheet(url: sharedFile)
-            }
-        }
-        .fullScreenCover(item: $selected, onDismiss: presentationDidDismiss) { photo in
-            PhotoViewer(store: store, initialID: photo.id)
-        }
-        .alert("Не удалось выполнить действие", isPresented: Binding(
-            get: { store.photoGallery.errorMessage != nil },
-            set: {
-                if !$0 {
-                    store.photoGallery.errorMessage = nil
-                }
-            }
-        )) {
-            Button("Понятно", role: .cancel) { store.photoGallery.errorMessage = nil }
-        } message: { Text(store.photoGallery.errorMessage ?? "") }
+        .buttonStyle(.bordered)
+        .accessibilityIdentifier("photo.preview.share")
+    }
+
+    private func openViewer(_ photo: BabyPhoto) {
+        selectedID = photo.id
+        isPresenting = true
+        showingViewer = true
     }
 
     private func perform(_ action: () throws -> Void) {
@@ -532,7 +627,7 @@ struct PhotoGalleryView: View {
     }
 
     private func presentationDidDismiss() {
-        guard selected == nil, !sharing, !recoveryPicker, !adding else { return }
+        guard !showingViewer, !sharing, !recoveryPicker, !adding else { return }
         isPresenting = false
         onDismiss()
     }
@@ -569,6 +664,9 @@ struct PhotoGalleryView: View {
         guard let id = store.baby?.id else { photos = []; return }
         do {
             photos = try store.photoGallery.photos(babyID: id)
+            if let selectedID, !photos.contains(where: { $0.id == selectedID }) {
+                self.selectedID = photos.first?.id
+            }
             loadError = nil
         } catch { loadError = "Попробуйте открыть галерею снова." }
     }
@@ -590,14 +688,9 @@ private struct PhotoImage: View {
 private struct PhotoViewer: View {
     let store: AppStore
     @Environment(\.dismiss) private var dismiss
-    @State private var selection: UUID?
+    @Binding var selection: UUID?
     @State private var sharedFile: URL?
     @State private var errorMessage: String?
-
-    init(store: AppStore, initialID: UUID) {
-        self.store = store
-        _selection = State(initialValue: initialID)
-    }
 
     private var photos: [BabyPhoto] {
         _ = store.photoGallery.revision

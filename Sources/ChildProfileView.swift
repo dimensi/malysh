@@ -1,4 +1,3 @@
-import Charts
 import SwiftUI
 
 struct ChildProfileView: View {
@@ -422,12 +421,55 @@ private struct MeasurementHistoryView: View {
     let type: MeasurementType
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Binding var editing: MeasurementPresentation?
+    @State private var selectedID: UUID?
     private var records: [ChildMeasurement] {
         store.measurements.filter { $0.type == type }.sorted(by: ChildMeasurement.newestFirst)
     }
 
     var body: some View {
+        let records = records
+        DiaryAdaptiveLayout { isExpanded in
+            let showsChart = isExpanded && !records.isEmpty
+            let selected = records.first { $0.id == selectedID } ?? (isExpanded ? records.first : nil)
+            ScrollViewReader { scrollProxy in
+                DiaryPanes(isExpanded: showsChart) {
+                    history(records, selectedID: selected?.id, isExpanded: isExpanded)
+                } detail: {
+                    details(records, selected: selected) { id in
+                        selectedID = id
+                        scrollProxy.scrollTo(id, anchor: .center)
+                    }
+                }
+            }
+            .onChange(of: showsChart, initial: true) { _, visible in
+                if visible, selectedID == nil {
+                    selectedID = selected?.id
+                }
+            }
+            .toolbar {
+                if !isExpanded {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button(action: addMeasurement) { Image(systemName: "plus") }
+                            .accessibilityLabel("Добавить измерение").accessibilityIdentifier("measurement.add")
+                    }
+                }
+            }
+        }
+        .navigationTitle(type.label)
+        .onChange(of: records.map(\.id)) { _, ids in
+            if let selectedID, !ids.contains(selectedID) {
+                self.selectedID = nil
+            }
+        }
+    }
+
+    private func history(_ records: [ChildMeasurement], selectedID: UUID?, isExpanded: Bool) -> some View {
         List {
+            if isExpanded {
+                Button("Добавить измерение", systemImage: "plus", action: addMeasurement)
+                    .frame(minHeight: AppDesign.Metrics.minimumTouch)
+                    .accessibilityIdentifier("measurement.add")
+            }
             if records.isEmpty {
                 ContentUnavailableView(
                     "Пока нет измерений",
@@ -435,53 +477,102 @@ private struct MeasurementHistoryView: View {
                     description: Text("Добавьте первое измерение. Оно сохранится в дневнике ребёнка.")
                 )
             } else {
-                Section {
-                    Chart(records.sorted { $0.measuredAt < $1.measuredAt }) { record in
-                        LineMark(x: .value("Дата", record.measuredAt), y: .value(type.unit, record.value))
-                        PointMark(x: .value("Дата", record.measuredAt), y: .value(type.unit, record.value))
-                    }
-                    .foregroundStyle(AppDesign.Palette.accent)
-                    .frame(height: dynamicTypeSize.isAccessibilitySize ? 280 : 200)
-                    .padding(.vertical, AppDesign.Spacing.row)
-                    .accessibilityLabel("\(type.label), \(type.unit). График ваших измерений")
-                } header: { Text("\(type.label), \(type.unit)") }
+                if !isExpanded {
+                    Section {
+                        MeasurementChart(type: type, records: records, selectedID: selectedID)
+                            .frame(height: dynamicTypeSize.isAccessibilitySize ? 280 : 200)
+                            .padding(.vertical, AppDesign.Spacing.row)
+                    } header: { Text("\(type.label), \(type.unit)") }
+                }
                 Section("История измерений") {
                     ForEach(records) { record in
-                        Button { editing = MeasurementPresentation(measurement: record, isNew: false) } label: {
-                            VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
-                                Text(measurementValue(record)).font(.headline)
-                                Text(record.measuredAt.formatted(date: .abbreviated, time: .shortened))
-                                    .font(AppDesign.Typography.detail).foregroundStyle(.secondary)
-                                if let note = record.note,
-                                   !note.isEmpty
-                                {
-                                    Text(note).font(AppDesign.Typography.detail)
-                                }
-                            }.foregroundStyle(AppDesign.Palette.primaryText)
-                        }
-                        .accessibilityIdentifier("measurement.row.\(record.id)")
-                        .swipeActions {
-                            Button("Удалить", role: .destructive) {
-                                store.perform { try store.deleteMeasurement(id: record.id) }
-                            }
-                        }
+                        measurementRow(record, isSelected: record.id == selectedID, isExpanded: isExpanded)
+                            .id(record.id)
                     }
                 }
             }
         }
-        .navigationTitle(type.label)
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Button {
-                    guard let baby = store.baby else { return }
-                    editing = MeasurementPresentation(
-                        measurement: ChildMeasurement(babyID: baby.id, type: type, value: 0),
-                        isNew: true
-                    )
-                } label: { Image(systemName: "plus") }
-                    .accessibilityLabel("Добавить измерение").accessibilityIdentifier("measurement.add")
+    }
+
+    private func measurementRow(_ record: ChildMeasurement, isSelected: Bool, isExpanded: Bool) -> some View {
+        Button {
+            selectedID = record.id
+            if !isExpanded {
+                edit(record)
+            }
+        } label: {
+            HStack(spacing: AppDesign.Spacing.row) {
+                VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
+                    Text(measurementValue(record)).font(.headline)
+                    Text(record.measuredAt.formatted(date: .abbreviated, time: .shortened))
+                        .font(AppDesign.Typography.detail).foregroundStyle(.secondary)
+                    if let note = record.note, !note.isEmpty {
+                        Text(note).font(AppDesign.Typography.detail)
+                    }
+                }
+                Spacer(minLength: 0)
+                if isSelected {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundStyle(AppDesign.Palette.accent)
+                        .accessibilityHidden(true)
+                }
+            }
+            .foregroundStyle(AppDesign.Palette.primaryText)
+            .contentShape(Rectangle())
+        }
+        .accessibilityIdentifier("measurement.row.\(record.id)")
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .swipeActions {
+            Button("Удалить", role: .destructive) {
+                store.perform { try store.deleteMeasurement(id: record.id) }
             }
         }
+    }
+
+    private func details(_ records: [ChildMeasurement], selected: ChildMeasurement?, select: @escaping (UUID) -> Void)
+        -> some View
+    {
+        ScrollView {
+            VStack(alignment: .leading, spacing: AppDesign.Spacing.section) {
+                VStack(alignment: .leading, spacing: AppDesign.Spacing.row) {
+                    Text("График измерений").font(.headline).accessibilityAddTraits(.isHeader)
+                    MeasurementChart(type: type, records: records, selectedID: selected?.id, select: select)
+                        .frame(height: 240)
+                }
+                .diaryCard(color: AppDesign.Palette.cardBackground)
+                if let selected {
+                    VStack(alignment: .leading, spacing: AppDesign.Spacing.group) {
+                        Text(measurementValue(selected)).font(.title2.bold())
+                        Text(selected.measuredAt, format: .dateTime.day().month(.wide).year().hour().minute())
+                            .font(AppDesign.Typography.detail)
+                            .foregroundStyle(AppDesign.Palette.secondaryText)
+                        Button {
+                            edit(selected)
+                        } label: {
+                            Label("Изменить", systemImage: "pencil")
+                                .frame(minHeight: AppDesign.Metrics.minimumTouch)
+                        }
+                        .accessibilityIdentifier("measurement.selection.edit")
+                    }
+                    .diaryCard(color: AppDesign.Palette.cardBackground)
+                    .accessibilityIdentifier("measurement.selection")
+                }
+            }
+            .padding(AppDesign.Spacing.contentInset)
+        }
+        .background(AppDesign.Palette.groupedBackground)
+    }
+
+    private func addMeasurement() {
+        guard let baby = store.baby else { return }
+        editing = MeasurementPresentation(
+            measurement: ChildMeasurement(babyID: baby.id, type: type, value: 0),
+            isNew: true
+        )
+    }
+
+    private func edit(_ record: ChildMeasurement) {
+        editing = MeasurementPresentation(measurement: record, isNew: false)
     }
 }
 
