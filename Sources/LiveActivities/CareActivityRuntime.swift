@@ -40,10 +40,13 @@ final class CareActivityRuntime {
                 if notice.name == .malyshSharingChanged {
                     guard store.cloudMirroringEnabled else { return }
                     store.syncStatus = "Доступ к дневнику изменён · ожидаем обновление iCloud"
-                } else if notice.sender.object !== store.persistence.container.persistentStoreCoordinator {
-                    return
+                    store.perform { try store.reload() }
+                } else if notice.sender.object === store.persistence.container.persistentStoreCoordinator {
+                    store.perform { try store.reloadAfterStoreChange(
+                        storeID: notice.sender.storeID,
+                        token: notice.sender.token
+                    ) }
                 }
-                store.perform { try store.reload() }
             }
             .store(in: &subscriptions)
         NotificationCenter.default.publisher(for: NSPersistentCloudKitContainer.eventChangedNotification)
@@ -241,8 +244,12 @@ final class CareActivityRuntime {
 /// Queued notifications must not keep the previous Core Data stack alive.
 private struct NotificationSender {
     weak var object: AnyObject?
+    let storeID: String?
+    let token: NSPersistentHistoryToken?
 
     init(_ notification: Notification) {
         object = notification.object as AnyObject?
+        storeID = notification.userInfo?[NSStoreUUIDKey] as? String
+        token = notification.userInfo?[NSPersistentHistoryTokenKey] as? NSPersistentHistoryToken
     }
 }

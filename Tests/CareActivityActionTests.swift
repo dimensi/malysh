@@ -5,6 +5,46 @@ import XCTest
 
 @MainActor
 final class CareActivityActionTests: XCTestCase {
+    // P: A coalesced SQLite notification must skip work already done by save and keep external writes.
+    func testStoreChangesSkipRefreshedEventsAndIncludeExternalWrites() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let baby = Baby(name: "Тестовый дневник")
+        let persistence = Persistence(directory: directory)
+        try await persistence.load()
+        try persistence.saveBaby(baby)
+
+        let activity = RecordingCareCoordinator()
+        let store = AppStore(persistence: persistence, activityCoordinator: activity)
+        await store.load()
+        let disk = try XCTUnwrap(persistence.privateStore)
+        let coordinator = persistence.container.persistentStoreCoordinator
+        func deliverLatestChange() throws {
+            let token = try XCTUnwrap(coordinator.currentPersistentHistoryToken(fromStores: [disk]))
+            try store.reloadAfterStoreChange(storeID: disk.identifier, token: token)
+        }
+        try deliverLatestChange()
+
+        store.start(.sleep)
+        store.diaper(.wet)
+        let afterLocalSaves = activity.calls
+        try deliverLatestChange()
+        try deliverLatestChange()
+        XCTAssertEqual(activity.calls, afterLocalSaves)
+        XCTAssertEqual(store.events.count, 2)
+
+        let external = Persistence(directory: directory)
+        try await external.load()
+        store.diaper(.dirty)
+        let outsideEvent = CareEvent(babyID: baby.id, kind: .bottle, end: Date())
+        try external.saveEvent(outsideEvent)
+        XCTAssertFalse(store.events.contains { $0.id == outsideEvent.id })
+        let beforeExternalChange = activity.calls
+        try deliverLatestChange()
+        XCTAssertEqual(activity.calls, beforeExternalChange + 1)
+        XCTAssertTrue(store.events.contains { $0.id == outsideEvent.id })
+    }
+
     // FR: A cold notification response waits for the local diary and its replacement request.
     func testColdSnoozeUsesLatestPersistedFeedingBeforeReturning() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
