@@ -1,4 +1,3 @@
-import Charts
 import SwiftUI
 
 extension EventKind {
@@ -57,6 +56,7 @@ struct ContentView: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var tab = 0
     @State private var actionGridFitsTwoColumns = true
+    @State private var todayEventID: UUID?
     @State private var showFeed = false
     @State private var showReminderFeed = false
     @State private var savedSleep: CareEvent?
@@ -86,12 +86,15 @@ struct ContentView: View {
             NavigationStack { today }
                 .tabItem { Label("Сегодня", systemImage: "sun.max.fill") }.tag(0)
             NavigationStack {
-                HistoryView(store: store, edit: edit,
-                            activityTarget: activityTargetTab == 1 ? activityScrollTarget : nil,
-                            activityScrollRequest: $activityScrollRequest)
+                AdaptiveHistoryView(
+                    store: store,
+                    edit: edit,
+                    activityTarget: activityTargetTab == 1 ? activityScrollTarget : nil,
+                    activityScrollRequest: $activityScrollRequest
+                )
             }
             .tabItem { Label("История", systemImage: "clock.fill") }.tag(1)
-            NavigationStack { StatisticsView(store: store) }
+            NavigationStack { AdaptiveStatisticsView(store: store) }
                 .tabItem { Label("Статистика", systemImage: "chart.bar.fill") }.tag(2)
             NavigationStack(path: $childPath) {
                 ChildProfileView(
@@ -137,11 +140,10 @@ struct ContentView: View {
             SettingsView(store: store, inviteOnOpen: inviteOnOpen)
         }
         .sheet(isPresented: $showPhotos, onDismiss: resumeWidgetRouteAfterSheet) {
-            NavigationStack { PhotoGalleryView(
-                store: store,
-                isPresentedModally: true,
-                isPresenting: .constant(false)
-            ) }
+            NavigationStack {
+                PhotoGalleryView(store: store, isPresentedModally: true, isPresenting: .constant(false))
+            }
+            .presentationSizing(.page)
         }
         .task(id: savedSleep?.id) {
             guard savedSleep != nil else { return }
@@ -152,6 +154,7 @@ struct ContentView: View {
         .onChange(of: store.selectedID) {
             savedSleep = nil
             showReminderFeed = false
+            todayEventID = nil
             childPath = NavigationPath()
             editingMeasurement = nil
             showPhotos = false
@@ -207,74 +210,40 @@ struct ContentView: View {
     }
 
     private var today: some View {
+        DiaryAdaptiveLayout { isExpanded in
+            DiaryPanes(isExpanded: isExpanded) {
+                todayActions(isExpanded: isExpanded)
+            } detail: {
+                TodayRecentPane(store: store, selectedID: $todayEventID, openHistory: { tab = 1 }, edit: edit)
+            }
+        }
+        .navigationTitle("Сегодня")
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button { showSettings = true } label: { Image(systemName: "gearshape") }
+                    .accessibilityLabel("Настройки").accessibilityIdentifier("settings.open")
+            }
+            ToolbarItem(placement: .topBarLeading) {
+                Menu {
+                    ForEach(EventKind.allCases, id: \.self) { kind in
+                        Button("\(kind.label) вручную") { addManual(kind) }
+                    }
+                } label: { Image(systemName: "plus") }
+                    .accessibilityLabel("Добавить запись за прошлое время")
+                    .accessibilityIdentifier("manual.add")
+            }
+        }
+    }
+
+    private func todayActions(isExpanded: Bool) -> some View {
         ScrollViewReader { scrollProxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: AppDesign.Spacing.section) {
-                    HStack(spacing: AppDesign.Spacing.row) {
-                        Button { showPhotos = true } label: {
-                            ChildPhotoAvatar(store: store)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Фотографии малыша")
-                        .accessibilityIdentifier("photo.gallery.open")
-                        .accessibilityValue(ChildPhotoAvatar.accessibilityValue(for: store))
-                        Button(action: openChildProfile) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                HStack(spacing: 6) {
-                                    Text(store.baby?.name ?? "Малыш").font(.title3.bold())
-                                    if store.isSharedDiary {
-                                        Image(systemName: "person.2.fill")
-                                            .font(.caption)
-                                            .foregroundStyle(.secondary)
-                                            .accessibilityLabel("Семейный дневник")
-                                            .accessibilityIdentifier("family.header")
-                                    }
-                                }
-                                TimelineView(.everyMinute) { context in
-                                    if let age = store.baby?.ageLabel(now: context.date) {
-                                        Text(age).foregroundStyle(.secondary)
-                                    } else {
-                                        Text(context.date, format: .dateTime.day().month(.wide))
-                                            .foregroundStyle(.secondary)
-                                    }
-                                }
-                            }
-                            .frame(minHeight: AppDesign.Metrics.minimumTouch, alignment: .leading)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("child.profile.open")
-                        .accessibilityHint("Открывает профиль ребёнка и измерения")
-                        Spacer()
-                        PhotoAddButton(
-                            store: store,
-                            isPresenting: $photoPresentationBusy,
-                            onDismiss: resumeWidgetRouteAfterSheet,
-                            handlesServiceErrors: true
-                        )
-                    }
+                    todayHeader
                     if let suggestionID = store.inviteSuggestionID, suggestionID == store.selectedID {
                         inviteSuggestion
                     }
-                    ForEach(store.active) { event in
-                        TimerCard(
-                            event: event,
-                            finish: { finishTimer(event) },
-                            switchSide: { store.switchSide(event) }
-                        )
-                        .id("activity.\(event.id.uuidString)")
-                    }
-                    if let savedSleep, savedSleep.babyID == store.selectedID {
-                        let message = "Сон сохранён · \(savedSleep.detail)"
-                        Label(message, systemImage: "checkmark.circle")
-                            .font(.subheadline)
-                            .foregroundStyle(AppDesign.Palette.primaryText)
-                            .diaryCard(color: AppDesign.Palette.sleep)
-                            .accessibilityIdentifier("today.sleep.saved")
-                    }
-                    if !store.active.contains(where: { $0.kind == .breast }) {
-                        currentCareSummary
-                    }
+                    todayStatus
 
                     LazyVGrid(columns: dynamicTypeSize.isAccessibilitySize || !actionGridFitsTwoColumns
                         ? [GridItem(.flexible())]
@@ -341,27 +310,8 @@ struct ContentView: View {
                             id: "action.summary"
                         ) { tab = 2 }
                     }
-                    VStack(alignment: .leading, spacing: AppDesign.Spacing.row) {
-                        HStack {
-                            Text("Последние события").font(.title3.bold())
-                            Spacer()
-                            Button("Все") { tab = 1 }.frame(
-                                minWidth: AppDesign.Metrics.minimumTouch,
-                                minHeight: AppDesign.Metrics.minimumTouch
-                            )
-                        }
-                        if store.events.isEmpty {
-                            Text("Первый день вашей истории").font(.headline)
-                            Text("Запишите кормление, смену подгузника или начало сна. Всё сохранится на iPhone сразу.")
-                                .foregroundStyle(.secondary)
-                        } else {
-                            ForEach(Array(store.events.prefix(8))) { event in
-                                EventRow(event: event, authorLabel: store.eventAuthorLabel(for: event)) { edit(event) }
-                                if event.id != store.events.prefix(8).last?.id {
-                                    Divider()
-                                }
-                            }
-                        }
+                    if !isExpanded {
+                        TodayRecentEvents(store: store, openHistory: { tab = 1 }, openEvent: edit)
                     }
                 }
                 .onGeometryChange(for: Bool.self) { geometry in
@@ -401,22 +351,75 @@ struct ContentView: View {
                     }
                 }
             }
-            .navigationTitle("Сегодня")
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button { showSettings = true } label: { Image(systemName: "gearshape") }
-                        .accessibilityLabel("Настройки").accessibilityIdentifier("settings.open")
-                }
-                ToolbarItem(placement: .topBarLeading) {
-                    Menu {
-                        ForEach(EventKind.allCases, id: \.self) { kind in
-                            Button("\(kind.label) вручную") { addManual(kind) }
-                        }
-                    } label: { Image(systemName: "plus") }
-                        .accessibilityLabel("Добавить запись за прошлое время")
-                        .accessibilityIdentifier("manual.add")
-                }
+        }
+    }
+
+    @ViewBuilder
+    private var todayStatus: some View {
+        ForEach(store.active) { event in
+            TimerCard(
+                event: event,
+                finish: { finishTimer(event) },
+                switchSide: { store.switchSide(event) }
+            )
+            .id("activity.\(event.id.uuidString)")
+        }
+        if let savedSleep, savedSleep.babyID == store.selectedID {
+            let message = "Сон сохранён · \(savedSleep.detail)"
+            Label(message, systemImage: "checkmark.circle")
+                .font(.subheadline)
+                .foregroundStyle(AppDesign.Palette.primaryText)
+                .diaryCard(color: AppDesign.Palette.sleep)
+                .accessibilityIdentifier("today.sleep.saved")
+        }
+        if !store.active.contains(where: { $0.kind == .breast }) {
+            currentCareSummary
+        }
+    }
+
+    private var todayHeader: some View {
+        HStack(spacing: AppDesign.Spacing.row) {
+            Button { showPhotos = true } label: {
+                ChildPhotoAvatar(store: store)
             }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Фотографии малыша")
+            .accessibilityIdentifier("photo.gallery.open")
+            .accessibilityValue(ChildPhotoAvatar.accessibilityValue(for: store))
+            Button(action: openChildProfile) {
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        Text(store.baby?.name ?? "Малыш").font(.title3.bold())
+                        if store.isSharedDiary {
+                            Image(systemName: "person.2.fill")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .accessibilityLabel("Семейный дневник")
+                                .accessibilityIdentifier("family.header")
+                        }
+                    }
+                    TimelineView(.everyMinute) { context in
+                        if let age = store.baby?.ageLabel(now: context.date) {
+                            Text(age).foregroundStyle(.secondary)
+                        } else {
+                            Text(context.date, format: .dateTime.day().month(.wide))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                .frame(minHeight: AppDesign.Metrics.minimumTouch, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("child.profile.open")
+            .accessibilityHint("Открывает профиль ребёнка и измерения")
+            Spacer()
+            PhotoAddButton(
+                store: store,
+                isPresenting: $photoPresentationBusy,
+                onDismiss: resumeWidgetRouteAfterSheet,
+                handlesServiceErrors: true
+            )
         }
     }
 
@@ -696,238 +699,5 @@ private struct TimerCard: View {
             }
             .diaryCard(color: event.kind.tint)
         }
-    }
-}
-
-private struct HistoryView: View {
-    @Bindable var store: AppStore
-    let edit: (CareEvent) -> Void
-    let activityTarget: UUID?
-    @Binding var activityScrollRequest: Int
-    @State private var filter: EventKind?
-    @State private var handledActivityScrollRequest = 0
-    private var filtered: [CareEvent] {
-        store.events.filter { filter == nil || $0.kind == filter }
-    }
-
-    private var days: [Date] {
-        Array(Set(filtered.map { Calendar.current.startOfDay(for: $0.start) })).sorted(by: >)
-    }
-
-    var body: some View {
-        ScrollViewReader { scrollProxy in
-            List {
-                Section {
-                    Picker("Показать", selection: $filter) {
-                        Text("Все события").tag(EventKind?.none)
-                        ForEach(EventKind.allCases, id: \.self) { Text($0.label).tag(Optional($0)) }
-                    }.accessibilityIdentifier("history.filter")
-                }
-                if filtered.isEmpty {
-                    ContentUnavailableView(
-                        "Пока нет записей",
-                        systemImage: "clock",
-                        description: Text("Новые события появятся здесь.")
-                    )
-                }
-                ForEach(days, id: \.self) { day in
-                    Section(day.formatted(date: .complete, time: .omitted)) {
-                        ForEach(filtered.filter { Calendar.current.isDate($0.start, inSameDayAs: day) }) { event in
-                            EventRow(event: event, authorLabel: store.eventAuthorLabel(for: event)) { edit(event) }
-                                .id("activity.\(event.id.uuidString)")
-                                .swipeActions {
-                                    Button("Удалить", role: .destructive) { store.perform { try store.delete(event) } }
-                                }
-                        }
-                    }
-                }
-            }
-            .onAppear {
-                if let activityTarget, handledActivityScrollRequest != activityScrollRequest {
-                    handledActivityScrollRequest = activityScrollRequest
-                    filter = nil
-                    let request = activityScrollRequest
-                    Task { @MainActor in
-                        await Task.yield()
-                        guard request == activityScrollRequest else { return }
-                        scrollProxy.scrollTo("activity." + activityTarget.uuidString, anchor: .center)
-                    }
-                }
-            }
-            .onChange(of: activityScrollRequest) {
-                if let activityTarget, handledActivityScrollRequest != activityScrollRequest {
-                    handledActivityScrollRequest = activityScrollRequest
-                    filter = nil
-                    let request = activityScrollRequest
-                    Task { @MainActor in
-                        await Task.yield()
-                        guard request == activityScrollRequest else { return }
-                        scrollProxy.scrollTo("activity." + activityTarget.uuidString, anchor: .center)
-                    }
-                }
-            }
-        }.navigationTitle("История")
-    }
-}
-
-enum StatisticsDaySelection {
-    case today
-    case historical(day: DateComponents, selectedOn: DateComponents)
-
-    private static let dayComponents: Set<Calendar.Component> = [.era, .year, .month, .day]
-
-    init(day: Date, now: Date, calendar: Calendar) {
-        let selected = calendar.dateComponents(Self.dayComponents, from: day)
-        let current = calendar.dateComponents(Self.dayComponents, from: now)
-        self = calendar.compare(day, to: now, toGranularity: .day) == .orderedAscending
-            ? .historical(day: selected, selectedOn: current) : .today
-    }
-
-    func day(at now: Date, calendar: Calendar) -> Date {
-        guard case let .historical(day, selectedOn) = self,
-              selectedOn == calendar.dateComponents(Self.dayComponents, from: now),
-              let date = calendar.date(from: day)
-        else { return now }
-        return date
-    }
-}
-
-private struct StatisticsView: View {
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @Environment(\.scenePhase) private var scenePhase
-    @Bindable var store: AppStore
-    @State private var selectedDay = StatisticsDaySelection.today
-    @State private var clockAnchor = Date()
-
-    var body: some View {
-        TimelineView(.periodic(from: clockAnchor, by: 60)) { _ in
-            let now = Date()
-            let calendar = Calendar.autoupdatingCurrent
-            let day = selectedDay.day(at: now, calendar: calendar)
-            statistics(for: day, now: now, calendar: calendar)
-        }
-        .navigationTitle("Статистика")
-        .onAppear { refreshClock() }
-        .onChange(of: scenePhase) { _, phase in
-            if phase == .active {
-                refreshClock()
-            }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)
-            .merge(with: NotificationCenter.default.publisher(for: .NSSystemTimeZoneDidChange))
-            .merge(with: NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification))
-            .receive(on: DispatchQueue.main))
-        { _ in
-            refreshClock()
-        }
-    }
-
-    private func refreshClock() {
-        let now = Date()
-        let calendar = Calendar.autoupdatingCurrent
-        if calendar.isDate(selectedDay.day(at: now, calendar: calendar), inSameDayAs: now) {
-            selectedDay = .today
-        }
-        clockAnchor = now
-    }
-
-    private func statistics(for day: Date, now: Date, calendar: Calendar) -> some View {
-        let stats = DailyStatistics(events: store.events, day: day, calendar: calendar, now: now)
-        let interval = calendar.dateInterval(of: .day, for: day) ?? DateInterval(start: day, duration: 0)
-        let dayEvents = store.events.filter { event in
-            guard event.start <= now else { return false }
-            if event.kind == .sleep {
-                return max(event.start, interval.start) < min(event.end ?? now, now, interval.end)
-            }
-            return event.start >= interval.start && event.start < interval.end
-        }
-        let isToday = calendar.isDate(day, inSameDayAs: now)
-        let selection = Binding(get: { day }, set: { selected in
-            selectedDay = StatisticsDaySelection(day: selected, now: Date(), calendar: calendar)
-        })
-        return List {
-            Section {
-                DatePicker(
-                    isToday ? "Сегодня" : "За день",
-                    selection: selection,
-                    in: ...now,
-                    displayedComponents: .date
-                )
-                .accessibilityIdentifier("statistics.date")
-                if !isToday {
-                    Button("Сегодня") {
-                        selectedDay = .today
-                    }
-                    .accessibilityIdentifier("statistics.today")
-                }
-            }
-            Section("Итоги дня") {
-                metric("Кормления", value: "\(stats.feeds)", symbol: "heart.fill")
-                metric("Из бутылочки", value: "\(stats.bottleML) мл", symbol: "waterbottle.fill")
-                metric("Мокрые подгузники", value: "\(stats.wetDiapers)", symbol: "drop.fill")
-                metric("Стул", value: "\(stats.dirtyDiapers)", symbol: "checkmark.circle.fill")
-                metric("Сон", value: durationText(stats.sleepSeconds), symbol: "moon.zzz.fill")
-            }
-            Section("Ритм дня") {
-                if dayEvents.isEmpty {
-                    Text("Запишите первое событие, чтобы увидеть ритм дня.").foregroundStyle(.secondary)
-                } else {
-                    Chart(dayEvents) { event in
-                        if event.kind == .sleep {
-                            RuleMark(
-                                xStart: .value("Начало", max(event.start, interval.start)),
-                                xEnd: .value("Конец", min(event.end ?? now, now, interval.end)),
-                                y: .value("Событие", event.kind.label)
-                            )
-                            .lineStyle(StrokeStyle(lineWidth: 8, lineCap: .round))
-                            .foregroundStyle(by: .value("Тип", event.kind.label))
-                        } else {
-                            PointMark(x: .value("Время", event.start), y: .value("Событие", event.kind.label))
-                                .foregroundStyle(by: .value("Тип", event.kind.label)).symbolSize(90)
-                        }
-                    }
-                    .chartXScale(domain: interval.start ... interval.end)
-                    .chartForegroundStyleScale(
-                        domain: ["Грудь", "Бутылочка", "Подгузник", "Сон"],
-                        range: [
-                            AppDesign.Palette.chartFeeding,
-                            AppDesign.Palette.chartFeeding,
-                            AppDesign.Palette.chartDiaper,
-                            AppDesign.Palette.chartSleep,
-                        ]
-                    )
-                    .chartXAxis { AxisMarks(values: .stride(by: .hour, count: 6)) { _ in
-                        AxisGridLine(); AxisValueLabel(format: .dateTime.hour())
-                    } }
-                    .chartLegend(.hidden).frame(height: dynamicTypeSize.isAccessibilitySize ? 320 : 200).padding(
-                        .vertical,
-                        12
-                    )
-                    .accessibilityLabel("Временная шкала событий за день")
-                    ForEach(dayEvents.sorted { $0.start < $1.start }) { event in
-                        HStack {
-                            Text(event.start, style: .time); Text(event.kind.label); Spacer(); Text(event.detail)
-                                .foregroundStyle(.secondary)
-                        }
-                        .font(.subheadline).accessibilityElement(children: .combine)
-                    }
-                }
-            }
-        }
-    }
-
-    private func metric(_ label: String, value: String, symbol: String) -> some View {
-        Group {
-            if dynamicTypeSize.isAccessibilitySize {
-                VStack(alignment: .leading, spacing: 8) {
-                    Label(label, systemImage: symbol)
-                    Text(value).fontWeight(.semibold).monospacedDigit()
-                }
-            } else {
-                HStack {
-                    Label(label, systemImage: symbol); Spacer(); Text(value).fontWeight(.semibold).monospacedDigit()
-                }
-            }
-        }.padding(.vertical, 4).accessibilityElement(children: .combine)
     }
 }
