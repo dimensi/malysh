@@ -130,7 +130,7 @@ final class PartnerEventNotifierTests: XCTestCase {
             XCTAssertEqual(requests.prefix(3).map(\.identifier), group.prefix(3).map(\.identifier))
             let summary = try XCTUnwrap(requests.last)
             XCTAssertEqual(PartnerEventNotification.route(from: summary), .init(.today, babyID: id))
-            XCTAssertEqual(summary.content.body, "Ещё 3 событий партнёра. Откройте дневник, чтобы посмотреть.")
+            XCTAssertEqual(summary.content.body, "Ещё 3 события партнёра. Откройте дневник, чтобы посмотреть.")
         }
 
         let restarted = PartnerEventNotifier(defaults: defaults, scheduler: scheduler)

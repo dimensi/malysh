@@ -222,7 +222,7 @@ final class PartnerEventNotifier {
         let content = UNMutableNotificationContent()
         content.title = changes.count == 1 ? "Событие партнёра" : "Другие события партнёра: \(changes.count)"
         content.body = changes.count == 1 ? changes[0].text :
-            "Ещё \(changes.count) событий партнёра. Откройте дневник, чтобы посмотреть."
+            "Ещё \(changes.count) \(Self.eventNoun(for: changes.count)) партнёра. Откройте дневник, чтобы посмотреть."
         content.sound = .default
         content.userInfo = [PartnerEventNotification.routeKey: route.url.absoluteString]
         let identifiers = changes.map(\.identifier)
@@ -233,5 +233,16 @@ final class PartnerEventNotifier {
         delivered.removeAll { known.contains($0) }
         delivered = Array((delivered + identifiers).suffix(1000))
         defaults?.set(delivered, forKey: Self.deliveredKey)
+    }
+
+    private static func eventNoun(for count: Int) -> String {
+        if (11 ... 14).contains(count % 100) {
+            return "событий"
+        }
+        switch count % 10 {
+        case 1: return "событие"
+        case 2 ... 4: return "события"
+        default: return "событий"
+        }
     }
 }
