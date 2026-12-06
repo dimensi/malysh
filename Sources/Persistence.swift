@@ -292,14 +292,16 @@ final class Persistence {
     func diaryEvents(for baby: Baby, family: FamilySnapshot?) throws -> [CareEvent] {
         let objects = try eventRecords(babyID: baby.id)
         let events: [CareEvent] = try objects.map { try decode($0) }
-        guard cloudEnabled else { return events }
+        guard cloudEnabled, family != nil || !baby.parentProfiles.isEmpty else { return events }
         let missingIDs = zip(objects, events).compactMap { object, event in
             event.createdBy == nil ? object.objectID : nil
         }
         guard !missingIDs.isEmpty else { return events }
-        let records = container.records(for: missingIDs)
+        // Old local events can be present before CloudKit has assigned their record IDs.
+        let recordIDs = container.recordIDs(for: missingIDs)
         return zip(objects, events).map { object, event in
-            guard let record = records[object.objectID] else { return event }
+            guard recordIDs[object.objectID] != nil,
+                  let record = container.record(for: object.objectID) else { return event }
             var displayed = event
             displayed.createdBy = FamilySnapshot.recoveredEventAuthor(
                 creatorRecordName: record.creatorUserRecordID?.recordName,
