@@ -22,11 +22,13 @@ final class DiaryPDFRendererTests: XCTestCase {
         XCTAssertEqual(detailed.page(at: 0)?.string, summary)
         XCTAssertEqual(annotated.page(at: 0)?.string, summary)
         for phrase in ["Андрей", "1–7 ноября 2026", "сегодня", "до 13:20", "UTC+3",
-                       "Записи за 1 из 6 дней", "Нет записей за день", "31 декабря 2025 · до периода"]
+                       "Записи за 1 из 6 дней", "Нет записей за день", "Нет данных для сводки",
+                       "31 декабря 2025 · до периода"]
         {
             XCTAssertTrue(summary.contains(phrase), "Missing summary phrase: \(phrase)")
         }
         let text = try XCTUnwrap(detailed.string)
+        XCTAssertTrue(text.contains("Нет подробных записей за день"))
         XCTAssertGreaterThan(detailed.pageCount, brief.pageCount)
         for phrase in ["Подробные записи", "Смесь, 60 мл", "01.11.2026 23:50", "02.11.2026 02:10",
                        "Левая 1 мин 5 с", "продолжается", "49,25 см"]
@@ -46,7 +48,11 @@ final class DiaryPDFRendererTests: XCTestCase {
         let first = try XCTUnwrap(fixture.calendar.date(byAdding: .day, value: -45, to: fixture.today))
         let noteBody = String(repeating: "ABCXYZ", count: 1200)
         let note = "Начало заметки\n\(noteBody)\nКонец заметки"
-        let report = try fixture.report(start: first, end: fixture.today, note: note)
+        let diapers = try (1 ... 22).map { offset in
+            let day = try XCTUnwrap(fixture.calendar.date(byAdding: .day, value: -offset, to: fixture.today))
+            return CareEvent(babyID: fixture.baby.id, kind: .diaper, start: day, diaperType: .wet)
+        }
+        let report = try fixture.report(start: first, end: fixture.today, note: note, additionalEvents: diapers)
         let brief = try render(report, detailed: false, notes: false)
         let detailed = try render(report, detailed: true, notes: true)
         let summary = try XCTUnwrap(brief.string)
@@ -54,9 +60,12 @@ final class DiaryPDFRendererTests: XCTestCase {
         XCTAssertTrue(summary.contains("Записи по дням · продолжение"))
         XCTAssertTrue(summary.contains("12 октября — 7 ноября 2026"))
         XCTAssertTrue(summary.contains("Записи за 1 из 26 дней"))
+        XCTAssertFalse(summary.contains("Нет записей за день"))
+        XCTAssertFalse(summary.contains("Нет данных для сводки"))
         XCTAssertEqual(detailed.page(at: brief.pageCount - 1)?.string, brief.page(at: brief.pageCount - 1)?.string)
 
         let text = try XCTUnwrap(detailed.string)
+        XCTAssertFalse(text.contains("Нет подробных записей за день"))
         XCTAssertTrue(text.contains("Начало заметки"))
         XCTAssertTrue(text.contains("Заметка · продолжение"))
         XCTAssertTrue(text.contains("Конец заметки"))
@@ -95,7 +104,9 @@ final class DiaryPDFRendererTests: XCTestCase {
             self.baby = baby
         }
 
-        func report(start: Date, end: Date, note: String = "Секретная заметка о кормлении") throws -> DiaryPDFReport {
+        func report(start: Date, end: Date, note: String = "Секретная заметка о кормлении",
+                    additionalEvents: [CareEvent] = []) throws -> DiaryPDFReport
+        {
             let events = [
                 CareEvent(babyID: baby.id, kind: .bottle, start: first.addingTimeInterval(8 * 3600),
                           volumeML: 60, note: note, createdBy: EventAuthor(id: "Внутренняя личность")),
@@ -116,7 +127,7 @@ final class DiaryPDFRendererTests: XCTestCase {
                                  value: 49.25, note: "Секретная заметка к измерению"),
             ]
             return try DiaryPDFReport(
-                snapshot: DiarySnapshot(baby: baby, events: events, measurements: measurements),
+                snapshot: DiarySnapshot(baby: baby, events: events + additionalEvents, measurements: measurements),
                 startDate: start, endDate: end, generatedAt: generated, calendar: calendar
             )
         }

@@ -23,6 +23,10 @@ struct DiaryPDFReport: Sendable {
         let dirtyDiapers: Int?
         let entries: [Entry]
 
+        var hasSummary: Bool {
+            breastFeeds != nil || sleepSeconds != nil || wetDiapers != nil
+        }
+
         init(date: Date, entries: [Entry], completedSleeps: [CareEvent], calendar: Calendar, generatedAt: Date) {
             self.date = date
             self.entries = entries
@@ -100,9 +104,18 @@ struct DiaryPDFReport: Sendable {
     let expressedML: Int?
     let breastMedianSeconds: TimeInterval?
     let breastDurationCount: Int
+    private let clippedToBirthDate: Bool
 
     var hasContent: Bool {
         days.contains { !$0.entries.isEmpty }
+    }
+
+    var summaryDays: [Day] {
+        clippedToBirthDate ? days.filter(\.hasSummary) : days
+    }
+
+    var detailedDays: [Day] {
+        clippedToBirthDate ? days.filter { !$0.entries.isEmpty } : days
     }
 
     init(snapshot: DiarySnapshot, startDate: Date, endDate: Date, generatedAt: Date, calendar: Calendar) throws {
@@ -132,6 +145,7 @@ struct DiaryPDFReport: Sendable {
         self.endDate = endDate
         self.generatedAt = generatedAt
         self.calendar = calendar
+        clippedToBirthDate = requestedStart < startDate
 
         let events = snapshot.events.filter { $0.kind != .sleep && isWithinPeriod($0.start) }
         let measurements = snapshot.measurements.filter { $0.measuredAt < endExclusive && $0.measuredAt <= generatedAt }
