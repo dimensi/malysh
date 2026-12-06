@@ -37,14 +37,13 @@ struct PartnerEventChange {
             transition = timer && event.end != nil ? .ended : .created
         }
 
-        let author = event.createdBy ?? origin.flatMap {
+        let creator = event.createdBy ?? origin.flatMap {
             FamilySnapshot.recoveredEventAuthor(
                 creatorRecordName: $0.creator, zoneOwnerName: $0.zoneOwner, family: family, profiles: profiles
             )
         }
-        guard let author, isOtherParent(author.id, in: family) else { return nil }
-        let actor = transition == .ended ? event.lastEditedBy ?? author : author
-        guard isOtherParent(actor.id, in: family) else { return nil }
+        let actor = transition == .ended ? event.endedBy ?? event.lastEditedBy ?? creator : creator
+        guard let actor, isOtherParent(actor.id, in: family) else { return nil }
 
         return Self(event: event, transition: transition, role: profiles[actor.id]?.role ?? actor.role ?? .parent)
     }
@@ -106,7 +105,8 @@ final class PartnerEventNotifier {
     private static let deliveredKey = "partnerNotifications.delivered"
     private let defaults: UserDefaults?
     private let scheduler: (any PartnerNotificationScheduling)?
-    private var delivered: Set<String>
+    private var delivered: [String]
+    private var baselines: [UUID: Date] = [:]
     @ObservationIgnored private var pending: [PartnerEventChange] = []
     @ObservationIgnored private var worker: Task<Void, Never>?
     private(set) var enabled: Bool
@@ -120,7 +120,30 @@ final class PartnerEventNotifier {
         self.defaults = defaults
         self.scheduler = scheduler
         enabled = defaults?.object(forKey: Self.enabledKey) as? Bool ?? true
-        delivered = Set(defaults?.stringArray(forKey: Self.deliveredKey) ?? [])
+        delivered = Array((defaults?.stringArray(forKey: Self.deliveredKey) ?? []).suffix(1000))
+    }
+
+    private func baselineKey(_ babyID: UUID) -> String {
+        "partnerNotifications.baseline.\(babyID.uuidString)"
+    }
+
+    func claimDiary(_ babyID: UUID, at date: Date = Date()) {
+        guard baselines[babyID] == nil else { return }
+        let key = baselineKey(babyID)
+        if let saved = defaults?.object(forKey: key) as? Date {
+            baselines[babyID] = saved
+        } else {
+            baselines[babyID] = date
+            defaults?.set(date, forKey: key)
+        }
+    }
+
+    func isAfterBaseline(_ change: PartnerEventChange) -> Bool {
+        let event = change.event
+        guard let baseline = baselines[event.babyID] ?? defaults?.object(forKey: baselineKey(event.babyID)) as? Date
+        else { return true }
+        let date = change.transition == .created ? event.createdAt : event.end ?? event.modifiedAt
+        return date > baseline
     }
 
     func setEnabled(_ value: Bool) {
@@ -163,26 +186,33 @@ final class PartnerEventNotifier {
         defer { worker = nil }
         while enabled, !pending.isEmpty {
             await refreshAuthorization()
-            var seen = delivered
+            var seen = Set(delivered)
             let batch = pending.filter { seen.insert($0.identifier).inserted }
             pending.removeAll()
             guard authorization == .authorized || authorization == .provisional,
                   enabled else { continue }
-            let sorted = batch.sorted { lhs, rhs in
-                if lhs.isTimer != rhs.isTimer {
-                    return lhs.isTimer
-                }
-                let lhsTime = lhs.transition == .ended ? lhs.event.end ?? lhs.event.start : lhs.event.start
-                let rhsTime = rhs.transition == .ended ? rhs.event.end ?? rhs.event.start : rhs.event.start
-                return lhsTime == rhsTime ? lhs.identifier < rhs.identifier : lhsTime < rhsTime
+            for (babyID, changes) in Dictionary(grouping: batch, by: \.event.babyID) where enabled {
+                await scheduleDiary(changes, babyID: babyID, using: scheduler)
             }
-            for change in sorted.prefix(sorted.count > 4 ? 3 : 4) where enabled {
-                await schedule([change], route: change.route, using: scheduler)
+        }
+    }
+
+    private func scheduleDiary(_ changes: [PartnerEventChange], babyID: UUID,
+                               using scheduler: any PartnerNotificationScheduling) async
+    {
+        let sorted = changes.sorted { lhs, rhs in
+            if lhs.isTimer != rhs.isTimer {
+                return lhs.isTimer
             }
-            if enabled, sorted.count > 4, let first = sorted.dropFirst(3).first {
-                await schedule(Array(sorted.dropFirst(3)), route: .init(.today, babyID: first.event.babyID),
-                               using: scheduler)
-            }
+            let lhsTime = lhs.transition == .ended ? lhs.event.end ?? lhs.event.start : lhs.event.start
+            let rhsTime = rhs.transition == .ended ? rhs.event.end ?? rhs.event.start : rhs.event.start
+            return lhsTime == rhsTime ? lhs.identifier < rhs.identifier : lhsTime < rhsTime
+        }
+        for change in sorted.prefix(sorted.count > 4 ? 3 : 4) where enabled {
+            await schedule([change], route: change.route, using: scheduler)
+        }
+        if enabled, sorted.count > 4 {
+            await schedule(Array(sorted.dropFirst(3)), route: .init(.today, babyID: babyID), using: scheduler)
         }
     }
 
@@ -191,14 +221,17 @@ final class PartnerEventNotifier {
     {
         let content = UNMutableNotificationContent()
         content.title = changes.count == 1 ? "Событие партнёра" : "Другие события партнёра: \(changes.count)"
-        content.body = changes.map(\.text).joined(separator: "\n")
+        content.body = changes.count == 1 ? changes[0].text :
+            "Ещё \(changes.count) событий партнёра. Откройте дневник, чтобы посмотреть."
         content.sound = .default
         content.userInfo = [PartnerEventNotification.routeKey: route.url.absoluteString]
         let identifiers = changes.map(\.identifier)
         let id = changes.count == 1 ? identifiers[0] : "\(identifiers[0]).summary"
         let request = UNNotificationRequest(identifier: id, content: content, trigger: nil)
         guard await (try? scheduler.add(request)) != nil else { return }
-        delivered.formUnion(identifiers)
-        defaults?.set(delivered.sorted(), forKey: Self.deliveredKey)
+        let known = Set(identifiers)
+        delivered.removeAll { known.contains($0) }
+        delivered = Array((delivered + identifiers).suffix(1000))
+        defaults?.set(delivered, forKey: Self.deliveredKey)
     }
 }

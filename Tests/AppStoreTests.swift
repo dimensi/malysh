@@ -4,6 +4,31 @@ import XCTest
 
 @MainActor
 final class AppStoreTests: XCTestCase {
+    func testTimerCompletionAuthorSurvivesLaterEdit() async throws {
+        let persistence = Persistence(inMemory: true)
+        let store = AppStore(persistence: persistence)
+        await store.load()
+        try store.createFirstDiary(name: "Малыш", birthDate: nil)
+        let baby = try XCTUnwrap(store.baby)
+        try store.saveFamilyProfile(babyID: baby.id, memberID: "owner", name: "Никита", role: .father)
+        let owner = EventAuthor(id: "owner", nameSnapshot: "Никита", role: .father)
+        let partner = EventAuthor(id: "user-other")
+        var timer = CareEvent(babyID: baby.id, kind: .sleep, start: Date().addingTimeInterval(-120), createdBy: partner)
+        try persistence.saveEvent(timer)
+        timer.finish(at: timer.start.addingTimeInterval(60))
+        try store.save(timer)
+        XCTAssertEqual(try persistence.event(id: timer.id, babyID: baby.id)?.endedBy, owner)
+
+        timer.endedBy = partner
+        try persistence.saveEvent(timer)
+        timer.endedBy = nil
+        timer.note = "Поправка"
+        try store.save(timer)
+        let edited = try XCTUnwrap(persistence.event(id: timer.id, babyID: baby.id))
+        XCTAssertEqual(edited.lastEditedBy, owner)
+        XCTAssertEqual(edited.endedBy, partner)
+    }
+
     private func insertSharedBaby(_ baby: Baby, persistence: Persistence) throws {
         let context = persistence.container.viewContext
         let object = NSEntityDescription.insertNewObject(forEntityName: "BabyRecord", into: context)

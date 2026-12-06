@@ -663,6 +663,7 @@ final class AppStore {
             guard reconcileProfiles, case let .baby(baby, shared) = record else { return record }
             return try DiaryRecord.baby(persistence.reconcileParentProfiles(baby), shared: shared)
         }
+        let newDiaries = claimNewPartnerDiaries(in: result)
         let partnerCandidates = partnerEventCandidates(in: result)
         if result.replacesProjection {
             pendingPartnerEvents.removeAll()
@@ -699,7 +700,8 @@ final class AppStore {
                 projectSelectedEvents()
             }
         }
-        pendingPartnerEvents += partnerEventChanges(partnerCandidates)
+        pendingPartnerEvents += partnerEventChanges(partnerCandidates, newDiaries: newDiaries)
+            .filter(partnerEventNotifier.isAfterBaseline)
         finishApplying(changed, replacing: result.replacesProjection)
         Self.diaryLog.debug("Applied diary revision \(result.revision), rows \(upserts.count + result.removals.count)")
     }
@@ -710,18 +712,28 @@ final class AppStore {
         let previous: CareEvent?
     }
 
+    private func claimNewPartnerDiaries(in result: DiaryRead) -> Set<UUID> {
+        guard !result.replacesProjection else { return [] }
+        var newDiaries: Set<UUID> = []
+        for case let .baby(diary, _) in result.upserts where !babies.contains(where: { $0.id == diary.id }) {
+            partnerEventNotifier.claimDiary(diary.id)
+            newDiaries.insert(diary.id)
+        }
+        return newDiaries
+    }
+
     private func partnerEventCandidates(in result: DiaryRead) -> [PartnerEventCandidate] {
         guard partnerEventNotifier.enabled else { return [] }
-        // A new diary has no baseline and can arrive with its whole history.
         return result.partnerEventCandidates.compactMap { record in
-            guard case let .event(event, origin) = record,
-                  babies.contains(where: { $0.id == event.babyID }) else { return nil }
+            guard case let .event(event, origin) = record else { return nil }
             return PartnerEventCandidate(event: event, origin: origin ?? eventOrigins[event.id],
                                          previous: eventsByID[event.id])
         }
     }
 
-    private func partnerEventChanges(_ candidates: [PartnerEventCandidate]) -> [PartnerEventChange] {
+    private func partnerEventChanges(_ candidates: [PartnerEventCandidate], newDiaries: Set<UUID>)
+        -> [PartnerEventChange]
+    {
         guard !candidates.isEmpty else { return [] }
         let catalog = Dictionary(uniqueKeysWithValues: babies.map { ($0.id, $0) })
         var checkedDiaries: Set<UUID> = []
@@ -731,6 +743,9 @@ final class AppStore {
             guard !revokedDiaryIDs.contains(event.babyID), let diary = catalog[event.babyID] else { return nil }
             if checkedDiaries.insert(diary.id).inserted {
                 families[diary.id] = try? persistence.familySnapshot(babyID: diary.id)
+            }
+            if newDiaries.contains(diary.id) {
+                partnerEventNotifier.claimDiary(diary.id)
             }
             return PartnerEventChange.detect(
                 previous: candidate.previous, event: event, origin: candidate.origin,
@@ -1342,6 +1357,11 @@ final class AppStore {
         try normalized.validate()
         let existing = try persistence.event(id: normalized.id, babyID: normalized.babyID)
         let author = try? persistence.currentEventAuthor(babyID: normalized.babyID)
+        if normalized.kind == .sleep || normalized.kind == .breast {
+            normalized.endedBy = normalized.end != nil && existing?.end == nil ? author : existing?.endedBy
+        } else {
+            normalized.endedBy = nil
+        }
         let now = Date()
         if let existing {
             normalized.createdAt = existing.createdAt

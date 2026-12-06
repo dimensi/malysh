@@ -108,12 +108,17 @@ final class CareActivityRuntime {
 
     func openPartnerEvent(_ route: WidgetRoute) async {
         await ensureReady(checkCloudAccount: false)
+        let unavailable = "Дневник недоступен. Проверьте доступ к нему и попробуйте ещё раз."
         guard store.ready, let babyID = route.babyID,
-              store.visibleBabies.contains(where: { $0.id == babyID }) else { return }
-        if store.selectedID != babyID {
-            store.select(babyID)
+              store.visibleBabies.contains(where: { $0.id == babyID })
+        else {
+            store.errorMessage = unavailable
+            return
         }
-        guard store.selectedID == babyID else { return }
+        if store.selectedID != babyID, (try? store.selectAndReload(babyID)) == nil || store.selectedID != babyID {
+            store.errorMessage = unavailable
+            return
+        }
         WidgetRouteInbox.shared.receive(route)
     }
 

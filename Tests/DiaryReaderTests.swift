@@ -5,6 +5,28 @@ import XCTest
 
 @MainActor
 final class DiaryReaderTests: XCTestCase {
+    func testPartnerCandidatesDistinguishImportFromLocalHistory() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let persistence = Persistence(directory: directory, cloudEnabled: true) {
+            $0.cloudKitContainerOptions = nil
+        }
+        try await persistence.load()
+        let baby = Baby(name: "Дневник")
+        try persistence.saveBaby(baby)
+        let reader = try XCTUnwrap(persistence.diaryReader)
+        _ = try await reader.bootstrap()
+
+        let imported = CareEvent(babyID: baby.id, kind: .bottle, createdBy: .init(id: "user-other"))
+        let local = CareEvent(babyID: baby.id, kind: .diaper)
+        try persistence.saveEvent(imported, transactionAuthor: "NSCloudKitMirroringDelegate.import")
+        try persistence.saveEvent(local, transactionAuthor: "Malysh")
+        let delta = try await reader.drain()
+        XCTAssertTrue(delta.upserts.contains(.event(local)))
+        XCTAssertEqual(delta.importedEventIDs, [imported.id])
+        XCTAssertEqual(delta.partnerEventCandidates, [.event(imported)])
+    }
+
     // H: An external write during bootstrap must be present, even though the
     // pinned snapshot was taken before the write.
     func testBootstrapCatchesCommitAfterPinning() async throws {
