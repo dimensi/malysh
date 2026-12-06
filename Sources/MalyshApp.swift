@@ -29,6 +29,7 @@ struct MalyshApp: App {
                     if phase == .active, store.ready {
                         store.scheduleRefresh()
                         store.perform { try store.refreshAccess() }
+                        store.resolveCurrentUserIdentityIfNeeded()
                         store.publishOutputsNow(forceReminder: true)
                     }
                 }

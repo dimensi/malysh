@@ -22,6 +22,9 @@ final class Persistence {
     private let configureStoreDescription: ((NSPersistentStoreDescription) -> Void)?
     private let parentProfileCache: ParentProfileCache
     private let eventAuthorCache: EventAuthorCache
+    private let currentUserIdentityCache: CurrentUserIdentityCache
+    private(set) var currentUserRecordName: String?
+    private var currentUserIdentityTask: Task<String?, Never>?
     private var accountChangeObserver: AnyCancellable?
     private(set) var isLoaded = false
     private(set) var generation = UUID()
@@ -61,12 +64,18 @@ final class Persistence {
         model = modelURL.flatMap(NSManagedObjectModel.init(contentsOf:))
         parentProfileCache = ParentProfileCache(directory: self.directory, inMemory: inMemory)
         eventAuthorCache = EventAuthorCache(directory: self.directory, inMemory: inMemory)
+        currentUserIdentityCache = CurrentUserIdentityCache(directory: self.directory, inMemory: inMemory)
+        // Load synchronously so a relaunch restores the identity before any UI read.
+        currentUserRecordName = try? currentUserIdentityCache.recordName()
         if let model {
             activeContainer = makeContainer(model: model, cloudEnabled: self.cloudEnabled, allowsMigration: true)
         }
         accountChangeObserver = NotificationCenter.default.publisher(for: .CKAccountChanged)
             .receive(on: RunLoop.main)
-            .sink { [weak self] _ in try? self?.clearEventAuthorCache() }
+            .sink { [weak self] _ in
+                try? self?.clearEventAuthorCache()
+                self?.clearCurrentUserIdentity()
+            }
     }
 
     private func makeContainer(
@@ -268,12 +277,16 @@ final class Persistence {
             let name = FamilyMember.displayName(share?.owner.userIdentity.nameComponents)
             return EventAuthor(id: "owner", nameSnapshot: profile?.name ?? name, role: profile?.role)
         }
-        if let participant = share?.currentUserParticipant,
-           let recordName = FamilyMember.stableRecordName(participant.userIdentity.userRecordID?.recordName)
-        {
+        let participant = share?.currentUserParticipant
+        // The current participant's own share can hide their record name behind
+        // CKCurrentUserDefaultName; the locally confirmed identity completes it.
+        let recordName = participant
+            .flatMap { FamilyMember.stableRecordName($0.userIdentity.userRecordID?.recordName) }
+            ?? currentUserRecordName
+        if let recordName {
             let id = "user-\(recordName)"
             let profile = baby.parentProfiles[id]
-            let name = FamilyMember.displayName(participant.userIdentity.nameComponents)
+            let name = participant.flatMap { FamilyMember.displayName($0.userIdentity.nameComponents) }
             let author = EventAuthor(id: id, nameSnapshot: profile?.name ?? name, role: profile?.role)
             try? eventAuthorCache.remember(author, babyID: babyID)
             return author
@@ -291,6 +304,50 @@ final class Persistence {
 
     func clearEventAuthorCache() throws {
         try eventAuthorCache.clear()
+    }
+
+    /// Resolves the current user's CloudKit record name. With `force` the cached
+    /// identity is re-verified against CloudKit; a failed check keeps the last
+    /// confirmed value instead of erasing it. Concurrent callers share one fetch.
+    @discardableResult
+    func resolveCurrentUserRecordName(force: Bool = false) async -> String? {
+        if let currentUserRecordName, !force {
+            return currentUserRecordName
+        }
+        let task = currentUserIdentityTask ?? Task { await fetchCurrentUserRecordName() }
+        currentUserIdentityTask = task
+        let value = await task.value
+        currentUserIdentityTask = nil
+        return value
+    }
+
+    private func fetchCurrentUserRecordName() async -> String? {
+        do {
+            let recordID = try await CKContainer(identifier: Self.containerIdentifier).userRecordID()
+            guard let stable = FamilyMember.stableRecordName(recordID.recordName) else {
+                return currentUserRecordName
+            }
+            if stable != currentUserRecordName {
+                rememberCurrentUserRecordName(stable)
+            }
+
+            return stable
+        } catch {
+            // Offline or signed out: keep the last confirmed identity.
+            return currentUserRecordName
+        }
+    }
+
+    /// Internal: seeds a confirmed identity from tests or after a successful fetch.
+    func rememberCurrentUserRecordName(_ recordName: String) {
+        guard FamilyMember.stableRecordName(recordName) != nil else { return }
+        currentUserRecordName = recordName
+        try? currentUserIdentityCache.remember(recordName)
+    }
+
+    func clearCurrentUserIdentity() {
+        currentUserRecordName = nil
+        try? currentUserIdentityCache.clear()
     }
 
     func events(babyID: UUID) throws -> [CareEvent] {
