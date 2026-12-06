@@ -42,13 +42,13 @@ final class ProfileUITests: XCTestCase {
         reveal(report, in: app)
         report.tap()
 
-        let settings = app.buttons["diary.pdf.settings"]
+        let toolbar = app.navigationBars["Отчёт для педиатра"]
+        let settings = toolbar.buttons["diary.pdf.settings"]
         let share = app.buttons["diary.pdf.share"]
         XCTAssertTrue(share.waitForExistence(timeout: 10))
-        XCTAssertTrue(settings.label.contains("7 дней"))
-        XCTAssertTrue(settings.label.contains("Краткий отчёт"))
 
         settings.tap()
+        let period = app.descendants(matching: .any).matching(identifier: "diary.pdf.period").firstMatch
         let format = app.descendants(matching: .any).matching(identifier: "diary.pdf.format").firstMatch
         XCTAssertTrue(format.waitForExistence(timeout: 5))
         format.tap()
@@ -60,31 +60,29 @@ final class ProfileUITests: XCTestCase {
         XCTAssertEqual(notes.value as? String, "0")
         app.buttons["diary.pdf.settings.done"].tap()
         XCTAssertTrue(share.waitForExistence(timeout: 10))
-        XCTAssertTrue(settings.label.contains("Подробный отчёт"))
 
         share.tap()
         XCTAssertTrue(app.otherElements["ActivityListView"].waitForExistence(timeout: 5)
             || app.buttons["Copy"].exists || app.buttons["Скопировать"].exists)
         let closeShare = app.buttons.matching(NSPredicate(
-            format: "identifier CONTAINS[c] %@ OR label IN %@",
-            "close",
+            format: "identifier == %@ OR label IN %@",
+            "header.closeButton",
             ["Close", "Закрыть"]
         )).firstMatch
         XCTAssertTrue(closeShare.waitForExistence(timeout: 5), app.debugDescription)
-        closeShare.tap()
+        closeShare.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         let available = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hittable == true"), object: settings)
         XCTAssertEqual(XCTWaiter.wait(for: [available], timeout: 5), .completed)
 
         settings.tap()
-        let period = app.descendants(matching: .any).matching(identifier: "diary.pdf.period").firstMatch
         XCTAssertTrue(period.waitForExistence(timeout: 5))
+        XCTAssertTrue(notes.exists)
         period.tap()
         let threeDays = app.buttons["3 дня"].firstMatch
         XCTAssertTrue(threeDays.waitForExistence(timeout: 5))
         threeDays.tap()
         app.buttons["diary.pdf.settings.done"].tap()
         XCTAssertTrue(share.waitForExistence(timeout: 10))
-        XCTAssertTrue(settings.label.contains("3 дня"))
 
         share.tap()
         let saveToFiles = app.descendants(matching: .any).matching(NSPredicate(
@@ -155,6 +153,12 @@ final class ProfileUITests: XCTestCase {
         let absent = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: row)
         XCTAssertEqual(XCTWaiter.wait(for: [absent], timeout: 5), .completed)
         XCTAssertTrue(app.staticTexts["Пока нет измерений"].exists)
+
+        let addFromHistory = app.navigationBars["Вес"].buttons["measurement.add"]
+        XCTAssertTrue(addFromHistory.isHittable)
+        addFromHistory.tap()
+        XCTAssertTrue(app.navigationBars["Новое измерение"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.descendants(matching: .any)["measurement.editor.unit"].exists)
     }
 
     func testProfileTabAndPrivateParentSettings() {
@@ -167,7 +171,7 @@ final class ProfileUITests: XCTestCase {
         }
         app.buttons["child.profile.open"].tap()
         XCTAssertTrue(tabs["Малыш"].isSelected)
-        app.buttons["child.profile.edit"].tap()
+        app.navigationBars["Малыш"].buttons["child.profile.edit"].tap()
         XCTAssertTrue(app.navigationBars["Изменить профиль"].waitForExistence(timeout: 5))
         XCTAssertTrue(tabs["Малыш"].exists)
         tabs["Сегодня"].tap()

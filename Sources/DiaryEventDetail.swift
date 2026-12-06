@@ -16,18 +16,18 @@ struct DiaryEventDetail: View {
                     }
                 } else {
                     information(now: .now)
-                    Button {
-                        edit(event)
-                    } label: {
-                        Label("Изменить", systemImage: "pencil")
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.large)
-                    .accessibilityIdentifier("event.detail.edit")
                 }
             }
             .padding(AppDesign.Spacing.contentInset)
             .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                if !event.isActive {
+                    Button("Изменить", systemImage: "pencil") { edit(event) }
+                        .accessibilityIdentifier("event.detail.edit")
+                }
+            }
         }
     }
 

@@ -39,6 +39,64 @@ struct PhotoAddButton: View {
     var onDismiss: () -> Void = {}
     var handlesServiceErrors = false
     var showsTitle = false
+
+    var body: some View {
+        PhotoAddPresentation(store: store, isPresenting: $isPresenting, onDismiss: onDismiss,
+                             handlesServiceErrors: handlesServiceErrors)
+        { actions in
+            Button(action: actions.chooseSource) {
+                label(isImporting: actions.isImporting)
+            }
+            .accessibilityLabel("Добавить фотографию")
+            .accessibilityIdentifier("photo.add")
+            .disabled(actions.isImporting)
+            .confirmationDialog("Добавить фотографию", isPresented: actions.sourceDialog, titleVisibility: .visible) {
+                Button("Сфотографировать", action: actions.openCamera).accessibilityIdentifier("photo.source.camera")
+                Button("Выбрать из Фото", action: actions.openLibrary).accessibilityIdentifier("photo.source.library")
+                Button("Отмена", role: .cancel) { isPresenting = false }
+            }
+        }
+    }
+
+    @ViewBuilder private func label(isImporting: Bool) -> some View {
+        if showsTitle {
+            Group {
+                if isImporting {
+                    ProgressView("Загружаем фотографии")
+                } else {
+                    Label("Добавить фотографию", systemImage: "camera")
+                }
+            }
+            .font(.headline)
+            .frame(maxWidth: .infinity, minHeight: AppDesign.Metrics.minimumTouch)
+            .padding(.vertical, AppDesign.Spacing.related)
+            .foregroundStyle(AppDesign.Palette.primaryText)
+            .background(AppDesign.Palette.sleep, in: RoundedRectangle(cornerRadius: AppDesign.Radius.card))
+            .contentShape(RoundedRectangle(cornerRadius: AppDesign.Radius.card))
+        } else if isImporting {
+            ProgressView().accessibilityLabel("Загружаем фотографии")
+                .frame(minWidth: AppDesign.Metrics.minimumTouch, minHeight: AppDesign.Metrics.minimumTouch)
+        } else {
+            Image(systemName: "camera")
+                .frame(minWidth: AppDesign.Metrics.minimumTouch, minHeight: AppDesign.Metrics.minimumTouch)
+        }
+    }
+}
+
+private struct PhotoAddActions {
+    let isImporting: Bool
+    let sourceDialog: Binding<Bool>
+    let chooseSource: () -> Void
+    let openCamera: () -> Void
+    let openLibrary: () -> Void
+}
+
+private struct PhotoAddPresentation<Content: View>: View {
+    let store: AppStore
+    @Binding var isPresenting: Bool
+    let onDismiss: () -> Void
+    var handlesServiceErrors = false
+    @ViewBuilder let content: (PhotoAddActions) -> Content
     @State private var sourceDialog = false
     @State private var picker = false
     @State private var camera = false
@@ -56,157 +114,147 @@ struct PhotoAddButton: View {
     @State private var importTask: Task<Void, Never>?
 
     var body: some View {
-        Button {
-            guard let babyID = store.baby?.id else { return }
-            do {
-                try store.persistence.requirePhotoWriteAccess(babyID: babyID)
-                sourceDialog = true
-                isPresenting = true
-            } catch {
-                localError = error.localizedDescription
-            }
-        } label: {
-            if showsTitle {
-                Group {
-                    if isImporting {
-                        ProgressView("Загружаем фотографии")
-                    } else {
-                        Label("Добавить фотографию", systemImage: "camera")
-                    }
+        content(actions)
+            .photosPicker(isPresented: $picker, selection: $items, maxSelectionCount: 30,
+                          matching: .images, preferredItemEncoding: .current)
+            .fullScreenCover(isPresented: $camera, onDismiss: {
+                cameraCoverActive = false
+                isPresenting = false
+                if let pendingError {
+                    localError = pendingError
                 }
-                .font(.headline)
-                .frame(maxWidth: .infinity, minHeight: AppDesign.Metrics.minimumTouch)
-                .padding(.vertical, AppDesign.Spacing.related)
-                .foregroundStyle(AppDesign.Palette.primaryText)
-                .background(AppDesign.Palette.sleep, in: RoundedRectangle(cornerRadius: AppDesign.Radius.card))
-                .contentShape(RoundedRectangle(cornerRadius: AppDesign.Radius.card))
-            } else if isImporting {
-                ProgressView().accessibilityLabel("Загружаем фотографии")
-                    .frame(minWidth: AppDesign.Metrics.minimumTouch, minHeight: AppDesign.Metrics.minimumTouch)
-            } else {
-                Image(systemName: "camera")
-                    .frame(minWidth: AppDesign.Metrics.minimumTouch, minHeight: AppDesign.Metrics.minimumTouch)
-            }
-        }
-        .accessibilityLabel("Добавить фотографию")
-        .accessibilityIdentifier("photo.add")
-        .disabled(isImporting)
-        .confirmationDialog("Добавить фотографию", isPresented: $sourceDialog, titleVisibility: .visible) {
-            Button("Сфотографировать") {
-                captureBabyID = store.baby?.id
-                cameraCoverActive = true
-                camera = true
-            }
-            .accessibilityIdentifier("photo.source.camera")
-            Button("Выбрать из Фото") {
-                importBabyID = store.baby?.id
-                #if DEBUG
-                    if ProcessInfo.processInfo.arguments.contains("--ui-testing"),
-                       ProcessInfo.processInfo.arguments.contains("--photo-import-date-fixture")
-                    {
-                        importDateFixture()
-                    } else {
-                        picker = true
+                pendingError = nil
+                onDismiss()
+            }) {
+                let capturedBabyID = captureBabyID
+                PhotoCaptureView { data in
+                    camera = false
+                    guard let id = capturedBabyID else { return }
+                    Task {
+                        await store.photoGallery.capture(data: data, babyID: id)
+                        reportServiceError()
                     }
-                #else
-                    picker = true
-                #endif
+                } onError: { message in
+                    camera = false
+                    pendingError = message
+                } onCancel: { camera = false }
+                    .ignoresSafeArea()
             }
-            .accessibilityIdentifier("photo.source.library")
-            Button("Отмена", role: .cancel) { isPresenting = false }
-        }
-        .photosPicker(isPresented: $picker, selection: $items, maxSelectionCount: 30,
-                      matching: .images, preferredItemEncoding: .current)
-        .fullScreenCover(isPresented: $camera, onDismiss: {
-            cameraCoverActive = false
-            isPresenting = false
-            if let pendingError {
-                localError = pendingError
-            }
-            pendingError = nil
-            onDismiss()
-        }) {
-            let capturedBabyID = captureBabyID
-            PhotoCaptureView { data in
-                camera = false
-                guard let id = capturedBabyID else { return }
-                Task {
-                    await store.photoGallery.capture(data: data, babyID: id)
-                    reportServiceError()
-                }
-            } onError: { message in
-                camera = false
-                pendingError = message
-            } onCancel: { camera = false }
-                .ignoresSafeArea()
-        }
-        .onChange(of: items) { _, selected in
-            guard !selected.isEmpty, let id = importBabyID else { return }
-            let session = beginImport()
-            importTask = Task {
-                var transferError: String?
-                for item in selected {
-                    guard isCurrentImport(session) else { return }
-                    do {
-                        guard let data = try await item.loadTransferable(type: Data.self) else {
-                            transferError = "Не удалось загрузить фотографию. Выберите её снова."
-                            continue
-                        }
+            .onChange(of: items) { _, selected in
+                guard !selected.isEmpty, let id = importBabyID else { return }
+                let session = beginImport()
+                importTask = Task {
+                    var transferError: String?
+                    for item in selected {
                         guard isCurrentImport(session) else { return }
-                        await importResource(data, assetIdentifier: item.itemIdentifier, babyID: id, session: session)
-                    } catch { transferError = "Не удалось загрузить фотографию. Выберите её снова." }
+                        do {
+                            guard let data = try await item.loadTransferable(type: Data.self) else {
+                                transferError = "Не удалось загрузить фотографию. Выберите её снова."
+                                continue
+                            }
+                            guard isCurrentImport(session) else { return }
+                            await importResource(
+                                data,
+                                assetIdentifier: item.itemIdentifier,
+                                babyID: id,
+                                session: session
+                            )
+                        } catch { transferError = "Не удалось загрузить фотографию. Выберите её снова." }
+                    }
+                    finishImport(session, error: transferError)
                 }
-                finishImport(session, error: transferError)
             }
-        }
-        .onChange(of: sourceDialog) { _, visible in
-            if !visible, !picker, !camera, !isImporting {
-                isPresenting = false; onDismiss()
+            .onChange(of: sourceDialog) { _, visible in
+                if !visible, !picker, !camera, !isImporting {
+                    isPresenting = false; onDismiss()
+                }
             }
-        }
-        .onChange(of: picker) { _, visible in
-            if !visible, items.isEmpty, !isImporting {
-                isPresenting = false; onDismiss()
+            .onChange(of: picker) { _, visible in
+                if !visible, items.isEmpty, !isImporting {
+                    isPresenting = false; onDismiss()
+                }
             }
-        }
-        .onChange(of: isPresenting) { _, visible in
-            if !visible {
-                let wasImporting = importSession != nil
-                let waitsForDateDismissal = choosingDate
-                sourceDialog = false; picker = false; camera = false
+            .onChange(of: isPresenting) { _, visible in
+                if !visible {
+                    let wasImporting = importSession != nil
+                    let waitsForDateDismissal = choosingDate
+                    sourceDialog = false; picker = false; camera = false
+                    cancelImport()
+                    if wasImporting, !waitsForDateDismissal {
+                        onDismiss()
+                    }
+                }
+            }
+            .onDisappear {
+                let wasImportingWithoutDateSheet = importSession != nil && dateContinuation == nil
                 cancelImport()
-                if wasImporting, !waitsForDateDismissal {
+                if wasImportingWithoutDateSheet {
+                    isPresenting = false
                     onDismiss()
                 }
             }
-        }
-        .onDisappear {
-            let wasImportingWithoutDateSheet = importSession != nil && dateContinuation == nil
-            cancelImport()
-            if wasImportingWithoutDateSheet {
-                isPresenting = false
-                onDismiss()
-            }
-        }
-        .sheet(isPresented: $choosingDate, onDismiss: {
-            finishDateChoice()
-            if importSession == nil {
-                onDismiss()
-            }
-        }) {
-            PhotoImportDateView { date in
-                chosenImportDate = date
-                choosingDate = false
-            }
-        }
-        .alert("Не удалось добавить фотографию", isPresented: Binding(
-            get: { localError != nil }, set: {
-                if !$0 {
-                    localError = nil
+            .sheet(isPresented: $choosingDate, onDismiss: {
+                finishDateChoice()
+                if importSession == nil {
+                    onDismiss()
+                }
+            }) {
+                PhotoImportDateView { date in
+                    chosenImportDate = date
+                    choosingDate = false
                 }
             }
-        )) { Button("Понятно", role: .cancel) { localError = nil } }
-        message: { Text(localError ?? "") }
+            .alert("Не удалось добавить фотографию", isPresented: Binding(
+                get: { localError != nil }, set: {
+                    if !$0 {
+                        localError = nil
+                    }
+                }
+            )) { Button("Понятно", role: .cancel) { localError = nil } }
+            message: { Text(localError ?? "") }
+    }
+
+    private var actions: PhotoAddActions {
+        PhotoAddActions(isImporting: isImporting, sourceDialog: $sourceDialog,
+                        chooseSource: chooseSource, openCamera: openCamera, openLibrary: openLibrary)
+    }
+
+    private func beginPresentation() -> UUID? {
+        guard !cameraCoverActive, !picker, !isImporting, let babyID = store.baby?.id else { return nil }
+        do {
+            try store.persistence.requirePhotoWriteAccess(babyID: babyID)
+            isPresenting = true
+            return babyID
+        } catch {
+            localError = error.localizedDescription
+            return nil
+        }
+    }
+
+    private func chooseSource() {
+        guard beginPresentation() != nil else { return }
+        sourceDialog = true
+    }
+
+    private func openCamera() {
+        guard let babyID = beginPresentation() else { return }
+        captureBabyID = babyID
+        cameraCoverActive = true
+        camera = true
+    }
+
+    private func openLibrary() {
+        guard let babyID = beginPresentation() else { return }
+        importBabyID = babyID
+        #if DEBUG
+            if ProcessInfo.processInfo.arguments.contains("--ui-testing"),
+               ProcessInfo.processInfo.arguments.contains("--photo-import-date-fixture")
+            {
+                importDateFixture()
+                return
+            }
+        #endif
+        picker = true
     }
 
     private func importResource(_ data: Data, assetIdentifier: String?, babyID: UUID, session: UUID) async {
@@ -364,6 +412,31 @@ struct PhotoGalleryView: View {
     }
 
     var body: some View {
+        PhotoAddPresentation(store: store, isPresenting: $adding, onDismiss: presentationDidDismiss) { actions in
+            gallery.toolbar {
+                if isPresentedModally {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Готово") { dismiss() }.accessibilityIdentifier("photo.gallery.close")
+                    }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Сфотографировать", systemImage: "camera", action: actions.openCamera)
+                        .accessibilityIdentifier("photo.source.camera")
+                        .disabled(actions.isImporting)
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    if actions.isImporting {
+                        ProgressView().accessibilityLabel("Загружаем фотографии")
+                    } else {
+                        Button("Выбрать из Фото", systemImage: "photo.on.rectangle", action: actions.openLibrary)
+                            .accessibilityIdentifier("photo.source.library")
+                    }
+                }
+            }
+        }
+    }
+
+    private var gallery: some View {
         DiaryAdaptiveLayout { isExpanded in
             let showsPreview = isExpanded && selectedPhoto != nil
             DiaryPanes(isExpanded: showsPreview) {
@@ -382,16 +455,6 @@ struct PhotoGalleryView: View {
         .background(AppDesign.Palette.groupedBackground)
         .navigationTitle("Фотографии малыша")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            if isPresentedModally {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Готово") { dismiss() }.accessibilityIdentifier("photo.gallery.close")
-                }
-            }
-            ToolbarItem(placement: .topBarTrailing) {
-                PhotoAddButton(store: store, isPresenting: $adding, onDismiss: presentationDidDismiss)
-            }
-        }
         .photosPicker(isPresented: $recoveryPicker, selection: $recoveryItem, matching: .images,
                       preferredItemEncoding: .current)
         .onChange(of: recoveryItem) { _, item in

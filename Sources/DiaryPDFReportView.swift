@@ -52,31 +52,8 @@ struct DiaryPDFReportView: View {
 
     var body: some View {
         let job = request
-        VStack(spacing: 0) {
+        Group {
             if hasAccess, !invalidated {
-                Button {
-                    showsSettings = true
-                } label: {
-                    HStack(spacing: AppDesign.Spacing.row) {
-                        VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
-                            Text(settings.periodSummary).font(AppDesign.Typography.itemTitle)
-                            Text(settings.detailed ? "Подробный отчёт" : "Краткий отчёт")
-                                .font(AppDesign.Typography.detail)
-                                .foregroundStyle(.secondary)
-                        }
-                        Spacer(minLength: 0)
-                        Image(systemName: "slider.horizontal.3").accessibilityHidden(true)
-                    }
-                    .frame(minHeight: AppDesign.Metrics.minimumTouch)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .padding(.horizontal, AppDesign.Spacing.contentInset)
-                .padding(.vertical, AppDesign.Spacing.group)
-                .background(AppDesign.Palette.cardBackground)
-                .accessibilityIdentifier("diary.pdf.settings")
-                .accessibilityHint("Настроить период и содержание")
-                Divider()
                 preview
             }
         }
@@ -85,6 +62,12 @@ struct DiaryPDFReportView: View {
         .navigationTitle("Отчёт для педиатра")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                if hasAccess, !invalidated {
+                    Button("Настройки отчёта", systemImage: "slider.horizontal.3") { showsSettings = true }
+                        .accessibilityIdentifier("diary.pdf.settings")
+                }
+            }
             ToolbarItem(placement: .topBarTrailing) {
                 if hasAccess, !invalidated, case .ready = phase {
                     Button {
@@ -217,7 +200,7 @@ struct DiaryPDFReportView: View {
             }
         } catch {
             guard (try? checkAccess(for: job)) != nil, refreshDay() else { return }
-            phase = .failed
+            phase = error as? DiaryPDFReport.PeriodError == .beforeBirth ? .empty : .failed
         }
     }
 
@@ -260,16 +243,6 @@ private struct PDFReportSettings: Equatable, Sendable {
     // The picker stores calendar dates in GMT so a timezone change preserves both selected dates.
     var startDate: Date
     var endDate: Date
-
-    var periodSummary: String {
-        guard period == .custom else { return period.label }
-        let formatter = DateIntervalFormatter()
-        formatter.locale = Locale(identifier: "ru_RU")
-        formatter.calendar = Self.selectionCalendar
-        formatter.timeZone = .gmt
-        formatter.dateTemplate = "dMMMy"
-        return formatter.string(from: startDate, to: endDate)
-    }
 
     init(now: Date = .now) {
         let today = Self.selectionDay(for: now)

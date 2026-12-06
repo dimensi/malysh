@@ -3,9 +3,13 @@ import Foundation
 struct DiaryPDFReport: Sendable {
     enum PeriodError: LocalizedError {
         case invalidDates
+        case beforeBirth
 
         var errorDescription: String? {
-            "Укажите период, который заканчивается не позже сегодняшнего дня."
+            switch self {
+            case .invalidDates: "Укажите период, который заканчивается не позже сегодняшнего дня."
+            case .beforeBirth: "Выбранный период заканчивается до даты рождения."
+            }
         }
     }
 
@@ -102,21 +106,28 @@ struct DiaryPDFReport: Sendable {
     }
 
     init(snapshot: DiarySnapshot, startDate: Date, endDate: Date, generatedAt: Date, calendar: Calendar) throws {
-        let startDate = calendar.startOfDay(for: startDate)
+        let requestedStart = calendar.startOfDay(for: startDate)
         let endDate = calendar.startOfDay(for: endDate)
         let today = calendar.startOfDay(for: generatedAt)
-        guard startDate <= endDate, endDate <= today,
+        guard requestedStart <= endDate, endDate <= today,
               let lastDay = calendar.dateInterval(of: .day, for: endDate)
         else { throw PeriodError.invalidDates }
+        let baby = snapshot.baby
+        let startDate = if baby.birthDateConfirmed {
+            max(requestedStart, calendar.startOfDay(for: baby.displayedBirthDate(calendar: calendar)))
+        } else {
+            requestedStart
+        }
+        guard startDate <= endDate else { throw PeriodError.beforeBirth }
 
         let endExclusive = lastDay.end
         func isWithinPeriod(_ date: Date) -> Bool {
             date >= startDate && date < endExclusive && date <= generatedAt
         }
 
-        name = snapshot.baby.name
+        name = baby.name
         let reportEnd = min(generatedAt, endExclusive.addingTimeInterval(-1))
-        age = snapshot.baby.ageLabel(now: reportEnd, calendar: calendar)
+        age = baby.ageLabel(now: reportEnd, calendar: calendar)
         self.startDate = startDate
         self.endDate = endDate
         self.generatedAt = generatedAt

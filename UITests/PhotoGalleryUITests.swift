@@ -150,16 +150,19 @@ final class PhotoGalleryUITests: XCTestCase {
                     }
                     XCTAssertTrue(album.isHittable)
                     album.tap()
-                    XCTAssertTrue(app.navigationBars["Фотографии малыша"].waitForExistence(timeout: 5))
-                }
-                let addPhoto = app.buttons["photo.add"]
-                if entry == .child {
-                    for _ in 0 ..< 6 where !addPhoto.isHittable {
-                        app.swipeUp()
+                    let toolbar = app.navigationBars["Фотографии малыша"]
+                    XCTAssertTrue(toolbar.waitForExistence(timeout: 5))
+                    XCTAssertTrue(toolbar.buttons["photo.source.camera"].isHittable)
+                } else {
+                    let addPhoto = app.buttons["photo.add"]
+                    if entry == .child {
+                        for _ in 0 ..< 6 where !addPhoto.isHittable {
+                            app.swipeUp()
+                        }
                     }
+                    XCTAssertTrue(addPhoto.isHittable)
+                    addPhoto.tap()
                 }
-                XCTAssertTrue(addPhoto.isHittable)
-                addPhoto.tap()
                 let source = app.buttons.matching(identifier: "photo.source.library").firstMatch
                 XCTAssertTrue(source.waitForExistence(timeout: 5))
                 source.tap()
