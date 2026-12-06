@@ -121,6 +121,7 @@ final class EventAuthorTests: XCTestCase {
             description.cloudKitContainerOptions = nil
         }
         let store = AppStore(persistence: persistence)
+        // AppStore.load exercises DiaryReader author recovery during bootstrap.
         await store.load(checkCloudAccount: false)
 
         XCTAssertTrue(store.ready)

@@ -27,25 +27,6 @@ final class DiaryReaderTests: XCTestCase {
         XCTAssertEqual(delta.partnerEventCandidates, [.event(imported)])
     }
 
-    // H: A legacy event without a CloudKit record ID must not crash bootstrap.
-    func testBootstrapKeepsLegacyEventWithoutCloudKitRecord() async throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let persistence = Persistence(directory: directory, cloudEnabled: true) {
-            $0.cloudKitContainerOptions = nil
-        }
-        try await persistence.load()
-        let baby = Baby(name: "Дневник", parentProfiles: ["owner": ParentProfile(name: "Никита", role: .father)])
-        let event = CareEvent(babyID: baby.id, kind: .diaper)
-        try persistence.saveBaby(baby)
-        try persistence.saveEvent(event)
-
-        let reader = try XCTUnwrap(persistence.diaryReader)
-        let result = try await reader.bootstrap()
-        XCTAssertTrue(result.upserts.contains(.baby(baby, shared: false)))
-        XCTAssertTrue(result.upserts.contains(.event(event)))
-    }
-
     // H: An external write during bootstrap must be present, even though the
     // pinned snapshot was taken before the write.
     func testBootstrapCatchesCommitAfterPinning() async throws {
