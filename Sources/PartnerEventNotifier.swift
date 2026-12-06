@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import UIKit
 import UserNotifications
 
 struct PartnerEventChange {
@@ -109,6 +110,7 @@ final class PartnerEventNotifier {
     private var baselines: [UUID: Date] = [:]
     @ObservationIgnored private var pending: [PartnerEventChange] = []
     @ObservationIgnored private var worker: Task<Void, Never>?
+    @ObservationIgnored private var requestingAuthorization = false
     private(set) var enabled: Bool
     private(set) var authorization: UNAuthorizationStatus = .notDetermined
 
@@ -159,10 +161,16 @@ final class PartnerEventNotifier {
         authorization = await scheduler.authorizationStatus()
     }
 
-    func requestAuthorization() async {
-        guard enabled, let scheduler, !ProcessInfo.processInfo.arguments.contains("--ui-testing") else { return }
+    func requestAuthorizationIfNeeded() async {
+        guard enabled, let scheduler, !requestingAuthorization,
+              !ProcessInfo.processInfo.arguments.contains("--ui-testing"),
+              UIApplication.shared.applicationState == .active else { return }
+        requestingAuthorization = true
+        defer { requestingAuthorization = false }
         await refreshAuthorization()
-        guard authorization == .notDetermined, enabled else { return }
+        guard authorization == .notDetermined, enabled, UIApplication.shared.applicationState == .active else {
+            return
+        }
         _ = try? await scheduler.requestAuthorization(options: [.alert, .sound])
         await refreshAuthorization()
     }

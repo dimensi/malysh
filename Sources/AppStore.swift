@@ -624,6 +624,9 @@ final class AppStore {
         }
         let loadedFamily = selectedID.flatMap { try? persistence.familySnapshot(babyID: $0) }
         family = loadedFamily
+        if loadedFamily != nil {
+            Task { await partnerEventNotifier.requestAuthorizationIfNeeded() }
+        }
         #if DEBUG
             if let testingFamily {
                 family = FamilySnapshot(isOwner: testingFamily.isOwner, members: testingFamily.members.map { member in

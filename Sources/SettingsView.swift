@@ -319,7 +319,7 @@ private struct PartnerEventSettings: View {
                 set: { enabled in
                     notifier.setEnabled(enabled)
                     if enabled {
-                        Task { await notifier.requestAuthorization() }
+                        Task { await notifier.requestAuthorizationIfNeeded() }
                     }
                 }
             ))
@@ -332,7 +332,7 @@ private struct PartnerEventSettings: View {
                     }
                 } else if notifier.authorization == .notDetermined {
                     Button("Разрешить уведомления") {
-                        Task { await notifier.requestAuthorization() }
+                        Task { await notifier.requestAuthorizationIfNeeded() }
                     }
                 }
             }
