@@ -410,35 +410,91 @@ private struct CareObservationEvents: View {
     let store: AppStore
     let reference: CareObservation
     let edit: (CareEvent) -> Void
+    @State private var selectedEventID: UUID?
+
+    private var matchingEvents: [CareEvent] {
+        guard let observation = currentCareObservation(in: store, matching: reference) else { return [] }
+        return observation.matchingEvents(in: store.events, now: store.careObservationSnapshot.evaluatedAt)
+    }
+
+    private var selectedEvent: CareEvent? {
+        guard let selectedEventID else { return nil }
+        return matchingEvents.first { $0.id == selectedEventID }
+    }
 
     var body: some View {
-        List {
+        DiaryAdaptiveLayout { isExpanded in
+            DiaryPanes(isExpanded: isExpanded) {
+                eventsList(isExpanded: isExpanded)
+            } detail: {
+                detailPane
+            }
+        }
+        .navigationTitle("Записи кормлений")
+        .navigationBarTitleDisplayMode(.inline)
+        .accessibilityIdentifier("observations.eventList")
+        .onChange(of: selectedEvent?.id) {
+            if selectedEvent == nil {
+                selectedEventID = nil
+            }
+        }
+        // Rows and the detail pane format dates with the observation calendar,
+        // matching the pinned section headers.
+        .environment(\.timeZone, store.careObservationCalendar.timeZone)
+        .environment(\.calendar, store.careObservationCalendar)
+    }
+
+    private func eventsList(isExpanded: Bool) -> some View {
+        let calendar = store.careObservationCalendar
+        let events = matchingEvents
+        return List {
             if let observation = currentCareObservation(in: store, matching: reference) {
-                let calendar = store.careObservationCalendar
-                let events = observation.matchingEvents(
-                    in: store.events,
-                    now: store.careObservationSnapshot.evaluatedAt
-                )
                 ForEach(observation.days(calendar: calendar), id: \.self) { date in
                     Section(date.formatted(careObservationDateFormat(in: calendar))) {
                         ForEach(events.filter { calendar.isDate($0.start, inSameDayAs: date) }) { event in
-                            EventRow(event: event, authorLabel: store.eventAuthorLabel(for: event)) {
-                                edit(event)
-                            }
+                            eventRow(event, isExpanded: isExpanded)
                         }
-                        // Event times and midnight boundaries use the observation calendar,
-                        // matching the pinned section header format above.
-                        .environment(\.timeZone, calendar.timeZone)
-                        .environment(\.calendar, calendar)
                     }
                 }
             } else {
                 CareObservationUnavailable()
             }
         }
-        .navigationTitle("Записи кормлений")
-        .navigationBarTitleDisplayMode(.inline)
-        .accessibilityIdentifier("observations.eventList")
+    }
+
+    @ViewBuilder
+    private var detailPane: some View {
+        if let selectedEvent {
+            DiaryEventDetail(store: store, event: selectedEvent, edit: edit)
+                .id(selectedEvent.id)
+        } else {
+            ContentUnavailableView(
+                "Запись не выбрана",
+                systemImage: "clock",
+                description: Text("Выберите запись кормления.")
+            )
+            .accessibilityIdentifier("observations.eventList.detail.empty")
+        }
+    }
+
+    private func eventRow(_ event: CareEvent, isExpanded: Bool) -> some View {
+        let isSelected = isExpanded && event.id == selectedEventID
+        return EventRow(event: event, authorLabel: store.eventAuthorLabel(for: event)) {
+            selectedEventID = event.id
+            if !isExpanded {
+                edit(event)
+            }
+        }
+        .background {
+            if isSelected {
+                RoundedRectangle(cornerRadius: AppDesign.Radius.card)
+                    .fill(AppDesign.Palette.accent.opacity(0.12))
+                    .padding(.horizontal, -AppDesign.Spacing.group)
+            }
+        }
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .accessibilityHint(isExpanded ? "Показывает подробности справа" : "Открыть запись")
+        .id(event.id)
     }
 }
 
