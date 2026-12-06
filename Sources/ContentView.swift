@@ -629,19 +629,37 @@ struct ContentView: View {
             if store.selectedID != babyID {
                 try store.selectAndReload(babyID)
             }
-            guard store.baby?.id == babyID,
-                  let event = try store.persistence.event(id: eventID, babyID: babyID),
-                  event.kind == .sleep || event.kind == .breast
-            else {
-                store.errorMessage = "Запись недоступна. Возможно, она была удалена или доступ к дневнику изменился."
+            if store.baby?.id == babyID,
+               let event = try store.persistence.event(id: eventID, babyID: babyID)
+            {
+                showActivity(event)
                 return
             }
-            showActivity(event)
+            try await waitForPartnerRecord(eventID: eventID, babyID: babyID)
         } catch {
             guard !Task.isCancelled else { return }
             store.errorMessage = error.localizedDescription
             return
         }
+    }
+
+    /// A remote alert can arrive before its CloudKit record. Use the normal
+    /// background import pipeline while the user is in the target diary.
+    private func waitForPartnerRecord(eventID: UUID, babyID: UUID) async throws {
+        guard PartnerPushConfiguration.current != nil else {
+            store.errorMessage = "Запись недоступна. Возможно, она была удалена или доступ к дневнику изменился."
+            return
+        }
+        tab = 0
+        for _ in 0 ..< 12 {
+            try await Task.sleep(for: .seconds(1))
+            guard store.selectedID == babyID, store.visibleBabies.contains(where: { $0.id == babyID }) else { return }
+            if let event = store.selectedEvent(id: eventID) {
+                showActivity(event)
+                return
+            }
+        }
+        store.errorMessage = "Запись пока недоступна. Проверьте синхронизацию дневника."
     }
 
     private func showActivity(_ event: CareEvent) {

@@ -603,7 +603,14 @@ final class Persistence {
         try? eventAuthorCache.forget(babyIDs: ids)
     }
 
-    func deleteEvent(id: UUID) throws {
+    func deleteEvent(id: UUID, transactionAuthor: String? = nil) throws {
+        guard isLoaded else { throw Failure.notLoaded }
+        let context = container.viewContext
+        let previousAuthor = context.transactionAuthor
+        if let transactionAuthor {
+            context.transactionAuthor = transactionAuthor
+        }
+        defer { context.transactionAuthor = previousAuthor }
         try transaction {
             for object in try objects(entity: "EventRecord", predicate: NSPredicate(format: "id == %@", id as NSUUID)) {
                 container.viewContext.delete(object)

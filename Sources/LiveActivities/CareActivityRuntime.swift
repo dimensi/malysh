@@ -49,6 +49,13 @@ final class CareActivityRuntime {
                 }
             }
             .store(in: &subscriptions)
+        NotificationCenter.default.publisher(for: .CKAccountChanged)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                PartnerPushClient.shared?.accountDidChange()
+                self?.store.publishPartnerPushRegistration()
+            }
+            .store(in: &subscriptions)
         NotificationCenter.default.publisher(for: NSPersistentCloudKitContainer.eventChangedNotification)
             .compactMap { @Sendable notification -> (
                 sender: NotificationSender,

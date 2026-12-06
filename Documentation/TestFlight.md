@@ -12,6 +12,7 @@ Workflow `.github/workflows/testflight.yml` предназначен для ре
 | `IOS_DISTRIBUTION_P12_PASSWORD` | Пароль экспорта `.p12` |
 | `IOS_PROVISIONING_PROFILE_BASE64` | Base64 профиля распространения App Store Connect для `dev.dimensi.malysh` |
 | `IOS_WIDGET_PROVISIONING_PROFILE_BASE64` | Base64 отдельного профиля App Store Connect для `dev.dimensi.malysh.widgets` (обязателен) |
+| `IOS_PARTNER_NOTIFICATION_PROVISIONING_PROFILE_BASE64` | Base64 профиля App Store Connect для `dev.dimensi.malysh.partner-notifications` с App Group |
 | `WATCHOS_PROVISIONING_PROFILE_BASE64` | Base64 профиля App Store Connect для `dev.dimensi.malysh.watchkitapp` |
 | `WATCHOS_WIDGET_PROVISIONING_PROFILE_BASE64` | Base64 профиля App Store Connect для `dev.dimensi.malysh.watchkitapp.widgets` |
 | `ASC_PRIVATE_KEY_BASE64` | Base64 закрытого ключа App Store Connect API (`.p8`) |
@@ -31,7 +32,9 @@ Workflow `.github/workflows/testflight.yml` предназначен для ре
 
 Explicit App ID `dev.dimensi.malysh.widgets` и App Group `group.dev.dimensi.malysh` зарегистрированы в команде `YBBAN7R28K`. Группа назначена обоим App ID: `dev.dimensi.malysh` и `dev.dimensi.malysh.widgets`. Оба distribution-профиля и их GitHub Secrets обновлены под эту группу и проверены выпуском 1.1.6. У расширения нет CloudKit или Push Notifications; у приложения эти возможности сохранены. При следующих изменениях capabilities пересоздавайте нужные профили и обновляйте соответствующие секреты. Изменения кода сами не создают App ID, группу, профиль или секрет.
 
-Скрипт проверяет четыре профиля, устанавливает их без перезаписи существующих файлов и при очистке удаляет только принадлежащие этому запуску файлы. Fastlane передаёт `MALYSH_PROFILE_UUID` и `MALYSH_WIDGET_PROFILE_UUID`; каждая цель использует свой `PROVISIONING_PROFILE_SPECIFIER`. Экспорт IPA содержит соответствие обоих bundle ID своим профилям.
+Для Notification Service Extension зарегистрируйте explicit App ID `dev.dimensi.malysh.partner-notifications` и назначьте `group.dev.dimensi.malysh`. Создайте профиль с тем же сертификатом Apple Distribution и сохраните его в секрете из таблицы. Для физической Dev-сборки регистрируется `dev.dimensi.malysh.dev.partner-notifications` с группой `group.dev.dimensi.malysh.dev`.
+
+Скрипт проверяет пять профилей, устанавливает их без перезаписи существующих файлов и при очистке удаляет только принадлежащие этому запуску файлы. Fastlane передаёт профиль расширения в `MALYSH_PARTNER_NOTIFICATION_PROFILE_UUID`. Каждая цель использует свой `PROVISIONING_PROFILE_SPECIFIER`; экспорт IPA сопоставляет все bundle ID с профилями. Для включения relay передайте проверенный production URL через GitHub Actions Variable `MALYSH_PARTNER_RELAY_URL`. Если переменная пустая, приложение использует только локальную доставку после CloudKit-импорта.
 
 ## Выпуск
 

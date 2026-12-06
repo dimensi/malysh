@@ -177,7 +177,7 @@ final class WatchPhoneSync {
         }
         let fetch = NSFetchRequest<NSFetchRequestResult>()
         fetch.entity = entity
-        fetch.predicate = NSPredicate(format: "author == %@", author)
+        fetch.predicate = NSPredicate(format: "author == %@ OR author BEGINSWITH %@", author, author + ".partnerPush.")
         fetch.fetchLimit = 1
         let request = NSPersistentHistoryChangeRequest.fetchHistory(withFetch: fetch)
         request.resultType = .transactionsOnly

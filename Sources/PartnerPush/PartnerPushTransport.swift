@@ -1,0 +1,284 @@
+import CloudKit
+import Foundation
+import OSLog
+import Security
+
+struct PartnerPushDiary: Codable, Equatable, Sendable {
+    let id: String
+    let shareRecordName: String
+    let zoneName: String
+    let ownerRecordName: String
+    let isOwner: Bool
+}
+
+struct PartnerPushMembership: Equatable, Sendable {
+    let diary: PartnerPushDiary
+    let account: String
+}
+
+struct PartnerPushMutation: Codable, Sendable {
+    enum Transition: String, Codable, Sendable { case created, updated, ended }
+
+    let eventID: String
+    let mutationID: String
+    let transition: Transition
+    let kind: EventKind
+    let occurredAt: Int64
+    let start: Int64
+    let end: Int64?
+    let side: BreastSide?
+    let deleted: Bool?
+
+    init?(event: CareEvent, previous: CareEvent?, date: Date = Date(), deleting: Bool = false) {
+        let timer = event.kind == .sleep || event.kind == .breast
+        let transition: Transition
+        if deleting {
+            guard timer, event.end == nil else { return nil }
+            transition = .ended
+        } else if let previous {
+            guard timer, previous.kind == event.kind,
+                  previous.babyID == event.babyID, previous.end == nil else { return nil }
+            if event.end != nil {
+                transition = .ended
+            } else {
+                guard previous.start != event.start || (event.kind == .breast && previous.side != event.side)
+                else { return nil }
+                transition = .updated
+            }
+        } else {
+            transition = timer && event.end != nil ? .ended : .created
+        }
+        eventID = event.id.uuidString.lowercased()
+        mutationID = UUID().uuidString.lowercased()
+        self.transition = transition
+        kind = event.kind
+        occurredAt = Self.milliseconds(date)
+        start = Self.milliseconds(event.start)
+        end = deleting ? Self.milliseconds(max(date, event.start)) : (timer ? event.end.map(Self.milliseconds) : nil)
+        side = event.kind == .breast ? event.side : nil
+        deleted = deleting ? true : nil
+    }
+
+    private static func milliseconds(_ date: Date) -> Int64 {
+        Int64(date.timeIntervalSince1970 * 1000)
+    }
+}
+
+struct PartnerPushConfiguration: Sendable {
+    let endpoint: URL
+    let environment: String
+
+    static let current: Self? = {
+        #if targetEnvironment(simulator)
+            return nil
+        #else
+            let bundle = Bundle.main
+            let arguments = ProcessInfo.processInfo.arguments
+            guard !arguments.contains("--ui-testing"), !arguments.contains("--initialize-cloudkit-schema"),
+                  let raw = bundle.object(forInfoDictionaryKey: "MalyshPartnerRelayURL") as? String,
+                  let endpoint = URL(string: raw), endpoint.scheme == "https", endpoint.host != nil,
+                  let environment = bundle.object(forInfoDictionaryKey: "MalyshPartnerRelayEnvironment") as? String
+            else { return nil }
+            switch (environment, bundle.bundleIdentifier) {
+            case ("production", "dev.dimensi.malysh"), ("sandbox", "dev.dimensi.malysh.dev"):
+                return Self(endpoint: endpoint, environment: environment)
+            default:
+                return nil
+            }
+        #endif
+    }()
+
+    func url(for route: String) -> URL {
+        // Direct Yandex Cloud Function calls carry the path as a query item.
+        endpoint.appending(queryItems: [URLQueryItem(name: "route", value: route)])
+    }
+}
+
+struct PartnerPushOutbox: Sendable {
+    struct Entry: Codable, Sendable {
+        let diaryID: UUID
+        let diary: PartnerPushDiary?
+        let account: String
+        let mutation: PartnerPushMutation
+        let transactionAuthor: String?
+    }
+
+    private static let log = Logger(subsystem: "dev.dimensi.malysh", category: "PartnerPush")
+    static let shared = Self(directory: FileManager.default
+        .containerURL(forSecurityApplicationGroupIdentifier: AppConfiguration.appGroup)?
+        .appendingPathComponent("PartnerPushOutbox", isDirectory: true))
+    let directory: URL?
+
+    static func transactionAuthor(_ author: String?, mutationID: String) -> String {
+        "\(author ?? "Malysh").partnerPush.\(mutationID)"
+    }
+
+    func prepare(_ entry: Entry) -> URL? {
+        guard let directory else { return nil }
+        let url = directory.appendingPathComponent(entry.mutation.mutationID).appendingPathExtension("prepared")
+        do {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            try JSONEncoder().encode(entry).write(to: url,
+                                                  options: [
+                                                      .atomic,
+                                                      .completeFileProtectionUntilFirstUserAuthentication,
+                                                  ])
+            return url
+        } catch {
+            Self.log.error("Partner push outbox write failed")
+            return nil
+        }
+    }
+
+    func promote(_ prepared: URL) {
+        try? FileManager.default.moveItem(at: prepared, to: prepared.deletingPathExtension())
+    }
+
+    func pendingCommits() -> [(URL, Entry)] {
+        files(prepared: true)
+    }
+
+    func entries() -> [(URL, Entry)] {
+        files(prepared: false)
+    }
+
+    private func files(prepared: Bool) -> [(URL, Entry)] {
+        guard let directory, let urls = try? FileManager.default.contentsOfDirectory(
+            at: directory, includingPropertiesForKeys: nil
+        ) else { return [] }
+        let now = Date().timeIntervalSince1970 * 1000
+        return urls.filter { ($0.pathExtension == "prepared") == prepared }.compactMap { url in
+            guard let data = try? Data(contentsOf: url) else { return nil }
+            guard let entry = try? JSONDecoder().decode(Entry.self, from: data),
+                  now - Double(entry.mutation.occurredAt) < 86_400_000
+            else {
+                remove(url)
+                return nil
+            }
+            return (url, entry)
+        }.sorted { $0.1.mutation.occurredAt < $1.1.mutation.occurredAt }
+    }
+
+    func remove(_ url: URL) {
+        try? FileManager.default.removeItem(at: url)
+    }
+}
+
+struct PartnerPushIdentity: Codable, Sendable {
+    let account: String
+    let id: String
+    let secret: String
+
+    private static let key: [String: String] = [
+        kSecClass as String: kSecClassGenericPassword as String,
+        kSecAttrService as String: "dev.dimensi.malysh.partner-push",
+        kSecAttrAccount as String: "installation",
+    ]
+
+    static func load() throws -> Self? {
+        var query: [String: Any] = key
+        query[kSecReturnData as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
+        var item: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &item)
+        if status == errSecItemNotFound {
+            return nil
+        }
+        guard status == errSecSuccess, let data = item as? Data else { throw PartnerPushError.unavailable }
+        return try JSONDecoder().decode(Self.self, from: data)
+    }
+
+    static func create(account: String) throws -> Self {
+        var random = Data(count: 32)
+        let result = random.withUnsafeMutableBytes {
+            SecRandomCopyBytes(kSecRandomDefault, $0.count, $0.baseAddress!)
+        }
+        guard result == errSecSuccess else { throw PartnerPushError.unavailable }
+        let identity = Self(account: account, id: UUID().uuidString.lowercased(),
+                            secret: random.base64EncodedString()
+                                .replacingOccurrences(of: "+", with: "-")
+                                .replacingOccurrences(of: "/", with: "_")
+                                .replacingOccurrences(of: "=", with: ""))
+        var query: [String: Any] = key
+        query[kSecValueData as String] = try JSONEncoder().encode(identity)
+        query[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        guard SecItemAdd(query as CFDictionary, nil) == errSecSuccess else { throw PartnerPushError.unavailable }
+        return identity
+    }
+
+    static func remove() throws {
+        let status = SecItemDelete(key as CFDictionary)
+        guard status == errSecSuccess || status == errSecItemNotFound else { throw PartnerPushError.unavailable }
+    }
+}
+
+enum PartnerPushError: Error {
+    case unavailable
+    case rejected(Int)
+}
+
+private final class PartnerPushRedirectPolicy: NSObject, URLSessionTaskDelegate {
+    func urlSession(
+        _: URLSession, task _: URLSessionTask, willPerformHTTPRedirection _: HTTPURLResponse,
+        newRequest _: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void
+    ) {
+        completionHandler(nil)
+    }
+}
+
+struct PartnerPushTransport {
+    let configuration: PartnerPushConfiguration
+    let container: CKContainer
+    private static let session: URLSession = {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.timeoutIntervalForRequest = 8
+        configuration.timeoutIntervalForResource = 15
+        return URLSession(configuration: configuration, delegate: PartnerPushRedirectPolicy(), delegateQueue: nil)
+    }()
+
+    func apiToken() async throws -> String {
+        let (data, response) = try await Self.session.data(from: configuration.url(for: "/v1/config"))
+        guard (response as? HTTPURLResponse)?.statusCode == 200,
+              let token = try JSONDecoder().decode([String: String].self, from: data)[configuration.environment],
+              !token.isEmpty else { throw PartnerPushError.unavailable }
+        return token
+    }
+
+    func authenticate(apiToken: String) async throws -> String {
+        try await withCheckedThrowingContinuation { continuation in
+            let operation = CKFetchWebAuthTokenOperation(apiToken: apiToken)
+            operation.configuration.timeoutIntervalForRequest = 8
+            operation.configuration.timeoutIntervalForResource = 15
+            operation.fetchWebAuthTokenResultBlock = { continuation.resume(with: $0) }
+            container.privateCloudDatabase.add(operation)
+        }
+    }
+
+    func send(_ route: String, identity: PartnerPushIdentity, body requestBody: [String: Any]) async throws {
+        var body = requestBody
+        body["environment"] = configuration.environment
+        body["installationID"] = identity.id
+        var request = URLRequest(url: configuration.url(for: route))
+        request.httpMethod = "POST"
+        request.setValue("Bearer \(identity.secret)", forHTTPHeaderField: "X-Malysh-Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        let (_, response) = try await Self.session.data(for: request)
+        guard let status = (response as? HTTPURLResponse)?.statusCode else { throw PartnerPushError.unavailable }
+        guard status == 204 else { throw PartnerPushError.rejected(status) }
+    }
+
+    func send(
+        _ route: String, identity: PartnerPushIdentity, diary: PartnerPushDiary, apiToken: String,
+        payload: some Encodable
+    ) async throws {
+        let encoder = JSONEncoder()
+        let payload = try JSONSerialization.jsonObject(with: encoder.encode(payload))
+        guard var body = payload as? [String: Any] else { throw PartnerPushError.unavailable }
+        body["diary"] = try JSONSerialization.jsonObject(with: encoder.encode(diary))
+        body["webAuthToken"] = try await authenticate(apiToken: apiToken)
+        guard try await container.userRecordID().recordName == identity.account
+        else { throw PartnerPushError.unavailable }
+        try await send(route, identity: identity, body: body)
+    }
+}

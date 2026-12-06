@@ -11,7 +11,7 @@ struct PartnerEventChange {
     let role: ParentRole
 
     var identifier: String {
-        "partner.\(event.id.uuidString).\(transition.rawValue)"
+        PartnerPushDelivery.identifier(eventID: event.id, transition: transition.rawValue)
     }
 
     var isTimer: Bool {
@@ -80,6 +80,9 @@ enum PartnerEventNotification {
     static let routeKey = "partnerEventRoute"
 
     nonisolated static func route(from request: UNNotificationRequest) -> WidgetRoute? {
+        if let payload = PartnerPushDelivery.payload(request.content.userInfo) {
+            return .init(.activity, babyID: payload.diaryID, eventID: payload.eventID)
+        }
         guard request.identifier.hasPrefix("partner."),
               let value = request.content.userInfo[routeKey] as? String,
               let url = URL(string: value) else { return nil }
@@ -103,6 +106,8 @@ extension UNUserNotificationCenter: PartnerNotificationScheduling {
 @MainActor @Observable
 final class PartnerEventNotifier {
     private static let enabledKey = "partnerNotifications.enabled"
+    private static let kindsKey = "partnerNotifications.kinds"
+    private static let detailsKey = "partnerNotifications.showDetails"
     private static let deliveredKey = "partnerNotifications.delivered"
     private let defaults: UserDefaults?
     private let scheduler: (any PartnerNotificationScheduling)?
@@ -111,7 +116,12 @@ final class PartnerEventNotifier {
     @ObservationIgnored private var pending: [PartnerEventChange] = []
     @ObservationIgnored private var worker: Task<Void, Never>?
     @ObservationIgnored private var requestingAuthorization = false
+    @ObservationIgnored private var preferenceUpdate: Task<Void, Never>?
+    @ObservationIgnored var registrationChanged: (() -> Void)?
     private(set) var enabled: Bool
+    private(set) var kinds: [EventKind]
+    private(set) var showDetails: Bool
+    private(set) var authorizationKnown = false
     private(set) var authorization: UNAuthorizationStatus = .notDetermined
 
     convenience init(defaults: UserDefaults?, useSystemNotifications: Bool) {
@@ -122,7 +132,13 @@ final class PartnerEventNotifier {
         self.defaults = defaults
         self.scheduler = scheduler
         enabled = defaults?.object(forKey: Self.enabledKey) as? Bool ?? true
+        kinds = defaults?.stringArray(forKey: Self.kindsKey).map { $0.compactMap(EventKind.init(rawValue:)) }
+            ?? EventKind.allCases
+        showDetails = defaults?.object(forKey: Self.detailsKey) as? Bool ?? true
         delivered = Array((defaults?.stringArray(forKey: Self.deliveredKey) ?? []).suffix(1000))
+        if defaults != nil, PartnerPushConfiguration.current != nil {
+            PartnerPushDelivery.setShowDetails(showDetails)
+        }
     }
 
     private func baselineKey(_ babyID: UUID) -> String {
@@ -154,11 +170,85 @@ final class PartnerEventNotifier {
         if !value {
             pending.removeAll()
         }
+        reconcilePendingFallback()
+        registrationChanged?()
+    }
+
+    func setKind(_ kind: EventKind, enabled: Bool) {
+        kinds = EventKind.allCases.filter { $0 == kind ? enabled : kinds.contains($0) }
+        defaults?.set(kinds.map(\.rawValue), forKey: Self.kindsKey)
+        reconcilePendingFallback()
+        registrationChanged?()
+    }
+
+    func setShowDetails(_ value: Bool) {
+        showDetails = value
+        defaults?.set(value, forKey: Self.detailsKey)
+        if PartnerPushConfiguration.current != nil {
+            PartnerPushDelivery.setShowDetails(value)
+        }
+        reconcilePendingFallback()
+        registrationChanged?()
+    }
+
+    private func reconcilePendingFallback() {
+        guard PartnerPushConfiguration.current != nil else { return }
+        preferenceUpdate?.cancel()
+        preferenceUpdate = Task { [weak self] in
+            let center = UNUserNotificationCenter.current()
+            let requests = await center.pendingNotificationRequests()
+            for request in requests where request.identifier.hasPrefix("partner.") {
+                guard !Task.isCancelled, let self else { return }
+                await self.updatePendingFallback(request, using: center)
+            }
+        }
+    }
+
+    private func updatePendingFallback(_ request: UNNotificationRequest, using center: UNUserNotificationCenter) async {
+        guard enabled else {
+            center.removePendingNotificationRequests(withIdentifiers: [request.identifier])
+            return
+        }
+        guard let eventKinds = request.content.userInfo[PartnerPushDelivery.kindsKey] as? [String: String]
+        else { return }
+        let allowed = Set(kinds.map(\.rawValue))
+        let remaining = eventKinds.filter { identifier, kind in
+            allowed.contains(kind) && !PartnerPushDelivery.received(identifier)
+        }
+        if remaining.isEmpty {
+            center.removePendingNotificationRequests(withIdentifiers: [request.identifier])
+            return
+        }
+        let redact = !showDetails && request.content.body != "Новая запись в общем дневнике"
+        guard redact || remaining.count != eventKinds.count,
+              let date = (request.trigger as? UNTimeIntervalNotificationTrigger)?.nextTriggerDate(),
+              let content = request.content.mutableCopy() as? UNMutableNotificationContent else { return }
+        if !showDetails || remaining.count == 1 {
+            content.title = "Общий дневник"
+            content.body = "Новая запись в общем дневнике"
+        } else {
+            setSummaryText(content, count: remaining.count)
+        }
+        content.userInfo[PartnerPushDelivery.kindsKey] = remaining
+        if request.content.userInfo[PartnerPushDelivery.summaryIdentifiersKey] != nil {
+            content.userInfo[PartnerPushDelivery.summaryIdentifiersKey] = remaining.keys.sorted()
+        }
+        let trigger = UNTimeIntervalNotificationTrigger(timeInterval: max(1, date.timeIntervalSinceNow), repeats: false)
+        let replacement = UNNotificationRequest(identifier: request.identifier, content: content, trigger: trigger)
+        guard !Task.isCancelled else { return }
+        try? await center.add(replacement)
+        if remaining.keys.allSatisfy(PartnerPushDelivery.received) {
+            center.removePendingNotificationRequests(withIdentifiers: [request.identifier])
+        }
     }
 
     func refreshAuthorization() async {
         guard let scheduler else { return }
-        authorization = await scheduler.authorizationStatus()
+        let status = await scheduler.authorizationStatus()
+        guard !authorizationKnown || authorization != status else { return }
+        authorization = status
+        authorizationKnown = true
+        registrationChanged?()
     }
 
     func requestAuthorizationIfNeeded() async {
@@ -195,7 +285,10 @@ final class PartnerEventNotifier {
         while enabled, !pending.isEmpty {
             await refreshAuthorization()
             var seen = Set(delivered)
-            let batch = pending.filter { seen.insert($0.identifier).inserted }
+            let batch = pending.filter { change in
+                kinds.contains(change.event.kind) && seen.insert(change.identifier).inserted
+                    && (PartnerPushConfiguration.current == nil || !PartnerPushDelivery.received(change.identifier))
+            }
             pending.removeAll()
             guard authorization == .authorized || authorization == .provisional,
                   enabled else { continue }
@@ -227,20 +320,52 @@ final class PartnerEventNotifier {
     private func schedule(_ changes: [PartnerEventChange], route: WidgetRoute,
                           using scheduler: any PartnerNotificationScheduling) async
     {
+        let waitsForRelay = PartnerPushConfiguration.current != nil
+        let changes = changes.filter {
+            kinds.contains($0.event.kind) && (!waitsForRelay || !PartnerPushDelivery.received($0.identifier))
+        }
+        guard enabled, let first = changes.first else { return }
         let content = UNMutableNotificationContent()
-        content.title = changes.count == 1 ? "Событие партнёра" : "Другие события партнёра: \(changes.count)"
-        content.body = changes.count == 1 ? changes[0].text :
-            "Ещё \(changes.count) \(Self.eventNoun(for: changes.count)) партнёра. Откройте дневник, чтобы посмотреть."
+        if changes.count == 1 {
+            content.title = "Событие партнёра"
+            content.body = first.text
+        } else {
+            setSummaryText(content, count: changes.count)
+        }
+        let previousDetails = showDetails
+        if !previousDetails {
+            content.title = "Общий дневник"
+            content.body = "Новая запись в общем дневнике"
+        }
         content.sound = .default
-        content.userInfo = [PartnerEventNotification.routeKey: route.url.absoluteString]
+        let target = changes.count == 1 ? first.route : route
+        content.userInfo = [PartnerEventNotification.routeKey: target.url.absoluteString]
         let identifiers = changes.map(\.identifier)
-        let id = changes.count == 1 ? identifiers[0] : "\(identifiers[0]).summary"
-        let request = UNNotificationRequest(identifier: id, content: content, trigger: nil)
+        let id = changes.count == 1 ? first.identifier : "\(first.identifier).summary"
+        if waitsForRelay {
+            content.userInfo[PartnerPushDelivery.kindsKey] = Dictionary(uniqueKeysWithValues:
+                changes.map { ($0.identifier, $0.event.kind.rawValue) })
+            if changes.count > 1 {
+                content.userInfo[PartnerPushDelivery.summaryIdentifiersKey] = identifiers
+            }
+        }
+        let trigger = waitsForRelay ? UNTimeIntervalNotificationTrigger(timeInterval: 60, repeats: false) : nil
+        let request = UNNotificationRequest(identifier: id, content: content, trigger: trigger)
         guard await (try? scheduler.add(request)) != nil else { return }
+        if waitsForRelay, identifiers.contains(where: PartnerPushDelivery.received) || !enabled
+            || previousDetails != showDetails || changes.contains(where: { !kinds.contains($0.event.kind) })
+        {
+            reconcilePendingFallback()
+        }
         let known = Set(identifiers)
         delivered.removeAll { known.contains($0) }
         delivered = Array((delivered + identifiers).suffix(1000))
         defaults?.set(delivered, forKey: Self.deliveredKey)
+    }
+
+    private func setSummaryText(_ content: UNMutableNotificationContent, count: Int) {
+        content.title = "Другие события партнёра: \(count)"
+        content.body = "Ещё \(count) \(Self.eventNoun(for: count)) партнёра. Откройте дневник, чтобы посмотреть."
     }
 
     private static func eventNoun(for count: Int) -> String {

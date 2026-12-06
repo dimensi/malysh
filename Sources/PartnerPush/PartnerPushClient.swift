@@ -1,0 +1,236 @@
+@preconcurrency import ActivityKit
+import Foundation
+import UserNotifications
+
+@MainActor
+final class PartnerPushClient {
+    static let shared = PartnerPushConfiguration.current.map { _ in PartnerPushClient() }
+
+    private let worker: PartnerPushWorker
+    private var deviceToken: String?
+    private var pushToStartToken: String?
+    private var snapshot: PartnerPushWorker.Snapshot?
+    private var cachedMemberships = PartnerPushWorker.lastKnownMemberships()
+    private var recovering = false
+    private var activityArrived: (() -> Void)?
+    private var observations: [String: Task<Void, Never>] = [:]
+    private var stateObservations: [String: Task<Void, Never>] = [:]
+    private var startObservers: [Task<Void, Never>] = []
+    private var reportedTokens: [String: ReportedToken] = [:]
+    private var allowedDiaries: Set<UUID>?
+    private var relayUpdate: Task<Void, Never>?
+
+    private struct ReportedToken: Equatable {
+        let account: String
+        let token: String
+    }
+
+    private init() {
+        guard let worker = PartnerPushWorker.shared else { preconditionFailure("Missing partner push configuration") }
+        self.worker = worker
+        pushToStartToken = Activity<CareActivityAttributes>.pushToStartToken.map(Self.hex)
+    }
+
+    func startObserving(activityArrived: @escaping () -> Void) {
+        self.activityArrived = activityArrived
+        guard startObservers.isEmpty else { return }
+        for activity in Activity<CareActivityAttributes>.activities {
+            observe(activity)
+        }
+        startObservers = [
+            Task {
+                for await token in Activity<CareActivityAttributes>.pushToStartTokenUpdates {
+                    pushToStartToken = Self.hex(token)
+                    publish()
+                }
+            },
+            Task {
+                for await activity in Activity<CareActivityAttributes>.activityUpdates {
+                    observe(activity)
+                    activityArrived()
+                }
+            },
+            Task {
+                for await _ in ActivityAuthorizationInfo().activityEnablementUpdates {
+                    publish()
+                }
+            },
+        ]
+        Task.detached { PartnerPushDelivery.prune() }
+    }
+
+    func updateDeviceToken(_ data: Data) {
+        deviceToken = Self.hex(data)
+        publish()
+    }
+
+    func update(cloudEnabled: Bool, visibleDiaries: Set<UUID>, memberships: [UUID: PartnerPushMembership],
+                preferences: PartnerPushWorker.Preferences)
+    {
+        let lastMemberships = snapshot?.memberships ?? [:]
+        let known = cloudEnabled ? lastMemberships.filter { visibleDiaries.contains($0.key) } : [:]
+        let resolved = known.merging(memberships) { _, current in current }
+        if cloudEnabled {
+            cachedMemberships = cachedMemberships.filter { visibleDiaries.contains($0.key) }
+                .merging(resolved) { _, current in current }
+        } else {
+            cachedMemberships.removeAll()
+        }
+        snapshot = .init(cloudEnabled: cloudEnabled, visibleDiaries: visibleDiaries, memberships: resolved,
+                         preferences: preferences)
+        publish()
+    }
+
+    func accountDidChange() {
+        cachedMemberships.removeAll()
+        snapshot?.memberships.removeAll()
+        removePendingFallbacks(excluding: [])
+        for activity in Activity<CareActivityAttributes>.activities where activity.attributes.partnerPush == true {
+            Task { await activity.end(nil, dismissalPolicy: .immediate) }
+        }
+        publish()
+        Task { await worker.kick() }
+    }
+
+    func prepare(_ mutation: PartnerPushMutation, diaryID: UUID, membership: PartnerPushMembership?,
+                 invitedAuthor: String?, originalAuthor: String?) -> (url: URL, author: String)?
+    {
+        let known = membership ?? snapshot?.memberships[diaryID] ?? cachedMemberships[diaryID]
+        guard let account = known?.account ?? invitedAuthor else { return nil }
+        let author = PartnerPushOutbox.transactionAuthor(originalAuthor, mutationID: mutation.mutationID)
+        let entry = PartnerPushOutbox.Entry(diaryID: diaryID, diary: known?.diary, account: account,
+                                            mutation: mutation, transactionAuthor: author)
+        guard let url = PartnerPushOutbox.shared.prepare(entry) else { return nil }
+        return (url, author)
+    }
+
+    func commit(_ prepared: URL) {
+        PartnerPushOutbox.shared.promote(prepared)
+        Task { await worker.kick() }
+    }
+
+    func recover(using reader: DiaryReader) {
+        guard !recovering else { return }
+        recovering = true
+        Task { [weak self] in
+            defer { self?.recovering = false }
+            let outbox = PartnerPushOutbox.shared
+            let prepared = await Task.detached { outbox.pendingCommits() }.value
+            guard !prepared.isEmpty,
+                  let committed = try? await reader
+                      .committedPartnerTransactions(prepared.compactMap(\.1.transactionAuthor)) else { return }
+            for (url, entry) in prepared {
+                if let author = entry.transactionAuthor, committed.contains(author) {
+                    outbox.promote(url)
+                }
+            }
+            await self?.worker.kick()
+        }
+    }
+
+    private func publish() {
+        guard var snapshot else { return }
+        if !snapshot.preferences.kinds.isEmpty {
+            snapshot.preferences.deviceToken = deviceToken
+        }
+        if snapshot.preferences.showDetails, ActivityAuthorizationInfo().areActivitiesEnabled,
+           snapshot.preferences.kinds.contains(where: { $0 == .sleep || $0 == .breast })
+        {
+            snapshot.preferences.pushToStartToken = pushToStartToken
+        }
+
+        submit { [worker, snapshot] in await worker.update(snapshot) }
+        let currentDiaries = snapshot.visibleDiaries
+        if allowedDiaries != currentDiaries {
+            allowedDiaries = currentDiaries
+            removePendingFallbacks(excluding: currentDiaries)
+        }
+        for activity in Activity<CareActivityAttributes>.activities where activity.attributes.partnerPush == true {
+            if allows(activity, snapshot: snapshot) {
+                observe(activity)
+                if let token = activity.pushToken {
+                    report(activity, token: Self.hex(token))
+                }
+            } else {
+                Task { await activity.end(nil, dismissalPolicy: .immediate) }
+            }
+        }
+    }
+
+    private func allows(_ activity: Activity<CareActivityAttributes>, snapshot: PartnerPushWorker.Snapshot) -> Bool {
+        let diaryID = activity.attributes.babyID
+        guard snapshot.cloudEnabled, snapshot.visibleDiaries.contains(diaryID),
+              snapshot.preferences.showDetails, snapshot.preferences.kinds.contains(activity.content.state.kind)
+        else { return false }
+        guard let account = snapshot.memberships[diaryID]?.account else { return true }
+        return reportedTokens[activity.id].map { $0.account == account } ?? true
+    }
+
+    private func removePendingFallbacks(excluding diaries: Set<UUID>) {
+        Task {
+            let center = UNUserNotificationCenter.current()
+            let pending = await center.pendingNotificationRequests()
+            let invalid = pending.filter {
+                guard $0.identifier.hasPrefix("partner."),
+                      let diaryID = PartnerEventNotification.route(from: $0)?.babyID else { return false }
+                return !diaries.contains(diaryID)
+            }
+            center.removePendingNotificationRequests(withIdentifiers: invalid.map(\.identifier))
+        }
+    }
+
+    private func submit(_ change: @escaping @MainActor () async -> Void) {
+        // Preserve the order of push token and preference changes across actor hops.
+        let previous = relayUpdate
+        relayUpdate = Task {
+            await previous?.value
+            await change()
+        }
+    }
+
+    private func observe(_ activity: Activity<CareActivityAttributes>) {
+        guard activity.attributes.partnerPush == true else { return }
+        let state = activity.activityState
+        guard state != .dismissed, state != .ended, observations[activity.id] == nil else { return }
+
+        let attributes = activity.attributes
+        let identifier = PartnerPushDelivery.identifier(eventID: attributes.eventID, transition: "created")
+        PartnerPushDelivery.record(identifier)
+        if let token = activity.pushToken {
+            report(activity, token: Self.hex(token))
+        }
+        observations[activity.id] = Task {
+            for await token in activity.pushTokenUpdates {
+                report(activity, token: Self.hex(token))
+            }
+        }
+        stateObservations[activity.id] = Task {
+            for await state in activity.activityStateUpdates where state == .ended || state == .dismissed {
+                observations.removeValue(forKey: activity.id)?.cancel()
+                stateObservations.removeValue(forKey: activity.id)
+                report(activity, token: "")
+                break
+            }
+        }
+    }
+
+    private func report(_ activity: Activity<CareActivityAttributes>, token: String) {
+        guard token.isEmpty || (activity.activityState != .ended && activity.activityState != .dismissed)
+        else { return }
+        let diaryID = activity.attributes.babyID
+        guard let account = reportedTokens[activity.id]?.account ?? snapshot?.memberships[diaryID]?
+            .account ?? cachedMemberships[diaryID]?.account
+        else { return }
+        let report = ReportedToken(account: account, token: token)
+        guard reportedTokens[activity.id] != report else { return }
+        reportedTokens[activity.id] = token.isEmpty ? nil : report
+
+        let payload = PartnerPushWorker.ActivityToken(eventID: activity.attributes.eventID.uuidString.lowercased(),
+                                                      activityID: activity.id, pushToken: token)
+        submit { [worker] in await worker.updateActivity(diaryID: diaryID, account: account, token: payload) }
+    }
+
+    private nonisolated static func hex(_ data: Data) -> String {
+        data.map { String(format: "%02x", $0) }.joined()
+    }
+}

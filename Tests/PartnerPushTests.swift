@@ -1,0 +1,111 @@
+@testable import Malysh
+import UserNotifications
+import XCTest
+
+@MainActor
+final class PartnerPushTests: XCTestCase {
+    func testOutboxPersistsOneMutationIdentityWithoutSavingDiaryContent() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let outbox = PartnerPushOutbox(directory: directory)
+        let date = Date()
+        let event = CareEvent(babyID: UUID(), kind: .breast, start: date, note: "Private note")
+        let diary = PartnerPushDiary(id: event.babyID.uuidString.lowercased(), shareRecordName: "share",
+                                     zoneName: "zone", ownerRecordName: "_owner", isOwner: true)
+        let created = try XCTUnwrap(PartnerPushMutation(event: event, previous: nil, date: date))
+        let author = PartnerPushOutbox.transactionAuthor(nil, mutationID: created.mutationID)
+        let entry = PartnerPushOutbox.Entry(diaryID: event.babyID, diary: diary, account: "_owner",
+                                            mutation: created, transactionAuthor: author)
+        let prepared = try XCTUnwrap(outbox.prepare(entry))
+        XCTAssertTrue(outbox.entries().isEmpty)
+        XCTAssertEqual(outbox.pendingCommits().first?.1.transactionAuthor, author)
+        outbox.promote(prepared)
+        outbox.promote(prepared)
+
+        let reopened = PartnerPushOutbox(directory: directory)
+        let entries = reopened.entries()
+        XCTAssertEqual(entries.count, 1)
+        let (url, saved) = try XCTUnwrap(entries.first)
+        XCTAssertEqual(saved.mutation.mutationID, created.mutationID)
+        XCTAssertEqual(saved.mutation.occurredAt, created.occurredAt)
+        XCTAssertEqual(saved.mutation.eventID, event.id.uuidString.lowercased())
+        XCTAssertEqual(saved.mutation.transition, .created)
+        XCTAssertEqual(saved.diary, diary)
+        XCTAssertEqual(saved.account, "_owner")
+        let json = try XCTUnwrap(String(data: Data(contentsOf: url), encoding: .utf8))
+        XCTAssertFalse(json.contains("Private note"))
+        XCTAssertFalse(json.contains("volumeML"))
+        reopened.remove(url)
+        XCTAssertTrue(outbox.entries().isEmpty)
+    }
+
+    func testPreparedMutationCanBeProvenAfterLocalCommitThroughHistory() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let persistence = Persistence(directory: directory)
+        try await persistence.load()
+        let baby = Baby(name: "Малыш")
+        _ = try persistence.saveBaby(baby)
+        let event = CareEvent(babyID: baby.id, kind: .sleep)
+        let committed = PartnerPushOutbox.transactionAuthor("Malysh.watch.receipt", mutationID: "committed")
+        let uncommitted = PartnerPushOutbox.transactionAuthor(nil, mutationID: "uncommitted")
+        try persistence.saveEvent(event, transactionAuthor: committed)
+        let reader = try XCTUnwrap(persistence.diaryReader)
+        let proven = try await reader.committedPartnerTransactions([committed, uncommitted])
+        XCTAssertEqual(proven, [committed])
+    }
+
+    func testTimerChangesOnlyPublishWhenRemoteStateChanges() throws {
+        let start = Date()
+        let initial = CareEvent(babyID: UUID(), kind: .breast, start: start)
+        var changed = initial
+        changed.note = "Updated"
+        XCTAssertNil(PartnerPushMutation(event: changed, previous: initial))
+        changed.side = .right
+        let updated = try XCTUnwrap(PartnerPushMutation(event: changed, previous: initial))
+        XCTAssertEqual(updated.transition, .updated)
+        XCTAssertEqual(updated.side, .right)
+        changed.end = start.addingTimeInterval(30)
+        let ended = try XCTUnwrap(PartnerPushMutation(event: changed, previous: initial))
+        XCTAssertEqual(ended.transition, .ended)
+        XCTAssertNotNil(ended.end)
+        XCTAssertEqual(PartnerPushMutation(event: changed, previous: nil)?.transition, .ended)
+        XCTAssertNil(PartnerPushMutation(event: changed, previous: changed))
+        let deleted = try XCTUnwrap(PartnerPushMutation(event: initial, previous: nil, deleting: true))
+        XCTAssertEqual(deleted.transition, .ended)
+        XCTAssertEqual(deleted.deleted, true)
+        XCTAssertNotNil(deleted.end)
+        XCTAssertNil(PartnerPushMutation(event: changed, previous: nil, deleting: true))
+        let bottle = CareEvent(babyID: initial.babyID, kind: .bottle, start: start, end: start)
+        let recorded = try XCTUnwrap(PartnerPushMutation(event: bottle, previous: nil))
+        XCTAssertEqual(recorded.transition, .created)
+        XCTAssertNil(recorded.end)
+        XCTAssertNil(recorded.side)
+    }
+
+    func testRemoteAlertRoutesToTheDiaryAndSharesFallbackIdentifier() {
+        let diaryID = UUID()
+        let event = CareEvent(babyID: diaryID, kind: .sleep)
+        let content = UNMutableNotificationContent()
+        content.userInfo = [
+            "partnerDiaryID": diaryID.uuidString.lowercased(),
+            "partnerEventID": event.id.uuidString.lowercased(),
+            "partnerTransition": "created",
+            "partnerEventKind": "sleep",
+        ]
+        let request = UNNotificationRequest(identifier: "apns-delivery-id", content: content, trigger: nil)
+        XCTAssertEqual(
+            PartnerEventNotification.route(from: request),
+            .init(.activity, babyID: diaryID, eventID: event.id)
+        )
+        XCTAssertEqual(PartnerPushDelivery.payload(content.userInfo)?.kind, EventKind.sleep.rawValue)
+        content.userInfo.removeValue(forKey: "partnerEventKind")
+        XCTAssertNil(PartnerPushDelivery.payload(content.userInfo)?.kind)
+        let change = PartnerEventChange(event: event, transition: .created, role: .parent)
+        XCTAssertEqual(PartnerPushDelivery.identifier(eventID: event.id, transition: "created"), change.identifier)
+        content.userInfo["partnerTransition"] = "updated"
+        let invalid = UNNotificationRequest(identifier: request.identifier, content: content, trigger: nil)
+        XCTAssertNil(PartnerEventNotification.route(from: invalid))
+    }
+}

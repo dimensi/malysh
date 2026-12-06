@@ -329,6 +329,7 @@ final class AppStore {
             restoreLaunchPreferences(savedInvitation)
         }
         observeCalendarChanges()
+        partnerEventNotifier.registrationChanged = { [weak self] in self?.publishPartnerPushRegistration() }
     }
 
     private static func makeFeedingReminders(usesAppPreferences: Bool, testing: Bool,
@@ -474,6 +475,12 @@ final class AppStore {
             selectedID = saved
             try apply(snapshot)
             ready = true
+            if storesPreferences {
+                PartnerPushClient.shared?.recover(using: reader)
+            }
+            if PartnerPushConfiguration.current != nil {
+                Task { await partnerEventNotifier.refreshAuthorization() }
+            }
             publishOutputsNow()
             scheduleRefresh()
             updateCloudStatus()
@@ -938,6 +945,7 @@ final class AppStore {
         }
         pendingPartnerEvents.removeAll()
         partnerEventNotifier.publish(partnerChanges)
+        publishPartnerPushRegistration()
         activityCoordinator?.reconcile(events: Array(eventsByID.values), babies: visibleBabies,
                                        allowStart: allowsActivityStart())
         refreshWidgetSnapshot()
@@ -948,6 +956,19 @@ final class AppStore {
             feedingReminders.update(babyID: selectedID, events: events, babyName: baby?.name)
         }
         watchSnapshotDidChange?()
+    }
+
+    func publishPartnerPushRegistration() {
+        guard storesPreferences, let client = PartnerPushClient.shared, ready, persistence.isLoaded,
+              !diaryRemovalInProgress, !cloudSwitchInProgress,
+              persistence.cloudStartupError == nil || !cloudRequested,
+              !persistence.cloudEnabled || partnerEventNotifier.authorizationKnown else { return }
+        let ids = Set(visibleBabies.map(\.id)).subtracting(revokedDiaryIDs)
+        let authorized = [.authorized, .provisional, .ephemeral].contains(partnerEventNotifier.authorization)
+        let kinds = authorized && partnerEventNotifier.enabled ? partnerEventNotifier.kinds : []
+        client.update(cloudEnabled: persistence.cloudEnabled, visibleDiaries: ids,
+                      memberships: persistence.partnerPushMemberships(ids),
+                      preferences: .init(kinds: kinds, showDetails: partnerEventNotifier.showDetails))
     }
 
     func createFirstDiary(name: String, birthDate: Date?) throws {
@@ -1012,6 +1033,7 @@ final class AppStore {
             }
             cloudSwitchInProgress = false
             cloudSwitchTask = nil
+            publishPartnerPushRegistration()
             if ready {
                 scheduleRefresh()
             }
@@ -1367,7 +1389,10 @@ final class AppStore {
             normalized.lastEditedBy = nil
         }
         normalized.modifiedAt = now
-        try persistence.saveEvent(normalized, transactionAuthor: transactionAuthor)
+        let mutation = PartnerPushMutation(event: normalized, previous: existing, date: now)
+        try commitPartnerMutation(mutation, babyID: normalized.babyID, originalAuthor: transactionAuthor) {
+            try persistence.saveEvent(normalized, transactionAuthor: $0)
+        }
         commitProjection([.event(normalized, origin: eventOrigins[normalized.id])])
     }
 
@@ -1391,8 +1416,37 @@ final class AppStore {
 
     func delete(_ event: CareEvent) throws {
         try requireWritableProjection(babyID: event.babyID)
-        try persistence.deleteEvent(id: event.id)
+        let current = try persistence.event(id: event.id, babyID: event.babyID)
+        let mutation = current.flatMap { PartnerPushMutation(event: $0, previous: nil, deleting: true) }
+        try commitPartnerMutation(mutation, babyID: event.babyID) {
+            try persistence.deleteEvent(id: event.id, transactionAuthor: $0)
+        }
         commitProjection(removing: [DiaryRecord.event(event).key])
+    }
+
+    private func commitPartnerMutation(_ mutation: PartnerPushMutation?, babyID: UUID, originalAuthor: String? = nil,
+                                       save: (String?) throws -> Void) throws
+    {
+        guard storesPreferences, persistence.cloudEnabled, let mutation, let client = PartnerPushClient.shared else {
+            try save(originalAuthor)
+            return
+        }
+        let membership = persistence.partnerPushMemberships([babyID])[babyID]
+        let invitedAuthor = (try? persistence.currentEventAuthor(babyID: babyID))
+            .flatMap { $0.id.hasPrefix("user-") ? String($0.id.dropFirst(5)) : nil }
+        guard let prepared = client.prepare(mutation, diaryID: babyID, membership: membership,
+                                            invitedAuthor: invitedAuthor, originalAuthor: originalAuthor)
+        else {
+            try save(originalAuthor)
+            return
+        }
+        do {
+            try save(prepared.author)
+        } catch {
+            PartnerPushOutbox.shared.remove(prepared.url)
+            throw error
+        }
+        client.commit(prepared.url)
     }
 
     private func requireWritableProjection(babyID: UUID? = nil) throws {

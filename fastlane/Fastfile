@@ -50,6 +50,7 @@ platform :ios do
     build_number = options.fetch(:build_number)
     profile = required_environment("PROFILE_UUID")
     widget_profile = required_environment("WIDGET_PROFILE_UUID")
+    partner_notification_profile = required_environment("PARTNER_NOTIFICATION_PROFILE_UUID")
     watch_profile = required_environment("WATCH_PROFILE_UUID")
     watch_widget_profile = required_environment("WATCH_WIDGET_PROFILE_UUID")
     keychain = required_environment("CI_KEYCHAIN_PATH")
@@ -58,6 +59,7 @@ platform :ios do
       "CODE_SIGN_IDENTITY" => "Apple Distribution",
       "MALYSH_PROFILE_UUID" => profile,
       "MALYSH_WIDGET_PROFILE_UUID" => widget_profile,
+      "MALYSH_PARTNER_NOTIFICATION_PROFILE_UUID" => partner_notification_profile,
       "MALYSH_WATCH_PROFILE_UUID" => watch_profile,
       "MALYSH_WATCH_WIDGET_PROFILE_UUID" => watch_widget_profile,
       "DEVELOPMENT_TEAM" => "YBBAN7R28K",
@@ -65,6 +67,7 @@ platform :ios do
       "CURRENT_PROJECT_VERSION" => build_number.to_s,
       "CLOUDKIT_ENVIRONMENT" => "Production",
       "APS_ENVIRONMENT" => "production",
+      "MALYSH_PARTNER_RELAY_URL" => ENV.fetch("MALYSH_PARTNER_RELAY_URL", ""),
       "OTHER_CODE_SIGN_FLAGS" => "--keychain #{Shellwords.escape(keychain)}"
     }
     ipa = build_app(
@@ -87,6 +90,7 @@ platform :ios do
         provisioningProfiles: {
           "dev.dimensi.malysh" => profile,
           "dev.dimensi.malysh.widgets" => widget_profile,
+          "dev.dimensi.malysh.partner-notifications" => partner_notification_profile,
           "dev.dimensi.malysh.watchkitapp" => watch_profile,
           "dev.dimensi.malysh.watchkitapp.widgets" => watch_widget_profile
         },
@@ -101,13 +105,18 @@ platform :ios do
       actual = sh("/usr/libexec/PlistBuddy", "-c", "Print :#{key}", app_info, log: false).strip
       UI.user_error!("Archived #{key} does not match the intended release") unless actual == expected
     end
-    widget_info = File.join(File.dirname(app_info), "PlugIns/MalyshWidgets.appex/Info.plist")
-    UI.user_error!("Archived widget extension is missing") unless File.file?(widget_info)
-    { "CFBundleIdentifier" => "dev.dimensi.malysh.widgets",
-      "CFBundleShortVersionString" => version, "CFBundleVersion" => build_number.to_s,
-      "MinimumOSVersion" => TestFlightDelivery::MINIMUM_IOS }.each do |key, expected|
-      actual = sh("/usr/libexec/PlistBuddy", "-c", "Print :#{key}", widget_info, log: false).strip
-      UI.user_error!("Archived widget #{key} does not match the intended release") unless actual == expected
+    {
+      "MalyshWidgets" => "dev.dimensi.malysh.widgets",
+      "MalyshPartnerNotifications" => "dev.dimensi.malysh.partner-notifications"
+    }.each do |extension, bundle_id|
+      info = File.join(File.dirname(app_info), "PlugIns/#{extension}.appex/Info.plist")
+      UI.user_error!("Archived extension is missing: #{bundle_id}") unless File.file?(info)
+      { "CFBundleIdentifier" => bundle_id,
+        "CFBundleShortVersionString" => version, "CFBundleVersion" => build_number.to_s,
+        "MinimumOSVersion" => TestFlightDelivery::MINIMUM_IOS }.each do |key, expected|
+        actual = sh("/usr/libexec/PlistBuddy", "-c", "Print :#{key}", info, log: false).strip
+        UI.user_error!("Archived extension #{bundle_id} #{key} does not match the intended release") unless actual == expected
+      end
     end
     watch_app = File.join(File.dirname(app_info), "Watch/MalyshWatch.app")
     {

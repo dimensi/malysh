@@ -8,8 +8,16 @@ struct CareActivityAttributes: ActivityAttributes, Sendable {
         var side: BreastSide?
         var babyName: String
         var end: Date?
+        var modifiedAt: Date?
     }
 
     let eventID: UUID
     let babyID: UUID
+    let partnerPush: Bool?
+
+    init(eventID: UUID, babyID: UUID, partnerPush: Bool? = nil) {
+        self.eventID = eventID
+        self.babyID = babyID
+        self.partnerPush = partnerPush
+    }
 }

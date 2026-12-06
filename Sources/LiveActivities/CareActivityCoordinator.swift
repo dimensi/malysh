@@ -8,7 +8,12 @@ protocol CareActivityCoordinating: AnyObject {
 }
 
 struct CareActivityInstance {
-    enum Status { case active, ended, dismissed }
+    enum Status { case active, stale, ended, dismissed }
+
+    var isRunning: Bool {
+        status == .active || status == .stale
+    }
+
     let id: String
     let attributes: CareActivityAttributes
     let content: CareActivityAttributes.ContentState
@@ -19,11 +24,21 @@ struct CareActivityInstance {
 protocol CareActivityBackend: AnyObject {
     var enabled: Bool { get }
     var dismissedEventIDs: Set<UUID> { get }
+    func hasSeenRemoteEvent(_ eventID: UUID) -> Bool
+    func rememberRemoteEvent(_ eventID: UUID)
     func instances() -> [CareActivityInstance]
     func request(attributes: CareActivityAttributes, content: CareActivityAttributes.ContentState) async throws
     func update(id: String, content: CareActivityAttributes.ContentState) async
     func end(id: String) async
     func finish(id: String, content: CareActivityAttributes.ContentState, dismissalDate: Date) async
+}
+
+extension CareActivityBackend {
+    func hasSeenRemoteEvent(_: UUID) -> Bool {
+        false
+    }
+
+    func rememberRemoteEvent(_: UUID) {}
 }
 
 /// Reconciles only committed persistence snapshots. A single worker rechecks the latest snapshot
@@ -33,12 +48,16 @@ final class CareActivityCoordinator: CareActivityCoordinating {
     private struct Desired {
         let attributes: CareActivityAttributes
         let content: CareActivityAttributes.ContentState
+        let modifiedAt: Date
     }
 
     private static let finishedCardLifetime: TimeInterval = 30
 
     private let backend: any CareActivityBackend
     private var desired: [UUID: Desired] = [:]
+    private var visibleDiaryIDs: Set<UUID> = []
+    private var knownRemoteEvents: Set<UUID> = []
+    private var remoteFinishedEvents: Set<UUID> = []
     private var pendingFinalContent: [String: CareActivityAttributes.ContentState] = [:]
     private var allowStart = false
     private var revision = 0
@@ -50,6 +69,7 @@ final class CareActivityCoordinator: CareActivityCoordinating {
 
     func reconcile(events: [CareEvent], babies: [Baby], allowStart: Bool) {
         let names = Dictionary(babies.map { ($0.id, $0.name) }, uniquingKeysWith: { _, latest in latest })
+        visibleDiaryIDs = Set(names.keys)
         desired = [:]
         for event in events where event.kind == .breast || event.kind == .sleep {
             guard let name = names[event.babyID] else { continue }
@@ -58,9 +78,11 @@ final class CareActivityCoordinator: CareActivityCoordinating {
                 content: .init(kind: event.kind, start: event.start,
                                side: event.kind == .breast ? event.side : nil,
                                babyName: String(String.UnicodeScalarView(name.unicodeScalars.prefix(120))),
-                               end: event.end)
+                               end: event.end),
+                modifiedAt: event.modifiedAt
             )
         }
+        remoteFinishedEvents.formIntersection(desired.keys)
         self.allowStart = allowStart
         revision += 1
         if worker == nil {
@@ -93,36 +115,43 @@ final class CareActivityCoordinator: CareActivityCoordinating {
                 await backend.end(id: obsolete.id)
                 continue
             }
-            if let finished = instances.first(where: {
-                $0.status == .active && !attemptedFinishes.contains($0.id)
-                    && pendingFinalContent[$0.id] == nil
-                    && desired[$0.attributes.eventID]?.content.end != nil
+            if let finished = instances.first(where: { instance in
+                guard instance.isRunning, !attemptedFinishes.contains(instance.id),
+                      pendingFinalContent[instance.id] == nil,
+                      let target = desired[instance.attributes.eventID], target.content.end != nil
+                else { return false }
+                return canApply(target, to: instance)
             }), let target = desired[finished.attributes.eventID], let end = target.content.end {
                 attemptedFinishes.insert(finished.id)
                 let dismissalDate = end.addingTimeInterval(Self.finishedCardLifetime)
                 if dismissalDate > Date() {
-                    pendingFinalContent[finished.id] = target.content
-                    await backend.finish(id: finished.id, content: target.content, dismissalDate: dismissalDate)
+                    let content = displayContent(target, for: finished)
+                    pendingFinalContent[finished.id] = content
+                    await backend.finish(id: finished.id, content: content, dismissalDate: dismissalDate)
                 } else {
                     await backend.end(id: finished.id)
                 }
                 continue
             }
             if let changed = instances.first(where: {
-                $0.status == .active && !attemptedUpdates.contains($0.id)
-                    && desired[$0.attributes.eventID]?.content.end == nil
-                    && desired[$0.attributes.eventID]?.content != $0.content
+                guard $0.isRunning, !attemptedUpdates.contains($0.id),
+                      let target = desired[$0.attributes.eventID], target.content.end == nil,
+                      $0.content.end == nil, canApply(target, to: $0) else { return false }
+                return $0.status == .stale || displayContent(target, for: $0) != $0.content
             }), let target = desired[changed.attributes.eventID] {
                 // ActivityKit can ignore updates or expose their content with a delay. Bound
                 // attempts to one per snapshot and retry at the next reconciliation.
                 attemptedUpdates.insert(changed.id)
-                await backend.update(id: changed.id, content: target.content)
+                await backend.update(id: changed.id, content: displayContent(target, for: changed))
                 continue
             }
-            let active = Set(instances.filter { $0.status == .active }.map(\.attributes.eventID))
+            let active = Set(instances.filter {
+                $0.isRunning || ($0.attributes.partnerPush == true && $0.content.end != nil)
+            }.map(\.attributes.eventID))
             if allowStart, backend.enabled,
                let eventID = desired.keys.sorted(by: { $0.uuidString < $1.uuidString }).first(where: {
                    desired[$0]?.content.end == nil && !active.contains($0)
+                       && !remoteFinishedEvents.contains($0)
                        && !backend.dismissedEventIDs.contains($0) && !attemptedRequests.contains($0)
                }), let target = desired[eventID]
             {
@@ -138,9 +167,14 @@ final class CareActivityCoordinator: CareActivityCoordinating {
 
     private func obsoleteInstance(in instances: [CareActivityInstance]) -> CareActivityInstance? {
         var kept = Set<UUID>()
+        // Prefer the relay card when both processes started this event. Before
+        // the first import, an active remote card can exist without a local row.
+        for remote in instances where remote.attributes.partnerPush == true && remote.status != .dismissed {
+            guard keepRemote(remote), kept.insert(remote.attributes.eventID).inserted else { return remote }
+        }
         // Preserve one deliberately finished card, but never confuse a system timeout
         // (whose state has no end date) with the committed end of a care event.
-        for instance in instances where instance.status == .ended {
+        for instance in instances where instance.attributes.partnerPush != true && instance.status == .ended {
             let eventID = instance.attributes.eventID
             guard let target = desired[eventID],
                   target.attributes.babyID == instance.attributes.babyID,
@@ -155,7 +189,7 @@ final class CareActivityCoordinator: CareActivityCoordinating {
                 return instance
             }
         }
-        for instance in instances where instance.status == .active {
+        for instance in instances where instance.attributes.partnerPush != true && instance.isRunning {
             let eventID = instance.attributes.eventID
             guard let target = desired[eventID],
                   target.attributes.babyID == instance.attributes.babyID,
@@ -166,6 +200,41 @@ final class CareActivityCoordinator: CareActivityCoordinating {
         }
         return nil
     }
+
+    private func keepRemote(_ instance: CareActivityInstance) -> Bool {
+        let eventID = instance.attributes.eventID
+        guard visibleDiaryIDs.contains(instance.attributes.babyID),
+              !backend.dismissedEventIDs.contains(eventID) else { return false }
+        guard let target = desired[eventID] else {
+            return instance.status == .active && !knownRemoteEvents.contains(eventID)
+                && !backend.hasSeenRemoteEvent(eventID)
+        }
+        guard target.attributes.babyID == instance.attributes.babyID else { return false }
+        if instance.content.end != nil {
+            remoteFinishedEvents.insert(eventID)
+        }
+        if knownRemoteEvents.insert(eventID).inserted {
+            backend.rememberRemoteEvent(eventID)
+        }
+        guard instance.status == .ended else { return true }
+        guard let end = target.content.end ?? instance.content.end else { return false }
+        return end.addingTimeInterval(Self.finishedCardLifetime) > Date()
+    }
+
+    private func canApply(_ target: Desired, to instance: CareActivityInstance) -> Bool {
+        guard instance.attributes.partnerPush == true, let known = instance.content.modifiedAt else { return true }
+        return target.modifiedAt >= known
+    }
+
+    private func displayContent(_ target: Desired, for instance: CareActivityInstance)
+        -> CareActivityAttributes.ContentState
+    {
+        guard instance.attributes.partnerPush == true else { return target.content }
+        var neutral = target.content
+        neutral.babyName = "Общий дневник"
+        neutral.modifiedAt = target.modifiedAt
+        return neutral
+    }
 }
 
 /// ActivityKit owns the lifetime (at most eight hours). An ended activity can be restored on
@@ -175,6 +244,7 @@ final class CareActivityCoordinator: CareActivityCoordinating {
 final class SystemCareActivityBackend: CareActivityBackend {
     private let defaults: UserDefaults
     private let dismissalKey = "careActivity.dismissedEventIDs"
+    private let remoteEventsKey = "careActivity.confirmedRemoteEvents"
     private var observations: [String: Task<Void, Never>] = [:]
     private var observedActivities: [String: Activity<CareActivityAttributes>] = [:]
     private var endedIDs = Set<String>()
@@ -194,6 +264,17 @@ final class SystemCareActivityBackend: CareActivityBackend {
         }
     }
 
+    func hasSeenRemoteEvent(_ eventID: UUID) -> Bool {
+        (defaults.stringArray(forKey: remoteEventsKey) ?? []).contains(eventID.uuidString)
+    }
+
+    func rememberRemoteEvent(_ eventID: UUID) {
+        var ids = defaults.stringArray(forKey: remoteEventsKey) ?? []
+        ids.removeAll { $0 == eventID.uuidString }
+        ids.append(eventID.uuidString)
+        defaults.set(Array(ids.suffix(256)), forKey: remoteEventsKey)
+    }
+
     func instances() -> [CareActivityInstance] {
         for activity in Activity<CareActivityAttributes>.activities {
             observe(activity)
@@ -211,7 +292,8 @@ final class SystemCareActivityBackend: CareActivityBackend {
                 return nil
             }
             let status: CareActivityInstance.Status = switch activity.activityState {
-            case .active, .stale: .active
+            case .active: .active
+            case .stale: .stale
             case .ended: .ended
             case .dismissed: .dismissed
             // Newer systems can return .pending; keep it rather than starting a duplicate.

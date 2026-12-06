@@ -137,6 +137,36 @@ private enum SharingThumbnail {
 }
 
 extension Persistence {
+    /// Only unwrap Core Data's local share metadata on the app side. The relay
+    /// independently verifies current membership using a fresh CloudKit token.
+    func partnerPushMemberships(_ ids: Set<UUID>) -> [UUID: PartnerPushMembership] {
+        guard cloudEnabled, isLoaded, PartnerPushConfiguration.current != nil else { return [:] }
+        let records = ids.compactMap { id in
+            (try? babyObject(id: id)).map { ($0.objectID, id) }
+        }
+        guard !records.isEmpty, let shares = try? container.fetchShares(matching: records.map(\.0))
+        else { return [:] }
+        return records.reduce(into: [:]) { result, record in
+            let (objectID, id) = record
+            guard let share = shares[objectID],
+                  let owner = FamilyMember.stableRecordName(share.owner.userIdentity.userRecordID?.recordName)
+            else { return }
+            let isOwner = objectID.persistentStore == privateStore
+            let current = isOwner ? share.owner : share.currentUserParticipant
+            guard let current, current.acceptanceStatus == .accepted,
+                  current.permission != CKShare.ParticipantPermission.none,
+                  let account = FamilyMember.stableRecordName(current.userIdentity.userRecordID?.recordName)
+            else { return }
+            result[id] = PartnerPushMembership(
+                diary: PartnerPushDiary(id: id.uuidString.lowercased(),
+                                        shareRecordName: share.recordID.recordName,
+                                        zoneName: share.recordID.zoneID.zoneName,
+                                        ownerRecordName: owner, isOwner: isOwner),
+                account: account
+            )
+        }
+    }
+
     func resolvedRevocations(_ ids: Set<UUID>) -> [UUID: Bool] {
         guard cloudEnabled else { return [:] }
         let records = ids.compactMap { id in

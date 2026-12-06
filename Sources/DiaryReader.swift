@@ -77,6 +77,24 @@ actor DiaryReader {
         return try await queue.context.perform { try queue.materialize(keys) }
     }
 
+    func committedPartnerTransactions(_ authors: [String]) async throws -> Set<String> {
+        let queue = queue
+        return try await queue.context.perform {
+            guard !queue.invalidated,
+                  let entity = NSPersistentHistoryTransaction.entityDescription(with: queue.context)
+            else { throw CocoaError(.persistentStoreOperation) }
+            let fetch = NSFetchRequest<NSFetchRequestResult>()
+            fetch.entity = entity
+            fetch.predicate = NSPredicate(format: "author IN %@", authors)
+            let request = NSPersistentHistoryChangeRequest.fetchHistory(withFetch: fetch)
+            request.resultType = .transactionsOnly
+            let result = try queue.context.execute(request) as? NSPersistentHistoryResult
+            guard let transactions = result?.result as? [NSPersistentHistoryTransaction]
+            else { throw CocoaError(.persistentStoreOperation) }
+            return Set(transactions.compactMap(\.author))
+        }
+    }
+
     nonisolated func invalidate() async {
         let queue = queue
         await queue.context.perform { queue.invalidated = true }
@@ -299,6 +317,7 @@ private final class ReadQueue: @unchecked Sendable {
             for transaction in try history(in: store, after: cursors[store.identifier]) {
                 // App event writes use the view context's Malysh author or the Watch receipt author.
                 let local = transaction.author == "Malysh" || transaction.author?.hasPrefix("Malysh.watch.") == true
+                    || transaction.author?.hasPrefix("Malysh.partnerPush.") == true
                 for change in transaction.changes ?? [] {
                     if let entity = change.changedObjectID.entity.name, entities.contains(entity) {
                         changes[change.changedObjectID] = (
