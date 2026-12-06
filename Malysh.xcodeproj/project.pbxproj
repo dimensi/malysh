@@ -114,6 +114,7 @@
 		D224E615C40562FA69A663B4 /* Domain.swift in Sources */ = {isa = PBXBuildFile; fileRef = DCC1BA4C1A6CEDCDDD0897BD /* Domain.swift */; };
 		D28CAA9F1FC6CD2A8B38164F /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 1C8F15FAB8ABEF7E07B2A0C7 /* PrivacyInfo.xcprivacy */; };
 		D3769D1C9084AC5CCAF66C92 /* WatchPhoneBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = BEE1DA4EC71C1A4E9A28AFE4 /* WatchPhoneBridge.swift */; };
+		D4E4A5A59B16E6A62AFF9D17 /* CurrentUserIdentityCache.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2C05669F99628E266C39172D /* CurrentUserIdentityCache.swift */; };
 		D505360A7AEBEC59100C87E6 /* TuistAssets+MalyshWidgets.swift in Sources */ = {isa = PBXBuildFile; fileRef = 712B3212847EDAC8E41B10CA /* TuistAssets+MalyshWidgets.swift */; };
 		D70FBC24FCCF1FFDE4023FD4 /* AppConfiguration.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8D7E65D32F2B4DE72FAC657C /* AppConfiguration.swift */; };
 		D7E51C021F00EB935794B8D6 /* WatchDiaryWidget.swift in Sources */ = {isa = PBXBuildFile; fileRef = 560645A59253855B600292EA /* WatchDiaryWidget.swift */; };
@@ -295,6 +296,7 @@
 		29D50383D939498F1F69C565 /* MalyshWatchApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MalyshWatchApp.swift; sourceTree = "<group>"; };
 		2A4168CA6855FEC2A480A92E /* ChildProfile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChildProfile.swift; sourceTree = "<group>"; };
 		2BA1A613F665DF51301DE63B /* MalyshUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MalyshUITests.swift; sourceTree = "<group>"; };
+		2C05669F99628E266C39172D /* CurrentUserIdentityCache.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CurrentUserIdentityCache.swift; sourceTree = "<group>"; };
 		2C5946956E5AFABA22128195 /* TuistAssets+MalyshWatch.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "TuistAssets+MalyshWatch.swift"; sourceTree = "<group>"; };
 		2D8997C83101EAF0BB70AF5B /* WidgetSnapshot.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WidgetSnapshot.swift; sourceTree = "<group>"; };
 		2FAF912F52A5CBC80522A356 /* MalyshWatch.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = MalyshWatch.app; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -606,6 +608,7 @@
 				FCDE9BFA45CFA05A1B7BA48F /* ChildProfileView.swift */,
 				4FC9DCFAFEAB31295E2C73C9 /* CloudFailure.swift */,
 				4210B00AFA4D4AF6758D41C2 /* ContentView.swift */,
+				2C05669F99628E266C39172D /* CurrentUserIdentityCache.swift */,
 				4C1142AC4200083321BFC857 /* DesignComponents.swift */,
 				BEE7445CB125A24CB62679A8 /* DesignSystem.swift */,
 				ACD53EAC8D7FDE24C02937DF /* DiaryAdaptiveLayout.swift */,
@@ -947,6 +950,7 @@
 				AB4AD7A627C03B6B7C3BE27C /* ChildProfileView.swift in Sources */,
 				0BB408F1BF9B16E0F293D90F /* CloudFailure.swift in Sources */,
 				968DC1846F5F47343910AE58 /* ContentView.swift in Sources */,
+				D4E4A5A59B16E6A62AFF9D17 /* CurrentUserIdentityCache.swift in Sources */,
 				DDBD78423EF94B06F03FDB9A /* DesignComponents.swift in Sources */,
 				E739AFB9E48CBE45809FF647 /* DesignSystem.swift in Sources */,
 				A0D098233A3964BC19272872 /* DiaryAdaptiveLayout.swift in Sources */,

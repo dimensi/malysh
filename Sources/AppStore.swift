@@ -743,7 +743,8 @@ final class AppStore {
             }
             return PartnerEventChange.detect(
                 previous: candidate.previous, event: event, origin: candidate.origin,
-                family: families[diary.id], profiles: diary.parentProfiles
+                family: families[diary.id], profiles: diary.parentProfiles,
+                currentUserRecordName: persistence.currentUserRecordName
             )
         }
     }
@@ -910,8 +911,10 @@ final class AppStore {
         var displayed = event
         displayed.createdBy = FamilySnapshot.recoveredEventAuthor(
             creatorRecordName: origin.creator, zoneOwnerName: origin.zoneOwner, family: family,
-            profiles: baby?.parentProfiles ?? [:]
+            profiles: baby?.parentProfiles ?? [:],
+            currentUserRecordName: persistence.currentUserRecordName
         )
+
         return displayed
     }
 
@@ -1564,6 +1567,28 @@ final class AppStore {
         }
         updateCloudStatus()
         await resumeInvitation()
+        // The cached identity can outlive an account switch made while the app
+        // was terminated; re-verify it against CloudKit on every account check.
+        // Runs after the invitation so a slow CloudKit reply never delays it.
+        await resolveCurrentUserIdentity(force: true)
+    }
+
+    /// Resolves the current user's CloudKit identity; `force` re-verifies a cached
+    /// value. Reprojects the family and author signatures only when it changed.
+    private func resolveCurrentUserIdentity(force: Bool) async {
+        let previous = persistence.currentUserRecordName
+        guard await persistence.resolveCurrentUserRecordName(force: force) != nil,
+              ready, !diaryRemovalInProgress, !cloudSwitchInProgress,
+              previous != persistence.currentUserRecordName else { return }
+
+        try? refreshAccess(reproject: true)
+    }
+
+    /// Foreground hook: fills a still-missing identity without re-fetching a known one.
+    func resolveCurrentUserIdentityIfNeeded() {
+        guard persistence.cloudEnabled, persistence.currentUserRecordName == nil,
+              !ProcessInfo.processInfo.arguments.contains("--ui-testing") else { return }
+        Task { await resolveCurrentUserIdentity(force: false) }
     }
 
     private func fetchCloudAccountStatus() async -> Result<CKAccountStatus, Error> {

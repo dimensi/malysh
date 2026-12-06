@@ -16,6 +16,13 @@ final class EventAuthorTests: XCTestCase {
         try context.save()
     }
 
+    private func close(_ persistence: Persistence) throws {
+        persistence.container.viewContext.reset()
+        for store in persistence.container.persistentStoreCoordinator.persistentStores {
+            try persistence.container.persistentStoreCoordinator.remove(store)
+        }
+    }
+
     func testEditingPreservesCreatorAndLegacyNilButRecordsKnownEditor() async throws {
         let persistence = Persistence(inMemory: true)
         let store = AppStore(persistence: persistence)
@@ -72,6 +79,22 @@ final class EventAuthorTests: XCTestCase {
         XCTAssertNil(store.eventAuthorLabel(for: saved))
         XCTAssertEqual(store.authorLabel(for: nil, babyID: shared.id), "Автор не указан")
         XCTAssertEqual(store.selectedID, local.id)
+
+        // A: the author appears only after the CloudKit identity is confirmed.
+        persistence.rememberCurrentUserRecordName("guest-record")
+        var familyShared = shared
+        familyShared.parentProfiles["user-guest-record"] = ParentProfile(name: "Юля", role: .mother)
+        try persistence.saveBaby(familyShared)
+        try await store.refresh()
+        store.select(shared.id)
+        let own = CareEvent(babyID: shared.id, kind: .diaper)
+        try store.save(own)
+        let savedOwn = try XCTUnwrap(persistence.events(babyID: shared.id).first { $0.id == own.id })
+        XCTAssertEqual(
+            savedOwn.createdBy,
+            EventAuthor(id: "user-guest-record", nameSnapshot: "Юля", role: .mother)
+        )
+        XCTAssertEqual(store.eventAuthorLabel(for: savedOwn), "Юля · Мама")
     }
 
     func testMissingAuthorUsesCloudCreatorAndNeverTheCurrentParticipant() {
@@ -93,6 +116,88 @@ final class EventAuthorTests: XCTestCase {
                 creatorRecordName: creator, zoneOwnerName: "zone-owner", family: family, profiles: profiles
             ), expected)
         }
+
+        // The current participant's share can hide their record name behind the
+        // default owner placeholder; a confirmed identity restores their signature.
+        let identityFamily = FamilySnapshot(isOwner: false, members: [
+            FamilyMember(id: "owner", name: "Никита", role: "Папа", status: "В семье", isCurrentUser: false),
+            FamilyMember(id: "user-mother-record", name: "Юлия", role: "Мама", status: "В семье",
+                         isCurrentUser: true),
+        ], ownerRecordName: "owner-record")
+        XCTAssertEqual(FamilySnapshot.recoveredEventAuthor(
+            creatorRecordName: CKCurrentUserDefaultName, zoneOwnerName: "zone-owner",
+            family: identityFamily, profiles: profiles, currentUserRecordName: "mother-record"
+        ), EventAuthor(id: "user-mother-record", nameSnapshot: "Юлия"))
+        let ownerFamily = FamilySnapshot(isOwner: true, members: [
+            FamilyMember(id: "owner", name: "Никита", role: "Папа", status: "В семье", isCurrentUser: true),
+        ], ownerRecordName: "owner-record")
+        XCTAssertEqual(FamilySnapshot.recoveredEventAuthor(
+            creatorRecordName: CKCurrentUserDefaultName, zoneOwnerName: "zone-owner",
+            family: ownerFamily, profiles: profiles, currentUserRecordName: "owner-record"
+        ), EventAuthor(id: "owner", nameSnapshot: "Никита", role: .father))
+        XCTAssertNil(FamilySnapshot.recoveredEventAuthor(
+            creatorRecordName: CKCurrentUserDefaultName, zoneOwnerName: "zone-owner",
+            family: identityFamily, profiles: profiles
+        ))
+        XCTAssertNil(FamilySnapshot.recoveredEventAuthor(
+            creatorRecordName: CKCurrentUserDefaultName, zoneOwnerName: "zone-owner",
+            family: identityFamily, profiles: profiles, currentUserRecordName: "stale-record"
+        ))
+
+        // Only the current participant may use the confirmed record name.
+        let current = FamilyMember.identity(
+            recordName: CKCurrentUserDefaultName, isOwner: false, isCurrentUser: true,
+            currentUserRecordName: "mother-record", pendingIndex: 1
+        )
+        XCTAssertEqual(current.id, "user-mother-record")
+        XCTAssertTrue(current.canEdit)
+        let pending = FamilyMember.identity(
+            recordName: CKCurrentUserDefaultName, isOwner: false, isCurrentUser: true,
+            currentUserRecordName: nil, pendingIndex: 1
+        )
+        XCTAssertEqual(pending.id, "pending-1")
+        XCTAssertFalse(pending.canEdit)
+        let other = FamilyMember.identity(
+            recordName: CKCurrentUserDefaultName, isOwner: false, isCurrentUser: false,
+            currentUserRecordName: "mother-record", pendingIndex: 2
+        )
+        XCTAssertEqual(other.id, "pending-2")
+        XCTAssertFalse(other.canEdit)
+    }
+
+    func testProvenSharedActorCacheSurvivesReopenAndClearsWithoutAffectingOtherDiary() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        addTeardownBlock { try FileManager.default.removeItem(at: directory) }
+        let shared = Baby(
+            name: "Андрей",
+            parentProfiles: ["user-guest-record": ParentProfile(name: "Юля", role: .mother)]
+        )
+        let first = Persistence(directory: directory)
+        try await first.load()
+        try insertSharedBaby(shared, into: first)
+        // A: keep the confirmed identity durable before the stores close.
+        try CurrentUserIdentityCache(directory: directory, inMemory: false).remember("guest-record")
+        try close(first)
+
+        let reopened = Persistence(directory: directory)
+        try await reopened.load()
+        XCTAssertEqual(reopened.currentUserRecordName, "guest-record")
+        XCTAssertEqual(try reopened.currentEventAuthor(babyID: shared.id),
+                       EventAuthor(id: "user-guest-record", nameSnapshot: "Юля", role: .mother))
+
+        // A: a new confirmed identity replaces the stored one.
+        reopened.rememberCurrentUserRecordName("guest-record-2")
+        XCTAssertEqual(reopened.currentUserRecordName, "guest-record-2")
+        XCTAssertEqual(try CurrentUserIdentityCache(directory: directory, inMemory: false).recordName(),
+                       "guest-record-2")
+        XCTAssertEqual(try reopened.currentEventAuthor(babyID: shared.id)?.id, "user-guest-record-2")
+
+        // A: clearing removes the identity; the author stays unknown without it.
+        try reopened.clearEventAuthorCache()
+        reopened.clearCurrentUserIdentity()
+        XCTAssertNil(reopened.currentUserRecordName)
+        XCTAssertNil(try CurrentUserIdentityCache(directory: directory, inMemory: false).recordName())
+        XCTAssertNil(try reopened.currentEventAuthor(babyID: shared.id))
     }
 
     func testCloudDiaryLoadsLocalEventsBeforeCloudRecordIDsExist() async throws {

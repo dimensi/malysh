@@ -24,7 +24,8 @@ struct PartnerEventChange {
 
     static func detect(
         previous: CareEvent?, event: CareEvent, origin: DiaryRecord.EventOrigin?,
-        family: FamilySnapshot?, profiles: [String: ParentProfile]
+        family: FamilySnapshot?, profiles: [String: ParentProfile],
+        currentUserRecordName: String? = nil
     ) -> Self? {
         guard let family, let current = family.members.first(where: \.isCurrentUser),
               current.id == "owner" || current.id.hasPrefix("user-") else { return nil }
@@ -40,7 +41,8 @@ struct PartnerEventChange {
 
         let creator = event.createdBy ?? origin.flatMap {
             FamilySnapshot.recoveredEventAuthor(
-                creatorRecordName: $0.creator, zoneOwnerName: $0.zoneOwner, family: family, profiles: profiles
+                creatorRecordName: $0.creator, zoneOwnerName: $0.zoneOwner, family: family,
+                profiles: profiles, currentUserRecordName: currentUserRecordName
             )
         }
         let actor = transition == .ended ? event.endedBy ?? event.lastEditedBy ?? creator : creator
