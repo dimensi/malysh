@@ -217,7 +217,7 @@ struct DiaryRootView: View {
             ProgressView("Синхронизируем семейный дневник")
             Text("Записи могут появиться через несколько минут. Можно свернуть приложение.")
                 .foregroundStyle(.secondary)
-            Button("Проверить снова") { store.perform { try store.reload() } }
+            Button("Проверить снова") { store.scheduleRefresh() }
                 .frame(minHeight: AppDesign.Metrics.minimumTouch)
         } else {
             ProgressView("Подключаем семейный дневник")

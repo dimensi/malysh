@@ -18,9 +18,13 @@ final class LiveActivityUITests: XCTestCase {
         let finish = cover.buttons["Завершить сон"]
         capture("Сон — системные кнопки")
         finish.tap()
-        assertSystemActivityFinished(button: "Завершить сон", status: "Сон завершён", app: app)
+        let completedCard = assertSystemActivityFinished(button: "Завершить сон", status: "Сон завершён", app: app)
         XCTAssertNotEqual(app.state, .runningForeground)
-        app.activate()
+        completedCard.staticTexts["Сон завершён"].tap()
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 10))
+        let history = app.tabBars.buttons["История"]
+        let route = XCTNSPredicateExpectation(predicate: NSPredicate(format: "selected == true"), object: history)
+        XCTAssertEqual(XCTWaiter.wait(for: [route], timeout: 10), .completed)
         waitForRemoval(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'timer.finish.'")).firstMatch)
         assertSavedEvent(eventID, in: app)
         app.terminate()

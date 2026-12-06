@@ -154,6 +154,67 @@ final class WatchSyncTests: XCTestCase {
         XCTAssertEqual(store.events.count, 1)
     }
 
+    // H: Phone refresh is not the authority for a subsequent Watch command.
+    func testPhoneRejectsTimerChangesCommittedAfterRefresh() async throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let persistence = Persistence(directory: directory)
+        let store = AppStore(persistence: persistence)
+        defer { closeStores(persistence) }
+        await store.load(checkCloudAccount: false)
+        try store.createFirstDiary(name: "Малыш", birthDate: nil)
+        let babyID = try XCTUnwrap(store.selectedID)
+        let sync = WatchPhoneSync(store: store, directory: directory.appending(path: "receipts"))
+        let date = Date().addingTimeInterval(-120)
+        let timer = CareEvent(babyID: babyID, kind: .breast, start: date)
+        try persistence.saveEvent(timer)
+        try await store.refresh()
+
+        var newer = timer
+        newer.switchSide(at: date.addingTimeInterval(15))
+        try persistence.saveEvent(newer)
+        let finish = WatchOperation(babyID: babyID, eventID: timer.id, date: date.addingTimeInterval(30),
+                                    action: .finish(expected: WatchTimerVersion(timer)))
+        let sideReceipt = try sync.receive(finish)
+        XCTAssertEqual(sideReceipt.rejection, .timerChanged)
+        XCTAssertEqual(sideReceipt.snapshot.diaries.first(where: { $0.id == babyID })?.active(.breast)?.side, .right)
+        XCTAssertEqual(try sync.receive(finish).snapshot, sideReceipt.snapshot)
+        XCTAssertEqual(try persistence.event(id: timer.id, babyID: babyID), newer)
+
+        try await store.refresh()
+        var completed = newer
+        completed.finish(at: date.addingTimeInterval(40))
+        try persistence.saveEvent(completed)
+        let changeSide = WatchOperation(babyID: babyID, eventID: timer.id, date: date.addingTimeInterval(45),
+                                        action: .switchBreast(to: .left, expected: WatchTimerVersion(newer)))
+        let finishedReceipt = try sync.receive(changeSide)
+        XCTAssertEqual(finishedReceipt.rejection, .timerChanged)
+        let finishedDiary = try XCTUnwrap(finishedReceipt.snapshot.diaries.first(where: { $0.id == babyID }))
+        XCTAssertNil(finishedDiary.active(.breast))
+        XCTAssertEqual(finishedDiary.latestCompletedFeeding?.end, completed.end)
+        XCTAssertGreaterThan(finishedReceipt.snapshot.revision, sideReceipt.snapshot.revision)
+
+        try await store.refresh()
+        try persistence.deleteEvent(id: timer.id)
+        let finishDeleted = WatchOperation(babyID: babyID, eventID: timer.id, date: date.addingTimeInterval(50),
+                                           action: .finish(expected: WatchTimerVersion(newer)))
+        let deletedReceipt = try sync.receive(finishDeleted)
+        XCTAssertEqual(deletedReceipt.rejection, .timerChanged)
+        XCTAssertEqual(deletedReceipt.snapshot.diaries.first(where: { $0.id == babyID })?.events, [])
+        XCTAssertNil(try persistence.event(id: timer.id, babyID: babyID))
+
+        try await store.refresh()
+        try persistence.saveEvent(newer)
+        let start = WatchOperation(babyID: babyID, date: date.addingTimeInterval(60), action: .startBreast(.left))
+        let duplicateReceipt = try sync.receive(start)
+        XCTAssertEqual(duplicateReceipt.rejection, .timerChanged)
+        XCTAssertEqual(
+            duplicateReceipt.snapshot.diaries.first(where: { $0.id == babyID })?.active(.breast)?.id,
+            timer.id
+        )
+        XCTAssertEqual(try persistence.events(babyID: babyID), [newer])
+    }
+
     func testCachedSharedDiaryIsUnavailableWithCloudOffAndDoesNotBlockPrivateOperations() async throws {
         let directory = try temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -164,7 +225,7 @@ final class WatchSyncTests: XCTestCase {
         try store.createFirstDiary(name: "Личный", birthDate: nil)
         let privateID = try XCTUnwrap(store.baby?.id)
 
-        let shared = try insertCachedSharedDiary(in: store)
+        let shared = try await insertCachedSharedDiary(in: store)
         XCTAssertTrue(store.visibleBabies.contains { $0.id == shared.id })
 
         let sync = WatchPhoneSync(store: store, directory: directory.appending(path: "receipts"))
@@ -188,7 +249,7 @@ final class WatchSyncTests: XCTestCase {
         await store.load(checkCloudAccount: false)
         try store.createFirstDiary(name: "Личный", birthDate: nil)
         let privateID = try XCTUnwrap(store.baby?.id)
-        let shared = try insertCachedSharedDiary(in: store)
+        let shared = try await insertCachedSharedDiary(in: store)
         try store.selectAndReload(shared.id)
         let receipts = directory.appending(path: "receipts")
         var access: WatchPhoneSync.DiaryAccess = .readWrite
@@ -257,7 +318,7 @@ final class WatchSyncTests: XCTestCase {
         XCTAssertEqual(try persistence.events(babyID: shared.id).map(\.id), [operation.id])
     }
 
-    private func insertCachedSharedDiary(in store: AppStore) throws -> Baby {
+    private func insertCachedSharedDiary(in store: AppStore) async throws -> Baby {
         let persistence = store.persistence
         let shared = Baby(name: "Семейный")
         let context = persistence.container.viewContext
@@ -268,7 +329,7 @@ final class WatchSyncTests: XCTestCase {
         record.setValue(shared.birthDate, forKey: "birthDate")
         try record.setValue(JSONEncoder().encode(shared), forKey: "payload")
         try context.save()
-        try store.reload()
+        try await store.refresh()
         return shared
     }
 

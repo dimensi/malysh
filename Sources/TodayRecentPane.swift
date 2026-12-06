@@ -7,7 +7,8 @@ struct TodayRecentPane: View {
     let edit: (CareEvent) -> Void
 
     private var selectedEvent: CareEvent? {
-        store.events.first { $0.id == selectedID && $0.babyID == store.selectedID }
+        guard let selectedID else { return nil }
+        return store.selectedEvent(id: selectedID)
     }
 
     var body: some View {
@@ -40,7 +41,7 @@ struct TodayRecentEvents: View {
     let openEvent: (CareEvent) -> Void
 
     var body: some View {
-        let recent = store.events.prefix(8)
+        let recent = store.recentEvents
         VStack(alignment: .leading, spacing: AppDesign.Spacing.row) {
             HStack {
                 Text("Последние события").font(.title3.bold())

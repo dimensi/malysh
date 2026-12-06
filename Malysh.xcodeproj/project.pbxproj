@@ -9,6 +9,7 @@
 /* Begin PBXBuildFile section */
 		007F81B047C9C43B5F7A8AAA /* CareActivityCoordinatorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BF17D40A4D30BF1FEA449A61 /* CareActivityCoordinatorTests.swift */; };
 		00C4630DD6A8518B9C12EB4C /* WidgetSystemUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BC935FA1D40894DB96CA64B5 /* WidgetSystemUITests.swift */; };
+		02255FDD39C61BF71D5F3254 /* DiaryOutputCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 096D373C6FD463FBBBAE69B2 /* DiaryOutputCoordinator.swift */; };
 		02BA7D41F08D181577756F61 /* TodayRecentPane.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9BB9CAB09BACFB0A6F211E53 /* TodayRecentPane.swift */; };
 		0383B4F0D3586F8C0C656C8C /* DiaryPDFReport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 639368953D5424F6E1495276 /* DiaryPDFReport.swift */; };
 		063689AF04FAB5786C52D42C /* PhotoWorkflow.swift in Sources */ = {isa = PBXBuildFile; fileRef = 32F5B5191B29307622AAA085 /* PhotoWorkflow.swift */; };
@@ -50,12 +51,14 @@
 		5283EF92DFE6EDA6E90F4952 /* TuistBundle+MalyshWatchWidgets.swift in Sources */ = {isa = PBXBuildFile; fileRef = BFF0A8A3ED7197B8FC7F5CB9 /* TuistBundle+MalyshWatchWidgets.swift */; };
 		5430FEAFA827202472F716CA /* DiaryRootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9A4F9D817C68BDF127D819AC /* DiaryRootView.swift */; };
 		56934996A024869CF81C45EE /* WatchLocalState.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6222A90A7AF894F83D005C4F /* WatchLocalState.swift */; };
+		56ECC57F83B793C95083B07D /* DiaryReaderTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3D9DDD4BC80D8A0B7B7D7D2D /* DiaryReaderTests.swift */; };
 		58EF15D6CF6C765AF6023572 /* WidgetSnapshot.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2D8997C83101EAF0BB70AF5B /* WidgetSnapshot.swift */; };
 		5A85A201BBBAF428F2A7D0DF /* WatchProtocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = BE42DD1B106C5B639B108666 /* WatchProtocol.swift */; };
 		5AA41CD247C9B1BE457ED211 /* CareLiveActivityWidget.swift in Sources */ = {isa = PBXBuildFile; fileRef = 476759839648658E6C4E8EDD /* CareLiveActivityWidget.swift */; };
 		5EF90387E386D7A3E1BECAF5 /* CareActivityRuntime.swift in Sources */ = {isa = PBXBuildFile; fileRef = EC026ED73F1E5888713E7176 /* CareActivityRuntime.swift */; };
 		6B55CD9DFB2C58A44771BADA /* DesignSystem.swift in Sources */ = {isa = PBXBuildFile; fileRef = BEE7445CB125A24CB62679A8 /* DesignSystem.swift */; };
 		7025B0FDC1D339B34AC1BCA1 /* WidgetSnapshotStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 17EE10751315B4204C1A49AB /* WidgetSnapshotStore.swift */; };
+		725BE3FEDE5D01142937F629 /* DiaryReader.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0CBAF8D381E2EF3E3D0F7E1D /* DiaryReader.swift */; };
 		7664046950551F14BE43BEE1 /* DiaryWidget.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9E3196271A6AFAD4C78051CC /* DiaryWidget.swift */; };
 		78440D4CE5B230B9E3CB9858 /* DiaryControls.swift in Sources */ = {isa = PBXBuildFile; fileRef = C2147ABDEBC2B791FFF4C063 /* DiaryControls.swift */; };
 		7855B56CF4539FCE44E201C1 /* WidgetSnapshot.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2D8997C83101EAF0BB70AF5B /* WidgetSnapshot.swift */; };
@@ -274,6 +277,8 @@
 		061465310157BBD8B9E1D34C /* DiaryEventDetail.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiaryEventDetail.swift; sourceTree = "<group>"; };
 		080D9C43EA2BC9BE4E5C72EB /* MalyshTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = MalyshTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		0857B9537B060843E9A9C2FE /* PhotoGalleryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhotoGalleryView.swift; sourceTree = "<group>"; };
+		096D373C6FD463FBBBAE69B2 /* DiaryOutputCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiaryOutputCoordinator.swift; sourceTree = "<group>"; };
+		0CBAF8D381E2EF3E3D0F7E1D /* DiaryReader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiaryReader.swift; sourceTree = "<group>"; };
 		13C2BC60F24B5184C5DA9013 /* WatchStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchStore.swift; sourceTree = "<group>"; };
 		13DF3E543DEE8C3368B64A42 /* Malysh.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Malysh.entitlements; sourceTree = "<group>"; };
 		13F36745A8E246E830575A5A /* WidgetRouteTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WidgetRouteTests.swift; sourceTree = "<group>"; };
@@ -295,6 +300,7 @@
 		334A82F443BAE4538EAD531F /* WidgetSnapshotTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WidgetSnapshotTests.swift; sourceTree = "<group>"; };
 		3516F171055E4B248A6F8FB1 /* PhotoLibraryService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhotoLibraryService.swift; sourceTree = "<group>"; };
 		360B73AD796C81E904835C22 /* Malysh-Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = "Malysh-Info.plist"; sourceTree = "<group>"; };
+		3D9DDD4BC80D8A0B7B7D7D2D /* DiaryReaderTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiaryReaderTests.swift; sourceTree = "<group>"; };
 		3DD992A50110540FC676286B /* AppStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppStore.swift; sourceTree = "<group>"; };
 		3EC1589C84F4006C41A0DDA4 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		3F01C5A3A8B248AEB4D70733 /* MalyshWatch-Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = "MalyshWatch-Info.plist"; sourceTree = "<group>"; };
@@ -525,6 +531,7 @@
 				71A98F1EEFC13E48B797D317 /* DiaryExportTests.swift */,
 				48FF9AF9270D93CE317E9244 /* DiaryPDFRendererTests.swift */,
 				46BF2672D768DFC51FFAED97 /* DiaryPDFReportTests.swift */,
+				3D9DDD4BC80D8A0B7B7D7D2D /* DiaryReaderTests.swift */,
 				892C506F7C92B8100B9D1C01 /* DomainTests.swift */,
 				FD34A9F6DBDFE454C66BE51B /* EventAuthorTests.swift */,
 				DE40B113EE3AD2B436F3D23C /* FeedingReminderServiceTests.swift */,
@@ -599,9 +606,11 @@
 				ACD53EAC8D7FDE24C02937DF /* DiaryAdaptiveLayout.swift */,
 				061465310157BBD8B9E1D34C /* DiaryEventDetail.swift */,
 				48B7FB463E4728291A0FF22F /* DiaryExport.swift */,
+				096D373C6FD463FBBBAE69B2 /* DiaryOutputCoordinator.swift */,
 				F7E2A44719FA646047434379 /* DiaryPDFRenderer.swift */,
 				639368953D5424F6E1495276 /* DiaryPDFReport.swift */,
 				867EBCE6DC4D4AEC28081A7C /* DiaryPDFReportView.swift */,
+				0CBAF8D381E2EF3E3D0F7E1D /* DiaryReader.swift */,
 				9A4F9D817C68BDF127D819AC /* DiaryRootView.swift */,
 				DCC1BA4C1A6CEDCDDD0897BD /* Domain.swift */,
 				52397D5545338436E2A4363B /* EventAuthorCache.swift */,
@@ -937,9 +946,11 @@
 				A0D098233A3964BC19272872 /* DiaryAdaptiveLayout.swift in Sources */,
 				93667E97B6C7943DD5D0548C /* DiaryEventDetail.swift in Sources */,
 				EA862DF2E9F18A40E9F14575 /* DiaryExport.swift in Sources */,
+				02255FDD39C61BF71D5F3254 /* DiaryOutputCoordinator.swift in Sources */,
 				9851435C8A96358145ACDC63 /* DiaryPDFRenderer.swift in Sources */,
 				0383B4F0D3586F8C0C656C8C /* DiaryPDFReport.swift in Sources */,
 				F5449D3DCC1DCDB643172A6D /* DiaryPDFReportView.swift in Sources */,
+				725BE3FEDE5D01142937F629 /* DiaryReader.swift in Sources */,
 				5430FEAFA827202472F716CA /* DiaryRootView.swift in Sources */,
 				067E7D5BBDA60231BD35C71B /* Domain.swift in Sources */,
 				524A5D584CB7E44BBB006A03 /* EventAuthorCache.swift in Sources */,
@@ -1006,6 +1017,7 @@
 				1293DF30C38C77610F6F7B37 /* DiaryExportTests.swift in Sources */,
 				F966660AC1C4C9080FEB32DB /* DiaryPDFRendererTests.swift in Sources */,
 				B90F68BF33B23B07E541FF68 /* DiaryPDFReportTests.swift in Sources */,
+				56ECC57F83B793C95083B07D /* DiaryReaderTests.swift in Sources */,
 				E26E0EFC8953691AD67A597E /* DomainTests.swift in Sources */,
 				EFBF5AC48A18D9C974746757 /* EventAuthorTests.swift in Sources */,
 				1FB104A19B8B190029825570 /* FeedingReminderServiceTests.swift in Sources */,

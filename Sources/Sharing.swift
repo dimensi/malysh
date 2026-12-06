@@ -100,7 +100,7 @@ struct FamilyMember: Identifiable, Equatable {
     }
 }
 
-struct FamilySnapshot {
+struct FamilySnapshot: Equatable {
     let isOwner: Bool
     let members: [FamilyMember]
     var ownerRecordName: String?
@@ -137,11 +137,31 @@ private enum SharingThumbnail {
 }
 
 extension Persistence {
+    func resolvedRevocations(_ ids: Set<UUID>) -> [UUID: Bool] {
+        guard cloudEnabled else { return [:] }
+        let records = ids.compactMap { id in
+            (try? babyObject(id: id)).map { ($0.objectID, id) }
+        }
+        guard !records.isEmpty, let shares = try? container.fetchShares(matching: records.map(\.0)) else { return [:] }
+        var result: [UUID: Bool] = [:]
+        for (objectID, id) in records {
+            guard let participant = shares[objectID]?.currentUserParticipant else { continue }
+            if participant.acceptanceStatus == .removed || participant.permission == CKShare.ParticipantPermission
+                .none
+            {
+                result[id] = true
+            } else if participant.acceptanceStatus == .accepted {
+                result[id] = false
+            }
+        }
+        return result
+    }
+
     /// Reads Core Data's locally maintained share, including while offline.
     func familySnapshot(babyID: UUID) throws -> FamilySnapshot? {
         guard let baby = try babyObject(id: babyID) else { throw Failure.missingBaby }
         guard let share = try container.fetchShares(matching: [baby.objectID])[baby.objectID] else { return nil }
-        let profiles = try babies().first { $0.id == babyID }?.parentProfiles ?? [:]
+        let profiles = try self.baby(id: babyID)?.parentProfiles ?? [:]
         let owner = share.owner
         let current = share.currentUserParticipant
         let isOwner: Bool = if let current {

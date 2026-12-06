@@ -146,11 +146,13 @@ struct SettingsView: View {
             } message: { Text(store.photoGallery.errorMessage ?? "") }
             .alert("Удалить лишний «Малыш»?", isPresented: $confirmsCleanup) {
                 Button("Удалить лишний «Малыш»", role: .destructive) {
-                    do {
-                        try store.removeRedundantDiaries()
-                        cleanupError = nil
-                    } catch {
-                        cleanupError = "Не удалось удалить лишний профиль. Попробуйте снова."
+                    Task {
+                        do {
+                            try await store.removeRedundantDiaries()
+                            cleanupError = nil
+                        } catch {
+                            cleanupError = "Не удалось удалить лишний профиль. Попробуйте снова."
+                        }
                     }
                 }
                 .accessibilityIdentifier("family.cleanup.confirm")
@@ -253,13 +255,9 @@ struct SettingsView: View {
             .accessibilityIdentifier("invite-family")
             if !store.redundantBabies.isEmpty {
                 Button("Удалить лишний «Малыш»", role: .destructive) {
-                    do {
-                        redundantEventCount = try store.redundantEventCount
-                        cleanupError = nil
-                        confirmsCleanup = true
-                    } catch {
-                        cleanupError = "Не удалось проверить записи лишнего профиля. Попробуйте снова."
-                    }
+                    redundantEventCount = store.redundantEventCount
+                    cleanupError = nil
+                    confirmsCleanup = true
                 }
                 .frame(minHeight: AppDesign.Metrics.minimumTouch)
                 .accessibilityIdentifier("family.cleanup")

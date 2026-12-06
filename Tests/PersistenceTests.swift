@@ -31,7 +31,7 @@ final class PersistenceTests: XCTestCase {
         try sharedRecord.setValue(JSONEncoder().encode(sharedBaby), forKey: "payload")
 
         for enabled in [true, false, true, false] {
-            try persistence.switchCloud(to: enabled)
+            try await persistence.switchCloud(to: enabled)
             XCTAssertTrue(persistence.isLoaded)
             XCTAssertEqual(persistence.cloudEnabled, enabled)
             XCTAssertEqual(persistence.privateStore?.identifier, privateID)
@@ -61,7 +61,12 @@ final class PersistenceTests: XCTestCase {
         let baby = Baby(name: "До переключения")
         try persistence.saveBaby(baby)
 
-        XCTAssertThrowsError(try persistence.switchCloud(to: true))
+        do {
+            try await persistence.switchCloud(to: true)
+            XCTFail("Expected the shared store to fail opening")
+        } catch {
+            XCTAssertFalse(error is Persistence.Failure)
+        }
         XCTAssertTrue(persistence.isLoaded)
         XCTAssertFalse(persistence.cloudEnabled)
         XCTAssertNotNil(persistence.sharedStore)
@@ -86,7 +91,10 @@ final class PersistenceTests: XCTestCase {
         try persistence.saveBaby(baby)
         failSharedStore = true
 
-        XCTAssertThrowsError(try persistence.switchCloud(to: true)) { error in
+        do {
+            try await persistence.switchCloud(to: true)
+            XCTFail("Expected the switch and rollback to fail")
+        } catch {
             guard case Persistence.Failure.cloudRollbackFailed = error else {
                 return XCTFail("Expected a rollback failure, got \(error)")
             }
@@ -97,7 +105,7 @@ final class PersistenceTests: XCTestCase {
         XCTAssertThrowsError(try persistence.babies())
 
         failSharedStore = false
-        try persistence.switchCloud(to: false)
+        try await persistence.switchCloud(to: false)
         XCTAssertTrue(persistence.isLoaded)
         XCTAssertFalse(persistence.cloudEnabled)
         XCTAssertNotNil(persistence.sharedStore)

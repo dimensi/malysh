@@ -27,7 +27,9 @@ struct MalyshApp: App {
                 }
                 .onChange(of: scenePhase) { _, phase in
                     if phase == .active, store.ready {
-                        store.perform { try store.reload() }
+                        store.scheduleRefresh()
+                        store.perform { try store.refreshAccess() }
+                        store.publishOutputsNow(forceReminder: true)
                     }
                 }
         }

@@ -201,7 +201,7 @@ struct SystemFeedingReminderScheduler: FeedingReminderScheduling {
 @MainActor
 @Observable
 final class FeedingReminderService {
-    private struct Feeding: Codable, Equatable {
+    struct Feeding: Codable, Equatable {
         let babyID: UUID
         let eventID: UUID
         let kind: EventKind
@@ -220,7 +220,7 @@ final class FeedingReminderService {
         var delivered = false
     }
 
-    private enum Target {
+    enum Target: Equatable {
         case inactive(FeedingReminderStatus)
         case feeding(Feeding)
     }
@@ -294,6 +294,10 @@ final class FeedingReminderService {
         hasSnapshot = true
         invalidateObsoletePlan()
         enqueueReconciliation()
+    }
+
+    func target(babyID: UUID?, events: [CareEvent]) -> Target {
+        Self.target(babyID: babyID, events: events, at: now())
     }
 
     func flush() async {

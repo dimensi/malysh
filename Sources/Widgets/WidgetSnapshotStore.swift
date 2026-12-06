@@ -43,7 +43,27 @@ struct WidgetSnapshotStore: Sendable {
         var excluded = fileURL
         var values = URLResourceValues()
         values.isExcludedFromBackup = true
-        try excluded.setResourceValues(values)
+        // The atomic replacement has already committed even if the backup flag fails.
+        try? excluded.setResourceValues(values)
+        return true
+    }
+}
+
+actor WidgetSnapshotWriter {
+    private let store: WidgetSnapshotStore
+    private var lastPublished: WidgetSnapshot?
+
+    init(store: WidgetSnapshotStore) {
+        self.store = store
+    }
+
+    func publish(baby: Baby?, events: [CareEvent]) -> Bool {
+        let candidate = WidgetSnapshot(baby: baby, events: events, makeActionToken: false)
+        guard lastPublished?.hasSameContent(as: candidate) != true else { return false }
+        let snapshot = candidate.forPublication()
+        // A failed cache write must never fail a successful diary save.
+        guard (try? store.write(snapshot)) == true else { return false }
+        lastPublished = snapshot
         return true
     }
 }

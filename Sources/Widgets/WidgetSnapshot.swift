@@ -24,14 +24,14 @@ struct WidgetSnapshot: Codable, Equatable, Sendable {
         return UUID(uuid: bytes)
     }
 
-    init(baby: Baby?, events: [CareEvent], generatedAt: Date = Date()) {
+    init(baby: Baby?, events: [CareEvent], generatedAt: Date = Date(), makeActionToken: Bool = true) {
         version = Self.currentVersion
         self.generatedAt = generatedAt
         babyID = baby?.id
         babyName = baby?.name
         birthDate = baby?.birthDateConfirmed == true ? baby?.birthDate : nil
         birthDay = baby?.birthDateConfirmed == true ? baby?.birthDay : nil
-        actionToken = UUID()
+        actionToken = makeActionToken ? UUID() : nil
         let active = events.filter {
             $0.babyID == baby?.id && $0.end == nil && $0.start <= generatedAt &&
                 ($0.kind == .breast || $0.kind == .sleep)
@@ -75,6 +75,27 @@ struct WidgetSnapshot: Codable, Equatable, Sendable {
         }
         retained.sort { $0.start == $1.start ? $0.id.uuidString < $1.id.uuidString : $0.start > $1.start }
         self.events = retained.map(WidgetSnapshotEvent.init)
+    }
+
+    private init(content: Self) {
+        version = content.version
+        generatedAt = content.generatedAt
+        babyID = content.babyID
+        babyName = content.babyName
+        birthDate = content.birthDate
+        birthDay = content.birthDay
+        events = content.events
+        activeEventValues = content.activeEventValues
+        actionToken = UUID()
+    }
+
+    func forPublication() -> Self {
+        Self(content: self)
+    }
+
+    func hasSameContent(as other: Self) -> Bool {
+        babyID == other.babyID && babyName == other.babyName && birthDate == other.birthDate &&
+            birthDay == other.birthDay && events == other.events && activeEvents == other.activeEvents
     }
 
     func summary(at date: Date = Date(), calendar: Calendar = .current) -> WidgetSummary {

@@ -18,18 +18,16 @@ final class CareActivityActionTests: XCTestCase {
         let store = AppStore(persistence: persistence, activityCoordinator: activity)
         await store.load()
         let disk = try XCTUnwrap(persistence.privateStore)
-        let coordinator = persistence.container.persistentStoreCoordinator
-        func deliverLatestChange() throws {
-            let token = try XCTUnwrap(coordinator.currentPersistentHistoryToken(fromStores: [disk]))
-            try store.reloadAfterStoreChange(storeID: disk.identifier, token: token)
+        func deliverLatestChange() async throws {
+            try await store.refresh(changedStores: [disk.identifier])
         }
-        try deliverLatestChange()
+        try await deliverLatestChange()
 
-        store.start(.sleep)
+        await store.start(.sleep)
         store.diaper(.wet)
         let afterLocalSaves = activity.calls
-        try deliverLatestChange()
-        try deliverLatestChange()
+        try await deliverLatestChange()
+        try await deliverLatestChange()
         XCTAssertEqual(activity.calls, afterLocalSaves)
         XCTAssertEqual(store.events.count, 2)
 
@@ -40,7 +38,8 @@ final class CareActivityActionTests: XCTestCase {
         try external.saveEvent(outsideEvent)
         XCTAssertFalse(store.events.contains { $0.id == outsideEvent.id })
         let beforeExternalChange = activity.calls
-        try deliverLatestChange()
+        try await deliverLatestChange()
+        store.publishOutputsNow()
         XCTAssertEqual(activity.calls, beforeExternalChange + 1)
         XCTAssertTrue(store.events.contains { $0.id == outsideEvent.id })
     }
@@ -157,7 +156,8 @@ final class CareActivityActionTests: XCTestCase {
         let babyID = try XCTUnwrap(runtime.store.baby?.id)
         let other = Baby(name: "Другой")
         try persistence.saveBaby(other)
-        runtime.store.select(other.id)
+        try await runtime.store.refresh()
+        try runtime.store.selectAndReload(other.id)
         let command = UUID()
         try await CareActivityRuntime.$actionRuntime.withValue(runtime) {
             let intent = WidgetCareIntent(babyID: babyID, commandID: command, action: .wetDiaper)
@@ -264,7 +264,7 @@ final class CareActivityActionTests: XCTestCase {
         let store = AppStore(persistence: Persistence(inMemory: true))
         await store.load()
         try store.createFirstDiary(name: "Малыш", birthDate: nil)
-        store.start(.breast)
+        await store.start(.breast)
         let event = try XCTUnwrap(store.active.first)
         XCTAssertThrowsError(try store.finish(eventID: event.id, babyID: UUID()))
         XCTAssertThrowsError(try store.switchSide(eventID: event.id, babyID: UUID(), to: .right))
@@ -281,14 +281,15 @@ final class CareActivityActionTests: XCTestCase {
         await firstStore?.load()
         let initial = try XCTUnwrap(firstStore)
         try initial.createFirstDiary(name: "Малыш", birthDate: nil)
-        initial.start(.breast)
-        initial.start(.sleep)
+        await initial.start(.breast)
+        await initial.start(.sleep)
         let babyID = try XCTUnwrap(initial.baby?.id)
         let breast = try XCTUnwrap(initial.active.first { $0.kind == .breast })
         let sleep = try XCTUnwrap(initial.active.first { $0.kind == .sleep })
         let other = Baby(name: "Другой малыш")
         try initial.persistence.saveBaby(other)
-        initial.select(other.id)
+        try await initial.refresh()
+        try initial.selectAndReload(other.id)
         XCTAssertTrue(initial.active.isEmpty)
         firstStore = nil
         let restored = AppStore(persistence: Persistence(directory: directory))

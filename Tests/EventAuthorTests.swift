@@ -38,6 +38,9 @@ final class EventAuthorTests: XCTestCase {
             XCTAssertEqual(saved.createdBy, originalCreator)
             XCTAssertEqual(saved.createdAt, created)
             XCTAssertEqual(saved.lastEditedBy, EventAuthor(id: "owner", nameSnapshot: "Никита", role: .father))
+            // A: the indexed editor lookup preserves the displayed author.
+            let selected = try XCTUnwrap(store.selectedEvent(id: original.id))
+            XCTAssertEqual(selected.createdBy, originalCreator)
             if originalCreator == nil {
                 XCTAssertNil(store.eventAuthorLabel(for: saved))
             }
@@ -55,7 +58,7 @@ final class EventAuthorTests: XCTestCase {
         try persistence.saveBaby(local)
         let shared = Baby(name: "Андрей")
         try insertSharedBaby(shared, into: persistence)
-        try store.reload()
+        try await store.refresh()
         store.select(shared.id)
         XCTAssertNil(store.localParent)
         XCTAssertThrowsError(try store.saveFamilyProfile(

@@ -2,6 +2,7 @@ import CloudKit
 import Combine
 import CoreData
 import Observation
+import OSLog
 import SwiftUI
 import UIKit
 import WidgetKit
@@ -26,7 +27,7 @@ final class AppStore {
     let persistence: Persistence
     let feedingReminders: FeedingReminderService
     private let activityCoordinator: (any CareActivityCoordinating)?
-    private let widgetSnapshotStore: WidgetSnapshotStore
+    private let widgetSnapshotWriter: WidgetSnapshotWriter
     private let reloadsWidgetTimelines: Bool
     private let selectionPreferenceKey: String
     private var widgetRefreshObservers: Set<AnyCancellable> = []
@@ -42,10 +43,48 @@ final class AppStore {
     var selectedID: UUID?
     var events: [CareEvent] = []
     var measurements: [ChildMeasurement] = []
+    private(set) var eventsByID: [UUID: CareEvent] = [:]
+    private(set) var activeEvents: [UUID: CareEvent] = [:]
+    var recentEvents: ArraySlice<CareEvent> {
+        events.prefix(8)
+    }
+
+    private(set) var daySections: [Date: [CareEvent]] = [:]
+    @ObservationIgnored private var eventsByBaby: [UUID: [CareEvent]] = [:]
+    @ObservationIgnored private var eventOrigins: [UUID: DiaryRecord.EventOrigin] = [:]
+    @ObservationIgnored private var measurementsByID: [UUID: ChildMeasurement] = [:]
+    @ObservationIgnored private var photosByID: [UUID: BabyPhoto] = [:]
+    @ObservationIgnored private var sharedDiaryIDs: Set<UUID> = []
+    @ObservationIgnored private var revokedDiaryIDs: Set<UUID> = []
+    @ObservationIgnored private var refreshTask: Task<Void, Error>?
+    @ObservationIgnored private var scheduledRefresh: Task<Void, Never>?
+    @ObservationIgnored private var dirtyStores: Set<String> = []
+    @ObservationIgnored private var allStoresDirty = false
+    @ObservationIgnored private var importAccessDirty = false
+    @ObservationIgnored private var outputCoordinator = DiaryOutputCoordinator()
+    @ObservationIgnored private var localWriteKeys: Set<DiaryRecord.Key> = []
+    @ObservationIgnored private var pendingWidgetInput: (baby: Baby?, events: [CareEvent])?
+    @ObservationIgnored private var widgetSnapshotTask: Task<Void, Never>?
+    @ObservationIgnored private var reminderTarget: FeedingReminderService.Target?
+    @ObservationIgnored private var reminderName: String?
+    @ObservationIgnored private var needsProjectionReplacement = false
+    #if DEBUG
+        @ObservationIgnored var didReadDiary: ((Bool) -> Void)?
+
+        func flushScheduledRefresh() async {
+            await scheduledRefresh?.value
+        }
+    #endif
+    private(set) var readFailure: String?
     var ready = false
     var loadFailed = false
     var errorMessage: String?
-    var syncStatus = "Записи сохраняются на этом iPhone"
+    private var cloudStatus = "Записи сохраняются на этом iPhone"
+    var syncStatus: String {
+        get { readFailure ?? cloudStatus }
+        set { cloudStatus = newValue }
+    }
+
     var cloudBusy = false
     private var acceptingInvitation = false
     private var cloudAccountCheckID: UUID?
@@ -77,15 +116,11 @@ final class AppStore {
         if family != nil {
             return true
         }
-        guard let sharedStore = persistence.sharedStore,
-              let object = try? persistence.babyObject(id: selectedID) else { return false }
-        return object.objectID.persistentStore == sharedStore
+        return sharedDiaryIDs.contains(selectedID)
     }
 
     var localParent: FamilyMember? {
-        guard family == nil, let baby, let privateStore = persistence.privateStore,
-              let record = try? persistence.babyObject(id: baby.id),
-              record.objectID.persistentStore == privateStore else { return nil }
+        guard family == nil, let baby, !sharedDiaryIDs.contains(baby.id) else { return nil }
         let profile = baby.parentProfiles["owner"]
         return FamilyMember(id: "owner", name: profile?.name ?? "",
                             role: (profile?.role ?? .parent).label, status: "",
@@ -93,7 +128,7 @@ final class AppStore {
     }
 
     var active: [CareEvent] {
-        events.filter { $0.end == nil && ($0.kind == .breast || $0.kind == .sleep) }
+        activeEvents.values.filter { $0.babyID == selectedID }.sorted(by: Self.newestEventFirst)
     }
 
     enum LaunchState: Equatable {
@@ -228,8 +263,8 @@ final class AppStore {
             if cloudSharingReady, cloudSwitchFailure == nil {
                 syncStatus = "Последняя синхронизация: \((event.endDate ?? Date()).formatted(date: .omitted, time: .shortened))"
             }
-            if ready {
-                perform { try reload() }
+            if ready, event.type == .import {
+                scheduleRefresh(storeID: event.storeIdentifier, refreshImportAccess: true)
             }
         }
     }
@@ -256,8 +291,8 @@ final class AppStore {
         )
         let publishesWidgets = injectedPersistence == nil && (!testing || widgetTesting)
         reloadsWidgetTimelines = publishesWidgets
-        self.widgetSnapshotStore = widgetSnapshotStore ?? (publishesWidgets
-            ? WidgetSnapshotStore() : WidgetSnapshotStore(directory: nil))
+        widgetSnapshotWriter = WidgetSnapshotWriter(store: widgetSnapshotStore ?? (publishesWidgets
+                ? WidgetSnapshotStore() : WidgetSnapshotStore(directory: nil)))
         if let injectedPersistence {
             persistence = injectedPersistence
             cloudRequested = injectedPersistence.cloudEnabled
@@ -362,10 +397,8 @@ final class AppStore {
             .sink { [weak self] _ in
                 Task { @MainActor [weak self] in
                     guard let self, ready else { return }
-                    refreshWidgetSnapshot()
-                    if !diaryRemovalInProgress {
-                        feedingReminders.update(babyID: selectedID, events: events, babyName: baby?.name)
-                    }
+                    rebuildDaySections()
+                    publishOutputsNow(forceReminder: true)
                 }
             }.store(in: &widgetRefreshObservers)
     }
@@ -375,9 +408,14 @@ final class AppStore {
             widgetSnapshotRefreshPending = true
             return
         }
-        // A failed cache write must never fail a successful diary save.
-        do {
-            if try widgetSnapshotStore.write(WidgetSnapshot(baby: baby, events: events)) {
+        pendingWidgetInput = (baby, events)
+        guard widgetSnapshotTask == nil else { return }
+        // One producer awaits each write; intermediate inputs collapse to the latest one.
+        widgetSnapshotTask = Task {
+            defer { widgetSnapshotTask = nil }
+            while let input = pendingWidgetInput {
+                pendingWidgetInput = nil
+                guard await widgetSnapshotWriter.publish(baby: input.baby, events: input.events) else { continue }
                 #if DEBUG
                     WidgetCommandTiming.current?.mark("snapshotPublished")
                 #endif
@@ -386,9 +424,11 @@ final class AppStore {
                     ControlCenter.shared.reloadAllControls()
                 }
             }
-        } catch {
-            // Keep the last complete atomic snapshot until the next reload retries.
         }
+    }
+
+    func flushWidgetSnapshot() async {
+        await widgetSnapshotTask?.value
     }
 
     private func finishWidgetSnapshotBatch() {
@@ -422,21 +462,16 @@ final class AppStore {
         do {
             try await persistence.load()
             #if DEBUG
-                let arguments = ProcessInfo.processInfo.arguments
-                if arguments.contains("--ui-testing"), !arguments.contains("--test-onboarding") {
-                    if arguments.contains("--reset-data"), try persistence.babies().isEmpty {
-                        try persistence.saveBaby(Baby(name: "Малыш"))
-                    }
-                    if arguments.contains("--family-fixture") {
-                        try prepareFamilyFixture()
-                    }
-                }
+                try prepareLaunchFixtures()
             #endif
-            babies = try persistence.babies()
+            guard let reader = persistence.diaryReader else { throw Persistence.Failure.missingStore }
+            let snapshot = try await reader.bootstrap()
             let saved = UserDefaults.standard.string(forKey: selectionPreferenceKey).flatMap(UUID.init(uuidString:))
-            selectedID = babies.first(where: { $0.id == saved })?.id
-            try reload()
+            selectedID = saved
+            try apply(snapshot)
             ready = true
+            publishOutputsNow()
+            scheduleRefresh()
             updateCloudStatus()
             if cloudRequested != persistence.cloudEnabled, persistence.cloudStartupError == nil {
                 scheduleCloudSwitch()
@@ -450,29 +485,138 @@ final class AppStore {
         }
     }
 
-    func reload() throws {
-        guard !diaryRemovalInProgress else { return }
-        // An unavailable store pair must not be mistaken for an empty diary.
-        guard persistence.privateStore != nil, persistence.sharedStore != nil else {
+    #if DEBUG
+        private func prepareLaunchFixtures() throws {
+            let arguments = ProcessInfo.processInfo.arguments
+            guard arguments.contains("--ui-testing"), !arguments.contains("--test-onboarding") else { return }
+            if arguments.contains("--reset-data"), try persistence.babies().isEmpty {
+                try persistence.saveBaby(Baby(name: "Малыш"))
+            }
+            if arguments.contains("--family-fixture") {
+                try prepareFamilyFixture()
+            }
+        }
+    #endif
+
+    func scheduleRefresh(storeID: String? = nil, refreshImportAccess: Bool = false) {
+        if let storeID {
+            dirtyStores.insert(storeID)
+        } else {
+            allStoresDirty = true
+        }
+        importAccessDirty = importAccessDirty || refreshImportAccess
+        guard scheduledRefresh == nil else { return }
+        scheduledRefresh = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(150))
+            guard !Task.isCancelled, let self else { return }
+            defer { scheduledRefresh = nil }
+            while allStoresDirty || !dirtyStores.isEmpty {
+                guard ready, !diaryRemovalInProgress, !cloudSwitchInProgress else { return }
+                let stores = allStoresDirty ? nil : dirtyStores
+                allStoresDirty = false
+                dirtyStores.removeAll()
+                defer {
+                    if importAccessDirty, ready, !diaryRemovalInProgress, !cloudSwitchInProgress {
+                        perform {
+                            try refreshAccess()
+                            importAccessDirty = false
+                        }
+                        publishOutputsNow()
+                    }
+                }
+                do {
+                    try await refresh(changedStores: stores)
+                } catch {
+                    let signalledDuringDrain = allStoresDirty || !dirtyStores.isEmpty
+                    allStoresDirty = true
+                    guard signalledDuringDrain else { return }
+                }
+            }
+        }
+    }
+
+    func refresh(changedStores: Set<String>? = nil) async throws {
+        if let refreshTask {
+            try await refreshTask.value
+            // A previous barrier may have started before this request.
+            try await refresh(changedStores: changedStores)
+            return
+        }
+        guard let reader = persistence.diaryReader, !diaryRemovalInProgress else {
             throw Persistence.Failure.missingStore
         }
-        photoGallery.revision += 1
-        Task { await photoGallery.saveReceivedIfEnabled() }
-        babies = try persistence.babies()
+        let task = Task {
+            defer {
+                localWriteKeys.removeAll()
+                refreshTask = nil
+            }
+            do {
+                let result = if needsProjectionReplacement {
+                    try await reader.bootstrap()
+                } else {
+                    try await reader.drain(changedStores: changedStores)
+                }
+                #if DEBUG
+                    didReadDiary?(true)
+                #endif
+                guard result.generation == persistence.generation, persistence.isLoaded,
+                      !diaryRemovalInProgress
+                else {
+                    needsProjectionReplacement = true
+                    return
+                }
+                needsProjectionReplacement = true
+                // Re-read any addresses that were committed while the read was in flight.
+                var upserts = Dictionary(uniqueKeysWithValues: result.upserts.map { ($0.key, $0) })
+                var removals = result.removals
+                while !localWriteKeys.isEmpty {
+                    let keys = localWriteKeys
+                    localWriteKeys.removeAll()
+                    let update = try await reader.materialize(keys)
+                    guard result.generation == persistence.generation, persistence.isLoaded,
+                          !diaryRemovalInProgress else { return }
+                    for key in keys {
+                        upserts[key] = update[key]
+                        if update[key] == nil {
+                            removals.insert(key)
+                        }
+                    }
+                }
+                try apply(DiaryRead(generation: result.generation, revision: result.revision,
+                                    replacesProjection: result.replacesProjection,
+                                    upserts: Array(upserts.values), removals: removals))
+                readFailure = nil
+                needsProjectionReplacement = false
+            } catch {
+                readFailure = "Не удалось обновить дневник: \(error.localizedDescription)"
+                #if DEBUG
+                    didReadDiary?(false)
+                #endif
+                throw error
+            }
+        }
+        refreshTask = task
+        try await task.value
+    }
+
+    func refreshAccess(reproject: Bool = false) throws {
+        guard persistence.isLoaded else { throw Persistence.Failure.missingStore }
+        let previousSelection = selectedID
+        let previousFamily = family
+        for (id, revoked) in persistence.resolvedRevocations(sharedDiaryIDs) {
+            if revoked {
+                revokedDiaryIDs.insert(id)
+            } else {
+                revokedDiaryIDs.remove(id)
+            }
+        }
         try updateVisibleBabiesAndSelection()
         let joinedID = try importedDiaryForInvitation()
         if let joinedID {
             selectedID = joinedID
         }
         let loadedFamily = selectedID.flatMap { try? persistence.familySnapshot(babyID: $0) }
-        events = try baby
-            .map { try persistence.diaryEvents(for: $0, family: loadedFamily).sorted { $0.start > $1.start } } ?? []
-        measurements = try selectedID.map { try persistence.measurements(babyID: $0) } ?? []
         family = loadedFamily
-        // Warm per-diary actor knowledge for cold background Live Activity actions.
-        for baby in babies {
-            _ = try? persistence.currentEventAuthor(babyID: baby.id)
-        }
         #if DEBUG
             if let testingFamily {
                 family = FamilySnapshot(isOwner: testingFamily.isOwner, members: testingFamily.members.map { member in
@@ -484,9 +628,11 @@ final class AppStore {
                 })
             }
         #endif
-        if let activityCoordinator {
-            let allEvents = try babies.flatMap { try persistence.events(babyID: $0.id) }
-            activityCoordinator.reconcile(events: allEvents, babies: babies, allowStart: allowsActivityStart())
+        if reproject || previousSelection != selectedID || previousFamily != family {
+            projectSelectedEvents()
+        }
+        if reproject || previousSelection != selectedID {
+            projectSelectedMeasurements()
         }
         if let joinedID {
             UserDefaults.standard.set(joinedID.uuidString, forKey: selectionPreferenceKey)
@@ -496,23 +642,260 @@ final class AppStore {
         if selectedID != nil, invitation == nil {
             hasOpenedDiary = true
         }
-        refreshWidgetSnapshot()
-        feedingReminders.update(babyID: selectedID, events: events, babyName: baby?.name)
-        watchSnapshotDidChange?()
     }
 
-    func reloadAfterStoreChange(storeID: String?, token: NSPersistentHistoryToken?) throws {
-        guard !diaryRemovalInProgress,
-              !persistence.consumeRefreshedChange(storeID: storeID, token: token) else { return }
-        try reload()
-        persistence.acknowledgeReloadedChange(storeID: storeID, token: token)
+    func publishOutputsNow(forceReminder: Bool = false) {
+        outputCoordinator.immediately { publishOutputs(forceReminder: forceReminder) }
+    }
+
+    private static let diaryLog = Logger(subsystem: "dev.dimensi.malysh", category: "DiaryProjection")
+
+    private func apply(_ result: DiaryRead, reconcileProfiles: Bool = true) throws {
+        guard result.generation == persistence.generation else { return }
+        let upserts = try result.upserts.map { record in
+            guard reconcileProfiles, case let .baby(baby, shared) = record else { return record }
+            return try DiaryRecord.baby(persistence.reconcileParentProfiles(baby), shared: shared)
+        }
+        if result.replacesProjection {
+            babies = []
+            eventsByID = [:]
+            activeEvents = [:]
+            eventsByBaby = [:]
+            eventOrigins = [:]
+            measurementsByID = [:]
+            photosByID = [:]
+            sharedDiaryIDs = []
+        }
+        let eventKeys = Set(upserts.map(\.key)).union(result.removals).filter { $0.entity == "EventRecord" }
+        let bulk = result.replacesProjection || eventKeys.count > 32
+        var affectedDiaries: Set<UUID> = []
+        if bulk {
+            for key in eventKeys {
+                if let old = eventsByID[key.id] {
+                    affectedDiaries.insert(old.babyID)
+                }
+            }
+            for case let .event(event, _) in upserts {
+                affectedDiaries.insert(event.babyID)
+            }
+        }
+        let changed = reduce(upserts, removing: result.removals, bulk: bulk)
+        if bulk {
+            let grouped = Dictionary(grouping: eventsByID.values.filter { affectedDiaries.contains($0.babyID) },
+                                     by: \.babyID)
+            for id in affectedDiaries {
+                eventsByBaby[id] = grouped[id]?.sorted(by: Self.newestEventFirst)
+            }
+            if !result.replacesProjection, let selectedID, affectedDiaries.contains(selectedID) {
+                projectSelectedEvents()
+            }
+        }
+        finishApplying(changed, replacing: result.replacesProjection)
+        Self.diaryLog.debug("Applied diary revision \(result.revision), rows \(upserts.count + result.removals.count)")
+    }
+
+    private func reduce(_ upserts: [DiaryRecord], removing: Set<DiaryRecord.Key>, bulk: Bool) -> Set<String> {
+        var changed: Set<String> = []
+        for key in removing where removeRecord(key, bulk: bulk) {
+            changed.insert(key.entity)
+        }
+        for record in upserts where upsertRecord(record, bulk: bulk) {
+            changed.insert(record.key.entity)
+        }
+        return changed
+    }
+
+    private func removeRecord(_ key: DiaryRecord.Key, bulk: Bool) -> Bool {
+        switch key.entity {
+        case "BabyRecord":
+            guard babies.contains(where: { $0.id == key.id }) else { return false }
+            babies.removeAll { $0.id == key.id }
+            sharedDiaryIDs.remove(key.id)
+            return true
+        case "MeasurementRecord": return measurementsByID.removeValue(forKey: key.id) != nil
+        case "PhotoRecord": return photosByID.removeValue(forKey: key.id) != nil
+        case "EventRecord":
+            guard let old = eventsByID[key.id] else { return false }
+            updateEvent(nil, origin: nil, replacing: old, bulk: bulk)
+            return true
+        default: return false
+        }
+    }
+
+    private func upsertRecord(_ record: DiaryRecord, bulk: Bool) -> Bool {
+        switch record {
+        case let .baby(baby, shared):
+            let old = babies.first { $0.id == baby.id }
+            guard old != baby || sharedDiaryIDs.contains(baby.id) != shared else { return false }
+            babies.removeAll { $0.id == baby.id }
+            babies.append(baby)
+            if shared {
+                sharedDiaryIDs.insert(baby.id)
+            } else {
+                sharedDiaryIDs.remove(baby.id)
+            }
+        case let .measurement(value):
+            guard measurementsByID[value.id] != value else { return false }
+            measurementsByID[value.id] = value
+        case let .photo(value):
+            guard photosByID[value.id] != value else { return false }
+            photosByID[value.id] = value
+        case let .event(event, origin):
+            let old = eventsByID[event.id]
+            guard old != event || eventOrigins[event.id] != origin else { return false }
+            updateEvent(event, origin: origin, replacing: old, bulk: bulk)
+        }
+        return true
+    }
+
+    private func finishApplying(_ changed: Set<String>, replacing: Bool) {
+        guard replacing || !changed.isEmpty || invitation != nil else { return }
+        let catalogChanged = replacing || changed.contains("BabyRecord")
+        let photosChanged = replacing || changed.contains("PhotoRecord")
+        let measurementsChanged = replacing || changed.contains("MeasurementRecord")
+        if catalogChanged {
+            babies
+                .sort {
+                    $0.birthDate == $1.birthDate ? $0.id.uuidString < $1.id.uuidString : $0.birthDate < $1.birthDate
+                }
+            persistence.retainEventAuthors(babyIDs: Set(babies.map(\.id)))
+        }
+        if catalogChanged || invitation != nil || (!sharedDiaryIDs.isEmpty && (photosChanged || measurementsChanged)) {
+            perform { try refreshAccess(reproject: catalogChanged) }
+        }
+        if measurementsChanged, !catalogChanged {
+            projectSelectedMeasurements()
+        }
+        if photosChanged {
+            photoGallery.revision += 1
+            Task { await photoGallery.saveReceivedIfEnabled() }
+        }
+        outputCoordinator.schedule { [weak self] in self?.publishOutputs() }
+    }
+
+    private func commitProjection(_ records: [DiaryRecord] = [], removing: Set<DiaryRecord.Key> = []) {
+        if refreshTask != nil {
+            localWriteKeys.formUnion(records.map(\.key))
+            localWriteKeys.formUnion(removing)
+        }
+        do {
+            try apply(DiaryRead(generation: persistence.generation, revision: 0, replacesProjection: false,
+                                upserts: records, removals: removing), reconcileProfiles: false)
+            publishOutputsNow()
+        } catch {
+            readFailure = "Запись сохранена, но не удалось обновить дневник: \(error.localizedDescription)"
+            scheduleRefresh()
+        }
+    }
+
+    private static func newestEventFirst(_ lhs: CareEvent, _ rhs: CareEvent) -> Bool {
+        lhs.start == rhs.start ? lhs.id.uuidString < rhs.id.uuidString : lhs.start > rhs.start
+    }
+
+    private static func insertEvent(_ event: CareEvent, into list: inout [CareEvent]) {
+        var lower = 0
+        var upper = list.count
+        while lower < upper {
+            let index = (lower + upper) / 2
+            if newestEventFirst(list[index], event) {
+                lower = index + 1
+            } else {
+                upper = index
+            }
+        }
+        list.insert(event, at: lower)
+    }
+
+    private func updateEvent(_ event: CareEvent?, origin: DiaryRecord.EventOrigin?, replacing old: CareEvent?,
+                             bulk: Bool)
+    {
+        let calendar = Calendar.current
+        if let old {
+            eventsByID.removeValue(forKey: old.id)
+            activeEvents.removeValue(forKey: old.id)
+            eventOrigins.removeValue(forKey: old.id)
+            if !bulk {
+                eventsByBaby[old.babyID]?.removeAll { $0.id == old.id }
+            }
+            if !bulk, old.babyID == selectedID {
+                events.removeAll { $0.id == old.id }
+                let day = calendar.startOfDay(for: old.start)
+                daySections[day]?.removeAll { $0.id == old.id }
+                if daySections[day]?.isEmpty == true {
+                    daySections.removeValue(forKey: day)
+                }
+            }
+        }
+        guard let event else { return }
+        eventsByID[event.id] = event
+        eventOrigins[event.id] = origin
+        if event.end == nil, event.kind == .breast || event.kind == .sleep {
+            activeEvents[event.id] = event
+        }
+        if !bulk {
+            Self.insertEvent(event, into: &eventsByBaby[event.babyID, default: []])
+            if event.babyID == selectedID {
+                let displayed = displayedEvent(event)
+                Self.insertEvent(displayed, into: &events)
+                Self.insertEvent(displayed, into: &daySections[calendar.startOfDay(for: event.start), default: []])
+            }
+        }
+    }
+
+    func projectedEvents(babyID: UUID) -> [CareEvent] {
+        eventsByBaby[babyID] ?? []
+    }
+
+    func selectedEvent(id: UUID) -> CareEvent? {
+        guard let event = eventsByID[id], event.babyID == selectedID else { return nil }
+        return displayedEvent(event)
+    }
+
+    private func displayedEvent(_ event: CareEvent) -> CareEvent {
+        guard let origin = eventOrigins[event.id] else { return event }
+        var displayed = event
+        displayed.createdBy = FamilySnapshot.recoveredEventAuthor(
+            creatorRecordName: origin.creator, zoneOwnerName: origin.zoneOwner, family: family,
+            profiles: baby?.parentProfiles ?? [:]
+        )
+        return displayed
+    }
+
+    private func projectSelectedEvents() {
+        events = selectedID.map(projectedEvents(babyID:))?.map(displayedEvent) ?? []
+        rebuildDaySections()
+    }
+
+    private func rebuildDaySections() {
+        let calendar = Calendar.current
+        daySections = Dictionary(grouping: events) { calendar.startOfDay(for: $0.start) }
+    }
+
+    private func projectSelectedMeasurements() {
+        measurements = measurementsByID.values.filter { $0.babyID == selectedID }
+            .sorted(by: ChildMeasurement.newestFirst)
+    }
+
+    private func publishOutputs(forceReminder: Bool = false) {
+        guard !diaryRemovalInProgress else { return }
+        Self.diaryLog.debug("Publishing diary outputs")
+        activityCoordinator?.reconcile(events: Array(eventsByID.values), babies: visibleBabies,
+                                       allowStart: allowsActivityStart())
+        refreshWidgetSnapshot()
+        let target = feedingReminders.target(babyID: selectedID, events: events)
+        if forceReminder || target != reminderTarget || baby?.name != reminderName {
+            reminderTarget = target
+            reminderName = baby?.name
+            feedingReminders.update(babyID: selectedID, events: events, babyName: baby?.name)
+        }
+        watchSnapshotDidChange?()
     }
 
     func createFirstDiary(name: String, birthDate: Date?) throws {
         guard launchState == .welcome, !diaryRemovalInProgress else { return }
         // Re-read the store before writing in case a CloudKit import just committed.
-        guard try persistence.babies().isEmpty else {
-            try reload()
+        guard try !persistence.hasDiaries() else {
+            scheduleRefresh()
             return
         }
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -531,7 +914,7 @@ final class AppStore {
         if storesPreferences {
             UserDefaults.standard.set(diary.id.uuidString, forKey: "onboarding.inviteSuggestion")
         }
-        perform { try reload() }
+        commitProjection([.baby(diary, shared: false)])
     }
 
     func dismissInviteSuggestion() {
@@ -563,13 +946,16 @@ final class AppStore {
             await photoGallery.withExclusiveAccess {
                 // Onboarding can choose local mode while a photo operation is finishing.
                 if reopen || cloudRequested != persistence.cloudEnabled || persistence.cloudStartupError != nil {
-                    applyCloudMode(cloudRequested, reopen: reopen)
+                    await applyCloudMode(cloudRequested, reopen: reopen)
                 } else {
                     saveCloudPreference()
                 }
             }
             cloudSwitchInProgress = false
             cloudSwitchTask = nil
+            if ready {
+                scheduleRefresh()
+            }
             updateCloudStatus()
             watchSnapshotDidChange?()
             if ready, persistence.cloudEnabled {
@@ -578,10 +964,13 @@ final class AppStore {
         }
     }
 
-    private func applyCloudMode(_ enabled: Bool, reopen: Bool) {
+    private func applyCloudMode(_ enabled: Bool, reopen: Bool) async {
         let previousGeneration = persistence.generation
+        if let refreshTask {
+            _ = try? await refreshTask.value
+        }
         do {
-            try persistence.switchCloud(to: enabled, reopen: reopen)
+            try await persistence.switchCloud(to: enabled, reopen: reopen)
             saveCloudPreference()
         } catch {
             failedCloudTarget = enabled
@@ -599,7 +988,12 @@ final class AppStore {
             cloudAccountFailure = nil
         }
         if persistence.isLoaded {
-            perform { try reload() }
+            do {
+                try await refresh()
+                publishOutputsNow(forceReminder: true)
+            } catch {
+                errorMessage = readFailure
+            }
         } else {
             ready = false
             loadFailed = true
@@ -626,7 +1020,8 @@ final class AppStore {
         birthMeasurements: [MeasurementType: Double] = [:],
         skipBirthMeasurements: Bool = false
     ) throws {
-        guard var latest = try persistence.babies().first(where: { $0.id == babyID })
+        try requireWritableProjection(babyID: babyID)
+        guard var latest = try persistence.baby(id: babyID)
         else { throw Persistence.Failure.missingBaby }
         guard latest.id == original.id, latest.name == original.name, latest.birthDate == original.birthDate,
               latest.birthDateConfirmed == original.birthDateConfirmed, latest.birthDay == original.birthDay,
@@ -674,37 +1069,41 @@ final class AppStore {
             initialMeasurements = []
         }
         try persistence.saveChildProfile(latest, initialMeasurements: initialMeasurements)
-        // The save is already durable. A refresh failure must not ask the editor to retry the write.
-        perform { try reload() }
+        latest.birthMeasurementsCompleted = latest.birthMeasurementsCompleted || initialMeasurements != nil
+        commitProjection([.baby(latest, shared: sharedDiaryIDs.contains(babyID))]
+            + (initialMeasurements ?? []).map(DiaryRecord.measurement))
     }
 
     func saveMeasurement(_ measurement: ChildMeasurement, replacing original: ChildMeasurement? = nil) throws {
+        try requireWritableProjection(babyID: measurement.babyID)
         var value = measurement
-        let existing = try persistence.measurements(babyID: value.babyID).first { $0.id == value.id }
+        let existing = try persistence.measurement(id: value.id)
         guard existing == original else { throw ChildProfileError.conflict }
         value.createdAt = existing?.createdAt ?? Date()
         value.modifiedAt = Date()
         try persistence.saveMeasurement(value)
-        try reload()
+        commitProjection([.measurement(value)])
     }
 
     func deleteMeasurement(id: UUID) throws {
+        try requireWritableProjection()
         try persistence.deleteMeasurement(id: id)
-        try reload()
+        commitProjection(removing: [.init(entity: "MeasurementRecord", id: id)])
     }
 
     func saveFamilyProfile(babyID: UUID, memberID: String, name: String, role: ParentRole) throws {
+        try requireWritableProjection(babyID: babyID)
         let canEditMember = family?.members.first { $0.id == memberID }?.canEdit == true
         guard selectedID == babyID, canEditMember || localParent?.id == memberID,
-              var latest = try persistence.babies().first(where: { $0.id == babyID })
+              var latest = try persistence.baby(id: babyID)
         else {
             throw ParentProfileError.memberUnavailable
         }
         let profile = ParentProfile(name: name, role: role)
         guard !profile.name.isEmpty else { throw ParentProfileError.emptyName }
         latest.parentProfiles[memberID] = profile
-        try persistence.saveBaby(latest)
-        try reload()
+        latest.parentProfiles = try persistence.saveBaby(latest)
+        commitProjection([.baby(latest, shared: sharedDiaryIDs.contains(babyID))])
     }
 
     #if DEBUG
@@ -751,17 +1150,12 @@ final class AppStore {
     #endif
 
     private func updateVisibleBabiesAndSelection() throws {
-        let sharedStore = persistence.sharedStore
-        let sharedIDs = try Set(babies.compactMap { baby -> UUID? in
-            guard let sharedStore, let object = try persistence.babyObject(id: baby.id),
-                  object.objectID.persistentStore == sharedStore else { return nil }
-            return baby.id
-        })
+        let sharedIDs = sharedDiaryIDs
         var visible: [Baby] = []
         var redundant: [Baby] = []
-        for baby in babies {
-            let hasMeasurements = try !persistence.measurements(babyID: baby.id).isEmpty
-            let hasPhotos = try !persistence.photos(babyID: baby.id).isEmpty
+        for baby in babies where !revokedDiaryIDs.contains(baby.id) {
+            let hasMeasurements = measurementsByID.values.contains { $0.babyID == baby.id }
+            let hasPhotos = photosByID.values.contains { $0.babyID == baby.id }
             let isDefaultCandidate = !sharedIDs.isEmpty && !sharedIDs.contains(baby.id) && baby
                 .name == "Малыш" && !hasMeasurements && !hasPhotos
             let family: FamilySnapshot?
@@ -791,19 +1185,30 @@ final class AppStore {
     }
 
     var redundantEventCount: Int {
-        get throws {
-            try redundantBabies.reduce(0) { try $0 + persistence.events(babyID: $1.id).count }
-        }
+        redundantBabies.reduce(0) { $0 + projectedEvents(babyID: $1.id).count }
     }
 
-    func removeRedundantDiaries() throws {
+    func removeRedundantDiaries() async throws {
         // Re-read profiles, sharing metadata and records after the confirmation.
         // If the shared diary vanished or another parent accepted, nothing is removed.
-        try reload()
+        try await refresh()
+        try refreshAccess()
         let ids = Set(redundantBabies.map(\.id))
         guard !ids.isEmpty else { return }
         try persistence.deleteBabyAndEvents(ids: ids)
-        try reload()
+        commitRemovedDiaries(ids)
+    }
+
+    private func commitRemovedDiaries(_ ids: Set<UUID>) {
+        var keys = Set(ids.map { DiaryRecord.Key(entity: "BabyRecord", id: $0) })
+        for id in ids {
+            keys.formUnion(projectedEvents(babyID: id).map { DiaryRecord.event($0).key })
+        }
+        keys
+            .formUnion(measurementsByID.values.filter { ids.contains($0.babyID) }
+                .map { DiaryRecord.measurement($0).key })
+        keys.formUnion(photosByID.values.filter { ids.contains($0.babyID) }.map { DiaryRecord.photo($0).key })
+        commitProjection(removing: keys)
     }
 
     enum DiaryRemoval {
@@ -820,7 +1225,7 @@ final class AppStore {
         diaryRemovalInProgress = true
         defer {
             diaryRemovalInProgress = false
-            perform { try reload() }
+            scheduleRefresh()
             if cloudRequested != persistence.cloudEnabled {
                 scheduleCloudSwitch()
             }
@@ -828,9 +1233,13 @@ final class AppStore {
         switch removal {
         case let .one(id, invited):
             try await persistence.removeDiary(id: id, invited: invited)
+            diaryRemovalInProgress = false
+            commitRemovedDiaries([id])
         case .all:
             try await persistence.resetDiaries()
             cancelInvitation()
+            diaryRemovalInProgress = false
+            commitRemovedDiaries(Set(babies.map(\.id)))
         }
     }
 
@@ -867,33 +1276,15 @@ final class AppStore {
     }
 
     func selectAndReload(_ id: UUID) throws {
-        guard !diaryRemovalInProgress else { throw ActivityActionFailure.unavailable }
-        let previousID = selectedID
-        let previousPreference = UserDefaults.standard.object(forKey: selectionPreferenceKey)
-        let previousBabies = babies
-        let previousVisibleBabies = visibleBabies
-        let previousRedundantBabies = redundantBabies
-        let previousEvents = events
-        let previousMeasurements = measurements
-        let previousFamily = family
+        guard !diaryRemovalInProgress, !cloudSwitchInProgress,
+              visibleBabies.contains(where: { $0.id == id }) else { throw ActivityActionFailure.unavailable }
         selectedID = id
-        UserDefaults.standard.set(id.uuidString, forKey: selectionPreferenceKey)
-        do {
-            try reload()
-        } catch {
-            selectedID = previousID
-            UserDefaults.standard.set(previousPreference, forKey: selectionPreferenceKey)
-            babies = previousBabies
-            visibleBabies = previousVisibleBabies
-            redundantBabies = previousRedundantBabies
-            events = previousEvents
-            measurements = previousMeasurements
-            family = previousFamily
-            throw error
-        }
+        try refreshAccess(reproject: true)
+        publishOutputsNow()
     }
 
     func save(_ event: CareEvent, transactionAuthor: String? = nil) throws {
+        try requireWritableProjection(babyID: event.babyID)
         var normalized = event
         if normalized.kind == .bottle || normalized.kind == .diaper {
             normalized.end = normalized.start
@@ -912,11 +1303,8 @@ final class AppStore {
             normalized.lastEditedBy = nil
         }
         normalized.modifiedAt = now
-        let commit = try persistence.saveEvent(normalized, transactionAuthor: transactionAuthor, trackRefresh: true)
-        try reload()
-        if let commit, !diaryRemovalInProgress {
-            persistence.acknowledgeRefreshedEvent(commit)
-        }
+        try persistence.saveEvent(normalized, transactionAuthor: transactionAuthor)
+        commitProjection([.event(normalized, origin: eventOrigins[normalized.id])])
     }
 
     func authorLabel(for author: EventAuthor?, babyID: UUID) -> String {
@@ -938,21 +1326,35 @@ final class AppStore {
     }
 
     func delete(_ event: CareEvent) throws {
+        try requireWritableProjection(babyID: event.babyID)
         try persistence.deleteEvent(id: event.id)
-        try reload()
+        commitProjection(removing: [DiaryRecord.event(event).key])
+    }
+
+    private func requireWritableProjection(babyID: UUID? = nil) throws {
+        guard persistence.isLoaded, !cloudSwitchInProgress, !diaryRemovalInProgress else {
+            throw ActivityActionFailure.unavailable
+        }
+        if let babyID, revokedDiaryIDs.contains(babyID) {
+            throw ActivityActionFailure.unavailable
+        }
     }
 
     func perform(_ action: () throws -> Void) {
         do { try action() } catch { errorMessage = error.localizedDescription }
     }
 
-    func start(_ kind: EventKind, side: BreastSide = .left) {
+    func start(_ kind: EventKind, side: BreastSide = .left) async {
         guard let baby else { return }
-        guard !active.contains(where: { $0.kind == kind }) else {
-            errorMessage = "Этот таймер уже запущен. Завершите его на карточке выше."
-            return
+        try? await refresh()
+        guard !Task.isCancelled, selectedID == baby.id else { return }
+        perform {
+            guard try !persistence.events(babyID: baby.id).contains(where: { $0.kind == kind && $0.end == nil }) else {
+                errorMessage = "Этот таймер уже запущен. Завершите его на карточке выше."
+                return
+            }
+            try save(CareEvent(babyID: baby.id, kind: kind, side: side))
         }
-        perform { try save(CareEvent(babyID: baby.id, kind: kind, side: side)) }
     }
 
     func diaper(_ type: DiaperType) {
@@ -983,11 +1385,18 @@ final class AppStore {
 
     private func latestActivityEvent(eventID: UUID, babyID: UUID) throws -> CareEvent {
         guard ready, !diaryRemovalInProgress else { throw ActivityActionFailure.unavailable }
+        try requireWritableProjection(babyID: babyID)
         // Reconcile removals and remote edits before acting on a potentially stale card.
-        try reload()
-        guard try persistence.babyObject(id: babyID) != nil,
-              let event = try persistence.events(babyID: babyID).first(where: { $0.id == eventID })
-        else { throw ActivityActionFailure.unavailable }
+        guard try persistence.babyObject(id: babyID) != nil else {
+            commitRemovedDiaries([babyID])
+            throw ActivityActionFailure.unavailable
+        }
+        guard let event = try persistence.event(id: eventID, babyID: babyID) else {
+            if let projected = eventsByID[eventID], projected.babyID == babyID {
+                commitProjection(removing: [DiaryRecord.event(projected).key])
+            }
+            throw ActivityActionFailure.unavailable
+        }
         guard event.kind == .breast || event.kind == .sleep else { throw ActivityActionFailure.wrongKind }
         return event
     }
@@ -998,26 +1407,33 @@ final class AppStore {
     {
         widgetSnapshotBatchDepth += 1
         defer { finishWidgetSnapshotBatch() }
-        guard ready, !diaryRemovalInProgress else { throw ActivityActionFailure.unavailable }
-        try reload()
-        guard try persistence.babyObject(id: babyID) != nil else { throw ActivityActionFailure.unavailable }
+        guard ready, !diaryRemovalInProgress,
+              try persistence.babyObject(id: babyID) != nil else { throw ActivityActionFailure.unavailable }
+        try requireWritableProjection(babyID: babyID)
         if let reminderToken {
             guard selectedID == babyID, feedingReminders.deliveryChannel == .liveActivity,
                   feedingReminders.canOpen(token: reminderToken, babyID: babyID) else { return }
         }
-        let latest = try persistence.events(babyID: babyID)
         let receiptKey = "widgetCommands.\(babyID.uuidString)"
         let receipts = UserDefaults.standard.stringArray(forKey: receiptKey) ?? []
         guard !receipts.contains(commandID.uuidString),
-              !latest.contains(where: { $0.id == commandID }) else { return }
+              try persistence.event(id: commandID, babyID: babyID) == nil
+        else {
+            // The diary commit may have succeeded even if the previous cache write failed.
+            refreshWidgetSnapshot()
+            return
+        }
         let kind: EventKind = switch action {
         case .startBreastLeft, .startBreastRight: .breast
         case .startSleep: .sleep
         case .wetDiaper, .dirtyDiaper: .diaper
         }
         // A stale start cannot create a second timer or switch a newer timer's side.
-        if kind != .diaper, latest.contains(where: { $0.kind == kind && $0.end == nil }) {
+        if kind != .diaper,
+           try persistence.events(babyID: babyID).contains(where: { $0.kind == kind && $0.end == nil })
+        {
             UserDefaults.standard.set(Array(([commandID.uuidString] + receipts).prefix(512)), forKey: receiptKey)
+            refreshWidgetSnapshot()
             return
         }
         let event = CareEvent(id: commandID, babyID: babyID, kind: kind, start: date,
@@ -1034,7 +1450,7 @@ final class AppStore {
         defer { finishWidgetSnapshotBatch() }
         var event = try latestActivityEvent(eventID: eventID, babyID: babyID)
         guard event.end == nil else {
-            try reload()
+            commitProjection([.event(event, origin: eventOrigins[event.id])])
             return
         }
         event.finish(at: date)
@@ -1047,7 +1463,7 @@ final class AppStore {
         var event = try latestActivityEvent(eventID: eventID, babyID: babyID)
         guard event.kind == .breast else { throw ActivityActionFailure.wrongKind }
         guard event.end == nil, event.side != side else {
-            try reload()
+            commitProjection([.event(event, origin: eventOrigins[event.id])])
             return
         }
         event.switchSide(at: date)
@@ -1103,7 +1519,7 @@ final class AppStore {
             scheduleCloudSwitch(reopen: true)
         } else {
             await checkAccount()
-            perform { try reload() }
+            scheduleRefresh()
         }
     }
 
@@ -1158,7 +1574,7 @@ final class AppStore {
         invitationFailure = nil
         defer { acceptingInvitation = false }
         do {
-            try reload()
+            try await refresh()
             guard self.invitation != nil, !invitation.accepted else { return }
             if !persistence.containsShare(invitation.metadata.share.recordID) {
                 try await persistence.accept(metadata: invitation.metadata)
@@ -1168,7 +1584,7 @@ final class AppStore {
             accepted.accepted = true
             try saveInvitation(accepted)
             // Acceptance can finish before the share and its diary are visible locally.
-            try reload()
+            try await refresh()
         } catch {
             if self.invitation != nil {
                 invitationFailure = CloudFailure.message(for: error)

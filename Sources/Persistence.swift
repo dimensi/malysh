@@ -2,6 +2,7 @@ import CloudKit
 import Combine
 @preconcurrency import CoreData
 import Foundation
+import OSLog
 
 /// All application access is on the main actor. CloudKit mirroring runs in Core Data.
 @MainActor
@@ -24,18 +25,9 @@ final class Persistence {
     private var accountChangeObserver: AnyCancellable?
     private(set) var isLoaded = false
     private(set) var generation = UUID()
+    private(set) var diaryReader: DiaryReader?
     private var attemptedLoad = false
-    private var storeHistory: [String: StoreHistory] = [:]
-
-    private struct StoreHistory {
-        var token: NSPersistentHistoryToken?
-        var refreshedContexts: Set<String> = []
-    }
-
-    struct EventCommit {
-        fileprivate let storeID: String
-        fileprivate let contextName: String
-    }
+    private var openingStores = false
 
     enum Failure: LocalizedError {
         case missingModel, notLoaded, missingBaby, missingStore, cloudDisabled, diaryChanged
@@ -87,7 +79,6 @@ final class Persistence {
             let description = NSPersistentStoreDescription(url: directory
                 .appendingPathComponent("Malysh-\(name).sqlite"))
             description.type = inMemory ? NSInMemoryStoreType : NSSQLiteStoreType
-            description.shouldAddStoreAsynchronously = false
             description.shouldMigrateStoreAutomatically = allowsMigration
             description.shouldInferMappingModelAutomatically = allowsMigration
             description.setOption(true as NSNumber, forKey: NSPersistentHistoryTrackingKey)
@@ -98,41 +89,48 @@ final class Persistence {
                 description.cloudKitContainerOptions = options
             }
             configureStoreDescription?(description)
+            description.shouldAddStoreAsynchronously = true
             return description
         }
-        container.viewContext.automaticallyMergesChangesFromParent = true
+        container.viewContext.automaticallyMergesChangesFromParent = false
         container.viewContext.mergePolicy = NSMergeByPropertyObjectTrumpMergePolicy
         container.viewContext.transactionAuthor = "Malysh"
         return container
     }
 
     func load() async throws {
+        guard !openingStores else { throw Failure.notLoaded }
         guard !isLoaded else { return }
+        openingStores = true
+        defer { openingStores = false }
         if !inMemory {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         }
         if attemptedLoad {
-            try detachStores()
+            try await detachStores()
         }
         attemptedLoad = true
         do {
-            try openStores(cloudEnabled: cloudEnabled, allowsMigration: true, reusePreparedContainer: true)
+            try await openStores(cloudEnabled: cloudEnabled, allowsMigration: true, reusePreparedContainer: true)
             cloudStartupError = nil
         } catch {
-            try detachStores()
+            try await detachStores()
             guard cloudEnabled else { throw error }
             cloudStartupError = error
             // Reopen the same files locally; retain CloudKit metadata for a later launch.
             do {
-                try openStores(cloudEnabled: false, allowsMigration: true)
+                try await openStores(cloudEnabled: false, allowsMigration: true)
             } catch {
-                try detachStores()
+                try await detachStores()
                 throw error
             }
         }
     }
 
-    func switchCloud(to enabled: Bool, reopen: Bool = false) throws {
+    func switchCloud(to enabled: Bool, reopen: Bool = false) async throws {
+        guard !openingStores else { throw Failure.notLoaded }
+        openingStores = true
+        defer { openingStores = false }
         let enabled = enabled && !inMemory
         let previousMode = cloudEnabled
         if isLoaded {
@@ -146,16 +144,16 @@ final class Persistence {
         }
 
         do {
-            try detachStores()
-            try openStores(cloudEnabled: enabled, allowsMigration: false)
+            try await detachStores()
+            try await openStores(cloudEnabled: enabled, allowsMigration: false)
             cloudStartupError = nil
         } catch {
             let switchError = error
             do {
-                try detachStores()
-                try openStores(cloudEnabled: previousMode, allowsMigration: false)
+                try await detachStores()
+                try await openStores(cloudEnabled: previousMode, allowsMigration: false)
             } catch {
-                try? detachStores()
+                try? await detachStores()
                 throw Failure.cloudRollbackFailed(switchError: switchError, rollbackError: error)
             }
             throw switchError
@@ -166,32 +164,37 @@ final class Persistence {
         cloudEnabled: Bool,
         allowsMigration: Bool,
         reusePreparedContainer: Bool = false
-    ) throws {
+    ) async throws {
+        let start = ContinuousClock.now
+        defer {
+            Logger(subsystem: "dev.dimensi.malysh", category: "Persistence")
+                .debug("Store open duration=\(String(describing: start.duration(to: .now)))")
+        }
         guard let model else { throw Failure.missingModel }
         if activeContainer == nil || !reusePreparedContainer {
             activeContainer = makeContainer(model: model, cloudEnabled: cloudEnabled, allowsMigration: allowsMigration)
         }
-        // Synchronous loading prevents callers from reading a partially loaded store pair.
-        let result = StoreLoadResult()
-        container.loadPersistentStores { _, error in result.record(error) }
-        if let error = result.error {
-            throw error
+        let container = container
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            let result = StoreLoadResult(continuation: continuation, count: container.persistentStoreDescriptions.count)
+            container.loadPersistentStores { _, error in result.record(error) }
         }
         let coordinator = container.persistentStoreCoordinator
         guard coordinator.persistentStores.count == 2 else { throw Failure.missingStore }
-        if !inMemory {
-            storeHistory = Dictionary(uniqueKeysWithValues: coordinator.persistentStores.map { store in
-                (store.identifier, StoreHistory(token: coordinator.currentPersistentHistoryToken(fromStores: [store])))
-            })
-        }
         self.cloudEnabled = cloudEnabled
         generation = UUID()
+        diaryReader = DiaryReader(container: container, generation: generation)
         isLoaded = true
     }
 
-    private func detachStores() throws {
+    private func detachStores() async throws {
         isLoaded = false
-        storeHistory.removeAll()
+        let reader = diaryReader
+        diaryReader = nil
+        if let reader {
+            generation = UUID()
+            await reader.invalidate()
+        }
         try autoreleasepool {
             guard let activeContainer else { return }
             activeContainer.viewContext.reset()
@@ -216,34 +219,49 @@ final class Persistence {
     }
 
     func babies() throws -> [Baby] {
-        let records = try objects(entity: "BabyRecord", predicate: nil, sort: "birthDate")
-        var values: [Baby] = []
-        try transaction {
-            for record in records {
-                var value: Baby = try decode(record)
-                value.birthMeasurementsCompleted = record.value(forKey: "birthMeasurementsCompleted") as? Bool == true
-                let merged = try ParentProfile.merging(
-                    value.parentProfiles,
-                    parentProfileCache.profiles(babyID: value.id)
-                )
-                if merged != value.parentProfiles {
-                    value.parentProfiles = merged
-                    try record.setValue(JSONEncoder().encode(value), forKey: "payload")
-                }
-                values.append(value)
-            }
+        try objects(entity: "BabyRecord", predicate: nil, sort: "birthDate").map(readBaby)
+    }
+
+    func hasDiaries() throws -> Bool {
+        try !objects(entity: "BabyRecord", predicate: nil, limit: 1).isEmpty
+    }
+
+    func baby(id: UUID) throws -> Baby? {
+        try babyObject(id: id).map(readBaby)
+    }
+
+    private func readBaby(_ record: NSManagedObject) throws -> Baby {
+        var value: Baby = try decode(record)
+        value.birthMeasurementsCompleted = record.value(forKey: "birthMeasurementsCompleted") as? Bool == true
+        value.parentProfiles = try ParentProfile.merging(
+            value.parentProfiles, parentProfileCache.profiles(babyID: value.id)
+        )
+        return value
+    }
+
+    func reconcileParentProfiles(_ incoming: Baby) throws -> Baby {
+        guard let record = try babyObject(id: incoming.id) else { return incoming }
+        var latest: Baby = try decode(record)
+        latest.birthMeasurementsCompleted = record.value(forKey: "birthMeasurementsCompleted") as? Bool == true
+        let profiles = try ParentProfile.merging(latest.parentProfiles, parentProfileCache.profiles(babyID: latest.id))
+        if profiles != latest.parentProfiles {
+            latest.parentProfiles = profiles
+            try transaction { try record.setValue(JSONEncoder().encode(latest), forKey: "payload") }
         }
-        for value in values {
-            try parentProfileCache.remember(babyID: value.id, profiles: value.parentProfiles)
-        }
-        try? eventAuthorCache.retain(babyIDs: Set(values.map(\.id)))
-        return values
+        try parentProfileCache.remember(babyID: latest.id, profiles: profiles)
+        var displayed = incoming
+        displayed.parentProfiles = profiles
+        return displayed
+    }
+
+    func retainEventAuthors(babyIDs: Set<UUID>) {
+        try? eventAuthorCache.retain(babyIDs: babyIDs)
     }
 
     /// Uses only local share metadata and a durable last-known-current-user cache.
     func currentEventAuthor(babyID: UUID) throws -> EventAuthor? {
         guard let record = try babyObject(id: babyID) else { throw Failure.missingBaby }
-        let baby: Baby = try decode(record)
+        let baby = try readBaby(record)
         let share = (try? container.fetchShares(matching: [record.objectID]))?[record.objectID]
         if privateStore != nil, record.objectID.persistentStore == privateStore {
             let profile = baby.parentProfiles["owner"]
@@ -324,6 +342,11 @@ final class Persistence {
     func measurements(babyID: UUID) throws -> [ChildMeasurement] {
         try objects(entity: "MeasurementRecord", predicate: NSPredicate(format: "babyID == %@", babyID as NSUUID))
             .map { try decode($0) as ChildMeasurement }.sorted(by: ChildMeasurement.newestFirst)
+    }
+
+    func measurement(id: UUID) throws -> ChildMeasurement? {
+        try objects(entity: "MeasurementRecord", predicate: NSPredicate(format: "id == %@", id as NSUUID),
+                    limit: 1).first.map { try decode($0) }
     }
 
     /// Each measurement is its own CloudKit record. Saving replaces its complete payload;
@@ -431,13 +454,15 @@ final class Persistence {
         try object.setValue(JSONEncoder().encode(photo), forKey: "payload")
     }
 
-    func saveBaby(_ baby: Baby) throws {
+    @discardableResult
+    func saveBaby(_ baby: Baby) throws -> [String: ParentProfile] {
         var mergedProfiles = baby.parentProfiles
         try transaction {
             let object = try babyObject(id: baby.id) ?? insert(entity: "BabyRecord", store: privateStore)
             mergedProfiles = try writeBaby(baby, to: object)
         }
-        try parentProfileCache.remember(babyID: baby.id, profiles: mergedProfiles)
+        try? parentProfileCache.remember(babyID: baby.id, profiles: mergedProfiles)
+        return mergedProfiles
     }
 
     /// An empty array completes onboarding by skipping it. A nil array only saves the profile.
@@ -477,31 +502,18 @@ final class Persistence {
         return merged.parentProfiles
     }
 
-    @discardableResult
-    func saveEvent(_ event: CareEvent, transactionAuthor: String? = nil,
-                   trackRefresh: Bool = false) throws -> EventCommit?
-    {
+    func saveEvent(_ event: CareEvent, transactionAuthor: String? = nil) throws {
         guard isLoaded else { throw Failure.notLoaded }
         let context = container.viewContext
         let previousAuthor = context.transactionAuthor
-        let previousName = context.name
-        let contextName = trackRefresh && !inMemory ? UUID().uuidString : nil
-        if let contextName {
-            context.name = contextName
-        }
         if let transactionAuthor {
             context.transactionAuthor = transactionAuthor
         }
         defer {
             context.transactionAuthor = previousAuthor
-            context.name = previousName
         }
-        var commit: EventCommit?
         try transaction {
             guard let baby = try babyObject(id: event.babyID) else { throw Failure.missingBaby }
-            if let contextName, let store = baby.objectID.persistentStore {
-                commit = EventCommit(storeID: store.identifier, contextName: contextName)
-            }
             let existing = try objects(
                 entity: "EventRecord",
                 predicate: NSPredicate(format: "id == %@", event.id as NSUUID)
@@ -517,48 +529,6 @@ final class Persistence {
             try object.setValue(JSONEncoder().encode(event), forKey: "payload")
             object.setValue(baby, forKey: "baby")
         }
-        return commit
-    }
-
-    func acknowledgeRefreshedEvent(_ commit: EventCommit) {
-        storeHistory[commit.storeID]?.refreshedContexts.insert(commit.contextName)
-    }
-
-    func consumeRefreshedChange(storeID: String?, token: NSPersistentHistoryToken?) -> Bool {
-        guard let storeID, let token, var history = storeHistory[storeID] else { return false }
-        if token == history.token {
-            return true
-        }
-        guard !history.refreshedContexts.isEmpty,
-              let store = container.persistentStoreCoordinator.persistentStores
-                  .first(where: { $0.identifier == storeID })
-        else { return false }
-
-        let request = NSPersistentHistoryChangeRequest.fetchHistory(after: history.token)
-        request.affectedStores = [store]
-        request.resultType = .transactionsOnly
-        guard let result = try? container.viewContext.execute(request) as? NSPersistentHistoryResult,
-              let transactions = result.result as? [NSPersistentHistoryTransaction],
-              let end = transactions.first(where: { $0.token == token })
-        else { return false }
-
-        // A notice can cover multiple saves. Any unacknowledged write still needs a reload.
-        let covered = transactions.filter { $0.transactionNumber <= end.transactionNumber }
-        let contexts = covered.compactMap(\.contextName)
-        guard contexts.count == covered.count, history.refreshedContexts.isSuperset(of: contexts) else { return false }
-        history.refreshedContexts.subtract(contexts)
-        history.token = token
-        storeHistory[storeID] = history
-        return true
-    }
-
-    func acknowledgeReloadedChange(storeID: String?, token: NSPersistentHistoryToken?) {
-        guard let storeID, var history = storeHistory[storeID] else { return }
-        if let token {
-            history.token = token
-        }
-        history.refreshedContexts.removeAll()
-        storeHistory[storeID] = history
     }
 
     func deleteBabyAndEvents(ids: Set<UUID>) throws {
@@ -676,6 +646,7 @@ final class Persistence {
         guard isLoaded else { throw Failure.notLoaded }
         let request = NSFetchRequest<NSManagedObject>(entityName: entity)
         request.predicate = predicate
+        request.shouldRefreshRefetchedObjects = true
         request.fetchLimit = limit
         if let sort {
             request.sortDescriptors = [NSSortDescriptor(key: sort, ascending: true)]
@@ -714,16 +685,29 @@ final class Persistence {
 /// Core Data may invoke load callbacks on its own queue.
 private final class StoreLoadResult: @unchecked Sendable {
     private let lock = NSLock()
+    private var continuation: CheckedContinuation<Void, Error>?
+    private var remaining: Int
     private var failure: Error?
-    var error: Error? {
-        lock.withLock { failure }
+
+    init(continuation: CheckedContinuation<Void, Error>, count: Int) {
+        self.continuation = continuation
+        remaining = count
     }
 
     func record(_ error: Error?) {
-        lock.withLock {
+        let completion = lock.withLock { () -> (CheckedContinuation<Void, Error>, Result<Void, Error>)? in
+            guard let continuation else { return nil }
             if failure == nil {
                 failure = error
             }
+            remaining -= 1
+            // Wait for the other description even on error so rollback can safely detach it.
+            guard remaining == 0 else { return nil }
+            self.continuation = nil
+            return (continuation, failure.map { .failure($0) } ?? .success(()))
+        }
+        if let (continuation, result) = completion {
+            continuation.resume(with: result)
         }
     }
 }

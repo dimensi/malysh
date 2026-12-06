@@ -585,7 +585,7 @@ struct PhotoGalleryView: View {
                                         Button("Сделать главным", systemImage: "person.crop.square") {
                                             perform {
                                                 try store.photoGallery.pin(photo, babyID: photo.babyID)
-                                                try store.reload()
+                                                store.scheduleRefresh()
                                             }
                                         }
                                         Button("Поделиться", systemImage: "square.and.arrow.up") { share(photo) }
@@ -796,7 +796,7 @@ private struct PhotoViewer: View {
                                     perform { try store.photoGallery.pin(
                                         photo,
                                         babyID: id
-                                    ); try store.reload() }
+                                    ); store.scheduleRefresh() }
                                 }
                             }.accessibilityIdentifier("photo.pin")
                             Button("Поделиться", systemImage: "square.and.arrow.up") { share(photo) }

@@ -72,6 +72,7 @@ struct ContentView: View {
     @State private var albumPresentationBusy = false
     @State private var editing: CareEvent?
     @State private var pendingWidgetRoute: WidgetRoute?
+    @State private var activityRouteTask: Task<Void, Never>?
     @State private var widgetRouteInbox = WidgetRouteInbox.shared
     @State private var widgetRouteAwaitsSheetDismissal = false
     @State private var visibleWidgetActions: Set<String> = []
@@ -120,7 +121,7 @@ struct ContentView: View {
             }
         }
         .sheet(item: $editing, onDismiss: resumeWidgetRouteAfterSheet) { event in
-            let isStored = store.events.contains(where: { $0.id == event.id })
+            let isStored = store.selectedEvent(id: event.id) != nil
             EventEditor(event: event,
                         isNew: !isStored,
                         creatorLabel: store.authorLabel(for: event.createdBy, babyID: event.babyID),
@@ -174,6 +175,10 @@ struct ContentView: View {
             }
         }
         .onAppear { receiveWidgetRoute() }
+        .onDisappear {
+            activityRouteTask?.cancel()
+            activityRouteTask = nil
+        }
         .onChange(of: widgetRouteInbox.pending) { receiveWidgetRoute() }
         .alert(
             "Не удалось выполнить действие",
@@ -290,7 +295,7 @@ struct ContentView: View {
                             symbol: "moon.zzz.fill",
                             color: AppDesign.Palette.sleep,
                             id: "action.sleep"
-                        ) { store.start(.sleep) }
+                        ) { Task { await store.start(.sleep) } }
                             .id("widget.sleep")
                             .onScrollVisibilityChange(threshold: 0.8) { updateWidgetActionVisibility(
                                 "sleep",
@@ -298,7 +303,7 @@ struct ContentView: View {
                             ) }
                             .confirmationDialog("Сон", isPresented: $showWidgetSleep, titleVisibility: .visible) {
                                 if !store.active.contains(where: { $0.kind == .sleep }) {
-                                    Button("Начать сон") { store.start(.sleep) }
+                                    Button("Начать сон") { Task { await store.start(.sleep) } }
                                         .accessibilityIdentifier("widget.sleep.start")
                                 }
                                 Button("Отмена", role: .cancel) {}
@@ -426,9 +431,9 @@ struct ContentView: View {
 
     @ViewBuilder
     private var feedingOptions: some View {
-        Button("Левая грудь") { store.start(.breast, side: .left) }
+        Button("Левая грудь") { Task { await store.start(.breast, side: .left) } }
             .accessibilityIdentifier("feed.left")
-        Button("Правая грудь") { store.start(.breast, side: .right) }
+        Button("Правая грудь") { Task { await store.start(.breast, side: .right) } }
             .accessibilityIdentifier("feed.right")
         Button("Бутылочка") { addManual(.bottle) }
             .accessibilityIdentifier("feed.bottle")
@@ -503,7 +508,7 @@ struct ContentView: View {
         store.perform {
             try store.finish(eventID: event.id, babyID: event.babyID, at: requestedEnd)
             guard event.kind == .sleep, event.babyID == store.selectedID,
-                  let saved = store.events.first(where: { $0.id == event.id && $0.end == requestedEnd })
+                  let saved = store.selectedEvent(id: event.id), saved.end == requestedEnd
             else { return }
             savedSleep = saved
             AccessibilityNotification.Announcement("Сон сохранён · \(saved.detail)").post()
@@ -547,6 +552,8 @@ struct ContentView: View {
         guard let route = widgetRouteInbox.take() else { return }
         activityScrollTarget = nil
         activityScrollRequest += 1
+        activityRouteTask?.cancel()
+        activityRouteTask = nil
         pendingWidgetRoute = route
         openPendingWidgetRoute()
     }
@@ -573,7 +580,8 @@ struct ContentView: View {
             return
         }
         if route.destination == .activity {
-            openActivityRoute(route)
+            pendingWidgetRoute = nil
+            activityRouteTask = Task { await openActivityRoute(route) }
             return
         }
         let needsAction = route.destination == .breast || route.destination == .diaper ||
@@ -599,34 +607,41 @@ struct ContentView: View {
         }
     }
 
-    private func openActivityRoute(_ route: WidgetRoute) {
-        pendingWidgetRoute = nil
+    private func openActivityRoute(_ route: WidgetRoute) async {
         guard let babyID = route.babyID, let eventID = route.eventID else {
             store.errorMessage = "Дневник недоступен. Проверьте доступ к нему и попробуйте ещё раз."
             return
         }
         do {
             guard !store.diaryRemovalInProgress else { throw AppStore.ActivityActionFailure.unavailable }
-            try store.reload()
-            guard store.babies.contains(where: { $0.id == babyID }) else {
+            try? await store.refresh()
+            guard !Task.isCancelled else { return }
+            guard !store.diaryRemovalInProgress, !store.cloudSwitchInProgress else {
+                throw AppStore.ActivityActionFailure.unavailable
+            }
+            try store.refreshAccess()
+            guard store.visibleBabies.contains(where: { $0.id == babyID }),
+                  try store.persistence.babyObject(id: babyID) != nil
+            else {
                 store.errorMessage = "Дневник недоступен. Проверьте доступ к нему и попробуйте ещё раз."
                 return
             }
             if store.selectedID != babyID {
                 try store.selectAndReload(babyID)
             }
+            guard store.baby?.id == babyID,
+                  let event = try store.persistence.event(id: eventID, babyID: babyID),
+                  event.kind == .sleep || event.kind == .breast
+            else {
+                store.errorMessage = "Запись недоступна. Возможно, она была удалена или доступ к дневнику изменился."
+                return
+            }
+            showActivity(event)
         } catch {
+            guard !Task.isCancelled else { return }
             store.errorMessage = error.localizedDescription
             return
         }
-        guard store.baby?.id == babyID,
-              let event = store.events.first(where: { $0.id == eventID && $0.babyID == babyID }),
-              event.kind == .sleep || event.kind == .breast
-        else {
-            store.errorMessage = "Запись недоступна. Возможно, она была удалена или доступ к дневнику изменился."
-            return
-        }
-        showActivity(event)
     }
 
     private func showActivity(_ event: CareEvent) {

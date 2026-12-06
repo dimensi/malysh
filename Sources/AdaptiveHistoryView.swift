@@ -9,15 +9,11 @@ struct AdaptiveHistoryView: View {
     @State private var selectedEventID: UUID?
     @State private var handledActivityScrollRequest = 0
 
-    private var filtered: [CareEvent] {
-        store.events.filter { filter == nil || $0.kind == filter }
-    }
-
     private var selectedEvent: CareEvent? {
-        guard let selectedEventID else { return nil }
-        return store.events.first {
-            $0.id == selectedEventID && $0.babyID == store.selectedID && (filter == nil || $0.kind == filter)
-        }
+        guard let selectedEventID, let event = store.selectedEvent(id: selectedEventID),
+              filter == nil || event.kind == filter
+        else { return nil }
+        return event
     }
 
     var body: some View {
@@ -47,8 +43,10 @@ struct AdaptiveHistoryView: View {
     }
 
     private func historyList(isExpanded: Bool) -> some View {
-        let calendar = Calendar.current
-        let eventsByDay = Dictionary(grouping: filtered) { calendar.startOfDay(for: $0.start) }
+        let eventsByDay = filter.map { kind in
+            store.daySections.mapValues { events in events.filter { $0.kind == kind } }
+                .filter { !$0.value.isEmpty }
+        } ?? store.daySections
         return ScrollViewReader { scrollProxy in
             List {
                 Section {
