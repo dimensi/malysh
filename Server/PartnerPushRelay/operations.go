@@ -25,6 +25,8 @@ type credentials struct {
 	started time.Time
 }
 
+const anonymousOperationLimit = 120
+
 func (r *relay) authorize(ctx context.Context, input installationRequest, auth credentials, registering bool) error {
 	now := r.now()
 	return r.store.transact(ctx, func(tx rows) error {
@@ -42,8 +44,16 @@ func (r *relay) authorize(ctx context.Context, input installationRequest, auth c
 		if ok {
 			return charge(tx, now, input.key(), 120)
 		}
-		return charge(tx, now, "new/"+auth.source, 20)
+		return chargeAnonymous(tx, now, "new", auth.source)
 	})
+}
+
+func chargeAnonymous(tx rows, now time.Time, operation, source string) error {
+	// A raw invocation can supply its own source IP in the HTTP envelope.
+	if err := charge(tx, now, "anonymous/"+operation, anonymousOperationLimit); err != nil {
+		return err
+	}
+	return charge(tx, now, operation+"/"+source, 20)
 }
 
 func charge(tx rows, now time.Time, bucket string, limit int) error {
@@ -189,7 +199,7 @@ func (r *relay) unregister(ctx context.Context, req unregisterRequest, auth cred
 		}
 		fence := revocationKey(req.installationRequest, auth.hash, req.DiaryID)
 		if !ok {
-			if err := charge(tx, now, "unregister/"+auth.source, 20); err != nil {
+			if err := chargeAnonymous(tx, now, "unregister", auth.source); err != nil {
 				return err
 			}
 			return saveRevocation(tx, fence, now)

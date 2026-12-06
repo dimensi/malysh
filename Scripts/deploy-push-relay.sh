@@ -37,7 +37,9 @@ fi
 if (( ${#expected[@]} > 0 )); then
   env_vars+=("APNS_TEAM_ID=$APNS_TEAM_ID")
 fi
-description="Partner push relay ${GITHUB_SHA:-local}"
+configuration_fingerprint="$(printf '%s\0' "${env_vars[@]}" ${secret_refs[@]+"${secret_refs[@]}"} |
+  openssl dgst -sha256 -r | cut -d ' ' -f 1)"
+description="Partner push relay ${GITHUB_SHA:-local} $configuration_fingerprint"
 if [[ -n "$promote_version" ]]; then
   version_json="$(yc serverless function version get-by-tag --function-id "$YC_FUNCTION_ID" \
     --tag candidate --format json)"
@@ -45,7 +47,7 @@ if [[ -n "$promote_version" ]]; then
     --arg account "$YC_RUNTIME_SERVICE_ACCOUNT_ID" '
       .id == $version and .status == "ACTIVE" and .description == $description
       and .service_account_id == $account' <<<"$version_json" >/dev/null; then
-    echo "Promotion requires the active candidate version built from this revision" >&2
+    echo "Promotion requires the active candidate built from this revision and configuration" >&2
     exit 1
   fi
 else

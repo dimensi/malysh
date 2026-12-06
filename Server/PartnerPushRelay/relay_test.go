@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -401,6 +402,38 @@ func TestRevocationFencesFirstRegistration(t *testing.T) {
 				if err := server.register(ctx, in, auth); err != nil {
 					t.Fatalf("unrelated secret was blocked by unknown revocation: %v", err)
 				}
+			}
+		})
+	}
+}
+
+func TestUnknownInstallationsCannotBypassLimitsByChangingSource(t *testing.T) {
+	request := requestFor(false).installationRequest
+	ctx := context.Background()
+	for _, operation := range []struct {
+		name string
+		run  func(*relay, credentials) error
+	}{
+		{"register", func(server *relay, auth credentials) error {
+			return server.authorize(ctx, request, auth, true)
+		}},
+		{"unregister", func(server *relay, auth credentials) error {
+			return server.unregister(ctx, unregisterRequest{installationRequest: request}, auth)
+		}},
+	} {
+		t.Run(operation.name, func(t *testing.T) {
+			now := time.Unix(1800000000, 0).UTC()
+			server := relay{
+				store: &memoryStore{rows: make(memoryRows)},
+				now:   func() time.Time { return now },
+			}
+			for i := 0; i < anonymousOperationLimit; i++ {
+				if err := operation.run(&server, credentials{source: strconv.Itoa(i)}); err != nil {
+					t.Fatalf("request %d was rejected before the shared limit: %v", i, err)
+				}
+			}
+			if err := operation.run(&server, credentials{source: "different source"}); err != errThrottled {
+				t.Fatalf("a new source after the shared limit returned %v, want %v", err, errThrottled)
 			}
 		})
 	}
