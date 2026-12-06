@@ -59,6 +59,19 @@ final class MalyshUITests: XCTestCase {
         }
     }
 
+    private func openTab(_ app: XCUIApplication, _ label: String) {
+        let tabBarItem = app.tabBars.buttons[label]
+        if tabBarItem.exists {
+            tabBarItem.tap()
+            return
+        }
+
+        // iPhone Duo exposes the tab strip as plain buttons without a tab bar container.
+        let item = app.buttons[label].firstMatch
+        XCTAssertTrue(item.waitForExistence(timeout: 5), "Не найдена вкладка «\(label)»")
+        item.tap()
+    }
+
     private func button(_ app: XCUIApplication, prefix: String) -> XCUIElement {
         app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", prefix)).firstMatch
     }
@@ -108,7 +121,7 @@ final class MalyshUITests: XCTestCase {
     func testCareObservationsOptInInspectAndHide() throws {
         let app = launch(appearance: ["--observations-fixture", "--light-mode"])
         XCTAssertFalse(app.buttons["observations.home"].exists)
-        app.tabBars.buttons["Статистика"].tap()
+        openTab(app, "Статистика")
         tap(app, id: "observations.settings")
         let enabled = app.switches["observations.enabled"]
         XCTAssertTrue(enabled.waitForExistence(timeout: 5))
@@ -132,6 +145,7 @@ final class MalyshUITests: XCTestCase {
         XCTAssertTrue(button(app, prefix: "event.").waitForExistence(timeout: 5))
         XCTAssertTrue(button(app, prefix: "event.").label.contains("Грудь"))
         XCTAssertFalse(app.buttons.containing(NSPredicate(format: "label CONTAINS %@", "Бутылочка")).firstMatch.exists)
+        capture(app, name: "Записи кормлений наблюдения")
 
         app.terminate()
         app.launchArguments = ["--ui-testing", "--dark-mode", "--large-text"]
@@ -152,7 +166,7 @@ final class MalyshUITests: XCTestCase {
         tap(app, id: "observations.hide")
         XCTAssertTrue(app.navigationBars["Сегодня"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["observations.home"].exists)
-        app.tabBars.buttons["Статистика"].tap()
+        openTab(app, "Статистика")
         XCTAssertFalse(app.buttons["observations.active.breast"].exists)
     }
 
@@ -182,7 +196,7 @@ final class MalyshUITests: XCTestCase {
         reveal(sleepRow, in: app)
         sleepRow.tap()
         XCTAssertTrue(finishSleep.isHittable)
-        app.tabBars.buttons["История"].tap()
+        openTab(app, "История")
         XCTAssertTrue(sleepRow.waitForExistence(timeout: 5))
         sleepRow.tap()
         XCTAssertTrue(app.navigationBars["Сегодня"].waitForExistence(timeout: 5))
@@ -194,18 +208,18 @@ final class MalyshUITests: XCTestCase {
         let lastFeed = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Последнее кормление "))
         XCTAssertTrue(lastFeed.firstMatch.exists)
         capture(app, name: "Сегодня после завершения сна")
-        app.tabBars.buttons["История"].tap()
+        openTab(app, "История")
         XCTAssertTrue(sleepRow.waitForExistence(timeout: 5))
         capture(app, name: "История кормления и сна")
 
-        app.tabBars.buttons["Сегодня"].tap()
+        openTab(app, "Сегодня")
         tap(app, id: "action.sleep")
         let nextFinishSleep = button(app, prefix: "timer.finish.")
         XCTAssertTrue(nextFinishSleep.waitForExistence(timeout: 5))
         let nextTimerIdentifier = nextFinishSleep.identifier
         XCTAssertNotEqual(nextTimerIdentifier, "timer.finish.\(sleepID)")
 
-        app.tabBars.buttons["История"].tap()
+        openTab(app, "История")
         XCTAssertTrue(sleepRow.waitForExistence(timeout: 5))
         reveal(sleepRow, in: app)
         sleepRow.tap()
@@ -216,7 +230,7 @@ final class MalyshUITests: XCTestCase {
         note.typeText("Дневной сон")
         tap(app, id: "editor.save")
         XCTAssertTrue(app.staticTexts["Дневной сон"].waitForExistence(timeout: 5))
-        app.tabBars.buttons["Сегодня"].tap()
+        openTab(app, "Сегодня")
         XCTAssertTrue(app.buttons[nextTimerIdentifier].waitForExistence(timeout: 5))
 
         tap(app, id: "action.feed")
@@ -229,7 +243,7 @@ final class MalyshUITests: XCTestCase {
         XCTAssertTrue(savedSleep.waitForExistence(timeout: 3))
         XCTAssertTrue(button(app, prefix: "timer.switch.").exists)
 
-        app.tabBars.buttons["Статистика"].tap()
+        openTab(app, "Статистика")
         XCTAssertTrue(app.navigationBars["Статистика"].waitForExistence(timeout: 5))
         capture(app, name: "Статистика кормления и сна")
         verifyStatisticsReturnToToday(in: app)
