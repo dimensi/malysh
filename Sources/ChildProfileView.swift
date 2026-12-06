@@ -16,41 +16,64 @@ struct ChildProfileView: View {
     let onAlbumDismiss: () -> Void
 
     var body: some View {
-        ScrollView {
+        overview
+            .navigationTitle("Малыш")
+            .navigationDestination(for: Destination.self, destination: destination)
+    }
+
+    @ViewBuilder
+    private func destination(_ route: Destination) -> some View {
+        switch route {
+        case .edit:
             if let baby = store.baby {
-                VStack(alignment: .leading, spacing: AppDesign.Spacing.section) {
-                    header(baby)
-                    Divider()
-                    measurements(babyID: baby.id)
-                    Divider()
-                    album(babyID: baby.id)
-                    Divider()
-                    reportLink(babyID: baby.id)
+                ChildProfileEditor(store: store, baby: baby)
+            }
+        case let .history(type):
+            MeasurementHistoryView(store: store, type: type, editing: $editingMeasurement)
+        case .photos:
+            PhotoGalleryView(store: store, isPresenting: $albumPresentationBusy, onDismiss: onAlbumDismiss)
+        case let .report(id, generation):
+            DiaryPDFReportView(store: store, diaryID: id, generation: generation)
+        }
+    }
+
+    private var overview: some View {
+        DiaryAdaptiveLayout(paneInset: AppDesign.Spacing.contentInset) { isExpanded in
+            let layout = isExpanded
+                ? AnyLayout(HStackLayout(alignment: .top, spacing: AppDesign.Spacing.section))
+                : AnyLayout(VStackLayout(alignment: .leading, spacing: AppDesign.Spacing.section))
+            ScrollView {
+                if let baby = store.baby {
+                    VStack(alignment: .leading, spacing: AppDesign.Spacing.section) {
+                        header(baby)
+                        Divider()
+                        // Change the arrangement without remounting the photo import button.
+                        layout {
+                            VStack(alignment: .leading, spacing: AppDesign.Spacing.section) {
+                                measurements(babyID: baby.id)
+                                if isExpanded {
+                                    Divider()
+                                    reportLink(babyID: baby.id)
+                                }
+                            }
+                            .accessibilityElement(children: .contain)
+                            .accessibilitySortPriority(1)
+                            if !isExpanded {
+                                Divider()
+                            }
+                            album(babyID: baby.id)
+                                .accessibilityElement(children: .contain)
+                        }
+                        if !isExpanded {
+                            Divider()
+                            reportLink(babyID: baby.id)
+                        }
+                    }
+                    .padding(AppDesign.Spacing.contentInset)
                 }
-                .onGeometryChange(for: Bool.self) { geometry in
-                    geometry.size.width >= 3 * 96 + 2 * AppDesign.Spacing.group
-                } action: { fits in
-                    measurementGridFitsThreeColumns = fits
-                }
-                .padding(AppDesign.Spacing.contentInset)
             }
         }
         .background(AppDesign.Palette.groupedBackground)
-        .navigationTitle("Малыш")
-        .navigationDestination(for: Destination.self) { destination in
-            switch destination {
-            case .edit:
-                if let baby = store.baby {
-                    ChildProfileEditor(store: store, baby: baby)
-                }
-            case let .history(type):
-                MeasurementHistoryView(store: store, type: type, editing: $editingMeasurement)
-            case .photos:
-                PhotoGalleryView(store: store, isPresenting: $albumPresentationBusy, onDismiss: onAlbumDismiss)
-            case let .report(id, generation):
-                DiaryPDFReportView(store: store, diaryID: id, generation: generation)
-            }
-        }
     }
 
     private func reportLink(babyID: UUID) -> some View {
@@ -155,6 +178,11 @@ struct ChildProfileView: View {
                 }
                 Button("Отмена", role: .cancel) {}
             }
+        }
+        .onGeometryChange(for: Bool.self) { geometry in
+            geometry.size.width >= 3 * 96 + 2 * AppDesign.Spacing.group
+        } action: { fits in
+            measurementGridFitsThreeColumns = fits
         }
     }
 
@@ -418,32 +446,36 @@ struct MeasurementPresentation: Identifiable {
 
 private struct MeasurementHistoryView: View {
     @Bindable var store: AppStore
-    let type: MeasurementType
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Binding var editing: MeasurementPresentation?
-    @State private var selectedID: UUID?
+    @State private var type: MeasurementType
+    @State private var selectedIDs: [MeasurementType: UUID] = [:]
+
+    init(store: AppStore, type: MeasurementType, editing: Binding<MeasurementPresentation?>) {
+        self.store = store
+        _editing = editing
+        _type = State(initialValue: type)
+    }
+
     private var records: [ChildMeasurement] {
         store.measurements.filter { $0.type == type }.sorted(by: ChildMeasurement.newestFirst)
     }
 
     var body: some View {
         let records = records
-        DiaryAdaptiveLayout { isExpanded in
+        DiaryAdaptiveLayout(paneInset: AppDesign.Spacing.contentInset) { isExpanded in
             let showsChart = isExpanded && !records.isEmpty
-            let selected = records.first { $0.id == selectedID } ?? (isExpanded ? records.first : nil)
+            let selected = records.first { $0.id == selectedIDs[type] } ?? records.first
             ScrollViewReader { scrollProxy in
                 DiaryPanes(isExpanded: showsChart) {
                     history(records, selectedID: selected?.id, isExpanded: isExpanded)
+                        .padding(.trailing, showsChart ? AppDesign.Spacing.contentInset : 0)
+                        .id(type)
                 } detail: {
                     details(records, selected: selected) { id in
-                        selectedID = id
+                        selectedIDs[type] = id
                         scrollProxy.scrollTo(id, anchor: .center)
                     }
-                }
-            }
-            .onChange(of: showsChart, initial: true) { _, visible in
-                if visible, selectedID == nil {
-                    selectedID = selected?.id
                 }
             }
             .toolbar {
@@ -455,12 +487,43 @@ private struct MeasurementHistoryView: View {
                 }
             }
         }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            typeSelector
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, AppDesign.Spacing.contentInset)
+                .padding(.vertical, AppDesign.Spacing.group)
+                .background(AppDesign.Palette.groupedBackground)
+        }
         .navigationTitle(type.label)
         .onChange(of: records.map(\.id)) { _, ids in
-            if let selectedID, !ids.contains(selectedID) {
-                self.selectedID = nil
+            if let selectedID = selectedIDs[type], !ids.contains(selectedID) {
+                selectedIDs[type] = nil
             }
         }
+    }
+
+    @ViewBuilder private var typeSelector: some View {
+        if dynamicTypeSize >= .xxLarge {
+            typePicker(shortLabels: false).pickerStyle(.menu)
+        } else {
+            ViewThatFits(in: .horizontal) {
+                typePicker(shortLabels: true)
+                    .pickerStyle(.segmented)
+                    .fixedSize(horizontal: true, vertical: false)
+                typePicker(shortLabels: false).pickerStyle(.menu)
+            }
+        }
+    }
+
+    private func typePicker(shortLabels: Bool) -> some View {
+        Picker("Показатель", selection: $type) {
+            ForEach(MeasurementType.allCases, id: \.self) { option in
+                Text(shortLabels && option == .headCircumference ? "Голова" : option.label)
+                    .tag(option)
+                    .accessibilityLabel(option.label)
+            }
+        }
+        .accessibilityIdentifier("measurement.type")
     }
 
     private func history(_ records: [ChildMeasurement], selectedID: UUID?, isExpanded: Bool) -> some View {
@@ -496,7 +559,7 @@ private struct MeasurementHistoryView: View {
 
     private func measurementRow(_ record: ChildMeasurement, isSelected: Bool, isExpanded: Bool) -> some View {
         Button {
-            selectedID = record.id
+            selectedIDs[type] = record.id
             if !isExpanded {
                 edit(record)
             }
