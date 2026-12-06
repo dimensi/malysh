@@ -387,15 +387,12 @@ private final class ReadQueue: @unchecked Sendable {
             authorRecoveryLookups.idBatches += 1
             authorRecoveryLookups.candidateIDs += candidates.count
         #endif
-        // Local rows can exist before mirroring assigns their CloudKit record IDs.
-        let recordIDs = container.recordIDs(for: Array(candidates.keys))
-        guard !recordIDs.isEmpty else { return }
-
-        #if DEBUG
-            authorRecoveryLookups.recordBatches += 1
-        #endif
-        for (id, record) in container.records(for: Array(recordIDs.keys)) {
-            guard let (key, event) = candidates[id] else { continue }
+        // Batch lookup can crash for local rows that mirroring has not assigned a record ID.
+        for (id, (key, event)) in candidates {
+            guard let record = container.record(for: id) else { continue }
+            #if DEBUG
+                authorRecoveryLookups.recordBatches += 1
+            #endif
             let origin = DiaryRecord.EventOrigin(creator: record.creatorUserRecordID?.recordName,
                                                  zoneOwner: record.recordID.zoneID.ownerName)
             next.rows[key]?[id] = .event(event, origin: origin)
