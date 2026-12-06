@@ -72,6 +72,38 @@ final class MalyshUITests: XCTestCase {
         item.tap()
     }
 
+    private func goBack(in app: XCUIApplication) {
+        let barButton = app.navigationBars.buttons.firstMatch
+        if barButton.waitForExistence(timeout: 2) {
+            barButton.tap()
+            return
+        }
+
+        // iPhone Duo shows the system back button in the side gutter, not in the navigation bar.
+        let back = app.buttons["BackButton"].firstMatch
+        XCTAssertTrue(back.waitForExistence(timeout: 5), "Не найдена кнопка «Назад»")
+        back.tap()
+    }
+
+    private func scrollEditorFormBackToTop(_ app: XCUIApplication) {
+        let save = app.buttons["editor.save"]
+        guard !save.exists else { return }
+
+        // iPhone Duo auto-hides the sheet chrome while the form is scrolled;
+        // a user scrolls the editor form back up before saving.
+        let form = app.collectionViews.allElementsBoundByIndex.first { $0.isHittable }
+        guard let form else {
+            XCTFail("Не найдена прокручиваемая форма редактора")
+            return
+        }
+        for _ in 0 ..< 4 {
+            if save.exists {
+                break
+            }
+            form.swipeDown()
+        }
+    }
+
     private func button(_ app: XCUIApplication, prefix: String) -> XCUIElement {
         app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", prefix)).firstMatch
     }
@@ -136,7 +168,7 @@ final class MalyshUITests: XCTestCase {
         let allFeedings = app.sheets.buttons["observations.coverage.all"].firstMatch
         XCTAssertTrue(allFeedings.waitForExistence(timeout: 5))
         allFeedings.tap()
-        app.navigationBars.buttons.firstMatch.tap()
+        goBack(in: app)
         tap(app, id: "observations.active.breast")
         XCTAssertTrue(app.navigationBars["Наблюдение"].waitForExistence(timeout: 5))
         capture(app, name: "Подробности наблюдения · светлая тема")
@@ -161,7 +193,7 @@ final class MalyshUITests: XCTestCase {
         tap(app, id: "observations.missing.toggle", label: "Отметить пропуски")
         XCTAssertTrue(app.buttons["Вернуть день в сравнение"].waitForExistence(timeout: 5))
         tap(app, id: "observations.missing.toggle", label: "Вернуть день в сравнение")
-        app.navigationBars.buttons.firstMatch.tap()
+        goBack(in: app)
         reveal(app.buttons["observations.hide"], in: app)
         tap(app, id: "observations.hide")
         XCTAssertTrue(app.navigationBars["Сегодня"].waitForExistence(timeout: 5))
@@ -228,6 +260,7 @@ final class MalyshUITests: XCTestCase {
         reveal(note, in: app)
         note.tap()
         note.typeText("Дневной сон")
+        scrollEditorFormBackToTop(app)
         tap(app, id: "editor.save")
         XCTAssertTrue(app.staticTexts["Дневной сон"].waitForExistence(timeout: 5))
         openTab(app, "Сегодня")
