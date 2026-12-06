@@ -91,4 +91,33 @@ final class EventAuthorTests: XCTestCase {
             ), expected)
         }
     }
+
+    func testCloudDiaryLoadsLocalEventsBeforeCloudRecordIDsExist() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        addTeardownBlock { try FileManager.default.removeItem(at: directory) }
+        let baby = Baby(name: "Малыш", parentProfiles: ["owner": ParentProfile(name: "Никита", role: .father)])
+        let legacy = CareEvent(babyID: baby.id, kind: .diaper)
+        let author = EventAuthor(id: "owner", nameSnapshot: "Никита", role: .father)
+        let authored = CareEvent(babyID: baby.id, kind: .diaper, createdBy: author)
+        do {
+            let local = Persistence(directory: directory)
+            try await local.load()
+            try local.saveBaby(baby)
+            try local.saveEvent(legacy)
+            try local.saveEvent(authored)
+        }
+
+        // Reopen the SQLite stores through the cloud-enabled app path, before any export.
+        let persistence = Persistence(directory: directory, cloudEnabled: true) { description in
+            description.cloudKitContainerOptions = nil
+        }
+        let store = AppStore(persistence: persistence)
+        await store.load(checkCloudAccount: false)
+
+        XCTAssertTrue(store.ready)
+        XCTAssertTrue(persistence.cloudEnabled)
+        XCTAssertEqual(Set(store.events.map(\.id)), [legacy.id, authored.id])
+        XCTAssertNil(store.events.first { $0.id == legacy.id }?.createdBy)
+        XCTAssertEqual(store.events.first { $0.id == authored.id }?.createdBy, author)
+    }
 }
