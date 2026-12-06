@@ -128,19 +128,22 @@ enum DiaryPDFRenderer {
             label(period, at: margin + width / 2, y: y, width: width / 2, size: 15, face: .strong, align: .right)
             y += 36
             drawMeasurements()
-            label("Записи по дням", at: margin, y: y, size: 25, face: .serif)
-            y += 39
-            drawDailyHeaders()
+            let summaryDays = report.summaryDays
+            if !summaryDays.isEmpty {
+                label("Записи по дням", at: margin, y: y, size: 25, face: .serif)
+                y += 39
+                drawDailyHeaders()
+            }
 
             // Reserve space for full-period statistics on the summary page.
             let firstPageRows = max(0, Int((bodyEnd - y - 145) / 29))
             let summaryPage = pageNumber
-            for day in report.days.prefix(firstPageRows) {
+            for day in summaryDays.prefix(firstPageRows) {
                 drawDay(day)
             }
             drawStatistics()
 
-            for day in report.days.dropFirst(firstPageRows) {
+            for day in summaryDays.dropFirst(firstPageRows) {
                 if y + 29 > bodyEnd || pageNumber == summaryPage {
                     try beginPage()
                     label("Записи по дням · продолжение", at: margin, y: 64, size: 25, face: .serif)
@@ -252,16 +255,16 @@ enum DiaryPDFRenderer {
                 day.bottleVolumeML.map(String.init), day.sleepSeconds.map { duration($0) },
                 day.wetDiapers.map(String.init), day.dirtyDiapers.map(String.init),
             ]
-            if values.allSatisfy({ $0 == nil }) {
-                let empty = day.entries.isEmpty ? "Нет записей за день" : "Нет данных для сводки"
-                label(empty, at: columnStart(1), y: y + 7, width: width - columns[0], size: 11,
-                      color: muted, align: .center)
-            } else {
+            if day.hasSummary {
                 for (offset, value) in values.enumerated() {
                     let index = offset + 1
                     label(value ?? "—", at: columnStart(index), y: y + 7, width: columns[index], size: 12,
                           face: today ? .strong : .regular, color: value == nil ? muted : ink, align: .center)
                 }
+            } else {
+                let empty = day.entries.isEmpty ? "Нет записей за день" : "Нет данных для сводки"
+                label(empty, at: columnStart(1), y: y + 7, width: width - columns[0], size: 11,
+                      color: muted, align: .center)
             }
             y += 29
             horizontalRule(at: y)
@@ -302,7 +305,7 @@ enum DiaryPDFRenderer {
 
         func drawAppendix(includesNotes: Bool) throws {
             try beginAppendixPage()
-            for day in report.days {
+            for day in report.detailedDays {
                 if y + 61 > bodyEnd {
                     try beginAppendixPage()
                 }

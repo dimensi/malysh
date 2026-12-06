@@ -90,6 +90,7 @@ final class DiaryPDFReportTests: XCTestCase {
         let events = try [
             CareEvent(babyID: baby.id, kind: .bottle, start: date(3, 8, in: calendar), volumeML: 90),
             CareEvent(babyID: baby.id, kind: .bottle, start: date(4, 8, in: calendar), volumeML: 30),
+            CareEvent(babyID: baby.id, kind: .sleep, start: date(4, 23, in: calendar), end: date(5, 1, in: calendar)),
         ]
         let snapshot = DiarySnapshot(baby: baby, events: events, measurements: [])
         let report = try DiaryPDFReport(snapshot: snapshot, startDate: requestedStart, endDate: generatedAt,
@@ -100,6 +101,14 @@ final class DiaryPDFReportTests: XCTestCase {
         XCTAssertEqual(report.days.map(\.bottleFeeds), [1, nil, nil])
         XCTAssertEqual(report.pastDayCount, 2)
         XCTAssertEqual(report.formulaML, 30)
+        XCTAssertEqual(report.summaryDays.map(\.date), try [4, 5].map { try date($0, 0, in: calendar) })
+        XCTAssertEqual(report.summaryDays.map(\.sleepSeconds), [3600, 3600])
+        XCTAssertEqual(report.detailedDays.map(\.date), [report.startDate])
+
+        let ordinary = try DiaryPDFReport(snapshot: snapshot, startDate: report.startDate, endDate: generatedAt,
+                                          generatedAt: generatedAt, calendar: calendar)
+        XCTAssertEqual(ordinary.summaryDays.map(\.date), report.days.map(\.date))
+        XCTAssertEqual(ordinary.detailedDays.map(\.date), report.days.map(\.date))
 
         let dayBeforeBirth = try date(3, 0, in: calendar)
         XCTAssertThrowsError(try DiaryPDFReport(snapshot: snapshot, startDate: requestedStart, endDate: dayBeforeBirth,
