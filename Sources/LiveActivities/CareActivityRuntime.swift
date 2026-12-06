@@ -106,6 +106,17 @@ final class CareActivityRuntime {
         WidgetRouteInbox.shared.receive(WidgetRoute(.breast, babyID: babyID))
     }
 
+    func openPartnerEvent(_ route: WidgetRoute) async {
+        await ensureReady(checkCloudAccount: false)
+        guard store.ready, let babyID = route.babyID,
+              store.visibleBabies.contains(where: { $0.id == babyID }) else { return }
+        if store.selectedID != babyID {
+            store.select(babyID)
+        }
+        guard store.selectedID == babyID else { return }
+        WidgetRouteInbox.shared.receive(route)
+    }
+
     func startFeedingFromReminder(token: String, babyID: UUID, side: BreastSide) async throws {
         guard let commandID = UUID(uuidString: token),
               await acceptFeedingReminderDelivery(token: token, babyID: babyID, channel: .liveActivity)

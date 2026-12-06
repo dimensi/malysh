@@ -34,6 +34,15 @@ struct DiaryRead: Sendable {
     let replacesProjection: Bool
     let upserts: [DiaryRecord]
     let removals: Set<DiaryRecord.Key>
+    var importedEventIDs: Set<UUID> = []
+
+    var partnerEventCandidates: [DiaryRecord] {
+        guard !replacesProjection, !importedEventIDs.isEmpty else { return [] }
+        return upserts.filter {
+            guard case let .event(event, _) = $0 else { return false }
+            return importedEventIDs.contains(event.id)
+        }
+    }
 }
 
 #if DEBUG
@@ -131,6 +140,12 @@ private final class ReadQueue: @unchecked Sendable {
         case resyncRequired
     }
 
+    private struct DrainResult {
+        var state: State
+        var keys: Set<DiaryRecord.Key> = []
+        var importedEventIDs: Set<UUID> = []
+    }
+
     private static let log = Logger(subsystem: "dev.dimensi.malysh", category: "DiaryReader")
     private let entities = ["BabyRecord", "EventRecord", "MeasurementRecord", "PhotoRecord"]
     private let cloudEnabled: Bool
@@ -166,12 +181,16 @@ private final class ReadQueue: @unchecked Sendable {
         }
         var next: State
         let keys: Set<DiaryRecord.Key>
+        var importedEventIDs: Set<UUID> = []
         defer { context.reset() }
         if !replacing, usesHistory, let previous {
             do {
-                (next, keys) = try drain(previous, stores: stores.filter {
+                let drained = try drain(previous, stores: stores.filter {
                     changedStores?.contains($0.identifier) ?? true
                 })
+                next = drained.state
+                keys = drained.keys
+                importedEventIDs = drained.importedEventIDs
             } catch let error where Self.requiresResync(error) {
                 replacing = true
                 next = try snapshot(stores: stores, usesHistory: usesHistory)
@@ -202,7 +221,7 @@ private final class ReadQueue: @unchecked Sendable {
         state = next
         revision += 1
         return DiaryRead(generation: generation, revision: revision, replacesProjection: replacing,
-                         upserts: upserts, removals: removals)
+                         upserts: upserts, removals: removals, importedEventIDs: importedEventIDs)
     }
 
     private static func requiresResync(_ error: Error) -> Bool {
@@ -241,45 +260,58 @@ private final class ReadQueue: @unchecked Sendable {
                 _ = try initial.insert(decode(row), id: row.objectID)
             }
         }
-        return usesHistory ? try drain(initial, stores: stores).0 : initial
+        return usesHistory ? try drain(initial, stores: stores).state : initial
     }
 
-    private func drain(_ previous: State, stores: [NSPersistentStore]) throws -> (State, Set<DiaryRecord.Key>) {
+    private func drain(_ previous: State, stores: [NSPersistentStore]) throws -> DrainResult {
         context.reset()
         try context.setQueryGenerationFrom(nil)
-        var changes: [NSManagedObjectID: NSPersistentHistoryChangeType] = [:]
-        var cursors = previous.cursors
+        var result = DrainResult(state: previous)
+        let changes = try changedRows(stores: stores, cursors: &result.state.cursors)
+        guard !changes.isEmpty else { return result }
+        try pinCurrent()
+        for (id, change) in changes {
+            let previousKey = result.state.remove(id)
+            if let previousKey {
+                result.keys.insert(previousKey)
+            }
+            if change.type == .delete {
+                guard previousKey != nil else { throw Failure.resyncRequired }
+            } else {
+                guard let entity = id.entity.name, let row = try rows(entity: entity, id: id).first else {
+                    throw Failure.resyncRequired
+                }
+                let key = try result.state.insert(decode(row), id: id)
+                result.keys.insert(key)
+                if change.importedEvent {
+                    result.importedEventIDs.insert(key.id)
+                }
+            }
+        }
+        return result
+    }
+
+    private func changedRows(stores: [NSPersistentStore], cursors: inout [String: NSPersistentHistoryToken]) throws
+        -> [NSManagedObjectID: (type: NSPersistentHistoryChangeType, importedEvent: Bool)]
+    {
+        var changes: [NSManagedObjectID: (type: NSPersistentHistoryChangeType, importedEvent: Bool)] = [:]
         for store in stores {
             for transaction in try history(in: store, after: cursors[store.identifier]) {
+                // App event writes use the view context's Malysh author or the Watch receipt author.
+                let local = transaction.author == "Malysh" || transaction.author?.hasPrefix("Malysh.watch.") == true
                 for change in transaction.changes ?? [] {
                     if let entity = change.changedObjectID.entity.name, entities.contains(entity) {
-                        changes[change.changedObjectID] = change.changeType
+                        changes[change.changedObjectID] = (
+                            change.changeType,
+                            cloudEnabled && entity == "EventRecord" && !local
+                        )
                     }
                 }
                 cursors[store.identifier] = transaction.token
             }
         }
 
-        var next = previous
-        next.cursors = cursors
-        guard !changes.isEmpty else { return (next, []) }
-        try pinCurrent()
-        var keys: Set<DiaryRecord.Key> = []
-        for (id, change) in changes {
-            let previousKey = next.remove(id)
-            if let previousKey {
-                keys.insert(previousKey)
-            }
-            if change == .delete {
-                guard previousKey != nil else { throw Failure.resyncRequired }
-            } else {
-                guard let entity = id.entity.name, let row = try rows(entity: entity, id: id).first else {
-                    throw Failure.resyncRequired
-                }
-                try keys.insert(next.insert(decode(row), id: id))
-            }
-        }
-        return (next, keys)
+        return changes
     }
 
     private func history(in store: NSPersistentStore, after token: NSPersistentHistoryToken?) throws

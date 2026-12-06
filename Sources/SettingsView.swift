@@ -57,6 +57,9 @@ struct SettingsView: View {
                     .accessibilityIdentifier("diary.export")
                 }
                 familySection
+                if store.family != nil {
+                    PartnerEventSettings(notifier: store.partnerEventNotifier)
+                }
                 FeedingReminderSettings(reminders: store.feedingReminders)
                 Section {
                     Toggle("Копировать фото других участников в «Фото»", isOn: Binding(
@@ -300,6 +303,49 @@ struct SettingsView: View {
         .frame(minHeight: 44, alignment: .leading)
         .fixedSize(horizontal: false, vertical: true)
         .accessibilityElement(children: .combine)
+    }
+}
+
+@MainActor
+private struct PartnerEventSettings: View {
+    let notifier: PartnerEventNotifier
+    @Environment(\.openURL) private var openURL
+    @Environment(\.scenePhase) private var scenePhase
+
+    var body: some View {
+        Section {
+            Toggle("События партнёра", isOn: Binding(
+                get: { notifier.enabled },
+                set: { enabled in
+                    notifier.setEnabled(enabled)
+                    if enabled {
+                        Task { await notifier.requestAuthorization() }
+                    }
+                }
+            ))
+            if notifier.enabled {
+                if notifier.authorization == .denied {
+                    Button("Открыть настройки уведомлений") {
+                        if let url = URL(string: UIApplication.openNotificationSettingsURLString) {
+                            openURL(url)
+                        }
+                    }
+                } else if notifier.authorization == .notDetermined {
+                    Button("Разрешить уведомления") {
+                        Task { await notifier.requestAuthorization() }
+                    }
+                }
+            }
+        } footer: {
+            Text(notifier.authorization == .denied
+                ? "Уведомления запрещены в настройках iOS."
+                : "Уведомления о новых событиях партнёра после синхронизации общего дневника.")
+        }
+        .task(id: scenePhase) {
+            if scenePhase == .active {
+                await notifier.refreshAuthorization()
+            }
+        }
     }
 }
 

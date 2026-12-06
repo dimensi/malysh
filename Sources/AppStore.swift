@@ -26,6 +26,7 @@ final class AppStore {
 
     let persistence: Persistence
     let feedingReminders: FeedingReminderService
+    let partnerEventNotifier: PartnerEventNotifier
     private let activityCoordinator: (any CareActivityCoordinating)?
     private let widgetSnapshotWriter: WidgetSnapshotWriter
     private let reloadsWidgetTimelines: Bool
@@ -62,6 +63,7 @@ final class AppStore {
     @ObservationIgnored private var allStoresDirty = false
     @ObservationIgnored private var importAccessDirty = false
     @ObservationIgnored private var outputCoordinator = DiaryOutputCoordinator()
+    @ObservationIgnored private var pendingPartnerEvents: [PartnerEventChange] = []
     @ObservationIgnored private var localWriteKeys: Set<DiaryRecord.Key> = []
     @ObservationIgnored private var pendingWidgetInput: (baby: Baby?, events: [CareEvent])?
     @ObservationIgnored private var widgetSnapshotTask: Task<Void, Never>?
@@ -286,6 +288,8 @@ final class AppStore {
         #endif
         selectionPreferenceKey = testing ? "debug.selectedBabyUITesting" : "selectedBaby"
         storesPreferences = injectedPersistence == nil && !testing
+        partnerEventNotifier = PartnerEventNotifier(defaults: storesPreferences ? .standard : nil,
+                                                    useSystemNotifications: storesPreferences)
         self.feedingReminders = feedingReminders ?? Self.makeFeedingReminders(
             usesAppPreferences: storesPreferences, testing: testing, arguments: arguments
         )
@@ -569,6 +573,7 @@ final class AppStore {
                 // Re-read any addresses that were committed while the read was in flight.
                 var upserts = Dictionary(uniqueKeysWithValues: result.upserts.map { ($0.key, $0) })
                 var removals = result.removals
+                var importedEventIDs = result.importedEventIDs
                 while !localWriteKeys.isEmpty {
                     let keys = localWriteKeys
                     localWriteKeys.removeAll()
@@ -576,6 +581,7 @@ final class AppStore {
                     guard result.generation == persistence.generation, persistence.isLoaded,
                           !diaryRemovalInProgress else { return }
                     for key in keys {
+                        importedEventIDs.remove(key.id)
                         upserts[key] = update[key]
                         if update[key] == nil {
                             removals.insert(key)
@@ -584,7 +590,8 @@ final class AppStore {
                 }
                 try apply(DiaryRead(generation: result.generation, revision: result.revision,
                                     replacesProjection: result.replacesProjection,
-                                    upserts: Array(upserts.values), removals: removals))
+                                    upserts: Array(upserts.values), removals: removals,
+                                    importedEventIDs: importedEventIDs))
                 readFailure = nil
                 needsProjectionReplacement = false
             } catch {
@@ -656,7 +663,9 @@ final class AppStore {
             guard reconcileProfiles, case let .baby(baby, shared) = record else { return record }
             return try DiaryRecord.baby(persistence.reconcileParentProfiles(baby), shared: shared)
         }
+        let partnerCandidates = partnerEventCandidates(in: result)
         if result.replacesProjection {
+            pendingPartnerEvents.removeAll()
             babies = []
             eventsByID = [:]
             activeEvents = [:]
@@ -690,8 +699,44 @@ final class AppStore {
                 projectSelectedEvents()
             }
         }
+        pendingPartnerEvents += partnerEventChanges(partnerCandidates)
         finishApplying(changed, replacing: result.replacesProjection)
         Self.diaryLog.debug("Applied diary revision \(result.revision), rows \(upserts.count + result.removals.count)")
+    }
+
+    private struct PartnerEventCandidate {
+        let event: CareEvent
+        let origin: DiaryRecord.EventOrigin?
+        let previous: CareEvent?
+    }
+
+    private func partnerEventCandidates(in result: DiaryRead) -> [PartnerEventCandidate] {
+        guard partnerEventNotifier.enabled else { return [] }
+        // A new diary has no baseline and can arrive with its whole history.
+        return result.partnerEventCandidates.compactMap { record in
+            guard case let .event(event, origin) = record,
+                  babies.contains(where: { $0.id == event.babyID }) else { return nil }
+            return PartnerEventCandidate(event: event, origin: origin ?? eventOrigins[event.id],
+                                         previous: eventsByID[event.id])
+        }
+    }
+
+    private func partnerEventChanges(_ candidates: [PartnerEventCandidate]) -> [PartnerEventChange] {
+        guard !candidates.isEmpty else { return [] }
+        let catalog = Dictionary(uniqueKeysWithValues: babies.map { ($0.id, $0) })
+        var checkedDiaries: Set<UUID> = []
+        var families: [UUID: FamilySnapshot] = [:]
+        return candidates.compactMap { candidate in
+            let event = candidate.event
+            guard !revokedDiaryIDs.contains(event.babyID), let diary = catalog[event.babyID] else { return nil }
+            if checkedDiaries.insert(diary.id).inserted {
+                families[diary.id] = try? persistence.familySnapshot(babyID: diary.id)
+            }
+            return PartnerEventChange.detect(
+                previous: candidate.previous, event: event, origin: candidate.origin,
+                family: families[diary.id], profiles: diary.parentProfiles
+            )
+        }
     }
 
     private func reduce(_ upserts: [DiaryRecord], removing: Set<DiaryRecord.Key>, bulk: Bool) -> Set<String> {
@@ -879,6 +924,11 @@ final class AppStore {
     private func publishOutputs(forceReminder: Bool = false) {
         guard !diaryRemovalInProgress else { return }
         Self.diaryLog.debug("Publishing diary outputs")
+        let partnerChanges = pendingPartnerEvents.filter {
+            !revokedDiaryIDs.contains($0.event.babyID) && eventsByID[$0.event.id] != nil
+        }
+        pendingPartnerEvents.removeAll()
+        partnerEventNotifier.publish(partnerChanges)
         activityCoordinator?.reconcile(events: Array(eventsByID.values), babies: visibleBabies,
                                        allowStart: allowsActivityStart())
         refreshWidgetSnapshot()

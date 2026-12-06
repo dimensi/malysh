@@ -103,6 +103,10 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         willPresent notification: UNNotification,
         withCompletionHandler completionHandler: @escaping @Sendable (UNNotificationPresentationOptions) -> Void
     ) {
+        if PartnerEventNotification.route(from: notification.request) != nil {
+            completionHandler([.banner, .list, .sound])
+            return
+        }
         let payload = Self.reminderPayload(notification.request)
         Task { @MainActor in
             guard let payload, await CareActivityRuntime.shared.acceptFeedingReminderDelivery(
@@ -121,10 +125,15 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         withCompletionHandler completionHandler: @escaping @Sendable () -> Void
     ) {
         let payload = Self.reminderPayload(response.notification.request)
+        let partnerRoute = PartnerEventNotification.route(from: response.notification.request)
         let action = response.actionIdentifier
         Task { @MainActor in
             // iOS can update scene restoration as part of this completion.
             defer { completionHandler() }
+            if let partnerRoute, action == UNNotificationDefaultActionIdentifier {
+                await CareActivityRuntime.shared.openPartnerEvent(partnerRoute)
+                return
+            }
             guard let (token, babyID) = payload else { return }
             switch action {
             case FeedingReminderNotification.snoozeActionID:
