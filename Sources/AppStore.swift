@@ -1420,7 +1420,8 @@ final class AppStore {
               try persistence.event(id: commandID, babyID: babyID) == nil
         else {
             // The diary commit may have succeeded even if the previous cache write failed.
-            refreshWidgetSnapshot()
+            // Republish outputs so a cold retry can reconcile ActivityKit with starts enabled.
+            publishOutputsNow()
             return
         }
         let kind: EventKind = switch action {
@@ -1433,7 +1434,9 @@ final class AppStore {
            try persistence.events(babyID: babyID).contains(where: { $0.kind == kind && $0.end == nil })
         {
             UserDefaults.standard.set(Array(([commandID.uuidString] + receipts).prefix(512)), forKey: receiptKey)
-            refreshWidgetSnapshot()
+            // A stale duplicate is still a committed command for this baby; reconcile outputs
+            // so ActivityKit can see the persisted active timer.
+            publishOutputsNow()
             return
         }
         let event = CareEvent(id: commandID, babyID: babyID, kind: kind, start: date,

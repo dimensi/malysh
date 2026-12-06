@@ -221,6 +221,25 @@ final class CareActivityActionTests: XCTestCase {
         try detach(writable)
     }
 
+    // H/W: A receipt replay after a cold start must reconcile outputs, not only the widget cache.
+    func testWidgetReceiptReconcilesActivityOutputs() async throws {
+        let coordinator = RecordingCareCoordinator()
+        let store = AppStore(persistence: Persistence(inMemory: true), activityCoordinator: coordinator)
+        await store.load()
+        try store.createFirstDiary(name: "Малыш", birthDate: nil)
+        let babyID = try XCTUnwrap(store.baby?.id)
+        store.allowsActivityStart = { true }
+        let command = UUID()
+        try store.recordWidgetAction(.startSleep, babyID: babyID, commandID: command)
+        let callsAfterCommit = coordinator.calls
+        XCTAssertGreaterThan(callsAfterCommit, 0)
+
+        try store.recordWidgetAction(.startSleep, babyID: babyID, commandID: command)
+        XCTAssertGreaterThan(coordinator.calls, callsAfterCommit)
+        XCTAssertTrue(coordinator.allowStart)
+        XCTAssertEqual(try store.persistence.events(babyID: babyID).map(\.id), [command])
+    }
+
     func testWidgetStartsRejectSecondActiveTimerAndWrongDiary() async throws {
         let store = AppStore(persistence: Persistence(inMemory: true))
         await store.load()
