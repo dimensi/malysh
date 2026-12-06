@@ -79,6 +79,36 @@ final class DiaryPDFReportTests: XCTestCase {
         XCTAssertEqual(entries, [[first, second], [], [active, futureEnd]])
     }
 
+    func testReportStartsAtConfirmedBirthdayInReportTimeZone() throws {
+        let birthCalendar = try calendar(in: "Pacific/Auckland")
+        let calendar = try calendar(in: "America/Los_Angeles")
+        let birthDate = try date(4, 2, in: birthCalendar)
+        var baby = Baby(name: "Малыш", birthDate: birthDate, birthDateConfirmed: true)
+        baby.birthDay = CivilDay(date: birthDate, timeZone: birthCalendar.timeZone)
+        let requestedStart = try date(1, 0, in: calendar)
+        let generatedAt = try date(6, 12, in: calendar)
+        let events = try [
+            CareEvent(babyID: baby.id, kind: .bottle, start: date(3, 8, in: calendar), volumeML: 90),
+            CareEvent(babyID: baby.id, kind: .bottle, start: date(4, 8, in: calendar), volumeML: 30),
+        ]
+        let snapshot = DiarySnapshot(baby: baby, events: events, measurements: [])
+        let report = try DiaryPDFReport(snapshot: snapshot, startDate: requestedStart, endDate: generatedAt,
+                                        generatedAt: generatedAt, calendar: calendar)
+
+        XCTAssertEqual(report.startDate, try date(4, 0, in: calendar))
+        XCTAssertEqual(report.days.map(\.date), try [4, 5, 6].map { try date($0, 0, in: calendar) })
+        XCTAssertEqual(report.days.map(\.bottleFeeds), [1, nil, nil])
+        XCTAssertEqual(report.pastDayCount, 2)
+        XCTAssertEqual(report.formulaML, 30)
+
+        let dayBeforeBirth = try date(3, 0, in: calendar)
+        XCTAssertThrowsError(try DiaryPDFReport(snapshot: snapshot, startDate: requestedStart, endDate: dayBeforeBirth,
+                                                generatedAt: generatedAt, calendar: calendar))
+        { error in
+            XCTAssertEqual(error as? DiaryPDFReport.PeriodError, .beforeBirth)
+        }
+    }
+
     func testMeasurementsUseLatestAtPeriodEndAndDeltaOnlyWithinPeriod() throws {
         let calendar = try calendar(in: "UTC")
         let birthday = try date(1, 12, in: calendar)

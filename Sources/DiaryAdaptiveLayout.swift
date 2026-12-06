@@ -28,7 +28,6 @@ struct DiaryPanes<Primary: View, Detail: View>: View {
                 .accessibilityElement(children: .contain)
                 .accessibilitySortPriority(1)
             if isExpanded {
-                Divider().accessibilityHidden(true)
                 detail()
                     .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                     .accessibilityElement(children: .contain)

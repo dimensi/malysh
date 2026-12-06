@@ -19,6 +19,16 @@ struct ChildProfileView: View {
         overview
             .navigationTitle("Малыш")
             .navigationDestination(for: Destination.self, destination: destination)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    if store.baby != nil {
+                        NavigationLink(value: Destination.edit) {
+                            Label("Редактировать профиль", systemImage: "pencil")
+                        }
+                        .accessibilityIdentifier("child.profile.edit")
+                    }
+                }
+            }
     }
 
     @ViewBuilder
@@ -52,7 +62,6 @@ struct ChildProfileView: View {
                             VStack(alignment: .leading, spacing: AppDesign.Spacing.section) {
                                 measurements(babyID: baby.id)
                                 if isExpanded {
-                                    Divider()
                                     reportLink(babyID: baby.id)
                                 }
                             }
@@ -130,15 +139,6 @@ struct ChildProfileView: View {
                     .foregroundStyle(.secondary)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            NavigationLink(value: Destination.edit) {
-                Image(systemName: "pencil")
-                    .font(.body)
-                    .frame(width: AppDesign.Metrics.minimumTouch, height: AppDesign.Metrics.minimumTouch)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Редактировать профиль")
-            .accessibilityIdentifier("child.profile.edit")
         }
     }
 
@@ -478,14 +478,6 @@ private struct MeasurementHistoryView: View {
                     }
                 }
             }
-            .toolbar {
-                if !isExpanded {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button(action: addMeasurement) { Image(systemName: "plus") }
-                            .accessibilityLabel("Добавить измерение").accessibilityIdentifier("measurement.add")
-                    }
-                }
-            }
         }
         .safeAreaInset(edge: .top, spacing: 0) {
             typeSelector
@@ -495,6 +487,13 @@ private struct MeasurementHistoryView: View {
                 .background(AppDesign.Palette.groupedBackground)
         }
         .navigationTitle(type.label)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button(action: addMeasurement) { Image(systemName: "plus") }
+                    .accessibilityLabel("Добавить измерение")
+                    .accessibilityIdentifier("measurement.add")
+            }
+        }
         .onChange(of: records.map(\.id)) { _, ids in
             if let selectedID = selectedIDs[type], !ids.contains(selectedID) {
                 selectedIDs[type] = nil
@@ -528,11 +527,6 @@ private struct MeasurementHistoryView: View {
 
     private func history(_ records: [ChildMeasurement], selectedID: UUID?, isExpanded: Bool) -> some View {
         List {
-            if isExpanded {
-                Button("Добавить измерение", systemImage: "plus", action: addMeasurement)
-                    .frame(minHeight: AppDesign.Metrics.minimumTouch)
-                    .accessibilityIdentifier("measurement.add")
-            }
             if records.isEmpty {
                 ContentUnavailableView(
                     "Пока нет измерений",

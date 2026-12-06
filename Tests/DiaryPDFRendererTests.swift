@@ -52,8 +52,8 @@ final class DiaryPDFRendererTests: XCTestCase {
         let summary = try XCTUnwrap(brief.string)
         XCTAssertGreaterThan(brief.pageCount, 1)
         XCTAssertTrue(summary.contains("Записи по дням · продолжение"))
-        XCTAssertTrue(summary.contains("23 сентября — 7 ноября 2026"))
-        XCTAssertTrue(summary.contains("Записи за 1 из 45 дней"))
+        XCTAssertTrue(summary.contains("12 октября — 7 ноября 2026"))
+        XCTAssertTrue(summary.contains("Записи за 1 из 26 дней"))
         XCTAssertEqual(detailed.page(at: brief.pageCount - 1)?.string, brief.page(at: brief.pageCount - 1)?.string)
 
         let text = try XCTUnwrap(detailed.string)
@@ -89,7 +89,10 @@ final class DiaryPDFRendererTests: XCTestCase {
             first = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 11, day: 1)))
             today = try XCTUnwrap(calendar.date(byAdding: .day, value: 6, to: first))
             generated = today.addingTimeInterval(13 * 3600 + 20 * 60)
-            baby = Baby(name: name, birthDate: first.addingTimeInterval(-20 * 86400), birthDateConfirmed: true)
+            let birthDate = try XCTUnwrap(calendar.date(byAdding: .day, value: -20, to: first))
+            var baby = Baby(name: name, birthDate: birthDate, birthDateConfirmed: true)
+            baby.birthDay = CivilDay(date: birthDate, timeZone: calendar.timeZone)
+            self.baby = baby
         }
 
         func report(start: Date, end: Date, note: String = "Секретная заметка о кормлении") throws -> DiaryPDFReport {
