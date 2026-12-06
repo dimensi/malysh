@@ -2,6 +2,10 @@
 
 Если доступен локальный `~/.codex/RTK.md`, прочитайте его и соблюдайте его правила.
 
+## Архитектура состояния
+
+Перед изменением `Persistence`, `AppStore`, `DiaryReader`, `CareActivityRuntime`, Watch- или Widget-путей прочитайте [Documentation/Architecture.md](Documentation/Architecture.md). Ключевые правила: MainActor не читает и не декодирует дневник; после обычного save/import/export нет полного `reload()`; история, bootstrap и системные снимки выполняются в фоне; виджет, Watch, ActivityKit и напоминания обновляются через `DiaryOutputCoordinator`. Не возвращайте полный `reload()` «для надёжности» и не оборачивайте его в `Task.detached`.
+
 ## Матрица тестов
 
 - Перед добавлением или изменением тестов прочитайте [Documentation/TestMatrix.md](Documentation/TestMatrix.md). Это действующий перечень рисков, уровней проверки и условий запуска; старые отчёты Validation описывают прошлые прогоны, а не обязательный состав набора.

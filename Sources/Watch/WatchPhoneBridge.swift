@@ -54,6 +54,7 @@ final class WatchPhoneBridge: NSObject, WCSessionDelegate {
     private func handle(operation data: Data?, refresh: Bool) async -> [String: Any] {
         await runtime.ensureReady(checkCloudAccount: false)
         do {
+            try await runtime.store.refresh()
             if let data {
                 let operation = try JSONDecoder().decode(WatchOperation.self, from: data)
                 let receipt = try sync.receive(operation)

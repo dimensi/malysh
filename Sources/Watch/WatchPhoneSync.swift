@@ -31,6 +31,12 @@ final class WatchPhoneSync {
     }
 
     func snapshot(refresh: Bool = false) throws -> WatchSnapshot {
+        try snapshot(refresh: refresh, rejectedDiary: nil)
+    }
+
+    private func snapshot(refresh: Bool = false, rejectedDiary: (id: UUID, events: [CareEvent]?)?) throws
+        -> WatchSnapshot
+    {
         try checkReady()
         var resolving: [UUID] = []
         let diaries = try store.visibleBabies.compactMap { baby -> WatchDiary? in
@@ -45,8 +51,13 @@ final class WatchPhoneSync {
                 break
             }
             let canWrite = access == .readWrite
-            var diary = try WatchDiary(id: baby.id, name: baby.name, canWrite: canWrite,
-                                       events: store.persistence.events(babyID: baby.id))
+            let freshEvents: [CareEvent]? = if let rejectedDiary, rejectedDiary.id == baby.id {
+                rejectedDiary.events ?? (try? store.persistence.events(babyID: baby.id))
+            } else {
+                nil
+            }
+            let events = freshEvents ?? store.projectedEvents(babyID: baby.id)
+            var diary = WatchDiary(id: baby.id, name: baby.name, canWrite: canWrite, events: events)
             var included = Set<UUID>()
             diary.events = [
                 diary.latestFeeding,
@@ -106,15 +117,16 @@ final class WatchPhoneSync {
         try checkReady()
         let url = directory.appending(path: operation.id.uuidString)
         let outcome: Outcome
+        var rejectedEvents: [CareEvent]?
         if let saved = try read(Outcome.self, from: url) {
             outcome = saved
         } else {
             let author = "Malysh.watch.\(operation.id.uuidString)"
             do {
                 if try !hasCommitted(author: author) {
-                    try apply(operation, author: author)
+                    rejectedEvents = try apply(operation, author: author)
                 }
-                outcome = Outcome(rejection: nil)
+                outcome = Outcome(rejection: rejectedEvents == nil ? nil : .timerChanged)
             } catch let rejection as WatchRejection {
                 outcome = Outcome(rejection: rejection)
             }
@@ -122,11 +134,13 @@ final class WatchPhoneSync {
             // A saved outcome survives deletion, store purges and later timer transitions.
             try write(outcome, to: url)
         }
-        return try WatchReceipt(operationID: operation.id, rejection: outcome.rejection, snapshot: snapshot())
+        let rejectedDiary = outcome.rejection == .timerChanged ? (operation.babyID, rejectedEvents) : nil
+        return try WatchReceipt(operationID: operation.id, rejection: outcome.rejection,
+                                snapshot: snapshot(rejectedDiary: rejectedDiary))
     }
 
-    private func apply(_ operation: WatchOperation, author: String) throws {
-        try store.reload()
+    /// Returns the authoritative events only when the timer no longer matches the command.
+    private func apply(_ operation: WatchOperation, author: String) throws -> [CareEvent]? {
         guard store.visibleBabies.contains(where: { $0.id == operation.babyID }) else {
             throw WatchRejection.diaryUnavailable
         }
@@ -140,14 +154,20 @@ final class WatchPhoneSync {
         }
         let events = try store.persistence.events(babyID: operation.babyID)
         if operation.action.createsEvent, events.contains(where: { $0.id == operation.id }) {
-            return
+            return nil
         }
         // Small clock discrepancies resolve on retry without rewriting recorded times.
         if operation.date > Date(), operation.date.timeIntervalSinceNow < 60 {
             throw Retry.clockSkew
         }
-        let event = try operation.applying(to: events)
+        let event: CareEvent
+        do {
+            event = try operation.applying(to: events)
+        } catch WatchRejection.timerChanged {
+            return events
+        }
         try store.save(event, transactionAuthor: author)
+        return nil
     }
 
     private func hasCommitted(author: String) throws -> Bool {

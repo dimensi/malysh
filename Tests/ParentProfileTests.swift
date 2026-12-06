@@ -29,8 +29,8 @@ final class ParentProfileTests: XCTestCase {
         // Simulate CloudKit replacing the entire JSON attribute with the other offline edit.
         try importPayload(motherEdit, into: first)
         try importPayload(fatherEdit, into: second)
-        let repairedFirst = try XCTUnwrap(first.babies().first)
-        let repairedSecond = try XCTUnwrap(second.babies().first)
+        let repairedFirst = try first.reconcileParentProfiles(motherEdit)
+        let repairedSecond = try second.reconcileParentProfiles(fatherEdit)
         XCTAssertEqual(repairedFirst, repairedSecond)
         XCTAssertEqual(repairedFirst.parentProfiles.count, 2)
         try importPayload(repairedFirst, into: second)
@@ -59,6 +59,7 @@ final class ParentProfileTests: XCTestCase {
         }
         let reopened = Persistence(directory: directory)
         try await reopened.load()
+        XCTAssertEqual(try reopened.reconcileParentProfiles(baby), baby)
         XCTAssertEqual(try reopened.babies(), [baby])
         let object = try XCTUnwrap(reopened.babyObject(id: baby.id))
         let repairedData = try XCTUnwrap(object.value(forKey: "payload") as? Data)

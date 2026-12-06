@@ -243,7 +243,7 @@ final class PhotoWorkflowTests: XCTestCase {
         XCTAssertNil(gallery.errorMessage)
         XCTAssertEqual(writer.calls, 1)
 
-        try persistence.switchCloud(to: false)
+        try await persistence.switchCloud(to: false)
         let secondImage = image(color: .blue)
         await gallery.importPhoto(data: secondImage, assetIdentifier: nil, babyID: baby.id, capturedAt: Date())
         XCTAssertEqual(gallery.errorMessage, PhotoFailure.sharedDiaryUnavailable.localizedDescription)
@@ -257,7 +257,7 @@ final class PhotoWorkflowTests: XCTestCase {
         XCTAssertEqual(try gallery.photos(babyID: baby.id), photos)
         XCTAssertEqual(writer.calls, 1)
 
-        try persistence.switchCloud(to: true)
+        try await persistence.switchCloud(to: true)
         let reopened = PhotoGalleryStore(persistence: persistence, library: writer, directory: photoDirectory)
         await reopened.retryPending()
         await reopened.retryPending()

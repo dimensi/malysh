@@ -61,14 +61,17 @@ final class WidgetSnapshotTests: XCTestCase {
         let store = AppStore(persistence: Persistence(inMemory: true), widgetSnapshotStore: cache)
         await store.load()
         try store.createFirstDiary(name: "Малыш", birthDate: nil)
-        store.start(.breast)
+        await store.start(.breast)
         let event = try XCTUnwrap(store.active.first)
+        await store.flushWidgetSnapshot()
         XCTAssertEqual(try cache.read()?.activeEvents.first?.id, event.id)
         try store.persistence.deleteEvent(id: event.id)
         XCTAssertThrowsError(try store.finish(eventID: event.id, babyID: event.babyID))
+        await store.flushWidgetSnapshot()
         XCTAssertTrue(try XCTUnwrap(cache.read()).activeEvents.isEmpty)
         let command = UUID()
         try store.recordWidgetAction(.wetDiaper, babyID: event.babyID, commandID: command)
+        await store.flushWidgetSnapshot()
         XCTAssertEqual(try cache.read()?.events.map(\.id), [command])
     }
 
@@ -80,6 +83,47 @@ final class WidgetSnapshotTests: XCTestCase {
 
     private func date(_ value: String) -> Date {
         ISO8601DateFormatter().date(from: value)!
+    }
+
+    // H/W: A durable receipt must not prevent a retry of the failed cache write.
+    @MainActor
+    func testWidgetReceiptReplayRetriesSnapshotPublication() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try Data().write(to: directory)
+        let snapshotStore = WidgetSnapshotStore(directory: directory)
+        let persistence = Persistence(inMemory: true)
+        let runtime = CareActivityRuntime(persistence: persistence, widgetSnapshotStore: snapshotStore)
+        await runtime.ensureReady(checkCloudAccount: false)
+        try runtime.store.createFirstDiary(name: "Малыш", birthDate: nil)
+        let babyID = try XCTUnwrap(runtime.store.selectedID)
+        let command = UUID()
+        try await runtime.recordWidgetAction(.wetDiaper, babyID: babyID, commandID: command)
+        XCTAssertEqual(try persistence.events(babyID: babyID).map(\.id), [command])
+        XCTAssertNil(try snapshotStore.read())
+
+        try FileManager.default.removeItem(at: directory)
+        try await runtime.recordWidgetAction(.wetDiaper, babyID: babyID, commandID: command)
+        let snapshot = try XCTUnwrap(snapshotStore.read())
+        XCTAssertEqual(snapshot.events.map(\.id), [command])
+        XCTAssertEqual(try persistence.events(babyID: babyID).map(\.id), [command])
+    }
+
+    // H/W: A remote timer committed after refresh must not be duplicated or changed by a stale start.
+    @MainActor
+    func testWidgetRejectsTimerCommittedAfterRefresh() async throws {
+        let persistence = Persistence(inMemory: true)
+        let store = AppStore(persistence: persistence)
+        await store.load(checkCloudAccount: false)
+        try store.createFirstDiary(name: "Малыш", birthDate: nil)
+        let babyID = try XCTUnwrap(store.selectedID)
+        try await store.refresh()
+
+        let remote = CareEvent(babyID: babyID, kind: .breast, side: .left)
+        try persistence.saveEvent(remote)
+        XCTAssertTrue(store.active.isEmpty)
+        try store.recordWidgetAction(.startBreastRight, babyID: babyID, commandID: UUID())
+        XCTAssertEqual(try persistence.events(babyID: babyID), [remote])
     }
 
     func testCompletedEventsOnlyAndPrivateFieldsAreNotSerialized() throws {
@@ -123,6 +167,7 @@ final class WidgetSnapshotTests: XCTestCase {
         let start = Date().addingTimeInterval(-600)
         let feed = CareEvent(babyID: baby.id, kind: .bottle, start: start, end: start, volumeML: 110)
         try store.save(feed)
+        await store.flushWidgetSnapshot()
         XCTAssertTrue(FileManager.default
             .fileExists(atPath: database.appendingPathComponent("Malysh-private.sqlite").path))
         original.container.viewContext.reset()
@@ -134,6 +179,7 @@ final class WidgetSnapshotTests: XCTestCase {
         let reopened = Persistence(directory: database, cloudEnabled: false)
         let relaunched = AppStore(persistence: reopened, widgetSnapshotStore: cache)
         await relaunched.load()
+        await relaunched.flushWidgetSnapshot()
         XCTAssertTrue(relaunched.ready)
         XCTAssertFalse(reopened.cloudEnabled)
         XCTAssertEqual(relaunched.baby?.id, baby.id)
@@ -153,18 +199,26 @@ final class WidgetSnapshotTests: XCTestCase {
         await store.load()
         try store.createFirstDiary(name: "Малыш", birthDate: nil)
         let baby = try XCTUnwrap(store.baby)
+        await store.flushWidgetSnapshot()
         XCTAssertEqual(try cache.read()?.babyID, baby.id)
         let other = Baby(name: "Другой")
         try persistence.saveBaby(other)
         let event = CareEvent(babyID: other.id, kind: .diaper, start: Date().addingTimeInterval(-60), end: Date())
         try persistence.saveEvent(event)
-        try store.reload()
+        try await store.refresh()
+        store.publishOutputsNow()
         store.select(other.id)
+        await store.flushWidgetSnapshot()
         XCTAssertEqual(try cache.read()?.babyID, other.id)
         XCTAssertEqual(try cache.read()?.events.map(\.id), [event.id])
+        let published = try XCTUnwrap(cache.read())
+        store.publishOutputsNow()
+        await store.flushWidgetSnapshot()
+        XCTAssertEqual(try cache.read(), published)
 
         let relaunched = AppStore(persistence: persistence, widgetSnapshotStore: cache)
         await relaunched.load()
+        await relaunched.flushWidgetSnapshot()
         XCTAssertEqual(relaunched.selectedID, other.id)
         XCTAssertEqual(try cache.read()?.babyID, other.id)
     }

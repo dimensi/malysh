@@ -22,7 +22,7 @@ final class AppStoreTests: XCTestCase {
             let store = AppStore(persistence: persistence)
             XCTAssertEqual(store.launchState, .loading)
             await store.load()
-            try store.reload()
+            try await store.refresh()
             XCTAssertEqual(store.launchState, .welcome)
             XCTAssertTrue(try persistence.babies().isEmpty)
             XCTAssertThrowsError(try store.createFirstDiary(name: "", birthDate: today.addingTimeInterval(172_800)))
@@ -52,7 +52,7 @@ final class AppStoreTests: XCTestCase {
         let persistence = Persistence(inMemory: true)
         let store = AppStore(persistence: persistence)
         await store.load()
-        try store.reload()
+        try await store.refresh()
         XCTAssertNil(store.baby)
         XCTAssertThrowsError(try store.recordWidgetAction(.wetDiaper, babyID: UUID(), commandID: UUID()))
         XCTAssertTrue(try persistence.babies().isEmpty)
@@ -60,7 +60,7 @@ final class AppStoreTests: XCTestCase {
         // Simulate delayed rows in the shared Core Data store; no CloudKit call.
         let shared = Baby(name: "Семейный малыш")
         try insertSharedBaby(shared, persistence: persistence)
-        try store.reload()
+        try await store.refresh()
         XCTAssertEqual(store.launchState, .diary)
         XCTAssertTrue(store.isSharedDiary)
         XCTAssertEqual(store.baby?.id, shared.id)
@@ -88,12 +88,15 @@ final class AppStoreTests: XCTestCase {
         try persistence.savePhoto(photo, imageData: Data([1]), thumbnailData: Data([2]))
         let measurement = ChildMeasurement(babyID: named.id, type: .weight, measuredAt: Date(), value: 4)
         try persistence.saveMeasurement(measurement)
-        try store.reload()
+        try await store.refresh()
         store.select(named.id)
+        // U: detail and editor lookups must not resolve an event from another diary.
+        XCTAssertNil(store.selectedEvent(id: event.id))
 
         try await store.removeDiaries(.one(named.id, invited: false))
         XCTAssertEqual(store.selectedID, starter.id)
         XCTAssertEqual(store.events.map(\.id), [event.id])
+        XCTAssertEqual(store.selectedEvent(id: event.id), store.events.first)
         XCTAssertNil(try persistence.photoData(id: photo.id))
         XCTAssertTrue(try persistence.measurements(babyID: named.id).isEmpty)
 
@@ -133,7 +136,7 @@ final class AppStoreTests: XCTestCase {
         try insertSharedBaby(invited, persistence: persistence)
         let event = CareEvent(babyID: invited.id, kind: .diaper, end: Date(), diaperType: .wet)
         try persistence.saveEvent(event)
-        try store.reload()
+        try await store.refresh()
 
         for removal in [AppStore.DiaryRemoval.one(invited.id, invited: false), .one(invited.id, invited: true), .all] {
             do {
@@ -163,7 +166,7 @@ final class AppStoreTests: XCTestCase {
         try persistence.saveBaby(namedLocal)
         let shared = Baby(name: "Семейный малыш")
         try insertSharedBaby(shared, persistence: persistence)
-        try store.reload()
+        try await store.refresh()
         XCTAssertEqual(Set(store.visibleBabies.map(\.id)), [namedLocal.id, shared.id])
         XCTAssertEqual(Set(store.redundantBabies.map(\.id)), [local.id, emptyLegacy.id])
         XCTAssertEqual(try persistence.events(babyID: local.id), originalEvents)
@@ -183,7 +186,7 @@ final class AppStoreTests: XCTestCase {
         let object = try XCTUnwrap(persistence.babyObject(id: shared.id))
         persistence.container.viewContext.delete(object)
         try persistence.container.viewContext.save()
-        try relaunched.reload()
+        try await relaunched.refresh()
         XCTAssertTrue(relaunched.redundantBabies.isEmpty)
         XCTAssertEqual(Set(relaunched.visibleBabies.map(\.id)), [local.id, emptyLegacy.id, namedLocal.id])
         XCTAssertEqual(try persistence.events(babyID: local.id), originalEvents)
@@ -206,21 +209,21 @@ final class AppStoreTests: XCTestCase {
         try insertSharedBaby(shared, persistence: persistence)
         let sharedEvent = CareEvent(babyID: shared.id, kind: .diaper)
         try persistence.saveEvent(sharedEvent)
-        try store.reload()
+        try await store.refresh()
         XCTAssertEqual(store.redundantBabies, [redundant])
-        XCTAssertEqual(try store.redundantEventCount, 1)
+        XCTAssertEqual(store.redundantEventCount, 1)
         XCTAssertEqual(try persistence.events(babyID: redundant.id).count, 1)
 
-        try store.removeRedundantDiaries()
+        try await store.removeRedundantDiaries()
 
         XCTAssertTrue(store.redundantBabies.isEmpty)
-        XCTAssertEqual(try store.redundantEventCount, 0)
+        XCTAssertEqual(store.redundantEventCount, 0)
         XCTAssertNil(try persistence.babyObject(id: redundant.id))
         XCTAssertTrue(try persistence.events(babyID: redundant.id).isEmpty)
         XCTAssertEqual(try persistence.events(babyID: shared.id), [sharedEvent])
         XCTAssertEqual(try persistence.events(babyID: named.id), [namedEvent])
         XCTAssertEqual(try Set(persistence.babies().map(\.id)), [shared.id, named.id])
-        try store.removeRedundantDiaries()
+        try await store.removeRedundantDiaries()
         XCTAssertEqual(try persistence.events(babyID: shared.id), [sharedEvent])
     }
 
@@ -243,7 +246,7 @@ final class AppStoreTests: XCTestCase {
                 try store.saveFamilyProfile(babyID: starter.id, memberID: "owner", name: "Никита", role: .father)
             }
             try insertSharedBaby(Baby(name: "Общий"), persistence: persistence)
-            try store.reload()
+            try await store.refresh()
             XCTAssertNotNil(try persistence.babyObject(id: starter.id))
             XCTAssertTrue(store.visibleBabies.contains { $0.id == starter.id })
             XCTAssertTrue(store.redundantBabies.isEmpty)
@@ -331,16 +334,18 @@ final class AppStoreTests: XCTestCase {
         let store = AppStore(persistence: persistence)
         await store.load()
         try store.createFirstDiary(name: "Малыш", birthDate: nil)
-        store.start(.sleep)
-        let sleep = try XCTUnwrap(store.active.first)
-        store.start(.sleep)
+        let babyID = try XCTUnwrap(store.selectedID)
+        let sleep = CareEvent(babyID: babyID, kind: .sleep)
+        // Simulate a commit whose notification is still in the debounce window.
+        try persistence.saveEvent(sleep)
+        await store.start(.sleep)
         XCTAssertEqual(store.events.count, 1)
         XCTAssertNotNil(store.errorMessage)
         store.finish(sleep)
         XCTAssertTrue(store.active.isEmpty)
         XCTAssertNotNil(store.events.first?.end)
 
-        store.start(.breast)
+        await store.start(.breast)
         let breast = try XCTUnwrap(store.active.first)
         XCTAssertEqual(breast.side, .left)
         store.switchSide(breast)
@@ -349,8 +354,88 @@ final class AppStoreTests: XCTestCase {
         XCTAssertEqual(switched.side, .right)
         store.finish(switched)
         XCTAssertTrue(store.active.isEmpty)
-        try store.reload()
+        try await store.refresh()
         XCTAssertEqual(store.events.count, 2)
         XCTAssertTrue(store.events.allSatisfy { $0.end != nil })
+
+        // H: A corrupt row in another diary must not prevent starting this diary's timer.
+        let other = Baby(name: "Другой дневник")
+        try persistence.saveBaby(other)
+        let unrelated = CareEvent(babyID: other.id, kind: .sleep)
+        try persistence.saveEvent(unrelated)
+        let request = NSFetchRequest<NSManagedObject>(entityName: "EventRecord")
+        request.predicate = NSPredicate(format: "id == %@", unrelated.id as NSUUID)
+        let context = persistence.container.viewContext
+        let row = try XCTUnwrap(context.fetch(request).first)
+        row.setValue(Data("not JSON".utf8), forKey: "payload")
+        try context.save()
+
+        store.errorMessage = nil
+        await store.start(.sleep)
+        XCTAssertNotNil(store.readFailure)
+        XCTAssertNil(store.errorMessage)
+        XCTAssertEqual(try persistence.events(babyID: babyID).filter { $0.end == nil }.map(\.kind), [.sleep])
     }
+
+    // H: Large deltas preserve sorted indexes; a subsequent small date edit
+    // deletes the old section and moves the event without replacing the projection.
+    func testBulkEventsAndIncrementalDayMove() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let persistence = Persistence(directory: directory)
+        let store = AppStore(persistence: persistence)
+        await store.load()
+        try store.createFirstDiary(name: "Малыш", birthDate: nil)
+        let babyID = try XCTUnwrap(store.selectedID)
+        let calendar = Calendar.current
+        let day = calendar.startOfDay(for: .now)
+        let previousDay = try XCTUnwrap(calendar.date(byAdding: .day, value: -1, to: day))
+        let inserted = (0 ..< 120).map { index in
+            CareEvent(babyID: babyID, kind: .diaper, start: day.addingTimeInterval(Double(index / 2)))
+        }
+        let moved = CareEvent(babyID: babyID, kind: .sleep, start: previousDay)
+        for event in inserted + [moved] {
+            try persistence.saveEvent(event)
+        }
+        try await store.refresh()
+        let ordered = inserted.sorted {
+            $0.start == $1.start ? $0.id.uuidString < $1.id.uuidString : $0.start > $1.start
+        }
+        XCTAssertEqual(store.events, ordered + [moved])
+        XCTAssertEqual(store.daySections[previousDay], [moved])
+        var updated = moved
+        updated.start = day.addingTimeInterval(120)
+        try persistence.saveEvent(updated)
+        try await store.refresh()
+        XCTAssertNil(store.daySections[previousDay])
+        XCTAssertEqual(store.daySections[day], [updated] + ordered)
+        XCTAssertEqual(store.activeEvents[updated.id], updated)
+    }
+
+    #if DEBUG
+        // H: The read already captured a remote edit when a newer local edit
+        // commits; applying that result must not undo the local write.
+        func testLocalWriteSurvivesInFlightRefresh() async throws {
+            let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: directory) }
+            let persistence = Persistence(directory: directory)
+            let store = AppStore(persistence: persistence)
+            await store.load()
+            try store.createFirstDiary(name: "Малыш", birthDate: nil)
+            var event = try CareEvent(babyID: XCTUnwrap(store.selectedID), kind: .sleep)
+            try store.save(event)
+            try await store.refresh()
+            event.note = "Удалённое изменение"
+            try persistence.saveEvent(event)
+            event.note = "Локальная запись"
+            store.didReadDiary = { [weak store] succeeded in
+                guard succeeded else { return }
+                do { try store?.save(event) } catch { XCTFail("Local save failed: \(error)") }
+            }
+            defer { store.didReadDiary = nil }
+            try await store.refresh()
+            XCTAssertEqual(store.events.first?.note, event.note)
+            XCTAssertEqual(store.events.count, 1)
+        }
+    #endif
 }

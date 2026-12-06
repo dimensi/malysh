@@ -1,0 +1,394 @@
+@preconcurrency import CoreData
+import Foundation
+import OSLog
+
+enum DiaryRecord: Equatable, Sendable {
+    case baby(Baby, shared: Bool)
+    case event(CareEvent, origin: EventOrigin? = nil)
+    case measurement(ChildMeasurement)
+    case photo(BabyPhoto)
+
+    struct Key: Hashable, Sendable {
+        let entity: String
+        let id: UUID
+    }
+
+    struct EventOrigin: Equatable, Sendable {
+        let creator: String?
+        let zoneOwner: String
+    }
+
+    var key: Key {
+        switch self {
+        case let .baby(value, _): Key(entity: "BabyRecord", id: value.id)
+        case let .event(value, _): Key(entity: "EventRecord", id: value.id)
+        case let .measurement(value): Key(entity: "MeasurementRecord", id: value.id)
+        case let .photo(value): Key(entity: "PhotoRecord", id: value.id)
+        }
+    }
+}
+
+struct DiaryRead: Sendable {
+    let generation: UUID
+    let revision: Int
+    let replacesProjection: Bool
+    let upserts: [DiaryRecord]
+    let removals: Set<DiaryRecord.Key>
+}
+
+#if DEBUG
+    struct DiaryAuthorRecoveryDiagnostics: Sendable {
+        var idBatches = 0
+        var candidateIDs = 0
+        var recordBatches = 0
+    }
+#endif
+
+actor DiaryReader {
+    private let queue: ReadQueue
+
+    init(container: NSPersistentCloudKitContainer, generation: UUID, cloudEnabled: Bool) {
+        queue = ReadQueue(container: container, generation: generation, cloudEnabled: cloudEnabled)
+    }
+
+    func bootstrap(afterBaseline: (@Sendable () -> Void)? = nil) async throws -> DiaryRead {
+        let queue = queue
+        return try await queue.context.perform {
+            try queue.read(replace: true, changedStores: nil, afterBaseline: afterBaseline)
+        }
+    }
+
+    func drain(changedStores: Set<String>? = nil) async throws -> DiaryRead {
+        let queue = queue
+        return try await queue.context.perform { try queue.read(replace: false, changedStores: changedStores) }
+    }
+
+    func materialize(_ keys: Set<DiaryRecord.Key>) async throws -> [DiaryRecord.Key: DiaryRecord] {
+        let queue = queue
+        return try await queue.context.perform { try queue.materialize(keys) }
+    }
+
+    nonisolated func invalidate() async {
+        let queue = queue
+        await queue.context.perform { queue.invalidated = true }
+    }
+
+    #if DEBUG
+        func decodedRows() async -> Int {
+            let queue = queue
+            return await queue.context.perform { queue.decodedRows }
+        }
+
+        func authorRecoveryLookups() async -> DiaryAuthorRecoveryDiagnostics {
+            let queue = queue
+            return await queue.context.perform { queue.authorRecoveryLookups }
+        }
+    #endif
+}
+
+/// Only the context's private queue accesses mutable reader state. Store invalidation
+/// runs on that same queue before Persistence detaches the old stores.
+private final class ReadQueue: @unchecked Sendable {
+    let context: NSManagedObjectContext
+    let generation: UUID
+    var invalidated = false
+
+    private struct State {
+        var cursors: [String: NSPersistentHistoryToken] = [:]
+        var identities: [NSManagedObjectID: DiaryRecord.Key] = [:]
+        var rows: [DiaryRecord.Key: [NSManagedObjectID: DiaryRecord]] = [:]
+
+        func identity(for key: DiaryRecord.Key) -> NSManagedObjectID? {
+            guard let matches = rows[key] else { return nil }
+            if matches.count == 1 {
+                return matches.keys.first
+            }
+            return matches.keys.min(by: ReadQueue.earlierIdentity)
+        }
+
+        func record(for key: DiaryRecord.Key) -> DiaryRecord? {
+            identity(for: key).flatMap { rows[key]?[$0] }
+        }
+
+        mutating func remove(_ id: NSManagedObjectID) -> DiaryRecord.Key? {
+            guard let key = identities.removeValue(forKey: id) else { return nil }
+            rows[key]?.removeValue(forKey: id)
+            if rows[key]?.isEmpty == true {
+                rows.removeValue(forKey: key)
+            }
+            return key
+        }
+
+        mutating func insert(_ record: DiaryRecord, id: NSManagedObjectID) -> DiaryRecord.Key {
+            let key = record.key
+            identities[id] = key
+            rows[key, default: [:]][id] = record
+            return key
+        }
+    }
+
+    private enum Failure: Error {
+        case resyncRequired
+    }
+
+    private static let log = Logger(subsystem: "dev.dimensi.malysh", category: "DiaryReader")
+    private let entities = ["BabyRecord", "EventRecord", "MeasurementRecord", "PhotoRecord"]
+    private let cloudEnabled: Bool
+    private let canPin: Bool
+    private let container: NSPersistentCloudKitContainer
+    private var state: State?
+    private var revision = 0
+    #if DEBUG
+        private(set) var decodedRows = 0
+        private(set) var authorRecoveryLookups = DiaryAuthorRecoveryDiagnostics()
+    #endif
+
+    init(container: NSPersistentCloudKitContainer, generation: UUID, cloudEnabled: Bool) {
+        context = container.newBackgroundContext()
+        self.container = container
+        self.cloudEnabled = cloudEnabled
+        canPin = container.persistentStoreCoordinator.persistentStores.allSatisfy { !$0.isReadOnly }
+        self.generation = generation
+    }
+
+    func read(replace: Bool, changedStores: Set<String>?, afterBaseline: (@Sendable () -> Void)? = nil) throws
+        -> DiaryRead
+    {
+        guard !invalidated, let coordinator = context.persistentStoreCoordinator,
+              coordinator.persistentStores.count == 2 else { throw Persistence.Failure.missingStore }
+        let stores = coordinator.persistentStores
+        let usesHistory = stores.allSatisfy { $0.type == NSSQLiteStoreType }
+        let previous = state
+        var replacing = replace || previous == nil
+        let start = ContinuousClock.now
+        defer {
+            Self.log.debug("Diary reader replace=\(replacing) duration=\(String(describing: start.duration(to: .now)))")
+        }
+        var next: State
+        let keys: Set<DiaryRecord.Key>
+        defer { context.reset() }
+        if !replacing, usesHistory, let previous {
+            do {
+                (next, keys) = try drain(previous, stores: stores.filter {
+                    changedStores?.contains($0.identifier) ?? true
+                })
+            } catch let error where Self.requiresResync(error) {
+                replacing = true
+                next = try snapshot(stores: stores, usesHistory: usesHistory)
+                keys = Set(next.rows.keys)
+            }
+        } else {
+            next = try snapshot(stores: stores, usesHistory: usesHistory, afterBaseline: afterBaseline)
+            keys = Set(next.rows.keys).union(previous?.rows.keys.map(\.self) ?? [])
+        }
+        recoverEventOrigins(in: &next, keys: keys)
+
+        var upserts: [DiaryRecord] = []
+        var removals: Set<DiaryRecord.Key> = []
+        for key in keys {
+            let value = next.record(for: key)
+            let oldIdentity = previous?.identity(for: key)
+            let changedIdentity = next.identity(for: key) != oldIdentity
+            guard replacing || changedIdentity || value != previous?.record(for: key) else { continue }
+            if !replacing, oldIdentity != nil, changedIdentity {
+                removals.insert(key)
+            }
+            if let value {
+                upserts.append(value)
+            } else if !replacing {
+                removals.insert(key)
+            }
+        }
+        state = next
+        revision += 1
+        return DiaryRead(generation: generation, revision: revision, replacesProjection: replacing,
+                         upserts: upserts, removals: removals)
+    }
+
+    private static func requiresResync(_ error: Error) -> Bool {
+        if case Failure.resyncRequired = error {
+            return true
+        }
+        let nsError = error as NSError
+        return nsError.domain == NSCocoaErrorDomain && nsError.code == NSPersistentHistoryTokenExpiredError
+    }
+
+    private func snapshot(
+        stores: [NSPersistentStore], usesHistory: Bool, afterBaseline: (@Sendable () -> Void)? = nil
+    ) throws -> State {
+        do {
+            return try capture(stores: stores, usesHistory: usesHistory, afterBaseline: afterBaseline)
+        } catch Failure.resyncRequired {
+            // A delete can fall between the baseline token and the pinned snapshot.
+            // Retry with a new baseline; never publish a partly covered snapshot.
+            return try capture(stores: stores, usesHistory: usesHistory)
+        }
+    }
+
+    private func capture(
+        stores: [NSPersistentStore], usesHistory: Bool, afterBaseline: (@Sendable () -> Void)? = nil
+    ) throws -> State {
+        var initial = State()
+        if usesHistory, let coordinator = context.persistentStoreCoordinator {
+            for store in stores {
+                initial.cursors[store.identifier] = coordinator.currentPersistentHistoryToken(fromStores: [store])
+            }
+            try pinCurrent()
+            afterBaseline?()
+        }
+        for entity in entities {
+            for row in try rows(entity: entity) {
+                _ = try initial.insert(decode(row), id: row.objectID)
+            }
+        }
+        return usesHistory ? try drain(initial, stores: stores).0 : initial
+    }
+
+    private func drain(_ previous: State, stores: [NSPersistentStore]) throws -> (State, Set<DiaryRecord.Key>) {
+        context.reset()
+        try context.setQueryGenerationFrom(nil)
+        var changes: [NSManagedObjectID: NSPersistentHistoryChangeType] = [:]
+        var cursors = previous.cursors
+        for store in stores {
+            for transaction in try history(in: store, after: cursors[store.identifier]) {
+                for change in transaction.changes ?? [] {
+                    if let entity = change.changedObjectID.entity.name, entities.contains(entity) {
+                        changes[change.changedObjectID] = change.changeType
+                    }
+                }
+                cursors[store.identifier] = transaction.token
+            }
+        }
+
+        var next = previous
+        next.cursors = cursors
+        guard !changes.isEmpty else { return (next, []) }
+        try pinCurrent()
+        var keys: Set<DiaryRecord.Key> = []
+        for (id, change) in changes {
+            let previousKey = next.remove(id)
+            if let previousKey {
+                keys.insert(previousKey)
+            }
+            if change == .delete {
+                guard previousKey != nil else { throw Failure.resyncRequired }
+            } else {
+                guard let entity = id.entity.name, let row = try rows(entity: entity, id: id).first else {
+                    throw Failure.resyncRequired
+                }
+                try keys.insert(next.insert(decode(row), id: id))
+            }
+        }
+        return (next, keys)
+    }
+
+    private func history(in store: NSPersistentStore, after token: NSPersistentHistoryToken?) throws
+        -> [NSPersistentHistoryTransaction]
+    {
+        let request = NSPersistentHistoryChangeRequest.fetchHistory(after: token)
+        request.affectedStores = [store]
+        request.resultType = .transactionsAndChanges
+        guard let result = try context.execute(request) as? NSPersistentHistoryResult,
+              let transactions = result.result as? [NSPersistentHistoryTransaction]
+        else { throw Failure.resyncRequired }
+        return transactions
+    }
+
+    private func pinCurrent() throws {
+        context.reset()
+        try context.setQueryGenerationFrom(nil)
+        // SQLite opens a write-based tracking connection to pin a generation.
+        if canPin {
+            try context.setQueryGenerationFrom(.current)
+        }
+    }
+
+    private func rows(entity: String, id: NSManagedObjectID? = nil) throws -> [NSManagedObject] {
+        let request = NSFetchRequest<NSManagedObject>(entityName: entity)
+        if let id {
+            request.predicate = NSPredicate(format: "SELF == %@", id)
+        }
+        return try context.fetch(request)
+    }
+
+    private static func earlierIdentity(_ lhs: NSManagedObjectID, _ rhs: NSManagedObjectID) -> Bool {
+        lhs.uriRepresentation().absoluteString < rhs.uriRepresentation().absoluteString
+    }
+
+    func materialize(_ keys: Set<DiaryRecord.Key>) throws -> [DiaryRecord.Key: DiaryRecord] {
+        guard !invalidated else { throw Persistence.Failure.missingStore }
+        context.reset()
+        try context.setQueryGenerationFrom(nil)
+        defer { context.reset() }
+        var latest = State()
+        for key in keys {
+            let request = NSFetchRequest<NSManagedObject>(entityName: key.entity)
+            request.predicate = NSPredicate(format: "id == %@", key.id as NSUUID)
+            if let row = try context.fetch(request).min(by: { Self.earlierIdentity($0.objectID, $1.objectID) }) {
+                _ = try latest.insert(decode(row), id: row.objectID)
+            }
+        }
+        recoverEventOrigins(in: &latest, keys: keys, fallbackBabies: state)
+        return latest.rows.compactMapValues { $0.values.first }
+    }
+
+    private func recoverEventOrigins(
+        in next: inout State, keys: Set<DiaryRecord.Key>, fallbackBabies: State? = nil
+    ) {
+        guard cloudEnabled else { return }
+
+        var candidates: [NSManagedObjectID: (DiaryRecord.Key, CareEvent)] = [:]
+        for key in keys where key.entity == "EventRecord" {
+            for (id, record) in next.rows[key] ?? [:] {
+                guard case let .event(event, nil) = record, event.createdBy == nil else { continue }
+                let babyKey = DiaryRecord.Key(entity: "BabyRecord", id: event.babyID)
+                let babyRecord = next.record(for: babyKey)
+                    ?? (keys.contains(babyKey) ? nil : fallbackBabies?.record(for: babyKey))
+                guard case let .baby(baby, shared) = babyRecord,
+                      shared || !baby.parentProfiles.isEmpty else { continue }
+                candidates[id] = (key, event)
+            }
+        }
+        guard !candidates.isEmpty else { return }
+
+        #if DEBUG
+            authorRecoveryLookups.idBatches += 1
+            authorRecoveryLookups.candidateIDs += candidates.count
+        #endif
+        // Local rows can exist before mirroring assigns their CloudKit record IDs.
+        let recordIDs = container.recordIDs(for: Array(candidates.keys))
+        guard !recordIDs.isEmpty else { return }
+
+        #if DEBUG
+            authorRecoveryLookups.recordBatches += 1
+        #endif
+        for (id, record) in container.records(for: Array(recordIDs.keys)) {
+            guard let (key, event) = candidates[id] else { continue }
+            let origin = DiaryRecord.EventOrigin(creator: record.creatorUserRecordID?.recordName,
+                                                 zoneOwner: record.recordID.zoneID.ownerName)
+            next.rows[key]?[id] = .event(event, origin: origin)
+        }
+    }
+
+    private func decode(_ row: NSManagedObject) throws -> DiaryRecord {
+        guard let payload = row.value(forKey: "payload") as? Data else { throw CocoaError(.coderReadCorrupt) }
+        #if DEBUG
+            decodedRows += 1
+        #endif
+        let decoder = JSONDecoder()
+        switch row.entity.name {
+        case "BabyRecord":
+            var baby = try decoder.decode(Baby.self, from: payload)
+            baby.birthMeasurementsCompleted = row.value(forKey: "birthMeasurementsCompleted") as? Bool == true
+            return .baby(baby, shared: row.objectID.persistentStore?.url?.lastPathComponent == "Malysh-shared.sqlite")
+        case "EventRecord":
+            return try .event(decoder.decode(CareEvent.self, from: payload))
+        case "MeasurementRecord":
+            return try .measurement(decoder.decode(ChildMeasurement.self, from: payload))
+        case "PhotoRecord":
+            return try .photo(decoder.decode(BabyPhoto.self, from: payload))
+        default:
+            throw CocoaError(.coderReadCorrupt)
+        }
+    }
+}

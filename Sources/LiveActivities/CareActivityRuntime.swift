@@ -23,10 +23,12 @@ final class CareActivityRuntime {
 
     init(persistence: Persistence? = nil,
          coordinator: any CareActivityCoordinating = CareActivityCoordinator(),
+         widgetSnapshotStore: WidgetSnapshotStore? = nil,
          feedingReminders: FeedingReminderService? = nil)
     {
         self.coordinator = coordinator
-        store = AppStore(persistence: persistence, activityCoordinator: coordinator, feedingReminders: feedingReminders)
+        store = AppStore(persistence: persistence, activityCoordinator: coordinator,
+                         widgetSnapshotStore: widgetSnapshotStore, feedingReminders: feedingReminders)
         store.allowsActivityStart = { [weak self] in
             guard let self, reminderStartsInFlight == 0 else { return false }
             return actionsInFlight > 0 || UIApplication.shared.applicationState == .active
@@ -40,12 +42,10 @@ final class CareActivityRuntime {
                 if notice.name == .malyshSharingChanged {
                     guard store.cloudMirroringEnabled else { return }
                     store.syncStatus = "Доступ к дневнику изменён · ожидаем обновление iCloud"
-                    store.perform { try store.reload() }
+                    store.perform { try store.refreshAccess() }
+                    store.publishOutputsNow()
                 } else if notice.sender.object === store.persistence.container.persistentStoreCoordinator {
-                    store.perform { try store.reloadAfterStoreChange(
-                        storeID: notice.sender.storeID,
-                        token: notice.sender.token
-                    ) }
+                    store.scheduleRefresh(storeID: notice.sender.storeID)
                 }
             }
             .store(in: &subscriptions)
@@ -123,11 +123,11 @@ final class CareActivityRuntime {
         ) }
         await store.feedingReminders.flush()
         reminderStartsInFlight -= 1
-        let reconciliation = Result { try store.reload() }
+        store.publishOutputsNow()
+        await store.flushWidgetSnapshot()
         await coordinator.flush()
         await store.feedingReminders.flush()
         try mutation.get()
-        try reconciliation.get()
     }
 
     func snoozeFeedingReminderActivity(token: String, babyID: UUID) async {
@@ -140,7 +140,8 @@ final class CareActivityRuntime {
         token: String, babyID: UUID, channel: FeedingReminderDeliveryChannel = .notification
     ) async -> Bool {
         await ensureReady(checkCloudAccount: false)
-        guard store.ready, !store.diaryRemovalInProgress, (try? store.reload()) != nil else { return false }
+        guard store.ready, !store.diaryRemovalInProgress, await (try? store.refresh()) != nil else { return false }
+        store.publishOutputsNow(forceReminder: true)
         let recorded = channel == .liveActivity || store.feedingReminders.recordDelivery(token: token, babyID: babyID)
         await store.feedingReminders.flush()
         return recorded && !store.diaryRemovalInProgress && store.selectedID == babyID &&
@@ -158,6 +159,7 @@ final class CareActivityRuntime {
         #if DEBUG
             WidgetCommandTiming.current?.mark("localReady")
         #endif
+        try await store.refresh()
         actionsInFlight += 1
         defer { actionsInFlight -= 1 }
         do {
@@ -166,6 +168,7 @@ final class CareActivityRuntime {
             #if DEBUG
                 WidgetCommandTiming.current?.mark("mutationFailed")
             #endif
+            await store.flushWidgetSnapshot()
             await coordinator.flush()
             await store.feedingReminders.flush()
             throw error
@@ -173,6 +176,7 @@ final class CareActivityRuntime {
         #if DEBUG
             WidgetCommandTiming.current?.mark("storeMutationCommitted")
         #endif
+        await store.flushWidgetSnapshot()
         await coordinator.flush()
         #if DEBUG
             WidgetCommandTiming.current?.mark("coordinatorFlushComplete")
@@ -196,6 +200,7 @@ final class CareActivityRuntime {
             #if DEBUG
                 WidgetCommandTiming.current?.mark("mutationFailed")
             #endif
+            await store.flushWidgetSnapshot()
             await coordinator.flush()
             await store.feedingReminders.flush()
             throw error
@@ -203,6 +208,7 @@ final class CareActivityRuntime {
         #if DEBUG
             WidgetCommandTiming.current?.mark("storeMutationCommitted")
         #endif
+        await store.flushWidgetSnapshot()
         await coordinator.flush()
         #if DEBUG
             WidgetCommandTiming.current?.mark("coordinatorFlushComplete")
@@ -226,6 +232,7 @@ final class CareActivityRuntime {
             #if DEBUG
                 WidgetCommandTiming.current?.mark("mutationFailed")
             #endif
+            await store.flushWidgetSnapshot()
             await coordinator.flush()
             await store.feedingReminders.flush()
             throw error
@@ -233,6 +240,7 @@ final class CareActivityRuntime {
         #if DEBUG
             WidgetCommandTiming.current?.mark("storeMutationCommitted")
         #endif
+        await store.flushWidgetSnapshot()
         await coordinator.flush()
         #if DEBUG
             WidgetCommandTiming.current?.mark("coordinatorFlushComplete")
@@ -245,11 +253,9 @@ final class CareActivityRuntime {
 private struct NotificationSender {
     weak var object: AnyObject?
     let storeID: String?
-    let token: NSPersistentHistoryToken?
 
     init(_ notification: Notification) {
         object = notification.object as AnyObject?
         storeID = notification.userInfo?[NSStoreUUIDKey] as? String
-        token = notification.userInfo?[NSPersistentHistoryTokenKey] as? NSPersistentHistoryToken
     }
 }

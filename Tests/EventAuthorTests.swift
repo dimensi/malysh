@@ -38,6 +38,9 @@ final class EventAuthorTests: XCTestCase {
             XCTAssertEqual(saved.createdBy, originalCreator)
             XCTAssertEqual(saved.createdAt, created)
             XCTAssertEqual(saved.lastEditedBy, EventAuthor(id: "owner", nameSnapshot: "Никита", role: .father))
+            // A: the indexed editor lookup preserves the displayed author.
+            let selected = try XCTUnwrap(store.selectedEvent(id: original.id))
+            XCTAssertEqual(selected.createdBy, originalCreator)
             if originalCreator == nil {
                 XCTAssertNil(store.eventAuthorLabel(for: saved))
             }
@@ -55,7 +58,7 @@ final class EventAuthorTests: XCTestCase {
         try persistence.saveBaby(local)
         let shared = Baby(name: "Андрей")
         try insertSharedBaby(shared, into: persistence)
-        try store.reload()
+        try await store.refresh()
         store.select(shared.id)
         XCTAssertNil(store.localParent)
         XCTAssertThrowsError(try store.saveFamilyProfile(
@@ -97,14 +100,20 @@ final class EventAuthorTests: XCTestCase {
         addTeardownBlock { try FileManager.default.removeItem(at: directory) }
         let baby = Baby(name: "Малыш", parentProfiles: ["owner": ParentProfile(name: "Никита", role: .father)])
         let legacy = CareEvent(babyID: baby.id, kind: .diaper)
+        let secondLegacy = CareEvent(babyID: baby.id, kind: .diaper)
         let author = EventAuthor(id: "owner", nameSnapshot: "Никита", role: .father)
         let authored = CareEvent(babyID: baby.id, kind: .diaper, createdBy: author)
+        let personalBaby = Baby(name: "Личный дневник")
+        let personalEvent = CareEvent(babyID: personalBaby.id, kind: .diaper)
         do {
             let local = Persistence(directory: directory)
             try await local.load()
             try local.saveBaby(baby)
             try local.saveEvent(legacy)
+            try local.saveEvent(secondLegacy)
             try local.saveEvent(authored)
+            try local.saveBaby(personalBaby)
+            try local.saveEvent(personalEvent)
         }
 
         // Reopen the SQLite stores through the cloud-enabled app path, before any export.
@@ -116,8 +125,17 @@ final class EventAuthorTests: XCTestCase {
 
         XCTAssertTrue(store.ready)
         XCTAssertTrue(persistence.cloudEnabled)
-        XCTAssertEqual(Set(store.events.map(\.id)), [legacy.id, authored.id])
-        XCTAssertNil(store.events.first { $0.id == legacy.id }?.createdBy)
+        try store.selectAndReload(baby.id)
+        XCTAssertEqual(Set(store.events.map(\.id)), [legacy.id, secondLegacy.id, authored.id])
+        XCTAssertTrue(store.events.filter { $0.id != authored.id }.allSatisfy { $0.createdBy == nil })
         XCTAssertEqual(store.events.first { $0.id == authored.id }?.createdBy, author)
+
+        let reader = try XCTUnwrap(persistence.diaryReader)
+        let drain = try await reader.drain()
+        XCTAssertTrue(drain.upserts.isEmpty)
+        let lookups = await reader.authorRecoveryLookups()
+        XCTAssertEqual(lookups.idBatches, 1)
+        XCTAssertEqual(lookups.candidateIDs, 2)
+        XCTAssertEqual(lookups.recordBatches, 0)
     }
 }

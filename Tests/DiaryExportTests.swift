@@ -53,7 +53,7 @@ final class DiaryExportTests: XCTestCase {
         foreignRecord.setValue(baby.id, forKey: "babyID")
         try context.save()
 
-        try persistence.switchCloud(to: false)
+        try await persistence.switchCloud(to: false)
         XCTAssertEqual(try persistence.photos(babyID: baby.id).map(\.id), [photoID])
 
         let snapshot = try await persistence.readDiarySnapshot(id: baby.id)
