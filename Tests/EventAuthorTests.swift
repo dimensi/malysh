@@ -139,6 +139,10 @@ final class EventAuthorTests: XCTestCase {
             creatorRecordName: CKCurrentUserDefaultName, zoneOwnerName: "zone-owner",
             family: identityFamily, profiles: profiles
         ))
+        XCTAssertNil(FamilySnapshot.recoveredEventAuthor(
+            creatorRecordName: CKCurrentUserDefaultName, zoneOwnerName: "zone-owner",
+            family: identityFamily, profiles: profiles, currentUserRecordName: "stale-record"
+        ))
 
         // Only the current participant may use the confirmed record name.
         let current = FamilyMember.identity(

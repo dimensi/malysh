@@ -134,12 +134,21 @@ struct FamilySnapshot: Equatable {
             return memberAuthor(id, family: family, profiles: profiles)
         }
         // CloudKit can report the current user's own records with the default zone
-        // owner name; attribute them only to a confirmed current member of this family.
-        if creatorRecordName == CKCurrentUserDefaultName, currentUserRecordName != nil,
-           let current = family?.members.first(where: \.isCurrentUser),
-           current.id == "owner" || current.id.hasPrefix("user-")
+        // owner name; attribute them only when the current member matches the
+        // confirmed identity, so a stale cache cannot re-sign the previous account.
+        if creatorRecordName == CKCurrentUserDefaultName,
+           let current = family?.members.first(where: \.isCurrentUser)
         {
-            return memberAuthor(current.id, family: family, profiles: profiles)
+            let matchesCurrentMember = if current.id == "owner" {
+                family?.isOwner == true
+            } else if let recordName = currentUserRecordName {
+                current.id == "user-\(recordName)"
+            } else {
+                false
+            }
+            if matchesCurrentMember {
+                return memberAuthor(current.id, family: family, profiles: profiles)
+            }
         }
 
         return nil

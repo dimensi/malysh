@@ -24,7 +24,8 @@ final class Persistence {
     private let eventAuthorCache: EventAuthorCache
     private let currentUserIdentityCache: CurrentUserIdentityCache
     private(set) var currentUserRecordName: String?
-    private var currentUserIdentityTask: Task<String?, Never>?
+    private var currentUserIdentityGeneration = UUID()
+    private var currentUserIdentityTask: (token: UUID, task: Task<String?, Never>)?
     private var accountChangeObserver: AnyCancellable?
     private(set) var isLoaded = false
     private(set) var generation = UUID()
@@ -314,17 +315,32 @@ final class Persistence {
         if let currentUserRecordName, !force {
             return currentUserRecordName
         }
-        let task = currentUserIdentityTask ?? Task { await fetchCurrentUserRecordName() }
-        currentUserIdentityTask = task
+        let token: UUID
+        let task: Task<String?, Never>
+        if let inFlight = currentUserIdentityTask {
+            token = inFlight.token
+            task = inFlight.task
+        } else {
+            token = UUID()
+            task = Task { await fetchCurrentUserRecordName() }
+            currentUserIdentityTask = (token, task)
+        }
         let value = await task.value
-        currentUserIdentityTask = nil
+        // Do not clear a slot that a newer task already occupies.
+        if let inFlight = currentUserIdentityTask, inFlight.token == token {
+            currentUserIdentityTask = nil
+        }
+
         return value
     }
 
     private func fetchCurrentUserRecordName() async -> String? {
+        let generation = currentUserIdentityGeneration
         do {
             let recordID = try await CKContainer(identifier: Self.containerIdentifier).userRecordID()
-            guard let stable = FamilyMember.stableRecordName(recordID.recordName) else {
+            guard !Task.isCancelled, generation == currentUserIdentityGeneration,
+                  let stable = FamilyMember.stableRecordName(recordID.recordName)
+            else {
                 return currentUserRecordName
             }
             if stable != currentUserRecordName {
@@ -346,6 +362,11 @@ final class Persistence {
     }
 
     func clearCurrentUserIdentity() {
+        // Invalidate the generation first so an in-flight fetch cannot write a
+        // stale record name back after the caches are cleared.
+        currentUserIdentityGeneration = UUID()
+        currentUserIdentityTask?.task.cancel()
+        currentUserIdentityTask = nil
         currentUserRecordName = nil
         try? currentUserIdentityCache.clear()
     }

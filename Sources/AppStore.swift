@@ -1565,11 +1565,12 @@ final class AppStore {
             cloudAccountAvailable = false
             cloudAccountFailure = CloudFailure.message(for: error)
         }
-        // The cached identity can outlive an account switch made while the app
-        // was terminated; re-verify it against CloudKit on every account check.
-        await resolveCurrentUserIdentity(force: true)
         updateCloudStatus()
         await resumeInvitation()
+        // The cached identity can outlive an account switch made while the app
+        // was terminated; re-verify it against CloudKit on every account check.
+        // Runs after the invitation so a slow CloudKit reply never delays it.
+        await resolveCurrentUserIdentity(force: true)
     }
 
     /// Resolves the current user's CloudKit identity; `force` re-verifies a cached
