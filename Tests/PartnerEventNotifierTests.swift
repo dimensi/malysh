@@ -1,0 +1,163 @@
+@testable import Malysh
+import UserNotifications
+import XCTest
+
+@MainActor
+final class PartnerEventNotifierTests: XCTestCase {
+    private let family = FamilySnapshot(isOwner: false, members: [
+        .init(id: "owner", name: "Папа", role: "Папа", status: "В семье", isCurrentUser: false, isOwner: true),
+        .init(id: "user-me", name: "Мама", role: "Мама", status: "В семье", isCurrentUser: true),
+    ])
+    private let babyID = UUID()
+    private let start = Date()
+    private let origin = DiaryRecord.EventOrigin(creator: "record-owner", zoneOwner: "record-owner")
+
+    func testRemotePartnerTransitionsAndRoutes() throws {
+        for kind in EventKind.allCases {
+            var event = CareEvent(babyID: babyID, kind: kind, start: start)
+            let creation = try XCTUnwrap(change(event))
+            XCTAssertEqual(creation.transition, .created)
+            XCTAssertEqual(creation.role, .father)
+            if kind == .sleep || kind == .breast {
+                XCTAssertEqual(creation.route, .init(.activity, babyID: babyID, eventID: event.id))
+                let active = event
+                event.end = start.addingTimeInterval(4800)
+                XCTAssertEqual(change(event, previous: active)?.transition, .ended)
+                XCTAssertEqual(change(event)?.transition, .ended)
+            } else {
+                XCTAssertEqual(creation.route, .init(.today, babyID: babyID))
+            }
+        }
+    }
+
+    func testEditsAndUnverifiedOrOwnEventsDoNotNotify() {
+        let active = CareEvent(babyID: babyID, kind: .sleep, start: start)
+        var event = active
+        event.note = "Поправка"
+        XCTAssertNil(change(event, previous: active))
+        event.createdBy = .init(id: "user-me")
+        XCTAssertNil(change(event))
+        event.createdBy = .init(id: "user-unknown")
+        XCTAssertNil(change(event))
+        XCTAssertNil(PartnerEventChange.detect(
+            previous: nil,
+            event: active,
+            origin: nil,
+            family: family,
+            profiles: [:]
+        ))
+        XCTAssertNil(PartnerEventChange.detect(
+            previous: nil,
+            event: active,
+            origin: origin,
+            family: nil,
+            profiles: [:]
+        ))
+    }
+
+    func testBootstrapAndLocalCommitAreNotNotificationCandidates() {
+        let event = CareEvent(babyID: babyID, kind: .bottle)
+        let upserts: [DiaryRecord] = [.event(event)]
+        let generation = UUID()
+        let bootstrap = DiaryRead(generation: generation, revision: 1, replacesProjection: true, upserts: upserts,
+                                  removals: [], importedEventIDs: [event.id])
+        let local = DiaryRead(generation: generation, revision: 0, replacesProjection: false, upserts: upserts,
+                              removals: [])
+        let remote = DiaryRead(generation: generation, revision: 2, replacesProjection: false, upserts: upserts,
+                               removals: [], importedEventIDs: [event.id])
+        XCTAssertTrue(bootstrap.partnerEventCandidates.isEmpty)
+        XCTAssertTrue(local.partnerEventCandidates.isEmpty)
+        XCTAssertEqual(remote.partnerEventCandidates, upserts)
+    }
+
+    func testNewDiaryBaselineSurvivesRestartAndOnlyAllowsNewActivity() throws {
+        let suite = "PartnerEventNotifierTests.\(babyID)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let notifier = PartnerEventNotifier(defaults: defaults, scheduler: nil)
+        notifier.claimDiary(babyID, at: start)
+
+        let restarted = PartnerEventNotifier(defaults: defaults, scheduler: nil)
+        let old = CareEvent(babyID: babyID, kind: .sleep, createdAt: start.addingTimeInterval(-60))
+        let new = CareEvent(babyID: babyID, kind: .bottle, createdAt: start.addingTimeInterval(60))
+        XCTAssertFalse(try restarted.isAfterBaseline(XCTUnwrap(change(old))))
+        restarted.claimDiary(babyID, at: start.addingTimeInterval(120))
+        XCTAssertTrue(try restarted.isAfterBaseline(XCTUnwrap(change(new))))
+        var ended = old
+        ended.end = start.addingTimeInterval(60)
+        XCTAssertTrue(try restarted.isAfterBaseline(XCTUnwrap(change(ended, previous: old))))
+    }
+
+    func testCompletionUsesFinisherInsteadOfCreatorOrLaterEditor() {
+        let current = EventAuthor(id: "user-me")
+        let partner = EventAuthor(id: "owner")
+        var active = CareEvent(babyID: babyID, kind: .sleep, createdBy: current)
+        var ended = active
+        ended.end = start.addingTimeInterval(60)
+        ended.lastEditedBy = partner
+        XCTAssertEqual(change(ended, previous: active)?.transition, .ended)
+        ended.endedBy = partner
+        ended.lastEditedBy = current
+        ended.note = "Исправлено после завершения"
+        XCTAssertEqual(change(ended, previous: active)?.role, .father)
+
+        active.createdBy = partner
+        ended.createdBy = partner
+        ended.endedBy = current
+        ended.lastEditedBy = partner
+        XCTAssertNil(change(ended, previous: active))
+    }
+
+    func testAuthorizedBatchCapsDeliveryAndDeduplicatesAcrossServiceInstances() async throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "PartnerEventNotifierTests.\(babyID)"))
+        defer { defaults.removePersistentDomain(forName: "PartnerEventNotifierTests.\(babyID)") }
+        let scheduler = RecordingScheduler()
+        let diaryIDs = [babyID, UUID()]
+        let changes = try diaryIDs.flatMap { id in
+            try (0 ..< 6).map { index in
+                try XCTUnwrap(change(CareEvent(babyID: id, kind: index < 4 ? .sleep : .bottle,
+                                               start: start.addingTimeInterval(Double(index)))))
+            }
+        }
+        let notifier = PartnerEventNotifier(defaults: defaults, scheduler: scheduler)
+        notifier.publish(changes + changes)
+        await notifier.flush()
+        XCTAssertEqual(scheduler.requests.count, 8)
+        for id in diaryIDs {
+            let group = changes.filter { $0.event.babyID == id }
+            let requests = scheduler.requests.filter { PartnerEventNotification.route(from: $0)?.babyID == id }
+            XCTAssertEqual(requests.count, 4)
+            XCTAssertEqual(requests.prefix(3).map(\.identifier), group.prefix(3).map(\.identifier))
+            let summary = try XCTUnwrap(requests.last)
+            XCTAssertEqual(PartnerEventNotification.route(from: summary), .init(.today, babyID: id))
+            XCTAssertEqual(summary.content.body, "Ещё 3 события партнёра. Откройте дневник, чтобы посмотреть.")
+        }
+
+        let restarted = PartnerEventNotifier(defaults: defaults, scheduler: scheduler)
+        restarted.publish(changes)
+        await restarted.flush()
+        XCTAssertEqual(scheduler.requests.count, 8)
+    }
+
+    private func change(_ event: CareEvent, previous: CareEvent? = nil) -> PartnerEventChange? {
+        PartnerEventChange.detect(previous: previous, event: event, origin: origin, family: family,
+                                  profiles: ["owner": ParentProfile(name: "Папа", role: .father)])
+    }
+}
+
+@MainActor
+private final class RecordingScheduler: PartnerNotificationScheduling {
+    var requests: [UNNotificationRequest] = []
+
+    func authorizationStatus() async -> UNAuthorizationStatus {
+        .authorized
+    }
+
+    func requestAuthorization(options _: UNAuthorizationOptions) async throws -> Bool {
+        true
+    }
+
+    func add(_ request: UNNotificationRequest) async throws {
+        requests.append(request)
+    }
+}

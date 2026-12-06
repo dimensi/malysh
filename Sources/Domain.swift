@@ -232,6 +232,7 @@ public struct CareEvent: Identifiable, Codable, Sendable, Equatable {
     public var modifiedAt: Date
     public var createdBy: EventAuthor?
     public var lastEditedBy: EventAuthor?
+    public var endedBy: EventAuthor?
     public var kind: EventKind
     public var side: BreastSide
     public var sideStartedAt: Date?
@@ -248,7 +249,7 @@ public struct CareEvent: Identifiable, Codable, Sendable, Equatable {
                 leftSeconds: TimeInterval = 0, rightSeconds: TimeInterval = 0,
                 volumeML: Int = 60, bottleType: BottleType = .formula,
                 diaperType: DiaperType = .wet, note: String = "",
-                createdBy: EventAuthor? = nil, lastEditedBy: EventAuthor? = nil)
+                createdBy: EventAuthor? = nil, lastEditedBy: EventAuthor? = nil, endedBy: EventAuthor? = nil)
     {
         self.id = id
         self.babyID = babyID
@@ -259,6 +260,7 @@ public struct CareEvent: Identifiable, Codable, Sendable, Equatable {
         self.modifiedAt = modifiedAt ?? self.createdAt
         self.createdBy = createdBy
         self.lastEditedBy = lastEditedBy
+        self.endedBy = endedBy
         self.side = side
         self.sideStartedAt = sideStartedAt ?? (kind == .breast && end == nil ? start : nil)
         self.leftSeconds = leftSeconds

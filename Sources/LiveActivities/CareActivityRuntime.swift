@@ -106,6 +106,22 @@ final class CareActivityRuntime {
         WidgetRouteInbox.shared.receive(WidgetRoute(.breast, babyID: babyID))
     }
 
+    func openPartnerEvent(_ route: WidgetRoute) async {
+        await ensureReady(checkCloudAccount: false)
+        let unavailable = "Дневник недоступен. Проверьте доступ к нему и попробуйте ещё раз."
+        guard store.ready, let babyID = route.babyID,
+              store.visibleBabies.contains(where: { $0.id == babyID })
+        else {
+            store.errorMessage = unavailable
+            return
+        }
+        if store.selectedID != babyID, (try? store.selectAndReload(babyID)) == nil || store.selectedID != babyID {
+            store.errorMessage = unavailable
+            return
+        }
+        WidgetRouteInbox.shared.receive(route)
+    }
+
     func startFeedingFromReminder(token: String, babyID: UUID, side: BreastSide) async throws {
         guard let commandID = UUID(uuidString: token),
               await acceptFeedingReminderDelivery(token: token, babyID: babyID, channel: .liveActivity)
