@@ -183,7 +183,7 @@ final class Persistence {
         guard coordinator.persistentStores.count == 2 else { throw Failure.missingStore }
         self.cloudEnabled = cloudEnabled
         generation = UUID()
-        diaryReader = DiaryReader(container: container, generation: generation)
+        diaryReader = DiaryReader(container: container, generation: generation, cloudEnabled: cloudEnabled)
         isLoaded = true
     }
 
@@ -304,31 +304,6 @@ final class Persistence {
             sort: "start",
             limit: 1
         ).first.map { try decode($0) }
-    }
-
-    /// For display only. The original payload is still used for mutations and export.
-    func diaryEvents(for baby: Baby, family: FamilySnapshot?) throws -> [CareEvent] {
-        let objects = try eventRecords(babyID: baby.id)
-        let events: [CareEvent] = try objects.map { try decode($0) }
-        guard cloudEnabled, family != nil || !baby.parentProfiles.isEmpty else { return events }
-        let missingIDs = zip(objects, events).compactMap { object, event in
-            event.createdBy == nil ? object.objectID : nil
-        }
-        guard !missingIDs.isEmpty else { return events }
-        // Old local events can be present before CloudKit has assigned their record IDs.
-        let recordIDs = container.recordIDs(for: missingIDs)
-        return zip(objects, events).map { object, event in
-            guard recordIDs[object.objectID] != nil,
-                  let record = container.record(for: object.objectID) else { return event }
-            var displayed = event
-            displayed.createdBy = FamilySnapshot.recoveredEventAuthor(
-                creatorRecordName: record.creatorUserRecordID?.recordName,
-                zoneOwnerName: record.recordID.zoneID.ownerName,
-                family: family,
-                profiles: baby.parentProfiles
-            )
-            return displayed
-        }
     }
 
     private func eventRecords(babyID: UUID) throws -> [NSManagedObject] {

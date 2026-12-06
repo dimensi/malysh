@@ -36,11 +36,19 @@ struct DiaryRead: Sendable {
     let removals: Set<DiaryRecord.Key>
 }
 
+#if DEBUG
+    struct DiaryAuthorRecoveryDiagnostics: Sendable {
+        var idBatches = 0
+        var candidateIDs = 0
+        var recordBatches = 0
+    }
+#endif
+
 actor DiaryReader {
     private let queue: ReadQueue
 
-    init(container: NSPersistentCloudKitContainer, generation: UUID) {
-        queue = ReadQueue(container: container, generation: generation)
+    init(container: NSPersistentCloudKitContainer, generation: UUID, cloudEnabled: Bool) {
+        queue = ReadQueue(container: container, generation: generation, cloudEnabled: cloudEnabled)
     }
 
     func bootstrap(afterBaseline: (@Sendable () -> Void)? = nil) async throws -> DiaryRead {
@@ -69,6 +77,11 @@ actor DiaryReader {
         func decodedRows() async -> Int {
             let queue = queue
             return await queue.context.perform { queue.decodedRows }
+        }
+
+        func authorRecoveryLookups() async -> DiaryAuthorRecoveryDiagnostics {
+            let queue = queue
+            return await queue.context.perform { queue.authorRecoveryLookups }
         }
     #endif
 }
@@ -127,12 +140,13 @@ private final class ReadQueue: @unchecked Sendable {
     private var revision = 0
     #if DEBUG
         private(set) var decodedRows = 0
+        private(set) var authorRecoveryLookups = DiaryAuthorRecoveryDiagnostics()
     #endif
 
-    init(container: NSPersistentCloudKitContainer, generation: UUID) {
+    init(container: NSPersistentCloudKitContainer, generation: UUID, cloudEnabled: Bool) {
         context = container.newBackgroundContext()
         self.container = container
-        cloudEnabled = container.persistentStoreDescriptions.contains { $0.cloudKitContainerOptions != nil }
+        self.cloudEnabled = cloudEnabled
         canPin = container.persistentStoreCoordinator.persistentStores.allSatisfy { !$0.isReadOnly }
         self.generation = generation
     }
@@ -150,7 +164,7 @@ private final class ReadQueue: @unchecked Sendable {
         defer {
             Self.log.debug("Diary reader replace=\(replacing) duration=\(String(describing: start.duration(to: .now)))")
         }
-        let next: State
+        var next: State
         let keys: Set<DiaryRecord.Key>
         defer { context.reset() }
         if !replacing, usesHistory, let previous {
@@ -167,6 +181,7 @@ private final class ReadQueue: @unchecked Sendable {
             next = try snapshot(stores: stores, usesHistory: usesHistory, afterBaseline: afterBaseline)
             keys = Set(next.rows.keys).union(previous?.rows.keys.map(\.self) ?? [])
         }
+        recoverEventOrigins(in: &next, keys: keys)
 
         var upserts: [DiaryRecord] = []
         var removals: Set<DiaryRecord.Key> = []
@@ -305,15 +320,54 @@ private final class ReadQueue: @unchecked Sendable {
         context.reset()
         try context.setQueryGenerationFrom(nil)
         defer { context.reset() }
-        var records: [DiaryRecord.Key: DiaryRecord] = [:]
+        var latest = State()
         for key in keys {
             let request = NSFetchRequest<NSManagedObject>(entityName: key.entity)
             request.predicate = NSPredicate(format: "id == %@", key.id as NSUUID)
             if let row = try context.fetch(request).min(by: { Self.earlierIdentity($0.objectID, $1.objectID) }) {
-                records[key] = try decode(row)
+                _ = try latest.insert(decode(row), id: row.objectID)
             }
         }
-        return records
+        recoverEventOrigins(in: &latest, keys: keys, fallbackBabies: state)
+        return latest.rows.compactMapValues { $0.values.first }
+    }
+
+    private func recoverEventOrigins(
+        in next: inout State, keys: Set<DiaryRecord.Key>, fallbackBabies: State? = nil
+    ) {
+        guard cloudEnabled else { return }
+
+        var candidates: [NSManagedObjectID: (DiaryRecord.Key, CareEvent)] = [:]
+        for key in keys where key.entity == "EventRecord" {
+            for (id, record) in next.rows[key] ?? [:] {
+                guard case let .event(event, nil) = record, event.createdBy == nil else { continue }
+                let babyKey = DiaryRecord.Key(entity: "BabyRecord", id: event.babyID)
+                let babyRecord = next.record(for: babyKey)
+                    ?? (keys.contains(babyKey) ? nil : fallbackBabies?.record(for: babyKey))
+                guard case let .baby(baby, shared) = babyRecord,
+                      shared || !baby.parentProfiles.isEmpty else { continue }
+                candidates[id] = (key, event)
+            }
+        }
+        guard !candidates.isEmpty else { return }
+
+        #if DEBUG
+            authorRecoveryLookups.idBatches += 1
+            authorRecoveryLookups.candidateIDs += candidates.count
+        #endif
+        // Local rows can exist before mirroring assigns their CloudKit record IDs.
+        let recordIDs = container.recordIDs(for: Array(candidates.keys))
+        guard !recordIDs.isEmpty else { return }
+
+        #if DEBUG
+            authorRecoveryLookups.recordBatches += 1
+        #endif
+        for (id, record) in container.records(for: Array(recordIDs.keys)) {
+            guard let (key, event) = candidates[id] else { continue }
+            let origin = DiaryRecord.EventOrigin(creator: record.creatorUserRecordID?.recordName,
+                                                 zoneOwner: record.recordID.zoneID.ownerName)
+            next.rows[key]?[id] = .event(event, origin: origin)
+        }
     }
 
     private func decode(_ row: NSManagedObject) throws -> DiaryRecord {
@@ -328,12 +382,7 @@ private final class ReadQueue: @unchecked Sendable {
             baby.birthMeasurementsCompleted = row.value(forKey: "birthMeasurementsCompleted") as? Bool == true
             return .baby(baby, shared: row.objectID.persistentStore?.url?.lastPathComponent == "Malysh-shared.sqlite")
         case "EventRecord":
-            let event = try decoder.decode(CareEvent.self, from: payload)
-            if event.createdBy == nil, cloudEnabled, let record = container.record(for: row.objectID) {
-                return .event(event, origin: .init(creator: record.creatorUserRecordID?.recordName,
-                                                   zoneOwner: record.recordID.zoneID.ownerName))
-            }
-            return .event(event)
+            return try .event(decoder.decode(CareEvent.self, from: payload))
         case "MeasurementRecord":
             return try .measurement(decoder.decode(ChildMeasurement.self, from: payload))
         case "PhotoRecord":
