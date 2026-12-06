@@ -70,6 +70,22 @@ final class MalyshUITests: XCTestCase {
         add(attachment)
     }
 
+    /// Full-screen capture for editor states: includes the system keyboard that app screenshots can miss.
+    private func captureScreen(name: String) {
+        let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
+    private func replace(_ field: XCUIElement, with text: String) {
+        field.tap()
+        if let old = field.value as? String, old != field.placeholderValue {
+            field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: old.count))
+        }
+        field.typeText(text)
+    }
+
     func testDiaperPersistsCanBeEditedAndDeleted() {
         let app = launch()
         tap(app, id: "action.diaper")
@@ -118,6 +134,27 @@ final class MalyshUITests: XCTestCase {
         reveal(finishBreast, in: app)
         finishBreast.tap()
         XCTAssertTrue(app.staticTexts["Последнее кормление"].waitForExistence(timeout: 5))
+
+        // U: manual breast entry edits whole minutes directly: fields prefill 10/0,
+        // the typed value saves without touching the date picker.
+        let manualAdd = app.descendants(matching: .any).matching(identifier: "manual.add").firstMatch
+        XCTAssertTrue(manualAdd.waitForExistence(timeout: 5))
+        manualAdd.tap()
+        let manualBreast = app.buttons["Грудь вручную"].firstMatch
+        XCTAssertTrue(manualBreast.waitForExistence(timeout: 5))
+        manualBreast.tap()
+        let leftMinutes = app.textFields["editor.breast.left"]
+        let rightMinutes = app.textFields["editor.breast.right"]
+        XCTAssertTrue(leftMinutes.waitForExistence(timeout: 5))
+        XCTAssertTrue(rightMinutes.waitForExistence(timeout: 5))
+        XCTAssertEqual(leftMinutes.value as? String, "10")
+        XCTAssertEqual(rightMinutes.value as? String, "0")
+        reveal(leftMinutes, in: app)
+        replace(leftMinutes, with: "5")
+        captureScreen(name: "Грудь — ввод минут кормления")
+        tap(app, id: "editor.save")
+        XCTAssertTrue(app.staticTexts["Л 5 мин · П 0 мин"].waitForExistence(timeout: 5))
+
         tap(app, id: "action.sleep")
         XCTAssertTrue(button(app, prefix: "timer.finish.").waitForExistence(timeout: 5))
         app.terminate()
@@ -367,8 +404,17 @@ final class MalyshUITests: XCTestCase {
         )
         tap(restored, id: "action.feed")
         tap(restored, id: "feed.bottle", label: "Бутылочка")
+        // FR: a new bottle requires an explicitly entered volume: the empty field is focused
+        // with the number pad already up, and only the typed value saves (no default 60).
+        let volume = restored.textFields["editor.volume"]
+        XCTAssertTrue(volume.waitForExistence(timeout: 5))
+        XCTAssertTrue(restored.keyboards.firstMatch.waitForExistence(timeout: 5))
+        volume.typeText("30")
+        captureScreen(name: "Бутылочка — ввод объёма, тёмная тема и крупный текст")
         tap(restored, id: "editor.save")
-        XCTAssertTrue(button(restored, prefix: "event.").waitForExistence(timeout: 5))
+        let savedBottle = button(restored, prefix: "event.")
+        XCTAssertTrue(savedBottle.waitForExistence(timeout: 5))
+        XCTAssertTrue(savedBottle.label.contains("30 мл"))
         tap(restored, id: "settings.open")
         revealReminderRow(toggle, in: restored)
 
@@ -410,6 +456,10 @@ final class MalyshUITests: XCTestCase {
         let bottle = button(app, prefix: "event.")
         XCTAssertTrue(bottle.waitForExistence(timeout: 5))
         bottle.tap()
+        // U: an existing bottle prefills the stored volume without autofocus.
+        let volume = app.textFields["editor.volume"]
+        XCTAssertTrue(volume.waitForExistence(timeout: 5))
+        XCTAssertEqual(volume.value as? String, "30")
         let start = app.datePickers["editor.start"]
         XCTAssertTrue(start.waitForExistence(timeout: 5))
         chooseYesterday(in: start, app: app, title: "Бутылочка")
@@ -427,9 +477,25 @@ final class MalyshUITests: XCTestCase {
     }
 
     func testFeedingReminderSettingsOfferSystemSettingsWhenDenied() {
-        let app = launch(appearance: ["--feeding-reminders-denied", "--dark-mode", "--large-text"])
+        let app = launch(appearance: ["--feeding-reminders-denied", "--light-mode"])
         tap(app, id: "action.feed")
         tap(app, id: "feed.bottle", label: "Бутылочка")
+        // FR: an empty volume blocks saving with a visible alert, and the draft survives it.
+        let volume = app.textFields["editor.volume"]
+        XCTAssertTrue(volume.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        tap(app, id: "editor.save")
+        let alert = app.alerts["Не удалось выполнить действие"]
+        XCTAssertTrue(alert.waitForExistence(timeout: 5))
+        XCTAssertTrue(alert.staticTexts.containing(NSPredicate(
+            format: "label BEGINSWITH %@",
+            "Объём должен быть от 1 до 2000 мл."
+        ))
+        .firstMatch.waitForExistence(timeout: 5))
+        alert.buttons["Понятно"].tap()
+        volume.tap()
+        volume.typeText("30")
+        captureScreen(name: "Бутылочка — ввод объёма, светлая тема")
         tap(app, id: "editor.save")
         XCTAssertTrue(button(app, prefix: "event.").waitForExistence(timeout: 5))
         tap(app, id: "settings.open")

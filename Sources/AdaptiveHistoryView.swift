@@ -73,6 +73,7 @@ struct AdaptiveHistoryView: View {
                     }
                 }
             }
+            .padding(.trailing, isExpanded ? AppDesign.Spacing.contentInset : 0)
             .onAppear { handleActivityScroll(using: scrollProxy) }
             .onChange(of: activityScrollRequest) { handleActivityScroll(using: scrollProxy) }
         }
@@ -91,6 +92,7 @@ struct AdaptiveHistoryView: View {
                 RoundedRectangle(cornerRadius: AppDesign.Radius.card)
                     .fill(AppDesign.Palette.accent.opacity(0.12))
                     .padding(.horizontal, -AppDesign.Spacing.group)
+                    .padding(.vertical, -AppDesign.Spacing.related)
             }
         }
         .accessibilityAddTraits(isSelected ? .isSelected : [])

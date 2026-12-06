@@ -120,15 +120,16 @@ struct ContentView: View {
             }
         }
         .sheet(item: $editing, onDismiss: resumeWidgetRouteAfterSheet) { event in
+            let isStored = store.events.contains(where: { $0.id == event.id })
             EventEditor(event: event,
+                        isNew: !isStored,
                         creatorLabel: store.authorLabel(for: event.createdBy, babyID: event.babyID),
                         lastEditorLabel: event.lastEditedBy.map { store.authorLabel(
                             for: $0,
                             babyID: event.babyID
                         ) },
                         onSave: { try store.save($0) },
-                        onDelete: store.events
-                            .contains(where: { $0.id == event.id }) ? { try store.delete(event) } : nil)
+                        onDelete: isStored ? { try store.delete(event) } : nil)
         }
         .sheet(item: $editingMeasurement, onDismiss: resumeWidgetRouteAfterSheet) { presentation in
             MeasurementEditor(store: store, measurement: presentation.measurement, isNew: presentation.isNew)

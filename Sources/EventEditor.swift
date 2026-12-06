@@ -4,7 +4,12 @@ struct EventEditor: View {
     @Environment(\.dismiss) private var dismiss
     @State private var draft: CareEvent
     @State private var errorMessage: String?
+    @State private var volumeText: String
+    @State private var editedLeftMinutes: String?
+    @State private var editedRightMinutes: String?
+    @FocusState private var volumeInputFocused: Bool
 
+    private let isNew: Bool
     private let creatorLabel: String?
     private let lastEditorLabel: String?
     private let onSave: (CareEvent) throws -> Void
@@ -12,12 +17,15 @@ struct EventEditor: View {
 
     init(
         event: CareEvent,
+        isNew: Bool = false,
         creatorLabel: String? = nil,
         lastEditorLabel: String? = nil,
         onSave: @escaping (CareEvent) throws -> Void,
         onDelete: (() throws -> Void)? = nil
     ) {
         _draft = State(initialValue: event)
+        _volumeText = State(initialValue: isNew ? "" : String(event.volumeML))
+        self.isNew = isNew
         self.creatorLabel = creatorLabel
         self.lastEditorLabel = lastEditorLabel
         self.onSave = onSave
@@ -49,13 +57,19 @@ struct EventEditor: View {
                 switch draft.kind {
                 case .breast:
                     Section {
-                        Stepper(value: leftMinutes, in: 0 ... 240, step: 1) {
-                            durationLabel("Левая грудь", seconds: draft.leftSeconds)
-                        }
+                        labeledNumberField(
+                            label: "Левая грудь, минуты",
+                            prompt: "Минуты",
+                            id: "editor.breast.left",
+                            text: leftMinutesText
+                        )
                         .frame(minHeight: AppDesign.Metrics.minimumTouch)
-                        Stepper(value: rightMinutes, in: 0 ... 240, step: 1) {
-                            durationLabel("Правая грудь", seconds: draft.rightSeconds)
-                        }
+                        labeledNumberField(
+                            label: "Правая грудь, минуты",
+                            prompt: "Минуты",
+                            id: "editor.breast.right",
+                            text: rightMinutesText
+                        )
                         .frame(minHeight: AppDesign.Metrics.minimumTouch)
                     } header: {
                         Text("Кормление грудью")
@@ -71,12 +85,19 @@ struct EventEditor: View {
                                 Text(type.label).tag(type)
                             }
                         }
-                        Stepper(value: $draft.volumeML, in: 1 ... 500, step: 1) {
-                            Text("Объём: \(draft.volumeML) мл")
-                                .monospacedDigit()
-                        }
+                        labeledNumberField(
+                            label: "Объём, мл",
+                            prompt: "",
+                            id: "editor.volume",
+                            text: $volumeText,
+                            focus: $volumeInputFocused
+                        )
                         .frame(minHeight: AppDesign.Metrics.minimumTouch)
-                        .accessibilityIdentifier("editor.volume")
+                        .onAppear {
+                            if isNew {
+                                volumeInputFocused = true
+                            }
+                        }
                     }
                 case .diaper:
                     Section("Подгузник") {
@@ -121,14 +142,6 @@ struct EventEditor: View {
                     }
                 }
 
-                if let errorMessage {
-                    Section {
-                        Text(errorMessage)
-                            .foregroundStyle(AppDesign.Palette.error)
-                            .accessibilityLabel("Ошибка: \(errorMessage)")
-                    }
-                }
-
                 if onDelete != nil {
                     Section {
                         Button("Удалить запись", role: .destructive, action: delete)
@@ -156,6 +169,21 @@ struct EventEditor: View {
                 }
             }
         }
+        .alert(
+            "Не удалось выполнить действие",
+            isPresented: Binding(
+                get: { errorMessage != nil },
+                set: {
+                    if !$0 {
+                        errorMessage = nil
+                    }
+                }
+            )
+        ) {
+            Button("Понятно", role: .cancel) { errorMessage = nil }
+        } message: {
+            Text(errorMessage ?? "")
+        }
     }
 
     private var sleepEnd: Binding<Date> {
@@ -165,30 +193,72 @@ struct EventEditor: View {
         )
     }
 
-    private var leftMinutes: Binding<Double> {
-        Binding(get: { draft.leftSeconds / 60 }, set: { draft.leftSeconds = $0 * 60 })
+    private var leftMinutesText: Binding<String> {
+        Binding(
+            get: { editedLeftMinutes ?? wholeMinutesText(draft.leftSeconds) },
+            set: { editedLeftMinutes = $0 }
+        )
     }
 
-    private var rightMinutes: Binding<Double> {
-        Binding(get: { draft.rightSeconds / 60 }, set: { draft.rightSeconds = $0 * 60 })
+    private var rightMinutesText: Binding<String> {
+        Binding(
+            get: { editedRightMinutes ?? wholeMinutesText(draft.rightSeconds) },
+            set: { editedRightMinutes = $0 }
+        )
     }
 
-    private func durationLabel(_ title: String, seconds: TimeInterval) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(title)
-            Text("\(Int(seconds / 60)) мин")
-                .foregroundStyle(.secondary)
-                .monospacedDigit()
+    private func wholeMinutesText(_ seconds: TimeInterval) -> String {
+        String(Int(seconds / 60))
+    }
+
+    private func labeledNumberField(
+        label: String,
+        prompt: String,
+        id: String,
+        text: Binding<String>,
+        focus: FocusState<Bool>.Binding? = nil
+    ) -> some View {
+        VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
+            Text(label)
+                .font(AppDesign.Typography.detail)
+                .accessibilityHidden(true)
+            if let focus {
+                numberField(label: label, prompt: prompt, id: id, text: text)
+                    .focused(focus)
+            } else {
+                numberField(label: label, prompt: prompt, id: id, text: text)
+            }
         }
+    }
+
+    private func numberField(label: String, prompt: String, id: String, text: Binding<String>) -> some View {
+        TextField(label, text: text, prompt: Text(prompt))
+            .keyboardType(.numberPad)
+            .accessibilityIdentifier(id)
     }
 
     private func save() {
         var event = draft
         let now = Date()
         if event.kind == .breast {
-            event.end = event.start.addingTimeInterval(event.leftSeconds + event.rightSeconds)
+            guard let left = resolvedBreastSeconds(editedText: editedLeftMinutes, exact: draft.leftSeconds),
+                  let right = resolvedBreastSeconds(editedText: editedRightMinutes, exact: draft.rightSeconds)
+            else {
+                errorMessage = "Длительность кормления каждой груди должна быть от 0 до 240 минут."
+                return
+            }
+            event.leftSeconds = left
+            event.rightSeconds = right
+            event.end = event.start.addingTimeInterval(left + right)
             event.sideStartedAt = nil
-        } else if event.kind == .bottle || event.kind == .diaper {
+        } else if event.kind == .bottle {
+            guard let volume = Int(volumeText.trimmingCharacters(in: .whitespaces)) else {
+                errorMessage = EventValidationError.invalidVolume.localizedDescription
+                return
+            }
+            event.volumeML = volume
+            event.end = event.start
+        } else if event.kind == .diaper {
             event.end = event.start
         } else if event.kind == .sleep, event.end == nil {
             event.end = max(event.start, now)
@@ -201,6 +271,14 @@ struct EventEditor: View {
         } catch {
             errorMessage = error.localizedDescription
         }
+    }
+
+    /// An untouched breast field keeps its exact historical seconds; an edited field is whole minutes within 0...240.
+    private func resolvedBreastSeconds(editedText: String?, exact: TimeInterval) -> TimeInterval? {
+        guard let editedText else { return exact }
+        guard let minutes = Int(editedText.trimmingCharacters(in: .whitespaces)), (0 ... 240).contains(minutes)
+        else { return nil }
+        return TimeInterval(minutes) * 60
     }
 
     private func delete() {
