@@ -17,6 +17,28 @@ import (
 	"testing"
 )
 
+func TestAPNSOutcomeClassification(t *testing.T) {
+	cases := []struct {
+		status int
+		reason string
+		want   pushOutcome
+	}{
+		{http.StatusOK, "", pushAccepted},
+		{http.StatusGone, "", pushInvalidToken},
+		{http.StatusBadRequest, "BadDeviceToken", pushInvalidToken},
+		{http.StatusBadRequest, "Unregistered", pushInvalidToken},
+		{http.StatusBadRequest, "BadTopic", pushRejected},
+		{http.StatusForbidden, "", pushRetry},
+		{http.StatusTooManyRequests, "", pushRetry},
+		{http.StatusServiceUnavailable, "", pushRetry},
+	}
+	for _, tc := range cases {
+		if got := apnsOutcome(tc.status, tc.reason); got != tc.want {
+			t.Errorf("APNs %d %q = %d, want %d", tc.status, tc.reason, got, tc.want)
+		}
+	}
+}
+
 func TestAPNSProviderOverHTTP2(t *testing.T) {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {

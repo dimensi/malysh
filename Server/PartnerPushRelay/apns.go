@@ -132,19 +132,22 @@ func (a apns) send(ctx context.Context, envName string, push notification) pushO
 	if res.ProtoMajor != 2 {
 		return pushUnknown
 	}
-	if res.StatusCode == http.StatusOK {
-		return pushAccepted
-	}
 	var rejection struct{ Reason string }
 	_ = json.NewDecoder(io.LimitReader(res.Body, 4096)).Decode(&rejection)
-	if res.StatusCode == http.StatusGone || rejection.Reason == "BadDeviceToken" {
+	return apnsOutcome(res.StatusCode, rejection.Reason)
+}
+
+func apnsOutcome(status int, reason string) pushOutcome {
+	switch {
+	case status == http.StatusOK:
+		return pushAccepted
+	case status == http.StatusGone || reason == "BadDeviceToken" || reason == "Unregistered":
 		return pushInvalidToken
-	}
-	if res.StatusCode == http.StatusTooManyRequests || res.StatusCode >= 500 ||
-		res.StatusCode == http.StatusForbidden {
+	case status == http.StatusTooManyRequests || status >= 500 || status == http.StatusForbidden:
 		return pushRetry
+	default:
+		return pushRejected
 	}
-	return pushRejected
 }
 
 func collapseKey(eventID, transition string) string {
