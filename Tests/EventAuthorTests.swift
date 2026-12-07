@@ -226,8 +226,10 @@ final class EventAuthorTests: XCTestCase {
             description.cloudKitContainerOptions = nil
         }
         let store = AppStore(persistence: persistence)
-        // AppStore.load exercises DiaryReader author recovery during bootstrap.
+        // AppStore.load exercises the cloud-enabled bootstrap with author recovery off.
         await store.load(checkCloudAccount: false)
+        // Let the scheduled refresh drain settle so later lookup counts are deterministic.
+        await store.flushScheduledRefresh()
 
         XCTAssertTrue(store.ready)
         XCTAssertTrue(persistence.cloudEnabled)
@@ -237,11 +239,25 @@ final class EventAuthorTests: XCTestCase {
         XCTAssertEqual(store.events.first { $0.id == authored.id }?.createdBy, author)
 
         let reader = try XCTUnwrap(persistence.diaryReader)
+        // A: without a confirmed iCloud account the offline launch must not run
+        // any `record(for:)` lookup, so the reader queue never blocks on CloudKit.
+        var lookups = await reader.authorRecoveryLookups()
+        XCTAssertEqual(lookups.idBatches, 0)
         let drain = try await reader.drain()
         XCTAssertTrue(drain.upserts.isEmpty)
-        let lookups = await reader.authorRecoveryLookups()
+        lookups = await reader.authorRecoveryLookups()
+        XCTAssertEqual(lookups.idBatches, 0)
+
+        // The background pass after a confirmed account performs the lookups itself
+        // and returns only changed records; local rows have no CloudKit record IDs.
+        await reader.setAuthorRecoveryEnabled(true)
+        var upserts = await reader.recoverOrigins()
+        XCTAssertTrue(upserts.isEmpty)
+        lookups = await reader.authorRecoveryLookups()
         XCTAssertEqual(lookups.idBatches, 1)
         XCTAssertEqual(lookups.candidateIDs, 2)
         XCTAssertEqual(lookups.recordBatches, 0)
+        upserts = await reader.recoverOrigins()
+        XCTAssertTrue(upserts.isEmpty)
     }
 }

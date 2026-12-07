@@ -77,6 +77,20 @@ actor DiaryReader {
         return try await queue.context.perform { try queue.materialize(keys) }
     }
 
+    /// `record(for:)` can block for a long time when CloudKit is unreachable, so
+    /// origin lookups stay disabled until the account check confirmed iCloud.
+    func setAuthorRecoveryEnabled(_ enabled: Bool) async {
+        let queue = queue
+        await queue.context.perform { queue.authorRecoveryEnabled = enabled }
+    }
+
+    /// One background recovery pass over the projected rows; returns only the
+    /// event records whose origin changed, so AppStore can apply them as upserts.
+    func recoverOrigins() async -> [DiaryRecord] {
+        let queue = queue
+        return await queue.context.perform { queue.recoverOrigins() }
+    }
+
     nonisolated func invalidate() async {
         let queue = queue
         await queue.context.perform { queue.invalidated = true }
@@ -101,6 +115,7 @@ private final class ReadQueue: @unchecked Sendable {
     let context: NSManagedObjectContext
     let generation: UUID
     var invalidated = false
+    var authorRecoveryEnabled = false
 
     private struct State {
         var cursors: [String: NSPersistentHistoryToken] = [:]
@@ -364,10 +379,28 @@ private final class ReadQueue: @unchecked Sendable {
         return latest.rows.compactMapValues { $0.values.first }
     }
 
+    /// Fills missing origins in the already decoded state without reading rows.
+    /// Unlike bootstrap this is not on the diary-opening critical path: it runs
+    /// only after a confirmed iCloud account, see `setAuthorRecoveryEnabled`.
+    func recoverOrigins() -> [DiaryRecord] {
+        guard !invalidated, let previous = state else { return [] }
+        var next = previous
+        let keys = Set(next.rows.keys)
+        recoverEventOrigins(in: &next, keys: keys)
+        state = next
+        var upserts: [DiaryRecord] = []
+        for key in keys where key.entity == "EventRecord" {
+            let value = next.record(for: key)
+            guard value != previous.record(for: key), let value else { continue }
+            upserts.append(value)
+        }
+        return upserts
+    }
+
     private func recoverEventOrigins(
         in next: inout State, keys: Set<DiaryRecord.Key>, fallbackBabies: State? = nil
     ) {
-        guard cloudEnabled else { return }
+        guard cloudEnabled, authorRecoveryEnabled else { return }
 
         var candidates: [NSManagedObjectID: (DiaryRecord.Key, CareEvent)] = [:]
         for key in keys where key.entity == "EventRecord" {
