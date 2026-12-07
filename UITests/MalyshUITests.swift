@@ -487,10 +487,11 @@ final class MalyshUITests: XCTestCase {
         hours.adjust(toPickerWheelValue: "2 ч")
         minutes.adjust(toPickerWheelValue: "45 мин")
         XCTAssertEqual(interval.value as? String, "3 часа")
-        capture(app, name: "Напоминания — колёса интервала")
 
         let done = app.buttons["feeding-reminder.apply-interval"]
+        revealReminderRow(done, in: app)
         XCTAssertTrue(done.waitForExistence(timeout: 5))
+        capture(app, name: "Напоминания — колёса интервала")
         done.tap()
         XCTAssertEqual(interval.value as? String, "2 часа 45 минут")
         XCTAssertFalse(minutes.exists)
@@ -517,6 +518,7 @@ final class MalyshUITests: XCTestCase {
         revealReminderRow(toggle, in: restored)
 
         XCTAssertEqual(toggle.value as? String, "1")
+        revealReminderRow(interval, in: restored)
         XCTAssertTrue(interval.waitForExistence(timeout: 5))
         XCTAssertEqual(interval.value as? String, "2 часа 45 минут")
         XCTAssertFalse(minutes.exists)
@@ -526,6 +528,8 @@ final class MalyshUITests: XCTestCase {
         revealReminderRow(minutes, in: restored)
         XCTAssertEqual(hours.value as? String, "2 ч")
         XCTAssertEqual(minutes.value as? String, "45 мин")
+        revealReminderRow(done, in: restored)
+        XCTAssertTrue(done.waitForExistence(timeout: 5))
         capture(restored, name: "Напоминания — колёса после перезапуска")
         done.tap()
 
@@ -547,10 +551,22 @@ final class MalyshUITests: XCTestCase {
 
     private func verifyTodayReminder(in app: XCUIApplication) {
         let settings = app.navigationBars["Настройки"]
-        settings.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)).press(
-            forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.95))
-        )
-        app.tabBars.buttons["История"].tap()
+        let dismissRegion = app.otherElements["PopoverDismissRegion"].firstMatch
+        // Stale menu popovers keep a dismiss region in the tree even after closing,
+        // so the inset frame — not the region alone — identifies the Duo popover.
+        if dismissRegion.exists, settings.frame.minX > 0 {
+            // The region's oversized frame centers inside the form, so an element tap
+            // would hit the form; tapping the gutter beside the content edge dismisses.
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0))
+                .withOffset(CGVector(dx: settings.frame.minX / 2, dy: settings.frame.midY))
+                .tap()
+        } else {
+            settings.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)).press(
+                forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.95))
+            )
+        }
+        XCTAssertTrue(settings.waitForNonExistence(timeout: 5))
+        openTab(app, "История")
         let bottle = button(app, prefix: "event.")
         XCTAssertTrue(bottle.waitForExistence(timeout: 5))
         bottle.tap()
@@ -561,9 +577,10 @@ final class MalyshUITests: XCTestCase {
         let start = app.datePickers["editor.start"]
         XCTAssertTrue(start.waitForExistence(timeout: 5))
         chooseYesterday(in: start, app: app, title: "Бутылочка")
+        scrollEditorFormBackToTop(app)
         tap(app, id: "editor.save")
 
-        app.tabBars.buttons["Сегодня"].tap()
+        openTab(app, "Сегодня")
         let reminder = app.buttons["today.reminder.feed"]
         XCTAssertTrue(reminder.waitForExistence(timeout: 5))
         reveal(reminder, in: app)
