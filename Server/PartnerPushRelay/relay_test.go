@@ -316,6 +316,79 @@ func TestAuthorizationRosterAndPrivacy(t *testing.T) {
 	post(t, f.server, "/v1/devices", f.guest, 2, 401)
 }
 
+func TestRevokedDevicesDoNotConsumeFamilySlots(t *testing.T) {
+	now := time.Now().UTC()
+	store := &memoryStore{rows: make(memoryRows)}
+	family := "sandbox/family"
+	members := make(map[string]time.Time)
+	for index := range maxDevices {
+		id := "revoked-" + strconv.Itoa(index)
+		members[id] = now.Add(time.Hour)
+		data, err := json.Marshal(registration{Participant: "revoked", DiaryID: guestDiary})
+		if err != nil {
+			t.Fatal(err)
+		}
+		store.rows[deviceKey(family, id)] = memoryRow{data: data, expires: now.Add(time.Hour)}
+	}
+	data, err := json.Marshal(members)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.rows[familyKey(family)] = memoryRow{data: data, expires: now.Add(time.Hour)}
+	server := &relay{
+		store: store, ck: &stubVerifier{}, now: func() time.Time { return now },
+	}
+	auth := credentials{hash: secretHash(authorization(2)), started: now}
+	if err := server.register(context.Background(), devicesRequest{
+		signedRequest: requestFor(false), Revision: 1,
+	}, auth); err != nil {
+		t.Fatalf("new device was rejected while revoked rows were still present: %v", err)
+	}
+}
+
+func TestAcceptedEndReleasesActivityTokenSlot(t *testing.T) {
+	now := time.Now().UTC()
+	store := &memoryStore{rows: make(memoryRows)}
+	family, installation, event := "sandbox/family", "installation", eventID
+	queue := deviceQueue{
+		LeaseID: "lease", LeaseUntil: now.Add(time.Second),
+		Activities: map[string]activityTarget{
+			"activity": {Token: "aa", ReportRevision: 1, Revision: 1},
+		},
+	}
+	data, err := json.Marshal(queue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.rows[queueKey(family, event, installation)] = memoryRow{data: data, expires: now.Add(time.Hour)}
+	data, err = json.Marshal(map[string]time.Time{event: now.Add(time.Hour)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.rows[activityIndexKey(family, installation)] = memoryRow{data: data, expires: now.Add(time.Hour)}
+	server := &relay{store: store, now: func() time.Time { return now }}
+	claim := delivery{
+		lease: "lease", channel: "activity", activityID: "activity",
+		revision: 2, reportRevision: 1, final: true, message: notification{token: "aa"},
+	}
+	if err := server.finish(context.Background(), family, installation, event, claim, pushAccepted); err != nil {
+		t.Fatal(err)
+	}
+	var after deviceQueue
+	if _, err := store.rows.load(queueKey(family, event, installation), now, &after); err != nil {
+		t.Fatal(err)
+	}
+	if target, exists := after.Activities["activity"]; !exists || target.Token != "aa" || !target.Final {
+		t.Fatalf("finished activity did not keep its token without an index slot: %+v", target)
+	}
+	var index map[string]time.Time
+	if found, err := store.rows.load(activityIndexKey(family, installation), now, &index); err != nil {
+		t.Fatal(err)
+	} else if found {
+		t.Fatal("finished activity kept its index slot")
+	}
+}
+
 func TestAPNSTokenRotationAndRetries(t *testing.T) {
 	f := newFixture(t, true)
 	event := f.event("sleep", "created", createID, 0)

@@ -16,6 +16,7 @@ type delivery struct {
 	activityID     string
 	revision       uint64
 	reportRevision uint64
+	final          bool
 	message        notification
 }
 
@@ -147,6 +148,7 @@ func nextDelivery(device registration, state eventState, q deviceQueue, access s
 		}
 		return delivery{
 			channel: "activity", activityID: id, revision: state.Revision, reportRevision: activity.ReportRevision,
+			final:   state.Current.End != nil,
 			message: activityNotification(device, state, activity.Token, action, now, ""),
 		}
 	}
@@ -189,6 +191,9 @@ func (r *relay) finish(ctx context.Context, family, id, event string, claim deli
 						target.Token, target.Terminal = "", true
 					} else {
 						target.Revision = claim.revision
+						// A terminal end no longer needs a 24-hour index slot,
+						// but the token is kept for a rotated-token catch-up.
+						target.Final = claim.final
 					}
 					q.Activities[claim.activityID] = target
 				}
@@ -215,7 +220,7 @@ func indexActivity(tx rows, family, installID, eventID string, q deviceQueue, no
 	maps.DeleteFunc(index, func(_ string, expiry time.Time) bool { return !expiry.After(now) })
 	delete(index, eventID)
 	for _, target := range q.Activities {
-		if target.Token != "" {
+		if target.Token != "" && !target.Final {
 			if len(index) >= 32 {
 				return errForbidden
 			}

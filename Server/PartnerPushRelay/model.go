@@ -301,5 +301,6 @@ type activityTarget struct {
 	ReportRevision uint64
 	Fingerprint    string
 	Terminal       bool
+	Final          bool
 	Revision       uint64 // last attempted delivery of an event revision
 }

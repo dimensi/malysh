@@ -172,8 +172,14 @@ func (r *relay) register(ctx context.Context, req devicesRequest, auth credentia
 			return err
 		}
 		maps.DeleteFunc(members, func(_ string, expiry time.Time) bool { return !expiry.After(now) })
-		if _, exists := members[req.InstallationID]; !exists && len(members) >= maxDevices {
-			return errForbidden
+		if _, exists := members[req.InstallationID]; !exists {
+			active, err := activeFamilyDevices(tx, access.Family, members, access.Accepted, now)
+			if err != nil {
+				return err
+			}
+			if active >= maxDevices {
+				return errForbidden
+			}
 		}
 		install.Families[access.Family] = req.Diary.ID
 		members[req.InstallationID] = expiry
@@ -273,6 +279,28 @@ func (r *relay) unregister(ctx context.Context, req unregisterRequest, auth cred
 		failures = errors.Join(failures, err)
 	}
 	return failures
+}
+
+// A revoked installation stays in the family map until its dismissal retries
+// finish or its 30-day row expires, but it must not consume the ten active
+// device slots.
+func activeFamilyDevices(tx rows, family string, members map[string]time.Time,
+	accepted map[string]bool, now time.Time) (int, error) {
+	active := 0
+	for id, expiry := range members {
+		if !expiry.After(now) {
+			continue
+		}
+		var device registration
+		found, err := tx.load(deviceKey(family, id), now, &device)
+		if err != nil {
+			return 0, err
+		}
+		if found && accepted[device.Participant] {
+			active++
+		}
+	}
+	return active, nil
 }
 
 func saveMemberIndex(tx rows, family string, members map[string]time.Time, now time.Time) error {
