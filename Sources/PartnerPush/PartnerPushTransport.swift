@@ -232,6 +232,15 @@ struct PartnerPushIdentity: Codable, Sendable {
         guard status == errSecSuccess else { throw PartnerPushError.unavailable }
     }
 
+    func revoke(using container: CKContainer) async throws {
+        guard let endpoint, let environment else { return }
+        let transport = PartnerPushTransport(
+            configuration: PartnerPushConfiguration(endpoint: endpoint, environment: environment),
+            container: container
+        )
+        try await transport.send("/v1/devices/unregister", identity: self, body: [:])
+    }
+
     /// A build without a relay URL has no worker to unsubscribe. Use the
     /// endpoint remembered at registration so the server stops sending pushes
     /// to this installation instead of keeping it for the 30-day device TTL.
@@ -243,15 +252,11 @@ struct PartnerPushIdentity: Codable, Sendable {
             guard PartnerPushConfiguration.current == nil,
                   bundle.bundleIdentifier == "dev.dimensi.malysh",
                   bundle.object(forInfoDictionaryKey: "MalyshPartnerRelayEnvironment") as? String == "production",
-                  let identity = try? load(),
-                  let endpoint = identity.endpoint, let environment = identity.environment
+                  let identity = try? load(), identity.endpoint != nil, identity.environment != nil
             else { return }
-            let transport = PartnerPushTransport(
-                configuration: PartnerPushConfiguration(endpoint: endpoint, environment: environment),
-                container: CKContainer(identifier: AppConfiguration.cloudKitContainer)
-            )
+            let container = CKContainer(identifier: AppConfiguration.cloudKitContainer)
             do {
-                try await transport.send("/v1/devices/unregister", identity: identity, body: [:])
+                try await identity.revoke(using: container)
                 try? remove()
                 PartnerPushWorker.clearRegistrationBook()
             } catch {

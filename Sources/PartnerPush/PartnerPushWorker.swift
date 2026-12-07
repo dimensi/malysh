@@ -234,12 +234,28 @@ actor PartnerPushWorker {
     private func installation(for account: String?, hasMemberships: Bool) async throws -> PartnerPushIdentity? {
         if let existing = try PartnerPushIdentity.load() {
             if existing.account == account {
-                guard existing.endpoint == nil || existing.environment == nil else { return existing }
-                let updated = existing.with(configuration: transport.configuration)
-                try updated.save()
-                return updated
+                if existing.endpoint == nil || existing.environment == nil {
+                    // The identity predates endpoint storage; adopt the current
+                    // destination without guessing the old one.
+                    let updated = existing.with(configuration: transport.configuration)
+                    try updated.save()
+                    return updated
+                }
+                if existing.endpoint != transport.configuration.endpoint ||
+                    existing.environment != transport.configuration.environment
+                {
+                    try await existing.revoke(using: transport.container)
+                    let updated = existing.with(configuration: transport.configuration)
+                    try updated.save()
+                    return updated
+                }
+                return existing
             }
-            try await transport.send("/v1/devices/unregister", identity: existing, body: [:])
+            if existing.endpoint != nil, existing.environment != nil {
+                try await existing.revoke(using: transport.container)
+            } else {
+                try await transport.send("/v1/devices/unregister", identity: existing, body: [:])
+            }
             try saveRegistrationBook(.init())
             try PartnerPushIdentity.remove()
             registered.removeAll()
@@ -401,8 +417,8 @@ actor PartnerPushWorker {
             } catch PartnerPushError.rejected(401) {
                 registered.removeValue(forKey: diary.id)
                 throw PartnerPushError.unavailable
-            } catch let PartnerPushError.rejected(status) where [400, 403].contains(status) {
-                // The event or activity no longer accepts tokens.
+            } catch PartnerPushError.rejected(400) {
+                // The event or activity no longer accepts this token.
             }
             if activities[activityID]?.revision == payload.revision {
                 activities.removeValue(forKey: activityID)
