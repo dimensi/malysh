@@ -237,7 +237,7 @@ def parse_model(path):
             fields["CD_" + field] = {"type": ATTRIBUTE_TYPES[attribute_type],
                                      "indexed": attribute.get("indexed") == "YES"}
         for relationship in entity.findall("relationship"):
-            # NSPersistentCloudKitContainer only exposes to-one relationships as scalar fields.
+            # to-many relationships are not exported to CKDB; only to-one becomes a scalar field.
             if relationship.get("toMany") == "YES":
                 continue
             field = relationship.get("name")
@@ -252,6 +252,8 @@ def parse_model(path):
 
 
 def filtered_schema(schema):
+    # IGNORED_FIELDS and IGNORED_RECORD_TYPES are NSPersistentCloudKitContainer system
+    # artifacts, not model content, so they are dropped before comparing with Core Data.
     records = {}
     for name, record in schema["records"].items():
         if name in IGNORED_RECORD_TYPES:
@@ -279,6 +281,8 @@ def model_errors(model, schema):
                 errors.append("Changed field type: %s.%s (model %s, snapshot %s)" %
                               (name, field, definition["type"], replacement["type"]))
             elif definition["indexed"]:
+                # Real CloudKit adds QUERYABLE SORTABLE to every scalar and SEARCHABLE to
+                # strings, so only indexed="YES" fields are held to the index requirement.
                 required = {"QUERYABLE", "SORTABLE"}
                 if definition["type"] == "STRING":
                     required.add("SEARCHABLE")
@@ -366,6 +370,7 @@ def run(command="prepare", dry_run=False, confirm=False):
     if command == "import-development" and not confirm:
         raise SchemaError("import-development requires --confirm-import-development")
     if command == "import-development":
+        # Fail closed: Development may only receive a snapshot that passes check-model.
         check_model()
     atomic_write(REPORT, json.dumps({"command": command, "status": "incomplete", "compatible": None}) + "\n")
     with tempfile.TemporaryDirectory(prefix="malysh-cloudkit-") as temporary:
