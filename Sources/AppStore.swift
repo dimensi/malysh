@@ -111,6 +111,7 @@ final class AppStore {
     private var cloudSetup = CloudSetupState()
     private var cloudAccountAvailable = false
     @ObservationIgnored private var didRecoverAuthors = false
+    @ObservationIgnored private var authorBackfillAccountToken: UUID?
     var pendingShare: CKShare?
     #if DEBUG
         private var testingFamily: FamilySnapshot?
@@ -276,10 +277,21 @@ final class AppStore {
             if cloudSharingReady, cloudSwitchFailure == nil {
                 syncStatus = "Последняя синхронизация: \((event.endDate ?? Date()).formatted(date: .omitted, time: .shortened))"
             }
+            if event.type == .export {
+                // Export may have assigned CloudKit record IDs to rows previously
+                // cached as absent; retry those on the next recovery pass.
+                refreshMissingAuthorBackfillOrigins()
+            }
             if ready, event.type == .import {
                 scheduleRefresh(storeID: event.storeIdentifier, refreshImportAccess: true)
             }
         }
+    }
+
+    private func refreshMissingAuthorBackfillOrigins() {
+        persistence.removeAuthorBackfillMissingOrigins()
+        guard let reader = persistence.diaryReader else { return }
+        Task { await reader.setAuthorBackfillAttempts(persistence.authorBackfillAttempts()) }
     }
 
     init(persistence injectedPersistence: Persistence? = nil,
@@ -844,6 +856,7 @@ final class AppStore {
                     $0.birthDate == $1.birthDate ? $0.id.uuidString < $1.id.uuidString : $0.birthDate < $1.birthDate
                 }
             persistence.retainEventAuthors(babyIDs: Set(babies.map(\.id)))
+            persistence.retainAuthorBackfillAttempts(babyIDs: Set(babies.map(\.id)))
         }
         if catalogChanged || invitation != nil || (!sharedDiaryIDs.isEmpty && (photosChanged || measurementsChanged)) {
             perform { try refreshAccess(reproject: catalogChanged) }
@@ -943,7 +956,7 @@ final class AppStore {
     }
 
     private func displayedEvent(_ event: CareEvent) -> CareEvent {
-        guard let origin = eventOrigins[event.id] else { return event }
+        guard event.createdBy == nil, let origin = eventOrigins[event.id] else { return event }
         var displayed = event
         displayed.createdBy = FamilySnapshot.recoveredEventAuthor(
             creatorRecordName: origin.creator, zoneOwnerName: origin.zoneOwner, family: family,
@@ -1086,6 +1099,7 @@ final class AppStore {
             cloudAccountAvailable = false
             cloudAccountFailure = nil
             didRecoverAuthors = false
+            authorBackfillAccountToken = nil
         }
         if persistence.isLoaded {
             do {
@@ -1641,21 +1655,62 @@ final class AppStore {
     /// block for a long time without reachable CloudKit (VPN/offline), so the
     /// initial bootstrap must never perform these lookups: the diary opens with
     /// unsigned legacy events instead of hanging on the loading screen.
+    ///
+    /// Once an origin is confirmed, the resolved author is written back into the
+    /// existing JSON payload exactly once. The write re-reads the event, keeps
+    /// every other field untouched, and never looks like a user edit or a
+    /// partner notification. Unresolved attempts are remembered locally so the
+    /// next launch does not repeat the CloudKit lookup.
     private func recoverLegacyEventAuthors() async {
         guard cloudAccountAvailable, ready, !cloudSwitchInProgress,
               !diaryRemovalInProgress, persistence.isLoaded,
               let reader = persistence.diaryReader else { return }
+        await reader.setAuthorBackfillAttempts(persistence.authorBackfillAttempts())
         // Keep the lookups re-armed on every confirmed account even after the
         // one-time pass: drain/materialize may still recover new legacy events,
         // and a CloudKit error in `handleCloudEvent` suspends them again.
         await reader.setAuthorRecoveryEnabled(true)
-        guard !didRecoverAuthors else { return }
+        let accountToken = persistence.authorBackfillAccountToken
+        // A confirmed identity change invalidates the previous account's cached
+        // outcomes and requires a fresh pass even when the store pair is unchanged.
+        guard !didRecoverAuthors || authorBackfillAccountToken != accountToken else { return }
+        authorBackfillAccountToken = accountToken
         didRecoverAuthors = true
         let generation = persistence.generation
-        let recovered = await reader.recoverOrigins()
-        // The await can span a user edit or delete: merge origins into the
-        // current projection instead of applying stale reader payloads.
-        let upserts = Self.mergeRecoveredOrigins(recovered, into: eventsByID)
+        let recovery = await reader.recoverOrigins()
+        // The await can span a user edit, delete or account/store invalidation:
+        // never cache or write candidates from an obsolete pass.
+        guard generation == persistence.generation,
+              accountToken == persistence.authorBackfillAccountToken,
+              persistence.isLoaded, ready, !cloudSwitchInProgress,
+              !diaryRemovalInProgress else { return }
+        // Merge origins into the current projection instead of applying stale
+        // reader payloads.
+        let upserts = Self.mergeRecoveredOrigins(recovery.changed, into: eventsByID)
+        applyRecoveredAuthorUpserts(upserts, generation: generation, failure: "Author recovery apply failed")
+
+        let plan = authorBackfillPlan(recovery.candidates)
+        if !plan.attempts.isEmpty {
+            persistence.rememberAuthorBackfillAttempts(plan.attempts)
+        }
+        guard !plan.requests.isEmpty else {
+            await reader.setAuthorBackfillAttempts(persistence.authorBackfillAttempts())
+            return
+        }
+        let written = await persistence.backfillEventAuthors(plan.requests)
+        guard generation == persistence.generation,
+              accountToken == persistence.authorBackfillAccountToken,
+              persistence.isLoaded, ready, !cloudSwitchInProgress,
+              !diaryRemovalInProgress else { return }
+        if !written.isEmpty {
+            persistence.removeAuthorBackfillAttempts(eventIDs: Set(written.map(\.event.id)))
+        }
+        await reader.setAuthorBackfillAttempts(persistence.authorBackfillAttempts())
+        let signed = Self.mergeBackfilledAuthors(written, into: eventsByID)
+        applyRecoveredAuthorUpserts(signed, generation: generation, failure: "Author backfill apply failed")
+    }
+
+    private func applyRecoveredAuthorUpserts(_ upserts: [DiaryRecord], generation: UUID, failure: String) {
         guard !upserts.isEmpty, generation == persistence.generation, persistence.isLoaded,
               ready, !cloudSwitchInProgress, !diaryRemovalInProgress else { return }
         do {
@@ -1663,8 +1718,23 @@ final class AppStore {
                                 upserts: upserts, removals: []), reconcileProfiles: false)
             publishOutputsNow()
         } catch {
-            Self.diaryLog.error("Author recovery apply failed: \(error.localizedDescription)")
+            Self.diaryLog.error("\(failure): \(error.localizedDescription)")
         }
+    }
+
+    private func authorBackfillPlan(_ candidates: [DiaryOriginRecovery.Candidate]) -> EventAuthorBackfillPlan {
+        let catalog = Dictionary(uniqueKeysWithValues: babies.map { ($0.id, $0) })
+        var families: [UUID: FamilySnapshot?] = [:]
+        for babyID in Set(candidates.map(\.event.babyID)) {
+            families[babyID] = try? persistence.familySnapshot(babyID: babyID)
+        }
+
+        return EventAuthorBackfill.plan(
+            candidates: candidates,
+            babies: catalog,
+            families: families,
+            currentUserRecordName: persistence.currentUserRecordName
+        )
     }
 
     /// Merges recovered CloudKit origins into the current projection instead of
@@ -1678,6 +1748,18 @@ final class AppStore {
             guard case let .event(event, origin) = record, let origin, let current = eventsByID[event.id],
                   current.createdBy == nil, current.createdAt == event.createdAt else { return nil }
             return .event(current, origin: origin)
+        }
+    }
+
+    /// Applies payload backfills only when the visible event is still exactly
+    /// the snapshot that was checked before the background write. A concurrent
+    /// edit or delete wins; its own drain will publish the stored result.
+    static func mergeBackfilledAuthors(_ written: [EventAuthorBackfillResult],
+                                       into eventsByID: [UUID: CareEvent]) -> [DiaryRecord]
+    {
+        written.compactMap { result in
+            guard eventsByID[result.event.id] == result.expected else { return nil }
+            return .event(result.event)
         }
     }
 
