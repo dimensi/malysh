@@ -125,11 +125,40 @@ final class StorefrontScenes: XCTestCase {
         tap(app.buttons["child.profile.open"], open: false)
         shot("01-today")
         Thread.sleep(forTimeInterval: 5) // Host captures the active Duo display explicitly.
+
+        let expanded = app.windows.firstMatch.frame.width > 700
         tap(app.buttons["История"].firstMatch)
+        if expanded {
+            tap(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'event.'")).firstMatch)
+        }
         shot("04-history")
         Thread.sleep(forTimeInterval: 5)
+
         tap(app.buttons["Статистика"].firstMatch)
+        if expanded {
+            let statisticsEvent = app.buttons.matching(
+                NSPredicate(format: "identifier BEGINSWITH 'statistics.event.'")
+            ).firstMatch
+            for _ in 0 ..< 5 where !statisticsEvent.isHittable {
+                app.swipeUp()
+            }
+            tap(statisticsEvent)
+        }
         shot("05-statistics")
+        Thread.sleep(forTimeInterval: 5)
+
+        tap(app.buttons["Малыш"].firstMatch)
+        shot("06-profile")
+        Thread.sleep(forTimeInterval: 5)
+
+        tap(app.buttons["Сегодня"].firstMatch)
+        tap(app.buttons["photo.gallery.open"])
+        let photo = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'photo.grid.'")).firstMatch
+        for _ in 0 ..< 5 where !photo.isHittable {
+            app.swipeUp()
+        }
+        tap(photo)
+        shot("08-gallery")
         Thread.sleep(forTimeInterval: 5)
     }
 

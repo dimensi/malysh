@@ -41,15 +41,21 @@ import pathlib, plistlib, sys
 capture, build = map(pathlib.Path, sys.argv[1:])
 store = build / "Sources/AppStore.swift"
 source = store.read_text()
-needle = 'if arguments.contains("--ui-testing"), !arguments.contains("--test-onboarding") {'
-assert source.count(needle) == 1
-source = source.replace(needle, needle + """
+if_needle = 'if arguments.contains("--ui-testing"), !arguments.contains("--test-onboarding") {'
+guard_needle = 'guard arguments.contains("--ui-testing"), !arguments.contains("--test-onboarding") else { return }'
+fixture = """
                     #if targetEnvironment(simulator)
                         if arguments.contains("--storefront-fixture"), try persistence.babies().isEmpty {
                             try prepareStorefrontFixture()
                         }
                     #endif
-""")
+"""
+if source.count(if_needle) == 1:
+    source = source.replace(if_needle, if_needle + fixture)
+elif source.count(guard_needle) == 1:
+    source = source.replace(guard_needle, guard_needle + fixture)
+else:
+    raise AssertionError("Could not locate the UI-testing fixture guard in AppStore.swift")
 reminder_needle = '        let suite = testing ? "dev.dimensi.malysh.feeding-reminders.ui-testing" :'
 assert source.count(reminder_needle) == 1
 source = source.replace(reminder_needle, """
