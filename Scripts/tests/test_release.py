@@ -35,10 +35,12 @@ class FakeRemote:
         self.move_branch_before_push = False
         self.race_tag_after_creation = False
         self.move_tag_ref_after_resolution = False
+        self.add_tag_during_merge = False
         self.tag_object = "f" * 40
         self.tag_objects = {self.tag_object: self.merged}
         self.remote_branch = None
         self.remote_tag = None
+        self.other_tags = {}
         self.local_tag = None
         self.pull = None
         self.published_release = False
@@ -83,8 +85,12 @@ class FakeRemote:
                 self.local_branch_head = "d" * 40
                 self.move_branch_before_push = False
         elif command[:4] == ["git", "ls-remote", "--tags", "origin"]:
-            stdout = (f"{'e' * 40}\trefs/tags/{self.version}\n"
-                      f"{self.remote_tag}\trefs/tags/{self.version}^{{}}\n") if self.remote_tag else ""
+            lines = []
+            if self.remote_tag:
+                lines.append(f"{'e' * 40}\trefs/tags/{self.version}")
+                lines.append(f"{self.remote_tag}\trefs/tags/{self.version}^{{}}")
+            lines.extend(f"{sha}\trefs/tags/{name}" for name, sha in self.other_tags.items())
+            stdout = "".join(f"{line}\n" for line in lines)
         elif command == ["git", "rev-parse", "--verify", "--quiet", f"refs/tags/{self.version}^{{commit}}"]:
             stdout, code = (self.local_tag + "\n", 0) if self.local_tag else ("", 1)
         elif command == ["git", "rev-parse", "--verify", f"refs/tags/{self.version}"]:
@@ -123,6 +129,9 @@ class FakeRemote:
         elif command[:3] == ["gh", "pr", "merge"]:
             self.pull = {**self.pull, "state": "MERGED", "mergeCommit": {"oid": self.merged}}
             self.main = self.merged
+            if self.add_tag_during_merge:
+                # Another publisher tags the merge commit while the merge is in flight.
+                self.other_tags["v1.9.1"] = self.merged
         elif command[:3] == ["gh", "release", "create"]:
             self.published_release = True
             stdout = self.release_url + "\n"
@@ -230,6 +239,27 @@ class ReleaseTests(unittest.TestCase):
         with self.assertRaisesRegex(release.ReleaseError, "уже занят"):
             self.publish()
         self.assertEqual(self.remote.writes(), [])
+
+    def test_version_below_existing_tag_stops_before_publication(self):
+        self.remote.version = "v1.16.3"
+        self.remote.other_tags = {"v1.17.0": "9" * 40}
+        with self.assertRaisesRegex(release.ReleaseError,
+                                    r"Версия v1\.16\.3 ниже уже выпущенной v1\.17\.0\. Укажите следующую версию\."):
+            self.publish()
+        self.assertEqual(self.remote.writes(), [])
+
+    def test_version_tagged_by_another_publisher_during_merge_stops_release(self):
+        self.remote.add_tag_during_merge = True
+        with self.assertRaisesRegex(release.ReleaseError,
+                                    r"Версия v1\.9\.0 ниже уже выпущенной v1\.9\.1\. Укажите следующую версию\."):
+            self.publish()
+        # The race is only visible after the merge, so the branch push, PR and
+        # merge itself have already happened; no tag or release write may follow.
+        self.assertEqual([c[:3] for c in self.remote.writes()],
+                         [["git", "push", "origin"], ["gh", "pr", "create"], ["gh", "pr", "merge"]])
+        self.assertIsNone(self.remote.local_tag)
+        self.assertEqual(self.remote.tag_pushes, 0)
+        self.assertFalse(self.remote.published_release)
 
     def test_concurrent_local_branch_advance_cannot_change_the_pushed_commit(self):
         self.remote.move_branch_before_push = True
