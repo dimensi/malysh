@@ -50,6 +50,7 @@
 		50E0BD32F36425B148CBFD84 /* WidgetSnapshotStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 17EE10751315B4204C1A49AB /* WidgetSnapshotStore.swift */; };
 		524A5D584CB7E44BBB006A03 /* EventAuthorCache.swift in Sources */ = {isa = PBXBuildFile; fileRef = 52397D5545338436E2A4363B /* EventAuthorCache.swift */; };
 		5283EF92DFE6EDA6E90F4952 /* TuistBundle+MalyshWatchWidgets.swift in Sources */ = {isa = PBXBuildFile; fileRef = BFF0A8A3ED7197B8FC7F5CB9 /* TuistBundle+MalyshWatchWidgets.swift */; };
+		5314AFA4BEA4A575383A87F4 /* EventScalarBackfill.swift in Sources */ = {isa = PBXBuildFile; fileRef = 52CAB8CBA45AC2F7AECC498C /* EventScalarBackfill.swift */; };
 		5430FEAFA827202472F716CA /* DiaryRootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9A4F9D817C68BDF127D819AC /* DiaryRootView.swift */; };
 		56934996A024869CF81C45EE /* WatchLocalState.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6222A90A7AF894F83D005C4F /* WatchLocalState.swift */; };
 		56ECC57F83B793C95083B07D /* DiaryReaderTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3D9DDD4BC80D8A0B7B7D7D2D /* DiaryReaderTests.swift */; };
@@ -306,6 +307,7 @@
 		2D8997C83101EAF0BB70AF5B /* WidgetSnapshot.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WidgetSnapshot.swift; sourceTree = "<group>"; };
 		2FAF912F52A5CBC80522A356 /* MalyshWatch.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = MalyshWatch.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		32F5B5191B29307622AAA085 /* PhotoWorkflow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhotoWorkflow.swift; sourceTree = "<group>"; };
+		32FDA111329DEBA991CBC15B /* MalyshV6.xcdatamodel */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcdatamodel; path = MalyshV6.xcdatamodel; sourceTree = "<group>"; };
 		334A82F443BAE4538EAD531F /* WidgetSnapshotTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WidgetSnapshotTests.swift; sourceTree = "<group>"; };
 		3516F171055E4B248A6F8FB1 /* PhotoLibraryService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhotoLibraryService.swift; sourceTree = "<group>"; };
 		360B73AD796C81E904835C22 /* Malysh-Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = "Malysh-Info.plist"; sourceTree = "<group>"; };
@@ -328,6 +330,7 @@
 		4FC9DCFAFEAB31295E2C73C9 /* CloudFailure.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudFailure.swift; sourceTree = "<group>"; };
 		52397D5545338436E2A4363B /* EventAuthorCache.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EventAuthorCache.swift; sourceTree = "<group>"; };
 		52776983C90FA0DFDE019FC6 /* WidgetRouteInbox.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WidgetRouteInbox.swift; sourceTree = "<group>"; };
+		52CAB8CBA45AC2F7AECC498C /* EventScalarBackfill.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EventScalarBackfill.swift; sourceTree = "<group>"; };
 		54B5885ACCC409989C1F4056 /* WidgetRoute.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WidgetRoute.swift; sourceTree = "<group>"; };
 		560645A59253855B600292EA /* WatchDiaryWidget.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchDiaryWidget.swift; sourceTree = "<group>"; };
 		5777AC8BD2FBB805A3988C6A /* TuistAssets+Malysh.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "TuistAssets+Malysh.swift"; sourceTree = "<group>"; };
@@ -635,6 +638,7 @@
 				DCC1BA4C1A6CEDCDDD0897BD /* Domain.swift */,
 				52397D5545338436E2A4363B /* EventAuthorCache.swift */,
 				176C0FBBFDC7B5DE4E465E08 /* EventEditor.swift */,
+				52CAB8CBA45AC2F7AECC498C /* EventScalarBackfill.swift */,
 				494DAE40115510F4BD0FDF5F /* FeedingReminderService.swift */,
 				163EA23D70ABAF9E0B136375 /* MalyshApp.swift */,
 				EA93FC6ED9495C426F3D093C /* MeasurementChart.swift */,
@@ -980,6 +984,7 @@
 				067E7D5BBDA60231BD35C71B /* Domain.swift in Sources */,
 				524A5D584CB7E44BBB006A03 /* EventAuthorCache.swift in Sources */,
 				EFD1383B5D7F307BB54F28E7 /* EventEditor.swift in Sources */,
+				5314AFA4BEA4A575383A87F4 /* EventScalarBackfill.swift in Sources */,
 				B0B77E4527B2300746F1EEC4 /* FeedingReminderService.swift in Sources */,
 				870006EE96AB31B6BF0DD86E /* CareActivityAttributes.swift in Sources */,
 				070CCD2396B49D535859846A /* CareActivityCoordinator.swift in Sources */,
@@ -2010,8 +2015,9 @@
 				C6031991CC1051EBD59EDDC1 /* MalyshV3.xcdatamodel */,
 				7506D390CDD3C7B5193526D3 /* MalyshV4.xcdatamodel */,
 				A30217A0B66891C47BE5F654 /* MalyshV5.xcdatamodel */,
+				32FDA111329DEBA991CBC15B /* MalyshV6.xcdatamodel */,
 			);
-			currentVersion = A30217A0B66891C47BE5F654 /* MalyshV5.xcdatamodel */;
+			currentVersion = 32FDA111329DEBA991CBC15B /* MalyshV6.xcdatamodel */;
 			path = Malysh.xcdatamodeld;
 			sourceTree = "<group>";
 			versionGroupType = wrapper.xcdatamodel;

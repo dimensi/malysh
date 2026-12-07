@@ -312,8 +312,15 @@ private final class ReadQueue: @unchecked Sendable {
         var changes: [NSManagedObjectID: (type: NSPersistentHistoryChangeType, importedEvent: Bool)] = [:]
         for store in stores {
             for transaction in try history(in: store, after: cursors[store.identifier]) {
-                // App event writes use the view context's Malysh author or the Watch receipt author.
-                let local = transaction.author == "Malysh" || transaction.author?.hasPrefix("Malysh.watch.") == true
+                // A scalar-only write changes no projected payload: advance past it
+                // so it neither re-decodes rows nor overwrites an import marker
+                // recorded for the same object by an earlier transaction.
+                if transaction.author == eventScalarBackfillAuthor {
+                    cursors[store.identifier] = transaction.token
+                    continue
+                }
+                // App event writes use the view context or a Watch receipt author.
+                let local = transaction.author?.hasPrefix("Malysh") == true
                 for change in transaction.changes ?? [] {
                     if let entity = change.changedObjectID.entity.name, entities.contains(entity) {
                         changes[change.changedObjectID] = (

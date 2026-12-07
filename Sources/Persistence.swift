@@ -5,6 +5,11 @@ import Foundation
 import OSLog
 
 /// All application access is on the main actor. CloudKit mirroring runs in Core Data.
+/// Local history author of the event scalar backfill; DiaryReader advances past
+/// its transactions without decoding rows. File scope so the reader queue can
+/// reference it: a class static would be main-actor isolated.
+let eventScalarBackfillAuthor = "Malysh.backfill"
+
 @MainActor
 final class Persistence {
     static let containerIdentifier = AppConfiguration.cloudKitContainer
@@ -32,6 +37,9 @@ final class Persistence {
     private(set) var diaryReader: DiaryReader?
     private var attemptedLoad = false
     private var openingStores = false
+    // The scalar backfill serializes concurrent callers through these fields.
+    var eventScalarBackfillRunning = false
+    var eventScalarBackfillWaiters: [CheckedContinuation<Void, Never>] = []
 
     enum Failure: LocalizedError {
         case missingModel, notLoaded, missingBaby, missingStore, cloudDisabled, diaryChanged
@@ -375,6 +383,27 @@ final class Persistence {
         try eventRecords(babyID: babyID).map { try decode($0) }
     }
 
+    /// Indexed active-timer lookup: unrelated payload rows are never decoded.
+    /// One fetch covers both index states, so a row cannot slip between the
+    /// legacy and indexed predicates while the backfill commits. Rows written
+    /// before V6 carry no scalars and are included until it completes; the
+    /// decoded payload stays authoritative in case a scalar ever diverges.
+    func activeEvents(babyID: UUID, kinds: [EventKind] = [.breast, .sleep]) throws -> [CareEvent] {
+        guard !kinds.isEmpty else { return [] }
+        let rows = try objects(
+            entity: "EventRecord",
+            predicate: NSPredicate(format: "babyID == %@ AND (kind == nil OR (kind IN %@ AND endAt == nil))",
+                                   babyID as NSUUID, kinds.map(\.rawValue))
+        )
+
+        return try rows.map { try decode($0) as CareEvent }
+            .filter { $0.end == nil && kinds.contains($0.kind) }
+    }
+
+    func hasActiveEvent(babyID: UUID, kind: EventKind) throws -> Bool {
+        try !activeEvents(babyID: babyID, kinds: [kind]).isEmpty
+    }
+
     func event(id: UUID, babyID: UUID) throws -> CareEvent? {
         try objects(
             entity: "EventRecord",
@@ -579,6 +608,10 @@ final class Persistence {
             object.setValue(event.babyID, forKey: "babyID")
             object.setValue(event.start, forKey: "start")
             object.setValue(event.modifiedAt, forKey: "modifiedAt")
+            // Scalars are derived in the same transaction as the payload, which stays authoritative.
+            let scalars = event.scalarFields
+            object.setValue(scalars.kind, forKey: "kind")
+            object.setValue(scalars.endAt, forKey: "endAt")
             try object.setValue(JSONEncoder().encode(event), forKey: "payload")
             object.setValue(baby, forKey: "baby")
         }
