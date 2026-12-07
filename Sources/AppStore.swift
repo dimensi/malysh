@@ -110,6 +110,7 @@ final class AppStore {
     private(set) var diaryRemovalInProgress = false
     private var cloudSetup = CloudSetupState()
     private var cloudAccountAvailable = false
+    @ObservationIgnored private var didRecoverAuthors = false
     var pendingShare: CKShare?
     #if DEBUG
         private var testingFamily: FamilySnapshot?
@@ -266,6 +267,11 @@ final class AppStore {
         }
         if let error = event.error, cloudSwitchFailure == nil {
             syncStatus = CloudFailure.message(for: error)
+            // Unreachable CloudKit can also hang `record(for:)`; suspend the
+            // per-event origin lookups until the next confirmed account check.
+            if let reader = persistence.diaryReader {
+                Task { await reader.setAuthorRecoveryEnabled(false) }
+            }
         } else if event.endDate != nil, event.succeeded {
             if cloudSharingReady, cloudSwitchFailure == nil {
                 syncStatus = "Последняя синхронизация: \((event.endDate ?? Date()).formatted(date: .omitted, time: .shortened))"
@@ -1079,6 +1085,7 @@ final class AppStore {
             cloudAccountCheckID = nil
             cloudAccountAvailable = false
             cloudAccountFailure = nil
+            didRecoverAuthors = false
         }
         if persistence.isLoaded {
             do {
@@ -1626,6 +1633,52 @@ final class AppStore {
         // was terminated; re-verify it against CloudKit on every account check.
         // Runs after the invitation so a slow CloudKit reply never delays it.
         await resolveCurrentUserIdentity(force: true)
+        await recoverLegacyEventAuthors()
+    }
+
+    /// Restores signatures of legacy events in one background pass, but only
+    /// after the account check confirmed iCloud. `container.record(for:)` can
+    /// block for a long time without reachable CloudKit (VPN/offline), so the
+    /// initial bootstrap must never perform these lookups: the diary opens with
+    /// unsigned legacy events instead of hanging on the loading screen.
+    private func recoverLegacyEventAuthors() async {
+        guard cloudAccountAvailable, ready, !cloudSwitchInProgress,
+              !diaryRemovalInProgress, persistence.isLoaded,
+              let reader = persistence.diaryReader else { return }
+        // Keep the lookups re-armed on every confirmed account even after the
+        // one-time pass: drain/materialize may still recover new legacy events,
+        // and a CloudKit error in `handleCloudEvent` suspends them again.
+        await reader.setAuthorRecoveryEnabled(true)
+        guard !didRecoverAuthors else { return }
+        didRecoverAuthors = true
+        let generation = persistence.generation
+        let recovered = await reader.recoverOrigins()
+        // The await can span a user edit or delete: merge origins into the
+        // current projection instead of applying stale reader payloads.
+        let upserts = Self.mergeRecoveredOrigins(recovered, into: eventsByID)
+        guard !upserts.isEmpty, generation == persistence.generation, persistence.isLoaded,
+              ready, !cloudSwitchInProgress, !diaryRemovalInProgress else { return }
+        do {
+            try apply(DiaryRead(generation: generation, revision: 0, replacesProjection: false,
+                                upserts: upserts, removals: []), reconcileProfiles: false)
+            publishOutputsNow()
+        } catch {
+            Self.diaryLog.error("Author recovery apply failed: \(error.localizedDescription)")
+        }
+    }
+
+    /// Merges recovered CloudKit origins into the current projection instead of
+    /// replacing events. The reader payload can be stale after the await: a saved
+    /// edit survives, a deleted event does not resurrect, and a reused UUID
+    /// (differing `createdAt`) or an already signed event needs no origin.
+    static func mergeRecoveredOrigins(_ recovered: [DiaryRecord], into eventsByID: [UUID: CareEvent])
+        -> [DiaryRecord]
+    {
+        recovered.compactMap { record in
+            guard case let .event(event, origin) = record, let origin, let current = eventsByID[event.id],
+                  current.createdBy == nil, current.createdAt == event.createdAt else { return nil }
+            return .event(current, origin: origin)
+        }
     }
 
     /// Resolves the current user's CloudKit identity; `force` re-verifies a cached
