@@ -234,7 +234,10 @@ actor PartnerPushWorker {
     private func installation(for account: String?, hasMemberships: Bool) async throws -> PartnerPushIdentity? {
         if let existing = try PartnerPushIdentity.load() {
             if existing.account == account {
-                return existing
+                guard existing.endpoint == nil || existing.environment == nil else { return existing }
+                let updated = existing.with(configuration: transport.configuration)
+                try updated.save()
+                return updated
             }
             try await transport.send("/v1/devices/unregister", identity: existing, body: [:])
             try saveRegistrationBook(.init())
@@ -244,7 +247,13 @@ actor PartnerPushWorker {
             activities = activities.filter { $0.value.account == account }
         }
         guard let account, hasMemberships else { return nil }
-        return try PartnerPushIdentity.create(account: account)
+        return try PartnerPushIdentity.create(account: account, configuration: transport.configuration)
+    }
+
+    /// Used only by the disabled-relay cleanup path, which has no worker.
+    nonisolated static func clearRegistrationBook() {
+        guard let registrationFile else { return }
+        try? FileManager.default.removeItem(at: registrationFile)
     }
 
     nonisolated static func lastKnownMemberships() -> [UUID: PartnerPushMembership] {
@@ -367,8 +376,13 @@ actor PartnerPushWorker {
             } catch PartnerPushError.rejected(401) {
                 registered.removeValue(forKey: diary.id)
                 throw PartnerPushError.unavailable
-            } catch let PartnerPushError.rejected(status) where [400, 403].contains(status) {
-                // The relay rejected this mutation or the account has lost access.
+            } catch PartnerPushError.rejected(400) {
+                // The mutation itself is invalid; retrying cannot help.
+            } catch PartnerPushError.rejected(403) {
+                // Ingress shutdown and a full activity index both answer 403.
+                // Keep the mutation for the 24-hour outbox window instead of
+                // treating every 403 as a permanent loss of access.
+                throw PartnerPushError.unavailable
             }
             outbox.remove(url)
         }

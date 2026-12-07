@@ -76,6 +76,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         let arguments = ProcessInfo.processInfo.arguments
         if !arguments.contains("--ui-testing"), !arguments.contains("--initialize-cloudkit-schema") {
             let runtime = CareActivityRuntime.shared
+            Task { await PartnerPushIdentity.revokeIfRelayDisabled() }
             PartnerPushClient.shared?.startObserving(
                 activityChanged: { [weak store = runtime.store] in
                     guard let store, store.ready else { return }

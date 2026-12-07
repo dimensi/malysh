@@ -168,6 +168,10 @@ struct PartnerPushIdentity: Codable, Sendable {
     let account: String
     let id: String
     let secret: String
+    /// Stored so a later local-only build can revoke the server registration
+    /// even though its configuration no longer contains a relay URL.
+    var endpoint: URL?
+    var environment: String?
 
     private static let key: [String: String] = [
         kSecClass as String: kSecClassGenericPassword as String,
@@ -188,7 +192,7 @@ struct PartnerPushIdentity: Codable, Sendable {
         return try JSONDecoder().decode(Self.self, from: data)
     }
 
-    static func create(account: String) throws -> Self {
+    static func create(account: String, configuration: PartnerPushConfiguration) throws -> Self {
         var random = Data(count: 32)
         let result = random.withUnsafeMutableBytes {
             SecRandomCopyBytes(kSecRandomDefault, $0.count, $0.baseAddress!)
@@ -198,7 +202,8 @@ struct PartnerPushIdentity: Codable, Sendable {
                             secret: random.base64EncodedString()
                                 .replacingOccurrences(of: "+", with: "-")
                                 .replacingOccurrences(of: "/", with: "_")
-                                .replacingOccurrences(of: "=", with: ""))
+                                .replacingOccurrences(of: "=", with: ""),
+                            endpoint: configuration.endpoint, environment: configuration.environment)
         var query: [String: Any] = key
         query[kSecValueData as String] = try JSONEncoder().encode(identity)
         query[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
@@ -209,6 +214,44 @@ struct PartnerPushIdentity: Codable, Sendable {
     static func remove() throws {
         let status = SecItemDelete(key as CFDictionary)
         guard status == errSecSuccess || status == errSecItemNotFound else { throw PartnerPushError.unavailable }
+    }
+
+    func with(configuration: PartnerPushConfiguration) -> Self {
+        var copy = self
+        copy.endpoint = configuration.endpoint
+        copy.environment = configuration.environment
+        return copy
+    }
+
+    func save() throws {
+        let data = try JSONEncoder().encode(self)
+        let status = SecItemUpdate(
+            Self.key as CFDictionary,
+            [kSecValueData as String: data] as CFDictionary
+        )
+        guard status == errSecSuccess else { throw PartnerPushError.unavailable }
+    }
+
+    /// A build without a relay URL has no worker to unsubscribe. Use the
+    /// endpoint remembered at registration so the server stops sending pushes
+    /// to this installation instead of keeping it for the 30-day device TTL.
+    static func revokeIfRelayDisabled() async {
+        guard PartnerPushConfiguration.current == nil,
+              let identity = try? load(),
+              let endpoint = identity.endpoint, let environment = identity.environment
+        else { return }
+        let transport = PartnerPushTransport(
+            configuration: PartnerPushConfiguration(endpoint: endpoint, environment: environment),
+            container: CKContainer(identifier: AppConfiguration.cloudKitContainer)
+        )
+        do {
+            try await transport.send("/v1/devices/unregister", identity: identity, body: [:])
+            try? remove()
+            PartnerPushWorker.clearRegistrationBook()
+        } catch {
+            // Keep the identity so the next launch can retry, including after
+            // an ingress shutdown or a temporary network failure.
+        }
     }
 }
 

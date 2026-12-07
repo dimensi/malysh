@@ -70,6 +70,26 @@ final class PartnerPushTests: XCTestCase {
         )?.account, "guest-record")
     }
 
+    func testPartnerPushIdentityDecodesWithoutStoredRelayEndpoint() throws {
+        let legacy = Data(#"{"account":"owner-record","id":"10000000-0000-4000-8000-000000000001","secret":"secret"}"#
+            .utf8)
+        let identity = try JSONDecoder().decode(PartnerPushIdentity.self, from: legacy)
+        XCTAssertEqual(identity.account, "owner-record")
+        XCTAssertNil(identity.endpoint)
+        XCTAssertNil(identity.environment)
+
+        let current = PartnerPushIdentity(
+            account: "owner-record", id: identity.id, secret: identity.secret,
+            endpoint: URL(string: "https://functions.yandexcloud.net/function?tag=live"),
+            environment: "production"
+        )
+        let decoded = try JSONDecoder().decode(
+            PartnerPushIdentity.self, from: JSONEncoder().encode(current)
+        )
+        XCTAssertEqual(decoded.endpoint, current.endpoint)
+        XCTAssertEqual(decoded.environment, "production")
+    }
+
     func testPreparedMutationCanBeProvenAfterLocalCommitThroughHistory() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
