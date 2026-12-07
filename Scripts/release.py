@@ -168,6 +168,11 @@ def publish(args: argparse.Namespace) -> None:
         raise ReleaseError("У origin должен быть ровно один push URL github.com/dimensi/malysh.")
     if git("status", "--porcelain=v1", "--untracked-files=all").stdout:
         raise ReleaseError("Рабочая копия не чистая. Закоммитьте или сохраните изменения перед выпуском.")
+    try:
+        run([sys.executable, str(root / "Scripts/cloudkit_schema.py"), "check-model"])
+    except ReleaseError as error:
+        raise ReleaseError(f"Проверка CloudKit схемы перед выпуском не прошла: {error}. "
+                           "Обновите снимок Development и повторите выпуск.") from error
     notes = None
     if notes_path:
         try:

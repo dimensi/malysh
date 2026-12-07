@@ -15,9 +15,37 @@ bash Scripts/cloudkit-schema.sh prepare --dry-run
 
 Обе команды проверяют **живую Development** относительно живой Production, не импортируют схему и не изменяют версионируемые файлы. Временные экспорты удаляются. Отчёт и семантический diff сохраняются локально в исключённый из Git `Artifacts/CloudKit/report.json`. При неудаче до завершения проверки отчёт имеет статус `incomplete`; это не успешная проверка.
 
+## Проверка модели Core Data
+
+`check-model` работает офлайн, без cktool и сети. Она читает текущую версию из `Resources/Malysh.xcdatamodeld/.xccurrentversion`, разбирает XML `contents` и сравнивает её с версионируемым `CloudKit/development.ckdb`:
+
+```sh
+bash Scripts/cloudkit-schema.sh check-model
+```
+
+Проверяются record types `CD_<Entity>`, поля `CD_<attribute>` и типы: `String`/`UUID` → `STRING`, `Date` → `TIMESTAMP`, `Binary` → `BYTES`, `Boolean`/`Integer 16/32/64` → `INT64`, `Double`/`Float`/`Decimal` → `DOUBLE`. Неизвестный тип останавливает проверку с ошибкой. Отношения `to-one` попадают в CloudKit как `CD_<relationship>` типа `STRING`; отношения `to-many` в CKDB не экспортируются и не ожидаются.
+
+Системные поля `___*`, `CD_entityName`, `CD_moveReceipt`, `CD_moveReceipt_ckAsset` и любые `CD_*_ckAsset`, а также record types `Users` и `cloudkit.share` исключены явным allowlist. Лишние поля и record types, отсутствующие поля и несовпадение типов считаются ошибкой. Необязательность полей не сравнивается: в текстовой схеме нет такого признака, модель задаёт состав и тип.
+
+Индексы проверяются только для атрибутов с `indexed="YES"`: ожидаются `QUERYABLE` и `SORTABLE`, для строк дополнительно `SEARCHABLE`. Это отклонение от буквального требования issue «неиндексированные — без опций»: `NSPersistentCloudKitContainer` ставит `QUERYABLE SORTABLE` всем скалярным полям, а строкам ещё и `SEARCHABLE`, независимо от `indexed`. Поэтому наличие опций у неиндексированного поля допустимо, а требование их отсутствия давало бы ложные падения на реальном экспорте. Для отношений индексы не проверяются.
+
+Отчёт `Artifacts/CloudKit/report.json` имеет статус `checked`, `compatible`, список `errors` и `next_action`. При ошибке команда завершается ненулевым кодом и не изменяет снимок.
+
+## Дрейф живой Development
+
+`check-development` экспортирует только живую Development и сравнивает её с версионируемым снимком без импорта и без Production:
+
+```sh
+bash Scripts/cloudkit-schema.sh check-development
+```
+
+Команда нужна для scheduled-проверки дрейфа: если Development изменили в обход снимка, job падает. Отчёт сохраняется в том же `Artifacts/CloudKit/report.json`; при расхождении нужно либо сохранить новый проверенный снимок через `prepare`, либо применить версионируемый снимок через явный `import-development`.
+
 ## Запуск через GitHub Actions
 
-Workflow [CloudKit schema tooling](../.github/workflows/cloudkit-schema.yml) автоматически запускает только тесты на pull request и push. Для живого контейнера используйте GitHub Actions → CloudKit schema tooling → Run workflow: операция `prepare` выбрана по умолчанию. Нужен repository secret `CLOUDKIT_MANAGEMENT_TOKEN`; PR-тесты его не получают. Все ручные операции выполняются последовательно и после успешных тестов.
+Workflow [CloudKit schema tooling](../.github/workflows/cloudkit-schema.yml) на pull request и push в `main` запускает офлайн-тесты и `check-model`, если изменились `Scripts/cloudkit*`, `Scripts/tests/**`, `Resources/Malysh.xcdatamodeld/**` или `CloudKit/**`. Еженедельно по расписанию (`0 6 * * 1`) отдельный job `drift` с `CLOUDKIT_MANAGEMENT_TOKEN` выполняет `check-development` и падает при расхождении живой Development со снимком; отчёт загружается artifact'ом. Для живого контейнера используйте GitHub Actions → CloudKit schema tooling → Run workflow: операция `prepare` выбрана по умолчанию, также доступны `check`, `check-development`, `import-development` и `verify-production`. Нужен repository secret `CLOUDKIT_MANAGEMENT_TOKEN`; PR-тесты его не получают. Все ручные операции выполняются последовательно и после успешных тестов.
+
+`prepare` — это путь обновления снимка после изменения модели, поэтому при ручном `workflow_dispatch` строгий `check-model` в job `test` пропускается: иначе новый снимок нельзя было бы подготовить, пока в репозитории лежит старый. По той же причине unit-тест реальной V6-модели скипается при `MALYSH_CLOUDKIT_ALLOW_STALE_SNAPSHOT=1`, который job выставляет только для `workflow_dispatch`. На pull request, push, schedule и в релизном `testflight.yml` модельный гейт остаётся обязательным. `import-development` по-прежнему выполняет собственный `check-model` и падает при расхождении модели и снимка.
 
 Зарегистрированный workflow можно запустить через CLI с выбранной веткой, содержащей workflow и нужную схему. Для текущей ветки:
 
@@ -33,7 +61,13 @@ gh workflow run cloudkit-schema.yml --ref dimensi/auto-cloudkit-deploy -f operat
 gh workflow run cloudkit-schema.yml --ref dimensi/auto-cloudkit-deploy -f operation=verify-production
 ```
 
-Доступны также `check` и `import-development`. Последний требует отдельного boolean-подтверждения в Run workflow или `-f confirm_development_import=true` в CLI и импортирует только версионируемый снимок выбранного ref в Development. Production во всех операциях остаётся read-only; схема не сбрасывается, записи не изменяются. Отчёт может сохраняться и при ошибке: успех определяйте по результату job и статусу отчёта.
+Доступны также `check`, `check-development` и `import-development`. Последний требует отдельного boolean-подтверждения в Run workflow или `-f confirm_development_import=true` в CLI, проходит `check-model` и импортирует только версионируемый снимок выбранного ref в Development. Production во всех операциях остаётся read-only; схема не сбрасывается, записи не изменяются. Отчёт может сохраняться и при ошибке: успех определяйте по результату job и статусу отчёта.
+
+## Если проверка не прошла
+
+- `check-model`: в отчёте указаны отсутствующий или лишний record type, отсутствующее или лишнее поле, несовпадение типа или нехватка опции индекса. Если изменилась модель, выполните DEBUG-подготовку Development, `prepare` через workflow, проверьте artifact и сохраните `snapshot/development.ckdb` в `CloudKit/development.ckdb`. Ручной `workflow_dispatch` с `prepare` не блокируется старым снимком; строгий гейт действует на PR/push/schedule и в релизе. Если снимок верен, исправьте модель.
+- `check-development`: живая Development отличается от снимка. Экспортируйте её через `prepare`/`check`, просмотрите diff и либо закоммитьте новый проверенный снимок, либо примените версионируемый снимок через `import-development`.
+- `verify-production`: Production не совпадает со снимком. Разверните схему в CloudKit Console → Development → Deploy Schema Changes и повторите `verify-production`.
 
 ## Доступ
 
@@ -68,16 +102,18 @@ bash Scripts/cloudkit-schema.sh import-development --confirm-import-development 
 bash Scripts/cloudkit-schema.sh import-development --confirm-import-development
 ```
 
-Импорт требует отдельного флага, validation и совместимости с обеими живыми средами. При совпадении с Development операция пропускается. После изменения Development повторно экспортируется и сверяется с файлом. Reset схемы и операции с записями не вызываются.
+Импорт требует отдельного флага, validation и совместимости с обеими живыми средами. Перед импортом команда обязательно выполняет `check-model` и останавливается, если модель и снимок расходятся: импортировать можно только проверенный снимок. При совпадении с Development операция пропускается. После изменения Development повторно экспортируется и сверяется с файлом. Reset схемы и операции с записями не вызываются.
 
 ## Границы проверки
 
 Локальная проверка запрещает удаление/переименование типов и полей, изменение типа или шифрования, удаление индексов и любые изменения прав существующего типа. Политика индексов и прав намеренно строже допустимого в Apple. Добавление типов, полей, индексов и ролей допускается, если cktool validation успешно.
 
-Парсер понимает DEFINE SCHEMA, CREATE ROLE, RECORD TYPE, quoted identifiers, комментарии, примитивы, LIST, ENCRYPTED, NUMBER PREFERRED AS, индексы и GRANT. Неизвестная конструкция останавливает проверку; обхода нет. Порядок, комментарии и неявные системные поля/роли нормализуются. Проверка не анализирует Core Data модель: для новых её полей сначала выполните существующую DEBUG-подготовку Development из [CloudKit.md](CloudKit.md).
+Парсер понимает DEFINE SCHEMA, CREATE ROLE, RECORD TYPE, quoted identifiers, комментарии, примитивы, LIST, ENCRYPTED, NUMBER PREFERRED AS, индексы и GRANT. Неизвестная конструкция останавливает проверку; обхода нет. Порядок, комментарии и неявные системные поля/роли нормализуются. `prepare`, `check` и `verify-production` проверяют живые среды и не анализируют Core Data модель; соответствие модели и снимка проверяет отдельная офлайн-команда `check-model`. Для новых полей сначала выполните DEBUG-подготовку Development из [CloudKit.md](CloudKit.md), затем `prepare`, сохраните снимок и убедитесь, что `check-model` проходит.
 
-Без доступа к Apple можно запустить регрессии на синтетических схемах:
+Локальный `Scripts/release.py` перед отправкой ветки, PR, слиянием и тегом запускает `check-model`; при расхождении модели и снимка выпуск останавливается до тега. Сетевой `verify-production` локально не запускается — его выполняет job `schema` в [TestFlight workflow](../.github/workflows/testflight.yml) до подписи и загрузки. На pull request этот job выполняет только офлайн `check-model` и не требует секрета; `verify-production` запускается для push тега и `workflow_dispatch`. `test` и `release` зависят от `schema`, поэтому при расхождении Production релиз не доходит до `Install temporary signing material` и Fastlane.
+
+Без доступа к Apple можно запустить регрессии на синтетических схемах и моделях:
 
 ```sh
-python3 -m unittest discover -s Scripts/tests -p test_cloudkit_schema.py
+python3 -m unittest discover -s Scripts/tests -p 'test_cloudkit*.py'
 ```

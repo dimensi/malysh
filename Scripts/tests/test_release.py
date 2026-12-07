@@ -45,6 +45,8 @@ class FakeRemote:
         self.pull = None
         self.published_release = False
         self.lose_tag_response = False
+        self.model_mismatch = False
+        self.model_checks = 0
         self.calls = []
         self.tag_pushes = 0
 
@@ -70,6 +72,10 @@ class FakeRemote:
             stdout = self.push_origin + "\n"
         elif command == ["git", "status", "--porcelain=v1", "--untracked-files=all"]:
             stdout = self.dirty
+        elif command[1].endswith("Scripts/cloudkit_schema.py") and command[-1] == "check-model":
+            self.model_checks += 1
+            if self.model_mismatch:
+                raise release.ReleaseError("Схема CloudKit: synthetic model mismatch")
         elif command[:4] == ["gh", "repo", "view", "dimensi/malysh"]:
             stdout = json.dumps({"nameWithOwner": "dimensi/malysh", "viewerPermission": "ADMIN"})
         elif command == ["git", "fetch", "--no-tags", "origin", "main"]:
@@ -200,8 +206,16 @@ class ReleaseTests(unittest.TestCase):
                 self.assertEqual(self.remote.writes(), [])
                 setattr(self.remote, field, "" if field == "dirty" else "git@github.com:dimensi/malysh.git")
 
+    def test_model_mismatch_stops_before_any_mutation(self):
+        self.remote.model_mismatch = True
+        with self.assertRaisesRegex(release.ReleaseError, "CloudKit"):
+            self.publish()
+        self.assertEqual(self.remote.model_checks, 1)
+        self.assertEqual(self.remote.writes(), [])
+
     def test_publish_pushes_merges_and_tags_the_actual_merge_commit(self):
         self.publish()
+        self.assertEqual(self.remote.model_checks, 1)
         writes = self.remote.writes()
         self.assertEqual([c[:3] for c in writes], [
             ["git", "push", "origin"], ["gh", "pr", "create"], ["gh", "pr", "merge"],

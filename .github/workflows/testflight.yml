@@ -87,9 +87,46 @@ jobs:
         shell: bash
         run: printf 'sha=%s\n' "$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
+  schema:
+    name: Verify CloudKit schema
+    needs: source
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - name: Check out verified source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.source.outputs.commit }}
+          persist-credentials: false
+
+      - name: Verify Core Data model against versioned snapshot
+        run: python3 Scripts/cloudkit_schema.py check-model
+
+      - name: Verify Production matches versioned snapshot
+        if: github.event_name != 'pull_request'
+        shell: bash
+        env:
+          CLOUDKIT_MANAGEMENT_TOKEN: ${{ secrets.CLOUDKIT_MANAGEMENT_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${CLOUDKIT_MANAGEMENT_TOKEN:-}" ]]; then
+            echo 'Missing repository secret CLOUDKIT_MANAGEMENT_TOKEN.' >&2
+            exit 1
+          fi
+          bash Scripts/cloudkit-schema.sh verify-production
+
+      - name: Save schema report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: testflight-schema-${{ github.run_id }}-${{ github.run_attempt }}
+          path: Artifacts/CloudKit/report.json
+          if-no-files-found: warn
+          retention-days: 7
+
   test:
     name: Test on iPhone 18 Pro (${{ matrix.suite }})
-    needs: source
+    needs: [source, schema]
     runs-on: xcode-27
     timeout-minutes: 70
     strategy:
@@ -204,7 +241,7 @@ jobs:
 
   release:
     name: Sign, upload and verify TestFlight
-    needs: [source, test]
+    needs: [source, test, schema]
     if: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') }}
     runs-on: xcode-27
     timeout-minutes: 35
