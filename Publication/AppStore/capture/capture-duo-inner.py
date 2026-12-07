@@ -8,7 +8,7 @@ output = pathlib.Path(sys.argv[2] if len(sys.argv) > 2 else capture.parent / "ra
 output.parent.mkdir(parents=True, exist_ok=True)
 repository = os.environ.get("MALYSH_CAPTURE_REPO", str(capture.parents[2]))
 release = os.environ.get("MALYSH_CAPTURE_REF", "v1.13.0")
-names = ["01-today", "04-history", "05-statistics"]
+names = ["01-today", "04-history", "05-statistics", "06-profile", "08-gallery"]
 staging = pathlib.Path(tempfile.mkdtemp(prefix="duo-inner-capture."))
 log = staging / "capture.log"
 environment = dict(os.environ, MALYSH_CAPTURE_NATIVE_DISPLAY="3")

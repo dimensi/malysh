@@ -123,7 +123,19 @@
                     pixelWidth: bitmap.width, pixelHeight: bitmap.height,
                     caption: caption, isFavorite: index == 0
                 )
-                try persistence.savePhoto(photo, imageData: jpeg, thumbnailData: jpeg)
+                // The capture diary intentionally lives in the shared store while
+                // CloudKit is disabled; seed the marketing album directly so the
+                // production photo-write access check is not part of this fixture.
+                let photoRecord = NSEntityDescription.insertNewObject(forEntityName: "PhotoRecord", into: context)
+                context.assign(photoRecord, to: sharedStore)
+                photoRecord.setValue(photo.id, forKey: "id")
+                photoRecord.setValue(photo.babyID, forKey: "babyID")
+                photoRecord.setValue(photo.capturedAt, forKey: "capturedAt")
+                photoRecord.setValue(try JSONEncoder().encode(photo), forKey: "payload")
+                photoRecord.setValue(jpeg, forKey: "imageData")
+                photoRecord.setValue(jpeg, forKey: "thumbnailData")
+                photoRecord.setValue(object, forKey: "baby")
+                try context.save()
             }
         }
     }

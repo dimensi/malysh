@@ -349,118 +349,100 @@
       ]
     },
     "raw/duo-outer/05-statistics.png": {
-      "release": "v1.13.0",
-      "commit": "6001cb1bf6413e0ab7d9427ba4044ce96aaf73b5",
+      "release": "v1.18.2",
+      "commit": "f2e5cb891886c23a4bffeed28a5604c5741ea7a4",
       "device": "iPhone Duo",
       "runtime": "iOS-27-2-iPhone19-4",
       "scene": "05-statistics",
-      "sha256": "b4eb886c5c32a26e71dec06e4e5be0eb38421672b072f8ebd0d88117c3b93d50",
-      "exportedAt": "2026-11-07T20:45:07.182234+00:00",
+      "sha256": "ba3017c44b005f2adc567ada93c17dfb7cf1e1c35b0c247af9dea0c0653da6a5",
+      "exportedAt": "2026-12-07T22:34:41.718026+00:00",
       "method": "native simulator screenshot",
       "fixture": "capture/Fixture.swift",
       "syntheticData": true,
       "dimensions": [
         1398,
         2034
-      ],
-      "display": 1,
-      "posture": "Closed",
-      "orientation": "portrait"
+      ]
     },
     "raw/duo-outer/04-history.png": {
-      "release": "v1.13.0",
-      "commit": "6001cb1bf6413e0ab7d9427ba4044ce96aaf73b5",
+      "release": "v1.18.2",
+      "commit": "f2e5cb891886c23a4bffeed28a5604c5741ea7a4",
       "device": "iPhone Duo",
       "runtime": "iOS-27-2-iPhone19-4",
       "scene": "04-history",
-      "sha256": "34ee4f792f2a2970329acbfae9f1d06113675fa281274a67f0ef3d1a1584d3f8",
-      "exportedAt": "2026-11-07T20:45:07.182546+00:00",
+      "sha256": "4389a6dbefff69f9293104406c2384195c4684f516d7d18f36de1d213b910c23",
+      "exportedAt": "2026-12-07T22:34:41.718694+00:00",
       "method": "native simulator screenshot",
       "fixture": "capture/Fixture.swift",
       "syntheticData": true,
       "dimensions": [
         1398,
         2034
-      ],
-      "display": 1,
-      "posture": "Closed",
-      "orientation": "portrait"
+      ]
     },
     "raw/duo-outer/01-today.png": {
-      "release": "v1.13.0",
-      "commit": "6001cb1bf6413e0ab7d9427ba4044ce96aaf73b5",
+      "release": "v1.18.2",
+      "commit": "f2e5cb891886c23a4bffeed28a5604c5741ea7a4",
       "device": "iPhone Duo",
       "runtime": "iOS-27-2-iPhone19-4",
       "scene": "01-today",
-      "sha256": "05c46ae766633c46698bdda0d809eae20e25e71c3657f4dd11bc57b6a861cbc5",
-      "exportedAt": "2026-11-07T20:45:07.182817+00:00",
+      "sha256": "cb3afb16180d63b1b3cfb2b197801775edaccf7e3049ec3214e46fd2a28a6127",
+      "exportedAt": "2026-12-07T22:34:41.719055+00:00",
       "method": "native simulator screenshot",
       "fixture": "capture/Fixture.swift",
       "syntheticData": true,
       "dimensions": [
         1398,
         2034
-      ],
-      "display": 1,
-      "posture": "Closed",
-      "orientation": "portrait"
+      ]
     },
     "raw/duo-inner/05-statistics.png": {
-      "release": "v1.13.0",
-      "commit": "6001cb1bf6413e0ab7d9427ba4044ce96aaf73b5",
+      "release": "v1.18.2",
+      "commit": "f2e5cb891886c23a4bffeed28a5604c5741ea7a4",
       "device": "iPhone Duo",
       "runtime": "iOS-27-2-iPhone19-4",
       "scene": "05-statistics",
-      "sha256": "c6cce06e34f2b19879432aec07c89638a49768e5084f5eb7a037bd79af8759ca",
-      "exportedAt": "2026-11-07T20:49:47.847866+00:00",
-      "method": "native simctl screenshot of active display 3",
+      "sha256": "15a6f14c7a378a947e7d7020af5a79488b82714bcb9820a10c1788e4c78dccc2",
+      "exportedAt": "2026-12-07T22:36:11.097090+00:00",
+      "method": "native simulator screenshot",
       "fixture": "capture/Fixture.swift",
       "syntheticData": true,
       "dimensions": [
         2853,
         2007
-      ],
-      "display": 3,
-      "posture": "Open",
-      "orientation": "landscape"
+      ]
     },
     "raw/duo-inner/04-history.png": {
-      "release": "v1.13.0",
-      "commit": "6001cb1bf6413e0ab7d9427ba4044ce96aaf73b5",
+      "release": "v1.18.2",
+      "commit": "f2e5cb891886c23a4bffeed28a5604c5741ea7a4",
       "device": "iPhone Duo",
       "runtime": "iOS-27-2-iPhone19-4",
       "scene": "04-history",
-      "sha256": "b061d5bf3244913298364276363c137caff6b70339d484102b750a10f9e80888",
-      "exportedAt": "2026-11-07T20:49:47.847542+00:00",
-      "method": "native simctl screenshot of active display 3",
+      "sha256": "2a8017205249579ceb9aac42daeddaf888c0b905be0b0b47dd663123437b0c6d",
+      "exportedAt": "2026-12-07T22:36:11.096671+00:00",
+      "method": "native simulator screenshot",
       "fixture": "capture/Fixture.swift",
       "syntheticData": true,
       "dimensions": [
         2853,
         2007
-      ],
-      "display": 3,
-      "posture": "Open",
-      "orientation": "landscape"
+      ]
     },
     "raw/duo-inner/01-today.png": {
-      "release": "v1.13.0",
-      "commit": "6001cb1bf6413e0ab7d9427ba4044ce96aaf73b5",
+      "release": "v1.18.2",
+      "commit": "f2e5cb891886c23a4bffeed28a5604c5741ea7a4",
       "device": "iPhone Duo",
       "runtime": "iOS-27-2-iPhone19-4",
       "scene": "01-today",
-      "sha256": "22bc6e2505e26a13fd3d70a65e4c2937172c729568d5df5bd0fa33016f697dc5",
-      "exportedAt": "2026-11-07T20:49:47.847103+00:00",
-      "method": "native simctl screenshot of active display 3",
+      "sha256": "e53e6f423d2c8dc0659d681848f9ec0b79436a94895d524d2a77997fa053ecb4",
+      "exportedAt": "2026-12-07T22:36:11.096114+00:00",
+      "method": "native simulator screenshot",
       "fixture": "capture/Fixture.swift",
       "syntheticData": true,
       "dimensions": [
         2853,
         2007
-      ],
-      "display": 3,
-      "posture": "Open",
-      "orientation": "landscape"
+      ]
     },
     "raw/16-live-activities-lock-screen.png": {
       "release": "v1.13.0",
@@ -479,10 +461,74 @@
       ],
       "presentationMode": "native ActivityKit system layout, DEBUG presentation demonstration",
       "productionCaveat": "Regular app cancels its feeding reminder when breastfeeding starts; only this isolated capture fixture bypasses reconciliation."
+    },
+    "raw/duo-outer/08-gallery.png": {
+      "release": "v1.18.2",
+      "commit": "f2e5cb891886c23a4bffeed28a5604c5741ea7a4",
+      "device": "iPhone Duo",
+      "runtime": "iOS-27-2-iPhone19-4",
+      "scene": "08-gallery",
+      "sha256": "af0413737ab9869bbe4d97b9befba8567bd8b601e9bc749f09737ce51d12f7af",
+      "exportedAt": "2026-12-07T22:34:41.716002+00:00",
+      "method": "native simulator screenshot",
+      "fixture": "capture/Fixture.swift",
+      "syntheticData": true,
+      "dimensions": [
+        1398,
+        2034
+      ]
+    },
+    "raw/duo-outer/06-profile.png": {
+      "release": "v1.18.2",
+      "commit": "f2e5cb891886c23a4bffeed28a5604c5741ea7a4",
+      "device": "iPhone Duo",
+      "runtime": "iOS-27-2-iPhone19-4",
+      "scene": "06-profile",
+      "sha256": "cfbff91d6a5060d51987900f7a78efda3540b8da8562c6f17d0aa6f9e925bb2d",
+      "exportedAt": "2026-12-07T22:34:41.717565+00:00",
+      "method": "native simulator screenshot",
+      "fixture": "capture/Fixture.swift",
+      "syntheticData": true,
+      "dimensions": [
+        1398,
+        2034
+      ]
+    },
+    "raw/duo-inner/06-profile.png": {
+      "release": "v1.18.2",
+      "commit": "f2e5cb891886c23a4bffeed28a5604c5741ea7a4",
+      "device": "iPhone Duo",
+      "runtime": "iOS-27-2-iPhone19-4",
+      "scene": "06-profile",
+      "sha256": "4a4f5fab82837a65d5e1a7b685ac3f0577bb23b9550ef6842bb9d2307662a1a7",
+      "exportedAt": "2026-12-07T22:36:11.097530+00:00",
+      "method": "native simulator screenshot",
+      "fixture": "capture/Fixture.swift",
+      "syntheticData": true,
+      "dimensions": [
+        2853,
+        2007
+      ]
+    },
+    "raw/duo-inner/08-gallery.png": {
+      "release": "v1.18.2",
+      "commit": "f2e5cb891886c23a4bffeed28a5604c5741ea7a4",
+      "device": "iPhone Duo",
+      "runtime": "iOS-27-2-iPhone19-4",
+      "scene": "08-gallery",
+      "sha256": "1c1edbe87962b5d96026f43765b19577e0ed70b5c4d7b7253d71c1d69d968b92",
+      "exportedAt": "2026-12-07T22:36:11.098076+00:00",
+      "method": "native simulator screenshot",
+      "fixture": "capture/Fixture.swift",
+      "syntheticData": true,
+      "dimensions": [
+        2853,
+        2007
+      ]
     }
   },
-  "release": "v1.13.0",
-  "commit": "6001cb1bf6413e0ab7d9427ba4044ce96aaf73b5",
+  "release": "v1.18.2",
+  "commit": "f2e5cb891886c23a4bffeed28a5604c5741ea7a4",
   "fixtureDescription": {
     "baby": "Ванечка, 107 дней; полностью синтетические данные",
     "parents": [
