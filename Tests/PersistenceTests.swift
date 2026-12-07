@@ -412,6 +412,28 @@ final class PersistenceTests: XCTestCase {
         XCTAssertEqual(diaperScalars.kind, "diaper")
         XCTAssertEqual(diaperScalars.endAt, diaper.start)
         XCTAssertTrue(try persistence.activeEvents(babyID: baby.id).isEmpty)
+
+        // An old client rewrites only the payload of the finished breast: the
+        // stale scalars hide the reactivated timer from the indexed query.
+        var activeAgain = rescheduled
+        activeAgain.end = nil
+        let context = persistence.container.viewContext
+        let request = NSFetchRequest<NSManagedObject>(entityName: "EventRecord")
+        request.predicate = NSPredicate(format: "id == %@", rescheduled.id as NSUUID)
+        let row = try XCTUnwrap(context.fetch(request).first)
+        try row.setValue(JSONEncoder().encode(activeAgain), forKey: "payload")
+        try context.save()
+        XCTAssertEqual(try rawScalars(id: rescheduled.id, in: persistence).endAt, rescheduled.end)
+        XCTAssertFalse(try persistence.hasActiveEvent(babyID: baby.id, kind: .breast))
+
+        // The reader reports the mismatch; the repair pass restores the index.
+        let reader = try XCTUnwrap(persistence.diaryReader)
+        let snapshot = try await reader.bootstrap()
+        XCTAssertTrue(snapshot.scalarRepairIDs.contains(rescheduled.id))
+        let repairedRows = try await persistence.reconcileEventScalars(ids: snapshot.scalarRepairIDs)
+        XCTAssertEqual(repairedRows, 1)
+        XCTAssertNil(try rawScalars(id: rescheduled.id, in: persistence).endAt)
+        XCTAssertTrue(try persistence.hasActiveEvent(babyID: baby.id, kind: .breast))
     }
 
     // P: V5 rows migrate payload-only, the AppStore-triggered backfill indexes

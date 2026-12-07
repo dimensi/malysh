@@ -66,6 +66,7 @@ final class AppStore {
     @ObservationIgnored private var scheduledRefresh: Task<Void, Never>?
     @ObservationIgnored private var eventScalarBackfillTask: Task<Void, Never>?
     @ObservationIgnored private var eventScalarBackfillPending = false
+    @ObservationIgnored private var pendingEventScalarRepairs: Set<UUID> = []
     @ObservationIgnored private var dirtyStores: Set<String> = []
     @ObservationIgnored private var allStoresDirty = false
     @ObservationIgnored private var importAccessDirty = false
@@ -632,7 +633,8 @@ final class AppStore {
                 try apply(DiaryRead(generation: result.generation, revision: result.revision,
                                     replacesProjection: result.replacesProjection,
                                     upserts: Array(upserts.values), removals: removals,
-                                    importedEventIDs: importedEventIDs))
+                                    importedEventIDs: importedEventIDs,
+                                    scalarRepairIDs: result.scalarRepairIDs))
                 readFailure = nil
                 needsProjectionReplacement = false
             } catch {
@@ -704,6 +706,9 @@ final class AppStore {
 
     private func apply(_ result: DiaryRead, reconcileProfiles: Bool = true) throws {
         guard result.generation == persistence.generation else { return }
+        // Mixed-version rows detected by the reader wait for the repair pass;
+        // collected before the ready gate so the initial bootstrap is included.
+        pendingEventScalarRepairs.formUnion(result.scalarRepairIDs)
         let upserts = try result.upserts.map { record in
             guard reconcileProfiles, case let .baby(baby, shared) = record else { return record }
             return try DiaryRecord.baby(persistence.reconcileParentProfiles(baby), shared: shared)
@@ -752,12 +757,14 @@ final class AppStore {
         scheduleEventScalarBackfillAfterApply(result)
     }
 
-    /// A projection replacement or a CloudKit import can surface rows written
-    /// before V6, so the scalar index pass runs again off the critical path.
-    /// The initial load schedules its own pass after `ready`; gating here avoids
-    /// a duplicate pass from the bootstrap apply.
+    /// A projection replacement, a CloudKit import or a mixed-version scalar
+    /// mismatch can surface rows the index pass must handle; it runs off the
+    /// critical path. The initial load schedules its own pass after `ready`;
+    /// gating here avoids a duplicate pass from the bootstrap apply.
     private func scheduleEventScalarBackfillAfterApply(_ result: DiaryRead) {
-        guard ready, result.replacesProjection || !result.importedEventIDs.isEmpty else { return }
+        guard ready,
+              result.replacesProjection || !result.importedEventIDs.isEmpty || !result.scalarRepairIDs.isEmpty
+        else { return }
         scheduleEventScalarBackfill()
     }
 
@@ -783,6 +790,16 @@ final class AppStore {
 
     private func runEventScalarBackfill(generation: UUID) async {
         guard persistence.isLoaded, generation == persistence.generation else { return }
+        // Repairs first: mixed-version rows can hide an active timer until corrected.
+        let repairs = pendingEventScalarRepairs
+        pendingEventScalarRepairs.removeAll()
+        if !repairs.isEmpty {
+            do {
+                try await persistence.reconcileEventScalars(ids: repairs)
+            } catch {
+                Self.diaryLog.error("Event scalar repair failed: \(error.localizedDescription)")
+            }
+        }
         do {
             try await persistence.backfillEventScalars()
         } catch {
@@ -1536,10 +1553,17 @@ final class AppStore {
 
     func start(_ kind: EventKind, side: BreastSide = .left) async {
         guard let baby else { return }
-        try? await refresh()
+        let refreshed = await (try? refresh()) != nil
         guard !Task.isCancelled, selectedID == baby.id else { return }
+        // After a successful history barrier the projection is a verified
+        // payload-based view: it catches a mixed-version active timer whose stale
+        // scalar hides it from the SQL index, which remains the direct store
+        // authority. If the barrier failed, the projection is not trusted.
+        let projectedActive = refreshed && activeEvents.values.contains {
+            $0.babyID == baby.id && $0.kind == kind
+        }
         perform {
-            guard try !persistence.hasActiveEvent(babyID: baby.id, kind: kind) else {
+            guard !projectedActive, try !persistence.hasActiveEvent(babyID: baby.id, kind: kind) else {
                 errorMessage = "Этот таймер уже запущен. Завершите его на карточке выше."
                 return
             }

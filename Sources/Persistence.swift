@@ -205,6 +205,15 @@ final class Persistence {
         isLoaded = true
     }
 
+    /// Waits until an in-flight scalar pass releases the write slot. Only
+    /// `releaseBackfillSlot` resumes the waiters, and every pass exit runs it,
+    /// so this cannot deadlock.
+    func waitForEventScalarIndex() async {
+        while eventScalarBackfillRunning {
+            await withCheckedContinuation { eventScalarBackfillWaiters.append($0) }
+        }
+    }
+
     private func detachStores() async throws {
         isLoaded = false
         let reader = diaryReader
@@ -213,6 +222,10 @@ final class Persistence {
             generation = UUID()
             await reader.invalidate()
         }
+        // An in-flight scalar batch must finish before its stores are removed:
+        // the pass sees isLoaded == false and stops after the current batch,
+        // then releaseBackfillSlot resumes this waiter.
+        await waitForEventScalarIndex()
         try autoreleasepool {
             guard let activeContainer else { return }
             activeContainer.viewContext.reset()

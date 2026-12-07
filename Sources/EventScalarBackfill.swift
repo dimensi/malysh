@@ -97,6 +97,62 @@ extension Persistence {
         return indexed
     }
 
+    /// Repairs scalars of already-indexed rows whose payload was rewritten by an
+    /// older client: the reader reports the mismatched ids, and this pass
+    /// rewrites `kind`/`endAt` from the current payload. Serialized with the
+    /// full backfill through the same slot; same whole-chunk rollback guarantee.
+    @discardableResult
+    func reconcileEventScalars(ids: Set<UUID>) async throws -> Int {
+        guard isLoaded, !ids.isEmpty else { return 0 }
+        while eventScalarBackfillRunning {
+            await withCheckedContinuation { eventScalarBackfillWaiters.append($0) }
+        }
+        // A store switch during the wait invalidates this caller's snapshot.
+        guard isLoaded else { throw Failure.notLoaded }
+        eventScalarBackfillRunning = true
+        defer { releaseBackfillSlot() }
+
+        let generation = generation
+        let access = try sharedDiaryAccess()
+        let context = container.newBackgroundContext()
+        context.transactionAuthor = eventScalarBackfillAuthor
+        // A save conflict rolls the whole chunk back; scalars are never merged.
+        context.mergePolicy = NSMergePolicy.error
+        var repaired = 0
+        var remaining = Array(ids)
+        var consecutiveConflicts = 0
+        let start = ContinuousClock.now
+        while !remaining.isEmpty {
+            // Stop instead of writing through a detached context; cancellation
+            // keeps the progress of completed chunks.
+            guard isLoaded, generation == self.generation, !Task.isCancelled else { break }
+            let chunk = Array(remaining.prefix(200))
+            do {
+                let chunkRepaired = try await context.perform {
+                    try EventScalarBackfillBatch.reconcile(context: context, ids: chunk, access: access)
+                }
+                consecutiveConflicts = 0
+                repaired += chunkRepaired
+                remaining.removeFirst(chunk.count)
+            } catch let error where isEventScalarBackfillConflict(error) {
+                // Retry the same chunk from the current payload.
+                consecutiveConflicts += 1
+                eventScalarBackfillLog.error(
+                    "Event scalar reconcile conflict #\(consecutiveConflicts): \(error.localizedDescription, privacy: .public)"
+                )
+                if consecutiveConflicts >= 3 {
+                    throw error
+                }
+                continue
+            }
+        }
+        eventScalarBackfillLog.info(
+            "Event scalar reconcile repaired \(repaired) rows in \(String(describing: start.duration(to: .now)))"
+        )
+
+        return repaired
+    }
+
     /// Access snapshot for the pass: a shared diary is writable only with
     /// enabled iCloud and a confirmed write permission. With iCloud off, a
     /// cached shared diary is never writable — the same rule the app applies
@@ -201,6 +257,59 @@ private struct EventScalarBackfillBatch {
         context.reset()
 
         return Self(indexed: indexed, failed: failed, skipped: skipped, done: false)
+    }
+
+    /// One reconcile chunk: rewrites `kind`/`endAt` only where the current
+    /// payload differs. Missing or corrupt rows are skipped; read-only shared
+    /// rows are never written. A save conflict rolls the whole chunk back and
+    /// is rethrown for the caller to retry from the current payload.
+    static func reconcile(
+        context: NSManagedObjectContext,
+        ids: [UUID],
+        access: EventScalarBackfillAccess
+    ) throws -> Int {
+        let request = NSFetchRequest<NSManagedObject>(entityName: "EventRecord")
+        request.predicate = NSPredicate(format: "id IN %@", ids.map { $0 as NSUUID })
+        request.shouldRefreshRefetchedObjects = true
+        var repaired = 0
+        let decoder = JSONDecoder()
+        for row in try context.fetch(request) {
+            if isReadOnlySharedRow(row, access: access) {
+                continue
+            }
+            do {
+                guard let payload = row.value(forKey: "payload") as? Data else {
+                    throw CocoaError(.coderReadCorrupt)
+                }
+                let event = try decoder.decode(CareEvent.self, from: payload)
+                let scalars = event.scalarFields
+                if row.value(forKey: "kind") as? String == scalars.kind,
+                   row.value(forKey: "endAt") as? Date == scalars.endAt
+                {
+                    continue
+                }
+                row.setValue(scalars.kind, forKey: "kind")
+                row.setValue(scalars.endAt, forKey: "endAt")
+                repaired += 1
+            } catch {
+                eventScalarBackfillLog.error(
+                    "Event scalar reconcile row failed: \(error.localizedDescription, privacy: .public)"
+                )
+            }
+        }
+        if context.hasChanges {
+            do {
+                try context.save()
+            } catch let error where isEventScalarBackfillConflict(error) {
+                // The whole chunk rolls back; the caller retries instead of
+                // merging stale scalar properties.
+                context.reset()
+                throw error
+            }
+        }
+        context.reset()
+
+        return repaired
     }
 
     /// Read-only diaries are excluded upfront; the objectID exclusion covers
