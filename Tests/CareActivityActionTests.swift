@@ -324,7 +324,7 @@ final class CareActivityActionTests: XCTestCase {
 }
 
 @MainActor
-private final class RecordingCareCoordinator: CareActivityCoordinating {
+final class RecordingCareCoordinator: CareActivityCoordinating {
     var events: [CareEvent] = []
     var babies: [Baby] = []
     var allowStart = false
