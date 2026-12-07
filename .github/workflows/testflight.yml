@@ -132,7 +132,8 @@ jobs:
   # Simulators are cloned before the build (cloning is instant and needs the
   # base shutdown) but booted only after it, so bootstatus does not compete with
   # the compile for the runner's cores. Each shard then runs concurrently on its
-  # own cloned simulator via test-without-building.
+  # own cloned simulator via test-without-building, from the shared xctestrun
+  # with its own DerivedData so the test sessions do not serialize on one lock.
   app-tests:
     name: App tests on iPhone 18 Pro (sharded)
     needs: [source, schema]
@@ -187,10 +188,9 @@ jobs:
             shift 2
             trap 'echo "shard $shard finished $(date -u +%H:%M:%S)"' EXIT
             local args=(
-              -workspace Malysh.xcworkspace
-              -scheme Malysh
+              -xctestrun "$XCTESTRUN"
               -destination "platform=iOS Simulator,id=$udid"
-              -derivedDataPath DerivedData/CI
+              -derivedDataPath "DerivedData/CI-$shard"
               CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=-
               ARCHS=arm64
               -parallel-testing-enabled NO
@@ -198,6 +198,7 @@ jobs:
               -default-test-execution-time-allowance 240
               -maximum-test-execution-time-allowance 300
             )
+            echo "shard $shard started $(date -u +%H:%M:%S)"
             if xcodebuild "${args[@]}" -resultBundlePath "Artifacts/$shard.xcresult" "$@" test-without-building 2>&1 | tee "Artifacts/$shard.log"; then
               return 0
             else
@@ -240,6 +241,16 @@ jobs:
             COMPILER_INDEX_STORE_ENABLE=NO \
             build-for-testing 2>&1 | tee Artifacts/build.log
           echo "build finished $(date -u +%H:%M:%S)"
+
+          # Each shard runs from the shared xctestrun with its own DerivedData:
+          # a shared -derivedDataPath serializes the test session, and on the
+          # 3-core runner only one shard ever acquired it (CI run 47937487369).
+          XCTESTRUN="$(find DerivedData/CI/Build/Products -maxdepth 1 -name '*.xctestrun' -print -quit)"
+          [[ -n "$XCTESTRUN" ]] || {
+            echo "No .xctestrun found in DerivedData/CI/Build/Products" >&2
+            exit 1
+          }
+          echo "Shared xctestrun: $XCTESTRUN"
 
           # Boots start only after the build: in CI run 47929769404 concurrent
           # bootstatus processes starved the 3-core runner and stalled the compile.
@@ -335,10 +346,9 @@ jobs:
             shift 2
             trap 'echo "shard $shard finished $(date -u +%H:%M:%S)"' EXIT
             local args=(
-              -workspace Malysh.xcworkspace
-              -scheme Malysh
+              -xctestrun "$XCTESTRUN"
               -destination "platform=iOS Simulator,id=$udid"
-              -derivedDataPath DerivedData/CI
+              -derivedDataPath "DerivedData/CI-$shard"
               CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=-
               ARCHS=arm64
               -parallel-testing-enabled NO
@@ -346,6 +356,7 @@ jobs:
               -default-test-execution-time-allowance 240
               -maximum-test-execution-time-allowance 300
             )
+            echo "shard $shard started $(date -u +%H:%M:%S)"
             if xcodebuild "${args[@]}" -resultBundlePath "Artifacts/$shard.xcresult" "$@" test-without-building 2>&1 | tee "Artifacts/$shard.log"; then
               return 0
             else
@@ -388,6 +399,16 @@ jobs:
             COMPILER_INDEX_STORE_ENABLE=NO \
             build-for-testing 2>&1 | tee Artifacts/build.log
           echo "build finished $(date -u +%H:%M:%S)"
+
+          # Each shard runs from the shared xctestrun with its own DerivedData:
+          # a shared -derivedDataPath serializes the test session, and on the
+          # 3-core runner only one shard ever acquired it (CI run 47937487369).
+          XCTESTRUN="$(find DerivedData/CI/Build/Products -maxdepth 1 -name '*.xctestrun' -print -quit)"
+          [[ -n "$XCTESTRUN" ]] || {
+            echo "No .xctestrun found in DerivedData/CI/Build/Products" >&2
+            exit 1
+          }
+          echo "Shared xctestrun: $XCTESTRUN"
 
           # Boots start only after the build: in CI run 47929769404 concurrent
           # bootstatus processes starved the 3-core runner and stalled the compile.

@@ -329,7 +329,7 @@ final class WidgetSystemUITests: XCTestCase {
         search.typeText("Малыш")
         attach(springboard, stage: "Native widget gallery — Малыш search results")
         let provider = springboard.cells.matching(NSPredicate(format: "label == %@", "Малыш")).firstMatch
-        guard provider.waitUntilExists(timeout: 10), provider.isHittable else {
+        guard provider.waitUntilExists(timeout: 30), provider.isHittable else {
             attach(springboard, stage: "Native widget gallery — missing Малыш provider")
             XCTFail("Widget catalog did not offer the Малыш provider row")
             return
