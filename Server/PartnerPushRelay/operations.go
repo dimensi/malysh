@@ -166,6 +166,7 @@ func (r *relay) register(ctx context.Context, req devicesRequest, auth credentia
 			// A retry can extend registration lifetime. Preserve APNs invalidations.
 			member = previous
 		}
+		member.Inactive = false
 
 		members := make(map[string]time.Time)
 		if _, err := tx.load(familyKey(access.Family), now, &members); err != nil {
@@ -173,7 +174,7 @@ func (r *relay) register(ctx context.Context, req devicesRequest, auth credentia
 		}
 		maps.DeleteFunc(members, func(_ string, expiry time.Time) bool { return !expiry.After(now) })
 		_, memberExists := members[req.InstallationID]
-		if !memberExists || !exists || !access.Accepted[previous.Participant] {
+		if !memberExists || !exists || !access.Accepted[previous.Participant] || previous.Inactive {
 			active, err := activeFamilyDevices(tx, access.Family, members, access.Accepted, now)
 			if err != nil {
 				return err
@@ -297,7 +298,7 @@ func activeFamilyDevices(tx rows, family string, members map[string]time.Time,
 		if err != nil {
 			return 0, err
 		}
-		if found && accepted[device.Participant] {
+		if found && accepted[device.Participant] && !device.Inactive {
 			active++
 		}
 	}

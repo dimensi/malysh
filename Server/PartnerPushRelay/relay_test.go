@@ -344,6 +344,13 @@ func TestRevokedDevicesDoNotConsumeFamilySlots(t *testing.T) {
 	}, auth); err != nil {
 		t.Fatalf("new device was rejected while revoked rows were still present: %v", err)
 	}
+	var revoked registration
+	if _, err := store.rows.load(deviceKey(family, "revoked-0"), now, &revoked); err != nil {
+		t.Fatal(err)
+	}
+	if !revoked.Inactive || revoked.DeviceToken != "" || revoked.PushToStartToken != "" {
+		t.Fatalf("revoked device was not marked inactive: %+v", revoked)
+	}
 }
 
 func TestAcceptedEndReleasesActivityTokenSlot(t *testing.T) {
@@ -411,7 +418,7 @@ func TestRevokedDeviceReactivationStillRespectsCap(t *testing.T) {
 	}
 	revokedID := "revoked-installation"
 	members[revokedID] = now.Add(time.Hour)
-	data, err := json.Marshal(registration{Participant: "revoked", DiaryID: guestDiary})
+	data, err := json.Marshal(registration{Participant: "guest", DiaryID: guestDiary, Inactive: true})
 	if err != nil {
 		t.Fatal(err)
 	}

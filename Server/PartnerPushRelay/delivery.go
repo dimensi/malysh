@@ -282,8 +282,10 @@ func (r *relay) cleanupFamily(ctx context.Context, env string, access shareAcces
 			if !found || !access.Accepted[device.Participant] || id == registeringID {
 				ids = append(ids, id)
 			}
-			if found && !access.Accepted[device.Participant] && (device.DeviceToken != "" || device.PushToStartToken != "") {
+			if found && !access.Accepted[device.Participant] &&
+				(!device.Inactive || device.DeviceToken != "" || device.PushToStartToken != "") {
 				device.DeviceToken, device.PushToStartToken = "", ""
+				device.Inactive = true
 				if err := tx.save(deviceKey(access.Family, id), expiry, device); err != nil {
 					return err
 				}

@@ -242,6 +242,7 @@ type registration struct {
 	Kinds              []string
 	ShowDetails        bool
 	SuppressActivities bool
+	Inactive           bool
 }
 
 func (d registration) accepts(kind string) bool { return slices.Contains(d.Kinds, kind) }
