@@ -362,8 +362,10 @@ actor PartnerPushWorker {
                                                 accessRevision: pass.accessRevision)
             return true
         } catch PartnerPushError.rejected(403) {
-            try await revoke(diaryID: diary.id, identity: pass.identity)
-            return false
+            // The family may simply be at the ten-device cap. Keep the local
+            // registration; a diary that actually lost access disappears from
+            // the visible set and is revoked there.
+            throw PartnerPushError.unavailable
         } catch PartnerPushError.rejected(401) {
             // A previous unregister may have succeeded before this process could
             // delete the local identity. Revoke it idempotently before rotating.
@@ -406,7 +408,10 @@ actor PartnerPushWorker {
             } catch PartnerPushError.rejected(403) {
                 // Ingress shutdown and a full activity index both answer 403.
                 // Keep the mutation for the 24-hour outbox window instead of
-                // treating every 403 as a permanent loss of access.
+                // treating every 403 as a permanent loss of access. Clear the
+                // cached registration so a re-invited device re-registers
+                // through the capacity check.
+                registered.removeValue(forKey: diary.id)
                 throw PartnerPushError.unavailable
             }
             outbox.remove(url)
@@ -424,6 +429,9 @@ actor PartnerPushWorker {
                 try await transport.send("/v1/activities", identity: pass.identity, diary: diary,
                                          apiToken: pass.apiToken, payload: payload)
             } catch PartnerPushError.rejected(401) {
+                registered.removeValue(forKey: diary.id)
+                throw PartnerPushError.unavailable
+            } catch PartnerPushError.rejected(403) {
                 registered.removeValue(forKey: diary.id)
                 throw PartnerPushError.unavailable
             } catch PartnerPushError.rejected(400) {

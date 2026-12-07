@@ -269,7 +269,7 @@ struct PartnerPushIdentity: Codable, Sendable {
         pending.endpoint = endpoint
         pending.environment = environment
         do {
-            _ = try await pending.revoke(using: container, allowingGoneEndpoint: true)
+            guard try await pending.revoke(using: container, allowingGoneEndpoint: true) else { return }
             var cleared = identity
             cleared.pendingRevokeEndpoint = nil
             cleared.pendingRevokeEnvironment = nil
