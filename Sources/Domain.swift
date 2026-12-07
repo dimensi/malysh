@@ -334,6 +334,29 @@ public struct CareEvent: Identifiable, Codable, Sendable, Equatable {
     }
 }
 
+/// Indexed scalar projection of a care event for targeted storage queries.
+/// The JSON payload remains the source of truth; these fields only mirror it.
+struct CareEventScalars: Equatable, Sendable {
+    let kind: String
+    let endAt: Date?
+
+    init(_ event: CareEvent) {
+        kind = event.kind.rawValue
+        // Point events always end at their start — even when a legacy payload
+        // carries a different non-nil end — while active breast/sleep keep nil.
+        endAt = switch event.kind {
+        case .breast, .sleep: event.end
+        case .bottle, .diaper: event.start
+        }
+    }
+}
+
+extension CareEvent {
+    var scalarFields: CareEventScalars {
+        CareEventScalars(self)
+    }
+}
+
 public struct DailyStatistics: Sendable, Equatable {
     public var feeds = 0
     public var wetDiapers = 0

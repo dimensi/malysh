@@ -474,6 +474,39 @@ final class AppStoreTests: XCTestCase {
         XCTAssertEqual(try persistence.events(babyID: babyID).filter { $0.end == nil }.map(\.kind), [.sleep])
     }
 
+    // F: a mixed-version active timer hidden by a stale scalar must not start a second one.
+    func testStartRejectsActiveTimerHiddenByStaleScalar() async throws {
+        let persistence = Persistence(inMemory: true)
+        let store = AppStore(persistence: persistence)
+        await store.load()
+        try store.createFirstDiary(name: "Малыш", birthDate: nil)
+        let babyID = try XCTUnwrap(store.selectedID)
+        let date = Date().addingTimeInterval(-120)
+        var breast = CareEvent(babyID: babyID, kind: .breast, start: date)
+        try persistence.saveEvent(breast)
+        breast.finish(at: date.addingTimeInterval(60))
+        try persistence.saveEvent(breast)
+
+        // An old client rewrites only the payload: the row is active again, but
+        // its stale scalar still hides it from the SQL index.
+        var activeAgain = breast
+        activeAgain.end = nil
+        let context = persistence.container.viewContext
+        let request = NSFetchRequest<NSManagedObject>(entityName: "EventRecord")
+        request.predicate = NSPredicate(format: "id == %@", breast.id as NSUUID)
+        let row = try XCTUnwrap(context.fetch(request).first)
+        try row.setValue(JSONEncoder().encode(activeAgain), forKey: "payload")
+        try context.save()
+
+        try await store.refresh()
+        await store.start(.breast)
+        XCTAssertEqual(store.errorMessage, "Этот таймер уже запущен. Завершите его на карточке выше.")
+        XCTAssertEqual(
+            try persistence.events(babyID: babyID).filter { $0.kind == .breast && $0.end == nil }.map(\.id),
+            [breast.id]
+        )
+    }
+
     // H: Large deltas preserve sorted indexes; a subsequent small date edit
     // deletes the old section and moves the event without replacing the projection.
     func testBulkEventsAndIncrementalDayMove() async throws {

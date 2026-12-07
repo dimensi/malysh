@@ -17,12 +17,31 @@ final class DiaryReaderTests: XCTestCase {
         let reader = try XCTUnwrap(persistence.diaryReader)
         _ = try await reader.bootstrap()
 
+        // An old client imports a payload-only row (no scalars), the backfill then
+        // indexes it, and both transactions land in the same drain.
         let imported = CareEvent(babyID: baby.id, kind: .bottle, createdBy: .init(id: "user-other"))
+        let importContext = persistence.container.newBackgroundContext()
+        importContext.transactionAuthor = "NSCloudKitMirroringDelegate.import"
+        try await importContext.perform {
+            let request = NSFetchRequest<NSManagedObject>(entityName: "BabyRecord")
+            request.predicate = NSPredicate(format: "id == %@", baby.id as NSUUID)
+            let record = try XCTUnwrap(importContext.fetch(request).first)
+            let row = NSEntityDescription.insertNewObject(forEntityName: "EventRecord", into: importContext)
+            try importContext.assign(row, to: XCTUnwrap(record.objectID.persistentStore))
+            row.setValue(imported.id, forKey: "id")
+            row.setValue(imported.babyID, forKey: "babyID")
+            row.setValue(imported.start, forKey: "start")
+            row.setValue(imported.modifiedAt, forKey: "modifiedAt")
+            row.setValue(record, forKey: "baby")
+            try row.setValue(JSONEncoder().encode(imported), forKey: "payload")
+            try importContext.save()
+        }
         let local = CareEvent(babyID: baby.id, kind: .diaper)
-        try persistence.saveEvent(imported, transactionAuthor: "NSCloudKitMirroringDelegate.import")
         try persistence.saveEvent(local, transactionAuthor: "Malysh")
+        try await persistence.backfillEventScalars()
         let delta = try await reader.drain()
         XCTAssertTrue(delta.upserts.contains(.event(local)))
+        XCTAssertTrue(delta.upserts.contains(.event(imported)))
         XCTAssertEqual(delta.importedEventIDs, [imported.id])
         XCTAssertEqual(delta.partnerEventCandidates, [.event(imported)])
     }

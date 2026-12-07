@@ -152,7 +152,14 @@ final class WatchPhoneSync {
         case .resolving:
             throw Retry.storeUnavailable
         }
-        let events = try store.persistence.events(babyID: operation.babyID)
+        // Only the active timers and the command's target are needed here; decoding
+        // the whole diary would fail the command on an unrelated corrupt payload.
+        var events = try store.persistence.activeEvents(babyID: operation.babyID)
+        if let target = try store.persistence.event(id: operation.eventID, babyID: operation.babyID),
+           !events.contains(where: { $0.id == target.id })
+        {
+            events.append(target)
+        }
         if operation.action.createsEvent, events.contains(where: { $0.id == operation.id }) {
             return nil
         }
@@ -164,7 +171,8 @@ final class WatchPhoneSync {
         do {
             event = try operation.applying(to: events)
         } catch WatchRejection.timerChanged {
-            return events
+            // The rejected receipt still carries fresh full events for the Watch snapshot.
+            return try store.persistence.events(babyID: operation.babyID)
         }
         try store.save(event, transactionAuthor: author)
         return nil

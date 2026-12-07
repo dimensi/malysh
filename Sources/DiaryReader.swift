@@ -35,6 +35,9 @@ struct DiaryRead: Sendable {
     let upserts: [DiaryRecord]
     let removals: Set<DiaryRecord.Key>
     var importedEventIDs: Set<UUID> = []
+    /// Events whose stored scalars diverge from the decoded payload; AppStore
+    /// schedules a repair pass for them.
+    var scalarRepairIDs: Set<UUID> = []
 
     var partnerEventCandidates: [DiaryRecord] {
         guard !replacesProjection, !importedEventIDs.isEmpty else { return [] }
@@ -211,6 +214,7 @@ private final class ReadQueue: @unchecked Sendable {
     private let container: NSPersistentCloudKitContainer
     private var state: State?
     private var revision = 0
+    private var scalarRepairIDs: Set<UUID> = []
     #if DEBUG
         private(set) var decodedRows = 0
         private(set) var authorRecoveryLookups = DiaryAuthorRecoveryDiagnostics()
@@ -229,6 +233,8 @@ private final class ReadQueue: @unchecked Sendable {
     {
         guard !invalidated, let coordinator = context.persistentStoreCoordinator,
               coordinator.persistentStores.count == 2 else { throw Persistence.Failure.missingStore }
+        // Repairs accumulated by an interleaved materialize are never exposed.
+        scalarRepairIDs.removeAll()
         let stores = coordinator.persistentStores
         let usesHistory = stores.allSatisfy { $0.type == NSSQLiteStoreType }
         let previous = state
@@ -279,7 +285,8 @@ private final class ReadQueue: @unchecked Sendable {
         state = next
         revision += 1
         return DiaryRead(generation: generation, revision: revision, replacesProjection: replacing,
-                         upserts: upserts, removals: removals, importedEventIDs: importedEventIDs)
+                         upserts: upserts, removals: removals, importedEventIDs: importedEventIDs,
+                         scalarRepairIDs: scalarRepairIDs)
     }
 
     private static func requiresResync(_ error: Error) -> Bool {
@@ -355,9 +362,15 @@ private final class ReadQueue: @unchecked Sendable {
         var changes: [NSManagedObjectID: (type: NSPersistentHistoryChangeType, importedEvent: Bool)] = [:]
         for store in stores {
             for transaction in try history(in: store, after: cursors[store.identifier]) {
-                // App event writes use the view context's Malysh author or the Watch receipt author.
-                let local = transaction.author == "Malysh" || transaction.author?.hasPrefix("Malysh.watch.") == true
-                    || transaction.author?.hasPrefix("Malysh.partnerPush.") == true
+                // A scalar-only write changes no projected payload: advance past it
+                // so it neither re-decodes rows nor overwrites an import marker
+                // recorded for the same object by an earlier transaction.
+                if transaction.author == eventScalarBackfillAuthor {
+                    cursors[store.identifier] = transaction.token
+                    continue
+                }
+                // App, Watch and relay outbox writes share the Malysh author prefix.
+                let local = transaction.author?.hasPrefix("Malysh") == true
                 for change in transaction.changes ?? [] {
                     if let entity = change.changedObjectID.entity.name, entities.contains(entity) {
                         changes[change.changedObjectID] = (
@@ -526,6 +539,17 @@ private final class ReadQueue: @unchecked Sendable {
         return resolved
     }
 
+    /// An older client can rewrite the payload without updating the derived
+    /// scalars; the mismatch is reported so AppStore schedules a repair pass.
+    private func recordScalarMismatch(row: NSManagedObject, event: CareEvent) {
+        let scalars = event.scalarFields
+        if row.value(forKey: "kind") as? String != scalars.kind
+            || row.value(forKey: "endAt") as? Date != scalars.endAt
+        {
+            scalarRepairIDs.insert(event.id)
+        }
+    }
+
     private func decode(_ row: NSManagedObject) throws -> DiaryRecord {
         guard let payload = row.value(forKey: "payload") as? Data else { throw CocoaError(.coderReadCorrupt) }
         #if DEBUG
@@ -538,7 +562,9 @@ private final class ReadQueue: @unchecked Sendable {
             baby.birthMeasurementsCompleted = row.value(forKey: "birthMeasurementsCompleted") as? Bool == true
             return .baby(baby, shared: row.objectID.persistentStore?.url?.lastPathComponent == "Malysh-shared.sqlite")
         case "EventRecord":
-            return try .event(decoder.decode(CareEvent.self, from: payload))
+            let event = try decoder.decode(CareEvent.self, from: payload)
+            recordScalarMismatch(row: row, event: event)
+            return .event(event)
         case "MeasurementRecord":
             return try .measurement(decoder.decode(ChildMeasurement.self, from: payload))
         case "PhotoRecord":
