@@ -25,8 +25,10 @@ DEFINE SCHEMA
     RECORD TYPE CD_EventRecord (
         CD_baby                STRING QUERYABLE SEARCHABLE SORTABLE,
         CD_babyID              STRING QUERYABLE SEARCHABLE SORTABLE,
+        CD_endAt               TIMESTAMP QUERYABLE SORTABLE,
         CD_entityName          STRING QUERYABLE SEARCHABLE SORTABLE,
         CD_id                  STRING QUERYABLE SEARCHABLE SORTABLE,
+        CD_kind                STRING QUERYABLE SEARCHABLE SORTABLE,
         CD_modifiedAt          TIMESTAMP QUERYABLE SORTABLE,
         CD_moveReceipt         BYTES QUERYABLE SORTABLE,
         CD_moveReceipt_ckAsset ASSET,

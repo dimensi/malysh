@@ -345,4 +345,262 @@ final class PersistenceTests: XCTestCase {
         XCTAssertEqual(try persistence.events(babyID: baby.id), [original])
         XCTAssertFalse(persistence.container.viewContext.hasChanges)
     }
+
+    // P: indexed scalars must follow the payload through the whole timer lifecycle.
+    func testEventScalarsMatchPayloadAcrossTimerLifecycle() async throws {
+        let persistence = Persistence(inMemory: true)
+        try await persistence.load()
+        let baby = Baby(name: "Скаляры")
+        try persistence.saveBaby(baby)
+        let start = Date().addingTimeInterval(-3600)
+
+        var breast = CareEvent(babyID: baby.id, kind: .breast, start: start)
+        try persistence.saveEvent(breast)
+        let activeScalars = try rawScalars(id: breast.id, in: persistence)
+        XCTAssertEqual(activeScalars.kind, "breast")
+        XCTAssertNil(activeScalars.endAt)
+        XCTAssertEqual(try Set(persistence.activeEvents(babyID: baby.id).map(\.id)), [breast.id])
+        XCTAssertTrue(try persistence.hasActiveEvent(babyID: baby.id, kind: .breast))
+
+        breast.switchSide(at: start.addingTimeInterval(60))
+        try persistence.saveEvent(breast)
+        XCTAssertNil(try rawScalars(id: breast.id, in: persistence).endAt)
+
+        var sleep = CareEvent(babyID: baby.id, kind: .sleep, start: start)
+        try persistence.saveEvent(sleep)
+        XCTAssertEqual(try rawScalars(id: sleep.id, in: persistence).kind, "sleep")
+        XCTAssertNil(try rawScalars(id: sleep.id, in: persistence).endAt)
+        XCTAssertTrue(try persistence.hasActiveEvent(babyID: baby.id, kind: .sleep))
+        XCTAssertEqual(try Set(persistence.activeEvents(babyID: baby.id).map(\.id)), [breast.id, sleep.id])
+
+        breast.finish(at: start.addingTimeInterval(120))
+        try persistence.saveEvent(breast)
+        XCTAssertEqual(try rawScalars(id: breast.id, in: persistence).endAt, breast.end)
+
+        var rescheduled = breast
+        rescheduled.end = start.addingTimeInterval(180)
+        try persistence.saveEvent(rescheduled)
+        XCTAssertEqual(try rawScalars(id: breast.id, in: persistence).endAt, rescheduled.end)
+
+        sleep.finish(at: start.addingTimeInterval(90))
+        try persistence.saveEvent(sleep)
+        XCTAssertEqual(try rawScalars(id: sleep.id, in: persistence).endAt, sleep.end)
+        XCTAssertTrue(try persistence.activeEvents(babyID: baby.id).isEmpty)
+        XCTAssertFalse(try persistence.hasActiveEvent(babyID: baby.id, kind: .breast))
+
+        // Point events, including a legacy payload without `end`, end at their start.
+        let bottle = CareEvent(babyID: baby.id, kind: .bottle, start: start, volumeML: 90)
+        try persistence.saveEvent(bottle)
+        let bottleScalars = try rawScalars(id: bottle.id, in: persistence)
+        XCTAssertEqual(bottleScalars.kind, "bottle")
+        XCTAssertEqual(bottleScalars.endAt, bottle.start)
+
+        var movedBottle = bottle
+        movedBottle.start = start.addingTimeInterval(-240)
+        try persistence.saveEvent(movedBottle)
+        XCTAssertEqual(try rawScalars(id: bottle.id, in: persistence).endAt, movedBottle.start)
+
+        // A legacy point event with a non-nil end still projects to its start.
+        let legacyBottle = CareEvent(babyID: baby.id, kind: .bottle, start: start,
+                                     end: start.addingTimeInterval(300), volumeML: 90)
+        try persistence.saveEvent(legacyBottle)
+        XCTAssertEqual(try rawScalars(id: legacyBottle.id, in: persistence).endAt, legacyBottle.start)
+
+        let diaper = CareEvent(babyID: baby.id, kind: .diaper, start: start, end: start)
+        try persistence.saveEvent(diaper)
+        let diaperScalars = try rawScalars(id: diaper.id, in: persistence)
+        XCTAssertEqual(diaperScalars.kind, "diaper")
+        XCTAssertEqual(diaperScalars.endAt, diaper.start)
+        XCTAssertTrue(try persistence.activeEvents(babyID: baby.id).isEmpty)
+
+        // An old client rewrites only the payload of the finished breast: the
+        // stale scalars hide the reactivated timer from the indexed query.
+        var activeAgain = rescheduled
+        activeAgain.end = nil
+        let context = persistence.container.viewContext
+        let request = NSFetchRequest<NSManagedObject>(entityName: "EventRecord")
+        request.predicate = NSPredicate(format: "id == %@", rescheduled.id as NSUUID)
+        let row = try XCTUnwrap(context.fetch(request).first)
+        try row.setValue(JSONEncoder().encode(activeAgain), forKey: "payload")
+        try context.save()
+        XCTAssertEqual(try rawScalars(id: rescheduled.id, in: persistence).endAt, rescheduled.end)
+        XCTAssertFalse(try persistence.hasActiveEvent(babyID: baby.id, kind: .breast))
+
+        // The reader reports the mismatch; the repair pass restores the index.
+        let reader = try XCTUnwrap(persistence.diaryReader)
+        let snapshot = try await reader.bootstrap()
+        XCTAssertTrue(snapshot.scalarRepairIDs.contains(rescheduled.id))
+        let repairedRows = try await persistence.reconcileEventScalars(ids: snapshot.scalarRepairIDs)
+        XCTAssertEqual(repairedRows, 1)
+        XCTAssertNil(try rawScalars(id: rescheduled.id, in: persistence).endAt)
+        XCTAssertTrue(try persistence.hasActiveEvent(babyID: baby.id, kind: .breast))
+    }
+
+    // P: V5 rows migrate payload-only, the AppStore-triggered backfill indexes
+    // them, mixed versions fall back, and read-only shared rows stay payload-only.
+    func testLightweightMigrationFromV5BackfillsEventScalarIndex() async throws {
+        try await verifyScalarBackfillMigration()
+        try await verifyReadOnlySharedMigrationSkipsBackfill()
+    }
+
+    // P: the indexed lookup must not decode payloads of unrelated events.
+    func testActiveTimerLookupIgnoresUnrelatedCorruptPayload() async throws {
+        let persistence = Persistence(inMemory: true)
+        try await persistence.load()
+        let baby = Baby(name: "Индекс")
+        try persistence.saveBaby(baby)
+        let start = Date().addingTimeInterval(-3600)
+        let breast = CareEvent(babyID: baby.id, kind: .breast, start: start)
+        try persistence.saveEvent(breast)
+        var bottles: [CareEvent] = []
+        for index in 0 ..< 20 {
+            let date = start.addingTimeInterval(TimeInterval(-index * 60))
+            let bottle = CareEvent(babyID: baby.id, kind: .bottle, start: date, end: date, volumeML: 60)
+            bottles.append(bottle)
+            try persistence.saveEvent(bottle)
+        }
+        let context = persistence.container.viewContext
+        let request = NSFetchRequest<NSManagedObject>(entityName: "EventRecord")
+        request.predicate = NSPredicate(format: "id == %@", bottles[0].id as NSUUID)
+        let row = try XCTUnwrap(context.fetch(request).first)
+        row.setValue(Data("not JSON".utf8), forKey: "payload")
+        try context.save()
+
+        XCTAssertTrue(try persistence.hasActiveEvent(babyID: baby.id, kind: .breast))
+        XCTAssertEqual(try persistence.activeEvents(babyID: baby.id).map(\.id), [breast.id])
+    }
+
+    private func verifyScalarBackfillMigration() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let baby = Baby(name: "До обновления")
+        let start = Date().addingTimeInterval(-600)
+        let active = CareEvent(babyID: baby.id, kind: .breast, start: start)
+        let finishedAt = start.addingTimeInterval(-300)
+        let finished = CareEvent(babyID: baby.id, kind: .bottle, start: finishedAt, end: finishedAt, volumeML: 120)
+        try insertV5Rows(baby: baby, events: [active, finished], storeName: "private", directory: directory)
+
+        let current = Persistence(directory: directory)
+        try await current.load()
+        XCTAssertEqual(try current.babies(), [baby])
+        XCTAssertEqual(try Set(current.events(babyID: baby.id).map(\.id)), Set([active.id, finished.id]))
+        XCTAssertEqual(try current.babyObject(id: baby.id)?.objectID.persistentStore, current.privateStore)
+        // Lightweight migration leaves legacy rows payload-only before any backfill.
+        XCTAssertNil(try rawScalars(id: active.id, in: current).kind)
+        XCTAssertNil(try rawScalars(id: finished.id, in: current).endAt)
+        // The unindexed fallback still finds the active timer without scanning other diaries.
+        XCTAssertEqual(try current.activeEvents(babyID: baby.id).map(\.id), [active.id])
+
+        // The AppStore schedules the background pass after load; it indexes both legacy rows.
+        let store = AppStore(persistence: current)
+        await store.load(checkCloudAccount: false)
+        await store.flushEventScalarBackfill()
+        let activeScalars = try rawScalars(id: active.id, in: current)
+        XCTAssertEqual(activeScalars.kind, "breast")
+        XCTAssertNil(activeScalars.endAt)
+        let finishedScalars = try rawScalars(id: finished.id, in: current)
+        XCTAssertEqual(finishedScalars.kind, "bottle")
+        XCTAssertEqual(finishedScalars.endAt, finished.start)
+        // The payload stays the source of truth and decodes unchanged after indexing.
+        XCTAssertEqual(try Set(current.events(babyID: baby.id).map(\.id)), Set([active.id, finished.id]))
+        XCTAssertEqual(try current.activeEvents(babyID: baby.id).map(\.id), [active.id])
+        let directRows = try await current.backfillEventScalars()
+        XCTAssertEqual(directRows, 0)
+
+        // A late payload-only row from an old app version is served by the fallback, then indexed.
+        let late = CareEvent(babyID: baby.id, kind: .sleep, start: start.addingTimeInterval(-60))
+        let babyObject = try XCTUnwrap(current.babyObject(id: baby.id))
+        let context = current.container.viewContext
+        let row = NSEntityDescription.insertNewObject(forEntityName: "EventRecord", into: context)
+        try context.assign(row, to: XCTUnwrap(babyObject.objectID.persistentStore))
+        row.setValue(late.id, forKey: "id")
+        row.setValue(late.babyID, forKey: "babyID")
+        row.setValue(late.start, forKey: "start")
+        row.setValue(late.modifiedAt, forKey: "modifiedAt")
+        try row.setValue(JSONEncoder().encode(late), forKey: "payload")
+        row.setValue(babyObject, forKey: "baby")
+        try context.save()
+        XCTAssertEqual(try Set(current.activeEvents(babyID: baby.id).map(\.id)), Set([active.id, late.id]))
+        let lateRows = try await current.backfillEventScalars()
+        XCTAssertEqual(lateRows, 1)
+        let lateScalars = try rawScalars(id: late.id, in: current)
+        XCTAssertEqual(lateScalars.kind, "sleep")
+        XCTAssertNil(lateScalars.endAt)
+        let finalRows = try await current.backfillEventScalars()
+        XCTAssertEqual(finalRows, 0)
+    }
+
+    /// A cached shared diary without iCloud is read-only for the app: the pass
+    /// must skip its rows instead of writing an export CloudKit would reject.
+    private func verifyReadOnlySharedMigrationSkipsBackfill() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let baby = Baby(name: "Общий до обновления")
+        let active = CareEvent(babyID: baby.id, kind: .breast, start: Date().addingTimeInterval(-600))
+        try insertV5Rows(baby: baby, events: [active], storeName: "shared", directory: directory)
+
+        let current = Persistence(directory: directory)
+        try await current.load()
+        XCTAssertEqual(try current.babies(), [baby])
+        XCTAssertEqual(try current.events(babyID: baby.id), [active])
+        XCTAssertEqual(try current.babyObject(id: baby.id)?.objectID.persistentStore, current.sharedStore)
+        XCTAssertNil(try rawScalars(id: active.id, in: current).kind)
+
+        let skippedRows = try await current.backfillEventScalars()
+        XCTAssertEqual(skippedRows, 0)
+        XCTAssertNil(try rawScalars(id: active.id, in: current).kind)
+        // The payload-only fallback still serves the active timer of the read-only diary.
+        XCTAssertEqual(try current.activeEvents(babyID: baby.id).map(\.id), [active.id])
+        // The predicate-level exclusion keeps re-runs no-ops instead of growing per-run lists.
+        let rerunRows = try await current.backfillEventScalars()
+        XCTAssertEqual(rerunRows, 0)
+        XCTAssertEqual(try current.activeEvents(babyID: baby.id).map(\.id), [active.id])
+    }
+
+    private func insertV5Rows(baby: Baby, events: [CareEvent], storeName: String, directory: URL) throws {
+        let modelDirectory = try XCTUnwrap(Bundle.main.url(forResource: "Malysh", withExtension: "momd"))
+        let oldModel =
+            try XCTUnwrap(NSManagedObjectModel(contentsOf: modelDirectory.appendingPathComponent("MalyshV5.mom")))
+        let old = NSPersistentContainer(name: "Malysh", managedObjectModel: oldModel)
+        let description = NSPersistentStoreDescription(url: directory
+            .appendingPathComponent("Malysh-\(storeName).sqlite"))
+        description.shouldAddStoreAsynchronously = false
+        old.persistentStoreDescriptions = [description]
+        old.loadPersistentStores { _, error in XCTAssertNil(error) }
+        let babyObject = NSEntityDescription.insertNewObject(forEntityName: "BabyRecord", into: old.viewContext)
+        babyObject.setValue(baby.id, forKey: "id")
+        babyObject.setValue(baby.name, forKey: "name")
+        babyObject.setValue(baby.birthDate, forKey: "birthDate")
+        try babyObject.setValue(JSONEncoder().encode(baby), forKey: "payload")
+        for event in events {
+            let eventObject = NSEntityDescription.insertNewObject(forEntityName: "EventRecord", into: old.viewContext)
+            eventObject.setValue(event.id, forKey: "id")
+            eventObject.setValue(event.babyID, forKey: "babyID")
+            eventObject.setValue(event.start, forKey: "start")
+            eventObject.setValue(event.modifiedAt, forKey: "modifiedAt")
+            try eventObject.setValue(JSONEncoder().encode(event), forKey: "payload")
+            eventObject.setValue(babyObject, forKey: "baby")
+        }
+        try old.viewContext.save()
+        old.viewContext.reset()
+        for store in old.persistentStoreCoordinator
+            .persistentStores
+        {
+            try old.persistentStoreCoordinator.remove(store)
+        }
+    }
+
+    private func rawScalars(id: UUID, in persistence: Persistence) throws -> (kind: String?, endAt: Date?) {
+        let request = NSFetchRequest<NSManagedObject>(entityName: "EventRecord")
+        request.predicate = NSPredicate(format: "id == %@", id as NSUUID)
+        // Read committed store state: the view context does not refresh a row it
+        // inserted itself after another context updates that row.
+        let context = persistence.container.newBackgroundContext()
+        return try context.performAndWait {
+            let row = try context.fetch(request).first
+            return (kind: row?.value(forKey: "kind") as? String, endAt: row?.value(forKey: "endAt") as? Date)
+        }
+    }
 }

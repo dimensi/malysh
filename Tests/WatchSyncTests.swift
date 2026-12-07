@@ -318,6 +318,40 @@ final class WatchSyncTests: XCTestCase {
         XCTAssertEqual(try persistence.events(babyID: shared.id).map(\.id), [operation.id])
     }
 
+    // H: the Watch command path reads only the target and active timers, not the whole diary.
+    func testWatchCommandSucceedsWithUnrelatedCorruptPayload() async throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let persistence = Persistence(directory: directory)
+        let store = AppStore(persistence: persistence)
+        defer { closeStores(persistence) }
+        await store.load(checkCloudAccount: false)
+        try store.createFirstDiary(name: "Малыш", birthDate: nil)
+        let babyID = try XCTUnwrap(store.selectedID)
+        let date = Date().addingTimeInterval(-120)
+        let breast = CareEvent(babyID: babyID, kind: .breast, start: date)
+        try persistence.saveEvent(breast)
+        try await store.refresh()
+
+        let bottleDate = date.addingTimeInterval(-60)
+        let bottle = CareEvent(babyID: babyID, kind: .bottle, start: bottleDate, end: bottleDate, volumeML: 60)
+        try persistence.saveEvent(bottle)
+        let context = persistence.container.viewContext
+        let request = NSFetchRequest<NSManagedObject>(entityName: "EventRecord")
+        request.predicate = NSPredicate(format: "id == %@", bottle.id as NSUUID)
+        let row = try XCTUnwrap(context.fetch(request).first)
+        row.setValue(Data("not JSON".utf8), forKey: "payload")
+        try context.save()
+
+        let sync = WatchPhoneSync(store: store, directory: directory.appending(path: "receipts"))
+        let finish = WatchOperation(babyID: babyID, eventID: breast.id, date: date.addingTimeInterval(30),
+                                    action: .finish(expected: WatchTimerVersion(breast)))
+        let receipt = try sync.receive(finish)
+        XCTAssertNil(receipt.rejection)
+        XCTAssertEqual(try persistence.event(id: breast.id, babyID: babyID)?.end, finish.date)
+        XCTAssertNil(receipt.snapshot.diaries.first(where: { $0.id == babyID })?.active(.breast))
+    }
+
     private func insertCachedSharedDiary(in store: AppStore) async throws -> Baby {
         let persistence = store.persistence
         let shared = Baby(name: "Семейный")
