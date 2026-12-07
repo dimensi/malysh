@@ -251,9 +251,18 @@ def publish(args: argparse.Namespace) -> None:
     main_sha = git("rev-parse", "FETCH_HEAD").stdout.strip()
     if git("merge-base", "--is-ancestor", target, main_sha, check=False).returncode:
         raise ReleaseError("Коммит слияния не найден в origin/main; тег не отправлен.")
+    # Second, deliberate snapshot: another publisher may have tagged the merge
+    # commit while the PR merged. The early guard only covers the window before
+    # the branch push and merge.
+    versions = remote_versions()
+    higher = [v for v in versions if v != args.version and version_tuple(v) > requested]
+    if higher:
+        highest = max(higher, key=version_tuple)
+        raise ReleaseError(f"Версия {args.version} ниже уже выпущенной {highest}. Укажите следующую версию.")
     other_versions = sorted(version for version, sha in versions.items() if sha == target and version != args.version)
     if other_versions:
         raise ReleaseError(f"Этот коммит уже выпущен под {', '.join(other_versions)}; новый тег не создан.")
+    existing_tag = versions.get(args.version)
     local_version = local_tag(args.version)
     if existing_tag and existing_tag != target:
         raise ReleaseError("Удалённый тег не совпадает с коммитом слияния; выпуск остановлен.")

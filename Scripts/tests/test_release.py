@@ -35,6 +35,7 @@ class FakeRemote:
         self.move_branch_before_push = False
         self.race_tag_after_creation = False
         self.move_tag_ref_after_resolution = False
+        self.add_tag_during_merge = False
         self.tag_object = "f" * 40
         self.tag_objects = {self.tag_object: self.merged}
         self.remote_branch = None
@@ -128,6 +129,9 @@ class FakeRemote:
         elif command[:3] == ["gh", "pr", "merge"]:
             self.pull = {**self.pull, "state": "MERGED", "mergeCommit": {"oid": self.merged}}
             self.main = self.merged
+            if self.add_tag_during_merge:
+                # Another publisher tags the merge commit while the merge is in flight.
+                self.other_tags["v1.9.1"] = self.merged
         elif command[:3] == ["gh", "release", "create"]:
             self.published_release = True
             stdout = self.release_url + "\n"
@@ -243,6 +247,19 @@ class ReleaseTests(unittest.TestCase):
                                     r"Версия v1\.16\.3 ниже уже выпущенной v1\.17\.0\. Укажите следующую версию\."):
             self.publish()
         self.assertEqual(self.remote.writes(), [])
+
+    def test_version_tagged_by_another_publisher_during_merge_stops_release(self):
+        self.remote.add_tag_during_merge = True
+        with self.assertRaisesRegex(release.ReleaseError,
+                                    r"Версия v1\.9\.0 ниже уже выпущенной v1\.9\.1\. Укажите следующую версию\."):
+            self.publish()
+        # The race is only visible after the merge, so the branch push, PR and
+        # merge itself have already happened; no tag or release write may follow.
+        self.assertEqual([c[:3] for c in self.remote.writes()],
+                         [["git", "push", "origin"], ["gh", "pr", "create"], ["gh", "pr", "merge"]])
+        self.assertIsNone(self.remote.local_tag)
+        self.assertEqual(self.remote.tag_pushes, 0)
+        self.assertFalse(self.remote.published_release)
 
     def test_concurrent_local_branch_advance_cannot_change_the_pushed_commit(self):
         self.remote.move_branch_before_push = True
