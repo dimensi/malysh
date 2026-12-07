@@ -151,6 +151,78 @@ final class AppStoreTests: XCTestCase {
         XCTAssertEqual(UserDefaults.standard.string(forKey: "selectedBaby"), preferenceBeforeFailure)
     }
 
+    func testObservationPreferencesSurviveReloadAndStayWithTheirDiary() async throws {
+        let suite = "CareObservationTests." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let persistence = Persistence(inMemory: true)
+        let store = AppStore(persistence: persistence, careObservationDefaults: defaults)
+        await store.load()
+        try store.createFirstDiary(name: "Первый дневник", birthDate: nil)
+        let first = try XCTUnwrap(store.baby)
+        let second = Baby(name: "Второй дневник")
+        try persistence.saveBaby(second)
+
+        store.setCareObservationsEnabled(true)
+        store.setCareObservationCoverage(.all, for: .breast)
+        let calendar = store.careObservationCalendar
+        let today = calendar.startOfDay(for: Date())
+        var yesterdayEvent: CareEvent?
+        for offset in 1 ... 16 {
+            let day = try XCTUnwrap(calendar.date(byAdding: .day, value: -offset, to: today))
+            let lastHour = offset <= 2 ? 12 : (offset == 3 ? 11 : 10)
+            for hour in 7 ... lastHour {
+                let start = try XCTUnwrap(calendar.date(bySettingHour: hour, minute: 0, second: 0, of: day))
+                let event = CareEvent(babyID: first.id, kind: .breast, start: start, end: start.addingTimeInterval(300))
+                try persistence.saveEvent(event)
+                if offset == 1 {
+                    yesterdayEvent = event
+                }
+            }
+        }
+        // The import path picks up changes made directly in Core Data.
+        try await store.refresh()
+        let observation = try XCTUnwrap(store.careObservationSnapshot.active.first)
+        let yesterday = CivilDay(date: observation.lastDay, timeZone: calendar.timeZone)
+        store.setCareObservationMissing(true, day: yesterday, category: .breast)
+        XCTAssertTrue(store.careObservationSnapshot.active.isEmpty)
+        try store.selectAndReload(second.id)
+        XCTAssertFalse(store.careObservationPreferences.isEnabled)
+        XCTAssertTrue(store.careObservationSnapshot.active.isEmpty)
+
+        let reopened = AppStore(persistence: persistence, careObservationDefaults: defaults)
+        await reopened.load()
+        try reopened.selectAndReload(first.id)
+        XCTAssertTrue(reopened.careObservationPreferences.isEnabled)
+        XCTAssertTrue(reopened.careObservationPreferences.isMissing(yesterday, category: .breast))
+        XCTAssertTrue(reopened.careObservationSnapshot.active.isEmpty)
+        reopened.setCareObservationMissing(false, day: yesterday, category: .breast)
+        XCTAssertEqual(reopened.careObservationSnapshot.active.first?.id, observation.id)
+        try reopened.delete(XCTUnwrap(yesterdayEvent))
+        XCTAssertTrue(reopened.careObservationSnapshot.active.isEmpty)
+
+        try reopened.save(XCTUnwrap(yesterdayEvent))
+        try reopened.hideCareObservation(XCTUnwrap(reopened.careObservationSnapshot.active.first))
+        let backfill = try XCTUnwrap(calendar.date(byAdding: .day, value: -3, to: today)).addingTimeInterval(7200)
+        try reopened.save(CareEvent(
+            babyID: first.id,
+            kind: .breast,
+            start: backfill,
+            end: backfill.addingTimeInterval(300)
+        ))
+        let backfilled = CareObservationDetector.evaluate(events: reopened.events, babyID: first.id, now: Date(),
+                                                          calendar: calendar)
+        XCTAssertNotEqual(try XCTUnwrap(backfilled.observations.first).id, observation.id)
+        XCTAssertTrue(reopened.careObservationSnapshot.active.isEmpty)
+
+        try await reopened.removeDiaries(.one(first.id, invited: false))
+        try persistence.saveBaby(first)
+        // Selection projects only the cached catalog, so pick up the re-saved diary first.
+        try await reopened.refresh()
+        try reopened.selectAndReload(first.id)
+        XCTAssertFalse(reopened.careObservationPreferences.isEnabled)
+    }
+
     func testOfflineResetAndRemovalPreserveInvitedDiaryAndOwnedData() async throws {
         let persistence = Persistence(inMemory: true)
         let store = AppStore(persistence: persistence)

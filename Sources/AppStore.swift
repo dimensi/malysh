@@ -31,6 +31,11 @@ final class AppStore {
     private let widgetSnapshotWriter: WidgetSnapshotWriter
     private let reloadsWidgetTimelines: Bool
     private let selectionPreferenceKey: String
+    private let careObservationDefaults: UserDefaults?
+    private let careObservationPreferenceKey: String
+    private var careObservationPreferencesByBaby: [UUID: CareObservationPreferences] = [:]
+    private var observationSnapshot = CareObservationSnapshot()
+    @ObservationIgnored private var observationMidnightTask: Task<Void, Never>?
     private var widgetRefreshObservers: Set<AnyCancellable> = []
     @ObservationIgnored private var widgetSnapshotBatchDepth = 0
     @ObservationIgnored private var widgetSnapshotRefreshPending = false
@@ -280,7 +285,8 @@ final class AppStore {
     init(persistence injectedPersistence: Persistence? = nil,
          activityCoordinator: (any CareActivityCoordinating)? = nil,
          widgetSnapshotStore: WidgetSnapshotStore? = nil,
-         feedingReminders: FeedingReminderService? = nil)
+         feedingReminders: FeedingReminderService? = nil,
+         careObservationDefaults: UserDefaults? = nil)
     {
         self.activityCoordinator = activityCoordinator
         let arguments = ProcessInfo.processInfo.arguments
@@ -293,6 +299,18 @@ final class AppStore {
             }
         #endif
         selectionPreferenceKey = testing ? "debug.selectedBabyUITesting" : "selectedBaby"
+        let observationKey = testing ? "debug.careObservationPreferences" : "careObservationPreferences"
+        let observationDefaults = careObservationDefaults ?? (injectedPersistence == nil ? .standard : nil)
+        if testing, arguments.contains("--reset-data") {
+            observationDefaults?.removeObject(forKey: observationKey)
+        }
+        self.careObservationDefaults = observationDefaults
+        careObservationPreferenceKey = observationKey
+        if let data = observationDefaults?.data(forKey: observationKey) {
+            careObservationPreferencesByBaby = (try? JSONDecoder().decode(
+                [UUID: CareObservationPreferences].self, from: data
+            )) ?? [:]
+        }
         storesPreferences = injectedPersistence == nil && !testing
         partnerEventNotifier = PartnerEventNotifier(defaults: storesPreferences ? .standard : nil,
                                                     useSystemNotifications: storesPreferences)
@@ -409,6 +427,9 @@ final class AppStore {
                     guard let self, ready else { return }
                     rebuildDaySections()
                     publishOutputsNow(forceReminder: true)
+                    if !diaryRemovalInProgress {
+                        refreshCareObservations()
+                    }
                 }
             }.store(in: &widgetRefreshObservers)
     }
@@ -504,6 +525,9 @@ final class AppStore {
             }
             if arguments.contains("--family-fixture") {
                 try prepareFamilyFixture()
+            }
+            if arguments.contains("--observations-fixture") {
+                try prepareCareObservationFixture(arguments: arguments)
             }
         }
     #endif
@@ -711,7 +735,7 @@ final class AppStore {
         }
         pendingPartnerEvents += partnerEventChanges(partnerCandidates)
             .filter(partnerEventNotifier.isAfterBaseline)
-        finishApplying(changed, replacing: result.replacesProjection)
+        finishApplying(changed, replacing: result.replacesProjection, bulk: bulk)
         Self.diaryLog.debug("Applied diary revision \(result.revision), rows \(upserts.count + result.removals.count)")
     }
 
@@ -809,7 +833,7 @@ final class AppStore {
         return true
     }
 
-    private func finishApplying(_ changed: Set<String>, replacing: Bool) {
+    private func finishApplying(_ changed: Set<String>, replacing: Bool, bulk: Bool) {
         guard replacing || !changed.isEmpty || invitation != nil else { return }
         let catalogChanged = replacing || changed.contains("BabyRecord")
         let photosChanged = replacing || changed.contains("PhotoRecord")
@@ -826,6 +850,12 @@ final class AppStore {
         }
         if measurementsChanged, !catalogChanged {
             projectSelectedMeasurements()
+        }
+        // Observations are pure UI-derived state over the selected projection; they
+        // recompute synchronously with the projection, not through the output scheduler.
+        // Bulk paths already reprojected via projectSelectedEvents.
+        if !bulk, changed.contains("EventRecord") {
+            refreshCareObservations()
         }
         if photosChanged {
             photoGallery.revision += 1
@@ -927,6 +957,7 @@ final class AppStore {
     private func projectSelectedEvents() {
         events = selectedID.map(projectedEvents(babyID:))?.map(displayedEvent) ?? []
         rebuildDaySections()
+        refreshCareObservations()
     }
 
     private func rebuildDaySections() {
@@ -1176,6 +1207,24 @@ final class AppStore {
     }
 
     #if DEBUG
+        private func prepareCareObservationFixture(arguments: [String]) throws {
+            guard arguments.contains("--reset-data"), let babyID = try persistence.babies().first?.id else { return }
+            let calendar = Calendar.current
+            let today = calendar.startOfDay(for: Date())
+            for offset in 1 ... 16 {
+                guard let day = calendar.date(byAdding: .day, value: -offset, to: today) else { continue }
+                for hour in 1 ... (offset <= 2 ? 11 : 8) {
+                    guard let start = calendar.date(bySettingHour: hour, minute: 30, second: 0, of: day)
+                    else { continue }
+                    try persistence.saveEvent(CareEvent(babyID: babyID, kind: .breast, start: start,
+                                                        end: start.addingTimeInterval(300)))
+                }
+            }
+            if let yesterday = calendar.date(byAdding: .day, value: -1, to: today) {
+                try persistence.saveEvent(CareEvent(babyID: babyID, kind: .bottle, start: yesterday, end: yesterday))
+            }
+        }
+
         /// Uses only the isolated UI-testing store; no iCloud connection or real identities.
         private func prepareFamilyFixture() throws {
             guard let sharedStore = persistence.sharedStore else { throw Persistence.Failure.missingStore }
@@ -1269,6 +1318,10 @@ final class AppStore {
     }
 
     private func commitRemovedDiaries(_ ids: Set<UUID>) {
+        for id in ids {
+            careObservationPreferencesByBaby.removeValue(forKey: id)
+        }
+        saveCareObservationPreferences()
         var keys = Set(ids.map { DiaryRecord.Key(entity: "BabyRecord", id: $0) })
         for id in ids {
             keys.formUnion(projectedEvents(babyID: id).map { DiaryRecord.event($0).key })
@@ -1306,6 +1359,8 @@ final class AppStore {
             commitRemovedDiaries([id])
         case .all:
             try await persistence.resetDiaries()
+            careObservationPreferencesByBaby.removeAll()
+            saveCareObservationPreferences()
             cancelInvitation()
             diaryRemovalInProgress = false
             commitRemovedDiaries(Set(babies.map(\.id)))
@@ -1753,6 +1808,137 @@ final class AppStore {
             )
         }
         invitation = value
+    }
+}
+
+extension AppStore {
+    var careObservationPreferences: CareObservationPreferences {
+        selectedID.flatMap { careObservationPreferencesByBaby[$0] } ?? CareObservationPreferences()
+    }
+
+    var careObservationCalendar: Calendar {
+        careObservationPreferences.calendar
+    }
+
+    var careObservationSnapshot: CareObservationSnapshot {
+        guard !diaryRemovalInProgress, observationSnapshot.babyID == baby?.id else {
+            return CareObservationSnapshot()
+        }
+        return observationSnapshot
+    }
+
+    func setCareObservationsEnabled(_ enabled: Bool) {
+        updateCareObservationPreferences { preferences in
+            preferences.isEnabled = enabled
+            if enabled, preferences.timeZoneIdentifier == nil {
+                preferences.timeZoneIdentifier = TimeZone.current.identifier
+            }
+        }
+    }
+
+    func setCareObservationCoverage(_ coverage: CareObservationCoverage, for category: CareObservationCategory) {
+        updateCareObservationPreferences { preferences in
+            var settings = preferences.categories[category, default: .init()]
+            if settings.coverage == .some, coverage == .all {
+                settings.baselineReset = Date()
+            }
+            settings.coverage = coverage
+            preferences.categories[category] = settings
+        }
+    }
+
+    func setCareObservationMissing(_ missing: Bool, day: CivilDay, category: CareObservationCategory) {
+        let calendar = careObservationCalendar
+        guard let date = day.date(calendar: calendar),
+              CivilDay(date: date, timeZone: calendar.timeZone) == day,
+              date < calendar.startOfDay(for: Date()) else { return }
+        updateCareObservationPreferences { preferences in
+            var settings = preferences.categories[category, default: .init()]
+            settings.missingDays.removeAll { $0 == day }
+            if missing {
+                settings.missingDays.append(day)
+            }
+            preferences.categories[category] = settings
+        }
+    }
+
+    func restartCareObservationComparison(for category: CareObservationCategory) {
+        updateCareObservationPreferences { preferences in
+            preferences.categories[category, default: .init()].baselineReset = Date()
+        }
+    }
+
+    func hideCareObservation(_ observation: CareObservation) {
+        guard observation.babyID == selectedID else { return }
+        updateCareObservationPreferences { preferences in
+            preferences.categories[observation.category, default: .init()].hiddenEpisodes
+                .append(observation.episodeDays)
+        }
+    }
+
+    private func updateCareObservationPreferences(_ update: (inout CareObservationPreferences) -> Void) {
+        guard !diaryRemovalInProgress, let babyID = baby?.id else { return }
+        update(&careObservationPreferencesByBaby[babyID, default: .init()])
+        saveCareObservationPreferences()
+        refreshCareObservations()
+    }
+
+    private func saveCareObservationPreferences() {
+        guard let careObservationDefaults else { return }
+        if careObservationPreferencesByBaby.isEmpty {
+            careObservationDefaults.removeObject(forKey: careObservationPreferenceKey)
+        } else if let data = try? JSONEncoder().encode(careObservationPreferencesByBaby) {
+            careObservationDefaults.set(data, forKey: careObservationPreferenceKey)
+        }
+    }
+
+    private func refreshCareObservations() {
+        observationMidnightTask?.cancel()
+        observationMidnightTask = nil
+        let preferences = careObservationPreferences
+        var snapshot = CareObservationSnapshot(babyID: baby?.id)
+        guard preferences.isEnabled, let babyID = snapshot.babyID else {
+            observationSnapshot = snapshot
+            return
+        }
+        let calendar = preferences.calendar
+        for category in CareObservationCategory.allCases {
+            guard let settings = preferences.categories[category], settings.coverage == .all else { continue }
+            let evaluation = CareObservationDetector.evaluate(
+                events: events, babyID: babyID, now: snapshot.evaluatedAt, calendar: calendar,
+                baselineReset: settings.baselineReset,
+                incompleteDays: settings.missingDays, categories: [category]
+            )
+            snapshot.eligibleCategories.formUnion(evaluation.eligibleCategories)
+            // Backfilled events can move an episode's start. Keep overlapping comparisons hidden.
+            for observation in evaluation.observations where !settings.hiddenEpisodes.contains(where: {
+                $0.overlaps(observation.episodeDays)
+            }) {
+                if observation.isActive {
+                    snapshot.active.append(observation)
+                } else {
+                    snapshot.history.append(observation)
+                }
+            }
+        }
+        snapshot.history.sort { lhs, rhs in
+            lhs.lastDay == rhs.lastDay ? lhs.id < rhs.id : lhs.lastDay > rhs.lastDay
+        }
+        snapshot.history = Array(snapshot.history.prefix(5))
+        observationSnapshot = snapshot
+
+        // System midnight notifications follow the device zone. The diary zone can differ while travelling.
+        if preferences.categories.values.contains(where: { $0.coverage == .all }),
+           let midnight = calendar.dateInterval(of: .day, for: snapshot.evaluatedAt)?.end
+        {
+            observationMidnightTask = Task { [weak self] in
+                do {
+                    try await Task.sleep(for: .seconds(max(0.1, midnight.timeIntervalSinceNow)))
+                } catch { return }
+                guard !Task.isCancelled, let self, !diaryRemovalInProgress else { return }
+                refreshCareObservations()
+            }
+        }
     }
 }
 
