@@ -1,10 +1,25 @@
 require "shellwords"
+require "uri"
 require_relative "testflight_delivery"
 
 def required_environment(name)
   value = ENV.fetch(name, "")
   UI.user_error!("Required environment variable is missing: #{name}") if value.empty?
   value
+end
+
+def release_relay_url
+  value = ENV.fetch("MALYSH_PARTNER_RELAY_URL", "")
+  return value if value.empty?
+
+  uri = URI.parse(value)
+  tags = URI.decode_www_form(uri.query.to_s).select { |key, _| key == "tag" }
+  unless uri.scheme == "https" && uri.host && tags == [["tag", "live"]]
+    UI.user_error!("MALYSH_PARTNER_RELAY_URL must be an https URL with exactly one tag=live")
+  end
+  value
+rescue URI::InvalidURIError, ArgumentError
+  UI.user_error!("MALYSH_PARTNER_RELAY_URL is not a valid URL")
 end
 
 def release_version
@@ -67,7 +82,7 @@ platform :ios do
       "CURRENT_PROJECT_VERSION" => build_number.to_s,
       "CLOUDKIT_ENVIRONMENT" => "Production",
       "APS_ENVIRONMENT" => "production",
-      "MALYSH_PARTNER_RELAY_URL" => ENV.fetch("MALYSH_PARTNER_RELAY_URL", ""),
+      "MALYSH_PARTNER_RELAY_URL" => release_relay_url,
       "OTHER_CODE_SIGN_FLAGS" => "--keychain #{Shellwords.escape(keychain)}"
     }
     ipa = build_app(
