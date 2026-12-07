@@ -401,7 +401,7 @@ actor PartnerPushWorker {
             } catch PartnerPushError.rejected(401) {
                 registered.removeValue(forKey: diary.id)
                 throw PartnerPushError.unavailable
-            } catch let PartnerPushError.rejected(status) where [400, 403, 404].contains(status) {
+            } catch let PartnerPushError.rejected(status) where [400, 403].contains(status) {
                 // The event or activity no longer accepts tokens.
             }
             if activities[activityID]?.revision == payload.revision {

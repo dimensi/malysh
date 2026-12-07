@@ -236,22 +236,29 @@ struct PartnerPushIdentity: Codable, Sendable {
     /// endpoint remembered at registration so the server stops sending pushes
     /// to this installation instead of keeping it for the 30-day device TTL.
     static func revokeIfRelayDisabled() async {
-        guard PartnerPushConfiguration.current == nil,
-              let identity = try? load(),
-              let endpoint = identity.endpoint, let environment = identity.environment
-        else { return }
-        let transport = PartnerPushTransport(
-            configuration: PartnerPushConfiguration(endpoint: endpoint, environment: environment),
-            container: CKContainer(identifier: AppConfiguration.cloudKitContainer)
-        )
-        do {
-            try await transport.send("/v1/devices/unregister", identity: identity, body: [:])
-            try? remove()
-            PartnerPushWorker.clearRegistrationBook()
-        } catch {
-            // Keep the identity so the next launch can retry, including after
-            // an ingress shutdown or a temporary network failure.
-        }
+        #if targetEnvironment(simulator)
+            return
+        #else
+            let bundle = Bundle.main
+            guard PartnerPushConfiguration.current == nil,
+                  bundle.bundleIdentifier == "dev.dimensi.malysh",
+                  bundle.object(forInfoDictionaryKey: "MalyshPartnerRelayEnvironment") as? String == "production",
+                  let identity = try? load(),
+                  let endpoint = identity.endpoint, let environment = identity.environment
+            else { return }
+            let transport = PartnerPushTransport(
+                configuration: PartnerPushConfiguration(endpoint: endpoint, environment: environment),
+                container: CKContainer(identifier: AppConfiguration.cloudKitContainer)
+            )
+            do {
+                try await transport.send("/v1/devices/unregister", identity: identity, body: [:])
+                try? remove()
+                PartnerPushWorker.clearRegistrationBook()
+            } catch {
+                // Keep the identity so the next launch can retry, including after
+                // an ingress shutdown or a temporary network failure.
+            }
+        #endif
     }
 }
 
