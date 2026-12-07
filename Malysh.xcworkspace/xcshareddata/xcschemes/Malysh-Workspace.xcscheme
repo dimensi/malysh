@@ -28,6 +28,20 @@
             buildForAnalyzing = "YES">
             <BuildableReference
                BuildableIdentifier = "primary"
+               BlueprintIdentifier = "4993756559B94635B0EEFF35"
+               BuildableName = "MalyshPartnerNotifications.appex"
+               BlueprintName = "MalyshPartnerNotifications"
+               ReferencedContainer = "container:Malysh.xcodeproj">
+            </BuildableReference>
+         </BuildActionEntry>
+         <BuildActionEntry
+            buildForTesting = "YES"
+            buildForRunning = "YES"
+            buildForProfiling = "YES"
+            buildForArchiving = "YES"
+            buildForAnalyzing = "YES">
+            <BuildableReference
+               BuildableIdentifier = "primary"
                BlueprintIdentifier = "4207602E9A512851377389D4"
                BuildableName = "MalyshTests.xctest"
                BlueprintName = "MalyshTests"

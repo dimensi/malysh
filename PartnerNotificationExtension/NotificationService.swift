@@ -1,0 +1,44 @@
+import Foundation
+import UserNotifications
+
+final class NotificationService: UNNotificationServiceExtension, @unchecked Sendable {
+    private let lock = NSLock()
+    private var pending: (() -> Void)?
+
+    override func didReceive(_ request: UNNotificationRequest,
+                             withContentHandler contentHandler: @escaping (UNNotificationContent) -> Void)
+    {
+        guard let payload = PartnerPushDelivery.payload(request.content.userInfo) else {
+            contentHandler(request.content)
+            return
+        }
+        let content = redactedContent(request.content)
+        lock.withLock { pending = { contentHandler(content) } }
+        PartnerPushDelivery.record(PartnerPushDelivery.identifier(eventID: payload.eventID,
+                                                                  transition: payload.transition))
+        { [self] in
+            finish()
+        }
+    }
+
+    override func serviceExtensionTimeWillExpire() {
+        finish()
+    }
+
+    private func finish() {
+        let complete = lock.withLock {
+            let complete = pending
+            pending = nil
+            return complete
+        }
+        complete?()
+    }
+
+    private func redactedContent(_ content: UNNotificationContent) -> UNNotificationContent {
+        guard !PartnerPushDelivery.showDetails,
+              let redacted = content.mutableCopy() as? UNMutableNotificationContent else { return content }
+        redacted.title = "Общий дневник"
+        redacted.body = "Новая запись в общем дневнике"
+        return redacted
+    }
+}

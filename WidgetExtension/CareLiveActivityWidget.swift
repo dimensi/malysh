@@ -28,33 +28,52 @@ struct CareLiveActivityWidget: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: CareActivityAttributes.self) { context in
             CareActivityContent(attributes: context.attributes, state: context.state)
-                .widgetURL(WidgetRoute(.activity, babyID: context.attributes.babyID,
-                                       eventID: context.attributes.eventID).url)
+                .widgetURL(activityURL(context))
         } dynamicIsland: { context in
             DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
-                    CareActivityIslandTimerRow(region: .controls, attributes: context.attributes, state: context.state)
+                    if context.state.removed != true {
+                        CareActivityIslandTimerRow(
+                            region: .controls,
+                            attributes: context.attributes,
+                            state: context.state
+                        )
+                    }
                 }
                 DynamicIslandExpandedRegion(.trailing) {
-                    CareActivityIslandTimerRow(region: .timer, attributes: context.attributes, state: context.state)
+                    if context.state.removed != true {
+                        CareActivityIslandTimerRow(region: .timer, attributes: context.attributes, state: context.state)
+                    }
                 }
                 DynamicIslandExpandedRegion(.bottom) {
-                    CareActivityIslandTimerRow(
-                        region: .accessibility, attributes: context.attributes, state: context.state
-                    )
+                    if context.state.removed != true {
+                        CareActivityIslandTimerRow(
+                            region: .accessibility, attributes: context.attributes, state: context.state
+                        )
+                    }
                 }
             } compactLeading: {
-                CareActivityIslandIcon(title: context.state.title, appearance: context.state.appearance)
+                if context.state.removed != true {
+                    CareActivityIslandIcon(title: context.state.title, appearance: context.state.appearance)
+                }
             } compactTrailing: {
-                CompactCareActivityTimer(state: context.state)
+                if context.state.removed != true {
+                    CompactCareActivityTimer(state: context.state)
+                }
             } minimal: {
-                CareActivityIslandIcon(title: context.state.title, appearance: context.state.appearance)
+                if context.state.removed != true {
+                    CareActivityIslandIcon(title: context.state.title, appearance: context.state.appearance)
+                }
             }
-            .widgetURL(WidgetRoute(.activity, babyID: context.attributes.babyID,
-                                   eventID: context.attributes.eventID).url)
+            .widgetURL(activityURL(context))
             .contentMargins(.horizontal, AppDesign.Spacing.row, for: .expanded)
         }
         .supplementalActivityFamilies([.small])
+    }
+
+    private func activityURL(_ context: ActivityViewContext<CareActivityAttributes>) -> URL? {
+        guard context.state.removed != true else { return nil }
+        return WidgetRoute(.activity, babyID: context.attributes.babyID, eventID: context.attributes.eventID).url
     }
 }
 
@@ -67,7 +86,9 @@ private struct CareActivityContent: View {
     @ScaledMetric(relativeTo: .headline) private var sleepArtworkSize = 24.0
 
     var body: some View {
-        if family == .small {
+        if state.removed == true {
+            EmptyView()
+        } else if family == .small {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
                     Label {

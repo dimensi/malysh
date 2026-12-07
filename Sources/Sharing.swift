@@ -99,6 +99,22 @@ struct FamilyMember: Identifiable, Equatable {
         return name
     }
 
+    /// Stable names for the relay. CloudKit may hide the current user's own
+    /// record name behind `CKCurrentUserDefaultName`, so only the current
+    /// participant may fall back to the locally confirmed identity.
+    static func relayRecordNames(
+        isOwner: Bool,
+        ownerRecordName: String?,
+        currentParticipantRecordName: String?,
+        currentUserRecordName: String?
+    ) -> (owner: String, account: String)? {
+        let confirmed = stableRecordName(currentUserRecordName)
+        let owner = stableRecordName(ownerRecordName) ?? (isOwner ? confirmed : nil)
+        let account = stableRecordName(currentParticipantRecordName) ?? confirmed
+        guard let owner, let account else { return nil }
+        return (owner, account)
+    }
+
     /// Presentation identity of a share participant. The owner is stable within
     /// this diary; everyone else needs CloudKit's user record name. Only the
     /// current participant may fall back to the locally confirmed record name —
@@ -184,6 +200,39 @@ private enum SharingThumbnail {
 }
 
 extension Persistence {
+    /// Only unwrap Core Data's local share metadata on the app side. The relay
+    /// independently verifies current membership using a fresh CloudKit token.
+    func partnerPushMemberships(_ ids: Set<UUID>) -> [UUID: PartnerPushMembership] {
+        guard cloudEnabled, isLoaded, PartnerPushConfiguration.current != nil else { return [:] }
+        let records = ids.compactMap { id in
+            (try? babyObject(id: id)).map { ($0.objectID, id) }
+        }
+        guard !records.isEmpty, let shares = try? container.fetchShares(matching: records.map(\.0))
+        else { return [:] }
+        return records.reduce(into: [:]) { result, record in
+            let (objectID, id) = record
+            guard let share = shares[objectID] else { return }
+            let isOwner = objectID.persistentStore == privateStore
+            let current = isOwner ? share.owner : share.currentUserParticipant
+            guard let current, current.acceptanceStatus == .accepted,
+                  current.permission != CKShare.ParticipantPermission.none,
+                  let names = FamilyMember.relayRecordNames(
+                      isOwner: isOwner,
+                      ownerRecordName: share.owner.userIdentity.userRecordID?.recordName,
+                      currentParticipantRecordName: current.userIdentity.userRecordID?.recordName,
+                      currentUserRecordName: currentUserRecordName
+                  )
+            else { return }
+            result[id] = PartnerPushMembership(
+                diary: PartnerPushDiary(id: id.uuidString.lowercased(),
+                                        shareRecordName: share.recordID.recordName,
+                                        zoneName: share.recordID.zoneID.zoneName,
+                                        ownerRecordName: names.owner, isOwner: isOwner),
+                account: names.account
+            )
+        }
+    }
+
     func resolvedRevocations(_ ids: Set<UUID>) -> [UUID: Bool] {
         guard cloudEnabled else { return [:] }
         let records = ids.compactMap { id in

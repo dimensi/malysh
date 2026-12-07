@@ -1,0 +1,109 @@
+# Развёртывание push-релея
+
+## Ресурсы
+
+В каталоге Yandex Cloud `b1g1i6l349o1ekr1eg1t` используется одна функция `malysh-partner-push-relay` (`d4e0u3j5f753tl0i484t`), YDB Serverless с тем же именем (`etnln7bp3g9ai40r2p8d`) и один секрет Lockbox `malysh-partner-push-relay-apns` (`e6q6m4ctn1okosr48dgo`). YDB ограничена 100 RU/s и 1 ГиБ. У таблицы `partner_push_relay` установлен TTL по `expires`, схема находится в [schema.sql](../Server/PartnerPushRelay/schema.sql). Системные ежедневные резервные копии YDB сохраняются семь дней согласно конфигурации базы. Yandex Cloud отклоняет отключение системного расписания.
+
+Сервисный аккаунт `malysh-push-relay-runtime` получает `ydb.editor` на одну базу и `lockbox.payloadViewer` на один секрет. `malysh-push-relay-deploy` получает `functions.editor` на одну функцию и `iam.serviceAccounts.user` на её сервисный аккаунт. Деплой использует федерацию OIDC GitHub Actions и subject `repo:dimensi@11390039/malysh@1445560166:environment:push-relay-production`. Окружение допускает только ветку `main`.
+
+## Конфигурация
+
+В окружении GitHub `push-relay-production` заданы `YC_FUNCTION_ID`, `YC_RUNTIME_SERVICE_ACCOUNT_ID`, `YC_DEPLOY_SERVICE_ACCOUNT_ID`, `YDB_CONNECTION_STRING`, `YC_APNS_LOCKBOX_ID` и `APNS_TEAM_ID`.
+
+Среды sandbox и production включаются независимо. Для каждой укажите в GitHub Environment переменные `APNS_<ENV>_KEY_ID` и `APNS_<ENV>_SECRET_VERSION_ID` и секрет `CLOUDKIT_<ENV>_API_TOKEN`, где `<ENV>` принимает значение `SANDBOX` или `PRODUCTION`. GitHub маскирует токен CloudKit API в выводе workflow. Токен доступен клиенту через `/v1/config`. Создайте отдельный APNs-ключ для каждой среды и привяжите его к topic приложения этой среды. Для sandbox используйте topic `dev.dimensi.malysh.dev`, для production нужен `dev.dimensi.malysh`. Загружайте .p8 непосредственно в Lockbox с именем поля `APNS_SANDBOX_PRIVATE_KEY` или `APNS_PRODUCTION_PRIVATE_KEY`. Версию закрепляйте явно. При ротации создайте новую версию нужной среды и меняйте только её ID в GitHub.
+
+Пример импорта ключа sandbox с локального файла:
+
+```sh
+jq -n --rawfile key "$APNS_P8_PATH" '[{key:"APNS_SANDBOX_PRIVATE_KEY",text_value:$key}]' |
+  yc lockbox secret add-version --id "$YC_APNS_LOCKBOX_ID" --payload -
+```
+
+Держите production-переменные пустыми до проверки sandbox. Сценарий деплоя отклоняет неполную конфигурацию среды.
+
+## Проверка и выкладка
+
+При подготовке новой базы примените схему один раз с учётной записью, имеющей доступ к DDL. Для существующей базы сценарий безопасен при повторе.
+
+```sh
+(
+  umask 077
+  token_file="$(mktemp)"
+  trap 'rm -f "$token_file"' EXIT
+  yc iam create-token > "$token_file"
+  ydb --endpoint "${YDB_CONNECTION_STRING%%'/?database='*}" \
+    --database "${YDB_CONNECTION_STRING#*'/?database='}" --token-file "$token_file" \
+    sql -f Server/PartnerPushRelay/schema.sql
+)
+```
+
+1. Выберите workflow **Partner push relay**, ветку `main` и оставьте `promote_version` пустым. Workflow запускает Go-проверки, создаёт версию с тегом `candidate` и с IAM проверяет `/health`, набор ключей `/v1/config` и передачу заголовка `X-Malysh-Authorization`. Запросы с пустым событием дают `401` без ключа установки и `400` с синтетическим ключом. Они не обращаются к дневнику. ID версии выводится после проверок.
+2. Подтвердите проверку APNs с реальным токеном устройства отдельно для каждой включённой среды. Проверки `/health` и `/v1/config` проверяют готовность хранилища и конфигурацию. Ответ APNs о принятии запроса и фактическое получение на устройстве фиксируйте отдельно.
+3. После согласования укажите проверенный ID в `promote_version`. Сценарий сверит ID кандидата, SHA текущей сборки и конфигурацию, включая закреплённые версии ключей APNs в Lockbox. После смены конфигурации создайте и проверьте новый кандидат. Сценарий повторит проверки и переведёт тег `live` на проверенную версию. Первичное включение публичного доступа к функции выполняется отдельно через `yc serverless function allow-unauthenticated-invoke --id "$YC_FUNCTION_ID"`. Проверьте клиентский маршрут `https://functions.yandexcloud.net/<function-id>?tag=live&route=/health`. У функции отключено сохранение логов.
+
+Cloud Functions назначает `$latest` новой версии автоматически. Клиент должен использовать тег `live`. Публичный доступ относится ко всей функции, поэтому после включения любой доступный тег должен указывать на обработчик с теми же проверками авторизации. Одноразовый тестовый обработчик сетевой связности следует удалить до открытия доступа.
+
+Для отката переместите `live` на ранее проверенную версию через `yc serverless function version set-tag <version-id> --tag live`. Для немедленного выключения релея выполните `yc serverless function deny-unauthenticated-invoke --id "$YC_FUNCTION_ID"` и убедитесь, что клиент применяет CloudKit fallback.
+
+## Поэтапный выпуск в Production
+
+Порядок ниже обязателен. Production-функция и подпись расширения проверяются до включения URL в клиенте; публичный invoke открывается только для проверенной версии с тегом `live`.
+
+### 1. Подпись расширения до слияния PR
+
+В Apple Developer для команды `YBBAN7R28K` зарегистрируйте explicit App ID `dev.dimensi.malysh.partner-notifications` и назначьте ему App Group `group.dev.dimensi.malysh`. Создайте App Store distribution profile для этого App ID с тем же сертификатом Apple Distribution, который уже используется в `IOS_DISTRIBUTION_P12_BASE64`. Профиль не должен содержать устройства или `get-task-allow`; App Group должна входить в его entitlements. Base64 профиля сохраните в repository secret `IOS_PARTNER_NOTIFICATION_PROVISIONING_PROFILE_BASE64`.
+
+`Scripts/ci-signing.sh setup` проверяет bundle ID, команду, App Group, срок действия, отсутствие устройств и production-среду iCloud/APNs, если они присутствуют. Пустой секрет останавливает job с сообщением `Missing required environment variable: IOS_PARTNER_NOTIFICATION_PROVISIONING_PROFILE_BASE64` до создания временной связки ключей. Не сливайте PR и не запускайте выпуск, пока этот секрет отсутствует: иначе следующий TestFlight упадёт на подписи.
+
+### 2. Production APNs и CloudKit
+
+Создайте отдельный production APNs-ключ, сохраните его Key ID и Team ID `YBBAN7R28K`. Добавьте `.p8` новой версией Lockbox-секрета `malysh-partner-push-relay-apns` (`e6q6m4ctn1okosr48dgo`) с полем `APNS_PRODUCTION_PRIVATE_KEY` и зафиксируйте ID версии. Sandbox-версию не меняйте.
+
+В GitHub Environment `push-relay-production` задайте:
+
+| Тип | Имя | Значение |
+| --- | --- | --- |
+| Variable | `APNS_PRODUCTION_KEY_ID` | Key ID production-ключа |
+| Variable | `APNS_PRODUCTION_SECRET_VERSION_ID` | ID версии Lockbox с production-ключом |
+| Secret | `CLOUDKIT_PRODUCTION_API_TOKEN` | API token контейнера `iCloud.dev.dimensi.malysh` для Production |
+
+CloudKit API token создаётся в CloudKit Console для Production. Он передаётся клиентам через `/v1/config` и сам по себе не даёт доступа к личным данным; не пишите его в логи, issue или документацию. Production-схему не импортируйте и не сбрасывайте: изменения выполняются только вручную через Console, а релизный CI отдельно запускает `verify-production`.
+
+Сценарий деплоя отклоняет неполную конфигурацию среды. Пока production-переменные пусты, функция остаётся sandbox-only.
+
+### 3. Кандидат и проверка
+
+Слейте PR в `main` только после шага 1. Затем запустите workflow **Partner push relay** из `main`, оставив `promote_version` пустым. Workflow соберёт версию с тегом `candidate` и проверит `/health`, набор ключей `/v1/config` и передачу `X-Malysh-Authorization` (401 без ключа, 400 с синтетическим ключом).
+
+До promotion отдельно подтвердите:
+
+- `/health` отвечает `200`, а `/v1/config` содержит ровно настроенные среды;
+- production APNs принял запрос с реальным токеном устройства, и уведомление фактически появилось;
+- в версии нет сохранения логов, а `YDB_CONNECTION_STRING` указывает на согласованную рабочую базу релея.
+
+После проверки запустите workflow повторно с `promote_version=<ID кандидата>`. Сценарий сверит ID, SHA текущей сборки и fingerprint конфигурации, затем переведёт тег `live` на эту версию. Только после этого выполните:
+
+```sh
+yc serverless function allow-unauthenticated-invoke --id "$YC_FUNCTION_ID"
+curl --fail 'https://functions.yandexcloud.net/<function-id>?tag=live&route=/health'
+```
+
+Публичный доступ относится ко всей функции, поэтому все доступные теги должны указывать на обработчик с теми же проверками авторизации. Убедитесь, что временные тестовые версии и теги удалены.
+
+### 4. Включение клиента и выпуск
+
+Задайте repository variable `MALYSH_PARTNER_RELAY_URL` (не environment variable, потому что TestFlight workflow не использует environment) равной `https://functions.yandexcloud.net/<function-id>?tag=live`. Пока переменная пуста, `MalyshPartnerRelayURL` в Info.plist пустой и `PartnerPushConfiguration.current` равен `nil`: клиент релея не создаёт worker, регистрацию или Live Activity, а локальные уведомления и CloudKit-синхронизация работают как раньше.
+
+Выпустите следующую версию после `1.18.1` командой `bash Scripts/release.sh vX.Y.Z` из чистого worktree. Релизный CI выполняет полный набор тестов, проверяет Production-схему, подписывает приложение, виджет, расширение и часы, затем загружает сборку. Успех workflow подтверждает запуск и доступность сборки в TestFlight, но не заменяет проверку на двух физических iPhone.
+
+### 5. Проверка на двух iPhone
+
+Используйте два iPhone с разными Apple ID в одном общем дневнике. Проверьте по матрице: закрытое и смахнутое приложение, Low Power, VPN, alert, Live Activity `start → update → end`, отключение видов и скрытие текста, отзыв доступа, повтор события, недоступный relay с локальным fallback. Зафиксируйте, что APNs принял запрос, уведомление появилось и запись открылась. До этого подтверждения не включайте релей для внешних пользователей и не публикуйте описание функции как доступной всем.
+
+### 6. Откат
+
+- Немедленно выключить доставку: `yc serverless function deny-unauthenticated-invoke --id "$YC_FUNCTION_ID"`. Уже установленные сборки продолжат работать с CloudKit и локальными уведомлениями; запросы к relay будут недоступны.
+- Вернуть проверенную версию: `yc serverless function version set-tag <previous-version-id> --tag live`. Если предыдущей production-версии ещё нет, ограничьтесь запретом публичного invoke.
+- Для новых сборок очистите `MALYSH_PARTNER_RELAY_URL` и выпустите патч. Сборка без URL при запуске отзывает сохранённую регистрацию по запомненному endpoint и очищает локальное состояние; если сервер уже недоступен, повтор произойдёт при следующем запуске. Установленные сборки сохранят URL, поэтому серверный `deny-unauthenticated-invoke` остаётся основным быстрым откатом.
+- При компрометации APNs-ключа добавьте новую версию Lockbox, обновите `APNS_PRODUCTION_SECRET_VERSION_ID`, соберите и проверьте нового кандидата, затем переведите `live`.
+- Не выполняйте production-import, reset или удаление записей CloudKit при откате. Доступ и история дневника остаются в CloudKit.
