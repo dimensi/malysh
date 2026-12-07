@@ -259,5 +259,29 @@ final class EventAuthorTests: XCTestCase {
         XCTAssertEqual(lookups.recordBatches, 0)
         upserts = await reader.recoverOrigins()
         XCTAssertTrue(upserts.isEmpty)
+
+        // Merging keeps the current projection: an edit saved during the CloudKit
+        // await survives, deleted or already signed events are skipped, and a
+        // reused UUID (different createdAt) cannot resurrect the old payload.
+        let mergeOrigin = DiaryRecord.EventOrigin(creator: "user-guest-record", zoneOwner: "zone-owner")
+        var editedLegacy = legacy
+        editedLegacy.note = "Поправка"
+        XCTAssertEqual(
+            AppStore.mergeRecoveredOrigins([.event(legacy, origin: mergeOrigin)], into: [legacy.id: editedLegacy]),
+            [.event(editedLegacy, origin: mergeOrigin)]
+        )
+        var signedCurrent = legacy
+        signedCurrent.createdBy = author
+        XCTAssertTrue(AppStore.mergeRecoveredOrigins(
+            [.event(legacy, origin: mergeOrigin)], into: [legacy.id: signedCurrent]
+        ).isEmpty)
+        XCTAssertTrue(AppStore.mergeRecoveredOrigins(
+            [.event(secondLegacy, origin: mergeOrigin)], into: [legacy.id: editedLegacy]
+        ).isEmpty)
+        var recreatedLegacy = legacy
+        recreatedLegacy.createdAt = legacy.createdAt.addingTimeInterval(-60)
+        XCTAssertTrue(AppStore.mergeRecoveredOrigins(
+            [.event(legacy, origin: mergeOrigin)], into: [legacy.id: recreatedLegacy]
+        ).isEmpty)
     }
 }

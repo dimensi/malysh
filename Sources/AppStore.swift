@@ -1587,13 +1587,20 @@ final class AppStore {
     /// initial bootstrap must never perform these lookups: the diary opens with
     /// unsigned legacy events instead of hanging on the loading screen.
     private func recoverLegacyEventAuthors() async {
-        guard cloudAccountAvailable, !didRecoverAuthors, ready, !cloudSwitchInProgress,
+        guard cloudAccountAvailable, ready, !cloudSwitchInProgress,
               !diaryRemovalInProgress, persistence.isLoaded,
               let reader = persistence.diaryReader else { return }
+        // Keep the lookups re-armed on every confirmed account even after the
+        // one-time pass: drain/materialize may still recover new legacy events,
+        // and a CloudKit error in `handleCloudEvent` suspends them again.
+        await reader.setAuthorRecoveryEnabled(true)
+        guard !didRecoverAuthors else { return }
         didRecoverAuthors = true
         let generation = persistence.generation
-        await reader.setAuthorRecoveryEnabled(true)
-        let upserts = await reader.recoverOrigins()
+        let recovered = await reader.recoverOrigins()
+        // The await can span a user edit or delete: merge origins into the
+        // current projection instead of applying stale reader payloads.
+        let upserts = Self.mergeRecoveredOrigins(recovered, into: eventsByID)
         guard !upserts.isEmpty, generation == persistence.generation, persistence.isLoaded,
               ready, !cloudSwitchInProgress, !diaryRemovalInProgress else { return }
         do {
@@ -1602,6 +1609,20 @@ final class AppStore {
             publishOutputsNow()
         } catch {
             Self.diaryLog.error("Author recovery apply failed: \(error.localizedDescription)")
+        }
+    }
+
+    /// Merges recovered CloudKit origins into the current projection instead of
+    /// replacing events. The reader payload can be stale after the await: a saved
+    /// edit survives, a deleted event does not resurrect, and a reused UUID
+    /// (differing `createdAt`) or an already signed event needs no origin.
+    static func mergeRecoveredOrigins(_ recovered: [DiaryRecord], into eventsByID: [UUID: CareEvent])
+        -> [DiaryRecord]
+    {
+        recovered.compactMap { record in
+            guard case let .event(event, origin) = record, let origin, let current = eventsByID[event.id],
+                  current.createdBy == nil, current.createdAt == event.createdAt else { return nil }
+            return .event(current, origin: origin)
         }
     }
 
