@@ -199,7 +199,7 @@ func detailedBody(e eventInput) string {
 	}
 }
 
-func activityNotification(d registration, state eventState, token, action string, now time.Time) notification {
+func activityNotification(d registration, state eventState, token, action string, now time.Time, startID string) notification {
 	e := state.Current
 	const dateEpoch = 978307200
 	content := map[string]any{
@@ -216,7 +216,10 @@ func activityNotification(d registration, state eventState, token, action string
 	}
 	aps := map[string]any{"event": action, "timestamp": state.Timestamp, "content-state": content}
 	if action == "end" {
-		aps["dismissal-date"] = now.Unix() - 1
+		if e.Deleted {
+			return dismissalNotification(state, token, now, true)
+		}
+		aps["dismissal-date"] = max(now.Unix()-1, time.UnixMilli(*e.End).Add(30*time.Second).Unix())
 	} else {
 		aps["stale-date"] = now.Add(5 * time.Minute).Unix()
 	}
@@ -228,10 +231,24 @@ func activityNotification(d registration, state eventState, token, action string
 	if action == "start" {
 		aps["input-push-token"] = 1
 		aps["attributes-type"] = "CareActivityAttributes"
-		aps["attributes"] = map[string]any{"eventID": e.EventID, "babyID": d.DiaryID, "partnerPush": true}
+		aps["attributes"] = map[string]any{"eventID": e.EventID, "babyID": d.DiaryID, "partnerPush": true, "relayStartID": startID}
 		aps["alert"] = map[string]string{"title": "Малыш", "body": detailedBody(e)}
 		n.collapse = collapseKey(e.EventID, "start")
 		n.expiration = 0
 	}
 	return n
+}
+
+func dismissalNotification(state eventState, token string, now time.Time, deleted bool) notification {
+	content := map[string]any{"kind": "sleep", "start": 0, "babyName": "", "removed": true}
+	if deleted {
+		content["deleted"] = true
+	}
+	return notification{
+		token: token, pushType: "liveactivity", expiration: now.Add(5 * time.Minute).Unix(),
+		payload: map[string]any{"aps": map[string]any{
+			"event": "end", "timestamp": max(now.Unix(), state.Timestamp+1), "dismissal-date": now.Unix() - 1,
+			"content-state": content,
+		}},
+	}
 }

@@ -9,17 +9,20 @@ actor PartnerPushWorker {
         var pushToStartToken: String?
         var kinds: [EventKind]
         var showDetails: Bool
+        var suppressActivities = false
     }
 
     struct ActivityToken: Equatable, Sendable {
         var eventID: String
         var activityID: String
+        var startID: String?
         var pushToken: String
     }
 
     private struct ActivityPayload: Encodable {
         let eventID: String
         let activityID: String
+        let startID: String?
         let pushToken: String
         let revision: UInt64
     }
@@ -35,6 +38,7 @@ actor PartnerPushWorker {
         let diary: PartnerPushDiary
         let preferences: Preferences
         let date: Date
+        let accessRevision: Int
     }
 
     private struct RegistrationPayload: Encodable {
@@ -43,6 +47,7 @@ actor PartnerPushWorker {
         let pushToStartToken: String?
         let kinds: [EventKind]
         let showDetails: Bool
+        let suppressActivities: Bool
         let revision: UInt64
 
         init(preferences: Preferences, revision: UInt64) {
@@ -51,6 +56,7 @@ actor PartnerPushWorker {
             pushToStartToken = preferences.pushToStartToken
             kinds = preferences.kinds
             showDetails = preferences.showDetails
+            suppressActivities = preferences.suppressActivities
             self.revision = revision
         }
     }
@@ -79,6 +85,7 @@ actor PartnerPushWorker {
         let identity: PartnerPushIdentity
         let apiToken: String
         let revision: Int
+        let accessRevision: Int
     }
 
     private let refreshInterval: TimeInterval = 21600
@@ -95,6 +102,7 @@ actor PartnerPushWorker {
     private var retry: Task<Void, Never>?
     private var attempts = 0
     private var revision = 0
+    private var accessRevision = 0
 
     private init(configuration: PartnerPushConfiguration) {
         transport = PartnerPushTransport(
@@ -116,6 +124,11 @@ actor PartnerPushWorker {
             return
         }
         activities[token.activityID] = PendingActivity(diaryID: diaryID, account: account, token: token)
+        kick()
+    }
+
+    func recheckAccess() {
+        accessRevision += 1
         kick()
     }
 
@@ -175,7 +188,7 @@ actor PartnerPushWorker {
         guard !diaries.isEmpty || !cached.isEmpty else { return }
         let entries = pendingEntries(for: identity.account)
         let pass = try await Pass(snapshot: snapshot, identity: identity, apiToken: configuredToken(),
-                                  revision: revision)
+                                  revision: revision, accessRevision: accessRevision)
         try await deliver(diaries: diaries, cached: cached, entries: entries, pass: pass)
     }
 
@@ -297,6 +310,7 @@ actor PartnerPushWorker {
     private func registerIfNeeded(_ diary: PartnerPushDiary, pass: Pass) async throws -> Bool {
         let preferences = pass.snapshot.preferences
         if let current = registered[diary.id], current.diary == diary, current.preferences == preferences,
+           current.accessRevision == pass.accessRevision,
            Date().timeIntervalSince(current.date) < refreshInterval
         {
             return true
@@ -310,7 +324,8 @@ actor PartnerPushWorker {
             book.confirmed = (book.confirmed ?? [:]).merging([diary.id: diary]) { _, current in current }
             try saveRegistrationBook(book)
             registrationAttempts.removeValue(forKey: diary.id)
-            registered[diary.id] = Registration(diary: diary, preferences: preferences, date: Date())
+            registered[diary.id] = Registration(diary: diary, preferences: preferences, date: Date(),
+                                                accessRevision: pass.accessRevision)
             return true
         } catch PartnerPushError.rejected(403) {
             try await revoke(diaryID: diary.id, identity: pass.identity)
@@ -391,7 +406,7 @@ actor PartnerPushWorker {
         }
         guard let revision = pending.revision else { throw PartnerPushError.unavailable }
         return ActivityPayload(eventID: token.eventID, activityID: token.activityID,
-                               pushToken: token.pushToken, revision: revision)
+                               startID: token.startID, pushToken: token.pushToken, revision: revision)
     }
 
     private func configuredToken() async throws -> String {

@@ -17,6 +17,7 @@ final class CareActivityCoordinatorTests: XCTestCase {
         var delayFinalStatus = false
         var finalContents: [String: CareActivityAttributes.ContentState] = [:]
         var seenRemoteEvents = Set<UUID>()
+        var seenRemoteEnds = Set<UUID>()
 
         func hasSeenRemoteEvent(_ eventID: UUID) -> Bool {
             seenRemoteEvents.contains(eventID)
@@ -24,6 +25,14 @@ final class CareActivityCoordinatorTests: XCTestCase {
 
         func rememberRemoteEvent(_ eventID: UUID) {
             seenRemoteEvents.insert(eventID)
+        }
+
+        func hasSeenRemoteEnd(_ eventID: UUID) -> Bool {
+            seenRemoteEnds.contains(eventID)
+        }
+
+        func rememberRemoteEnd(_ eventID: UUID) {
+            seenRemoteEnds.insert(eventID)
         }
 
         func instances() -> [CareActivityInstance] {
@@ -96,7 +105,6 @@ final class CareActivityCoordinatorTests: XCTestCase {
         backend.activities[0] = .init(id: remote.id, attributes: remote.attributes,
                                       content: remote.content, status: .stale)
         event.side = .left
-        event.modifiedAt = remoteEdit.addingTimeInterval(5)
         coordinator.reconcile(events: [event], babies: [baby], allowStart: true)
         await coordinator.flush()
         let kept = try XCTUnwrap(backend.activities.first)
@@ -110,6 +118,26 @@ final class CareActivityCoordinatorTests: XCTestCase {
         restarted.reconcile(events: [], babies: [baby], allowStart: false)
         await restarted.flush()
         XCTAssertTrue(backend.activities.isEmpty)
+    }
+
+    func testRemoteEndBeforeImportPreventsLocalRestart() async {
+        let backend = Backend()
+        let baby = Baby(name: "Личное имя")
+        let event = CareEvent(babyID: baby.id, kind: .sleep)
+        let attributes = CareActivityAttributes(eventID: event.id, babyID: baby.id, partnerPush: true)
+        backend.activities = [.init(id: "ended", attributes: attributes,
+                                    content: .init(kind: .sleep, start: event.start, babyName: "Общий дневник",
+                                                   end: Date()), status: .ended)]
+        let coordinator = CareActivityCoordinator(backend: backend)
+        coordinator.reconcile(events: [], babies: [baby], allowStart: false)
+        await coordinator.flush()
+        XCTAssertEqual(backend.activities.map(\.id), ["ended"])
+
+        backend.activities.removeAll()
+        let restarted = CareActivityCoordinator(backend: backend)
+        restarted.reconcile(events: [event], babies: [baby], allowStart: true)
+        await restarted.flush()
+        XCTAssertEqual(backend.requests, 0)
     }
 
     func testRestoresRunningEventsAcrossAllDiariesAndIgnoresPointEvents() async {

@@ -12,7 +12,8 @@ final class PartnerPushClient {
     private var snapshot: PartnerPushWorker.Snapshot?
     private var cachedMemberships = PartnerPushWorker.lastKnownMemberships()
     private var recovering = false
-    private var activityArrived: (() -> Void)?
+    private var activityChanged: (() -> Void)?
+    private var dismissActivity: ((String) -> Void)?
     private var observations: [String: Task<Void, Never>] = [:]
     private var stateObservations: [String: Task<Void, Never>] = [:]
     private var startObservers: [Task<Void, Never>] = []
@@ -31,8 +32,9 @@ final class PartnerPushClient {
         pushToStartToken = Activity<CareActivityAttributes>.pushToStartToken.map(Self.hex)
     }
 
-    func startObserving(activityArrived: @escaping () -> Void) {
-        self.activityArrived = activityArrived
+    func startObserving(activityChanged: @escaping () -> Void, dismissActivity: @escaping (String) -> Void) {
+        self.activityChanged = activityChanged
+        self.dismissActivity = dismissActivity
         guard startObservers.isEmpty else { return }
         for activity in Activity<CareActivityAttributes>.activities {
             observe(activity)
@@ -47,7 +49,7 @@ final class PartnerPushClient {
             Task {
                 for await activity in Activity<CareActivityAttributes>.activityUpdates {
                     observe(activity)
-                    activityArrived()
+                    activityChanged()
                 }
             },
             Task {
@@ -86,10 +88,14 @@ final class PartnerPushClient {
         snapshot?.memberships.removeAll()
         removePendingFallbacks(excluding: [])
         for activity in Activity<CareActivityAttributes>.activities where activity.attributes.partnerPush == true {
-            Task { await activity.end(nil, dismissalPolicy: .immediate) }
+            dismiss(activity)
         }
         publish()
-        Task { await worker.kick() }
+        accessDidChange()
+    }
+
+    func accessDidChange() {
+        submit { [worker] in await worker.recheckAccess() }
     }
 
     func prepare(_ mutation: PartnerPushMutation, diaryID: UUID, membership: PartnerPushMembership?,
@@ -130,10 +136,11 @@ final class PartnerPushClient {
 
     private func publish() {
         guard var snapshot else { return }
+        snapshot.preferences.suppressActivities = !ActivityAuthorizationInfo().areActivitiesEnabled
         if !snapshot.preferences.kinds.isEmpty {
             snapshot.preferences.deviceToken = deviceToken
         }
-        if snapshot.preferences.showDetails, ActivityAuthorizationInfo().areActivitiesEnabled,
+        if snapshot.preferences.showDetails, !snapshot.preferences.suppressActivities,
            snapshot.preferences.kinds.contains(where: { $0 == .sleep || $0 == .breast })
         {
             snapshot.preferences.pushToStartToken = pushToStartToken
@@ -152,7 +159,7 @@ final class PartnerPushClient {
                     report(activity, token: Self.hex(token))
                 }
             } else {
-                Task { await activity.end(nil, dismissalPolicy: .immediate) }
+                dismiss(activity)
             }
         }
     }
@@ -160,6 +167,7 @@ final class PartnerPushClient {
     private func allows(_ activity: Activity<CareActivityAttributes>, snapshot: PartnerPushWorker.Snapshot) -> Bool {
         let diaryID = activity.attributes.babyID
         guard snapshot.cloudEnabled, snapshot.visibleDiaries.contains(diaryID),
+              ActivityAuthorizationInfo().areActivitiesEnabled,
               snapshot.preferences.showDetails, snapshot.preferences.kinds.contains(activity.content.state.kind)
         else { return false }
         guard let account = snapshot.memberships[diaryID]?.account else { return true }
@@ -193,9 +201,6 @@ final class PartnerPushClient {
         let state = activity.activityState
         guard state != .dismissed, state != .ended, observations[activity.id] == nil else { return }
 
-        let attributes = activity.attributes
-        let identifier = PartnerPushDelivery.identifier(eventID: attributes.eventID, transition: "created")
-        PartnerPushDelivery.record(identifier)
         if let token = activity.pushToken {
             report(activity, token: Self.hex(token))
         }
@@ -205,28 +210,53 @@ final class PartnerPushClient {
             }
         }
         stateObservations[activity.id] = Task {
-            for await state in activity.activityStateUpdates where state == .ended || state == .dismissed {
-                observations.removeValue(forKey: activity.id)?.cancel()
-                stateObservations.removeValue(forKey: activity.id)
-                report(activity, token: "")
-                break
+            for await state in activity.activityStateUpdates {
+                if state == .ended || state == .dismissed {
+                    stopObserving(activity)
+                    activityChanged?()
+                    return
+                }
+                if state == .stale {
+                    activityChanged?()
+                }
             }
         }
     }
 
+    private func dismiss(_ activity: Activity<CareActivityAttributes>) {
+        stopObserving(activity)
+        dismissActivity?(activity.id)
+    }
+
+    private func stopObserving(_ activity: Activity<CareActivityAttributes>) {
+        observations.removeValue(forKey: activity.id)?.cancel()
+        stateObservations.removeValue(forKey: activity.id)?.cancel()
+        report(activity, token: "")
+    }
+
     private func report(_ activity: Activity<CareActivityAttributes>, token: String) {
-        guard token.isEmpty || (activity.activityState != .ended && activity.activityState != .dismissed)
-        else { return }
+        if !token.isEmpty {
+            guard !Task.isCancelled, activity.activityState != .ended, activity.activityState != .dismissed,
+                  let snapshot, allows(activity, snapshot: snapshot) else { return }
+        } else if reportedTokens[activity.id] == nil {
+            return
+        }
         let diaryID = activity.attributes.babyID
         guard let account = reportedTokens[activity.id]?.account ?? snapshot?.memberships[diaryID]?
             .account ?? cachedMemberships[diaryID]?.account
         else { return }
         let report = ReportedToken(account: account, token: token)
         guard reportedTokens[activity.id] != report else { return }
+        if !token.isEmpty, reportedTokens[activity.id] == nil {
+            PartnerPushDelivery.record(PartnerPushDelivery.identifier(eventID: activity.attributes.eventID,
+                                                                      transition: "created"))
+        }
         reportedTokens[activity.id] = token.isEmpty ? nil : report
 
         let payload = PartnerPushWorker.ActivityToken(eventID: activity.attributes.eventID.uuidString.lowercased(),
-                                                      activityID: activity.id, pushToken: token)
+                                                      activityID: activity.id,
+                                                      startID: activity.attributes.relayStartID,
+                                                      pushToken: token)
         submit { [worker] in await worker.updateActivity(diaryID: diaryID, account: account, token: payload) }
     }
 

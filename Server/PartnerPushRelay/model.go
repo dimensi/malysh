@@ -81,12 +81,13 @@ func (s signedRequest) valid() bool {
 
 type devicesRequest struct {
 	signedRequest
-	Revision          uint64   `json:"revision"`
-	DeviceToken       string   `json:"deviceToken"`
-	RetainDeviceToken bool     `json:"retainDeviceToken"`
-	PushToStartToken  string   `json:"pushToStartToken"`
-	Kinds             []string `json:"kinds"`
-	ShowDetails       bool     `json:"showDetails"`
+	Revision           uint64   `json:"revision"`
+	DeviceToken        string   `json:"deviceToken"`
+	RetainDeviceToken  bool     `json:"retainDeviceToken"`
+	PushToStartToken   string   `json:"pushToStartToken"`
+	Kinds              []string `json:"kinds"`
+	ShowDetails        bool     `json:"showDetails"`
+	SuppressActivities bool     `json:"suppressActivities,omitempty"`
 }
 
 func (d devicesRequest) valid() bool {
@@ -164,13 +165,17 @@ type activitiesRequest struct {
 	Revision   uint64 `json:"revision"`
 	EventID    string `json:"eventID"`
 	ActivityID string `json:"activityID"`
+	StartID    string `json:"startID,omitempty"`
 	PushToken  string `json:"pushToken"`
 }
 
 func (a activitiesRequest) valid() bool {
 	return a.signedRequest.valid() && a.Revision > 0 && validUUID(a.EventID) &&
-		validString(a.ActivityID, 128) && validToken(a.PushToken)
+		validString(a.ActivityID, 128) && validToken(a.PushToken) &&
+		(a.StartID == "" || startIDPattern.MatchString(a.StartID))
 }
+
+var startIDPattern = regexp.MustCompile(`^[0-9a-f]{32}$`)
 
 func validUUID(value string) bool {
 	return uuidPattern.MatchString(value) && value != "00000000-0000-0000-0000-000000000000"
@@ -219,6 +224,7 @@ type installation struct {
 	SecretHash  string
 	Participant string
 	Families    map[string]string // verified family -> local diary UUID
+	Cleanup     map[string]string // revoked family -> local diary UUID, until dismissal is attempted
 	Revoked     bool
 }
 
@@ -227,22 +233,28 @@ func (i installation) matches(hash string) bool {
 }
 
 type registration struct {
-	Revision         uint64
-	Fingerprint      string
-	Participant      string
-	DiaryID          string
-	DeviceToken      string
-	PushToStartToken string
-	Kinds            []string
-	ShowDetails      bool
+	Revision           uint64
+	Fingerprint        string
+	Participant        string
+	DiaryID            string
+	DeviceToken        string
+	PushToStartToken   string
+	Kinds              []string
+	ShowDetails        bool
+	SuppressActivities bool
 }
 
 func (d registration) accepts(kind string) bool { return slices.Contains(d.Kinds, kind) }
 
-func deviceKey(family, id string) string       { return "d/" + family + "/" + id }
-func familyKey(family string) string           { return "f/" + family }
-func eventKey(family, event string) string     { return "e/" + family + "/" + event }
-func queueKey(family, event, id string) string { return "q/" + family + "/" + event + "/" + id }
+func (d registration) acceptsActivity(kind string) bool {
+	return d.ShowDetails && !d.SuppressActivities && d.accepts(kind)
+}
+
+func deviceKey(family, id string) string        { return "d/" + family + "/" + id }
+func familyKey(family string) string            { return "f/" + family }
+func eventKey(family, event string) string      { return "e/" + family + "/" + event }
+func queueKey(family, event, id string) string  { return "q/" + family + "/" + event + "/" + id }
+func activityIndexKey(family, id string) string { return "a/" + family + "/" + id }
 
 type eventState struct {
 	Current   eventInput
@@ -258,7 +270,10 @@ func (state *eventState) apply(event eventInput, actor string, now time.Time) {
 		return
 	case state.Current.Transition != "created" && event.Transition == "created":
 		return
-	case event.Transition != "ended" && event.OccurredAt <= state.Current.OccurredAt:
+	case event.Transition != "ended" && event.OccurredAt < state.Current.OccurredAt:
+		return
+	case event.Transition == state.Current.Transition && event.Transition != "ended" &&
+		event.OccurredAt == state.Current.OccurredAt && event.MutationID <= state.Current.MutationID:
 		return
 	}
 	state.Current = event
@@ -272,6 +287,9 @@ type deviceQueue struct {
 	CreatedSent    bool
 	StartAttempted bool
 	StartFailed    bool
+	StartID        string
+	StartRevision  uint64
+	Suppressed     bool
 	EndedSent      bool
 	Activities     map[string]activityTarget
 	LeaseID        string

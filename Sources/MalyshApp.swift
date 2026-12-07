@@ -75,10 +75,13 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         let arguments = ProcessInfo.processInfo.arguments
         if !arguments.contains("--ui-testing"), !arguments.contains("--initialize-cloudkit-schema") {
             let runtime = CareActivityRuntime.shared
-            PartnerPushClient.shared?.startObserving { [weak store = runtime.store] in
-                guard let store, store.ready else { return }
-                store.publishOutputsNow()
-            }
+            PartnerPushClient.shared?.startObserving(
+                activityChanged: { [weak store = runtime.store] in
+                    guard let store, store.ready else { return }
+                    store.publishOutputsNow()
+                },
+                dismissActivity: { [weak runtime] id in runtime?.dismissPartnerActivity(id: id) }
+            )
             if runtime.store.cloudRequested {
                 registerForCloudNotifications()
                 // CloudKit can wake the process without creating a SwiftUI scene.

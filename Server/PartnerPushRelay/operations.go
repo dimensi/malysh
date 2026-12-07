@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"maps"
 	"slices"
 	"strconv"
@@ -97,7 +98,7 @@ func (r *relay) register(ctx context.Context, req devicesRequest, auth credentia
 	}
 	now := r.now()
 	expiry := now.Add(deviceTTL)
-	return r.store.transact(ctx, func(tx rows) error {
+	err = r.store.transact(ctx, func(tx rows) error {
 		var install installation
 		ok, err := tx.load(req.key(), now, &install)
 		if err != nil {
@@ -147,13 +148,16 @@ func (r *relay) register(ctx context.Context, req devicesRequest, auth credentia
 		startToken := strings.ToLower(req.PushToStartToken)
 		fingerprint := digest(req.Diary.ID, deviceToken, startToken, strings.Join(kinds, ","),
 			strconv.FormatBool(req.ShowDetails), strconv.FormatBool(req.RetainDeviceToken))
+		if req.SuppressActivities {
+			fingerprint = digest(fingerprint, "suppressActivities")
+		}
 		if req.RetainDeviceToken {
 			deviceToken = previous.DeviceToken
 		}
 		member := registration{
 			Revision: req.Revision, Fingerprint: fingerprint, Participant: access.Current,
 			DiaryID: req.Diary.ID, Kinds: kinds, ShowDetails: req.ShowDetails,
-			DeviceToken: deviceToken, PushToStartToken: startToken,
+			DeviceToken: deviceToken, PushToStartToken: startToken, SuppressActivities: req.SuppressActivities,
 		}
 		if exists && req.Revision == previous.Revision {
 			if fingerprint != previous.Fingerprint {
@@ -181,11 +185,17 @@ func (r *relay) register(ctx context.Context, req devicesRequest, auth credentia
 		}
 		return tx.save(req.key(), expiry, install)
 	})
+	if err != nil {
+		return err
+	}
+	return r.cleanupFamily(ctx, req.Environment, access, req.InstallationID)
 }
 
 func (r *relay) unregister(ctx context.Context, req unregisterRequest, auth credentials) error {
 	now := r.now()
-	return r.store.transact(ctx, func(tx rows) error {
+	var cleanup map[string]string
+	err := r.store.transact(ctx, func(tx rows) error {
+		cleanup = nil
 		var install installation
 		ok, err := tx.load(req.key(), now, &install)
 		if err != nil {
@@ -193,9 +203,6 @@ func (r *relay) unregister(ctx context.Context, req unregisterRequest, auth cred
 		}
 		if ok && !install.matches(auth.hash) {
 			return errUnauthorized
-		}
-		if install.Revoked {
-			return nil
 		}
 		fence := revocationKey(req.installationRequest, auth.hash, req.DiaryID)
 		if !ok {
@@ -208,6 +215,9 @@ func (r *relay) unregister(ctx context.Context, req unregisterRequest, auth cred
 			if err := charge(tx, now, "unregister/"+req.key(), 60); err != nil {
 				return err
 			}
+		}
+		if install.Cleanup == nil {
+			install.Cleanup = make(map[string]string)
 		}
 		for family, diary := range install.Families {
 			if req.DiaryID != "" && req.DiaryID != diary {
@@ -225,6 +235,7 @@ func (r *relay) unregister(ctx context.Context, req unregisterRequest, auth cred
 				return err
 			}
 			delete(install.Families, family)
+			install.Cleanup[family] = diary
 		}
 		if req.DiaryID == "" {
 			install.Revoked = true
@@ -234,8 +245,34 @@ func (r *relay) unregister(ctx context.Context, req unregisterRequest, auth cred
 				return err
 			}
 		}
+		cleanup = install.Cleanup
 		return tx.save(req.key(), now.Add(deviceTTL), install)
 	})
+	if err != nil {
+		return err
+	}
+	var failures error
+	for family, diary := range cleanup {
+		if req.DiaryID != "" && req.DiaryID != diary {
+			continue
+		}
+		if err := r.cleanupDevice(ctx, req.Environment, shareAccess{Family: family}, req.InstallationID); err != nil {
+			failures = errors.Join(failures, err)
+			continue
+		}
+		err := r.store.transact(ctx, func(tx rows) error {
+			var install installation
+			now := r.now()
+			found, err := tx.load(req.key(), now, &install)
+			if err != nil || !found {
+				return err
+			}
+			delete(install.Cleanup, family)
+			return tx.save(req.key(), now.Add(deviceTTL), install)
+		})
+		failures = errors.Join(failures, err)
+	}
+	return failures
 }
 
 func saveMemberIndex(tx rows, family string, members map[string]time.Time, now time.Time) error {
@@ -319,17 +356,18 @@ func (r *relay) event(ctx context.Context, req eventRequest, auth credentials) e
 		group.Add(1)
 		go func() {
 			defer group.Done()
-			if err := r.deliver(ctx, req.Environment, access, id, event.EventID, &event); err != nil {
+			if err := r.deliver(ctx, req.Environment, access, id, event.EventID, &event, false); err != nil {
 				failures <- err
 			}
 		}()
 	}
 	group.Wait()
 	close(failures)
+	var failed error
 	for err := range failures {
-		return err
+		failed = errors.Join(failed, err)
 	}
-	return nil
+	return errors.Join(failed, r.cleanupFamily(ctx, req.Environment, access, ""))
 }
 
 func applyEvent(tx rows, access shareAccess, event eventInput, now time.Time) error {
@@ -388,7 +426,7 @@ func (r *relay) activity(ctx context.Context, req activitiesRequest, auth creden
 			return err
 		}
 		previous, exists := q.Activities[req.ActivityID]
-		if !q.StartAttempted && !exists {
+		if (!q.StartAttempted && !exists) || req.StartID != q.StartID {
 			return nil
 		}
 		var state eventState
@@ -415,7 +453,7 @@ func (r *relay) activity(ctx context.Context, req activitiesRequest, auth creden
 			if _, err := tx.load(deviceKey(access.Family, req.InstallationID), now, &device); err != nil {
 				return err
 			}
-			if !device.ShowDetails || !device.accepts(state.Current.Kind) {
+			if !device.acceptsActivity(state.Current.Kind) && !exists {
 				return nil
 			}
 		}
@@ -427,15 +465,18 @@ func (r *relay) activity(ctx context.Context, req activitiesRequest, auth creden
 		}
 		target := previous
 		if fingerprint != previous.Fingerprint {
-			target = activityTarget{Token: token, Fingerprint: fingerprint, Terminal: token == ""}
+			target = activityTarget{Token: token, Fingerprint: fingerprint, Terminal: token == "", Revision: q.StartRevision}
 		}
 		target.ReportRevision = req.Revision
 		q.Activities[req.ActivityID] = target
 		deliver = target.Token != ""
+		if err := indexActivity(tx, access.Family, req.InstallationID, req.EventID, q, now); err != nil {
+			return err
+		}
 		return tx.save(key, now.Add(queueTTL), q)
 	})
 	if err != nil || !deliver {
 		return err
 	}
-	return r.deliver(ctx, req.Environment, access, req.InstallationID, req.EventID, nil)
+	return r.deliver(ctx, req.Environment, access, req.InstallationID, req.EventID, nil, false)
 }
