@@ -232,6 +232,7 @@ actor PartnerPushWorker {
     }
 
     private func installation(for account: String?, hasMemberships: Bool) async throws -> PartnerPushIdentity? {
+        await PartnerPushIdentity.retryPendingRevocation(using: transport.container)
         if let existing = try PartnerPushIdentity.load() {
             if existing.account == account {
                 if existing.endpoint == nil || existing.environment == nil {
@@ -244,10 +245,16 @@ actor PartnerPushWorker {
                 if existing.endpoint != transport.configuration.endpoint ||
                     existing.environment != transport.configuration.environment
                 {
-                    try await existing.revoke(using: transport.container, allowingGoneEndpoint: true)
+                    let revoked = try await existing.revoke(
+                        using: transport.container, allowingGoneEndpoint: true
+                    )
                     registered.removeAll()
                     registrationAttempts.removeAll()
-                    let updated = existing.with(configuration: transport.configuration)
+                    var updated = existing.with(configuration: transport.configuration)
+                    if !revoked {
+                        updated.pendingRevokeEndpoint = existing.endpoint
+                        updated.pendingRevokeEnvironment = existing.environment
+                    }
                     try updated.save()
                     return updated
                 }

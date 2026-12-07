@@ -172,6 +172,10 @@ struct PartnerPushIdentity: Codable, Sendable {
     /// even though its configuration no longer contains a relay URL.
     var endpoint: URL?
     var environment: String?
+    /// A migration may reach a healthy replacement while the old relay denies
+    /// or has already dropped the unregister request. Retry it in the background.
+    var pendingRevokeEndpoint: URL?
+    var pendingRevokeEnvironment: String?
 
     private static let key: [String: String] = [
         kSecClass as String: kSecClassGenericPassword as String,
@@ -232,19 +236,46 @@ struct PartnerPushIdentity: Codable, Sendable {
         guard status == errSecSuccess else { throw PartnerPushError.unavailable }
     }
 
-    func revoke(using container: CKContainer, allowingGoneEndpoint: Bool = false) async throws {
-        guard let endpoint, let environment else { return }
+    /// Returns true when the destination confirmed the revocation, false when
+    /// a migration may treat a denied or gone destination as unreachable.
+    @discardableResult
+    func revoke(using container: CKContainer, allowingGoneEndpoint: Bool = false) async throws -> Bool {
+        guard let endpoint, let environment else { return true }
         let transport = PartnerPushTransport(
             configuration: PartnerPushConfiguration(endpoint: endpoint, environment: environment),
             container: container
         )
         do {
             try await transport.send("/v1/devices/unregister", identity: self, body: [:])
+            return true
         } catch let PartnerPushError.rejected(status)
             where allowingGoneEndpoint && [403, 404].contains(status)
         {
             // The old destination is denied or gone. It cannot accept new
             // events, so a URL migration must not stay blocked on it.
+            return false
+        }
+    }
+
+    /// Retries a revocation that a URL migration could not confirm. The old
+    /// registration is kept only as a pending cleanup target, never as the
+    /// destination for new events.
+    static func retryPendingRevocation(using container: CKContainer) async {
+        guard let identity = try? load(),
+              let endpoint = identity.pendingRevokeEndpoint,
+              let environment = identity.pendingRevokeEnvironment
+        else { return }
+        var pending = identity
+        pending.endpoint = endpoint
+        pending.environment = environment
+        do {
+            _ = try await pending.revoke(using: container, allowingGoneEndpoint: true)
+            var cleared = identity
+            cleared.pendingRevokeEndpoint = nil
+            cleared.pendingRevokeEnvironment = nil
+            try cleared.save()
+        } catch {
+            // Keep the pending destination for the next launch.
         }
     }
 
