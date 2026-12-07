@@ -14,9 +14,18 @@ final class MalyshUITests: XCTestCase {
         return app
     }
 
+    /// Strips the trailing relative age ("30 мин назад") from an event label so a
+    /// relaunch comparison is not flaky on a minute boundary.
+    private func eventLabelWithoutAge(_ label: String) -> String {
+        let parts = label.components(separatedBy: ", ")
+        guard let last = parts.last, last.contains("назад") else { return label }
+        return parts.dropLast().joined(separator: ", ")
+    }
+
     private func tap(_ app: XCUIApplication, id: String, label: String? = nil) {
         if id.hasPrefix("feed.") || id.hasPrefix("diaper.") {
-            let action = app.descendants(matching: .any).matching(identifier: id).firstMatch
+            // A button-scoped query avoids an expensive whole-hierarchy scan.
+            let action = app.buttons.matching(identifier: id).firstMatch
             if action.waitForExistence(timeout: 2) {
                 action.tap()
                 return
@@ -27,8 +36,7 @@ final class MalyshUITests: XCTestCase {
                 sheetAction.tap()
                 return
             }
-            let fallback = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", label))
-                .firstMatch
+            let fallback = app.buttons.matching(NSPredicate(format: "label == %@", label)).firstMatch
             XCTAssertTrue(fallback.waitForExistence(timeout: 5))
             fallback.tap()
             return
@@ -402,7 +410,7 @@ final class MalyshUITests: XCTestCase {
         XCTAssertTrue(app.buttons["settings.open"].waitForExistence(timeout: 10))
         let restoredEvents = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "event."))
             .allElementsBoundByIndex.map(\.label)
-        XCTAssertEqual(restoredEvents, familyEvents)
+        XCTAssertEqual(restoredEvents.map(eventLabelWithoutAge), familyEvents.map(eventLabelWithoutAge))
         tap(app, id: "settings.open")
         XCTAssertTrue(familyStatus.waitForExistence(timeout: 5))
         XCTAssertTrue(sharedDiaryLabel.waitForExistence(timeout: 5))
