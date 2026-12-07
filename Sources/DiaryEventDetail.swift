@@ -1,6 +1,9 @@
 import SwiftUI
 
 struct DiaryEventDetail: View {
+    @Environment(\.calendar) private var calendar
+    @Environment(\.locale) private var locale
+    @Environment(\.timeZone) private var timeZone
     let store: AppStore
     let event: CareEvent
     let edit: (CareEvent) -> Void
@@ -97,6 +100,14 @@ struct DiaryEventDetail: View {
     }
 
     private func formattedDate(_ date: Date) -> String {
-        date.formatted(date: .abbreviated, time: .shortened)
+        date.formatted(
+            Date.FormatStyle(
+                date: .abbreviated,
+                time: .shortened,
+                locale: locale,
+                calendar: calendar,
+                timeZone: timeZone
+            )
+        )
     }
 }
