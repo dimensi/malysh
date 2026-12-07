@@ -232,13 +232,20 @@ struct PartnerPushIdentity: Codable, Sendable {
         guard status == errSecSuccess else { throw PartnerPushError.unavailable }
     }
 
-    func revoke(using container: CKContainer) async throws {
+    func revoke(using container: CKContainer, allowingGoneEndpoint: Bool = false) async throws {
         guard let endpoint, let environment else { return }
         let transport = PartnerPushTransport(
             configuration: PartnerPushConfiguration(endpoint: endpoint, environment: environment),
             container: container
         )
-        try await transport.send("/v1/devices/unregister", identity: self, body: [:])
+        do {
+            try await transport.send("/v1/devices/unregister", identity: self, body: [:])
+        } catch let PartnerPushError.rejected(status)
+            where allowingGoneEndpoint && [403, 404].contains(status)
+        {
+            // The old destination is denied or gone. It cannot accept new
+            // events, so a URL migration must not stay blocked on it.
+        }
     }
 
     /// A build without a relay URL has no worker to unsubscribe. Use the

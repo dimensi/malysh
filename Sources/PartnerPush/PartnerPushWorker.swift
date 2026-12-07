@@ -244,7 +244,9 @@ actor PartnerPushWorker {
                 if existing.endpoint != transport.configuration.endpoint ||
                     existing.environment != transport.configuration.environment
                 {
-                    try await existing.revoke(using: transport.container)
+                    try await existing.revoke(using: transport.container, allowingGoneEndpoint: true)
+                    registered.removeAll()
+                    registrationAttempts.removeAll()
                     let updated = existing.with(configuration: transport.configuration)
                     try updated.save()
                     return updated
