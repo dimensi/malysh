@@ -30,6 +30,7 @@ struct MalyshApp: App {
                         Task { await store.partnerEventNotifier.refreshAuthorization() }
                         store.scheduleRefresh()
                         store.perform { try store.refreshAccess() }
+                        store.resolveCurrentUserIdentityIfNeeded()
                         store.publishOutputsNow(forceReminder: true)
                     }
                 }

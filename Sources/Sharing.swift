@@ -98,6 +98,26 @@ struct FamilyMember: Identifiable, Equatable {
               name != CKRecordZone.default().zoneID.ownerName else { return nil }
         return name
     }
+
+    /// Presentation identity of a share participant. The owner is stable within
+    /// this diary; everyone else needs CloudKit's user record name. Only the
+    /// current participant may fall back to the locally confirmed record name —
+    /// never participant order, email addresses or the selected local parent.
+    static func identity(
+        recordName: String?,
+        isOwner: Bool,
+        isCurrentUser: Bool,
+        currentUserRecordName: String?,
+        pendingIndex: Int
+    ) -> (id: String, canEdit: Bool) {
+        if isOwner {
+            return ("owner", true)
+        }
+        let stable = stableRecordName(recordName)
+        let confirmed = stable ?? (isCurrentUser ? stableRecordName(currentUserRecordName) : nil)
+        let id = confirmed.map { "user-\($0)" } ?? "pending-\(pendingIndex)"
+        return (id, canEdit: confirmed != nil)
+    }
 }
 
 struct FamilySnapshot: Equatable {
@@ -106,10 +126,37 @@ struct FamilySnapshot: Equatable {
     var ownerRecordName: String?
 
     static func recoveredEventAuthor(
-        creatorRecordName: String?, zoneOwnerName: String, family: Self?, profiles: [String: ParentProfile]
+        creatorRecordName: String?, zoneOwnerName: String, family: Self?,
+        profiles: [String: ParentProfile], currentUserRecordName: String? = nil
     ) -> EventAuthor? {
-        guard let creator = FamilyMember.stableRecordName(creatorRecordName) else { return nil }
-        let id = creator == family?.ownerRecordName || creator == zoneOwnerName ? "owner" : "user-\(creator)"
+        if let creator = FamilyMember.stableRecordName(creatorRecordName) {
+            let id = creator == family?.ownerRecordName || creator == zoneOwnerName ? "owner" : "user-\(creator)"
+            return memberAuthor(id, family: family, profiles: profiles)
+        }
+        // CloudKit can report the current user's own records with the default zone
+        // owner name; attribute them only when the current member matches the
+        // confirmed identity, so a stale cache cannot re-sign the previous account.
+        if creatorRecordName == CKCurrentUserDefaultName,
+           let current = family?.members.first(where: \.isCurrentUser)
+        {
+            let matchesCurrentMember = if current.id == "owner" {
+                family?.isOwner == true
+            } else if let recordName = currentUserRecordName {
+                current.id == "user-\(recordName)"
+            } else {
+                false
+            }
+            if matchesCurrentMember {
+                return memberAuthor(current.id, family: family, profiles: profiles)
+            }
+        }
+
+        return nil
+    }
+
+    private static func memberAuthor(_ id: String, family: Self?, profiles: [String: ParentProfile])
+        -> EventAuthor?
+    {
         let profile = profiles[id]
         let member = family?.members.first { $0.id == id }
         let name = [profile?.name, member?.name].compactMap(\.self).first { !$0.isEmpty }
@@ -214,18 +261,24 @@ extension Persistence {
             let participantIsOwner = index == 0
             let isCurrent = (participantIsOwner && isOwner) || (current.map { participant.isEqual($0) } ?? false)
             // Owner is stable within this diary; other profiles use CloudKit's user identity,
-            // never participant array order, email addresses or contact names.
-            let recordName = participant.userIdentity.userRecordID?.recordName
-            let stableIdentity = FamilyMember.stableRecordName(recordName)
-            let identity = participantIsOwner ? "owner" : stableIdentity.map { "user-\($0)" } ?? "pending-\(index)"
+            // never participant array order, email addresses or contact names. The current
+            // participant's own share can hide their record name behind CKCurrentUserDefaultName,
+            // so the locally confirmed identity completes it.
+            let identity = FamilyMember.identity(
+                recordName: participant.userIdentity.userRecordID?.recordName,
+                isOwner: participantIsOwner,
+                isCurrentUser: isCurrent,
+                currentUserRecordName: currentUserRecordName,
+                pendingIndex: index
+            )
             return FamilyMember.make(
-                id: identity,
+                id: identity.id,
                 nameComponents: participant.userIdentity.nameComponents,
                 isOwner: participantIsOwner,
                 acceptanceStatus: participant.acceptanceStatus,
                 isCurrentUser: isCurrent,
-                profile: profiles[identity],
-                canEdit: participantIsOwner || stableIdentity != nil
+                profile: profiles[identity.id],
+                canEdit: identity.canEdit
             )
         }
         return FamilySnapshot(isOwner: isOwner, members: members,

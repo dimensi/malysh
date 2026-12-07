@@ -31,6 +31,11 @@ final class AppStore {
     private let widgetSnapshotWriter: WidgetSnapshotWriter
     private let reloadsWidgetTimelines: Bool
     private let selectionPreferenceKey: String
+    private let careObservationDefaults: UserDefaults?
+    private let careObservationPreferenceKey: String
+    private var careObservationPreferencesByBaby: [UUID: CareObservationPreferences] = [:]
+    private var observationSnapshot = CareObservationSnapshot()
+    @ObservationIgnored private var observationMidnightTask: Task<Void, Never>?
     private var widgetRefreshObservers: Set<AnyCancellable> = []
     @ObservationIgnored private var widgetSnapshotBatchDepth = 0
     @ObservationIgnored private var widgetSnapshotRefreshPending = false
@@ -105,6 +110,8 @@ final class AppStore {
     private(set) var diaryRemovalInProgress = false
     private var cloudSetup = CloudSetupState()
     private var cloudAccountAvailable = false
+    @ObservationIgnored private var didRecoverAuthors = false
+    @ObservationIgnored private var authorBackfillAccountToken: UUID?
     var pendingShare: CKShare?
     #if DEBUG
         private var testingFamily: FamilySnapshot?
@@ -261,9 +268,19 @@ final class AppStore {
         }
         if let error = event.error, cloudSwitchFailure == nil {
             syncStatus = CloudFailure.message(for: error)
+            // Unreachable CloudKit can also hang `record(for:)`; suspend the
+            // per-event origin lookups until the next confirmed account check.
+            if let reader = persistence.diaryReader {
+                Task { await reader.setAuthorRecoveryEnabled(false) }
+            }
         } else if event.endDate != nil, event.succeeded {
             if cloudSharingReady, cloudSwitchFailure == nil {
                 syncStatus = "Последняя синхронизация: \((event.endDate ?? Date()).formatted(date: .omitted, time: .shortened))"
+            }
+            if event.type == .export {
+                // Export may have assigned CloudKit record IDs to rows previously
+                // cached as absent; retry those on the next recovery pass.
+                refreshMissingAuthorBackfillOrigins()
             }
             if ready, event.type == .import {
                 scheduleRefresh(storeID: event.storeIdentifier, refreshImportAccess: true)
@@ -271,10 +288,17 @@ final class AppStore {
         }
     }
 
+    private func refreshMissingAuthorBackfillOrigins() {
+        persistence.removeAuthorBackfillMissingOrigins()
+        guard let reader = persistence.diaryReader else { return }
+        Task { await reader.setAuthorBackfillAttempts(persistence.authorBackfillAttempts()) }
+    }
+
     init(persistence injectedPersistence: Persistence? = nil,
          activityCoordinator: (any CareActivityCoordinating)? = nil,
          widgetSnapshotStore: WidgetSnapshotStore? = nil,
-         feedingReminders: FeedingReminderService? = nil)
+         feedingReminders: FeedingReminderService? = nil,
+         careObservationDefaults: UserDefaults? = nil)
     {
         self.activityCoordinator = activityCoordinator
         let arguments = ProcessInfo.processInfo.arguments
@@ -287,6 +311,18 @@ final class AppStore {
             }
         #endif
         selectionPreferenceKey = testing ? "debug.selectedBabyUITesting" : "selectedBaby"
+        let observationKey = testing ? "debug.careObservationPreferences" : "careObservationPreferences"
+        let observationDefaults = careObservationDefaults ?? (injectedPersistence == nil ? .standard : nil)
+        if testing, arguments.contains("--reset-data") {
+            observationDefaults?.removeObject(forKey: observationKey)
+        }
+        self.careObservationDefaults = observationDefaults
+        careObservationPreferenceKey = observationKey
+        if let data = observationDefaults?.data(forKey: observationKey) {
+            careObservationPreferencesByBaby = (try? JSONDecoder().decode(
+                [UUID: CareObservationPreferences].self, from: data
+            )) ?? [:]
+        }
         storesPreferences = injectedPersistence == nil && !testing
         partnerEventNotifier = PartnerEventNotifier(defaults: storesPreferences ? .standard : nil,
                                                     useSystemNotifications: storesPreferences)
@@ -404,6 +440,9 @@ final class AppStore {
                     guard let self, ready else { return }
                     rebuildDaySections()
                     publishOutputsNow(forceReminder: true)
+                    if !diaryRemovalInProgress {
+                        refreshCareObservations()
+                    }
                 }
             }.store(in: &widgetRefreshObservers)
     }
@@ -505,6 +544,9 @@ final class AppStore {
             }
             if arguments.contains("--family-fixture") {
                 try prepareFamilyFixture()
+            }
+            if arguments.contains("--observations-fixture") {
+                try prepareCareObservationFixture(arguments: arguments)
             }
         }
     #endif
@@ -712,7 +754,7 @@ final class AppStore {
         }
         pendingPartnerEvents += partnerEventChanges(partnerCandidates)
             .filter(partnerEventNotifier.isAfterBaseline)
-        finishApplying(changed, replacing: result.replacesProjection)
+        finishApplying(changed, replacing: result.replacesProjection, bulk: bulk)
         Self.diaryLog.debug("Applied diary revision \(result.revision), rows \(upserts.count + result.removals.count)")
     }
 
@@ -750,7 +792,8 @@ final class AppStore {
             }
             return PartnerEventChange.detect(
                 previous: candidate.previous, event: event, origin: candidate.origin,
-                family: families[diary.id], profiles: diary.parentProfiles
+                family: families[diary.id], profiles: diary.parentProfiles,
+                currentUserRecordName: persistence.currentUserRecordName
             )
         }
     }
@@ -809,7 +852,7 @@ final class AppStore {
         return true
     }
 
-    private func finishApplying(_ changed: Set<String>, replacing: Bool) {
+    private func finishApplying(_ changed: Set<String>, replacing: Bool, bulk: Bool) {
         guard replacing || !changed.isEmpty || invitation != nil else { return }
         let catalogChanged = replacing || changed.contains("BabyRecord")
         let photosChanged = replacing || changed.contains("PhotoRecord")
@@ -820,12 +863,19 @@ final class AppStore {
                     $0.birthDate == $1.birthDate ? $0.id.uuidString < $1.id.uuidString : $0.birthDate < $1.birthDate
                 }
             persistence.retainEventAuthors(babyIDs: Set(babies.map(\.id)))
+            persistence.retainAuthorBackfillAttempts(babyIDs: Set(babies.map(\.id)))
         }
         if catalogChanged || invitation != nil || (!sharedDiaryIDs.isEmpty && (photosChanged || measurementsChanged)) {
             perform { try refreshAccess(reproject: catalogChanged) }
         }
         if measurementsChanged, !catalogChanged {
             projectSelectedMeasurements()
+        }
+        // Observations are pure UI-derived state over the selected projection; they
+        // recompute synchronously with the projection, not through the output scheduler.
+        // Bulk paths already reprojected via projectSelectedEvents.
+        if !bulk, changed.contains("EventRecord") {
+            refreshCareObservations()
         }
         if photosChanged {
             photoGallery.revision += 1
@@ -913,18 +963,21 @@ final class AppStore {
     }
 
     private func displayedEvent(_ event: CareEvent) -> CareEvent {
-        guard let origin = eventOrigins[event.id] else { return event }
+        guard event.createdBy == nil, let origin = eventOrigins[event.id] else { return event }
         var displayed = event
         displayed.createdBy = FamilySnapshot.recoveredEventAuthor(
             creatorRecordName: origin.creator, zoneOwnerName: origin.zoneOwner, family: family,
-            profiles: baby?.parentProfiles ?? [:]
+            profiles: baby?.parentProfiles ?? [:],
+            currentUserRecordName: persistence.currentUserRecordName
         )
+
         return displayed
     }
 
     private func projectSelectedEvents() {
         events = selectedID.map(projectedEvents(babyID:))?.map(displayedEvent) ?? []
         rebuildDaySections()
+        refreshCareObservations()
     }
 
     private func rebuildDaySections() {
@@ -1067,6 +1120,8 @@ final class AppStore {
             cloudAccountCheckID = nil
             cloudAccountAvailable = false
             cloudAccountFailure = nil
+            didRecoverAuthors = false
+            authorBackfillAccountToken = nil
         }
         if persistence.isLoaded {
             do {
@@ -1188,6 +1243,24 @@ final class AppStore {
     }
 
     #if DEBUG
+        private func prepareCareObservationFixture(arguments: [String]) throws {
+            guard arguments.contains("--reset-data"), let babyID = try persistence.babies().first?.id else { return }
+            let calendar = Calendar.current
+            let today = calendar.startOfDay(for: Date())
+            for offset in 1 ... 16 {
+                guard let day = calendar.date(byAdding: .day, value: -offset, to: today) else { continue }
+                for hour in 1 ... (offset <= 2 ? 11 : 8) {
+                    guard let start = calendar.date(bySettingHour: hour, minute: 30, second: 0, of: day)
+                    else { continue }
+                    try persistence.saveEvent(CareEvent(babyID: babyID, kind: .breast, start: start,
+                                                        end: start.addingTimeInterval(300)))
+                }
+            }
+            if let yesterday = calendar.date(byAdding: .day, value: -1, to: today) {
+                try persistence.saveEvent(CareEvent(babyID: babyID, kind: .bottle, start: yesterday, end: yesterday))
+            }
+        }
+
         /// Uses only the isolated UI-testing store; no iCloud connection or real identities.
         private func prepareFamilyFixture() throws {
             guard let sharedStore = persistence.sharedStore else { throw Persistence.Failure.missingStore }
@@ -1281,6 +1354,10 @@ final class AppStore {
     }
 
     private func commitRemovedDiaries(_ ids: Set<UUID>) {
+        for id in ids {
+            careObservationPreferencesByBaby.removeValue(forKey: id)
+        }
+        saveCareObservationPreferences()
         var keys = Set(ids.map { DiaryRecord.Key(entity: "BabyRecord", id: $0) })
         for id in ids {
             keys.formUnion(projectedEvents(babyID: id).map { DiaryRecord.event($0).key })
@@ -1318,6 +1395,8 @@ final class AppStore {
             commitRemovedDiaries([id])
         case .all:
             try await persistence.resetDiaries()
+            careObservationPreferencesByBaby.removeAll()
+            saveCareObservationPreferences()
             cancelInvitation()
             diaryRemovalInProgress = false
             commitRemovedDiaries(Set(babies.map(\.id)))
@@ -1618,6 +1697,142 @@ final class AppStore {
         }
         updateCloudStatus()
         await resumeInvitation()
+        // The cached identity can outlive an account switch made while the app
+        // was terminated; re-verify it against CloudKit on every account check.
+        // Runs after the invitation so a slow CloudKit reply never delays it.
+        await resolveCurrentUserIdentity(force: true)
+        await recoverLegacyEventAuthors()
+    }
+
+    /// Restores signatures of legacy events in one background pass, but only
+    /// after the account check confirmed iCloud. `container.record(for:)` can
+    /// block for a long time without reachable CloudKit (VPN/offline), so the
+    /// initial bootstrap must never perform these lookups: the diary opens with
+    /// unsigned legacy events instead of hanging on the loading screen.
+    ///
+    /// Once an origin is confirmed, the resolved author is written back into the
+    /// existing JSON payload exactly once. The write re-reads the event, keeps
+    /// every other field untouched, and never looks like a user edit or a
+    /// partner notification. Unresolved attempts are remembered locally so the
+    /// next launch does not repeat the CloudKit lookup.
+    private func recoverLegacyEventAuthors() async {
+        guard cloudAccountAvailable, ready, !cloudSwitchInProgress,
+              !diaryRemovalInProgress, persistence.isLoaded,
+              let reader = persistence.diaryReader else { return }
+        await reader.setAuthorBackfillAttempts(persistence.authorBackfillAttempts())
+        // Keep the lookups re-armed on every confirmed account even after the
+        // one-time pass: drain/materialize may still recover new legacy events,
+        // and a CloudKit error in `handleCloudEvent` suspends them again.
+        await reader.setAuthorRecoveryEnabled(true)
+        let accountToken = persistence.authorBackfillAccountToken
+        // A confirmed identity change invalidates the previous account's cached
+        // outcomes and requires a fresh pass even when the store pair is unchanged.
+        guard !didRecoverAuthors || authorBackfillAccountToken != accountToken else { return }
+        authorBackfillAccountToken = accountToken
+        didRecoverAuthors = true
+        let generation = persistence.generation
+        let recovery = await reader.recoverOrigins()
+        // The await can span a user edit, delete or account/store invalidation:
+        // never cache or write candidates from an obsolete pass.
+        guard generation == persistence.generation,
+              accountToken == persistence.authorBackfillAccountToken,
+              persistence.isLoaded, ready, !cloudSwitchInProgress,
+              !diaryRemovalInProgress else { return }
+        // Merge origins into the current projection instead of applying stale
+        // reader payloads.
+        let upserts = Self.mergeRecoveredOrigins(recovery.changed, into: eventsByID)
+        applyRecoveredAuthorUpserts(upserts, generation: generation, failure: "Author recovery apply failed")
+
+        let plan = authorBackfillPlan(recovery.candidates)
+        if !plan.attempts.isEmpty {
+            persistence.rememberAuthorBackfillAttempts(plan.attempts)
+        }
+        guard !plan.requests.isEmpty else {
+            await reader.setAuthorBackfillAttempts(persistence.authorBackfillAttempts())
+            return
+        }
+        let written = await persistence.backfillEventAuthors(plan.requests)
+        guard generation == persistence.generation,
+              accountToken == persistence.authorBackfillAccountToken,
+              persistence.isLoaded, ready, !cloudSwitchInProgress,
+              !diaryRemovalInProgress else { return }
+        if !written.isEmpty {
+            persistence.removeAuthorBackfillAttempts(eventIDs: Set(written.map(\.event.id)))
+        }
+        await reader.setAuthorBackfillAttempts(persistence.authorBackfillAttempts())
+        let signed = Self.mergeBackfilledAuthors(written, into: eventsByID)
+        applyRecoveredAuthorUpserts(signed, generation: generation, failure: "Author backfill apply failed")
+    }
+
+    private func applyRecoveredAuthorUpserts(_ upserts: [DiaryRecord], generation: UUID, failure: String) {
+        guard !upserts.isEmpty, generation == persistence.generation, persistence.isLoaded,
+              ready, !cloudSwitchInProgress, !diaryRemovalInProgress else { return }
+        do {
+            try apply(DiaryRead(generation: generation, revision: 0, replacesProjection: false,
+                                upserts: upserts, removals: []), reconcileProfiles: false)
+            publishOutputsNow()
+        } catch {
+            Self.diaryLog.error("\(failure): \(error.localizedDescription)")
+        }
+    }
+
+    private func authorBackfillPlan(_ candidates: [DiaryOriginRecovery.Candidate]) -> EventAuthorBackfillPlan {
+        let catalog = Dictionary(uniqueKeysWithValues: babies.map { ($0.id, $0) })
+        var families: [UUID: FamilySnapshot?] = [:]
+        for babyID in Set(candidates.map(\.event.babyID)) {
+            families[babyID] = try? persistence.familySnapshot(babyID: babyID)
+        }
+
+        return EventAuthorBackfill.plan(
+            candidates: candidates,
+            babies: catalog,
+            families: families,
+            currentUserRecordName: persistence.currentUserRecordName
+        )
+    }
+
+    /// Merges recovered CloudKit origins into the current projection instead of
+    /// replacing events. The reader payload can be stale after the await: a saved
+    /// edit survives, a deleted event does not resurrect, and a reused UUID
+    /// (differing `createdAt`) or an already signed event needs no origin.
+    static func mergeRecoveredOrigins(_ recovered: [DiaryRecord], into eventsByID: [UUID: CareEvent])
+        -> [DiaryRecord]
+    {
+        recovered.compactMap { record in
+            guard case let .event(event, origin) = record, let origin, let current = eventsByID[event.id],
+                  current.createdBy == nil, current.createdAt == event.createdAt else { return nil }
+            return .event(current, origin: origin)
+        }
+    }
+
+    /// Applies payload backfills only when the visible event is still exactly
+    /// the snapshot that was checked before the background write. A concurrent
+    /// edit or delete wins; its own drain will publish the stored result.
+    static func mergeBackfilledAuthors(_ written: [EventAuthorBackfillResult],
+                                       into eventsByID: [UUID: CareEvent]) -> [DiaryRecord]
+    {
+        written.compactMap { result in
+            guard eventsByID[result.event.id] == result.expected else { return nil }
+            return .event(result.event)
+        }
+    }
+
+    /// Resolves the current user's CloudKit identity; `force` re-verifies a cached
+    /// value. Reprojects the family and author signatures only when it changed.
+    private func resolveCurrentUserIdentity(force: Bool) async {
+        let previous = persistence.currentUserRecordName
+        guard await persistence.resolveCurrentUserRecordName(force: force) != nil,
+              ready, !diaryRemovalInProgress, !cloudSwitchInProgress,
+              previous != persistence.currentUserRecordName else { return }
+
+        try? refreshAccess(reproject: true)
+    }
+
+    /// Foreground hook: fills a still-missing identity without re-fetching a known one.
+    func resolveCurrentUserIdentityIfNeeded() {
+        guard persistence.cloudEnabled, persistence.currentUserRecordName == nil,
+              !ProcessInfo.processInfo.arguments.contains("--ui-testing") else { return }
+        Task { await resolveCurrentUserIdentity(force: false) }
     }
 
     private func fetchCloudAccountStatus() async -> Result<CKAccountStatus, Error> {
@@ -1729,6 +1944,137 @@ final class AppStore {
             )
         }
         invitation = value
+    }
+}
+
+extension AppStore {
+    var careObservationPreferences: CareObservationPreferences {
+        selectedID.flatMap { careObservationPreferencesByBaby[$0] } ?? CareObservationPreferences()
+    }
+
+    var careObservationCalendar: Calendar {
+        careObservationPreferences.calendar
+    }
+
+    var careObservationSnapshot: CareObservationSnapshot {
+        guard !diaryRemovalInProgress, observationSnapshot.babyID == baby?.id else {
+            return CareObservationSnapshot()
+        }
+        return observationSnapshot
+    }
+
+    func setCareObservationsEnabled(_ enabled: Bool) {
+        updateCareObservationPreferences { preferences in
+            preferences.isEnabled = enabled
+            if enabled, preferences.timeZoneIdentifier == nil {
+                preferences.timeZoneIdentifier = TimeZone.current.identifier
+            }
+        }
+    }
+
+    func setCareObservationCoverage(_ coverage: CareObservationCoverage, for category: CareObservationCategory) {
+        updateCareObservationPreferences { preferences in
+            var settings = preferences.categories[category, default: .init()]
+            if settings.coverage == .some, coverage == .all {
+                settings.baselineReset = Date()
+            }
+            settings.coverage = coverage
+            preferences.categories[category] = settings
+        }
+    }
+
+    func setCareObservationMissing(_ missing: Bool, day: CivilDay, category: CareObservationCategory) {
+        let calendar = careObservationCalendar
+        guard let date = day.date(calendar: calendar),
+              CivilDay(date: date, timeZone: calendar.timeZone) == day,
+              date < calendar.startOfDay(for: Date()) else { return }
+        updateCareObservationPreferences { preferences in
+            var settings = preferences.categories[category, default: .init()]
+            settings.missingDays.removeAll { $0 == day }
+            if missing {
+                settings.missingDays.append(day)
+            }
+            preferences.categories[category] = settings
+        }
+    }
+
+    func restartCareObservationComparison(for category: CareObservationCategory) {
+        updateCareObservationPreferences { preferences in
+            preferences.categories[category, default: .init()].baselineReset = Date()
+        }
+    }
+
+    func hideCareObservation(_ observation: CareObservation) {
+        guard observation.babyID == selectedID else { return }
+        updateCareObservationPreferences { preferences in
+            preferences.categories[observation.category, default: .init()].hiddenEpisodes
+                .append(observation.episodeDays)
+        }
+    }
+
+    private func updateCareObservationPreferences(_ update: (inout CareObservationPreferences) -> Void) {
+        guard !diaryRemovalInProgress, let babyID = baby?.id else { return }
+        update(&careObservationPreferencesByBaby[babyID, default: .init()])
+        saveCareObservationPreferences()
+        refreshCareObservations()
+    }
+
+    private func saveCareObservationPreferences() {
+        guard let careObservationDefaults else { return }
+        if careObservationPreferencesByBaby.isEmpty {
+            careObservationDefaults.removeObject(forKey: careObservationPreferenceKey)
+        } else if let data = try? JSONEncoder().encode(careObservationPreferencesByBaby) {
+            careObservationDefaults.set(data, forKey: careObservationPreferenceKey)
+        }
+    }
+
+    private func refreshCareObservations() {
+        observationMidnightTask?.cancel()
+        observationMidnightTask = nil
+        let preferences = careObservationPreferences
+        var snapshot = CareObservationSnapshot(babyID: baby?.id)
+        guard preferences.isEnabled, let babyID = snapshot.babyID else {
+            observationSnapshot = snapshot
+            return
+        }
+        let calendar = preferences.calendar
+        for category in CareObservationCategory.allCases {
+            guard let settings = preferences.categories[category], settings.coverage == .all else { continue }
+            let evaluation = CareObservationDetector.evaluate(
+                events: events, babyID: babyID, now: snapshot.evaluatedAt, calendar: calendar,
+                baselineReset: settings.baselineReset,
+                incompleteDays: settings.missingDays, categories: [category]
+            )
+            snapshot.eligibleCategories.formUnion(evaluation.eligibleCategories)
+            // Backfilled events can move an episode's start. Keep overlapping comparisons hidden.
+            for observation in evaluation.observations where !settings.hiddenEpisodes.contains(where: {
+                $0.overlaps(observation.episodeDays)
+            }) {
+                if observation.isActive {
+                    snapshot.active.append(observation)
+                } else {
+                    snapshot.history.append(observation)
+                }
+            }
+        }
+        snapshot.history.sort { lhs, rhs in
+            lhs.lastDay == rhs.lastDay ? lhs.id < rhs.id : lhs.lastDay > rhs.lastDay
+        }
+        snapshot.history = Array(snapshot.history.prefix(5))
+        observationSnapshot = snapshot
+
+        // System midnight notifications follow the device zone. The diary zone can differ while travelling.
+        if preferences.categories.values.contains(where: { $0.coverage == .all }),
+           let midnight = calendar.dateInterval(of: .day, for: snapshot.evaluatedAt)?.end
+        {
+            observationMidnightTask = Task { [weak self] in
+                do {
+                    try await Task.sleep(for: .seconds(max(0.1, midnight.timeIntervalSinceNow)))
+                } catch { return }
+                guard !Task.isCancelled, let self, !diaryRemovalInProgress else { return }
+                refreshCareObservations()
+            }
+        }
     }
 }
 
