@@ -26,11 +26,14 @@ struct MalyshApp: App {
                     }
                 }
                 .onChange(of: scenePhase) { _, phase in
-                    if phase == .active, store.ready {
-                        store.scheduleRefresh()
-                        store.perform { try store.refreshAccess() }
-                        store.resolveCurrentUserIdentityIfNeeded()
-                        store.publishOutputsNow(forceReminder: true)
+                    if phase == .active {
+                        delegate.clearWatchFallbackHints()
+                        if store.ready {
+                            store.scheduleRefresh()
+                            store.perform { try store.refreshAccess() }
+                            store.resolveCurrentUserIdentityIfNeeded()
+                            store.publishOutputsNow(forceReminder: true)
+                        }
                     }
                 }
         }
@@ -84,6 +87,11 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
             watchBridge?.activate()
         }
         return true
+    }
+
+    func clearWatchFallbackHints() {
+        watchBridge?.clearFallbackHints()
+        Task { await SystemWatchTimerFallbackNotifier.clearDelivered() }
     }
 
     func registerForCloudNotifications() {

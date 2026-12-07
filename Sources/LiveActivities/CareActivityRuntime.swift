@@ -20,18 +20,30 @@ final class CareActivityRuntime {
     private var subscriptions: Set<AnyCancellable> = []
     private var actionsInFlight = 0
     private var reminderStartsInFlight = 0
+    /// ActivityKit starts a new Live Activity only in the foreground or from a
+    /// `LiveActivityIntent`. WatchConnectivity wakes the app in the background and must
+    /// not raise `actionsInFlight`; its card starts on the next foreground publish.
+    private let applicationActive: () -> Bool
+    var isApplicationActive: Bool {
+        applicationActive()
+    }
+
+    var activeTimersDidChange: ((Set<UUID>) -> Void)?
 
     init(persistence: Persistence? = nil,
          coordinator: any CareActivityCoordinating = CareActivityCoordinator(),
          widgetSnapshotStore: WidgetSnapshotStore? = nil,
-         feedingReminders: FeedingReminderService? = nil)
+         feedingReminders: FeedingReminderService? = nil,
+         isApplicationActive: @escaping () -> Bool = { UIApplication.shared.applicationState == .active })
     {
+        applicationActive = isApplicationActive
         self.coordinator = coordinator
         store = AppStore(persistence: persistence, activityCoordinator: coordinator,
                          widgetSnapshotStore: widgetSnapshotStore, feedingReminders: feedingReminders)
+        store.activeTimersDidChange = { [weak self] active in self?.activeTimersDidChange?(active) }
         store.allowsActivityStart = { [weak self] in
             guard let self, reminderStartsInFlight == 0 else { return false }
-            return actionsInFlight > 0 || UIApplication.shared.applicationState == .active
+            return actionsInFlight > 0 || applicationActive()
         }
         NotificationCenter.default.publisher(for: .NSPersistentStoreRemoteChange)
             .merge(with: NotificationCenter.default.publisher(for: .malyshSharingChanged))

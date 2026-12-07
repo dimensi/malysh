@@ -78,6 +78,14 @@ enum WatchAction: Codable, Equatable, Sendable {
         case .switchBreast, .finish: false
         }
     }
+
+    var startedTimerKind: EventKind? {
+        switch self {
+        case .startBreast: .breast
+        case .startSleep: .sleep
+        default: nil
+        }
+    }
 }
 
 /// Compare only the fields that determine a timer transition, independent of edit attribution.

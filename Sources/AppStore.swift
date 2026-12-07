@@ -40,6 +40,7 @@ final class AppStore {
     @ObservationIgnored private var widgetSnapshotBatchDepth = 0
     @ObservationIgnored private var widgetSnapshotRefreshPending = false
     @ObservationIgnored var watchSnapshotDidChange: (() -> Void)?
+    @ObservationIgnored var activeTimersDidChange: ((Set<UUID>) -> Void)?
     var allowsActivityStart: () -> Bool = { false }
     private var loading = false
     var babies: [Baby] = []
@@ -952,6 +953,7 @@ final class AppStore {
             photoGallery.revision += 1
             Task { await photoGallery.saveReceivedIfEnabled() }
         }
+        activeTimersDidChange?(Set(activeEvents.keys))
         outputCoordinator.schedule { [weak self] in self?.publishOutputs() }
     }
 

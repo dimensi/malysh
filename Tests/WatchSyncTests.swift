@@ -352,6 +352,120 @@ final class WatchSyncTests: XCTestCase {
         XCTAssertNil(receipt.snapshot.diaries.first(where: { $0.id == babyID })?.active(.breast))
     }
 
+    // AW/L: ActivityKit refuses a new Live Activity from a WatchConnectivity background
+    // delivery. The timer must persist, the fallback must explain the deferred card, and
+    // the next foreground publish must allow the coordinator to start it.
+    func testBackgroundWatchStartDefersLiveActivityAndSchedulesFallback() async throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let persistence = Persistence(directory: directory.appending(path: "store"))
+        defer { closeStores(persistence) }
+        let coordinator = RecordingCareCoordinator()
+        var active = false
+        let runtime = CareActivityRuntime(
+            persistence: persistence,
+            coordinator: coordinator,
+            isApplicationActive: { active }
+        )
+        await runtime.ensureReady(checkCloudAccount: false)
+        try runtime.store.createFirstDiary(name: "Малыш", birthDate: nil)
+        let babyID = try XCTUnwrap(runtime.store.selectedID)
+        let fallback = RecordingWatchFallback()
+        let bridge = WatchPhoneBridge(
+            runtime: runtime,
+            sync: WatchPhoneSync(store: runtime.store, directory: directory.appending(path: "receipts")),
+            fallback: fallback,
+            liveActivitiesEnabled: { true },
+            hasActiveActivity: { _ in false },
+            session: nil
+        )
+        let start = Date().addingTimeInterval(-60)
+        let operation = WatchOperation(babyID: babyID, date: start, action: .startSleep)
+
+        let operationData = try JSONEncoder().encode(operation)
+        let reply = await bridge.handle(operation: operationData, refresh: false)
+        let receiptData = try XCTUnwrap(reply[WatchWire.receipt] as? Data)
+        let receipt = try JSONDecoder().decode(WatchReceipt.self, from: receiptData)
+        XCTAssertNil(receipt.rejection)
+        XCTAssertGreaterThan(coordinator.calls, 0)
+        XCTAssertTrue(coordinator.events.contains { $0.id == operation.eventID && $0.end == nil })
+        XCTAssertFalse(coordinator.allowStart)
+        XCTAssertEqual(fallback.started.map(\.eventID), [operation.eventID])
+        XCTAssertEqual(fallback.started.map(\.kind), [.sleep])
+        XCTAssertEqual(try runtime.store.persistence.events(babyID: babyID).map(\.id), [operation.eventID])
+
+        // The Watch can deliver the same operation through both transports; both receipts
+        // are valid and only one hint is scheduled.
+        let replayReply = await bridge.handle(operation: operationData, refresh: false)
+        let replayData = try XCTUnwrap(replayReply[WatchWire.receipt] as? Data)
+        XCTAssertNil(try JSONDecoder().decode(WatchReceipt.self, from: replayData).rejection)
+        XCTAssertEqual(fallback.started.count, 1)
+
+        active = true
+        runtime.store.publishOutputsNow()
+        XCTAssertTrue(coordinator.allowStart)
+        XCTAssertTrue(coordinator.events.contains { $0.id == operation.eventID && $0.end == nil })
+
+        let event = try XCTUnwrap(runtime.store.activeEvents[operation.eventID])
+        var changed = event
+        changed.start = event.start.addingTimeInterval(1)
+        let staleFinish = WatchOperation(babyID: babyID, eventID: operation.eventID, action: .finish(
+            expected: WatchTimerVersion(changed)
+        ))
+        let staleData = try JSONEncoder().encode(staleFinish)
+        let staleReply = await bridge.handle(operation: staleData, refresh: false)
+        let staleReceiptData = try XCTUnwrap(staleReply[WatchWire.receipt] as? Data)
+        let staleReceipt = try JSONDecoder().decode(WatchReceipt.self, from: staleReceiptData)
+        XCTAssertEqual(staleReceipt.rejection, .timerChanged)
+        XCTAssertTrue(fallback.stopped.isEmpty)
+
+        let finish = WatchOperation(babyID: babyID, eventID: operation.eventID, action: .finish(
+            expected: WatchTimerVersion(event)
+        ))
+        let finishData = try JSONEncoder().encode(finish)
+        _ = await bridge.handle(operation: finishData, refresh: false)
+        XCTAssertTrue(fallback.stopped.contains(operation.eventID))
+
+        // A finish rejected because the timer already ended clears the stale hint.
+        let lateFinish = WatchOperation(babyID: babyID, eventID: operation.eventID, action: .finish(
+            expected: WatchTimerVersion(event)
+        ))
+        let lateFinishData = try JSONEncoder().encode(lateFinish)
+        _ = await bridge.handle(operation: lateFinishData, refresh: false)
+        XCTAssertGreaterThanOrEqual(fallback.stopped.filter { $0 == operation.eventID }.count, 2)
+
+        // A late replay of the successful start must not resurrect the ended timer's hint.
+        let startsBeforeLateReplay = fallback.started.count
+        let lateReply = await bridge.handle(operation: operationData, refresh: false)
+        let lateData = try XCTUnwrap(lateReply[WatchWire.receipt] as? Data)
+        XCTAssertNil(try JSONDecoder().decode(WatchReceipt.self, from: lateData).rejection)
+        XCTAssertEqual(fallback.started.count, startsBeforeLateReplay)
+        XCTAssertGreaterThanOrEqual(fallback.stopped.filter { $0 == operation.eventID }.count, 3)
+
+        // A widget or Live Activity stop also runs through the runtime without a scene.
+        active = false
+        let breastStart = Date().addingTimeInterval(-60)
+        let breast = WatchOperation(babyID: babyID, date: breastStart, action: .startBreast(.left))
+        let breastData = try JSONEncoder().encode(breast)
+        _ = await bridge.handle(operation: breastData, refresh: false)
+        XCTAssertTrue(fallback.started.contains { $0.eventID == breast.eventID })
+        try await runtime.finish(eventID: breast.eventID, babyID: babyID)
+        XCTAssertTrue(fallback.stopped.contains(breast.eventID))
+
+        // A partner completion imported into the projection clears the hint too.
+        active = false
+        let remoteStart = Date().addingTimeInterval(-30)
+        let remoteOperation = WatchOperation(babyID: babyID, date: remoteStart, action: .startSleep)
+        let remoteData = try JSONEncoder().encode(remoteOperation)
+        _ = await bridge.handle(operation: remoteData, refresh: false)
+        XCTAssertTrue(fallback.started.contains { $0.eventID == remoteOperation.eventID })
+        var remote = try XCTUnwrap(runtime.store.activeEvents[remoteOperation.eventID])
+        remote.finish(at: Date())
+        try runtime.store.persistence.saveEvent(remote)
+        try await runtime.store.refresh()
+        XCTAssertTrue(fallback.stopped.contains(remoteOperation.eventID))
+    }
+
     private func insertCachedSharedDiary(in store: AppStore) async throws -> Baby {
         let persistence = store.persistence
         let shared = Baby(name: "Семейный")
@@ -387,5 +501,25 @@ final class WatchSyncTests: XCTestCase {
         let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         return url
+    }
+}
+
+@MainActor
+private final class RecordingWatchFallback: WatchTimerFallbackNotifying {
+    var started: [(eventID: UUID, kind: EventKind)] = []
+    var stopped: [UUID] = []
+
+    func timerStarted(eventID: UUID, kind: EventKind) async {
+        started.append((eventID, kind))
+    }
+
+    func timerStopped(eventID: UUID) {
+        stopped.append(eventID)
+    }
+
+    func retain(activeEventIDs: @escaping () -> Set<UUID>) {
+        for eventID in Set(started.map(\.eventID)).subtracting(activeEventIDs()) {
+            timerStopped(eventID: eventID)
+        }
     }
 }
