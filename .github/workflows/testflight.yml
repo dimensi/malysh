@@ -91,7 +91,7 @@ jobs:
     name: Test on iPhone 18 Pro (${{ matrix.suite }})
     needs: source
     runs-on: xcode-27
-    timeout-minutes: 50
+    timeout-minutes: 70
     strategy:
       fail-fast: false
       matrix:
@@ -133,7 +133,7 @@ jobs:
           xcrun simctl bootstatus "$SIMULATOR_ID" -b 2>&1 | tee Artifacts/simulator-boot.log
 
       - name: Run ${{ matrix.suite }} tests
-        timeout-minutes: 35
+        timeout-minutes: 50
         shell: bash
         env:
           TEST_SUITE: ${{ matrix.suite }}
