@@ -368,6 +368,8 @@ final class EventAuthorTests: XCTestCase {
         persistence.container.viewContext.reset()
         var expected = legacy
         expected.createdBy = author
+        XCTAssertEqual(AppStore.mergeBackfilledAuthors(written, into: [legacy.id: legacy]), [.event(expected)])
+        XCTAssertTrue(AppStore.mergeBackfilledAuthors(written, into: [legacy.id: alreadySigned]).isEmpty)
         XCTAssertEqual(try persistence.event(id: legacy.id, babyID: baby.id), expected)
         XCTAssertEqual(try payloadValue("futureField", eventID: legacy.id, persistence: persistence) as? String, "keep")
         XCTAssertNotNil(try payloadValue("createdBy", eventID: legacy.id, persistence: persistence))
