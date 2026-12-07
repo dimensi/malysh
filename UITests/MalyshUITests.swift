@@ -10,7 +10,7 @@ final class MalyshUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["--ui-testing"] + (reset ? ["--reset-data"] : []) + appearance
         app.launch()
-        XCTAssertTrue(app.buttons["action.feed"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["action.feed"].waitUntilExists(timeout: 10))
         return app
     }
 
@@ -26,28 +26,28 @@ final class MalyshUITests: XCTestCase {
         if id.hasPrefix("feed.") || id.hasPrefix("diaper.") {
             // A button-scoped query avoids an expensive whole-hierarchy scan.
             let action = app.buttons.matching(identifier: id).firstMatch
-            if action.waitForExistence(timeout: 2) {
+            if action.waitUntilExists(timeout: 2) {
                 action.tap()
                 return
             }
             guard let label else { XCTFail("Не найдена кнопка \(id)"); return }
             let sheetAction = app.sheets.buttons[label].firstMatch
-            if sheetAction.waitForExistence(timeout: 2) {
+            if sheetAction.waitUntilExists(timeout: 2) {
                 sheetAction.tap()
                 return
             }
             let fallback = app.buttons.matching(NSPredicate(format: "label == %@", label)).firstMatch
-            XCTAssertTrue(fallback.waitForExistence(timeout: 5))
+            XCTAssertTrue(fallback.waitUntilExists(timeout: 5))
             fallback.tap()
             return
         }
         let identified = app.buttons[id]
-        if identified.waitForExistence(timeout: 2) {
+        if identified.waitUntilExists(timeout: 2) {
             reveal(identified, in: app); identified.tap(); return
         }
         guard let label else { XCTFail("Не найдена кнопка \(id)"); return }
         let fallback = app.buttons[label]
-        XCTAssertTrue(fallback.waitForExistence(timeout: 5))
+        XCTAssertTrue(fallback.waitUntilExists(timeout: 5))
         fallback.tap()
     }
 
@@ -76,20 +76,20 @@ final class MalyshUITests: XCTestCase {
 
         // iPhone Duo exposes the tab strip as plain buttons without a tab bar container.
         let item = app.buttons[label].firstMatch
-        XCTAssertTrue(item.waitForExistence(timeout: 5), "Не найдена вкладка «\(label)»")
+        XCTAssertTrue(item.waitUntilExists(timeout: 5), "Не найдена вкладка «\(label)»")
         item.tap()
     }
 
     private func goBack(in app: XCUIApplication) {
         let barButton = app.navigationBars.buttons.firstMatch
-        if barButton.waitForExistence(timeout: 2) {
+        if barButton.waitUntilExists(timeout: 2) {
             barButton.tap()
             return
         }
 
         // iPhone Duo shows the system back button in the side gutter, not in the navigation bar.
         let back = app.buttons["BackButton"].firstMatch
-        XCTAssertTrue(back.waitForExistence(timeout: 5), "Не найдена кнопка «Назад»")
+        XCTAssertTrue(back.waitUntilExists(timeout: 5), "Не найдена кнопка «Назад»")
         back.tap()
     }
 
@@ -143,35 +143,31 @@ final class MalyshUITests: XCTestCase {
         let app = launch()
         tap(app, id: "action.diaper")
         tap(app, id: "diaper.wet", label: "Мокрый")
-        XCTAssertTrue(button(app, prefix: "event.").waitForExistence(timeout: 5))
+        XCTAssertTrue(button(app, prefix: "event.").waitUntilExists(timeout: 5))
         app.terminate()
         app.launchArguments = ["--ui-testing"]
         app.launch()
         let row = button(app, prefix: "event.")
-        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        XCTAssertTrue(row.waitUntilExists(timeout: 10))
         reveal(row, in: app)
         row.tap()
         let note = app.textFields["Заметка о событии"]
-        XCTAssertTrue(note.waitForExistence(timeout: 5))
+        XCTAssertTrue(note.waitUntilExists(timeout: 5))
         reveal(note, in: app)
         note.tap()
         note.typeText("Проверено")
         tap(app, id: "editor.save")
-        XCTAssertTrue(row.waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["Проверено"].waitForExistence(timeout: 5))
+        XCTAssertTrue(row.waitUntilExists(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Проверено"].waitUntilExists(timeout: 5))
         reveal(row, in: app)
         row.tap()
         let delete = app.buttons["editor.delete"]
         for _ in 0 ..< 5 where !delete.isHittable {
             app.swipeUp()
         }
-        XCTAssertTrue(delete.waitForExistence(timeout: 5))
+        XCTAssertTrue(delete.waitUntilExists(timeout: 5))
         delete.tap()
-        let absent = XCTNSPredicateExpectation(
-            predicate: NSPredicate(format: "exists == false"),
-            object: button(app, prefix: "event.")
-        )
-        XCTAssertEqual(XCTWaiter.wait(for: [absent], timeout: 5), .completed)
+        XCTAssertTrue(button(app, prefix: "event.").waitUntilGone(timeout: 5))
     }
 
     func testCareObservationsOptInInspectAndHide() throws {
@@ -180,7 +176,7 @@ final class MalyshUITests: XCTestCase {
         openTab(app, "Статистика")
         tap(app, id: "observations.settings")
         let enabled = app.switches["observations.enabled"]
-        XCTAssertTrue(enabled.waitForExistence(timeout: 5))
+        XCTAssertTrue(enabled.waitUntilExists(timeout: 5))
         let control = enabled.switches.firstMatch
         if control.exists {
             control.tap()
@@ -190,15 +186,15 @@ final class MalyshUITests: XCTestCase {
         XCTAssertEqual(enabled.value as? String, "1")
         tap(app, id: "observations.coverage.breast")
         let allFeedings = app.sheets.buttons["observations.coverage.all"].firstMatch
-        XCTAssertTrue(allFeedings.waitForExistence(timeout: 5))
+        XCTAssertTrue(allFeedings.waitUntilExists(timeout: 5))
         allFeedings.tap()
         goBack(in: app)
         tap(app, id: "observations.active.breast")
-        XCTAssertTrue(app.navigationBars["Наблюдение"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.navigationBars["Наблюдение"].waitUntilExists(timeout: 5))
         capture(app, name: "Подробности наблюдения · светлая тема")
         tap(app, id: "observations.events")
-        XCTAssertTrue(app.navigationBars["Записи кормлений"].waitForExistence(timeout: 5))
-        XCTAssertTrue(button(app, prefix: "event.").waitForExistence(timeout: 5))
+        XCTAssertTrue(app.navigationBars["Записи кормлений"].waitUntilExists(timeout: 5))
+        XCTAssertTrue(button(app, prefix: "event.").waitUntilExists(timeout: 5))
         XCTAssertTrue(button(app, prefix: "event.").label.contains("Грудь"))
         XCTAssertFalse(app.buttons.containing(NSPredicate(format: "label CONTAINS %@", "Бутылочка")).firstMatch.exists)
         capture(app, name: "Записи кормлений наблюдения")
@@ -207,20 +203,20 @@ final class MalyshUITests: XCTestCase {
         app.launchArguments = ["--ui-testing", "--dark-mode", "--large-text"]
         app.launch()
         tap(app, id: "observations.home")
-        XCTAssertTrue(app.navigationBars["Наблюдение"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.navigationBars["Наблюдение"].waitUntilExists(timeout: 5))
         capture(app, name: "Подробности наблюдения · тёмная тема и крупный текст")
         try app.open(XCTUnwrap(URL(string: "malysh://widget/today")))
-        XCTAssertTrue(app.navigationBars["Сегодня"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.navigationBars["Сегодня"].waitUntilExists(timeout: 5))
         tap(app, id: "observations.home")
         reveal(app.buttons["observations.missing.breast"], in: app)
         tap(app, id: "observations.missing.breast")
         tap(app, id: "observations.missing.toggle", label: "Отметить пропуски")
-        XCTAssertTrue(app.buttons["Вернуть день в сравнение"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Вернуть день в сравнение"].waitUntilExists(timeout: 5))
         tap(app, id: "observations.missing.toggle", label: "Вернуть день в сравнение")
         goBack(in: app)
         reveal(app.buttons["observations.hide"], in: app)
         tap(app, id: "observations.hide")
-        XCTAssertTrue(app.navigationBars["Сегодня"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.navigationBars["Сегодня"].waitUntilExists(timeout: 5))
         XCTAssertFalse(app.buttons["observations.home"].exists)
         openTab(app, "Статистика")
         XCTAssertFalse(app.buttons["observations.active.breast"].exists)
@@ -231,105 +227,105 @@ final class MalyshUITests: XCTestCase {
         tap(app, id: "action.feed")
         tap(app, id: "feed.left", label: "Левая грудь")
         let switchSide = button(app, prefix: "timer.switch.")
-        XCTAssertTrue(switchSide.waitForExistence(timeout: 5))
+        XCTAssertTrue(switchSide.waitUntilExists(timeout: 5))
         reveal(switchSide, in: app)
         switchSide.tap()
         let finishBreast = button(app, prefix: "timer.finish.")
-        XCTAssertTrue(finishBreast.waitForExistence(timeout: 5))
+        XCTAssertTrue(finishBreast.waitUntilExists(timeout: 5))
         reveal(finishBreast, in: app)
         finishBreast.tap()
-        XCTAssertTrue(app.staticTexts["Последнее кормление"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Последнее кормление"].waitUntilExists(timeout: 5))
 
         // U: manual breast entry edits whole minutes directly: fields prefill 10/0,
         // the typed value saves without touching the date picker.
         let manualAdd = app.descendants(matching: .any).matching(identifier: "manual.add").firstMatch
-        XCTAssertTrue(manualAdd.waitForExistence(timeout: 5))
+        XCTAssertTrue(manualAdd.waitUntilExists(timeout: 5))
         manualAdd.tap()
         let manualBreast = app.buttons["Грудь вручную"].firstMatch
-        XCTAssertTrue(manualBreast.waitForExistence(timeout: 5))
+        XCTAssertTrue(manualBreast.waitUntilExists(timeout: 5))
         manualBreast.tap()
         let leftMinutes = app.textFields["editor.breast.left"]
         let rightMinutes = app.textFields["editor.breast.right"]
-        XCTAssertTrue(leftMinutes.waitForExistence(timeout: 5))
-        XCTAssertTrue(rightMinutes.waitForExistence(timeout: 5))
+        XCTAssertTrue(leftMinutes.waitUntilExists(timeout: 5))
+        XCTAssertTrue(rightMinutes.waitUntilExists(timeout: 5))
         XCTAssertEqual(leftMinutes.value as? String, "10")
         XCTAssertEqual(rightMinutes.value as? String, "0")
         reveal(leftMinutes, in: app)
         replace(leftMinutes, with: "5")
         captureScreen(name: "Грудь — ввод минут кормления")
         tap(app, id: "editor.save")
-        XCTAssertTrue(app.staticTexts["Л 5 мин · П 0 мин"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Л 5 мин · П 0 мин"].waitUntilExists(timeout: 5))
 
         tap(app, id: "action.sleep")
-        XCTAssertTrue(button(app, prefix: "timer.finish.").waitForExistence(timeout: 5))
+        XCTAssertTrue(button(app, prefix: "timer.finish.").waitUntilExists(timeout: 5))
         app.terminate()
         app.launchArguments = ["--ui-testing"]
         app.launch()
         let finishSleep = button(app, prefix: "timer.finish.")
-        XCTAssertTrue(finishSleep.waitForExistence(timeout: 10))
+        XCTAssertTrue(finishSleep.waitUntilExists(timeout: 10))
         let sleepID = finishSleep.identifier.dropFirst("timer.finish.".count)
         let sleepRow = app.buttons["event.\(sleepID)"]
-        XCTAssertTrue(sleepRow.waitForExistence(timeout: 5))
+        XCTAssertTrue(sleepRow.waitUntilExists(timeout: 5))
         reveal(sleepRow, in: app)
         sleepRow.tap()
         XCTAssertTrue(finishSleep.isHittable)
         openTab(app, "История")
-        XCTAssertTrue(sleepRow.waitForExistence(timeout: 5))
+        XCTAssertTrue(sleepRow.waitUntilExists(timeout: 5))
         sleepRow.tap()
-        XCTAssertTrue(app.navigationBars["Сегодня"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.navigationBars["Сегодня"].waitUntilExists(timeout: 5))
         XCTAssertTrue(finishSleep.isHittable)
         finishSleep.tap()
         let savedSleep = app.descendants(matching: .any).matching(identifier: "today.sleep.saved").firstMatch
-        XCTAssertTrue(savedSleep.waitForExistence(timeout: 3))
-        XCTAssertTrue(app.staticTexts["После пробуждения"].waitForExistence(timeout: 5))
+        XCTAssertTrue(savedSleep.waitUntilExists(timeout: 3))
+        XCTAssertTrue(app.staticTexts["После пробуждения"].waitUntilExists(timeout: 5))
         let lastFeed = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Последнее кормление "))
         XCTAssertTrue(lastFeed.firstMatch.exists)
         capture(app, name: "Сегодня после завершения сна")
         openTab(app, "История")
-        XCTAssertTrue(sleepRow.waitForExistence(timeout: 5))
+        XCTAssertTrue(sleepRow.waitUntilExists(timeout: 5))
         capture(app, name: "История кормления и сна")
 
         openTab(app, "Сегодня")
         tap(app, id: "action.sleep")
         let nextFinishSleep = button(app, prefix: "timer.finish.")
-        XCTAssertTrue(nextFinishSleep.waitForExistence(timeout: 5))
+        XCTAssertTrue(nextFinishSleep.waitUntilExists(timeout: 5))
         let nextTimerIdentifier = nextFinishSleep.identifier
         XCTAssertNotEqual(nextTimerIdentifier, "timer.finish.\(sleepID)")
 
         openTab(app, "История")
-        XCTAssertTrue(sleepRow.waitForExistence(timeout: 5))
+        XCTAssertTrue(sleepRow.waitUntilExists(timeout: 5))
         reveal(sleepRow, in: app)
         sleepRow.tap()
         let note = app.textFields["Заметка о событии"]
-        XCTAssertTrue(note.waitForExistence(timeout: 5))
+        XCTAssertTrue(note.waitUntilExists(timeout: 5))
         reveal(note, in: app)
         note.tap()
         note.typeText("Дневной сон")
         scrollEditorFormBackToTop(app)
         tap(app, id: "editor.save")
-        XCTAssertTrue(app.staticTexts["Дневной сон"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Дневной сон"].waitUntilExists(timeout: 5))
         openTab(app, "Сегодня")
-        XCTAssertTrue(app.buttons[nextTimerIdentifier].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons[nextTimerIdentifier].waitUntilExists(timeout: 5))
 
         tap(app, id: "action.feed")
         tap(app, id: "feed.left", label: "Левая грудь")
-        XCTAssertTrue(button(app, prefix: "timer.switch.").waitForExistence(timeout: 5))
+        XCTAssertTrue(button(app, prefix: "timer.switch.").waitUntilExists(timeout: 5))
         if !app.buttons[nextTimerIdentifier].isHittable {
             app.scrollViews.firstMatch.swipeDown()
         }
         tap(app, id: nextTimerIdentifier)
-        XCTAssertTrue(savedSleep.waitForExistence(timeout: 3))
+        XCTAssertTrue(savedSleep.waitUntilExists(timeout: 3))
         XCTAssertTrue(button(app, prefix: "timer.switch.").exists)
 
         openTab(app, "Статистика")
-        XCTAssertTrue(app.navigationBars["Статистика"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.navigationBars["Статистика"].waitUntilExists(timeout: 5))
         capture(app, name: "Статистика кормления и сна")
         verifyStatisticsReturnToToday(in: app)
     }
 
     private func verifyStatisticsReturnToToday(in app: XCUIApplication) {
         let picker = app.datePickers["statistics.date"]
-        XCTAssertTrue(picker.waitForExistence(timeout: 5))
+        XCTAssertTrue(picker.waitUntilExists(timeout: 5))
         let todayButton = app.buttons["statistics.today"]
         XCTAssertFalse(todayButton.exists)
         guard let today = picker.buttons.firstMatch.value as? String else {
@@ -337,10 +333,10 @@ final class MalyshUITests: XCTestCase {
             return
         }
         chooseYesterday(in: picker, app: app, title: "Статистика")
-        XCTAssertTrue(todayButton.waitForExistence(timeout: 5))
+        XCTAssertTrue(todayButton.waitUntilExists(timeout: 5))
         XCTAssertNotEqual(picker.buttons.firstMatch.value as? String, today)
         todayButton.tap()
-        XCTAssertTrue(todayButton.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(todayButton.waitUntilGone(timeout: 5))
         XCTAssertEqual(picker.buttons.firstMatch.value as? String, today)
     }
 
@@ -359,11 +355,11 @@ final class MalyshUITests: XCTestCase {
         let calendarGrid = app.datePickers.containing(.button, identifier: "DatePicker.NextMonth")
             .firstMatch.collectionViews.firstMatch
         let previousDay = calendarGrid.buttons.containing(.staticText, identifier: dayNumber).firstMatch
-        XCTAssertTrue(previousDay.waitForExistence(timeout: 5))
+        XCTAssertTrue(previousDay.waitUntilExists(timeout: 5))
         previousDay.tap()
         if calendarGrid.exists {
             app.navigationBars[title].coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
-            XCTAssertTrue(calendarGrid.waitForNonExistence(timeout: 5))
+            XCTAssertTrue(calendarGrid.waitUntilGone(timeout: 5))
         }
     }
 
@@ -375,45 +371,43 @@ final class MalyshUITests: XCTestCase {
         let familyStatus = app.descendants(matching: .any).matching(identifier: "family.status").firstMatch
         let sharedDiaryLabel = app.staticTexts.matching(NSPredicate(format: "label == %@", "Общий дневник")).firstMatch
         tap(app, id: "settings.open")
-        XCTAssertTrue(familyStatus.waitForExistence(timeout: 5))
-        XCTAssertTrue(sharedDiaryLabel.waitForExistence(timeout: 5))
+        XCTAssertTrue(familyStatus.waitUntilExists(timeout: 5))
+        XCTAssertTrue(sharedDiaryLabel.waitUntilExists(timeout: 5))
         XCTAssertFalse(app.descendants(matching: .any).matching(identifier: "diary-picker").firstMatch.exists)
         let cleanup = app.buttons["family.cleanup"]
-        XCTAssertTrue(cleanup.waitForExistence(timeout: 5))
+        XCTAssertTrue(cleanup.waitUntilExists(timeout: 5))
         reveal(cleanup, in: app)
         cleanup.tap()
         let dialog = app.alerts["Удалить лишний «Малыш»?"].firstMatch
-        XCTAssertTrue(dialog.waitForExistence(timeout: 5))
+        XCTAssertTrue(dialog.waitUntilExists(timeout: 5))
         XCTAssertTrue(dialog.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "Записей для удаления: 1"))
-            .firstMatch.waitForExistence(timeout: 5))
+            .firstMatch.waitUntilExists(timeout: 5))
         capture(app, name: "Подтверждение удаления лишнего дневника")
         let cancel = dialog.buttons["Отмена"].firstMatch
-        XCTAssertTrue(cancel.waitForExistence(timeout: 5))
+        XCTAssertTrue(cancel.waitUntilExists(timeout: 5))
         cancel.tap()
-        let dismissed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: dialog)
-        XCTAssertEqual(XCTWaiter.wait(for: [dismissed], timeout: 5), .completed)
+        XCTAssertTrue(dialog.waitUntilGone(timeout: 5))
         XCTAssertTrue(cleanup.exists)
         reveal(cleanup, in: app)
         cleanup.tap()
         XCTAssertTrue(dialog.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "Записей для удаления: 1"))
-            .firstMatch.waitForExistence(timeout: 5))
+            .firstMatch.waitUntilExists(timeout: 5))
         let confirm = dialog.buttons["Удалить лишний «Малыш»"].firstMatch
-        XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+        XCTAssertTrue(confirm.waitUntilExists(timeout: 5))
         confirm.tap()
-        let removed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: cleanup)
-        XCTAssertEqual(XCTWaiter.wait(for: [removed], timeout: 5), .completed)
-        XCTAssertTrue(familyStatus.waitForExistence(timeout: 5))
-        XCTAssertTrue(sharedDiaryLabel.waitForExistence(timeout: 5))
+        XCTAssertTrue(cleanup.waitUntilGone(timeout: 5))
+        XCTAssertTrue(familyStatus.waitUntilExists(timeout: 5))
+        XCTAssertTrue(sharedDiaryLabel.waitUntilExists(timeout: 5))
         app.terminate()
         app.launchArguments = ["--ui-testing", "--family-fixture", "--light-mode"]
         app.launch()
-        XCTAssertTrue(app.buttons["settings.open"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["settings.open"].waitUntilExists(timeout: 10))
         let restoredEvents = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "event."))
             .allElementsBoundByIndex.map(\.label)
         XCTAssertEqual(restoredEvents.map(eventLabelWithoutAge), familyEvents.map(eventLabelWithoutAge))
         tap(app, id: "settings.open")
-        XCTAssertTrue(familyStatus.waitForExistence(timeout: 5))
-        XCTAssertTrue(sharedDiaryLabel.waitForExistence(timeout: 5))
+        XCTAssertTrue(familyStatus.waitUntilExists(timeout: 5))
+        XCTAssertTrue(sharedDiaryLabel.waitUntilExists(timeout: 5))
         XCTAssertFalse(app.buttons["family.cleanup"].exists)
         XCTAssertFalse(app.descendants(matching: .any).matching(identifier: "diary-picker").firstMatch.exists)
         capture(app, name: "Семья после удаления лишнего профиля")
@@ -424,28 +418,28 @@ final class MalyshUITests: XCTestCase {
         tap(app, id: "action.diaper")
         tap(app, id: "diaper.wet", label: "Мокрый")
         let event = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "event.")).firstMatch
-        XCTAssertTrue(event.waitForExistence(timeout: 5))
+        XCTAssertTrue(event.waitUntilExists(timeout: 5))
         tap(app, id: "settings.open")
         tap(app, id: "diary.manage")
         tap(app, id: "diary.reset")
         let alert = app.alerts["Начать заново?"].firstMatch
-        XCTAssertTrue(alert.waitForExistence(timeout: 5))
+        XCTAssertTrue(alert.waitUntilExists(timeout: 5))
         alert.buttons["Отмена"].firstMatch.tap()
         app.terminate()
         _ = launch(reset: false, appearance: ["--dark-mode", "--large-text"])
-        XCTAssertTrue(event.waitForExistence(timeout: 5))
+        XCTAssertTrue(event.waitUntilExists(timeout: 5))
 
         tap(app, id: "settings.open")
         tap(app, id: "diary.manage")
         tap(app, id: "diary.reset")
-        XCTAssertTrue(alert.waitForExistence(timeout: 5))
+        XCTAssertTrue(alert.waitUntilExists(timeout: 5))
         alert.buttons["diary.reset.confirm"].firstMatch.tap()
-        XCTAssertTrue(app.buttons["onboarding.create"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["onboarding.create"].waitUntilExists(timeout: 5))
         XCTAssertFalse(app.tabBars.firstMatch.exists)
         app.terminate()
         app.launchArguments = ["--ui-testing"]
         app.launch()
-        XCTAssertTrue(app.buttons["onboarding.create"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["onboarding.create"].waitUntilExists(timeout: 10))
         XCTAssertFalse(event.exists)
     }
 
@@ -456,7 +450,7 @@ final class MalyshUITests: XCTestCase {
 
         let toggle = app.switches["feeding-reminder.enabled"]
         revealReminderRow(toggle, in: app)
-        XCTAssertTrue(toggle.waitForExistence(timeout: 5))
+        XCTAssertTrue(toggle.waitUntilExists(timeout: 5))
         XCTAssertEqual(toggle.value as? String, "0")
         let control = toggle.switches.firstMatch
         if control.exists {
@@ -467,7 +461,7 @@ final class MalyshUITests: XCTestCase {
         XCTAssertEqual(toggle.value as? String, "1")
         let status = app.staticTexts["feeding-reminder.status"]
         revealReminderRow(status, in: app)
-        XCTAssertTrue(status.waitForExistence(timeout: 5))
+        XCTAssertTrue(status.waitUntilExists(timeout: 5))
         let firstFeeding = XCTNSPredicateExpectation(
             predicate: NSPredicate(format: "label == %@", "Напоминание появится после первого кормления."),
             object: status
@@ -475,17 +469,17 @@ final class MalyshUITests: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [firstFeeding], timeout: 5), .completed)
 
         let interval = app.descendants(matching: .any).matching(identifier: "feeding-reminder.interval").firstMatch
-        XCTAssertTrue(interval.waitForExistence(timeout: 5))
+        XCTAssertTrue(interval.waitUntilExists(timeout: 5))
         interval.tap()
         let custom = app.buttons["Свой интервал"].firstMatch
-        XCTAssertTrue(custom.waitForExistence(timeout: 5))
+        XCTAssertTrue(custom.waitUntilExists(timeout: 5))
         custom.tap()
         // FR: Wheel changes stay a draft until Done and reopen at the saved duration.
         let hours = app.pickerWheels["Часы"]
         let minutes = app.pickerWheels["Минуты"]
         revealReminderRow(minutes, in: app)
-        XCTAssertTrue(hours.waitForExistence(timeout: 5))
-        XCTAssertTrue(minutes.waitForExistence(timeout: 5))
+        XCTAssertTrue(hours.waitUntilExists(timeout: 5))
+        XCTAssertTrue(minutes.waitUntilExists(timeout: 5))
         XCTAssertEqual(hours.value as? String, "3 ч")
         XCTAssertEqual(minutes.value as? String, "0 мин")
         hours.adjust(toPickerWheelValue: "0 ч")
@@ -498,7 +492,7 @@ final class MalyshUITests: XCTestCase {
 
         let done = app.buttons["feeding-reminder.apply-interval"]
         revealReminderRow(done, in: app)
-        XCTAssertTrue(done.waitForExistence(timeout: 5))
+        XCTAssertTrue(done.waitUntilExists(timeout: 5))
         capture(app, name: "Напоминания — колёса интервала")
         done.tap()
         XCTAssertEqual(interval.value as? String, "2 часа 45 минут")
@@ -514,36 +508,36 @@ final class MalyshUITests: XCTestCase {
         // FR: a new bottle requires an explicitly entered volume: the empty field is focused
         // with the number pad already up, and only the typed value saves (no default 60).
         let volume = restored.textFields["editor.volume"]
-        XCTAssertTrue(volume.waitForExistence(timeout: 5))
-        XCTAssertTrue(restored.keyboards.firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(volume.waitUntilExists(timeout: 5))
+        XCTAssertTrue(restored.keyboards.firstMatch.waitUntilExists(timeout: 5))
         volume.typeText("30")
         captureScreen(name: "Бутылочка — ввод объёма, тёмная тема и крупный текст")
         tap(restored, id: "editor.save")
         let savedBottle = button(restored, prefix: "event.")
-        XCTAssertTrue(savedBottle.waitForExistence(timeout: 5))
+        XCTAssertTrue(savedBottle.waitUntilExists(timeout: 5))
         XCTAssertTrue(savedBottle.label.contains("30 мл"))
         tap(restored, id: "settings.open")
         revealReminderRow(toggle, in: restored)
 
         XCTAssertEqual(toggle.value as? String, "1")
         revealReminderRow(interval, in: restored)
-        XCTAssertTrue(interval.waitForExistence(timeout: 5))
+        XCTAssertTrue(interval.waitUntilExists(timeout: 5))
         XCTAssertEqual(interval.value as? String, "2 часа 45 минут")
         XCTAssertFalse(minutes.exists)
         interval.tap()
-        XCTAssertTrue(custom.waitForExistence(timeout: 5))
+        XCTAssertTrue(custom.waitUntilExists(timeout: 5))
         custom.tap()
         revealReminderRow(minutes, in: restored)
         XCTAssertEqual(hours.value as? String, "2 ч")
         XCTAssertEqual(minutes.value as? String, "45 мин")
         revealReminderRow(done, in: restored)
-        XCTAssertTrue(done.waitForExistence(timeout: 5))
+        XCTAssertTrue(done.waitUntilExists(timeout: 5))
         capture(restored, name: "Напоминания — колёса после перезапуска")
         done.tap()
 
         interval.tap()
         let preset = restored.buttons["4 часа"].firstMatch
-        XCTAssertTrue(preset.waitForExistence(timeout: 5))
+        XCTAssertTrue(preset.waitUntilExists(timeout: 5))
         preset.tap()
         XCTAssertEqual(interval.value as? String, "4 часа")
         XCTAssertFalse(minutes.exists)
@@ -573,29 +567,29 @@ final class MalyshUITests: XCTestCase {
                 forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.95))
             )
         }
-        XCTAssertTrue(settings.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(settings.waitUntilGone(timeout: 5))
         openTab(app, "История")
         let bottle = button(app, prefix: "event.")
-        XCTAssertTrue(bottle.waitForExistence(timeout: 5))
+        XCTAssertTrue(bottle.waitUntilExists(timeout: 5))
         bottle.tap()
         // U: an existing bottle prefills the stored volume without autofocus.
         let volume = app.textFields["editor.volume"]
-        XCTAssertTrue(volume.waitForExistence(timeout: 5))
+        XCTAssertTrue(volume.waitUntilExists(timeout: 5))
         XCTAssertEqual(volume.value as? String, "30")
         let start = app.datePickers["editor.start"]
-        XCTAssertTrue(start.waitForExistence(timeout: 5))
+        XCTAssertTrue(start.waitUntilExists(timeout: 5))
         chooseYesterday(in: start, app: app, title: "Бутылочка")
         scrollEditorFormBackToTop(app)
         tap(app, id: "editor.save")
 
         openTab(app, "Сегодня")
         let reminder = app.buttons["today.reminder.feed"]
-        XCTAssertTrue(reminder.waitForExistence(timeout: 5))
+        XCTAssertTrue(reminder.waitUntilExists(timeout: 5))
         reveal(reminder, in: app)
         capture(app, name: "Напоминание на «Сегодня» с крупным текстом")
         reminder.tap()
         tap(app, id: "feed.left", label: "Левая грудь")
-        XCTAssertTrue(button(app, prefix: "timer.switch.").waitForExistence(timeout: 5))
+        XCTAssertTrue(button(app, prefix: "timer.switch.").waitUntilExists(timeout: 5))
         XCTAssertFalse(reminder.exists)
     }
 
@@ -605,27 +599,27 @@ final class MalyshUITests: XCTestCase {
         tap(app, id: "feed.bottle", label: "Бутылочка")
         // FR: an empty volume blocks saving with a visible alert, and the draft survives it.
         let volume = app.textFields["editor.volume"]
-        XCTAssertTrue(volume.waitForExistence(timeout: 5))
-        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(volume.waitUntilExists(timeout: 5))
+        XCTAssertTrue(app.keyboards.firstMatch.waitUntilExists(timeout: 5))
         tap(app, id: "editor.save")
         let alert = app.alerts["Не удалось выполнить действие"]
-        XCTAssertTrue(alert.waitForExistence(timeout: 5))
+        XCTAssertTrue(alert.waitUntilExists(timeout: 5))
         XCTAssertTrue(alert.staticTexts.containing(NSPredicate(
             format: "label BEGINSWITH %@",
             "Объём должен быть от 1 до 2000 мл."
         ))
-        .firstMatch.waitForExistence(timeout: 5))
+        .firstMatch.waitUntilExists(timeout: 5))
         alert.buttons["Понятно"].tap()
         volume.tap()
         volume.typeText("30")
         captureScreen(name: "Бутылочка — ввод объёма, светлая тема")
         tap(app, id: "editor.save")
-        XCTAssertTrue(button(app, prefix: "event.").waitForExistence(timeout: 5))
+        XCTAssertTrue(button(app, prefix: "event.").waitUntilExists(timeout: 5))
         tap(app, id: "settings.open")
 
         let toggle = app.switches["feeding-reminder.enabled"]
         revealReminderRow(toggle, in: app)
-        XCTAssertTrue(toggle.waitForExistence(timeout: 5))
+        XCTAssertTrue(toggle.waitUntilExists(timeout: 5))
         let control = toggle.switches.firstMatch
         if control.exists {
             control.tap()
@@ -635,7 +629,7 @@ final class MalyshUITests: XCTestCase {
 
         let settings = app.buttons["feeding-reminder.notification-settings"]
         revealReminderRow(settings, in: app)
-        XCTAssertTrue(settings.waitForExistence(timeout: 5))
+        XCTAssertTrue(settings.waitUntilExists(timeout: 5))
         let channel = app.staticTexts["feeding-reminder.channel"]
         revealReminderRow(channel, in: app)
         let liveActivity = XCTNSPredicateExpectation(
@@ -645,7 +639,7 @@ final class MalyshUITests: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [liveActivity], timeout: 5), .completed)
         let permission = app.staticTexts["feeding-reminder.notification-status"]
         revealReminderRow(permission, in: app)
-        XCTAssertTrue(permission.waitForExistence(timeout: 5))
+        XCTAssertTrue(permission.waitUntilExists(timeout: 5))
         XCTAssertEqual(permission.label, "Резервные уведомления выключены в настройках iPhone.")
         capture(app, name: "Напоминания — уведомления запрещены")
     }
@@ -664,17 +658,17 @@ final class MalyshUITests: XCTestCase {
         tap(app, id: "action.diaper")
         tap(app, id: "diaper.wet", label: "Мокрый")
         let savedEvent = button(app, prefix: "event.")
-        XCTAssertTrue(savedEvent.waitForExistence(timeout: 5))
+        XCTAssertTrue(savedEvent.waitUntilExists(timeout: 5))
         let eventID = savedEvent.identifier
         tap(app, id: "action.sleep")
         let activeTimer = button(app, prefix: "timer.finish.")
-        XCTAssertTrue(activeTimer.waitForExistence(timeout: 5))
+        XCTAssertTrue(activeTimer.waitUntilExists(timeout: 5))
         let timerID = activeTimer.identifier
 
         tap(app, id: "settings.open")
         let toggle = app.switches["cloud-toggle"]
         reveal(toggle, in: app)
-        XCTAssertTrue(toggle.waitForExistence(timeout: 5))
+        XCTAssertTrue(toggle.waitUntilExists(timeout: 5))
         let localStatus = app.staticTexts["Записи сохраняются на этом iPhone"]
         let cloudStatus = app.staticTexts["Войдите в iCloud в настройках iPhone."]
         for enabled in [true, false, true] {
@@ -687,7 +681,7 @@ final class MalyshUITests: XCTestCase {
                 toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
             }
             XCTAssertEqual(toggle.value as? String, enabled ? "1" : "0")
-            XCTAssertTrue((enabled ? cloudStatus : localStatus).waitForExistence(timeout: 5))
+            XCTAssertTrue((enabled ? cloudStatus : localStatus).waitUntilExists(timeout: 5))
             XCTAssertTrue(app.navigationBars["Настройки"].exists)
         }
 
@@ -695,7 +689,7 @@ final class MalyshUITests: XCTestCase {
         settings.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)).press(
             forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.95))
         )
-        XCTAssertTrue(app.buttons[timerID].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons[timerID].waitUntilExists(timeout: 5))
         XCTAssertTrue(app.buttons[eventID].exists)
     }
 
@@ -703,7 +697,7 @@ final class MalyshUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["--ui-testing", "--test-onboarding", "--reset-data", "--light-mode"]
         app.launch()
-        XCTAssertTrue(app.buttons["onboarding.create"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["onboarding.create"].waitUntilExists(timeout: 10))
         capture(app, name: "onboarding-welcome")
         tap(app, id: "onboarding.join")
         capture(app, name: "onboarding-family")
@@ -712,17 +706,17 @@ final class MalyshUITests: XCTestCase {
         app.terminate()
         app.launchArguments = ["--ui-testing", "--test-onboarding", "--light-mode", "--large-text"]
         app.launch()
-        XCTAssertTrue(app.buttons["onboarding.create"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["onboarding.create"].waitUntilExists(timeout: 10))
         capture(app, name: "onboarding-welcome-large-text")
         tap(app, id: "onboarding.restore")
-        XCTAssertTrue(app.staticTexts["Войдите в iCloud в настройках iPhone."].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Войдите в iCloud в настройках iPhone."].waitUntilExists(timeout: 5))
         tap(app, id: "onboarding.restore.local")
         tap(app, id: "onboarding.join")
         tap(app, id: "onboarding.join.create")
         XCTAssertFalse(app.datePickers["onboarding.birthday"].exists)
         capture(app, name: "onboarding-create-before-birth")
         tap(app, id: "onboarding.save")
-        XCTAssertTrue(app.buttons["action.feed"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["action.feed"].waitUntilExists(timeout: 10))
         XCTAssertTrue(app.staticTexts["Ведите дневник вместе"].exists)
         tap(app, id: "onboarding.invite.later")
         XCTAssertFalse(app.staticTexts["Ведите дневник вместе"].exists)
@@ -735,26 +729,26 @@ final class MalyshUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["--ui-testing", "--test-onboarding", "--reset-data", "--dark-mode"]
         app.launch()
-        XCTAssertTrue(app.buttons["onboarding.create"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["onboarding.create"].waitUntilExists(timeout: 10))
         capture(app, name: "onboarding-welcome-dark")
         tap(app, id: "onboarding.create")
         let born = app.switches["onboarding.born"]
-        XCTAssertTrue(born.waitForExistence(timeout: 5))
+        XCTAssertTrue(born.waitUntilExists(timeout: 5))
         born.tap()
-        XCTAssertTrue(app.datePickers["onboarding.birthday"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.datePickers["onboarding.birthday"].waitUntilExists(timeout: 5))
         capture(app, name: "onboarding-create-birthday-dark")
         let name = app.textFields["onboarding.name"]
         name.tap()
         capture(app, name: "onboarding-name-focused-dark")
         name.typeText("Nika\n")
         tap(app, id: "onboarding.save")
-        XCTAssertTrue(app.buttons["child.profile.open"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["child.profile.open"].waitUntilExists(timeout: 10))
         XCTAssertTrue(app.staticTexts["Ведите дневник вместе"].exists)
         tap(app, id: "onboarding.invite.later")
         tap(app, id: "child.profile.open")
-        XCTAssertTrue(app.staticTexts["child.profile.age"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["child.profile.age"].waitUntilExists(timeout: 5))
         XCTAssertEqual(app.staticTexts["child.profile.name"].label, "Nika")
         tap(app, id: "child.profile.edit")
-        XCTAssertTrue(app.textFields["child.editor.birth.weight"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.textFields["child.editor.birth.weight"].waitUntilExists(timeout: 5))
     }
 }

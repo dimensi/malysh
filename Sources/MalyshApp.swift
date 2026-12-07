@@ -76,6 +76,9 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         center.delegate = self
         SystemFeedingReminderScheduler.registerCategories()
         let arguments = ProcessInfo.processInfo.arguments
+        if arguments.contains("--ui-testing") {
+            UIView.setAnimationsEnabled(false)
+        }
         if !arguments.contains("--ui-testing"), !arguments.contains("--initialize-cloudkit-schema") {
             let runtime = CareActivityRuntime.shared
             if runtime.store.cloudRequested {

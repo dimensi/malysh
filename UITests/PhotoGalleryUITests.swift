@@ -10,7 +10,7 @@ final class PhotoGalleryUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["--ui-testing", "--reset-data"] + extra
         app.launch()
-        XCTAssertTrue(app.buttons["photo.gallery.open"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["photo.gallery.open"].waitUntilExists(timeout: 10))
         return app
     }
 
@@ -21,7 +21,7 @@ final class PhotoGalleryUITests: XCTestCase {
     private func action(_ identifier: String, app: XCUIApplication) {
         app.buttons["photo.actions"].tap()
         let button = app.buttons[identifier]
-        XCTAssertTrue(button.waitForExistence(timeout: 3))
+        XCTAssertTrue(button.waitUntilExists(timeout: 3))
         button.tap()
     }
 
@@ -45,11 +45,11 @@ final class PhotoGalleryUITests: XCTestCase {
         app.terminate()
         app.launchArguments = ["--ui-testing"]
         app.launch()
-        XCTAssertTrue(avatar.waitForExistence(timeout: 10))
+        XCTAssertTrue(avatar.waitUntilExists(timeout: 10))
         XCTAssertEqual(avatar.value as? String, olderPinnedValue)
         app.tabBars.buttons["Малыш"].tap()
         let profileAvatar = app.buttons["child.profile.avatar"]
-        XCTAssertTrue(profileAvatar.waitForExistence(timeout: 5))
+        XCTAssertTrue(profileAvatar.waitUntilExists(timeout: 5))
         XCTAssertEqual(profileAvatar.value as? String, olderPinnedValue)
         app.tabBars.buttons["Сегодня"].tap()
         avatar.tap()
@@ -61,7 +61,7 @@ final class PhotoGalleryUITests: XCTestCase {
         avatar.tap()
         app.buttons["photo.grid.\(newID)"].tap()
         action("photo.delete", app: app)
-        XCTAssertTrue(app.descendants(matching: .any)["photo.empty"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.descendants(matching: .any)["photo.empty"].waitUntilExists(timeout: 5))
         app.buttons["photo.gallery.close"].tap()
         XCTAssertEqual(avatar.value as? String, "Фотографий пока нет")
     }
@@ -76,25 +76,24 @@ final class PhotoGalleryUITests: XCTestCase {
         XCTAssertTrue(album.isHittable)
         XCTAssertTrue(album.label.contains("Количество фото: 2"))
         album.tap()
-        XCTAssertTrue(app.navigationBars["Фотографии малыша"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.navigationBars["Фотографии малыша"].waitUntilExists(timeout: 5))
         XCTAssertFalse(app.buttons["photo.gallery.close"].exists)
         let newID = "00000000-0000-0000-0000-000000000002"
         let oldID = "00000000-0000-0000-0000-000000000001"
         app.buttons["photo.grid.\(newID)"].tap()
-        XCTAssertTrue(app.images["photo.full.\(newID)"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.images["photo.full.\(newID)"].waitUntilExists(timeout: 5))
         app.swipeLeft()
         let olderImage = app.images["photo.full.\(oldID)"]
-        let visible = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hittable == true"), object: olderImage)
-        XCTAssertEqual(XCTWaiter.wait(for: [visible], timeout: 5), .completed)
+        XCTAssertTrue(olderImage.waitUntilHittable(timeout: 5))
         action("photo.share", app: app)
-        XCTAssertTrue(app.otherElements["ActivityListView"].waitForExistence(timeout: 5)
+        XCTAssertTrue(app.otherElements["ActivityListView"].waitUntilExists(timeout: 5)
             || app.buttons["Copy"].exists || app.buttons["Скопировать"].exists)
         app.swipeDown()
-        XCTAssertTrue(app.buttons["photo.actions"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["photo.actions"].waitUntilExists(timeout: 5))
         try app.open(XCTUnwrap(URL(string: "malysh://widget/diaper")))
-        XCTAssertTrue(app.navigationBars["Сегодня"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.navigationBars["Сегодня"].waitUntilExists(timeout: 8))
         XCTAssertFalse(app.buttons["photo.viewer.close"].exists)
-        XCTAssertTrue(app.sheets["Подгузник"].buttons["Мокрый"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.sheets["Подгузник"].buttons["Мокрый"].waitUntilExists(timeout: 5))
     }
 
     func testUndatedImportRequiresChoiceAndSkipDoesNotCreatePhoto() throws {
@@ -102,15 +101,15 @@ final class PhotoGalleryUITests: XCTestCase {
         func startImport() {
             app.buttons["photo.add"].tap()
             let source = app.buttons.matching(identifier: "photo.source.library").firstMatch
-            XCTAssertTrue(source.waitForExistence(timeout: 5))
+            XCTAssertTrue(source.waitUntilExists(timeout: 5))
             source.tap()
-            XCTAssertTrue(app.navigationBars["Указать дату съёмки"].waitForExistence(timeout: 5))
+            XCTAssertTrue(app.navigationBars["Указать дату съёмки"].waitUntilExists(timeout: 5))
             XCTAssertTrue(app.datePickers["photo.import.date"].exists)
         }
         startImport()
         app.buttons["photo.import.skip"].tap()
         app.buttons["photo.gallery.open"].tap()
-        XCTAssertTrue(app.descendants(matching: .any)["photo.empty"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.descendants(matching: .any)["photo.empty"].waitUntilExists(timeout: 5))
         app.buttons["photo.gallery.close"].tap()
         startImport()
         app.buttons["photo.import.today"].tap()
@@ -120,7 +119,7 @@ final class PhotoGalleryUITests: XCTestCase {
         )
         XCTAssertEqual(XCTWaiter.wait(for: [saved], timeout: 8), .completed)
         avatar.tap()
-        XCTAssertTrue(firstPhoto(app).waitForExistence(timeout: 5))
+        XCTAssertTrue(firstPhoto(app).waitUntilExists(timeout: 5))
         XCTAssertEqual(app.staticTexts.matching(identifier: "photo.date.group").count, 1)
         let group = app.staticTexts.matching(identifier: "photo.date.group").firstMatch
         let numbers = group.label.split(whereSeparator: { !$0.isNumber }).compactMap { Int($0) }
@@ -151,7 +150,7 @@ final class PhotoGalleryUITests: XCTestCase {
                     XCTAssertTrue(album.isHittable)
                     album.tap()
                     let toolbar = app.navigationBars["Фотографии малыша"]
-                    XCTAssertTrue(toolbar.waitForExistence(timeout: 5))
+                    XCTAssertTrue(toolbar.waitUntilExists(timeout: 5))
                     XCTAssertTrue(toolbar.buttons["photo.source.camera"].isHittable)
                 } else {
                     let addPhoto = app.buttons["photo.add"]
@@ -164,22 +163,18 @@ final class PhotoGalleryUITests: XCTestCase {
                     addPhoto.tap()
                 }
                 let source = app.buttons.matching(identifier: "photo.source.library").firstMatch
-                XCTAssertTrue(source.waitForExistence(timeout: 5))
+                XCTAssertTrue(source.waitUntilExists(timeout: 5))
                 source.tap()
                 let dateSheet = app.navigationBars["Указать дату съёмки"]
-                XCTAssertTrue(dateSheet.waitForExistence(timeout: 5))
+                XCTAssertTrue(dateSheet.waitUntilExists(timeout: 5))
                 app.launchArguments = ["--ui-testing"] + fixtures
                 try app.open(url)
-                let dismissed = XCTNSPredicateExpectation(
-                    predicate: NSPredicate(format: "exists == false"),
-                    object: dateSheet
-                )
-                XCTAssertEqual(XCTWaiter.wait(for: [dismissed], timeout: 8), .completed)
+                XCTAssertTrue(dateSheet.waitUntilGone(timeout: 8))
                 let avatar = app.buttons["photo.gallery.open"]
-                XCTAssertTrue(avatar.waitForExistence(timeout: 5))
+                XCTAssertTrue(avatar.waitUntilExists(timeout: 5))
                 XCTAssertTrue(avatar.isHittable)
                 avatar.tap()
-                XCTAssertTrue(app.descendants(matching: .any)["photo.empty"].waitForExistence(timeout: 5))
+                XCTAssertTrue(app.descendants(matching: .any)["photo.empty"].waitUntilExists(timeout: 5))
                 XCTAssertFalse(dateSheet.exists)
             }
         }
