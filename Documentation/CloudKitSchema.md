@@ -45,6 +45,8 @@ bash Scripts/cloudkit-schema.sh check-development
 
 Workflow [CloudKit schema tooling](../.github/workflows/cloudkit-schema.yml) на pull request и push в `main` запускает офлайн-тесты и `check-model`, если изменились `Scripts/cloudkit*`, `Scripts/tests/**`, `Resources/Malysh.xcdatamodeld/**` или `CloudKit/**`. Еженедельно по расписанию (`0 6 * * 1`) отдельный job `drift` с `CLOUDKIT_MANAGEMENT_TOKEN` выполняет `check-development` и падает при расхождении живой Development со снимком; отчёт загружается artifact'ом. Для живого контейнера используйте GitHub Actions → CloudKit schema tooling → Run workflow: операция `prepare` выбрана по умолчанию, также доступны `check`, `check-development`, `import-development` и `verify-production`. Нужен repository secret `CLOUDKIT_MANAGEMENT_TOKEN`; PR-тесты его не получают. Все ручные операции выполняются последовательно и после успешных тестов.
 
+`prepare` — это путь обновления снимка после изменения модели, поэтому при ручном `workflow_dispatch` строгий `check-model` в job `test` пропускается: иначе новый снимок нельзя было бы подготовить, пока в репозитории лежит старый. По той же причине unit-тест реальной V6-модели скипается при `MALYSH_CLOUDKIT_ALLOW_STALE_SNAPSHOT=1`, который job выставляет только для `workflow_dispatch`. На pull request, push, schedule и в релизном `testflight.yml` модельный гейт остаётся обязательным. `import-development` по-прежнему выполняет собственный `check-model` и падает при расхождении модели и снимка.
+
 Зарегистрированный workflow можно запустить через CLI с выбранной веткой, содержащей workflow и нужную схему. Для текущей ветки:
 
 ```sh
@@ -63,7 +65,7 @@ gh workflow run cloudkit-schema.yml --ref dimensi/auto-cloudkit-deploy -f operat
 
 ## Если проверка не прошла
 
-- `check-model`: в отчёте указаны отсутствующий или лишний record type, отсутствующее или лишнее поле, несовпадение типа или нехватка опции индекса. Если изменилась модель, выполните DEBUG-подготовку Development, `prepare` через workflow, проверьте artifact и сохраните `snapshot/development.ckdb` в `CloudKit/development.ckdb`. Если снимок верен, исправьте модель.
+- `check-model`: в отчёте указаны отсутствующий или лишний record type, отсутствующее или лишнее поле, несовпадение типа или нехватка опции индекса. Если изменилась модель, выполните DEBUG-подготовку Development, `prepare` через workflow, проверьте artifact и сохраните `snapshot/development.ckdb` в `CloudKit/development.ckdb`. Ручной `workflow_dispatch` с `prepare` не блокируется старым снимком; строгий гейт действует на PR/push/schedule и в релизе. Если снимок верен, исправьте модель.
 - `check-development`: живая Development отличается от снимка. Экспортируйте её через `prepare`/`check`, просмотрите diff и либо закоммитьте новый проверенный снимок, либо примените версионируемый снимок через `import-development`.
 - `verify-production`: Production не совпадает со снимком. Разверните схему в CloudKit Console → Development → Deploy Schema Changes и повторите `verify-production`.
 

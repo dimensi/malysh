@@ -55,8 +55,11 @@ jobs:
       - name: Check shell syntax
         run: sh -n Scripts/cloudkit-schema.sh
       - name: Verify Core Data model against versioned snapshot
+        if: github.event_name != 'workflow_dispatch'
         run: python3 Scripts/cloudkit_schema.py check-model
       - name: Test schema compatibility and safe CLI behavior
+        env:
+          MALYSH_CLOUDKIT_ALLOW_STALE_SNAPSHOT: ${{ github.event_name == 'workflow_dispatch' && '1' || '' }}
         run: python3 -m unittest discover -s Scripts/tests -v
 
   manage:

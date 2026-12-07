@@ -1,6 +1,7 @@
 """Offline Core Data model / CKDB checks: never call CloudKit from tests."""
 import importlib.util
 import json
+import os
 from pathlib import Path
 import plistlib
 import re
@@ -134,6 +135,8 @@ class ModelCheckTests(unittest.TestCase):
 
 
 class RepositoryModelTests(unittest.TestCase):
+    @unittest.skipIf(os.environ.get("MALYSH_CLOUDKIT_ALLOW_STALE_SNAPSHOT") == "1",
+                     "manual workflow_dispatch prepare may use a snapshot older than the Core Data model")
     def test_versioned_v6_model_matches_snapshot(self):
         with tempfile.TemporaryDirectory() as temporary:
             report = Path(temporary) / "report.json"
