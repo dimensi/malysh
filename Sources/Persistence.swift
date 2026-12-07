@@ -27,8 +27,13 @@ final class Persistence {
     private let configureStoreDescription: ((NSPersistentStoreDescription) -> Void)?
     private let parentProfileCache: ParentProfileCache
     private let eventAuthorCache: EventAuthorCache
+    private let eventAuthorBackfillCache: EventAuthorBackfillCache
     private let currentUserIdentityCache: CurrentUserIdentityCache
     private(set) var currentUserRecordName: String?
+    /// Changes when the confirmed account or local identity cache is invalidated.
+    /// It lets an in-flight background author pass detect that its candidates no
+    /// longer belong to the current account.
+    private(set) var authorBackfillAccountToken = UUID()
     private var currentUserIdentityGeneration = UUID()
     private var currentUserIdentityTask: (token: UUID, task: Task<String?, Never>)?
     private var accountChangeObserver: AnyCancellable?
@@ -73,6 +78,7 @@ final class Persistence {
         model = modelURL.flatMap(NSManagedObjectModel.init(contentsOf:))
         parentProfileCache = ParentProfileCache(directory: self.directory, inMemory: inMemory)
         eventAuthorCache = EventAuthorCache(directory: self.directory, inMemory: inMemory)
+        eventAuthorBackfillCache = EventAuthorBackfillCache(directory: self.directory, inMemory: inMemory)
         currentUserIdentityCache = CurrentUserIdentityCache(directory: self.directory, inMemory: inMemory)
         // Load synchronously so a relaunch restores the identity before any UI read.
         currentUserRecordName = try? currentUserIdentityCache.recordName()
@@ -328,6 +334,30 @@ final class Persistence {
         try eventAuthorCache.clear()
     }
 
+    func authorBackfillAttempts() -> [UUID: EventAuthorBackfillAttempt] {
+        eventAuthorBackfillCache.attempts()
+    }
+
+    func rememberAuthorBackfillAttempts(_ attempts: [EventAuthorBackfillAttempt]) {
+        try? eventAuthorBackfillCache.remember(attempts)
+    }
+
+    func removeAuthorBackfillAttempts(eventIDs: Set<UUID>) {
+        try? eventAuthorBackfillCache.remove(eventIDs: eventIDs)
+    }
+
+    func retainAuthorBackfillAttempts(babyIDs: Set<UUID>) {
+        try? eventAuthorBackfillCache.retain(babyIDs: babyIDs)
+    }
+
+    func clearAuthorBackfillCache() {
+        try? eventAuthorBackfillCache.clear()
+    }
+
+    func removeAuthorBackfillMissingOrigins() {
+        try? eventAuthorBackfillCache.removeMissingOrigins()
+    }
+
     /// Resolves the current user's CloudKit record name. With `force` the cached
     /// identity is re-verified against CloudKit; a failed check keeps the last
     /// confirmed value instead of erasing it. Concurrent callers share one fetch.
@@ -377,9 +407,16 @@ final class Persistence {
 
     /// Internal: seeds a confirmed identity from tests or after a successful fetch.
     func rememberCurrentUserRecordName(_ recordName: String) {
-        guard FamilyMember.stableRecordName(recordName) != nil else { return }
-        currentUserRecordName = recordName
-        try? currentUserIdentityCache.remember(recordName)
+        guard let stable = FamilyMember.stableRecordName(recordName) else { return }
+        if currentUserRecordName != stable {
+            // A different confirmed account must not reuse the previous account's
+            // participant cache or unresolved legacy-author outcomes.
+            try? eventAuthorCache.clear()
+            clearAuthorBackfillCache()
+            authorBackfillAccountToken = UUID()
+        }
+        currentUserRecordName = stable
+        try? currentUserIdentityCache.remember(stable)
     }
 
     func clearCurrentUserIdentity() {
@@ -390,6 +427,8 @@ final class Persistence {
         currentUserIdentityTask = nil
         currentUserRecordName = nil
         try? currentUserIdentityCache.clear()
+        clearAuthorBackfillCache()
+        authorBackfillAccountToken = UUID()
     }
 
     func events(babyID: UUID) throws -> [CareEvent] {
@@ -628,6 +667,7 @@ final class Persistence {
             try object.setValue(JSONEncoder().encode(event), forKey: "payload")
             object.setValue(baby, forKey: "baby")
         }
+        try? eventAuthorBackfillCache.remove(eventIDs: [event.id])
     }
 
     func deleteBabyAndEvents(ids: Set<UUID>) throws {
@@ -658,6 +698,7 @@ final class Persistence {
         }
         try parentProfileCache.forget(babyIDs: ids)
         try? eventAuthorCache.forget(babyIDs: ids)
+        try? eventAuthorBackfillCache.forget(babyIDs: ids)
     }
 
     func isInvitedDiary(id: UUID) -> Bool {
@@ -725,6 +766,7 @@ final class Persistence {
     private func forgetDiaryCaches(ids: Set<UUID>) {
         try? parentProfileCache.forget(babyIDs: ids)
         try? eventAuthorCache.forget(babyIDs: ids)
+        try? eventAuthorBackfillCache.forget(babyIDs: ids)
     }
 
     func deleteEvent(id: UUID) throws {
@@ -733,6 +775,7 @@ final class Persistence {
                 container.viewContext.delete(object)
             }
         }
+        try? eventAuthorBackfillCache.remove(eventIDs: [id])
     }
 
     func babyObject(id: UUID) throws -> NSManagedObject? {

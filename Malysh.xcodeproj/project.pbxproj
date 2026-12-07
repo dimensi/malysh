@@ -59,6 +59,7 @@
 		5AA41CD247C9B1BE457ED211 /* CareLiveActivityWidget.swift in Sources */ = {isa = PBXBuildFile; fileRef = 476759839648658E6C4E8EDD /* CareLiveActivityWidget.swift */; };
 		5EF90387E386D7A3E1BECAF5 /* CareActivityRuntime.swift in Sources */ = {isa = PBXBuildFile; fileRef = EC026ED73F1E5888713E7176 /* CareActivityRuntime.swift */; };
 		66869BFB70B620C65B559020 /* CareObservationsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0420DFD3BEE59C5453C34E2D /* CareObservationsTests.swift */; };
+		668C9EA5ADF07F3D83728C4B /* EventAuthorBackfill.swift in Sources */ = {isa = PBXBuildFile; fileRef = 43A0AAA277A2448E7D43E785 /* EventAuthorBackfill.swift */; };
 		6B55CD9DFB2C58A44771BADA /* DesignSystem.swift in Sources */ = {isa = PBXBuildFile; fileRef = BEE7445CB125A24CB62679A8 /* DesignSystem.swift */; };
 		7025B0FDC1D339B34AC1BCA1 /* WidgetSnapshotStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 17EE10751315B4204C1A49AB /* WidgetSnapshotStore.swift */; };
 		725BE3FEDE5D01142937F629 /* DiaryReader.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0CBAF8D381E2EF3E3D0F7E1D /* DiaryReader.swift */; };
@@ -316,6 +317,7 @@
 		3EC1589C84F4006C41A0DDA4 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		3F01C5A3A8B248AEB4D70733 /* MalyshWatch-Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = "MalyshWatch-Info.plist"; sourceTree = "<group>"; };
 		4210B00AFA4D4AF6758D41C2 /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
+		43A0AAA277A2448E7D43E785 /* EventAuthorBackfill.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EventAuthorBackfill.swift; sourceTree = "<group>"; };
 		44026B67344D5F0A1525B89F /* MalyshWatchWidgets.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = MalyshWatchWidgets.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		44DC826FECF34A61D2341DF2 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
 		464A0EA584BC2C6471469377 /* MalyshUITests-Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = "MalyshUITests-Info.plist"; sourceTree = "<group>"; };
@@ -636,6 +638,7 @@
 				0CBAF8D381E2EF3E3D0F7E1D /* DiaryReader.swift */,
 				9A4F9D817C68BDF127D819AC /* DiaryRootView.swift */,
 				DCC1BA4C1A6CEDCDDD0897BD /* Domain.swift */,
+				43A0AAA277A2448E7D43E785 /* EventAuthorBackfill.swift */,
 				52397D5545338436E2A4363B /* EventAuthorCache.swift */,
 				176C0FBBFDC7B5DE4E465E08 /* EventEditor.swift */,
 				52CAB8CBA45AC2F7AECC498C /* EventScalarBackfill.swift */,
@@ -982,6 +985,7 @@
 				725BE3FEDE5D01142937F629 /* DiaryReader.swift in Sources */,
 				5430FEAFA827202472F716CA /* DiaryRootView.swift in Sources */,
 				067E7D5BBDA60231BD35C71B /* Domain.swift in Sources */,
+				668C9EA5ADF07F3D83728C4B /* EventAuthorBackfill.swift in Sources */,
 				524A5D584CB7E44BBB006A03 /* EventAuthorCache.swift in Sources */,
 				EFD1383B5D7F307BB54F28E7 /* EventEditor.swift in Sources */,
 				5314AFA4BEA4A575383A87F4 /* EventScalarBackfill.swift in Sources */,

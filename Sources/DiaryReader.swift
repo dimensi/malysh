@@ -13,7 +13,7 @@ enum DiaryRecord: Equatable, Sendable {
         let id: UUID
     }
 
-    struct EventOrigin: Equatable, Sendable {
+    struct EventOrigin: Codable, Equatable, Sendable {
         let creator: String?
         let zoneOwner: String
     }
@@ -48,11 +48,26 @@ struct DiaryRead: Sendable {
     }
 }
 
+struct DiaryOriginRecovery: Sendable {
+    struct Candidate: Sendable {
+        let event: CareEvent
+        let origin: DiaryRecord.EventOrigin?
+    }
+
+    /// Only rows whose decoded origin changed; AppStore applies them as upserts.
+    let changed: [DiaryRecord]
+    /// Every unsigned legacy candidate of the pass — recovered, remembered or
+    /// without a CloudKit record — for the one-time author backfill planning.
+    let candidates: [Candidate]
+}
+
 #if DEBUG
     struct DiaryAuthorRecoveryDiagnostics: Sendable {
         var idBatches = 0
         var candidateIDs = 0
+        var recordLookups = 0
         var recordBatches = 0
+        var cacheHits = 0
     }
 #endif
 
@@ -87,9 +102,18 @@ actor DiaryReader {
         await queue.context.perform { queue.authorRecoveryEnabled = enabled }
     }
 
-    /// One background recovery pass over the projected rows; returns only the
-    /// event records whose origin changed, so AppStore can apply them as upserts.
-    func recoverOrigins() async -> [DiaryRecord] {
+    /// Seeds the remembered backfill outcomes so recovery passes skip repeated
+    /// CloudKit `record(for:)` lookups for already-attempted legacy events.
+    func setAuthorBackfillAttempts(_ attempts: [UUID: EventAuthorBackfillAttempt]) async {
+        let queue = queue
+        await queue.context.perform { queue.authorBackfillAttempts = attempts }
+    }
+
+    /// One background recovery pass over the projected rows. `changed` carries
+    /// only the event records whose origin changed, so AppStore can apply them
+    /// as upserts; `candidates` lists every unsigned legacy event for the
+    /// one-time payload backfill planning.
+    func recoverOrigins() async -> DiaryOriginRecovery {
         let queue = queue
         return await queue.context.perform { queue.recoverOrigins() }
     }
@@ -119,6 +143,7 @@ private final class ReadQueue: @unchecked Sendable {
     let generation: UUID
     var invalidated = false
     var authorRecoveryEnabled = false
+    var authorBackfillAttempts: [UUID: EventAuthorBackfillAttempt] = [:]
 
     private struct State {
         var cursors: [String: NSPersistentHistoryToken] = [:]
@@ -221,7 +246,7 @@ private final class ReadQueue: @unchecked Sendable {
             next = try snapshot(stores: stores, usesHistory: usesHistory, afterBaseline: afterBaseline)
             keys = Set(next.rows.keys).union(previous?.rows.keys.map(\.self) ?? [])
         }
-        recoverEventOrigins(in: &next, keys: keys)
+        _ = recoverEventOrigins(in: &next, keys: keys)
 
         var upserts: [DiaryRecord] = []
         var removals: Set<DiaryRecord.Key> = []
@@ -389,18 +414,17 @@ private final class ReadQueue: @unchecked Sendable {
                 _ = try latest.insert(decode(row), id: row.objectID)
             }
         }
-        recoverEventOrigins(in: &latest, keys: keys, fallbackBabies: state)
+        _ = recoverEventOrigins(in: &latest, keys: keys, fallbackBabies: state)
         return latest.rows.compactMapValues { $0.values.first }
     }
 
-    /// Fills missing origins in the already decoded state without reading rows.
-    /// Unlike bootstrap this is not on the diary-opening critical path: it runs
-    /// only after a confirmed iCloud account, see `setAuthorRecoveryEnabled`.
-    func recoverOrigins() -> [DiaryRecord] {
-        guard !invalidated, let previous = state else { return [] }
+    func recoverOrigins() -> DiaryOriginRecovery {
+        guard !invalidated, let previous = state else {
+            return DiaryOriginRecovery(changed: [], candidates: [])
+        }
         var next = previous
         let keys = Set(next.rows.keys)
-        recoverEventOrigins(in: &next, keys: keys)
+        let recovered = recoverEventOrigins(in: &next, keys: keys)
         state = next
         var upserts: [DiaryRecord] = []
         for key in keys where key.entity == "EventRecord" {
@@ -408,42 +432,93 @@ private final class ReadQueue: @unchecked Sendable {
             guard value != previous.record(for: key), let value else { continue }
             upserts.append(value)
         }
-        return upserts
+        var seen: Set<UUID> = []
+        var candidates: [DiaryOriginRecovery.Candidate] = []
+        for candidate in recovered where seen.insert(candidate.event.id).inserted {
+            candidates.append(candidate)
+        }
+
+        return DiaryOriginRecovery(changed: upserts, candidates: candidates)
+    }
+
+    /// Fills missing origins in the already decoded state without reading rows.
+    /// Unlike bootstrap this is not on the diary-opening critical path: it runs
+    /// only after a confirmed iCloud account, see `setAuthorRecoveryEnabled`.
+    /// Returns every unsigned candidate — with the recovered origin, a remembered
+    /// one, or nil when CloudKit has no record — so AppStore can plan the
+    /// one-time payload backfill.
+    private struct LegacyCandidates {
+        var resolved: [DiaryOriginRecovery.Candidate] = []
+        var unresolved: [NSManagedObjectID: (DiaryRecord.Key, CareEvent)] = [:]
+    }
+
+    private func legacyCandidates(
+        in state: State, keys: Set<DiaryRecord.Key>, fallbackBabies: State?
+    ) -> LegacyCandidates {
+        var result = LegacyCandidates()
+        for key in keys where key.entity == "EventRecord" {
+            for (id, record) in state.rows[key] ?? [:] {
+                guard case let .event(event, origin) = record, event.createdBy == nil else { continue }
+                let babyKey = DiaryRecord.Key(entity: "BabyRecord", id: event.babyID)
+                let babyRecord = state.record(for: babyKey)
+                    ?? (keys.contains(babyKey) ? nil : fallbackBabies?.record(for: babyKey))
+                guard case let .baby(baby, shared) = babyRecord,
+                      shared || !baby.parentProfiles.isEmpty else { continue }
+                if let origin {
+                    result.resolved.append(.init(event: event, origin: origin))
+                } else {
+                    result.unresolved[id] = (key, event)
+                }
+            }
+        }
+
+        return result
     }
 
     private func recoverEventOrigins(
         in next: inout State, keys: Set<DiaryRecord.Key>, fallbackBabies: State? = nil
-    ) {
-        guard cloudEnabled, authorRecoveryEnabled else { return }
-
-        var candidates: [NSManagedObjectID: (DiaryRecord.Key, CareEvent)] = [:]
-        for key in keys where key.entity == "EventRecord" {
-            for (id, record) in next.rows[key] ?? [:] {
-                guard case let .event(event, nil) = record, event.createdBy == nil else { continue }
-                let babyKey = DiaryRecord.Key(entity: "BabyRecord", id: event.babyID)
-                let babyRecord = next.record(for: babyKey)
-                    ?? (keys.contains(babyKey) ? nil : fallbackBabies?.record(for: babyKey))
-                guard case let .baby(baby, shared) = babyRecord,
-                      shared || !baby.parentProfiles.isEmpty else { continue }
-                candidates[id] = (key, event)
-            }
-        }
-        guard !candidates.isEmpty else { return }
+    ) -> [DiaryOriginRecovery.Candidate] {
+        guard cloudEnabled, authorRecoveryEnabled else { return [] }
+        let legacy = legacyCandidates(in: next, keys: keys, fallbackBabies: fallbackBabies)
+        guard !legacy.unresolved.isEmpty else { return legacy.resolved }
 
         #if DEBUG
             authorRecoveryLookups.idBatches += 1
-            authorRecoveryLookups.candidateIDs += candidates.count
+            authorRecoveryLookups.candidateIDs += legacy.unresolved.count
         #endif
+        var resolved = legacy.resolved
         // Batch lookup can crash for local rows that mirroring has not assigned a record ID.
-        for (id, (key, event)) in candidates {
-            guard let record = container.record(for: id) else { continue }
+        for (id, (key, event)) in legacy.unresolved {
+            if let attempt = authorBackfillAttempts[event.id], attempt.matches(event) {
+                #if DEBUG
+                    authorRecoveryLookups.cacheHits += 1
+                #endif
+                // A remembered outcome answers without another CloudKit call; an
+                // absent origin means no candidate at all.
+                if let origin = attempt.origin {
+                    next.rows[key]?[id] = .event(event, origin: origin)
+                    resolved.append(.init(event: event, origin: origin))
+                }
+                continue
+            }
+            #if DEBUG
+                authorRecoveryLookups.recordLookups += 1
+            #endif
+            guard let record = container.record(for: id) else {
+                // No CloudKit record: report the candidate so AppStore can remember the negative result.
+                resolved.append(.init(event: event, origin: nil))
+                continue
+            }
             #if DEBUG
                 authorRecoveryLookups.recordBatches += 1
             #endif
             let origin = DiaryRecord.EventOrigin(creator: record.creatorUserRecordID?.recordName,
                                                  zoneOwner: record.recordID.zoneID.ownerName)
             next.rows[key]?[id] = .event(event, origin: origin)
+            resolved.append(.init(event: event, origin: origin))
         }
+
+        return resolved
     }
 
     /// An older client can rewrite the payload without updating the derived
