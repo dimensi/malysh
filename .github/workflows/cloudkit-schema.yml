@@ -11,6 +11,7 @@ on:
         options:
           - prepare
           - check
+          - check-development
           - import-development
           - verify-production
       confirm_development_import:
@@ -22,6 +23,7 @@ on:
     paths:
       - 'Scripts/cloudkit*'
       - 'Scripts/tests/**'
+      - 'Resources/Malysh.xcdatamodeld/**'
       - 'CloudKit/**'
       - '.github/workflows/cloudkit-schema.yml'
   push:
@@ -29,14 +31,17 @@ on:
     paths:
       - 'Scripts/cloudkit*'
       - 'Scripts/tests/**'
+      - 'Resources/Malysh.xcdatamodeld/**'
       - 'CloudKit/**'
       - '.github/workflows/cloudkit-schema.yml'
+  schedule:
+    - cron: '0 6 * * 1'
 
 permissions:
   contents: read
 
 concurrency:
-  group: cloudkit-schema-${{ github.event_name == 'workflow_dispatch' && 'management' || github.ref }}
+  group: cloudkit-schema-${{ (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && 'management' || github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -49,6 +54,8 @@ jobs:
           persist-credentials: false
       - name: Check shell syntax
         run: sh -n Scripts/cloudkit-schema.sh
+      - name: Verify Core Data model against versioned snapshot
+        run: python3 Scripts/cloudkit_schema.py check-model
       - name: Test schema compatibility and safe CLI behavior
         run: python3 -m unittest discover -s Scripts/tests -v
 
@@ -74,7 +81,7 @@ jobs:
             exit 1
           fi
           case "$OPERATION" in
-            prepare|check|verify-production)
+            prepare|check|check-development|verify-production)
               bash Scripts/cloudkit-schema.sh "$OPERATION"
               ;;
             import-development)
@@ -104,5 +111,34 @@ jobs:
           path: |
             Artifacts/CloudKit/report.json
             Artifacts/CloudKit/snapshot/development.ckdb
+          if-no-files-found: warn
+          retention-days: 7
+
+  drift:
+    if: github.event_name == 'schedule'
+    needs: test
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify Development matches versioned snapshot
+        shell: bash
+        env:
+          CLOUDKIT_MANAGEMENT_TOKEN: ${{ secrets.CLOUDKIT_MANAGEMENT_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${CLOUDKIT_MANAGEMENT_TOKEN:-}" ]]; then
+            echo 'Missing repository secret CLOUDKIT_MANAGEMENT_TOKEN.' >&2
+            exit 1
+          fi
+          bash Scripts/cloudkit-schema.sh check-development
+      - name: Save drift report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cloudkit-schema-drift-${{ github.run_id }}
+          path: Artifacts/CloudKit/report.json
           if-no-files-found: warn
           retention-days: 7
