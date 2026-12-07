@@ -412,6 +412,26 @@ func TestAccessChangesDismissExistingCardsWithoutSendingDiaryData(t *testing.T) 
 	}
 }
 
+func TestFirstTokenAfterPrivacyChangeOnlyDismisses(t *testing.T) {
+	f := newFixture(t, true)
+	post(t, f.server, "/v1/events", f.event("breast", "created", createID, 0), 1, 204)
+	token := f.activityReport()
+	registration := f.guest
+	registration.Revision++
+	registration.ShowDetails = false
+	post(t, f.server, "/v1/devices", registration, 2, 204)
+	post(t, f.server, "/v1/activities", token, 2, 204)
+	post(t, f.server, "/v1/activities", token, 2, 204)
+	if got := len(f.push.messages); got != 3 {
+		t.Fatalf("expected the late token to receive only one dismissal, got %d pushes", got)
+	}
+	dismissal := f.push.messages[2]
+	aps := dismissal.payload["aps"].(map[string]any)
+	if dismissal.token != token.PushToken || aps["event"] != "end" || aps["content-state"].(map[string]any)["removed"] != true {
+		t.Fatalf("late token did not receive a redacted dismissal: %v", dismissal.payload)
+	}
+}
+
 type pausedVerifier struct {
 	entered chan struct{}
 	resume  chan struct{}

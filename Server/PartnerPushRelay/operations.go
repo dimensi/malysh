@@ -448,15 +448,8 @@ func (r *relay) activity(ctx context.Context, req activitiesRequest, auth creden
 		if previous.Terminal {
 			return nil
 		}
-		if token != "" {
-			var device registration
-			if _, err := tx.load(deviceKey(access.Family, req.InstallationID), now, &device); err != nil {
-				return err
-			}
-			if !device.acceptsActivity(state.Current.Kind) && !exists {
-				return nil
-			}
-		}
+		// A matching start can report its first token after privacy changed.
+		// The delivery claim will use it only for redacted dismissal.
 		if !exists && len(q.Activities) >= 4 {
 			return errForbidden
 		}
