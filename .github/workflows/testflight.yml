@@ -126,14 +126,18 @@ jobs:
 
   # Hosted macOS concurrency is about two jobs, so sharding happens inside each
   # test job instead of adding more jobs that would queue. Both jobs build the
-  # test products exactly once, arm64-only: the simulator destination is arm64,
-  # and skipping the x86_64 slice removes the universal-build cost. Each shard
-  # then runs concurrently on its own cloned simulator via test-without-building.
+  # test products exactly once for a generic iOS Simulator destination with
+  # ARCHS=arm64: ONLY_ACTIVE_ARCH=YES alone still compiles x86_64 for the
+  # watchOS simulator targets, roughly doubling build time on 3-core runners.
+  # Simulators are cloned before the build (cloning is instant and needs the
+  # base shutdown) but booted only after it, so bootstatus does not compete with
+  # the compile for the runner's cores. Each shard then runs concurrently on its
+  # own cloned simulator via test-without-building.
   app-tests:
     name: App tests on iPhone 18 Pro (sharded)
     needs: [source, schema]
     runs-on: xcode-27
-    timeout-minutes: 20
+    timeout-minutes: 25
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
     steps:
@@ -157,7 +161,7 @@ jobs:
           python3 -m unittest discover -s Scripts/tests -p test_testflight_test_results.py
 
       - name: Build once and run app test shards
-        timeout-minutes: 15
+        timeout-minutes: 20
         shell: bash
         run: |
           set -euo pipefail
@@ -181,12 +185,14 @@ jobs:
           run_shard() {
             local shard="$1" udid="$2"
             shift 2
+            trap 'echo "shard $shard finished $(date -u +%H:%M:%S)"' EXIT
             local args=(
               -workspace Malysh.xcworkspace
               -scheme Malysh
               -destination "platform=iOS Simulator,id=$udid"
               -derivedDataPath DerivedData/CI
               CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=-
+              ARCHS=arm64
               -parallel-testing-enabled NO
               -test-timeouts-enabled YES
               -default-test-execution-time-allowance 240
@@ -225,20 +231,24 @@ jobs:
           done
           xcrun simctl list devices > Artifacts/simulators.txt
 
+          xcodebuild -workspace Malysh.xcworkspace -scheme Malysh \
+            -destination "generic/platform=iOS Simulator" \
+            -derivedDataPath DerivedData/CI \
+            CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- \
+            ONLY_ACTIVE_ARCH=YES \
+            ARCHS=arm64 \
+            COMPILER_INDEX_STORE_ENABLE=NO \
+            build-for-testing 2>&1 | tee Artifacts/build.log
+          echo "build finished $(date -u +%H:%M:%S)"
+
+          # Boots start only after the build: in CI run 47929769404 concurrent
+          # bootstatus processes starved the 3-core runner and stalled the compile.
           boot_pids=()
           for i in "${!SHARDS[@]}"; do
             shard="${SHARDS[$i]%% *}"
             xcrun simctl bootstatus "${udids[$i]}" -b > "Artifacts/$shard-boot.log" 2>&1 &
             boot_pids+=($!)
           done
-
-          xcodebuild -workspace Malysh.xcworkspace -scheme Malysh \
-            -destination "platform=iOS Simulator,id=${udids[0]}" \
-            -derivedDataPath DerivedData/CI \
-            CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- \
-            ONLY_ACTIVE_ARCH=YES \
-            COMPILER_INDEX_STORE_ENABLE=NO \
-            build-for-testing 2>&1 | tee Artifacts/build.log
 
           for i in "${!boot_pids[@]}"; do
             shard="${SHARDS[$i]%% *}"
@@ -247,6 +257,7 @@ jobs:
               exit 1
             fi
           done
+          echo "boots finished $(date -u +%H:%M:%S)"
 
           test_pids=()
           for i in "${!SHARDS[@]}"; do
@@ -287,7 +298,7 @@ jobs:
     name: System tests on iPhone 18 Pro (sharded)
     needs: [source, schema]
     runs-on: xcode-27
-    timeout-minutes: 20
+    timeout-minutes: 25
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
     steps:
@@ -298,7 +309,7 @@ jobs:
           persist-credentials: false
 
       - name: Build once and run system test shards
-        timeout-minutes: 15
+        timeout-minutes: 20
         shell: bash
         run: |
           set -euo pipefail
@@ -322,12 +333,14 @@ jobs:
           run_shard() {
             local shard="$1" udid="$2"
             shift 2
+            trap 'echo "shard $shard finished $(date -u +%H:%M:%S)"' EXIT
             local args=(
               -workspace Malysh.xcworkspace
               -scheme Malysh
               -destination "platform=iOS Simulator,id=$udid"
               -derivedDataPath DerivedData/CI
               CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=-
+              ARCHS=arm64
               -parallel-testing-enabled NO
               -test-timeouts-enabled YES
               -default-test-execution-time-allowance 240
@@ -366,20 +379,24 @@ jobs:
           done
           xcrun simctl list devices > Artifacts/simulators.txt
 
+          xcodebuild -workspace Malysh.xcworkspace -scheme Malysh \
+            -destination "generic/platform=iOS Simulator" \
+            -derivedDataPath DerivedData/CI \
+            CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- \
+            ONLY_ACTIVE_ARCH=YES \
+            ARCHS=arm64 \
+            COMPILER_INDEX_STORE_ENABLE=NO \
+            build-for-testing 2>&1 | tee Artifacts/build.log
+          echo "build finished $(date -u +%H:%M:%S)"
+
+          # Boots start only after the build: in CI run 47929769404 concurrent
+          # bootstatus processes starved the 3-core runner and stalled the compile.
           boot_pids=()
           for i in "${!SHARDS[@]}"; do
             shard="${SHARDS[$i]%% *}"
             xcrun simctl bootstatus "${udids[$i]}" -b > "Artifacts/$shard-boot.log" 2>&1 &
             boot_pids+=($!)
           done
-
-          xcodebuild -workspace Malysh.xcworkspace -scheme Malysh \
-            -destination "platform=iOS Simulator,id=${udids[0]}" \
-            -derivedDataPath DerivedData/CI \
-            CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- \
-            ONLY_ACTIVE_ARCH=YES \
-            COMPILER_INDEX_STORE_ENABLE=NO \
-            build-for-testing 2>&1 | tee Artifacts/build.log
 
           for i in "${!boot_pids[@]}"; do
             shard="${SHARDS[$i]%% *}"
@@ -388,6 +405,7 @@ jobs:
               exit 1
             fi
           done
+          echo "boots finished $(date -u +%H:%M:%S)"
 
           test_pids=()
           for i in "${!SHARDS[@]}"; do
