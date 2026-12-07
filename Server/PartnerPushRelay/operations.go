@@ -339,7 +339,7 @@ func checkRegistration(tx rows, req signedRequest, access shareAccess, auth cred
 	if err != nil {
 		return err
 	}
-	if !ok || device.Participant != access.Current || device.DiaryID != req.Diary.ID {
+	if !ok || device.Participant != access.Current || device.DiaryID != req.Diary.ID || device.Inactive {
 		return errForbidden
 	}
 	return nil

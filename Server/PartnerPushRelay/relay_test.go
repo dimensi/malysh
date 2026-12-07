@@ -439,6 +439,41 @@ func TestRevokedDeviceReactivationStillRespectsCap(t *testing.T) {
 	}
 }
 
+func TestInactiveRegistrationCannotPublish(t *testing.T) {
+	now := time.Now().UTC()
+	store := &memoryStore{rows: make(memoryRows)}
+	family := "sandbox/family"
+	auth := credentials{hash: secretHash(authorization(2)), started: now}
+	install := installation{
+		SecretHash: auth.hash, Participant: "guest",
+		Families: map[string]string{family: guestDiary},
+	}
+	data, err := json.Marshal(install)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := requestFor(false)
+	store.rows[request.key()] = memoryRow{data: data, expires: now.Add(time.Hour)}
+	data, err = json.Marshal(registration{
+		Participant: "guest", DiaryID: guestDiary, Inactive: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.rows[deviceKey(family, request.InstallationID)] = memoryRow{data: data, expires: now.Add(time.Hour)}
+	server := &relay{store: store, ck: &stubVerifier{}, now: func() time.Time { return now }}
+	event := eventRequest{
+		signedRequest: request,
+		eventInput: eventInput{
+			EventID: eventID, MutationID: createID, Transition: "created", Kind: "bottle",
+			OccurredAt: now.UnixMilli(), Start: now.UnixMilli(),
+		},
+	}
+	if err := server.event(context.Background(), event, auth); err != errForbidden {
+		t.Fatalf("inactive registration published an event: %v", err)
+	}
+}
+
 func TestFinishedCardsDoNotConsumeActiveIndexCapacity(t *testing.T) {
 	now := time.Now().UTC()
 	store := &memoryStore{rows: make(memoryRows)}
