@@ -1,3 +1,4 @@
+@preconcurrency import ActivityKit
 import Foundation
 import WatchConnectivity
 
@@ -5,15 +6,36 @@ import WatchConnectivity
 final class WatchPhoneBridge: NSObject, WCSessionDelegate {
     private let runtime: CareActivityRuntime
     private let sync: WatchPhoneSync
+    private let fallback: any WatchTimerFallbackNotifying
+    private let liveActivitiesEnabled: () -> Bool
+    private let hasActiveActivity: (UUID) -> Bool
     private let session: WCSession?
     private var publishedRevision: UInt64?
     private var publishing: Task<Void, Never>?
+    private var fallbackScheduled = Set<UUID>()
+    private var latestActiveTimers = Set<UUID>()
 
-    init(runtime: CareActivityRuntime) {
+    init(runtime: CareActivityRuntime,
+         sync: WatchPhoneSync? = nil,
+         fallback: any WatchTimerFallbackNotifying = SystemWatchTimerFallbackNotifier(),
+         liveActivitiesEnabled: @escaping () -> Bool = { ActivityAuthorizationInfo().areActivitiesEnabled },
+         hasActiveActivity: @escaping (UUID) -> Bool = { eventID in
+             Activity<CareActivityAttributes>.activities.contains {
+                 $0.attributes.eventID == eventID && $0.activityState != .ended && $0.activityState != .dismissed
+             }
+         },
+         session: WCSession? = WCSession.isSupported() ? .default : nil)
+    {
         self.runtime = runtime
-        sync = WatchPhoneSync(store: runtime.store)
-        session = WCSession.isSupported() ? .default : nil
+        self.sync = sync ?? WatchPhoneSync(store: runtime.store)
+        self.fallback = fallback
+        self.liveActivitiesEnabled = liveActivitiesEnabled
+        self.hasActiveActivity = hasActiveActivity
+        self.session = session
         super.init()
+        runtime.activeTimersDidChange = { [weak self] active in
+            self?.reconcileFallbacks(active: active)
+        }
     }
 
     func activate() {
@@ -21,6 +43,10 @@ final class WatchPhoneBridge: NSObject, WCSessionDelegate {
         runtime.store.watchSnapshotDidChange = { [weak self] in self?.schedulePublish() }
         session.delegate = self
         session.activate()
+    }
+
+    func clearFallbackHints() {
+        fallbackScheduled.removeAll()
     }
 
     private var activeSession: WCSession? {
@@ -51,7 +77,7 @@ final class WatchPhoneBridge: NSObject, WCSessionDelegate {
         }
     }
 
-    private func handle(operation data: Data?, refresh: Bool) async -> [String: Any] {
+    func handle(operation data: Data?, refresh: Bool) async -> [String: Any] {
         await runtime.ensureReady(checkCloudAccount: false)
         do {
             try await runtime.store.refresh()
@@ -59,6 +85,7 @@ final class WatchPhoneBridge: NSObject, WCSessionDelegate {
                 let operation = try JSONDecoder().decode(WatchOperation.self, from: data)
                 let receipt = try sync.receive(operation)
                 publish(receipt.snapshot)
+                await updateFallback(for: operation, receipt: receipt)
                 return try [WatchWire.receipt: JSONEncoder().encode(receipt)]
             }
             if refresh {
@@ -70,6 +97,75 @@ final class WatchPhoneBridge: NSObject, WCSessionDelegate {
             // An empty reply asks the watch to retain and retry its durable head.
         }
         return [:]
+    }
+
+    /// A Watch delivery cannot request a new Live Activity: ActivityKit permits that only
+    /// in the foreground or from a `LiveActivityIntent`. Keep the saved timer and explain
+    /// through an authorized local notification how to reveal its card.
+    private func updateFallback(for operation: WatchOperation, receipt: WatchReceipt) async {
+        if case .finish = operation.action {
+            // A rejected finish can mean the timer was already ended elsewhere (remove
+            // the stale hint) or that only its side changed (keep the hint).
+            let stillActive = isTimerActive(
+                eventID: operation.eventID,
+                babyID: operation.babyID,
+                in: receipt
+            )
+            if receipt.rejection == nil || stillActive == false {
+                clearFallback(for: operation.eventID)
+            }
+            return
+        }
+        guard receipt.rejection == nil,
+              let kind = operation.action.startedTimerKind
+        else { return }
+        // A replayed start still succeeds after a later finish. The receipt's fresh
+        // snapshot is authoritative; do not resurrect a hint for an ended timer.
+        guard isActive(operation, in: receipt), liveActivitiesEnabled(),
+              !hasActiveActivity(operation.eventID)
+        else {
+            clearFallback(for: operation.eventID)
+            return
+        }
+        // Reuse the same gate as the coordinator: foreground or a LiveActivityIntent
+        // action can start the card now, so the hint is unnecessary.
+        guard !runtime.isApplicationActive, !runtime.store.allowsActivityStart() else {
+            fallbackScheduled.remove(operation.eventID)
+            return
+        }
+        guard fallbackScheduled.insert(operation.eventID).inserted else { return }
+        await fallback.timerStarted(eventID: operation.eventID, kind: kind)
+        // A concurrent finish or scene activation can clear the marker while the
+        // notification is being scheduled; do not let the stale hint survive it.
+        guard fallbackScheduled.contains(operation.eventID) else {
+            clearFallback(for: operation.eventID)
+            return
+        }
+    }
+
+    private func clearFallback(for eventID: UUID) {
+        fallbackScheduled.remove(eventID)
+        fallback.timerStopped(eventID: eventID)
+    }
+
+    private func reconcileFallbacks(active: Set<UUID>) {
+        latestActiveTimers = active
+        fallbackScheduled.formIntersection(active)
+        fallback.retain(activeEventIDs: { [weak self] in self?.latestActiveTimers ?? [] })
+    }
+
+    private func isActive(_ operation: WatchOperation, in receipt: WatchReceipt) -> Bool {
+        guard let kind = operation.action.startedTimerKind,
+              let diary = receipt.snapshot.diaries.first(where: { $0.id == operation.babyID })
+        else { return false }
+        return diary.active(kind)?.id == operation.eventID
+    }
+
+    /// `nil` means the receipt does not describe the diary, so its state is unknown.
+    private func isTimerActive(eventID: UUID, babyID: UUID, in receipt: WatchReceipt) -> Bool? {
+        guard let diary = receipt.snapshot.diaries.first(where: { $0.id == babyID })
+        else { return nil }
+        return diary.active(.breast)?.id == eventID || diary.active(.sleep)?.id == eventID
     }
 
     private func queueReply(_ reply: [String: Any], operationData: Data?) {
