@@ -68,6 +68,11 @@ class WorkflowTests(unittest.TestCase):
             patcher = patch.object(schema, name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
+        # These fixtures are live-schema text, not Core Data records. The model
+        # gate is covered end-to-end in test_cloudkit_model_check.py.
+        patcher = patch.object(schema, 'check_model', return_value={'compatible': True})
+        patcher.start()
+        self.addCleanup(patcher.stop)
         patcher = patch.object(schema, 'cktool', side_effect=self.fake_cktool)
         patcher.start()
         self.addCleanup(patcher.stop)

@@ -6,15 +6,18 @@ import difflib
 import json
 import os
 from pathlib import Path
+import plistlib
 import re
 import subprocess
 import sys
 import tempfile
+import xml.etree.ElementTree as ElementTree
 
 ROOT = Path(__file__).resolve().parents[1]
 TEAM = "YBBAN7R28K"
 CONTAINER = "iCloud.dev.dimensi.malysh"
 SCHEMA = ROOT / "CloudKit/development.ckdb"
+MODEL = ROOT / "Resources/Malysh.xcdatamodeld"
 REPORT = ROOT / "Artifacts/CloudKit/report.json"
 
 
@@ -28,6 +31,11 @@ PRIMITIVES = {"ASSET", "BYTES", "DOUBLE", "INT64", "LOCATION", "REFERENCE", "STR
 INDEXES = {"QUERYABLE", "SORTABLE", "SEARCHABLE"}
 IMPLICIT = {"___createTime": "TIMESTAMP", "___createdBy": "REFERENCE", "___etag": "STRING",
             "___modTime": "TIMESTAMP", "___modifiedBy": "REFERENCE", "___recordID": "REFERENCE"}
+ATTRIBUTE_TYPES = {"String": "STRING", "UUID": "STRING", "Date": "TIMESTAMP", "Binary": "BYTES",
+                   "Boolean": "INT64", "Integer 16": "INT64", "Integer 32": "INT64",
+                   "Integer 64": "INT64", "Double": "DOUBLE", "Float": "DOUBLE", "Decimal": "DOUBLE"}
+IGNORED_FIELDS = {"CD_entityName", "CD_moveReceipt", "CD_moveReceipt_ckAsset"}
+IGNORED_RECORD_TYPES = {"Users", "cloudkit.share"}
 
 
 def parse_schema(source):
@@ -186,6 +194,150 @@ def canonical(schema):
     return json.dumps(schema, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
 
 
+def is_ignored_field(name):
+    return name in IGNORED_FIELDS or name.startswith("___") or name.endswith("_ckAsset")
+
+
+def current_model_contents():
+    try:
+        with (MODEL / ".xccurrentversion").open("rb") as stream:
+            version = plistlib.load(stream)["_XCCurrentVersionName"]
+        path = MODEL / str(version) / "contents"
+    except (OSError, plistlib.InvalidFileException, KeyError, TypeError) as error:
+        raise SchemaError("Cannot resolve current Core Data model: " + str(error)) from error
+    if not path.is_file():
+        raise SchemaError("Missing Core Data model contents: " + str(path))
+    return path
+
+
+def parse_model(path):
+    try:
+        root = ElementTree.parse(path).getroot()
+    except (OSError, ElementTree.ParseError) as error:
+        raise SchemaError("Cannot parse Core Data model: " + str(path)) from error
+    if root.tag != "model":
+        raise SchemaError("Unexpected Core Data model root: " + root.tag)
+    records = {}
+    for entity in root.findall("entity"):
+        name = entity.get("name")
+        if not name:
+            raise SchemaError("Core Data entity without a name")
+        record_name = "CD_" + name
+        if record_name in records:
+            raise SchemaError("Duplicate Core Data entity: " + name)
+        fields = {}
+        for attribute in entity.findall("attribute"):
+            field = attribute.get("name")
+            if not field:
+                raise SchemaError("Core Data attribute without a name: " + name)
+            attribute_type = attribute.get("attributeType")
+            if attribute_type not in ATTRIBUTE_TYPES:
+                raise SchemaError("Unknown Core Data attribute type: %s.CD_%s (%s)" %
+                                  (record_name, field, attribute_type))
+            fields["CD_" + field] = {"type": ATTRIBUTE_TYPES[attribute_type],
+                                     "indexed": attribute.get("indexed") == "YES"}
+        for relationship in entity.findall("relationship"):
+            # to-many relationships are not exported to CKDB; only to-one becomes a scalar field.
+            if relationship.get("toMany") == "YES":
+                continue
+            field = relationship.get("name")
+            if not field:
+                raise SchemaError("Core Data relationship without a name: " + name)
+            key = "CD_" + field
+            if key in fields:
+                raise SchemaError("Duplicate Core Data field: %s.%s" % (record_name, key))
+            fields[key] = {"type": "STRING", "indexed": False}
+        records[record_name] = fields
+    return records
+
+
+def filtered_schema(schema):
+    # IGNORED_FIELDS and IGNORED_RECORD_TYPES are NSPersistentCloudKitContainer system
+    # artifacts, not model content, so they are dropped before comparing with Core Data.
+    records = {}
+    for name, record in schema["records"].items():
+        if name in IGNORED_RECORD_TYPES:
+            continue
+        records[name] = {field: definition for field, definition in record["fields"].items()
+                         if not is_ignored_field(field)}
+    return records
+
+
+def model_errors(model, schema):
+    errors = []
+    records = filtered_schema(schema)
+    for name in sorted(model):
+        actual = records.get(name)
+        if actual is None:
+            errors.append("Missing record type: " + name)
+            continue
+        expected_fields = model[name]
+        for field in sorted(expected_fields):
+            definition = expected_fields[field]
+            replacement = actual.get(field)
+            if replacement is None:
+                errors.append("Missing field: %s.%s" % (name, field))
+            elif definition["type"] != replacement["type"]:
+                errors.append("Changed field type: %s.%s (model %s, snapshot %s)" %
+                              (name, field, definition["type"], replacement["type"]))
+            elif definition["indexed"]:
+                # Real CloudKit adds QUERYABLE SORTABLE to every scalar and SEARCHABLE to
+                # strings, so only indexed="YES" fields are held to the index requirement.
+                required = {"QUERYABLE", "SORTABLE"}
+                if definition["type"] == "STRING":
+                    required.add("SEARCHABLE")
+                missing = required - set(replacement["options"])
+                if missing:
+                    errors.append("Missing index option: %s.%s %s" %
+                                  (name, field, " ".join(sorted(missing))))
+        for field in sorted(set(actual) - set(expected_fields)):
+            errors.append("Extra field: %s.%s" % (name, field))
+    for name in sorted(set(records) - set(model)):
+        errors.append("Extra record type: " + name)
+    return sorted(errors)
+
+
+def check_model():
+    atomic_write(REPORT, json.dumps({"command": "check-model", "status": "incomplete", "compatible": None}) + "\n")
+    model = parse_model(current_model_contents())
+    if not SCHEMA.is_file():
+        raise SchemaError("Missing versioned CloudKit snapshot: " + str(SCHEMA))
+    snapshot = parse_schema(SCHEMA.read_text(encoding="utf-8"))
+    errors = model_errors(model, snapshot)
+    report = {"command": "check-model", "status": "checked", "compatible": not errors, "errors": errors}
+    report["next_action"] = ("Update Resources/Malysh.xcdatamodeld and CloudKit/development.ckdb together; "
+                             "prepare a verified Development snapshot before releasing"
+                             if errors else "Core Data model matches the versioned CloudKit snapshot")
+    atomic_write(REPORT, json.dumps(report, ensure_ascii=False, indent=2) + "\n")
+    if errors:
+        raise SchemaError("; ".join(errors))
+    return report
+
+
+def check_development():
+    atomic_write(REPORT, json.dumps({"command": "check-development", "status": "incomplete", "compatible": None}) + "\n")
+    with tempfile.TemporaryDirectory(prefix="malysh-cloudkit-") as temporary:
+        path = Path(temporary) / "development.ckdb"
+        cktool("export-schema", "development", "--output-file", path)
+        if not path.is_file() or not path.stat().st_size:
+            raise SchemaError("Missing or empty development export")
+        development = parse_schema(path.read_text(encoding="utf-8"))
+    if not SCHEMA.is_file():
+        raise SchemaError("No versioned schema; run prepare after configuring credentials")
+    versioned = parse_schema(SCHEMA.read_text(encoding="utf-8"))
+    errors = [] if development == versioned else ["Development differs from versioned schema"]
+    diff = list(difflib.unified_diff(canonical(versioned).splitlines(), canonical(development).splitlines(),
+                                     fromfile="versioned", tofile="development", lineterm=""))
+    report = {"command": "check-development", "status": "checked", "team": TEAM, "container": CONTAINER,
+              "compatible": not errors, "errors": errors, "diff": diff, "dry_run": True}
+    report["next_action"] = ("Development drift: export and commit a new verified snapshot, or revert the live schema change"
+                             if errors else "Development matches the versioned snapshot")
+    atomic_write(REPORT, json.dumps(report, ensure_ascii=False, indent=2) + "\n")
+    if errors:
+        raise SchemaError("; ".join(errors))
+    return report
+
+
 def atomic_write(path, content):
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, temporary = tempfile.mkstemp(dir=path.parent, prefix="." + path.name)
@@ -210,9 +362,16 @@ def cktool(command, environment, *arguments):
 
 
 def run(command="prepare", dry_run=False, confirm=False):
+    if command == "check-model":
+        return check_model()
+    if command == "check-development":
+        return check_development()
     dry_run = dry_run or command == "check"
     if command == "import-development" and not confirm:
         raise SchemaError("import-development requires --confirm-import-development")
+    if command == "import-development":
+        # Fail closed: Development may only receive a snapshot that passes check-model.
+        check_model()
     atomic_write(REPORT, json.dumps({"command": command, "status": "incomplete", "compatible": None}) + "\n")
     with tempfile.TemporaryDirectory(prefix="malysh-cloudkit-") as temporary:
         paths = {env: Path(temporary) / (env + ".ckdb") for env in ("development", "production")}
@@ -261,14 +420,16 @@ def run(command="prepare", dry_run=False, confirm=False):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", nargs="?", default="prepare", choices=["prepare", "check", "import-development", "verify-production"])
+    parser.add_argument("command", nargs="?", default="prepare",
+                        choices=["prepare", "check", "check-model", "check-development",
+                                 "import-development", "verify-production"])
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--confirm-import-development", action="store_true")
     args = parser.parse_args()
     try:
         report = run(args.command, args.dry_run or args.command == "check", args.confirm_import_development)
         print("CloudKit schema checked. Production is read-only. Report: " + str(REPORT.relative_to(ROOT)))
-        print("\n".join(report["diff"]) or "No semantic schema changes.")
+        print("\n".join(report.get("diff", [])) or "No semantic schema changes.")
         print(report["next_action"])
     except (SchemaError, OSError, UnicodeError) as error:
         print("CloudKit schema: " + str(error), file=sys.stderr)
