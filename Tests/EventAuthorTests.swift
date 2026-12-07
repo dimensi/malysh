@@ -16,6 +16,33 @@ final class EventAuthorTests: XCTestCase {
         try context.save()
     }
 
+    private func addPayloadKey(
+        _ key: String, value: String, eventID: UUID, persistence: Persistence
+    ) throws {
+        let context = persistence.container.viewContext
+        let request = NSFetchRequest<NSManagedObject>(entityName: "EventRecord")
+        request.predicate = NSPredicate(format: "id == %@", eventID as NSUUID)
+        let row = try XCTUnwrap(context.fetch(request).first)
+        let data = try XCTUnwrap(row.value(forKey: "payload") as? Data)
+        var object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        object[key] = value
+        let payloadData = try JSONSerialization.data(withJSONObject: object)
+        row.setValue(payloadData, forKey: "payload")
+        try context.save()
+    }
+
+    private func payloadValue(
+        _ key: String, eventID: UUID, persistence: Persistence
+    ) throws -> Any? {
+        let context = persistence.container.viewContext
+        let request = NSFetchRequest<NSManagedObject>(entityName: "EventRecord")
+        request.predicate = NSPredicate(format: "id == %@", eventID as NSUUID)
+        let row = try XCTUnwrap(context.fetch(request).first)
+        let data = try XCTUnwrap(row.value(forKey: "payload") as? Data)
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        return object[key]
+    }
+
     private func close(_ persistence: Persistence) throws {
         persistence.container.viewContext.reset()
         for store in persistence.container.persistentStoreCoordinator.persistentStores {
@@ -251,14 +278,15 @@ final class EventAuthorTests: XCTestCase {
         // The background pass after a confirmed account performs the lookups itself
         // and returns only changed records; local rows have no CloudKit record IDs.
         await reader.setAuthorRecoveryEnabled(true)
-        var upserts = await reader.recoverOrigins()
-        XCTAssertTrue(upserts.isEmpty)
+        var recovery = await reader.recoverOrigins()
+        XCTAssertTrue(recovery.changed.isEmpty)
         lookups = await reader.authorRecoveryLookups()
         XCTAssertEqual(lookups.idBatches, 1)
         XCTAssertEqual(lookups.candidateIDs, 2)
+        XCTAssertEqual(lookups.recordLookups, 2)
         XCTAssertEqual(lookups.recordBatches, 0)
-        upserts = await reader.recoverOrigins()
-        XCTAssertTrue(upserts.isEmpty)
+        recovery = await reader.recoverOrigins()
+        XCTAssertTrue(recovery.changed.isEmpty)
 
         // Merging keeps the current projection: an edit saved during the CloudKit
         // await survives, deleted or already signed events are skipped, and a
@@ -283,5 +311,211 @@ final class EventAuthorTests: XCTestCase {
         XCTAssertTrue(AppStore.mergeRecoveredOrigins(
             [.event(legacy, origin: mergeOrigin)], into: [legacy.id: recreatedLegacy]
         ).isEmpty)
+    }
+
+    // A/H: a confirmed legacy author is persisted once, without touching the
+    // event metadata. A concurrent edit wins, and the local write is never a
+    // partner notification candidate. After relaunch the signed event is no
+    // longer a recovery candidate.
+    func testLegacyAuthorBackfillWritesOnceAndPreservesMetadataAndEdits() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        addTeardownBlock { try FileManager.default.removeItem(at: directory) }
+        let persistence = Persistence(directory: directory, cloudEnabled: true) {
+            $0.cloudKitContainerOptions = nil
+        }
+        try await persistence.load()
+        let baby = Baby(name: "Малыш",
+                        parentProfiles: ["owner": ParentProfile(name: "Никита", role: .father)])
+        try persistence.saveBaby(baby)
+        let author = EventAuthor(id: "owner", nameSnapshot: "Никита", role: .father)
+        let partner = EventAuthor(id: "user-other", nameSnapshot: "Юля", role: .mother)
+        let createdAt = Date().addingTimeInterval(-7200)
+        let legacy = CareEvent(
+            babyID: baby.id, kind: .sleep,
+            start: createdAt.addingTimeInterval(60),
+            end: createdAt.addingTimeInterval(3600),
+            createdAt: createdAt, modifiedAt: createdAt.addingTimeInterval(600),
+            note: "Старая запись",
+            lastEditedBy: partner, endedBy: partner
+        )
+        let alreadySigned = CareEvent(babyID: baby.id, kind: .diaper, createdBy: partner)
+        let edited = CareEvent(babyID: baby.id, kind: .bottle, note: "Исходно")
+        try persistence.saveEvent(legacy)
+        try persistence.saveEvent(alreadySigned)
+        try persistence.saveEvent(edited)
+        // A future/unknown JSON key must survive the backfill patch.
+        try addPayloadKey("futureField", value: "keep", eventID: legacy.id, persistence: persistence)
+        let reader = try XCTUnwrap(persistence.diaryReader)
+        _ = try await reader.bootstrap()
+
+        let family = FamilySnapshot(isOwner: true, members: [
+            .init(id: "owner", name: "Никита", role: "Папа", status: "В семье",
+                  isCurrentUser: true, isOwner: true),
+        ], ownerRecordName: "owner-record")
+        let families: [UUID: FamilySnapshot?] = [baby.id: family]
+        let origin = DiaryRecord.EventOrigin(creator: "owner-record", zoneOwner: "owner-record")
+        let plan = EventAuthorBackfill.plan(
+            candidates: [.init(event: legacy, origin: origin)],
+            babies: [baby.id: baby],
+            families: families,
+            currentUserRecordName: nil
+        )
+        XCTAssertTrue(plan.attempts.isEmpty)
+        XCTAssertEqual(plan.requests.map(\.author), [author])
+
+        let written = await persistence.backfillEventAuthors(plan.requests)
+        XCTAssertEqual(written.count, 1)
+        persistence.container.viewContext.reset()
+        var expected = legacy
+        expected.createdBy = author
+        XCTAssertEqual(AppStore.mergeBackfilledAuthors(written, into: [legacy.id: legacy]), [.event(expected)])
+        XCTAssertTrue(AppStore.mergeBackfilledAuthors(written, into: [legacy.id: alreadySigned]).isEmpty)
+        XCTAssertEqual(try persistence.event(id: legacy.id, babyID: baby.id), expected)
+        XCTAssertEqual(try payloadValue("futureField", eventID: legacy.id, persistence: persistence) as? String, "keep")
+        XCTAssertNotNil(try payloadValue("createdBy", eventID: legacy.id, persistence: persistence))
+        XCTAssertEqual(try persistence.event(id: legacy.id, babyID: baby.id)?.createdAt, legacy.createdAt)
+        XCTAssertEqual(try persistence.event(id: legacy.id, babyID: baby.id)?.modifiedAt, legacy.modifiedAt)
+        XCTAssertEqual(try persistence.event(id: legacy.id, babyID: baby.id)?.lastEditedBy, partner)
+        XCTAssertEqual(try persistence.event(id: legacy.id, babyID: baby.id)?.endedBy, partner)
+
+        // Replaying the stale unsigned snapshot after a successful write is a no-op.
+        let replay = await persistence.backfillEventAuthors(plan.requests)
+        XCTAssertTrue(replay.isEmpty)
+        XCTAssertEqual(try persistence.event(id: legacy.id, babyID: baby.id), expected)
+
+        // A persisted creator is authoritative and is never overwritten.
+        let overwrite = await persistence.backfillEventAuthors(
+            [.init(event: alreadySigned, author: author)]
+        )
+        XCTAssertTrue(overwrite.isEmpty)
+        XCTAssertEqual(try persistence.event(id: alreadySigned.id, babyID: baby.id)?.createdBy, partner)
+
+        // A concurrent edit after the recovery snapshot wins over the backfill.
+        let expectedEdit = edited
+        var concurrentEdit = edited
+        concurrentEdit.note = "Правка второго родителя"
+        concurrentEdit.modifiedAt = edited.modifiedAt.addingTimeInterval(120)
+        try persistence.saveEvent(concurrentEdit)
+        let conflict = await persistence.backfillEventAuthors(
+            [.init(event: expectedEdit, author: author)]
+        )
+        XCTAssertTrue(conflict.isEmpty)
+        let storedEdit = try XCTUnwrap(persistence.event(id: edited.id, babyID: baby.id))
+        XCTAssertEqual(storedEdit, concurrentEdit)
+        XCTAssertNil(storedEdit.createdBy)
+
+        // The backfill transaction is local and cannot trigger a partner notification.
+        let delta = try await reader.drain()
+        XCTAssertTrue(delta.importedEventIDs.isEmpty)
+        XCTAssertTrue(delta.partnerEventCandidates.isEmpty)
+        XCTAssertTrue(delta.upserts.contains(.event(expected)))
+
+        try close(persistence)
+        let reopened = Persistence(directory: directory, cloudEnabled: true) {
+            $0.cloudKitContainerOptions = nil
+        }
+        try await reopened.load()
+        XCTAssertEqual(try reopened.event(id: legacy.id, babyID: baby.id), expected)
+        let reopenedReader = try XCTUnwrap(reopened.diaryReader)
+        _ = try await reopenedReader.bootstrap()
+        await reopenedReader.setAuthorRecoveryEnabled(true)
+        let recovery = await reopenedReader.recoverOrigins()
+        XCTAssertTrue(recovery.changed.isEmpty)
+        XCTAssertEqual(Set(recovery.candidates.map(\.event.id)), Set([edited.id]))
+        let lookups = await reopenedReader.authorRecoveryLookups()
+        XCTAssertEqual(lookups.recordBatches, 0)
+    }
+
+    // A/H: an unconfirmed or absent CloudKit origin is not written into the
+    // payload. The per-event attempt is remembered with its version so the next
+    // launch and the later recovery pass do not repeat the CloudKit lookup.
+    func testUnconfirmedLegacyAuthorIsNotWrittenAndAttemptIsCached() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        addTeardownBlock { try FileManager.default.removeItem(at: directory) }
+        let persistence = Persistence(directory: directory, cloudEnabled: true) {
+            $0.cloudKitContainerOptions = nil
+        }
+        try await persistence.load()
+        let baby = Baby(name: "Малыш",
+                        parentProfiles: ["owner": ParentProfile(name: "Никита", role: .father)])
+        try persistence.saveBaby(baby)
+        let unresolved = CareEvent(babyID: baby.id, kind: .diaper)
+        let noRecord = CareEvent(babyID: baby.id, kind: .bottle)
+        try persistence.saveEvent(unresolved)
+        try persistence.saveEvent(noRecord)
+        let reader = try XCTUnwrap(persistence.diaryReader)
+        _ = try await reader.bootstrap()
+
+        let family = FamilySnapshot(isOwner: true, members: [
+            .init(id: "owner", name: "Никита", role: "Папа", status: "В семье",
+                  isCurrentUser: true, isOwner: true),
+        ], ownerRecordName: "owner-record")
+        let families: [UUID: FamilySnapshot?] = [baby.id: family]
+        let origin = DiaryRecord.EventOrigin(creator: "stranger-record", zoneOwner: "zone-owner")
+        let plan = EventAuthorBackfill.plan(
+            candidates: [.init(event: unresolved, origin: origin), .init(event: noRecord, origin: nil)],
+            babies: [baby.id: baby],
+            families: families,
+            currentUserRecordName: nil
+        )
+        XCTAssertTrue(plan.requests.isEmpty)
+        XCTAssertEqual(plan.attempts.count, 2)
+        XCTAssertEqual(plan.attempts.first { $0.eventID == unresolved.id }?.origin, origin)
+        XCTAssertNil(plan.attempts.first { $0.eventID == noRecord.id }?.origin)
+
+        persistence.rememberAuthorBackfillAttempts(plan.attempts)
+        XCTAssertNil(try persistence.event(id: unresolved.id, babyID: baby.id)?.createdBy)
+        XCTAssertNil(try persistence.event(id: noRecord.id, babyID: baby.id)?.createdBy)
+
+        // The cached origin answers without `record(for:)`; the nil-origin entry
+        // is not a candidate at all. Both count as cache hits, none as a record call.
+        await reader.setAuthorBackfillAttempts(persistence.authorBackfillAttempts())
+        await reader.setAuthorRecoveryEnabled(true)
+        let recovery = await reader.recoverOrigins()
+        XCTAssertEqual(recovery.candidates.map(\.event.id), [unresolved.id])
+        XCTAssertEqual(recovery.candidates.first?.origin, origin)
+        var lookups = await reader.authorRecoveryLookups()
+        XCTAssertEqual(lookups.cacheHits, 2)
+        XCTAssertEqual(lookups.recordLookups, 0)
+        XCTAssertEqual(lookups.recordBatches, 0)
+
+        // The negative cache itself survives a relaunch and keeps skipping the lookup.
+        try close(persistence)
+        let reopened = Persistence(directory: directory, cloudEnabled: true) {
+            $0.cloudKitContainerOptions = nil
+        }
+        try await reopened.load()
+        XCTAssertEqual(Set(reopened.authorBackfillAttempts().keys), Set([unresolved.id, noRecord.id]))
+        XCTAssertNil(try reopened.event(id: unresolved.id, babyID: baby.id)?.createdBy)
+        let reopenedReader = try XCTUnwrap(reopened.diaryReader)
+        _ = try await reopenedReader.bootstrap()
+        await reopenedReader.setAuthorBackfillAttempts(reopened.authorBackfillAttempts())
+        await reopenedReader.setAuthorRecoveryEnabled(true)
+        let relaunched = await reopenedReader.recoverOrigins()
+        XCTAssertEqual(relaunched.candidates.map(\.event.id), [unresolved.id])
+        lookups = await reopenedReader.authorRecoveryLookups()
+        XCTAssertEqual(lookups.cacheHits, 2)
+        XCTAssertEqual(lookups.recordLookups, 0)
+        XCTAssertEqual(lookups.recordBatches, 0)
+
+        // A confirmed identity change clears the local outcomes without relying
+        // on the in-process `.CKAccountChanged` notification (cold account switch).
+        reopened.rememberCurrentUserRecordName("old-record")
+        reopened.rememberAuthorBackfillAttempts(plan.attempts)
+        XCTAssertEqual(Set(reopened.authorBackfillAttempts().keys), Set([unresolved.id, noRecord.id]))
+        reopened.rememberCurrentUserRecordName("new-record")
+        XCTAssertTrue(reopened.authorBackfillAttempts().isEmpty)
+
+        // Clearing the identity also clears them. A successful CloudKit export
+        // drops only the remembered "no record" outcomes so those can be retried.
+        reopened.clearCurrentUserIdentity()
+        XCTAssertTrue(reopened.authorBackfillAttempts().isEmpty)
+        reopened.rememberAuthorBackfillAttempts(plan.attempts)
+        reopened.removeAuthorBackfillMissingOrigins()
+        XCTAssertEqual(Set(reopened.authorBackfillAttempts().keys), Set([unresolved.id]))
+        reopened.rememberAuthorBackfillAttempts(plan.attempts)
+        XCTAssertEqual(Set(reopened.authorBackfillAttempts().keys), Set([unresolved.id, noRecord.id]))
+        try reopened.deleteBabyAndEvents(ids: [baby.id])
+        XCTAssertTrue(reopened.authorBackfillAttempts().isEmpty)
     }
 }
