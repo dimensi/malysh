@@ -1,3 +1,4 @@
+import CloudKit
 @testable import Malysh
 import UserNotifications
 import XCTest
@@ -37,6 +38,36 @@ final class PartnerPushTests: XCTestCase {
         XCTAssertFalse(json.contains("volumeML"))
         reopened.remove(url)
         XCTAssertTrue(outbox.entries().isEmpty)
+    }
+
+    func testRelayMembershipResolvesHiddenCurrentParticipantIdentity() {
+        let owner = FamilyMember.relayRecordNames(
+            isOwner: true, ownerRecordName: CKCurrentUserDefaultName,
+            currentParticipantRecordName: CKCurrentUserDefaultName, currentUserRecordName: "owner-record"
+        )
+        XCTAssertEqual(owner?.owner, "owner-record")
+        XCTAssertEqual(owner?.account, "owner-record")
+
+        let guest = FamilyMember.relayRecordNames(
+            isOwner: false, ownerRecordName: "owner-record",
+            currentParticipantRecordName: CKCurrentUserDefaultName, currentUserRecordName: "guest-record"
+        )
+        XCTAssertEqual(guest?.owner, "owner-record")
+        XCTAssertEqual(guest?.account, "guest-record")
+
+        // The confirmed identity never stands in for another participant.
+        XCTAssertNil(FamilyMember.relayRecordNames(
+            isOwner: false, ownerRecordName: CKCurrentUserDefaultName,
+            currentParticipantRecordName: CKCurrentUserDefaultName, currentUserRecordName: "guest-record"
+        ))
+        XCTAssertNil(FamilyMember.relayRecordNames(
+            isOwner: true, ownerRecordName: CKCurrentUserDefaultName,
+            currentParticipantRecordName: CKCurrentUserDefaultName, currentUserRecordName: nil
+        ))
+        XCTAssertEqual(FamilyMember.relayRecordNames(
+            isOwner: false, ownerRecordName: "owner-record",
+            currentParticipantRecordName: "guest-record", currentUserRecordName: "stale-record"
+        )?.account, "guest-record")
     }
 
     func testPreparedMutationCanBeProvenAfterLocalCommitThroughHistory() async throws {
