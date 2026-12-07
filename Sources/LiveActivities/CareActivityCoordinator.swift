@@ -151,13 +151,9 @@ final class CareActivityCoordinator: CareActivityCoordinating {
                 await backend.end(id: obsolete.id)
                 continue
             }
-            if let finished = instances.first(where: { instance in
-                guard instance.isRunning, !attemptedFinishes.contains(instance.id),
-                      pendingFinalContent[instance.id] == nil,
-                      desired[instance.attributes.eventID]?.content.end != nil
-                else { return false }
-                return true
-            }), let target = desired[finished.attributes.eventID], let end = target.content.end {
+            if let finished = instances.first(where: { shouldFinish($0, attempted: attemptedFinishes) }),
+               let target = desired[finished.attributes.eventID], let end = target.content.end
+            {
                 attemptedFinishes.insert(finished.id)
                 let dismissalDate = end.addingTimeInterval(Self.finishedCardLifetime)
                 if dismissalDate > Date() {
@@ -169,12 +165,9 @@ final class CareActivityCoordinator: CareActivityCoordinating {
                 }
                 continue
             }
-            if let changed = instances.first(where: {
-                guard $0.isRunning, !attemptedUpdates.contains($0.id),
-                      let target = desired[$0.attributes.eventID], target.content.end == nil,
-                      $0.content.end == nil, canApply(target, to: $0) else { return false }
-                return $0.status == .stale || displayContent(target, for: $0) != $0.content
-            }), let target = desired[changed.attributes.eventID] {
+            if let changed = instances.first(where: { shouldUpdate($0, attempted: attemptedUpdates) }),
+               let target = desired[changed.attributes.eventID]
+            {
                 // ActivityKit can ignore updates or expose their content with a delay. Bound
                 // attempts to one per snapshot and retry at the next reconciliation.
                 attemptedUpdates.insert(changed.id)
@@ -186,9 +179,7 @@ final class CareActivityCoordinator: CareActivityCoordinating {
             }.map(\.attributes.eventID))
             if allowStart, backend.enabled,
                let eventID = desired.keys.sorted(by: { $0.uuidString < $1.uuidString }).first(where: {
-                   desired[$0]?.content.end == nil && !active.contains($0)
-                       && !hasRemoteEnd($0)
-                       && !backend.dismissedEventIDs.contains($0) && !attemptedRequests.contains($0)
+                   shouldStart($0, active: active, attempted: attemptedRequests)
                }), let target = desired[eventID]
             {
                 attemptedRequests.insert(eventID)
@@ -199,6 +190,28 @@ final class CareActivityCoordinator: CareActivityCoordinating {
             worker = nil
             return
         }
+    }
+
+    private func shouldFinish(_ instance: CareActivityInstance, attempted: Set<String>) -> Bool {
+        guard instance.isRunning, !attempted.contains(instance.id),
+              pendingFinalContent[instance.id] == nil,
+              desired[instance.attributes.eventID]?.content.end != nil
+        else { return false }
+        return true
+    }
+
+    private func shouldUpdate(_ instance: CareActivityInstance, attempted: Set<String>) -> Bool {
+        guard instance.isRunning, !attempted.contains(instance.id),
+              let target = desired[instance.attributes.eventID], target.content.end == nil,
+              instance.content.end == nil, canApply(target, to: instance)
+        else { return false }
+        return instance.status == .stale || displayContent(target, for: instance) != instance.content
+    }
+
+    private func shouldStart(_ eventID: UUID, active: Set<UUID>, attempted: Set<UUID>) -> Bool {
+        desired[eventID]?.content.end == nil && !active.contains(eventID)
+            && !hasRemoteEnd(eventID)
+            && !backend.dismissedEventIDs.contains(eventID) && !attempted.contains(eventID)
     }
 
     private func obsoleteInstance(in instances: [CareActivityInstance]) -> CareActivityInstance? {
