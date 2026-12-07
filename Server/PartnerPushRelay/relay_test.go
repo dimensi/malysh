@@ -381,11 +381,81 @@ func TestAcceptedEndReleasesActivityTokenSlot(t *testing.T) {
 	if target, exists := after.Activities["activity"]; !exists || target.Token != "aa" || !target.Final {
 		t.Fatalf("finished activity did not keep its token without an index slot: %+v", target)
 	}
-	var index map[string]time.Time
-	if found, err := store.rows.load(activityIndexKey(family, installation), now, &index); err != nil {
+	var active map[string]time.Time
+	if found, err := store.rows.load(activityIndexKey(family, installation), now, &active); err != nil {
 		t.Fatal(err)
 	} else if found {
-		t.Fatal("finished activity kept its index slot")
+		t.Fatal("finished activity kept its active index slot")
+	}
+	var final map[string]time.Time
+	if found, err := store.rows.load(activityFinalIndexKey(family, installation), now, &final); err != nil {
+		t.Fatal(err)
+	} else if !found || final[event] == (time.Time{}) {
+		t.Fatal("finished activity lost its revocation index entry")
+	}
+}
+
+func TestRevokedDeviceReactivationStillRespectsCap(t *testing.T) {
+	now := time.Now().UTC()
+	store := &memoryStore{rows: make(memoryRows)}
+	family := "sandbox/family"
+	members := make(map[string]time.Time)
+	for index := range maxDevices {
+		id := "active-" + strconv.Itoa(index)
+		members[id] = now.Add(time.Hour)
+		data, err := json.Marshal(registration{Participant: "guest", DiaryID: guestDiary})
+		if err != nil {
+			t.Fatal(err)
+		}
+		store.rows[deviceKey(family, id)] = memoryRow{data: data, expires: now.Add(time.Hour)}
+	}
+	revokedID := "revoked-installation"
+	members[revokedID] = now.Add(time.Hour)
+	data, err := json.Marshal(registration{Participant: "revoked", DiaryID: guestDiary})
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.rows[deviceKey(family, revokedID)] = memoryRow{data: data, expires: now.Add(time.Hour)}
+	data, err = json.Marshal(members)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.rows[familyKey(family)] = memoryRow{data: data, expires: now.Add(time.Hour)}
+	server := &relay{store: store, ck: &stubVerifier{}, now: func() time.Time { return now }}
+	auth := credentials{hash: secretHash(authorization(2)), started: now}
+	request := requestFor(false)
+	request.InstallationID = revokedID
+	if err := server.register(context.Background(), devicesRequest{
+		signedRequest: request, Revision: 2,
+	}, auth); err != errForbidden {
+		t.Fatalf("reactivated revoked device got %v, want %v", err, errForbidden)
+	}
+}
+
+func TestFinishedCardsDoNotConsumeActiveIndexCapacity(t *testing.T) {
+	now := time.Now().UTC()
+	store := &memoryStore{rows: make(memoryRows)}
+	family, installation := "sandbox/family", "installation"
+	final := make(map[string]time.Time)
+	for index := range 32 {
+		final["finished-"+strconv.Itoa(index)] = now.Add(time.Hour)
+	}
+	data, err := json.Marshal(final)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.rows[activityFinalIndexKey(family, installation)] = memoryRow{data: data, expires: now.Add(time.Hour)}
+	q := deviceQueue{Activities: map[string]activityTarget{
+		"active": {Token: "aa"},
+	}}
+	if err := indexActivity(store.rows, family, installation, eventID, q, now); err != nil {
+		t.Fatalf("finished cards blocked a new active token: %v", err)
+	}
+	var active map[string]time.Time
+	if found, err := store.rows.load(activityIndexKey(family, installation), now, &active); err != nil {
+		t.Fatal(err)
+	} else if !found || len(active) != 1 {
+		t.Fatalf("new active token was not indexed: %+v", active)
 	}
 }
 

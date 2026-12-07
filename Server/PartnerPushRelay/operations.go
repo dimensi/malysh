@@ -172,7 +172,8 @@ func (r *relay) register(ctx context.Context, req devicesRequest, auth credentia
 			return err
 		}
 		maps.DeleteFunc(members, func(_ string, expiry time.Time) bool { return !expiry.After(now) })
-		if _, exists := members[req.InstallationID]; !exists {
+		_, memberExists := members[req.InstallationID]
+		if !memberExists || !exists || !access.Accepted[previous.Participant] {
 			active, err := activeFamilyDevices(tx, access.Family, members, access.Accepted, now)
 			if err != nil {
 				return err

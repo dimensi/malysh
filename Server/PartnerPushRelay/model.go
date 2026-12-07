@@ -250,11 +250,12 @@ func (d registration) acceptsActivity(kind string) bool {
 	return d.ShowDetails && !d.SuppressActivities && d.accepts(kind)
 }
 
-func deviceKey(family, id string) string        { return "d/" + family + "/" + id }
-func familyKey(family string) string            { return "f/" + family }
-func eventKey(family, event string) string      { return "e/" + family + "/" + event }
-func queueKey(family, event, id string) string  { return "q/" + family + "/" + event + "/" + id }
-func activityIndexKey(family, id string) string { return "a/" + family + "/" + id }
+func deviceKey(family, id string) string             { return "d/" + family + "/" + id }
+func familyKey(family string) string                 { return "f/" + family }
+func eventKey(family, event string) string           { return "e/" + family + "/" + event }
+func queueKey(family, event, id string) string       { return "q/" + family + "/" + event + "/" + id }
+func activityIndexKey(family, id string) string      { return "a/" + family + "/" + id }
+func activityFinalIndexKey(family, id string) string { return "af/" + family + "/" + id }
 
 type eventState struct {
 	Current   eventInput

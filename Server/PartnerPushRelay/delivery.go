@@ -212,22 +212,47 @@ func (r *relay) finish(ctx context.Context, family, id, event string, claim deli
 }
 
 func indexActivity(tx rows, family, installID, eventID string, q deviceQueue, now time.Time) error {
-	key := activityIndexKey(family, installID)
-	index := make(map[string]time.Time)
-	if _, err := tx.load(key, now, &index); err != nil {
+	activeKey, finalKey := activityIndexKey(family, installID), activityFinalIndexKey(family, installID)
+	active := make(map[string]time.Time)
+	final := make(map[string]time.Time)
+	if _, err := tx.load(activeKey, now, &active); err != nil {
 		return err
 	}
-	maps.DeleteFunc(index, func(_ string, expiry time.Time) bool { return !expiry.After(now) })
-	delete(index, eventID)
+	if _, err := tx.load(finalKey, now, &final); err != nil {
+		return err
+	}
+	for _, index := range []map[string]time.Time{active, final} {
+		maps.DeleteFunc(index, func(_ string, expiry time.Time) bool { return !expiry.After(now) })
+		delete(index, eventID)
+	}
+	hasActive, hasFinal := false, false
 	for _, target := range q.Activities {
-		if target.Token != "" && !target.Final {
-			if len(index) >= 32 {
-				return errForbidden
+		if target.Token != "" {
+			if target.Final {
+				hasFinal = true
+			} else {
+				hasActive = true
 			}
-			index[eventID] = now.Add(queueTTL)
-			break
 		}
 	}
+	if hasActive {
+		// Finished cards keep a separate index for revocation cleanup, but
+		// only pending cards consume the 32-slot active limit.
+		if len(active) >= 32 {
+			return errForbidden
+		}
+		active[eventID] = now.Add(queueTTL)
+	}
+	if hasFinal {
+		final[eventID] = now.Add(queueTTL)
+	}
+	if err := saveActivityIndex(tx, activeKey, active, now); err != nil {
+		return err
+	}
+	return saveActivityIndex(tx, finalKey, final, now)
+}
+
+func saveActivityIndex(tx rows, key string, index map[string]time.Time, now time.Time) error {
 	if len(index) == 0 {
 		return tx.remove(key)
 	}
@@ -290,11 +315,16 @@ func (r *relay) cleanupFamily(ctx context.Context, env string, access shareAcces
 
 func (r *relay) cleanupDevice(ctx context.Context, env string, access shareAccess, id string) error {
 	now := r.now()
-	var index map[string]time.Time
+	index := make(map[string]time.Time)
 	err := r.store.transact(ctx, func(tx rows) error {
-		index = nil
-		_, err := tx.load(activityIndexKey(access.Family, id), now, &index)
-		return err
+		for _, key := range []string{activityIndexKey(access.Family, id), activityFinalIndexKey(access.Family, id)} {
+			part := make(map[string]time.Time)
+			if _, err := tx.load(key, now, &part); err != nil {
+				return err
+			}
+			maps.Copy(index, part)
+		}
+		return nil
 	})
 	if err != nil {
 		return err
