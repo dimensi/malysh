@@ -39,6 +39,7 @@ class FakeRemote:
         self.tag_objects = {self.tag_object: self.merged}
         self.remote_branch = None
         self.remote_tag = None
+        self.other_tags = {}
         self.local_tag = None
         self.pull = None
         self.published_release = False
@@ -83,8 +84,12 @@ class FakeRemote:
                 self.local_branch_head = "d" * 40
                 self.move_branch_before_push = False
         elif command[:4] == ["git", "ls-remote", "--tags", "origin"]:
-            stdout = (f"{'e' * 40}\trefs/tags/{self.version}\n"
-                      f"{self.remote_tag}\trefs/tags/{self.version}^{{}}\n") if self.remote_tag else ""
+            lines = []
+            if self.remote_tag:
+                lines.append(f"{'e' * 40}\trefs/tags/{self.version}")
+                lines.append(f"{self.remote_tag}\trefs/tags/{self.version}^{{}}")
+            lines.extend(f"{sha}\trefs/tags/{name}" for name, sha in self.other_tags.items())
+            stdout = "".join(f"{line}\n" for line in lines)
         elif command == ["git", "rev-parse", "--verify", "--quiet", f"refs/tags/{self.version}^{{commit}}"]:
             stdout, code = (self.local_tag + "\n", 0) if self.local_tag else ("", 1)
         elif command == ["git", "rev-parse", "--verify", f"refs/tags/{self.version}"]:
@@ -228,6 +233,14 @@ class ReleaseTests(unittest.TestCase):
     def test_tag_owned_by_another_commit_stops_before_branch_push(self):
         self.remote.remote_tag = "d" * 40
         with self.assertRaisesRegex(release.ReleaseError, "уже занят"):
+            self.publish()
+        self.assertEqual(self.remote.writes(), [])
+
+    def test_version_below_existing_tag_stops_before_publication(self):
+        self.remote.version = "v1.16.3"
+        self.remote.other_tags = {"v1.17.0": "9" * 40}
+        with self.assertRaisesRegex(release.ReleaseError,
+                                    r"Версия v1\.16\.3 ниже уже выпущенной v1\.17\.0\. Укажите следующую версию\."):
             self.publish()
         self.assertEqual(self.remote.writes(), [])
 

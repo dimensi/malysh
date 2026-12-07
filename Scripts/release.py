@@ -90,6 +90,11 @@ def remote_versions() -> dict[str, str]:
     return versions
 
 
+def version_tuple(version: str) -> tuple[int, int, int]:
+    major, minor, patch = version[1:].split(".")
+    return int(major), int(minor), int(patch)
+
+
 def local_tag(version: str) -> str | None:
     result = git("rev-parse", "--verify", "--quiet", f"refs/tags/{version}^{{commit}}", check=False)
     if result.returncode not in (0, 1):
@@ -180,8 +185,14 @@ def publish(args: argparse.Namespace) -> None:
     git("fetch", "--no-tags", "origin", "main")
     main_sha = git("rev-parse", "FETCH_HEAD").stdout.strip()
     head_sha = git("rev-parse", "HEAD").stdout.strip()
+    versions = remote_versions()
+    requested = version_tuple(args.version)
+    higher = [v for v in versions if v != args.version and version_tuple(v) > requested]
+    if higher:
+        highest = max(higher, key=version_tuple)
+        raise ReleaseError(f"Версия {args.version} ниже уже выпущенной {highest}. Укажите следующую версию.")
     remote_branch = remote_ref(f"refs/heads/{branch_name}")
-    existing_tag = remote_tag(args.version)
+    existing_tag = versions.get(args.version)
     existing_release = release_info(args.version)
     local_version = local_tag(args.version)
     existing_pulls = pulls(branch_name)
@@ -240,11 +251,9 @@ def publish(args: argparse.Namespace) -> None:
     main_sha = git("rev-parse", "FETCH_HEAD").stdout.strip()
     if git("merge-base", "--is-ancestor", target, main_sha, check=False).returncode:
         raise ReleaseError("Коммит слияния не найден в origin/main; тег не отправлен.")
-    versions = remote_versions()
     other_versions = sorted(version for version, sha in versions.items() if sha == target and version != args.version)
     if other_versions:
         raise ReleaseError(f"Этот коммит уже выпущен под {', '.join(other_versions)}; новый тег не создан.")
-    existing_tag = versions.get(args.version)
     local_version = local_tag(args.version)
     if existing_tag and existing_tag != target:
         raise ReleaseError("Удалённый тег не совпадает с коммитом слияния; выпуск остановлен.")
