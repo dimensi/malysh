@@ -1,0 +1,366 @@
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"maps"
+	"sync"
+	"time"
+)
+
+type delivery struct {
+	lease          string
+	channel        string
+	activityID     string
+	revision       uint64
+	reportRevision uint64
+	final          bool
+	message        notification
+}
+
+func (r *relay) deliver(ctx context.Context, env string, access shareAccess, installID, eventID string, event *eventInput, cleanupOnly bool) error {
+	// Attempt each channel once per invocation. A transient failure on one
+	// channel leaves it pending while the other channels can still deliver.
+	attempted := make(map[string]bool)
+	var pending error
+	for range 6 {
+		claim, err := r.claim(ctx, access, installID, eventID, event, cleanupOnly, attempted)
+		if err != nil {
+			return err
+		}
+		if claim.channel == "" {
+			break
+		}
+		attempted[claim.channel+":"+claim.activityID] = true
+		outcome := r.apns.send(ctx, env, claim.message)
+		if err := r.finish(ctx, access.Family, installID, eventID, claim, outcome); err != nil {
+			return err
+		}
+		if outcome == pushRetry || (outcome == pushUnknown && (claim.channel == "activity" || claim.channel == "dismiss")) {
+			pending = errUnavailable
+		}
+	}
+	return pending
+}
+
+func (r *relay) claim(ctx context.Context, access shareAccess, installID, eventID string, event *eventInput, cleanupOnly bool, attempted map[string]bool) (delivery, error) {
+	var claimed delivery
+	var random [16]byte
+	if _, err := rand.Read(random[:]); err != nil {
+		return claimed, err
+	}
+	lease := hex.EncodeToString(random[:])
+	now := r.now()
+	err := r.store.transact(ctx, func(tx rows) error {
+		claimed = delivery{}
+		var device registration
+		registered, err := tx.load(deviceKey(access.Family, installID), now, &device)
+		if err != nil {
+			return err
+		}
+		var state eventState
+		ok, err := tx.load(eventKey(access.Family, eventID), now, &state)
+		if err != nil || !ok {
+			return err
+		}
+		qKey := queueKey(access.Family, eventID, installID)
+		var q deviceQueue
+		if _, err := tx.load(qKey, now, &q); err != nil {
+			return err
+		}
+		accepted := registered && access.Accepted[device.Participant]
+		if !accepted || !device.acceptsActivity(state.Current.Kind) || q.Suppressed {
+			for id, target := range q.Activities {
+				if target.Token != "" && !attempted["dismiss:"+id] {
+					claimed = delivery{channel: "dismiss", activityID: id, reportRevision: target.ReportRevision,
+						message: dismissalNotification(state, target.Token, now, false)}
+					break
+				}
+			}
+		}
+		if claimed.channel == "" {
+			if cleanupOnly || !accepted || !device.accepts(state.Current.Kind) {
+				return nil
+			}
+			// Provisional delivery flags belong to the in-flight claimant.
+			if q.LeaseUntil.After(now) {
+				return errUnavailable
+			}
+			if device.Participant == access.Current {
+				event = nil
+			}
+			claimed = nextDelivery(device, state, q, access, event, now, attempted, lease)
+		}
+		if q.LeaseUntil.After(now) {
+			return errUnavailable
+		}
+		switch claimed.channel {
+		case "":
+			return nil
+		case "start":
+			q.StartAttempted = true
+			q.StartID, q.StartRevision = lease, state.Revision
+		case "dismiss":
+			q.Suppressed = true
+		case "created":
+			q.CreatedSent = true
+		case "ended":
+			q.EndedSent = true
+		}
+		q.LeaseID, q.LeaseUntil = lease, now.Add(10*time.Second)
+		claimed.lease = lease
+		return tx.save(qKey, now.Add(queueTTL), q)
+	})
+	return claimed, err
+}
+
+func nextDelivery(device registration, state eventState, q deviceQueue, access shareAccess, event *eventInput, now time.Time, attempted map[string]bool, startID string) delivery {
+	if event != nil && event.fresh(now) {
+		switch {
+		case event.Transition == "created" && state.Current.Transition != "ended":
+			if !q.CreatedSent && !attempted["created:"] && device.DeviceToken != "" {
+				return delivery{channel: "created", message: alertNotification(device, *event)}
+			}
+			canStart := !q.StartAttempted && !q.StartFailed && !q.Suppressed && !attempted["start:"] &&
+				state.Current.isTimer() && state.Current.End == nil && event.End == nil &&
+				device.acceptsActivity(state.Current.Kind) && device.PushToStartToken != "" && access.Accepted[state.Actor]
+			if canStart {
+				return delivery{channel: "start", message: activityNotification(device, state, device.PushToStartToken, "start", now, startID)}
+			}
+		case event.Transition == "ended" && state.Current.Transition == "ended":
+			if !event.Deleted && !state.Current.Deleted && !q.EndedSent && !attempted["ended:"] && device.DeviceToken != "" {
+				return delivery{channel: "ended", message: alertNotification(device, *event)}
+			}
+		}
+	}
+	if q.Suppressed || !device.acceptsActivity(state.Current.Kind) {
+		return delivery{}
+	}
+	for id, activity := range q.Activities {
+		if attempted["activity:"+id] || activity.Token == "" || activity.Revision >= state.Revision {
+			continue
+		}
+		action := "update"
+		if state.Current.End != nil {
+			action = "end"
+		}
+		return delivery{
+			channel: "activity", activityID: id, revision: state.Revision, reportRevision: activity.ReportRevision,
+			final:   state.Current.End != nil,
+			message: activityNotification(device, state, activity.Token, action, now, ""),
+		}
+	}
+	return delivery{}
+}
+
+func (r *relay) finish(ctx context.Context, family, id, event string, claim delivery, outcome pushOutcome) error {
+	now := r.now()
+	return r.store.transact(ctx, func(tx rows) error {
+		key := queueKey(family, event, id)
+		var q deviceQueue
+		ok, err := tx.load(key, now, &q)
+		if err != nil || !ok || q.LeaseID != claim.lease {
+			return err
+		}
+		q.LeaseID, q.LeaseUntil = "", time.Time{}
+		switch claim.channel {
+		case "start":
+			if outcome != pushAccepted && outcome != pushUnknown {
+				q.StartAttempted = false
+				q.StartFailed = outcome == pushRejected
+			}
+		case "created":
+			if outcome == pushRetry {
+				q.CreatedSent = false
+			}
+		case "ended":
+			if outcome == pushRetry {
+				q.EndedSent = false
+			}
+		case "activity", "dismiss":
+			target := q.Activities[claim.activityID]
+			if target.Token == claim.message.token && target.ReportRevision == claim.reportRevision {
+				switch outcome {
+				case pushInvalidToken:
+					target.Token = ""
+					q.Activities[claim.activityID] = target
+				case pushAccepted, pushRejected:
+					if claim.channel == "dismiss" {
+						target.Token, target.Terminal = "", true
+					} else {
+						target.Revision = claim.revision
+						// A terminal end no longer needs a 24-hour index slot,
+						// but the token is kept for a rotated-token catch-up.
+						target.Final = claim.final
+					}
+					q.Activities[claim.activityID] = target
+				}
+			}
+			if err := indexActivity(tx, family, id, event, q, now); err != nil {
+				return err
+			}
+		}
+		if outcome == pushInvalidToken && (claim.channel == "start" || claim.channel == "created" || claim.channel == "ended") {
+			if err := invalidateDeviceToken(tx, family, id, claim, now); err != nil {
+				return err
+			}
+		}
+		return tx.save(key, now.Add(queueTTL), q)
+	})
+}
+
+func indexActivity(tx rows, family, installID, eventID string, q deviceQueue, now time.Time) error {
+	activeKey, finalKey := activityIndexKey(family, installID), activityFinalIndexKey(family, installID)
+	active := make(map[string]time.Time)
+	final := make(map[string]time.Time)
+	if _, err := tx.load(activeKey, now, &active); err != nil {
+		return err
+	}
+	if _, err := tx.load(finalKey, now, &final); err != nil {
+		return err
+	}
+	for _, index := range []map[string]time.Time{active, final} {
+		maps.DeleteFunc(index, func(_ string, expiry time.Time) bool { return !expiry.After(now) })
+		delete(index, eventID)
+	}
+	hasActive, hasFinal := false, false
+	for _, target := range q.Activities {
+		if target.Token != "" {
+			if target.Final {
+				hasFinal = true
+			} else {
+				hasActive = true
+			}
+		}
+	}
+	if hasActive {
+		// Finished cards keep a separate index for revocation cleanup, but
+		// only pending cards consume the 32-slot active limit.
+		if len(active) >= 32 {
+			return errForbidden
+		}
+		active[eventID] = now.Add(queueTTL)
+	}
+	if hasFinal {
+		final[eventID] = now.Add(queueTTL)
+	}
+	if err := saveActivityIndex(tx, activeKey, active, now); err != nil {
+		return err
+	}
+	return saveActivityIndex(tx, finalKey, final, now)
+}
+
+func saveActivityIndex(tx rows, key string, index map[string]time.Time, now time.Time) error {
+	if len(index) == 0 {
+		return tx.remove(key)
+	}
+	return tx.save(key, now.Add(queueTTL), index)
+}
+
+// Every authorized event and registration checks the current roster. A revoked
+// installation receives only an immediate, redacted end on its known tokens.
+func (r *relay) cleanupFamily(ctx context.Context, env string, access shareAccess, registeringID string) error {
+	now := r.now()
+	var ids []string
+	err := r.store.transact(ctx, func(tx rows) error {
+		ids = nil
+		var members map[string]time.Time
+		if _, err := tx.load(familyKey(access.Family), now, &members); err != nil {
+			return err
+		}
+		for id, expiry := range members {
+			if !expiry.After(now) {
+				continue
+			}
+			var device registration
+			found, err := tx.load(deviceKey(access.Family, id), now, &device)
+			if err != nil {
+				return err
+			}
+			if !found || !access.Accepted[device.Participant] || id == registeringID {
+				ids = append(ids, id)
+			}
+			if found && !access.Accepted[device.Participant] &&
+				(!device.Inactive || device.DeviceToken != "" || device.PushToStartToken != "") {
+				device.DeviceToken, device.PushToStartToken = "", ""
+				device.Inactive = true
+				if err := tx.save(deviceKey(access.Family, id), expiry, device); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	var group sync.WaitGroup
+	failures := make(chan error, len(ids))
+	for _, id := range ids {
+		group.Add(1)
+		go func() {
+			defer group.Done()
+			failures <- r.cleanupDevice(ctx, env, access, id)
+		}()
+	}
+	group.Wait()
+	close(failures)
+	for err := range failures {
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (r *relay) cleanupDevice(ctx context.Context, env string, access shareAccess, id string) error {
+	now := r.now()
+	index := make(map[string]time.Time)
+	err := r.store.transact(ctx, func(tx rows) error {
+		for _, key := range []string{activityIndexKey(access.Family, id), activityFinalIndexKey(access.Family, id)} {
+			part := make(map[string]time.Time)
+			if _, err := tx.load(key, now, &part); err != nil {
+				return err
+			}
+			maps.Copy(index, part)
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	var pending error
+	for eventID, expiry := range index {
+		if expiry.After(now) {
+			pending = errors.Join(pending, r.deliver(ctx, env, access, id, eventID, nil, true))
+		}
+	}
+	return pending
+}
+
+func invalidateDeviceToken(tx rows, family, id string, claim delivery, now time.Time) error {
+	var members map[string]time.Time
+	if _, err := tx.load(familyKey(family), now, &members); err != nil {
+		return err
+	}
+	expires := members[id]
+	if !expires.After(now) {
+		return nil
+	}
+	key := deviceKey(family, id)
+	var device registration
+	ok, err := tx.load(key, now, &device)
+	if err != nil || !ok {
+		return err
+	}
+	if claim.channel == "start" && device.PushToStartToken == claim.message.token {
+		device.PushToStartToken = ""
+	} else if claim.channel != "start" && device.DeviceToken == claim.message.token {
+		device.DeviceToken = ""
+	} else {
+		return nil
+	}
+	return tx.save(key, expires, device)
+}

@@ -130,16 +130,30 @@
     {
       "id": "02-history",
       "title": "День\nза днём",
-      "description": "Кормления, сон и подгузники",
+      "description": "История и подробности рядом",
       "tone": "cream",
       "filename": "04-history.png"
     },
     {
       "id": "03-statistics",
       "title": "День\nв цифрах",
-      "description": "Итоги всегда под рукой",
+      "description": "Итоги и ритм рядом",
       "tone": "blue",
       "filename": "05-statistics.png"
+    },
+    {
+      "id": "04-profile",
+      "title": "Малыш\nрастёт",
+      "description": "Профиль и замеры рядом",
+      "tone": "cream",
+      "filename": "06-profile.png"
+    },
+    {
+      "id": "05-gallery",
+      "title": "Фото первых\nмесяцев",
+      "description": "Альбом и превью рядом",
+      "tone": "peach",
+      "filename": "08-gallery.png"
     }
   ],
   "site": {

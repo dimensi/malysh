@@ -324,6 +324,16 @@ private struct PartnerEventSettings: View {
                 }
             ))
             if notifier.enabled {
+                ForEach(EventKind.allCases, id: \.self) { kind in
+                    Toggle(kind.label, isOn: Binding(
+                        get: { notifier.kinds.contains(kind) },
+                        set: { notifier.setKind(kind, enabled: $0) }
+                    ))
+                }
+                Toggle("Показывать детали", isOn: Binding(
+                    get: { notifier.showDetails },
+                    set: { notifier.setShowDetails($0) }
+                ))
                 if notifier.authorization == .denied {
                     Button("Открыть настройки уведомлений") {
                         if let url = URL(string: UIApplication.openNotificationSettingsURLString) {
@@ -339,7 +349,7 @@ private struct PartnerEventSettings: View {
         } footer: {
             Text(notifier.authorization == .denied
                 ? "Уведомления запрещены в настройках iOS."
-                : "Уведомления о новых событиях партнёра после синхронизации общего дневника.")
+                : "Виды событий и текст уведомлений настраиваются отдельно на каждом iPhone.")
         }
         .task(id: scenePhase) {
             if scenePhase == .active {

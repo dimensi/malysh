@@ -21,11 +21,13 @@
 		0BB408F1BF9B16E0F293D90F /* CloudFailure.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4FC9DCFAFEAB31295E2C73C9 /* CloudFailure.swift */; };
 		0FE6FE4CF9713709385F99DF /* Malysh.xcdatamodeld in Sources */ = {isa = PBXBuildFile; fileRef = 226833D8083308456F270E4A /* Malysh.xcdatamodeld */; };
 		1293DF30C38C77610F6F7B37 /* DiaryExportTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 71A98F1EEFC13E48B797D317 /* DiaryExportTests.swift */; };
+		144170A0CC0E053BF91F7A50 /* PartnerPushWorker.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1CAAC20A8AAE845D51A92BB /* PartnerPushWorker.swift */; };
 		16E958824BFC06970BF6CC20 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 3EC1589C84F4006C41A0DDA4 /* Assets.xcassets */; };
 		191F2C034AFC5DDD3572EC73 /* MalyshWatchApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 29D50383D939498F1F69C565 /* MalyshWatchApp.swift */; };
 		1BCA518AF433D9ABCE38C15C /* WatchLocalState.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6222A90A7AF894F83D005C4F /* WatchLocalState.swift */; };
 		1DFCAE4D2F07EEFDD3A6D7E5 /* WatchSyncTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 99D1F67FA59B8C55DDF00278 /* WatchSyncTests.swift */; };
 		1EBA681D9BE5EDC961503EEA /* FeedingReminderLiveActivityWidget.swift in Sources */ = {isa = PBXBuildFile; fileRef = 783C3B841AAFBD8DE4E2F071 /* FeedingReminderLiveActivityWidget.swift */; };
+		1F5347F83F662C0CD9A1189C /* PartnerPushClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 81CE8FB2A1555D7CB5B01F1B /* PartnerPushClient.swift */; };
 		1FB104A19B8B190029825570 /* FeedingReminderServiceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DE40B113EE3AD2B436F3D23C /* FeedingReminderServiceTests.swift */; };
 		21CC3FEFEE9385E20DF36FD7 /* WatchProtocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = BE42DD1B106C5B639B108666 /* WatchProtocol.swift */; };
 		228E388971D3954E88EC9311 /* TuistBundle+MalyshWidgets.swift in Sources */ = {isa = PBXBuildFile; fileRef = 69A9E7AB507DAA687BD0BB74 /* TuistBundle+MalyshWidgets.swift */; };
@@ -35,6 +37,8 @@
 		29B09284F403904F8FBA5BAA /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 3EC1589C84F4006C41A0DDA4 /* Assets.xcassets */; };
 		33597B5E20B804B71A8FC5A9 /* WidgetRoute.swift in Sources */ = {isa = PBXBuildFile; fileRef = 54B5885ACCC409989C1F4056 /* WidgetRoute.swift */; };
 		355EE18A0AAAF434811C063D /* SchemaInitialization.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8189783BCF7A92166A15581D /* SchemaInitialization.swift */; };
+		3615ACE92447F1822DF356E9 /* AppConfiguration.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8D7E65D32F2B4DE72FAC657C /* AppConfiguration.swift */; };
+		375D9279E64C0322E5342C5F /* NotificationService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15B93B5378989DE31CB67A1F /* NotificationService.swift */; };
 		3808396F7F6FD8077F54FC98 /* MotionEffects.swift in Sources */ = {isa = PBXBuildFile; fileRef = D0305022CDB626A35EFE3B2E /* MotionEffects.swift */; };
 		3CEBC9668540B18B5D5AD4DD /* TuistAssets+MalyshWatchWidgets.swift in Sources */ = {isa = PBXBuildFile; fileRef = EDAFDE9084523C9BD97E636C /* TuistAssets+MalyshWatchWidgets.swift */; };
 		3E6610DDECCFD5A078666738 /* BabyPhoto.swift in Sources */ = {isa = PBXBuildFile; fileRef = 00D9AF466A93712355CEF51C /* BabyPhoto.swift */; };
@@ -53,6 +57,7 @@
 		5283EF92DFE6EDA6E90F4952 /* TuistBundle+MalyshWatchWidgets.swift in Sources */ = {isa = PBXBuildFile; fileRef = BFF0A8A3ED7197B8FC7F5CB9 /* TuistBundle+MalyshWatchWidgets.swift */; };
 		5314AFA4BEA4A575383A87F4 /* EventScalarBackfill.swift in Sources */ = {isa = PBXBuildFile; fileRef = 52CAB8CBA45AC2F7AECC498C /* EventScalarBackfill.swift */; };
 		5430FEAFA827202472F716CA /* DiaryRootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9A4F9D817C68BDF127D819AC /* DiaryRootView.swift */; };
+		55BD7E906A361107787FD3DF /* PartnerPushDelivery.swift in Sources */ = {isa = PBXBuildFile; fileRef = 86C8AC6CA17A19415B0917F9 /* PartnerPushDelivery.swift */; };
 		56934996A024869CF81C45EE /* WatchLocalState.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6222A90A7AF894F83D005C4F /* WatchLocalState.swift */; };
 		56ECC57F83B793C95083B07D /* DiaryReaderTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3D9DDD4BC80D8A0B7B7D7D2D /* DiaryReaderTests.swift */; };
 		58EF15D6CF6C765AF6023572 /* WidgetSnapshot.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2D8997C83101EAF0BB70AF5B /* WidgetSnapshot.swift */; };
@@ -68,6 +73,7 @@
 		778F50A8B3DFC622401D5BFC /* CareObservationViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 77E49649F66850C945719115 /* CareObservationViews.swift */; };
 		78440D4CE5B230B9E3CB9858 /* DiaryControls.swift in Sources */ = {isa = PBXBuildFile; fileRef = C2147ABDEBC2B791FFF4C063 /* DiaryControls.swift */; };
 		7855B56CF4539FCE44E201C1 /* WidgetSnapshot.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2D8997C83101EAF0BB70AF5B /* WidgetSnapshot.swift */; };
+		7B3F369B785B123CB3D4ABA1 /* TuistBundle+MalyshPartnerNotifications.swift in Sources */ = {isa = PBXBuildFile; fileRef = 770B3E0565EAC64D5DACF114 /* TuistBundle+MalyshPartnerNotifications.swift */; };
 		80919B36A653A1958D132EE2 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 44DC826FECF34A61D2341DF2 /* SettingsView.swift */; };
 		84BAB5B5282BFFED0CBB0E4B /* CareActivityViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A5E3FA6E2E9607DF4BAA2FE /* CareActivityViews.swift */; };
 		870006EE96AB31B6BF0DD86E /* CareActivityAttributes.swift in Sources */ = {isa = PBXBuildFile; fileRef = 754529FCC0E07F606825A2B8 /* CareActivityAttributes.swift */; };
@@ -75,6 +81,7 @@
 		891A56698AC608E53300989F /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 3EC1589C84F4006C41A0DDA4 /* Assets.xcassets */; };
 		89D88FDE4C6D215B120357CC /* FeedingReminderActivityIntents.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9B8857822990B914F74E212F /* FeedingReminderActivityIntents.swift */; };
 		8B724FFB56415E5C640997E7 /* DesignSystem.swift in Sources */ = {isa = PBXBuildFile; fileRef = BEE7445CB125A24CB62679A8 /* DesignSystem.swift */; };
+		8E3B1F4C83417E3B73F65B09 /* PartnerPushDelivery.swift in Sources */ = {isa = PBXBuildFile; fileRef = 86C8AC6CA17A19415B0917F9 /* PartnerPushDelivery.swift */; };
 		9018789A63CD7F2FCA764977 /* WidgetCareIntent.swift in Sources */ = {isa = PBXBuildFile; fileRef = 49004F5825FA22D6ABA4331B /* WidgetCareIntent.swift */; };
 		91133169ED9FCD9E0D6D7A75 /* ParentProfileTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F977BB4322C33F798653AE45 /* ParentProfileTests.swift */; };
 		93667E97B6C7943DD5D0548C /* DiaryEventDetail.swift in Sources */ = {isa = PBXBuildFile; fileRef = 061465310157BBD8B9E1D34C /* DiaryEventDetail.swift */; };
@@ -93,6 +100,7 @@
 		9FE1D2A66266DA19DC36E444 /* Persistence.swift in Sources */ = {isa = PBXBuildFile; fileRef = ED9BC8E7CADB1EA24D2A09F8 /* Persistence.swift */; };
 		A0D098233A3964BC19272872 /* DiaryAdaptiveLayout.swift in Sources */ = {isa = PBXBuildFile; fileRef = ACD53EAC8D7FDE24C02937DF /* DiaryAdaptiveLayout.swift */; };
 		A235322E41861923BEB23F7F /* CareActivityIntents.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6D59E1D6759F548114733AA4 /* CareActivityIntents.swift */; };
+		A24C16B71B9FFDE4A36E164B /* MalyshPartnerNotifications.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = C87A1B41DF1F6D5401B96837 /* MalyshPartnerNotifications.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		A4A5AFC46D497F016367EA14 /* LiveActivityUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6F7D4F94DA23CE72902D9D94 /* LiveActivityUITests.swift */; };
 		A52AB186DDDC5DFF3BB920C6 /* CareActivityIntents.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6D59E1D6759F548114733AA4 /* CareActivityIntents.swift */; };
 		A876F5C05868B87062797527 /* FeedingReminderActivityAttributes.swift in Sources */ = {isa = PBXBuildFile; fileRef = 01006C15AB5AE01F728C2871 /* FeedingReminderActivityAttributes.swift */; };
@@ -104,8 +112,10 @@
 		B2A7A83F97C181ECF436E190 /* WidgetRouteInbox.swift in Sources */ = {isa = PBXBuildFile; fileRef = 52776983C90FA0DFDE019FC6 /* WidgetRouteInbox.swift */; };
 		B4267217CE704E21907B5796 /* AppConfiguration.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8D7E65D32F2B4DE72FAC657C /* AppConfiguration.swift */; };
 		B7163E483965FD4D0588C9C2 /* MalyshApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 163EA23D70ABAF9E0B136375 /* MalyshApp.swift */; };
+		B84021FAD822156B0BC497D0 /* PartnerPushTransport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5F7E2F79CB57428010AA6282 /* PartnerPushTransport.swift */; };
 		B90F68BF33B23B07E541FF68 /* DiaryPDFReportTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 46BF2672D768DFC51FFAED97 /* DiaryPDFReportTests.swift */; };
 		BC0692F9092F09E7BDDCE267 /* PhotoGalleryUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 95A8E86027D81DA5E3D72D8A /* PhotoGalleryUITests.swift */; };
+		C02CE72A72DA71C8BC6B1C42 /* PartnerPushTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7F75FDBE574F507EF2CE5BE0 /* PartnerPushTests.swift */; };
 		C0639524150BFE2085ED1352 /* WatchPhoneSync.swift in Sources */ = {isa = PBXBuildFile; fileRef = 29AEBC8A23C0E5A6FCEE012E /* WatchPhoneSync.swift */; };
 		C298B7DA824AEAA6A7422608 /* CloudFailureTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 894E384B7F7EBB9ADFCA1B45 /* CloudFailureTests.swift */; };
 		C4DCD121F98897D5E6D67BED /* Domain.swift in Sources */ = {isa = PBXBuildFile; fileRef = DCC1BA4C1A6CEDCDDD0897BD /* Domain.swift */; };
@@ -131,6 +141,7 @@
 		DD689F8474D1F8C4B52C7EC4 /* PartnerEventNotifier.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1E3F5ECAD3712391DF65306 /* PartnerEventNotifier.swift */; };
 		DDBD78423EF94B06F03FDB9A /* DesignComponents.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4C1142AC4200083321BFC857 /* DesignComponents.swift */; };
 		E26E0EFC8953691AD67A597E /* DomainTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 892C506F7C92B8100B9D1C01 /* DomainTests.swift */; };
+		E5EF9289709A7D32081DCCC7 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 1C8F15FAB8ABEF7E07B2A0C7 /* PrivacyInfo.xcprivacy */; };
 		E6B758B21AA98F5BE0F410E5 /* PhotoGalleryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0857B9537B060843E9A9C2FE /* PhotoGalleryView.swift */; };
 		E739AFB9E48CBE45809FF647 /* DesignSystem.swift in Sources */ = {isa = PBXBuildFile; fileRef = BEE7445CB125A24CB62679A8 /* DesignSystem.swift */; };
 		E7D8305AB0E7F78EA9DE5A7D /* Sharing.swift in Sources */ = {isa = PBXBuildFile; fileRef = C10A8A91EE68D5D67909CCAA /* Sharing.swift */; };
@@ -150,6 +161,13 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
+		20C551A0CD40934EB4BAFB8B /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = F45FA8F27B2953D850FBCD02 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 4993756559B94635B0EEFF35;
+			remoteInfo = MalyshPartnerNotifications;
+		};
 		89530A5BADC6E412734B6C50 /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
 			containerPortal = F45FA8F27B2953D850FBCD02 /* Project object */;
@@ -264,12 +282,23 @@
 			buildActionMask = 2147483647;
 			dstSubfolderSpec = 13;
 			files = (
+				A24C16B71B9FFDE4A36E164B /* MalyshPartnerNotifications.appex in Embed Foundation Extensions */,
 				AFCF53F170C0545ED90A6BA7 /* MalyshWidgets.appex in Embed Foundation Extensions */,
 			);
 			name = "Embed Foundation Extensions";
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 		F02565FF41ACE920BF4DD6C5 /* Embed Frameworks */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 10;
+			files = (
+			);
+			name = "Embed Frameworks";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		FB8547B8606614C86D188BC4 /* Embed Frameworks */ = {
 			isa = PBXCopyFilesBuildPhase;
 			buildActionMask = 2147483647;
 			dstPath = "";
@@ -294,6 +323,7 @@
 		13C2BC60F24B5184C5DA9013 /* WatchStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchStore.swift; sourceTree = "<group>"; };
 		13DF3E543DEE8C3368B64A42 /* Malysh.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Malysh.entitlements; sourceTree = "<group>"; };
 		13F36745A8E246E830575A5A /* WidgetRouteTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WidgetRouteTests.swift; sourceTree = "<group>"; };
+		15B93B5378989DE31CB67A1F /* NotificationService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotificationService.swift; sourceTree = "<group>"; };
 		163EA23D70ABAF9E0B136375 /* MalyshApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MalyshApp.swift; sourceTree = "<group>"; };
 		176C0FBBFDC7B5DE4E465E08 /* EventEditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EventEditor.swift; sourceTree = "<group>"; };
 		17EE10751315B4204C1A49AB /* WidgetSnapshotStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WidgetSnapshotStore.swift; sourceTree = "<group>"; };
@@ -338,6 +368,7 @@
 		54B5885ACCC409989C1F4056 /* WidgetRoute.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WidgetRoute.swift; sourceTree = "<group>"; };
 		560645A59253855B600292EA /* WatchDiaryWidget.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchDiaryWidget.swift; sourceTree = "<group>"; };
 		5777AC8BD2FBB805A3988C6A /* TuistAssets+Malysh.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "TuistAssets+Malysh.swift"; sourceTree = "<group>"; };
+		5F7E2F79CB57428010AA6282 /* PartnerPushTransport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PartnerPushTransport.swift; sourceTree = "<group>"; };
 		5FAE9FD1EF9937E07BA2FE34 /* MalyshWidgets.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = MalyshWidgets.entitlements; sourceTree = "<group>"; };
 		604CCA56F679D50A48F5E04A /* MalyshTests-Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = "MalyshTests-Info.plist"; sourceTree = "<group>"; };
 		620A148E1453B9B28F485BE8 /* MalyshWidgets-Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = "MalyshWidgets-Info.plist"; sourceTree = "<group>"; };
@@ -352,12 +383,16 @@
 		71A98F1EEFC13E48B797D317 /* DiaryExportTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiaryExportTests.swift; sourceTree = "<group>"; };
 		7506D390CDD3C7B5193526D3 /* MalyshV4.xcdatamodel */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcdatamodel; path = MalyshV4.xcdatamodel; sourceTree = "<group>"; };
 		754529FCC0E07F606825A2B8 /* CareActivityAttributes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CareActivityAttributes.swift; sourceTree = "<group>"; };
+		770B3E0565EAC64D5DACF114 /* TuistBundle+MalyshPartnerNotifications.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "TuistBundle+MalyshPartnerNotifications.swift"; sourceTree = "<group>"; };
 		77E49649F66850C945719115 /* CareObservationViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CareObservationViews.swift; sourceTree = "<group>"; };
 		783C3B841AAFBD8DE4E2F071 /* FeedingReminderLiveActivityWidget.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FeedingReminderLiveActivityWidget.swift; sourceTree = "<group>"; };
 		7A5E3FA6E2E9607DF4BAA2FE /* CareActivityViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CareActivityViews.swift; sourceTree = "<group>"; };
+		7F75FDBE574F507EF2CE5BE0 /* PartnerPushTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PartnerPushTests.swift; sourceTree = "<group>"; };
 		8189783BCF7A92166A15581D /* SchemaInitialization.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SchemaInitialization.swift; sourceTree = "<group>"; };
+		81CE8FB2A1555D7CB5B01F1B /* PartnerPushClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PartnerPushClient.swift; sourceTree = "<group>"; };
 		8221E9168F2FE8C1DC2F6FA7 /* MalyshUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = MalyshUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		867EBCE6DC4D4AEC28081A7C /* DiaryPDFReportView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiaryPDFReportView.swift; sourceTree = "<group>"; };
+		86C8AC6CA17A19415B0917F9 /* PartnerPushDelivery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PartnerPushDelivery.swift; sourceTree = "<group>"; };
 		892C506F7C92B8100B9D1C01 /* DomainTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DomainTests.swift; sourceTree = "<group>"; };
 		894E384B7F7EBB9ADFCA1B45 /* CloudFailureTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudFailureTests.swift; sourceTree = "<group>"; };
 		8D7E65D32F2B4DE72FAC657C /* AppConfiguration.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppConfiguration.swift; sourceTree = "<group>"; };
@@ -367,6 +402,7 @@
 		9B8857822990B914F74E212F /* FeedingReminderActivityIntents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FeedingReminderActivityIntents.swift; sourceTree = "<group>"; };
 		9BB9CAB09BACFB0A6F211E53 /* TodayRecentPane.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TodayRecentPane.swift; sourceTree = "<group>"; };
 		9C6C2B65094C01B6252EF7AB /* PhotoPersistenceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhotoPersistenceTests.swift; sourceTree = "<group>"; };
+		9D3D6EEE91A3976E71953BFD /* MalyshPartnerNotifications-Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = "MalyshPartnerNotifications-Info.plist"; sourceTree = "<group>"; };
 		9E3196271A6AFAD4C78051CC /* DiaryWidget.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiaryWidget.swift; sourceTree = "<group>"; };
 		A0060453B15CE2FE05570920 /* PhotoMedia.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhotoMedia.swift; sourceTree = "<group>"; };
 		A1E3F5ECAD3712391DF65306 /* PartnerEventNotifier.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PartnerEventNotifier.swift; sourceTree = "<group>"; };
@@ -386,6 +422,7 @@
 		C111135A85BE95B43D4B2D1E /* AppStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppStoreTests.swift; sourceTree = "<group>"; };
 		C2147ABDEBC2B791FFF4C063 /* DiaryControls.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiaryControls.swift; sourceTree = "<group>"; };
 		C6031991CC1051EBD59EDDC1 /* MalyshV3.xcdatamodel */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcdatamodel; path = MalyshV3.xcdatamodel; sourceTree = "<group>"; };
+		C87A1B41DF1F6D5401B96837 /* MalyshPartnerNotifications.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = MalyshPartnerNotifications.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		CA01728ECAE9C538E98ADFE2 /* TuistBundle+Malysh.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "TuistBundle+Malysh.swift"; sourceTree = "<group>"; };
 		CB1F7702021EDFD94116F417 /* PhotoCaptureView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhotoCaptureView.swift; sourceTree = "<group>"; };
 		CF439A3A8C09CF76764DDB0D /* CareActivityCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CareActivityCoordinator.swift; sourceTree = "<group>"; };
@@ -394,6 +431,7 @@
 		DB02FB22D050C16A042C78BB /* PartnerEventNotifierTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PartnerEventNotifierTests.swift; sourceTree = "<group>"; };
 		DCC1BA4C1A6CEDCDDD0897BD /* Domain.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Domain.swift; sourceTree = "<group>"; };
 		DE40B113EE3AD2B436F3D23C /* FeedingReminderServiceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FeedingReminderServiceTests.swift; sourceTree = "<group>"; };
+		E1CAAC20A8AAE845D51A92BB /* PartnerPushWorker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PartnerPushWorker.swift; sourceTree = "<group>"; };
 		E293CFFEC64B09A07D88C6CA /* CareObservations.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CareObservations.swift; sourceTree = "<group>"; };
 		E2DA251C68BAE8B6BD4189EA /* Malysh.xcdatamodel */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcdatamodel; path = Malysh.xcdatamodel; sourceTree = "<group>"; };
 		EA93FC6ED9495C426F3D093C /* MeasurementChart.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MeasurementChart.swift; sourceTree = "<group>"; };
@@ -411,6 +449,13 @@
 
 /* Begin PBXFrameworksBuildPhase section */
 		13D23F8CE67C1908CB8B6CC1 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		6C42DC00067BE1730ECAFCC6 /* Frameworks */ = {
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -455,6 +500,14 @@
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
+		0285A49DE04EFFB0BF41C820 /* PartnerNotificationExtension */ = {
+			isa = PBXGroup;
+			children = (
+				15B93B5378989DE31CB67A1F /* NotificationService.swift */,
+			);
+			path = PartnerNotificationExtension;
+			sourceTree = "<group>";
+		};
 		0E0B87C49D1DD53ADA46C4E4 /* LiveActivities */ = {
 			isa = PBXGroup;
 			children = (
@@ -494,6 +547,7 @@
 			isa = PBXGroup;
 			children = (
 				360B73AD796C81E904835C22 /* Malysh-Info.plist */,
+				9D3D6EEE91A3976E71953BFD /* MalyshPartnerNotifications-Info.plist */,
 				604CCA56F679D50A48F5E04A /* MalyshTests-Info.plist */,
 				464A0EA584BC2C6471469377 /* MalyshUITests-Info.plist */,
 				3F01C5A3A8B248AEB4D70733 /* MalyshWatch-Info.plist */,
@@ -501,6 +555,17 @@
 				620A148E1453B9B28F485BE8 /* MalyshWidgets-Info.plist */,
 			);
 			path = InfoPlists;
+			sourceTree = "<group>";
+		};
+		323603A020E8E9E7AE1FBF10 /* PartnerPush */ = {
+			isa = PBXGroup;
+			children = (
+				81CE8FB2A1555D7CB5B01F1B /* PartnerPushClient.swift */,
+				86C8AC6CA17A19415B0917F9 /* PartnerPushDelivery.swift */,
+				5F7E2F79CB57428010AA6282 /* PartnerPushTransport.swift */,
+				E1CAAC20A8AAE845D51A92BB /* PartnerPushWorker.swift */,
+			);
+			path = PartnerPush;
 			sourceTree = "<group>";
 		};
 		38B1F1CBAB3FB41608E71233 /* WidgetExtension */ = {
@@ -562,6 +627,7 @@
 				DE40B113EE3AD2B436F3D23C /* FeedingReminderServiceTests.swift */,
 				F977BB4322C33F798653AE45 /* ParentProfileTests.swift */,
 				DB02FB22D050C16A042C78BB /* PartnerEventNotifierTests.swift */,
+				7F75FDBE574F507EF2CE5BE0 /* PartnerPushTests.swift */,
 				298DBC1D5993065C443496CB /* PersistenceTests.swift */,
 				9C6C2B65094C01B6252EF7AB /* PhotoPersistenceTests.swift */,
 				1FD7DDB542E49DFCFA6C8D69 /* PhotoWorkflowTests.swift */,
@@ -576,6 +642,7 @@
 			isa = PBXGroup;
 			children = (
 				A58E3DA20C4682AAAD3DE338 /* Derived */,
+				0285A49DE04EFFB0BF41C820 /* PartnerNotificationExtension */,
 				B9209EF77B7C00DE31AAB2E0 /* Resources */,
 				A8E055385573A42FA8C77264 /* Sources */,
 				6C3F1F6E9097AC9FD2A31899 /* Tests */,
@@ -605,6 +672,7 @@
 				EDAFDE9084523C9BD97E636C /* TuistAssets+MalyshWatchWidgets.swift */,
 				712B3212847EDAC8E41B10CA /* TuistAssets+MalyshWidgets.swift */,
 				CA01728ECAE9C538E98ADFE2 /* TuistBundle+Malysh.swift */,
+				770B3E0565EAC64D5DACF114 /* TuistBundle+MalyshPartnerNotifications.swift */,
 				04E508B081C15211867C673D /* TuistBundle+MalyshWatch.swift */,
 				BFF0A8A3ED7197B8FC7F5CB9 /* TuistBundle+MalyshWatchWidgets.swift */,
 				69A9E7AB507DAA687BD0BB74 /* TuistBundle+MalyshWidgets.swift */,
@@ -616,6 +684,7 @@
 			isa = PBXGroup;
 			children = (
 				0E0B87C49D1DD53ADA46C4E4 /* LiveActivities */,
+				323603A020E8E9E7AE1FBF10 /* PartnerPush */,
 				15B65A47549EC8E094E7745B /* Watch */,
 				20DA4B93465DA28E12101281 /* Widgets */,
 				4660D8C76ABA469AA0D7B007 /* AdaptiveHistoryView.swift */,
@@ -701,6 +770,7 @@
 			isa = PBXGroup;
 			children = (
 				FA9534C35260971748388CB7 /* Malysh.app */,
+				C87A1B41DF1F6D5401B96837 /* MalyshPartnerNotifications.appex */,
 				080D9C43EA2BC9BE4E5C72EB /* MalyshTests.xctest */,
 				8221E9168F2FE8C1DC2F6FA7 /* MalyshUITests.xctest */,
 				2FAF912F52A5CBC80522A356 /* MalyshWatch.app */,
@@ -727,6 +797,7 @@
 			buildRules = (
 			);
 			dependencies = (
+				9564C8AC5361FB3A173FD794 /* PBXTargetDependency */,
 				47020BE4DE8852D47634335B /* PBXTargetDependency */,
 				FB96ECA9F0422634006ABBDF /* PBXTargetDependency */,
 			);
@@ -757,6 +828,26 @@
 			productName = MalyshTests;
 			productReference = 080D9C43EA2BC9BE4E5C72EB /* MalyshTests.xctest */;
 			productType = "com.apple.product-type.bundle.unit-test";
+		};
+		4993756559B94635B0EEFF35 /* MalyshPartnerNotifications */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 2D3AB49B3B403A7C96BC1863 /* Build configuration list for PBXNativeTarget "MalyshPartnerNotifications" */;
+			buildPhases = (
+				05615E25B9D03EE64A344E08 /* Sources */,
+				FB6187E8C9E9F19B85D97BF5 /* Resources */,
+				6C42DC00067BE1730ECAFCC6 /* Frameworks */,
+				FB8547B8606614C86D188BC4 /* Embed Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = MalyshPartnerNotifications;
+			packageProductDependencies = (
+			);
+			productName = MalyshPartnerNotifications;
+			productReference = C87A1B41DF1F6D5401B96837 /* MalyshPartnerNotifications.appex */;
+			productType = "com.apple.product-type.app-extension";
 		};
 		504ACA83536B2870A61E51C7 /* MalyshWatch */ = {
 			isa = PBXNativeTarget;
@@ -871,6 +962,7 @@
 			projectRoot = "";
 			targets = (
 				2D0F71CE36F0490413A4EFFB /* Malysh */,
+				4993756559B94635B0EEFF35 /* MalyshPartnerNotifications */,
 				4207602E9A512851377389D4 /* MalyshTests */,
 				BE3FD267594B65B9622D8B45 /* MalyshUITests */,
 				504ACA83536B2870A61E51C7 /* MalyshWatch */,
@@ -931,9 +1023,28 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		FB6187E8C9E9F19B85D97BF5 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				E5EF9289709A7D32081DCCC7 /* PrivacyInfo.xcprivacy in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
+		05615E25B9D03EE64A344E08 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				7B3F369B785B123CB3D4ABA1 /* TuistBundle+MalyshPartnerNotifications.swift in Sources */,
+				375D9279E64C0322E5342C5F /* NotificationService.swift in Sources */,
+				3615ACE92447F1822DF356E9 /* AppConfiguration.swift in Sources */,
+				55BD7E906A361107787FD3DF /* PartnerPushDelivery.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		2B97BB00A09934C5B91415A5 /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
@@ -1007,6 +1118,10 @@
 				3808396F7F6FD8077F54FC98 /* MotionEffects.swift in Sources */,
 				9F89C8F74725200C3EC7A561 /* ParentProfileCache.swift in Sources */,
 				DD689F8474D1F8C4B52C7EC4 /* PartnerEventNotifier.swift in Sources */,
+				1F5347F83F662C0CD9A1189C /* PartnerPushClient.swift in Sources */,
+				8E3B1F4C83417E3B73F65B09 /* PartnerPushDelivery.swift in Sources */,
+				B84021FAD822156B0BC497D0 /* PartnerPushTransport.swift in Sources */,
+				144170A0CC0E053BF91F7A50 /* PartnerPushWorker.swift in Sources */,
 				9FE1D2A66266DA19DC36E444 /* Persistence.swift in Sources */,
 				46CF2ABAE118974D72D1974A /* PhotoCaptureView.swift in Sources */,
 				E6B758B21AA98F5BE0F410E5 /* PhotoGalleryView.swift in Sources */,
@@ -1067,6 +1182,7 @@
 				1FB104A19B8B190029825570 /* FeedingReminderServiceTests.swift in Sources */,
 				91133169ED9FCD9E0D6D7A75 /* ParentProfileTests.swift in Sources */,
 				9B47A99060CD6ED023E7A522 /* PartnerEventNotifierTests.swift in Sources */,
+				C02CE72A72DA71C8BC6B1C42 /* PartnerPushTests.swift in Sources */,
 				09C5C8A5DC48FF563D2E37DA /* PersistenceTests.swift in Sources */,
 				D150E738DE8872A7A529567A /* PhotoPersistenceTests.swift in Sources */,
 				D13202CB00A5433C3351A157 /* PhotoWorkflowTests.swift in Sources */,
@@ -1126,6 +1242,12 @@
 			target = 2D0F71CE36F0490413A4EFFB /* Malysh */;
 			targetProxy = 89530A5BADC6E412734B6C50 /* PBXContainerItemProxy */;
 		};
+		9564C8AC5361FB3A173FD794 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			name = MalyshPartnerNotifications;
+			target = 4993756559B94635B0EEFF35 /* MalyshPartnerNotifications */;
+			targetProxy = 20C551A0CD40934EB4BAFB8B /* PBXContainerItemProxy */;
+		};
 		AED6DEF0A1E5D83145437AD8 /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
 			name = MalyshWatchWidgets;
@@ -1141,6 +1263,37 @@
 /* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
+		13E5C119E4EAB59AC8D70485 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = Resources/MalyshWidgets.entitlements;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				INFOPLIST_FILE = "Derived/InfoPlists/MalyshPartnerNotifications-Info.plist";
+				IPHONEOS_DEPLOYMENT_TARGET = 27.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-L$(DT_TOOLCHAIN_DIR)/usr/lib/swift/$(PLATFORM_NAME)",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "dev.dimensi.malysh.partner-notifications";
+				PRODUCT_NAME = MalyshPartnerNotifications;
+				PROVISIONING_PROFILE_SPECIFIER = "$(MALYSH_PARTNER_NOTIFICATION_PROFILE_UUID)";
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				SUPPORTS_MACCATALYST = NO;
+				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO;
+				SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD = NO;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Release;
+		};
 		24CC1871AF7F20142A745F42 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
@@ -1231,6 +1384,41 @@
 			};
 			name = Release;
 		};
+		4068447062CA0610963E51DC /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = Resources/MalyshWidgets.entitlements;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				INFOPLIST_FILE = "Derived/InfoPlists/MalyshPartnerNotifications-Info.plist";
+				IPHONEOS_DEPLOYMENT_TARGET = 27.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-L$(DT_TOOLCHAIN_DIR)/usr/lib/swift/$(PLATFORM_NAME)",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "dev.dimensi.malysh.partner-notifications";
+				PRODUCT_NAME = MalyshPartnerNotifications;
+				PROVISIONING_PROFILE_SPECIFIER = "$(MALYSH_PARTNER_NOTIFICATION_PROFILE_UUID)";
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				SUPPORTS_MACCATALYST = NO;
+				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO;
+				SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD = NO;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = (
+					"$(inherited)",
+					DEBUG,
+				);
+				SWIFT_COMPILATION_MODE = singlefile;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Debug;
+		};
 		485ECE69102E62DE880EBBFC /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
@@ -1292,6 +1480,8 @@
 				IPHONEOS_DEPLOYMENT_TARGET = 27.0;
 				MALYSH_APP_GROUP = group.dev.dimensi.malysh;
 				MALYSH_CLOUDKIT_CONTAINER = iCloud.dev.dimensi.malysh;
+				MALYSH_PARTNER_RELAY_ENVIRONMENT = "";
+				MALYSH_PARTNER_RELAY_URL = "";
 				MALYSH_WIDGET_URL_SCHEME = malysh;
 				MARKETING_VERSION = 1.0.0;
 				MTL_ENABLE_DEBUG_INFO = YES;
@@ -1301,6 +1491,42 @@
 				SWIFT_VERSION = 6.0;
 			};
 			name = Debug;
+		};
+		579978D4BA96D8F71669B483 /* Dev */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = Resources/MalyshWidgets.entitlements;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				INFOPLIST_FILE = "Derived/InfoPlists/MalyshPartnerNotifications-Info.plist";
+				IPHONEOS_DEPLOYMENT_TARGET = 27.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-L$(DT_TOOLCHAIN_DIR)/usr/lib/swift/$(PLATFORM_NAME)",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "dev.dimensi.malysh.dev.partner-notifications";
+				PRODUCT_NAME = MalyshPartnerNotifications;
+				PROVISIONING_PROFILE_SPECIFIER = "";
+				REGISTER_APP_GROUPS = YES;
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				SUPPORTS_MACCATALYST = NO;
+				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO;
+				SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD = NO;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = (
+					"$(inherited)",
+					DEBUG,
+				);
+				SWIFT_COMPILATION_MODE = singlefile;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Dev;
 		};
 		5D70053DE0E362B5CE33418F /* Release */ = {
 			isa = XCBuildConfiguration;
@@ -1489,6 +1715,8 @@
 				IPHONEOS_DEPLOYMENT_TARGET = 27.0;
 				MALYSH_APP_GROUP = group.dev.dimensi.malysh;
 				MALYSH_CLOUDKIT_CONTAINER = iCloud.dev.dimensi.malysh;
+				MALYSH_PARTNER_RELAY_ENVIRONMENT = production;
+				MALYSH_PARTNER_RELAY_URL = "";
 				MALYSH_WIDGET_URL_SCHEME = malysh;
 				MARKETING_VERSION = 1.0.0;
 				MTL_ENABLE_DEBUG_INFO = NO;
@@ -1594,6 +1822,8 @@
 				IPHONEOS_DEPLOYMENT_TARGET = 27.0;
 				MALYSH_APP_GROUP = group.dev.dimensi.malysh.dev;
 				MALYSH_CLOUDKIT_CONTAINER = iCloud.dev.dimensi.malysh.dev;
+				MALYSH_PARTNER_RELAY_ENVIRONMENT = sandbox;
+				MALYSH_PARTNER_RELAY_URL = "";
 				MALYSH_WIDGET_URL_SCHEME = "malysh-dev";
 				MARKETING_VERSION = 1.0.0;
 				MTL_ENABLE_DEBUG_INFO = YES;
@@ -1953,6 +2183,16 @@
 				24CC1871AF7F20142A745F42 /* Debug */,
 				81091E2C98C7B976066C2F99 /* Dev */,
 				25E86E934861DBB02CF28B1F /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		2D3AB49B3B403A7C96BC1863 /* Build configuration list for PBXNativeTarget "MalyshPartnerNotifications" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				4068447062CA0610963E51DC /* Debug */,
+				579978D4BA96D8F71669B483 /* Dev */,
+				13E5C119E4EAB59AC8D70485 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;

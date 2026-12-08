@@ -1,0 +1,881 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+const (
+	ownerID    = "10000000-0000-4000-8000-000000000001"
+	guestID    = "20000000-0000-4000-8000-000000000001"
+	ownerDiary = "10000000-0000-4000-8000-000000000002"
+	guestDiary = "20000000-0000-4000-8000-000000000002"
+	eventID    = "30000000-0000-4000-8000-000000000001"
+	createID   = "30000000-0000-4000-8000-000000000002"
+	updateID   = "30000000-0000-4000-8000-000000000003"
+	endID      = "30000000-0000-4000-8000-000000000004"
+)
+
+type memoryRow struct {
+	data    []byte
+	expires time.Time
+}
+
+type memoryRows map[string]memoryRow
+
+type memoryStore struct {
+	mutex sync.Mutex
+	rows  memoryRows
+}
+
+func (m *memoryStore) transact(ctx context.Context, f func(rows) error) error {
+	m.mutex.Lock()
+	defer m.mutex.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	copied := make(memoryRows, len(m.rows))
+	for k, v := range m.rows {
+		copied[k] = v
+	}
+	if err := f(copied); err != nil {
+		return err
+	}
+	m.rows = copied
+	return nil
+}
+
+func (m memoryRows) load(key string, now time.Time, into any) (bool, error) {
+	row, ok := m[key]
+	if !ok || !row.expires.After(now) {
+		return false, nil
+	}
+	return true, json.Unmarshal(row.data, into)
+}
+
+func (m memoryRows) save(key string, expires time.Time, value any) error {
+	data, err := json.Marshal(value)
+	if err != nil {
+		return err
+	}
+	m[key] = memoryRow{data: data, expires: expires}
+	return nil
+}
+
+func (m memoryRows) remove(key string) error {
+	delete(m, key)
+	return nil
+}
+
+type stubVerifier struct{ removed bool }
+
+func (v *stubVerifier) verify(_ context.Context, input signedRequest) (shareAccess, error) {
+	roster := map[string]bool{"owner": true, "guest": !v.removed}
+	if !roster[input.WebAuthToken] {
+		return shareAccess{}, errForbidden
+	}
+	return shareAccess{
+		Family: input.Environment + "/family", Current: input.WebAuthToken, Accepted: roster, CanWrite: true,
+	}, nil
+}
+
+type stubPush struct {
+	mutex    sync.Mutex
+	messages []notification
+	outcomes []pushOutcome
+	onSend   func(notification)
+}
+
+func (p *stubPush) send(_ context.Context, _ string, push notification) pushOutcome {
+	p.mutex.Lock()
+	defer p.mutex.Unlock()
+	p.messages = append(p.messages, push)
+	if p.onSend != nil {
+		p.onSend(push)
+	}
+	if len(p.outcomes) == 0 {
+		return pushAccepted
+	}
+	outcome := p.outcomes[0]
+	p.outcomes = p.outcomes[1:]
+	return outcome
+}
+
+func requestFor(owner bool) signedRequest {
+	req := signedRequest{
+		installationRequest: installationRequest{Environment: "sandbox", InstallationID: guestID},
+		Diary:               diaryRef{ID: guestDiary, ShareRecordName: "share", ZoneName: "zone", OwnerRecordName: "_owner", IsOwner: &owner},
+		WebAuthToken:        "guest",
+	}
+	if owner {
+		req.InstallationID, req.Diary.ID, req.WebAuthToken = ownerID, ownerDiary, "owner"
+	}
+	return req
+}
+
+func authorization(value byte) string {
+	return "Bearer " + base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{value}, 32))
+}
+
+func post(t *testing.T, server *relay, path string, body any, secret byte, expected int) {
+	t.Helper()
+	data, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(data))
+	req.Header.Set(installationAuthorizationHeader, authorization(secret))
+	res := httptest.NewRecorder()
+	server.ServeHTTP(res, req)
+	if got := res.Code; got != expected {
+		t.Fatalf("POST %s status %d, want %d", path, got, expected)
+	}
+}
+
+type relayFixture struct {
+	server *relay
+	push   *stubPush
+	verify *stubVerifier
+	now    time.Time
+	guest  devicesRequest
+	owner  signedRequest
+}
+
+func newFixture(t *testing.T, showDetails bool) *relayFixture {
+	t.Helper()
+	f := &relayFixture{
+		push: &stubPush{}, verify: &stubVerifier{}, now: time.Unix(1800000000, 0).UTC(),
+		owner: requestFor(true),
+		guest: devicesRequest{
+			signedRequest: requestFor(false), Revision: 1, DeviceToken: strings.Repeat("ab", 32),
+			PushToStartToken: strings.Repeat("cd", 48), Kinds: []string{"sleep", "breast", "diaper"}, ShowDetails: showDetails,
+		},
+	}
+	f.server = &relay{
+		store: &memoryStore{rows: make(memoryRows)}, ck: f.verify, apns: f.push,
+		config: map[string]string{"sandbox": "public-token"}, now: func() time.Time { return f.now },
+	}
+	post(t, f.server, "/v1/devices", devicesRequest{signedRequest: f.owner, Revision: 1}, 1, 204)
+	post(t, f.server, "/v1/devices", f.guest, 2, 204)
+	return f
+}
+
+func (f *relayFixture) event(kind, transition, mutation string, ago time.Duration) eventRequest {
+	occurred := f.now.Add(-ago).UnixMilli()
+	return eventRequest{
+		signedRequest: f.owner,
+		eventInput: eventInput{
+			EventID: eventID, MutationID: mutation, Transition: transition, Kind: kind,
+			OccurredAt: occurred, Start: occurred - 1000,
+		},
+	}
+}
+
+func (f *relayFixture) activityReport() activitiesRequest {
+	start := f.push.messages[len(f.push.messages)-1].payload["aps"].(map[string]any)
+	attributes := start["attributes"].(map[string]any)
+	return activitiesRequest{
+		Revision: 1, signedRequest: f.guest.signedRequest, EventID: attributes["eventID"].(string),
+		ActivityID: "remote-timer", StartID: attributes["relayStartID"].(string),
+		PushToken: strings.Repeat("ef", 40),
+	}
+}
+
+func TestTimerDeliveryOrdersAndCatchup(t *testing.T) {
+	f := newFixture(t, true)
+	update := f.event("breast", "updated", updateID, 0)
+	update.Side = "right"
+	post(t, f.server, "/v1/events", update, 1, 204)
+	if got := len(f.push.messages); got != 0 {
+		t.Fatalf("update without token submitted %d pushes", got)
+	}
+
+	created := f.event("breast", "created", createID, time.Second)
+	created.Side = "left"
+	post(t, f.server, "/v1/events", created, 1, 204)
+	post(t, f.server, "/v1/events", created, 1, 204)
+	if got := len(f.push.messages); got != 2 {
+		t.Fatalf("created/retry submitted %d pushes", got)
+	}
+	if f.push.messages[0].pushType != "alert" {
+		t.Fatal("timer start did not send an independent visible alert")
+	}
+	start := f.push.messages[1]
+	aps := start.payload["aps"].(map[string]any)
+	content := aps["content-state"].(map[string]any)
+	attributes := aps["attributes"].(map[string]any)
+	if start.pushType != "liveactivity" || start.token != f.guest.PushToStartToken ||
+		aps["event"] != "start" || aps["input-push-token"] != 1 || content["side"] != "right" ||
+		content["start"] != float64(update.Start)/1000-978307200 || attributes["babyID"] != guestDiary ||
+		attributes["partnerPush"] != true || start.collapse != collapseKey(eventID, "start") || aps["alert"].(map[string]string)["sound"] != "" {
+		t.Fatalf("start has incorrect latest state or routing: %v", start.payload)
+	}
+	token := f.activityReport()
+	post(t, f.server, "/v1/activities", token, 2, 204)
+	if got := len(f.push.messages); got != 2 {
+		t.Fatalf("token reported for the initial start revision caused a duplicate state update: %d pushes", got)
+	}
+	// This second instance reports only after the end to exercise delayed catch-up.
+	token.ActivityID = "late-token"
+	token.PushToken = strings.Repeat("da", 40)
+
+	f.now = f.now.Add(time.Second)
+	ended := f.event("breast", "ended", endID, 0)
+	ended.Start, ended.Side = update.Start, "right"
+	ended.End = &ended.OccurredAt
+	post(t, f.server, "/v1/events", ended, 1, 204)
+	post(t, f.server, "/v1/events", ended, 1, 204)
+	if got := len(f.push.messages); got != 4 {
+		t.Fatalf("end/retry submitted %d total pushes", got)
+	}
+	alert := f.push.messages[2]
+	if alert.pushType != "alert" || alert.payload["partnerTransition"] != "ended" || alert.payload["partnerDiaryID"] != guestDiary {
+		t.Fatalf("ended alert route: %v", alert.payload)
+	}
+	if got := f.push.messages[3].payload["aps"].(map[string]any)["dismissal-date"]; got != f.now.Add(30*time.Second).Unix() {
+		t.Fatalf("on-time end dismissal date: %v", got)
+	}
+
+	f.now = f.now.Add(2 * time.Minute) // Delayed token arrives after the alert freshness window.
+	wrong := token
+	wrong.StartID = strings.Repeat("0", 32)
+	post(t, f.server, "/v1/activities", wrong, 2, 204)
+	post(t, f.server, "/v1/activities", token, 2, 204)
+	post(t, f.server, "/v1/activities", token, 2, 204)
+	if got := len(f.push.messages); got != 5 {
+		t.Fatalf("late token/retry submitted %d total pushes", got)
+	}
+	end := f.push.messages[4]
+	aps = end.payload["aps"].(map[string]any)
+	if end.token != token.PushToken || aps["event"] != "end" || aps["timestamp"].(int64) <= start.payload["aps"].(map[string]any)["timestamp"].(int64) ||
+		aps["content-state"].(map[string]any)["end"] != float64(*ended.End)/1000-978307200 ||
+		aps["dismissal-date"].(int64) >= f.now.Unix() {
+		t.Fatalf("late token did not receive final state: %v", end.payload)
+	}
+
+	f.now = f.now.Add(time.Second)
+	newerUpdate := f.event("breast", "updated", "30000000-0000-4000-8000-000000000005", 0)
+	post(t, f.server, "/v1/events", newerUpdate, 1, 204)
+	token.Revision++
+	token.PushToken = strings.Repeat("aa", 40)
+	post(t, f.server, "/v1/activities", token, 2, 204)
+	final := f.push.messages[len(f.push.messages)-1]
+	if final.token != token.PushToken || final.payload["aps"].(map[string]any)["event"] != "end" {
+		t.Fatal("post-end update resurrected the timer or rotated token missed catchup")
+	}
+}
+
+func TestAuthorizationRosterAndPrivacy(t *testing.T) {
+	f := newFixture(t, false)
+	register := f.guest
+	register.WebAuthToken = "owner"
+	post(t, f.server, "/v1/devices", register, 2, 403)
+	post(t, f.server, "/v1/devices", f.guest, 3, 401)
+
+	event := f.event("sleep", "created", createID, 0)
+	event.Diary.ID = guestDiary
+	post(t, f.server, "/v1/events", event, 1, 403)
+	event.Diary.ID = ownerDiary
+	post(t, f.server, "/v1/events", event, 1, 204)
+	if got := len(f.push.messages); got != 1 {
+		t.Fatalf("expected one normal alert, got %d", got)
+	}
+	push := f.push.messages[0]
+	payload := push.payload
+	aps := payload["aps"].(map[string]any)
+	alert := aps["alert"].(map[string]string)
+	if push.pushType != "alert" || alert["body"] != "Новая запись в общем дневнике" ||
+		aps["mutable-content"] != 1 || payload["partnerDiaryID"] != guestDiary ||
+		payload["partnerEventID"] != eventID || payload["partnerEventKind"] != "sleep" || push.expiration != 0 {
+		t.Fatalf("private alert payload: %v", payload)
+	}
+	event.Start--
+	post(t, f.server, "/v1/events", event, 1, 400)
+
+	f.verify.removed = true
+	event = f.event("sleep", "ended", endID, 0)
+	event.End = &event.OccurredAt
+	post(t, f.server, "/v1/events", event, 1, 204)
+	if got := len(f.push.messages); got != 1 {
+		t.Fatalf("revoked offline recipient received a new push")
+	}
+	unregister := unregisterRequest{installationRequest: f.guest.installationRequest}
+	post(t, f.server, "/v1/devices/unregister", unregister, 3, 401)
+	post(t, f.server, "/v1/devices/unregister", unregister, 2, 204)
+	post(t, f.server, "/v1/devices/unregister", unregister, 2, 204)
+	f.verify.removed = false
+	post(t, f.server, "/v1/devices", f.guest, 2, 401)
+}
+
+func TestRevokedDevicesDoNotConsumeFamilySlots(t *testing.T) {
+	now := time.Now().UTC()
+	store := &memoryStore{rows: make(memoryRows)}
+	family := "sandbox/family"
+	members := make(map[string]time.Time)
+	for index := range maxDevices {
+		id := "revoked-" + strconv.Itoa(index)
+		members[id] = now.Add(time.Hour)
+		data, err := json.Marshal(registration{Participant: "revoked", DiaryID: guestDiary})
+		if err != nil {
+			t.Fatal(err)
+		}
+		store.rows[deviceKey(family, id)] = memoryRow{data: data, expires: now.Add(time.Hour)}
+	}
+	data, err := json.Marshal(members)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.rows[familyKey(family)] = memoryRow{data: data, expires: now.Add(time.Hour)}
+	server := &relay{
+		store: store, ck: &stubVerifier{}, now: func() time.Time { return now },
+	}
+	auth := credentials{hash: secretHash(authorization(2)), started: now}
+	if err := server.register(context.Background(), devicesRequest{
+		signedRequest: requestFor(false), Revision: 1,
+	}, auth); err != nil {
+		t.Fatalf("new device was rejected while revoked rows were still present: %v", err)
+	}
+	var revoked registration
+	if _, err := store.rows.load(deviceKey(family, "revoked-0"), now, &revoked); err != nil {
+		t.Fatal(err)
+	}
+	if !revoked.Inactive || revoked.DeviceToken != "" || revoked.PushToStartToken != "" {
+		t.Fatalf("revoked device was not marked inactive: %+v", revoked)
+	}
+}
+
+func TestAcceptedEndReleasesActivityTokenSlot(t *testing.T) {
+	now := time.Now().UTC()
+	store := &memoryStore{rows: make(memoryRows)}
+	family, installation, event := "sandbox/family", "installation", eventID
+	queue := deviceQueue{
+		LeaseID: "lease", LeaseUntil: now.Add(time.Second),
+		Activities: map[string]activityTarget{
+			"activity": {Token: "aa", ReportRevision: 1, Revision: 1},
+		},
+	}
+	data, err := json.Marshal(queue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.rows[queueKey(family, event, installation)] = memoryRow{data: data, expires: now.Add(time.Hour)}
+	data, err = json.Marshal(map[string]time.Time{event: now.Add(time.Hour)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.rows[activityIndexKey(family, installation)] = memoryRow{data: data, expires: now.Add(time.Hour)}
+	server := &relay{store: store, now: func() time.Time { return now }}
+	claim := delivery{
+		lease: "lease", channel: "activity", activityID: "activity",
+		revision: 2, reportRevision: 1, final: true, message: notification{token: "aa"},
+	}
+	if err := server.finish(context.Background(), family, installation, event, claim, pushAccepted); err != nil {
+		t.Fatal(err)
+	}
+	var after deviceQueue
+	if _, err := store.rows.load(queueKey(family, event, installation), now, &after); err != nil {
+		t.Fatal(err)
+	}
+	if target, exists := after.Activities["activity"]; !exists || target.Token != "aa" || !target.Final {
+		t.Fatalf("finished activity did not keep its token without an index slot: %+v", target)
+	}
+	var active map[string]time.Time
+	if found, err := store.rows.load(activityIndexKey(family, installation), now, &active); err != nil {
+		t.Fatal(err)
+	} else if found {
+		t.Fatal("finished activity kept its active index slot")
+	}
+	var final map[string]time.Time
+	if found, err := store.rows.load(activityFinalIndexKey(family, installation), now, &final); err != nil {
+		t.Fatal(err)
+	} else if !found || final[event] == (time.Time{}) {
+		t.Fatal("finished activity lost its revocation index entry")
+	}
+}
+
+func TestRevokedDeviceReactivationStillRespectsCap(t *testing.T) {
+	now := time.Now().UTC()
+	store := &memoryStore{rows: make(memoryRows)}
+	family := "sandbox/family"
+	members := make(map[string]time.Time)
+	for index := range maxDevices {
+		id := "active-" + strconv.Itoa(index)
+		members[id] = now.Add(time.Hour)
+		data, err := json.Marshal(registration{Participant: "guest", DiaryID: guestDiary})
+		if err != nil {
+			t.Fatal(err)
+		}
+		store.rows[deviceKey(family, id)] = memoryRow{data: data, expires: now.Add(time.Hour)}
+	}
+	revokedID := "revoked-installation"
+	members[revokedID] = now.Add(time.Hour)
+	data, err := json.Marshal(registration{Participant: "guest", DiaryID: guestDiary, Inactive: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.rows[deviceKey(family, revokedID)] = memoryRow{data: data, expires: now.Add(time.Hour)}
+	data, err = json.Marshal(members)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.rows[familyKey(family)] = memoryRow{data: data, expires: now.Add(time.Hour)}
+	server := &relay{store: store, ck: &stubVerifier{}, now: func() time.Time { return now }}
+	auth := credentials{hash: secretHash(authorization(2)), started: now}
+	request := requestFor(false)
+	request.InstallationID = revokedID
+	if err := server.register(context.Background(), devicesRequest{
+		signedRequest: request, Revision: 2,
+	}, auth); err != errForbidden {
+		t.Fatalf("reactivated revoked device got %v, want %v", err, errForbidden)
+	}
+}
+
+func TestInactiveRegistrationCannotPublish(t *testing.T) {
+	now := time.Now().UTC()
+	store := &memoryStore{rows: make(memoryRows)}
+	family := "sandbox/family"
+	auth := credentials{hash: secretHash(authorization(2)), started: now}
+	install := installation{
+		SecretHash: auth.hash, Participant: "guest",
+		Families: map[string]string{family: guestDiary},
+	}
+	data, err := json.Marshal(install)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := requestFor(false)
+	store.rows[request.key()] = memoryRow{data: data, expires: now.Add(time.Hour)}
+	data, err = json.Marshal(registration{
+		Participant: "guest", DiaryID: guestDiary, Inactive: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.rows[deviceKey(family, request.InstallationID)] = memoryRow{data: data, expires: now.Add(time.Hour)}
+	server := &relay{store: store, ck: &stubVerifier{}, now: func() time.Time { return now }}
+	event := eventRequest{
+		signedRequest: request,
+		eventInput: eventInput{
+			EventID: eventID, MutationID: createID, Transition: "created", Kind: "bottle",
+			OccurredAt: now.UnixMilli(), Start: now.UnixMilli(),
+		},
+	}
+	if err := server.event(context.Background(), event, auth); err != errForbidden {
+		t.Fatalf("inactive registration published an event: %v", err)
+	}
+}
+
+func TestFinishedCardsDoNotConsumeActiveIndexCapacity(t *testing.T) {
+	now := time.Now().UTC()
+	store := &memoryStore{rows: make(memoryRows)}
+	family, installation := "sandbox/family", "installation"
+	final := make(map[string]time.Time)
+	for index := range 32 {
+		final["finished-"+strconv.Itoa(index)] = now.Add(time.Hour)
+	}
+	data, err := json.Marshal(final)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.rows[activityFinalIndexKey(family, installation)] = memoryRow{data: data, expires: now.Add(time.Hour)}
+	q := deviceQueue{Activities: map[string]activityTarget{
+		"active": {Token: "aa"},
+	}}
+	if err := indexActivity(store.rows, family, installation, eventID, q, now); err != nil {
+		t.Fatalf("finished cards blocked a new active token: %v", err)
+	}
+	var active map[string]time.Time
+	if found, err := store.rows.load(activityIndexKey(family, installation), now, &active); err != nil {
+		t.Fatal(err)
+	} else if !found || len(active) != 1 {
+		t.Fatalf("new active token was not indexed: %+v", active)
+	}
+}
+
+func TestAPNSTokenRotationAndRetries(t *testing.T) {
+	f := newFixture(t, true)
+	event := f.event("sleep", "created", createID, 0)
+	f.push.outcomes = []pushOutcome{pushAccepted, pushRetry, pushInvalidToken}
+	post(t, f.server, "/v1/events", event, 1, 503)
+	f.push.onSend = func(push notification) {
+		if push.pushType != "liveactivity" {
+			return
+		}
+		// Simulate rotation while APNs is responding about the previous token.
+		rotated := f.guest
+		rotated.Revision++
+		rotated.PushToStartToken = strings.Repeat("fb", 48)
+		post(t, f.server, "/v1/devices", rotated, 2, 204)
+	}
+	post(t, f.server, "/v1/events", event, 1, 204)
+	post(t, f.server, "/v1/events", event, 1, 204)
+	if got := len(f.push.messages); got != 4 || f.push.messages[0].pushType != "alert" ||
+		f.push.messages[2].token != f.guest.PushToStartToken || f.push.messages[3].token != strings.Repeat("fb", 48) {
+		t.Fatalf("expected independent alert and retried start, got %d pushes", got)
+	}
+	f.push.onSend = nil
+	event.EventID = "30000000-0000-4000-8000-000000000006"
+	event.MutationID = "30000000-0000-4000-8000-000000000007"
+	f.push.outcomes = []pushOutcome{pushAccepted, pushUnknown}
+	post(t, f.server, "/v1/events", event, 1, 204)
+	post(t, f.server, "/v1/events", event, 1, 204)
+	if got := len(f.push.messages); got != 6 || f.push.messages[5].token != strings.Repeat("fb", 48) {
+		t.Fatalf("invalidated a rotated token or retried an ambiguous start, got %d pushes", got)
+	}
+
+	event.EventID = "30000000-0000-4000-8000-000000000008"
+	event.MutationID = "30000000-0000-4000-8000-000000000009"
+	event.OccurredAt -= (46 * time.Second).Milliseconds()
+	post(t, f.server, "/v1/events", event, 1, 204)
+	if got := len(f.push.messages); got != 6 {
+		t.Fatal("stale event produced visible delivery")
+	}
+
+	event.EventID = "30000000-0000-4000-8000-000000000010"
+	event.MutationID = "30000000-0000-4000-8000-000000000011"
+	event.OccurredAt = f.now.UnixMilli()
+	f.push.outcomes = []pushOutcome{pushRetry, pushAccepted, pushAccepted}
+	post(t, f.server, "/v1/events", event, 1, 503)
+	if got := len(f.push.messages); got != 8 || f.push.messages[7].pushType != "liveactivity" {
+		t.Fatal("retryable alert failure blocked the separate ActivityKit start")
+	}
+	post(t, f.server, "/v1/events", event, 1, 204)
+	if got := len(f.push.messages); got != 9 || f.push.messages[8].pushType != "alert" {
+		t.Fatal("retry should deliver only the pending alert")
+	}
+}
+
+func TestAccessChangesDismissExistingCardsWithoutSendingDiaryData(t *testing.T) {
+	for _, change := range []string{"privacy", "activity authorization", "roster", "unregister"} {
+		t.Run(change, func(t *testing.T) {
+			f := newFixture(t, true)
+			created := f.event("breast", "created", createID, 0)
+			created.Side = "right"
+			post(t, f.server, "/v1/events", created, 1, 204)
+			token := f.activityReport()
+			post(t, f.server, "/v1/activities", token, 2, 204)
+			before := len(f.push.messages)
+			f.push.outcomes = []pushOutcome{pushRetry, pushAccepted}
+			for _, status := range []int{503, 204, 204} {
+				switch change {
+				case "privacy", "activity authorization":
+					registration := f.guest
+					registration.Revision++
+					registration.ShowDetails = change != "privacy"
+					registration.SuppressActivities = change == "activity authorization"
+					post(t, f.server, "/v1/devices", registration, 2, status)
+				case "roster":
+					f.verify.removed = true
+					// Sharing can change without another event mutation.
+					post(t, f.server, "/v1/devices", devicesRequest{signedRequest: f.owner, Revision: 2}, 1, status)
+				case "unregister":
+					post(t, f.server, "/v1/devices/unregister", unregisterRequest{installationRequest: f.guest.installationRequest}, 2, status)
+				}
+			}
+			if len(f.push.messages) != before+2 {
+				t.Fatalf("expected just two redacted end attempts, got %d", len(f.push.messages)-before)
+			}
+			for _, message := range f.push.messages[before:] {
+				aps := message.payload["aps"].(map[string]any)
+				state := aps["content-state"].(map[string]any)
+				if message.token != token.PushToken || aps["event"] != "end" || aps["alert"] != nil ||
+					aps["dismissal-date"].(int64) >= f.now.Unix() || state["start"] != 0 || state["babyName"] != "" ||
+					state["side"] != nil || state["end"] != nil || state["modifiedAt"] != nil || state["removed"] != true {
+					t.Fatalf("dismissal disclosed state or targeted the wrong activity: %v", message.payload)
+				}
+			}
+		})
+	}
+}
+
+func TestFirstTokenAfterPrivacyChangeOnlyDismisses(t *testing.T) {
+	f := newFixture(t, true)
+	post(t, f.server, "/v1/events", f.event("breast", "created", createID, 0), 1, 204)
+	token := f.activityReport()
+	registration := f.guest
+	registration.Revision++
+	registration.ShowDetails = false
+	post(t, f.server, "/v1/devices", registration, 2, 204)
+	post(t, f.server, "/v1/activities", token, 2, 204)
+	post(t, f.server, "/v1/activities", token, 2, 204)
+	if got := len(f.push.messages); got != 3 {
+		t.Fatalf("expected the late token to receive only one dismissal, got %d pushes", got)
+	}
+	dismissal := f.push.messages[2]
+	aps := dismissal.payload["aps"].(map[string]any)
+	if dismissal.token != token.PushToken || aps["event"] != "end" || aps["content-state"].(map[string]any)["removed"] != true {
+		t.Fatalf("late token did not receive a redacted dismissal: %v", dismissal.payload)
+	}
+}
+
+type pausedVerifier struct {
+	entered chan struct{}
+	resume  chan struct{}
+}
+
+func (v pausedVerifier) verify(ctx context.Context, req signedRequest) (shareAccess, error) {
+	close(v.entered)
+	<-v.resume
+	return (&stubVerifier{}).verify(ctx, req)
+}
+
+func TestRevocationFencesFirstRegistration(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		scope string
+		want  error
+	}{
+		{"installation", "", errUnauthorized},
+		{"diary", guestDiary, errForbidden},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			verifier := pausedVerifier{entered: make(chan struct{}), resume: make(chan struct{})}
+			now := time.Unix(1800000000, 0).UTC()
+			server := relay{
+				store: &memoryStore{rows: make(memoryRows)},
+				ck:    verifier,
+				now:   func() time.Time { return now },
+			}
+			in := devicesRequest{signedRequest: requestFor(false), Revision: 1}
+			auth := credentials{hash: secretHash(authorization(2)), started: now}
+			result := make(chan error, 1)
+			go func() { result <- server.register(ctx, in, auth) }()
+			<-verifier.entered
+			now = now.Add(time.Second)
+			revoke := unregisterRequest{installationRequest: in.installationRequest, DiaryID: tc.scope}
+			err := server.unregister(ctx, revoke, auth)
+			close(verifier.resume)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := <-result; got != tc.want {
+				t.Fatalf("registration waiting on CloudKit after revoke got %v, want %v", got, tc.want)
+			}
+			server.ck = &stubVerifier{}
+			now = now.Add(time.Second)
+			auth.started = now
+			if tc.scope != "" {
+				if err := server.register(ctx, in, auth); err != nil {
+					t.Fatalf("explicit re-registration after scoped revocation: %v", err)
+				}
+			} else {
+				// An unknown-install revocation only applies to the bearer
+				// that made it. It cannot squat on someone else's install ID.
+				auth.hash = secretHash(authorization(3))
+				if err := server.register(ctx, in, auth); err != nil {
+					t.Fatalf("unrelated secret was blocked by unknown revocation: %v", err)
+				}
+			}
+		})
+	}
+}
+
+func TestUnknownInstallationsCannotBypassLimitsByChangingSource(t *testing.T) {
+	request := requestFor(false).installationRequest
+	ctx := context.Background()
+	for _, operation := range []struct {
+		name string
+		run  func(*relay, credentials) error
+	}{
+		{"register", func(server *relay, auth credentials) error {
+			return server.authorize(ctx, request, auth, true)
+		}},
+		{"unregister", func(server *relay, auth credentials) error {
+			return server.unregister(ctx, unregisterRequest{installationRequest: request}, auth)
+		}},
+	} {
+		t.Run(operation.name, func(t *testing.T) {
+			now := time.Unix(1800000000, 0).UTC()
+			server := relay{
+				store: &memoryStore{rows: make(memoryRows)},
+				now:   func() time.Time { return now },
+			}
+			for i := 0; i < anonymousOperationLimit; i++ {
+				if err := operation.run(&server, credentials{source: strconv.Itoa(i)}); err != nil {
+					t.Fatalf("request %d was rejected before the shared limit: %v", i, err)
+				}
+			}
+			if err := operation.run(&server, credentials{source: "different source"}); err != errThrottled {
+				t.Fatalf("a new source after the shared limit returned %v, want %v", err, errThrottled)
+			}
+		})
+	}
+}
+
+func TestDeletedTimerDismissesWithoutEndedAlert(t *testing.T) {
+	f := newFixture(t, true)
+	created := f.event("sleep", "created", createID, 0)
+	post(t, f.server, "/v1/events", created, 1, 204)
+	token := f.activityReport()
+	post(t, f.server, "/v1/activities", token, 2, 204)
+	f.now = f.now.Add(time.Second)
+	deleted := f.event("sleep", "ended", endID, 0)
+	deleted.Deleted, deleted.End = true, &deleted.OccurredAt
+	oldCount := len(f.push.messages)
+	post(t, f.server, "/v1/events", deleted, 1, 204)
+	post(t, f.server, "/v1/events", deleted, 1, 204)
+	ordinaryEnd := deleted
+	ordinaryEnd.MutationID, ordinaryEnd.Deleted = updateID, false
+	post(t, f.server, "/v1/events", ordinaryEnd, 1, 204)
+	if got := len(f.push.messages); got != oldCount+1 {
+		t.Fatalf("deletion and delayed end produced %d pushes, wanted one dismissal", got-oldCount)
+	}
+	dismiss := f.push.messages[oldCount]
+	aps := dismiss.payload["aps"].(map[string]any)
+	if dismiss.token != token.PushToken || aps["event"] != "end" || aps["dismissal-date"].(int64) >= f.now.Unix() ||
+		aps["content-state"].(map[string]any)["deleted"] != true {
+		t.Fatal("timer deletion did not immediately dismiss the existing activity")
+	}
+}
+
+type delayedRegistrationVerifier struct {
+	entered chan struct{}
+	resume  chan struct{}
+}
+
+func (v delayedRegistrationVerifier) verify(ctx context.Context, req signedRequest) (shareAccess, error) {
+	if req.WebAuthToken == "delayed-guest" {
+		close(v.entered)
+		<-v.resume
+		req.WebAuthToken = "guest"
+	}
+	return (&stubVerifier{}).verify(ctx, req)
+}
+
+func TestStaleRegistrationCannotRestorePreferencesOrTokens(t *testing.T) {
+	f := newFixture(t, true)
+	verifier := delayedRegistrationVerifier{entered: make(chan struct{}), resume: make(chan struct{})}
+	f.server.ck = verifier
+	old := f.guest
+	old.WebAuthToken = "delayed-guest"
+	old.Revision++
+	auth := credentials{hash: secretHash(authorization(2)), started: f.now}
+	ctx := context.Background()
+	result := make(chan error, 1)
+	go func() { result <- f.server.register(ctx, old, auth) }()
+	<-verifier.entered
+	newer := f.guest
+	newer.Revision = old.Revision + 1
+	newer.ShowDetails = false
+	newer.DeviceToken = strings.Repeat("ac", 32)
+	err := f.server.register(ctx, newer, auth)
+	close(verifier.resume)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := <-result; err != nil {
+		t.Fatalf("stale revision should be accepted as a no-op: %v", err)
+	}
+	conflicting := newer
+	conflicting.ShowDetails = true
+	post(t, f.server, "/v1/devices", conflicting, 2, 400)
+
+	event := f.event("sleep", "created", createID, 0)
+	f.push.outcomes = []pushOutcome{pushInvalidToken}
+	post(t, f.server, "/v1/events", event, 1, 204)
+	if len(f.push.messages) != 1 {
+		t.Fatalf("new hidden settings should allow exactly one ordinary alert, got %d", len(f.push.messages))
+	}
+	push := f.push.messages[0]
+	body := push.payload["aps"].(map[string]any)["alert"].(map[string]string)["body"]
+	if push.token != newer.DeviceToken || body != "Новая запись в общем дневнике" {
+		t.Fatal("stale registration restored an obsolete token or private details")
+	}
+
+	post(t, f.server, "/v1/devices", newer, 2, 204)
+	event.EventID = "30000000-0000-4000-8000-000000000012"
+	event.MutationID = updateID
+	post(t, f.server, "/v1/events", event, 1, 204)
+	if len(f.push.messages) != 1 {
+		t.Fatal("same revision resurrected the token that APNs invalidated")
+	}
+
+	rotated := newer
+	rotated.Revision++
+	rotated.Kinds = []string{"sleep", "diaper"}
+	post(t, f.server, "/v1/devices", rotated, 2, 204)
+	cold := rotated
+	cold.Revision++
+	cold.DeviceToken = ""
+	cold.RetainDeviceToken = true
+	cold.Kinds = []string{"diaper"}
+	cold.PushToStartToken = ""
+	post(t, f.server, "/v1/devices", cold, 2, 204)
+	event.EventID = "30000000-0000-4000-8000-000000000013"
+	event.MutationID = "40000000-0000-4000-8000-000000000013"
+	post(t, f.server, "/v1/events", event, 1, 204)
+	if len(f.push.messages) != 1 {
+		t.Fatal("cold registration did not apply a disabled event kind")
+	}
+	diaper := f.event("diaper", "created", "40000000-0000-4000-8000-000000000014", 0)
+	diaper.EventID = "30000000-0000-4000-8000-000000000014"
+	post(t, f.server, "/v1/events", diaper, 1, 204)
+	if len(f.push.messages) != 2 || f.push.messages[1].token != rotated.DeviceToken {
+		t.Fatal("cold registration did not preserve the current APNs token")
+	}
+}
+
+func TestActivityReportRevisionsFenceRotationAndTerminal(t *testing.T) {
+	f := newFixture(t, true)
+	created := f.event("sleep", "created", createID, 0)
+	post(t, f.server, "/v1/events", created, 1, 204)
+	current := f.activityReport()
+	current.Revision = 2
+	old := current
+	old.Revision = 1
+	old.PushToken = strings.Repeat("aa", 40)
+	old.WebAuthToken = "delayed-guest"
+	verifyOutOfOrder := func(older, newer activitiesRequest) {
+		t.Helper()
+		verifier := delayedRegistrationVerifier{entered: make(chan struct{}), resume: make(chan struct{})}
+		f.server.ck = verifier
+		auth := credentials{hash: secretHash(authorization(2)), started: f.now}
+		done := make(chan error, 1)
+		go func() { done <- f.server.activity(context.Background(), older, auth) }()
+		<-verifier.entered
+		err := f.server.activity(context.Background(), newer, auth)
+		close(verifier.resume)
+		if err != nil {
+			t.Fatalf("new activity revision failed: %v", err)
+		}
+		if err := <-done; err != nil {
+			t.Fatalf("out-of-order activity report should be an idempotent no-op: %v", err)
+		}
+	}
+	verifyOutOfOrder(old, current)
+	f.now = f.now.Add(time.Second)
+	update := f.event("sleep", "updated", updateID, 0)
+	post(t, f.server, "/v1/events", update, 1, 204)
+	if got := f.push.messages[len(f.push.messages)-1].token; got != current.PushToken {
+		t.Fatal("older activity report overwrote the current token")
+	}
+	conflict := current
+	conflict.PushToken = old.PushToken
+	post(t, f.server, "/v1/activities", conflict, 2, 400)
+
+	old.Revision = 3
+	terminal := current
+	terminal.Revision, terminal.PushToken = 4, ""
+	verifyOutOfOrder(old, terminal)
+	// An ActivityKit instance ID cannot restart after its terminal observation.
+	current.Revision = 5
+	post(t, f.server, "/v1/activities", current, 2, 204)
+	before := len(f.push.messages)
+	f.now = f.now.Add(time.Second)
+	ended := f.event("sleep", "ended", endID, 0)
+	ended.End = &ended.OccurredAt
+	post(t, f.server, "/v1/events", ended, 1, 204)
+	if len(f.push.messages) != before+1 || f.push.messages[before].pushType != "alert" {
+		t.Fatal("terminal activity was resurrected by a late token")
+	}
+}

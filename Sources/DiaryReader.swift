@@ -95,6 +95,24 @@ actor DiaryReader {
         return try await queue.context.perform { try queue.materialize(keys) }
     }
 
+    func committedPartnerTransactions(_ authors: [String]) async throws -> Set<String> {
+        let queue = queue
+        return try await queue.context.perform {
+            guard !queue.invalidated,
+                  let entity = NSPersistentHistoryTransaction.entityDescription(with: queue.context)
+            else { throw CocoaError(.persistentStoreOperation) }
+            let fetch = NSFetchRequest<NSFetchRequestResult>()
+            fetch.entity = entity
+            fetch.predicate = NSPredicate(format: "author IN %@", authors)
+            let request = NSPersistentHistoryChangeRequest.fetchHistory(withFetch: fetch)
+            request.resultType = .transactionsOnly
+            let result = try queue.context.execute(request) as? NSPersistentHistoryResult
+            guard let transactions = result?.result as? [NSPersistentHistoryTransaction]
+            else { throw CocoaError(.persistentStoreOperation) }
+            return Set(transactions.compactMap(\.author))
+        }
+    }
+
     /// `record(for:)` can block for a long time when CloudKit is unreachable, so
     /// origin lookups stay disabled until the account check confirmed iCloud.
     func setAuthorRecoveryEnabled(_ enabled: Bool) async {
@@ -351,7 +369,7 @@ private final class ReadQueue: @unchecked Sendable {
                     cursors[store.identifier] = transaction.token
                     continue
                 }
-                // App event writes use the view context or a Watch receipt author.
+                // App, Watch and relay outbox writes share the Malysh author prefix.
                 let local = transaction.author?.hasPrefix("Malysh") == true
                 for change in transaction.changes ?? [] {
                     if let entity = change.changedObjectID.entity.name, entities.contains(entity) {
