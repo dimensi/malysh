@@ -95,7 +95,7 @@ struct CareObservationHomeCard: View {
             .diaryCard(color: AppDesign.Palette.cardBackground)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(CardPressStyle(pressedScale: 0.985))
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("observations.home")
     }

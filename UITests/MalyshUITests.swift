@@ -157,13 +157,34 @@ final class MalyshUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Проверено"].waitUntilExists(timeout: 5))
         reveal(row, in: app)
         row.tap()
-        let delete = app.buttons["editor.delete"]
-        for _ in 0 ..< 5 where !delete.isHittable {
-            app.swipeUp()
-        }
+        let delete = app.buttons["editor.toolbar.delete"]
         XCTAssertTrue(delete.waitUntilExists(timeout: 5))
         delete.tap()
+        let confirmDelete = app.alerts.buttons["Удалить"].firstMatch
+        XCTAssertTrue(confirmDelete.waitUntilExists(timeout: 5))
+        confirmDelete.tap()
         XCTAssertTrue(button(app, prefix: "event.").waitUntilGone(timeout: 5))
+    }
+
+    func testBottleCancelKeepsTodayActionsAvailable() {
+        let app = launch()
+        tap(app, id: "action.feed")
+        tap(app, id: "feed.bottle")
+
+        let cancel = app.buttons["editor.cancel"]
+        XCTAssertTrue(cancel.waitUntilExists(timeout: 5))
+        cancel.tap()
+
+        XCTAssertTrue(app.buttons["action.diaper"].waitUntilExists(timeout: 5))
+        tap(app, id: "action.diaper")
+        tap(app, id: "diaper.wet", label: "Мокрый")
+
+        let confirmation = app.descendants(matching: .any)
+            .matching(identifier: "today.event.saved").firstMatch
+        XCTAssertTrue(confirmation.waitUntilExists(timeout: 3))
+
+        tap(app, id: "action.feed")
+        XCTAssertTrue(app.buttons["feed.left"].waitUntilExists(timeout: 5))
     }
 
     func testCareObservationsOptInInspectAndHide() throws {
@@ -254,6 +275,7 @@ final class MalyshUITests: XCTestCase {
 
         tap(app, id: "action.sleep")
         XCTAssertTrue(button(app, prefix: "timer.finish.").waitUntilExists(timeout: 5))
+        XCTAssertFalse(app.buttons["action.sleep"].isEnabled)
         app.terminate()
         app.launchArguments = ["--ui-testing"]
         app.launch()
