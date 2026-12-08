@@ -181,7 +181,7 @@ jobs:
     name: Test on iPhone 18 Pro (${{ matrix.shard }})
     needs: [source, schema, build]
     runs-on: xcode-27
-    timeout-minutes: 25
+    timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
@@ -233,7 +233,7 @@ jobs:
           path: Artifacts
 
       - name: Run shard
-        timeout-minutes: 20
+        timeout-minutes: 30
         shell: bash
         env:
           SHARD: ${{ matrix.shard }}
@@ -299,9 +299,12 @@ jobs:
             -parallel-testing-enabled NO
             -test-timeouts-enabled YES
             # Cold widget/Live Activity system cards can spend ~200s in the
-            # runner; 240s cut the 205s retry off on slower hosts.
-            -default-test-execution-time-allowance 300
-            -maximum-test-execution-time-allowance 360
+            # runner even before retries. GitHub's hosted macOS runners vary
+            # with capacity: the v1.20.1 run lost three shards to the
+            # per-test execution timeout on a slow pool, so the allowances
+            # leave slow hosts room; genuine hangs still fail at the maximum.
+            -default-test-execution-time-allowance 600
+            -maximum-test-execution-time-allowance 900
           )
 
           trap 'echo "shard finished $(date -u +%H:%M:%S)"' EXIT
