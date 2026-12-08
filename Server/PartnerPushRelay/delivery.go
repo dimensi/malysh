@@ -120,17 +120,30 @@ func nextDelivery(device registration, state eventState, q deviceQueue, access s
 	if event != nil && event.fresh(now) {
 		switch {
 		case event.Transition == "created" && state.Current.Transition != "ended":
-			if !q.CreatedSent && !attempted["created:"] && device.DeviceToken != "" {
-				return delivery{channel: "created", message: alertNotification(device, *event)}
-			}
 			canStart := !q.StartAttempted && !q.StartFailed && !q.Suppressed && !attempted["start:"] &&
 				state.Current.isTimer() && state.Current.End == nil && event.End == nil &&
 				device.acceptsActivity(state.Current.Kind) && device.PushToStartToken != "" && access.Accepted[state.Actor]
 			if canStart {
-				return delivery{channel: "start", message: activityNotification(device, state, device.PushToStartToken, "start", now, startID)}
+				return delivery{channel: "start", message: activityNotification(device, state, device.PushToStartToken, "start", now, startID, event.ActorRole)}
+			}
+			// For a timer start the Live Activity start push is the only
+			// visible surface: its alert already carries the notification.
+			// The created alert backs up devices that cannot receive a card:
+			// activities disabled, no push-to-start token, a complete record
+			// or a rejected start. While a start is still pending (claimed in
+			// this invocation or awaiting retry) the alert stays held back so
+			// a later delivery does not duplicate the notification.
+			activityFallback := !state.Current.isTimer() || state.Current.End != nil || event.End != nil ||
+				!device.acceptsActivity(state.Current.Kind) || device.PushToStartToken == "" || q.StartFailed
+			if !q.CreatedSent && !attempted["created:"] && device.DeviceToken != "" && activityFallback {
+				return delivery{channel: "created", message: alertNotification(device, *event)}
 			}
 		case event.Transition == "ended" && state.Current.Transition == "ended":
-			if !event.Deleted && !state.Current.Deleted && !q.EndedSent && !attempted["ended:"] && device.DeviceToken != "" {
+			// A live activity card ends the timer on its own; the ended alert
+			// only covers devices without one: never started, invalidated,
+			// dismissed or suppressed.
+			if !event.Deleted && !state.Current.Deleted && !q.EndedSent && !attempted["ended:"] &&
+				device.DeviceToken != "" && !q.hasLiveActivity() {
 				return delivery{channel: "ended", message: alertNotification(device, *event)}
 			}
 		}
@@ -149,10 +162,23 @@ func nextDelivery(device registration, state eventState, q deviceQueue, access s
 		return delivery{
 			channel: "activity", activityID: id, revision: state.Revision, reportRevision: activity.ReportRevision,
 			final:   state.Current.End != nil,
-			message: activityNotification(device, state, activity.Token, action, now, ""),
+			message: activityNotification(device, state, activity.Token, action, now, "", ""),
 		}
 	}
 	return delivery{}
+}
+
+// hasLiveActivity reports whether a Live Activity card still represents the
+// event on the device: one that is running, or whose end update the relay
+// already delivered. Dismissed and invalidated cards no longer count, so the
+// ended alert falls back to them.
+func (q deviceQueue) hasLiveActivity() bool {
+	for _, target := range q.Activities {
+		if target.Token != "" && !target.Terminal {
+			return true
+		}
+	}
+	return false
 }
 
 func (r *relay) finish(ctx context.Context, family, id, event string, claim delivery, outcome pushOutcome) error {

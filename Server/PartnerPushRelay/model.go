@@ -178,6 +178,7 @@ type eventInput struct {
 	Start      int64  `json:"start"`
 	End        *int64 `json:"end,omitempty"`
 	Side       string `json:"side,omitempty"`
+	ActorRole  string `json:"actorRole,omitempty"`
 	Deleted    bool   `json:"deleted,omitempty"`
 }
 
@@ -186,6 +187,11 @@ func (e eventInput) valid(now time.Time) bool {
 	if !validUUID(e.EventID) || !validUUID(e.MutationID) || !validKind(e.Kind) ||
 		e.Start <= 0 || e.Start > latest || e.OccurredAt <= 0 || e.OccurredAt > latest ||
 		(e.End != nil && (*e.End < e.Start || *e.End > latest)) {
+		return false
+	}
+	switch e.ActorRole {
+	case "", "mother", "father", "parent":
+	default:
 		return false
 	}
 	if e.Side != "" && (e.Kind != "breast" || (e.Side != "left" && e.Side != "right")) {

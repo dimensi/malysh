@@ -203,13 +203,10 @@ func TestTimerDeliveryOrdersAndCatchup(t *testing.T) {
 	created.Side = "left"
 	post(t, f.server, "/v1/events", created, 1, 204)
 	post(t, f.server, "/v1/events", created, 1, 204)
-	if got := len(f.push.messages); got != 2 {
+	if got := len(f.push.messages); got != 1 {
 		t.Fatalf("created/retry submitted %d pushes", got)
 	}
-	if f.push.messages[0].pushType != "alert" {
-		t.Fatal("timer start did not send an independent visible alert")
-	}
-	start := f.push.messages[1]
+	start := f.push.messages[0]
 	aps := start.payload["aps"].(map[string]any)
 	content := aps["content-state"].(map[string]any)
 	attributes := aps["attributes"].(map[string]any)
@@ -221,12 +218,13 @@ func TestTimerDeliveryOrdersAndCatchup(t *testing.T) {
 	}
 	token := f.activityReport()
 	post(t, f.server, "/v1/activities", token, 2, 204)
-	if got := len(f.push.messages); got != 2 {
+	if got := len(f.push.messages); got != 1 {
 		t.Fatalf("token reported for the initial start revision caused a duplicate state update: %d pushes", got)
 	}
 	// This second instance reports only after the end to exercise delayed catch-up.
-	token.ActivityID = "late-token"
-	token.PushToken = strings.Repeat("da", 40)
+	late := token
+	late.ActivityID = "late-token"
+	late.PushToken = strings.Repeat("da", 40)
 
 	f.now = f.now.Add(time.Second)
 	ended := f.event("breast", "ended", endID, 0)
@@ -234,29 +232,30 @@ func TestTimerDeliveryOrdersAndCatchup(t *testing.T) {
 	ended.End = &ended.OccurredAt
 	post(t, f.server, "/v1/events", ended, 1, 204)
 	post(t, f.server, "/v1/events", ended, 1, 204)
-	if got := len(f.push.messages); got != 4 {
+	if got := len(f.push.messages); got != 2 {
 		t.Fatalf("end/retry submitted %d total pushes", got)
 	}
-	alert := f.push.messages[2]
-	if alert.pushType != "alert" || alert.payload["partnerTransition"] != "ended" || alert.payload["partnerDiaryID"] != guestDiary {
-		t.Fatalf("ended alert route: %v", alert.payload)
+	endedPush := f.push.messages[1]
+	aps = endedPush.payload["aps"].(map[string]any)
+	if endedPush.pushType != "liveactivity" || endedPush.token != token.PushToken || aps["event"] != "end" {
+		t.Fatalf("timer end did not update the live activity: %v", endedPush.payload)
 	}
-	if got := f.push.messages[3].payload["aps"].(map[string]any)["dismissal-date"]; got != f.now.Add(30*time.Second).Unix() {
+	if got := aps["dismissal-date"]; got != f.now.Add(30*time.Second).Unix() {
 		t.Fatalf("on-time end dismissal date: %v", got)
 	}
 
 	f.now = f.now.Add(2 * time.Minute) // Delayed token arrives after the alert freshness window.
-	wrong := token
+	wrong := late
 	wrong.StartID = strings.Repeat("0", 32)
 	post(t, f.server, "/v1/activities", wrong, 2, 204)
-	post(t, f.server, "/v1/activities", token, 2, 204)
-	post(t, f.server, "/v1/activities", token, 2, 204)
-	if got := len(f.push.messages); got != 5 {
+	post(t, f.server, "/v1/activities", late, 2, 204)
+	post(t, f.server, "/v1/activities", late, 2, 204)
+	if got := len(f.push.messages); got != 3 {
 		t.Fatalf("late token/retry submitted %d total pushes", got)
 	}
-	end := f.push.messages[4]
+	end := f.push.messages[2]
 	aps = end.payload["aps"].(map[string]any)
-	if end.token != token.PushToken || aps["event"] != "end" || aps["timestamp"].(int64) <= start.payload["aps"].(map[string]any)["timestamp"].(int64) ||
+	if end.token != late.PushToken || aps["event"] != "end" || aps["timestamp"].(int64) <= start.payload["aps"].(map[string]any)["timestamp"].(int64) ||
 		aps["content-state"].(map[string]any)["end"] != float64(*ended.End)/1000-978307200 ||
 		aps["dismissal-date"].(int64) >= f.now.Unix() {
 		t.Fatalf("late token did not receive final state: %v", end.payload)
@@ -265,11 +264,11 @@ func TestTimerDeliveryOrdersAndCatchup(t *testing.T) {
 	f.now = f.now.Add(time.Second)
 	newerUpdate := f.event("breast", "updated", "30000000-0000-4000-8000-000000000005", 0)
 	post(t, f.server, "/v1/events", newerUpdate, 1, 204)
-	token.Revision++
-	token.PushToken = strings.Repeat("aa", 40)
-	post(t, f.server, "/v1/activities", token, 2, 204)
+	late.Revision++
+	late.PushToken = strings.Repeat("aa", 40)
+	post(t, f.server, "/v1/activities", late, 2, 204)
 	final := f.push.messages[len(f.push.messages)-1]
-	if final.token != token.PushToken || final.payload["aps"].(map[string]any)["event"] != "end" {
+	if final.token != late.PushToken || final.payload["aps"].(map[string]any)["event"] != "end" {
 		t.Fatal("post-end update resurrected the timer or rotated token missed catchup")
 	}
 }
@@ -300,6 +299,9 @@ func TestAuthorizationRosterAndPrivacy(t *testing.T) {
 	}
 	event.Start--
 	post(t, f.server, "/v1/events", event, 1, 400)
+	invalid := f.event("sleep", "created", "30000000-0000-4000-8000-000000000005", 0)
+	invalid.ActorRole = "aunt"
+	post(t, f.server, "/v1/events", invalid, 1, 400)
 
 	f.verify.removed = true
 	event = f.event("sleep", "ended", endID, 0)
@@ -504,7 +506,7 @@ func TestFinishedCardsDoNotConsumeActiveIndexCapacity(t *testing.T) {
 func TestAPNSTokenRotationAndRetries(t *testing.T) {
 	f := newFixture(t, true)
 	event := f.event("sleep", "created", createID, 0)
-	f.push.outcomes = []pushOutcome{pushAccepted, pushRetry, pushInvalidToken}
+	f.push.outcomes = []pushOutcome{pushRetry, pushInvalidToken}
 	post(t, f.server, "/v1/events", event, 1, 503)
 	f.push.onSend = func(push notification) {
 		if push.pushType != "liveactivity" {
@@ -518,17 +520,17 @@ func TestAPNSTokenRotationAndRetries(t *testing.T) {
 	}
 	post(t, f.server, "/v1/events", event, 1, 204)
 	post(t, f.server, "/v1/events", event, 1, 204)
-	if got := len(f.push.messages); got != 4 || f.push.messages[0].pushType != "alert" ||
-		f.push.messages[2].token != f.guest.PushToStartToken || f.push.messages[3].token != strings.Repeat("fb", 48) {
-		t.Fatalf("expected independent alert and retried start, got %d pushes", got)
+	if got := len(f.push.messages); got != 3 || f.push.messages[0].token != f.guest.PushToStartToken ||
+		f.push.messages[2].token != strings.Repeat("fb", 48) {
+		t.Fatalf("expected the retried start without a fallback alert, got %d pushes", got)
 	}
 	f.push.onSend = nil
 	event.EventID = "30000000-0000-4000-8000-000000000006"
 	event.MutationID = "30000000-0000-4000-8000-000000000007"
-	f.push.outcomes = []pushOutcome{pushAccepted, pushUnknown}
+	f.push.outcomes = []pushOutcome{pushUnknown}
 	post(t, f.server, "/v1/events", event, 1, 204)
 	post(t, f.server, "/v1/events", event, 1, 204)
-	if got := len(f.push.messages); got != 6 || f.push.messages[5].token != strings.Repeat("fb", 48) {
+	if got := len(f.push.messages); got != 4 || f.push.messages[3].token != strings.Repeat("fb", 48) {
 		t.Fatalf("invalidated a rotated token or retried an ambiguous start, got %d pushes", got)
 	}
 
@@ -536,21 +538,21 @@ func TestAPNSTokenRotationAndRetries(t *testing.T) {
 	event.MutationID = "30000000-0000-4000-8000-000000000009"
 	event.OccurredAt -= (46 * time.Second).Milliseconds()
 	post(t, f.server, "/v1/events", event, 1, 204)
-	if got := len(f.push.messages); got != 6 {
+	if got := len(f.push.messages); got != 4 {
 		t.Fatal("stale event produced visible delivery")
 	}
 
 	event.EventID = "30000000-0000-4000-8000-000000000010"
 	event.MutationID = "30000000-0000-4000-8000-000000000011"
 	event.OccurredAt = f.now.UnixMilli()
-	f.push.outcomes = []pushOutcome{pushRetry, pushAccepted, pushAccepted}
+	f.push.outcomes = []pushOutcome{pushRetry, pushAccepted}
 	post(t, f.server, "/v1/events", event, 1, 503)
-	if got := len(f.push.messages); got != 8 || f.push.messages[7].pushType != "liveactivity" {
-		t.Fatal("retryable alert failure blocked the separate ActivityKit start")
+	if got := len(f.push.messages); got != 5 || f.push.messages[4].pushType != "liveactivity" {
+		t.Fatal("retryable start failure released the created fallback alert")
 	}
 	post(t, f.server, "/v1/events", event, 1, 204)
-	if got := len(f.push.messages); got != 9 || f.push.messages[8].pushType != "alert" {
-		t.Fatal("retry should deliver only the pending alert")
+	if got := len(f.push.messages); got != 6 || f.push.messages[5].pushType != "liveactivity" {
+		t.Fatal("retry should deliver only the pending start")
 	}
 }
 
@@ -607,10 +609,10 @@ func TestFirstTokenAfterPrivacyChangeOnlyDismisses(t *testing.T) {
 	post(t, f.server, "/v1/devices", registration, 2, 204)
 	post(t, f.server, "/v1/activities", token, 2, 204)
 	post(t, f.server, "/v1/activities", token, 2, 204)
-	if got := len(f.push.messages); got != 3 {
+	if got := len(f.push.messages); got != 2 {
 		t.Fatalf("expected the late token to receive only one dismissal, got %d pushes", got)
 	}
-	dismissal := f.push.messages[2]
+	dismissal := f.push.messages[1]
 	aps := dismissal.payload["aps"].(map[string]any)
 	if dismissal.token != token.PushToken || aps["event"] != "end" || aps["content-state"].(map[string]any)["removed"] != true {
 		t.Fatalf("late token did not receive a redacted dismissal: %v", dismissal.payload)

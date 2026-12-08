@@ -172,9 +172,12 @@ struct PartnerPushMutation: Codable, Sendable {
     let start: Int64
     let end: Int64?
     let side: BreastSide?
+    let actorRole: ParentRole?
     let deleted: Bool?
 
-    init?(event: CareEvent, previous: CareEvent?, date: Date = Date(), deleting: Bool = false) {
+    init?(event: CareEvent, previous: CareEvent?, date: Date = Date(), deleting: Bool = false,
+          actorRole: ParentRole? = nil)
+    {
         let timer = event.kind == .sleep || event.kind == .breast
         let transition: Transition
         if deleting {
@@ -201,6 +204,7 @@ struct PartnerPushMutation: Codable, Sendable {
         start = Self.milliseconds(event.start)
         end = deleting ? Self.milliseconds(max(date, event.start)) : (timer ? event.end.map(Self.milliseconds) : nil)
         side = event.kind == .breast ? event.side : nil
+        self.actorRole = actorRole
         deleted = deleting ? true : nil
     }
 

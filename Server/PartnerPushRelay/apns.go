@@ -157,7 +157,7 @@ func collapseKey(eventID, transition string) string {
 func alertNotification(d registration, e eventInput) notification {
 	body := "Новая запись в общем дневнике"
 	if d.ShowDetails {
-		body = detailedBody(e)
+		body = detailedBody(e, e.ActorRole)
 	}
 	return notification{
 		token:    d.DeviceToken,
@@ -177,7 +177,45 @@ func alertNotification(d registration, e eventInput) notification {
 	}
 }
 
-func detailedBody(e eventInput) string {
+// detailedBody renders the visible alert text. A known actorRole matches the
+// local notification copy in PartnerEventNotifier; an empty or unknown role
+// keeps the generic, actor-less texts.
+func detailedBody(e eventInput, actorRole string) string {
+	name, feminine := "", false
+	switch actorRole {
+	case "mother":
+		name, feminine = "Мама", true
+	case "father":
+		name = "Папа"
+	case "parent":
+		name = "Партнёр"
+	default:
+		return genericBody(e)
+	}
+	started, finished, recorded, changed := "начал", "завершил", "записал", "сменил"
+	if feminine {
+		started, finished, recorded, changed = "начала", "завершила", "записала", "сменила"
+	}
+	ended := e.Transition == "ended" || e.End != nil
+	switch e.Kind {
+	case "sleep":
+		if ended {
+			return name + " " + finished + " сон"
+		}
+		return name + " " + started + " сон"
+	case "breast":
+		if ended {
+			return name + " " + finished + " кормление грудью"
+		}
+		return name + " " + started + " кормление грудью"
+	case "bottle":
+		return name + " " + recorded + " бутылочку"
+	default:
+		return name + " " + changed + " подгузник"
+	}
+}
+
+func genericBody(e eventInput) string {
 	switch e.Kind {
 	case "sleep":
 		if e.Transition == "ended" {
@@ -202,7 +240,7 @@ func detailedBody(e eventInput) string {
 	}
 }
 
-func activityNotification(d registration, state eventState, token, action string, now time.Time, startID string) notification {
+func activityNotification(d registration, state eventState, token, action string, now time.Time, startID, actorRole string) notification {
 	e := state.Current
 	const dateEpoch = 978307200
 	content := map[string]any{
@@ -235,7 +273,7 @@ func activityNotification(d registration, state eventState, token, action string
 		aps["input-push-token"] = 1
 		aps["attributes-type"] = "CareActivityAttributes"
 		aps["attributes"] = map[string]any{"eventID": e.EventID, "babyID": d.DiaryID, "partnerPush": true, "relayStartID": startID}
-		aps["alert"] = map[string]string{"title": "Малыш", "body": detailedBody(e)}
+		aps["alert"] = map[string]string{"title": "Малыш", "body": detailedBody(e, actorRole)}
 		n.collapse = collapseKey(e.EventID, "start")
 		n.expiration = 0
 	}
