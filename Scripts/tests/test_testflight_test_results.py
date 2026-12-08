@@ -40,9 +40,10 @@ class TargetedRetryTests(unittest.TestCase):
 
     def test_selects_failed_method_only(self):
         summary, tree = report([("testSleep", "Failed"), ("testWidget", "Passed"), ("testOptIn", "Skipped")])
-        with patch("builtins.print") as output:
-            self.run_cli([summary, tree, {"status": "succeeded", "errors": []}])
-        output.assert_called_once_with("MalyshUITests/LiveActivityUITests/testSleep", sep="\n")
+        for build_status in ("succeeded", "notRequested"):
+            with self.subTest(build_status=build_status), patch("builtins.print") as output:
+                self.run_cli([summary, tree, {"status": build_status, "errors": []}])
+            output.assert_called_once_with("MalyshUITests/LiveActivityUITests/testSleep", sep="\n")
 
     def test_rejects_build_failure_or_incomplete_results(self):
         summary, tree = report([("testSleep", "Failed")])

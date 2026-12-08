@@ -58,7 +58,10 @@ def main():
 
         build = read_report(args.bundle, "build-results")
         failed = [identifier for identifier, result in results.items() if result == "Failed"]
-        if build.get("status") != "succeeded" or build["errors"] or summary["result"] != "Failed" or not failed:
+        # test-without-building reports "notRequested": the shared build was
+        # already verified by the build job, so only test failures are retryable.
+        if build.get("status") not in {"succeeded", "notRequested"} or build["errors"] \
+                or summary["result"] != "Failed" or not failed:
             raise ValueError("Initial run did not finish with retryable test failures")
         print(*failed, sep="\n")
     except (KeyError, TypeError, ValueError, subprocess.CalledProcessError) as error:

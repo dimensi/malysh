@@ -17,6 +17,11 @@ extension XCUIElement {
         waitUntil(timeout: timeout) { $0.exists && $0.isHittable }
     }
 
+    @discardableResult
+    func waitUntilEnabled(timeout: TimeInterval = 5) -> Bool {
+        waitUntil(timeout: timeout) { $0.exists && $0.isEnabled }
+    }
+
     private func waitUntil(timeout: TimeInterval, condition: (XCUIElement) -> Bool) -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
         while true {

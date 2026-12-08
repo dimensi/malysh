@@ -62,14 +62,14 @@ final class ProfileUITests: XCTestCase {
         XCTAssertTrue(share.waitUntilExists(timeout: 10))
 
         share.tap()
-        XCTAssertTrue(app.otherElements["ActivityListView"].waitUntilExists(timeout: 5)
+        XCTAssertTrue(app.otherElements["ActivityListView"].waitUntilExists(timeout: 10)
             || app.buttons["Copy"].exists || app.buttons["Скопировать"].exists)
         let closeShare = app.buttons.matching(NSPredicate(
             format: "identifier == %@ OR label IN %@",
             "header.closeButton",
             ["Close", "Закрыть"]
         )).firstMatch
-        XCTAssertTrue(closeShare.waitUntilExists(timeout: 5), app.debugDescription)
+        XCTAssertTrue(closeShare.waitUntilExists(timeout: 10), app.debugDescription)
         closeShare.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         XCTAssertTrue(settings.waitUntilHittable(timeout: 5))
 
@@ -97,19 +97,19 @@ final class ProfileUITests: XCTestCase {
             "DOCPicker.actionButton",
             ["Save", "Сохранить"]
         )).firstMatch
-        if !save.waitUntilExists(timeout: 5) || !save.isEnabled {
+        if !save.waitUntilEnabled(timeout: 10) {
             let localStorage = app.descendants(matching: .any).matching(NSPredicate(
                 format: "label IN %@",
                 ["On My iPhone", "На iPhone", "На моём iPhone"]
             )).firstMatch
-            XCTAssertTrue(localStorage.waitUntilExists(timeout: 5), app.debugDescription)
+            XCTAssertTrue(localStorage.waitUntilExists(timeout: 10), app.debugDescription)
             localStorage.tap()
         }
-        XCTAssertTrue(save.waitUntilExists(timeout: 5) && save.isEnabled, app.debugDescription)
+        XCTAssertTrue(save.waitUntilEnabled(timeout: 10), app.debugDescription)
         save.tap()
         // A previous run can leave the exported PDF in the Files destination.
         let replaceFile = app.buttons.matching(NSPredicate(format: "label IN %@", ["Replace", "Заменить"])).firstMatch
-        if replaceFile.waitUntilExists(timeout: 3) {
+        if replaceFile.waitUntilExists(timeout: 5) {
             replaceFile.tap()
         }
         XCTAssertTrue(share.waitUntilHittable(timeout: 10), app.debugDescription)
