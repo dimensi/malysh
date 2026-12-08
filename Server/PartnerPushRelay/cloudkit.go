@@ -1,0 +1,196 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/url"
+	"time"
+)
+
+type shareAccess struct {
+	Family   string
+	Current  string
+	Accepted map[string]bool
+	CanWrite bool
+}
+
+type shareVerifier interface {
+	verify(context.Context, signedRequest) (shareAccess, error)
+}
+
+type cloudKit struct {
+	client    *http.Client
+	apiTokens map[string]string
+}
+
+type ckZone struct {
+	Name  string `json:"zoneName"`
+	Owner string `json:"ownerRecordName,omitempty"`
+}
+
+type ckParticipant struct {
+	Identity struct {
+		RecordName string `json:"userRecordName"`
+	} `json:"userIdentity"`
+	Permission string `json:"permission"`
+	Type       string `json:"type"`
+	Status     string `json:"acceptanceStatus"`
+}
+
+func (p ckParticipant) acceptedPrivate() bool {
+	return p.Status == "ACCEPTED" && validString(p.Identity.RecordName, 255) &&
+		(p.Permission == "READ_ONLY" || p.Permission == "READ_WRITE") &&
+		(p.Type == "OWNER" || p.Type == "ADMINISTRATOR" || p.Type == "USER" || p.Type == "PRIVATE_USER")
+}
+
+type ckShare struct {
+	Name         string          `json:"recordName"`
+	Type         string          `json:"recordType"`
+	Zone         *ckZone         `json:"zoneID"`
+	Deleted      bool            `json:"deleted"`
+	Permission   string          `json:"publicPermission"`
+	Owner        ckParticipant   `json:"owner"`
+	Current      ckParticipant   `json:"currentUserParticipant"`
+	Participants []ckParticipant `json:"participants"`
+	ErrorCode    string          `json:"serverErrorCode"`
+}
+
+func (ck cloudKit) verify(ctx context.Context, input signedRequest) (shareAccess, error) {
+	token := ck.apiTokens[input.Environment]
+	if token == "" {
+		return shareAccess{}, errUnavailable
+	}
+	env := environments[input.Environment]
+	diary := input.Diary
+	database := "shared"
+	zone := ckZone{Name: diary.ZoneName, Owner: diary.OwnerRecordName}
+	if *diary.IsOwner {
+		database = "private"
+		// The authenticated owner is the implicit owner in their private database.
+		zone.Owner = ""
+	}
+	payload, err := json.Marshal(map[string]any{
+		"zoneID":      zone,
+		"desiredKeys": []string{},
+		"records":     []map[string]any{{"recordName": diary.ShareRecordName, "desiredKeys": []string{}}},
+	})
+	if err != nil {
+		return shareAccess{}, errUnavailable
+	}
+	u := url.URL{
+		Scheme:   "https",
+		Host:     "api.apple-cloudkit.com",
+		Path:     "/database/1/" + env.container + "/" + env.cloud + "/" + database + "/records/lookup",
+		RawQuery: url.Values{"ckAPIToken": {token}, "ckWebAuthToken": {input.WebAuthToken}}.Encode(),
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u.String(), bytes.NewReader(payload))
+	if err != nil {
+		return shareAccess{}, errUnavailable
+	}
+	// CloudKit web auth tokens are single-use. Avoid replay by the Go
+	// transport on a stale connection or resend through automatic redirects.
+	req.GetBody = nil
+	req.Header.Set("Content-Type", "application/json")
+	res, err := ck.client.Do(req)
+	if err != nil {
+		return shareAccess{}, errUnavailable
+	}
+	defer res.Body.Close()
+	if res.StatusCode == http.StatusUnauthorized || res.StatusCode == http.StatusMisdirectedRequest ||
+		res.StatusCode == http.StatusTooManyRequests || res.StatusCode >= 500 {
+		return shareAccess{}, errUnavailable
+	}
+	if res.StatusCode != http.StatusOK {
+		return shareAccess{}, errForbidden
+	}
+	var lookup struct {
+		Records   []ckShare `json:"records"`
+		ErrorCode string    `json:"serverErrorCode"`
+	}
+	data, err := io.ReadAll(io.LimitReader(res.Body, 128*1024+1))
+	if err != nil || len(data) > 128*1024 || json.Unmarshal(data, &lookup) != nil {
+		return shareAccess{}, errUnavailable
+	}
+	if lookup.ErrorCode != "" {
+		return shareAccess{}, cloudKitError(lookup.ErrorCode)
+	}
+	if len(lookup.Records) != 1 {
+		return shareAccess{}, errForbidden
+	}
+	share := lookup.Records[0]
+	if share.ErrorCode != "" {
+		return shareAccess{}, cloudKitError(share.ErrorCode)
+	}
+	return share.access(input)
+}
+
+func cloudKitError(code string) error {
+	switch code {
+	case "AUTHENTICATION_FAILED", "AUTHENTICATION_REQUIRED", "THROTTLED", "INTERNAL_ERROR", "TRY_AGAIN_LATER":
+		return errUnavailable
+	default:
+		return errForbidden
+	}
+}
+
+func (s ckShare) access(input signedRequest) (shareAccess, error) {
+	diary := input.Diary
+	if s.Name != diary.ShareRecordName || s.Type != "cloudKit.share" || s.Deleted ||
+		s.Permission != "NONE" || !s.Owner.acceptedPrivate() || s.Owner.Type != "OWNER" ||
+		s.Owner.Identity.RecordName != diary.OwnerRecordName || !s.Current.acceptedPrivate() ||
+		(s.Current.Type == "OWNER") != *diary.IsOwner {
+		return shareAccess{}, errForbidden
+	}
+	// Lookup targets the requested zone. When the response carries a zone
+	// echo, require it to agree (private lookups may use the default owner).
+	if s.Zone != nil && (s.Zone.Name != diary.ZoneName || (s.Zone.Owner != diary.OwnerRecordName &&
+		(!*diary.IsOwner || (s.Zone.Owner != "__defaultOwner__" && s.Zone.Owner != "")))) {
+		return shareAccess{}, errForbidden
+	}
+	actor := s.Current.Identity.RecordName
+	if (actor == s.Owner.Identity.RecordName) != *diary.IsOwner {
+		return shareAccess{}, errForbidden
+	}
+	accepted := make(map[string]bool)
+	seen := make(map[string]bool)
+	for _, participant := range s.Participants {
+		name := participant.Identity.RecordName
+		if name == "" {
+			continue
+		}
+		if seen[name] {
+			return shareAccess{}, errForbidden
+		}
+		seen[name] = true
+		if participant.acceptedPrivate() && (participant.Type == "OWNER") == (name == s.Owner.Identity.RecordName) {
+			accepted[digest(input.Environment, name)] = true
+		}
+		if name == actor && (participant.Type != s.Current.Type || participant.Permission != s.Current.Permission) {
+			return shareAccess{}, errForbidden
+		}
+	}
+	current := digest(input.Environment, actor)
+	if !accepted[current] || !accepted[digest(input.Environment, s.Owner.Identity.RecordName)] {
+		return shareAccess{}, errForbidden
+	}
+	return shareAccess{
+		Family:   digest(input.Environment, s.Owner.Identity.RecordName, diary.ZoneName, s.Name),
+		Current:  current,
+		Accepted: accepted,
+		CanWrite: s.Current.Permission == "READ_WRITE",
+	}, nil
+}
+
+func externalClient(timeout time.Duration) *http.Client {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.Proxy = nil
+	transport.ForceAttemptHTTP2 = true
+	return &http.Client{
+		Transport:     transport,
+		Timeout:       timeout,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+}

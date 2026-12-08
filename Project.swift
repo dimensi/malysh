@@ -22,15 +22,21 @@ let settings: Settings = .settings(base: [
     "MALYSH_APP_GROUP": "group.dev.dimensi.malysh",
     "MALYSH_CLOUDKIT_CONTAINER": "iCloud.dev.dimensi.malysh",
     "MALYSH_WIDGET_URL_SCHEME": "malysh",
+    "MALYSH_PARTNER_RELAY_URL": "",
+    "MALYSH_PARTNER_RELAY_ENVIRONMENT": "",
 ], configurations: [
     .debug(name: "Debug", settings: ["CLOUDKIT_ENVIRONMENT": "Development"]),
     .debug(name: "Dev", settings: [
         "CLOUDKIT_ENVIRONMENT": "Development",
+        "MALYSH_PARTNER_RELAY_ENVIRONMENT": "sandbox",
         "MALYSH_APP_GROUP": "group.dev.dimensi.malysh.dev",
         "MALYSH_CLOUDKIT_CONTAINER": "iCloud.dev.dimensi.malysh.dev",
         "MALYSH_WIDGET_URL_SCHEME": "malysh-dev",
     ]),
-    .release(name: "Release", settings: ["CLOUDKIT_ENVIRONMENT": "Production"]),
+    .release(name: "Release", settings: [
+        "CLOUDKIT_ENVIRONMENT": "Production",
+        "MALYSH_PARTNER_RELAY_ENVIRONMENT": "production",
+    ]),
 ])
 let project = Project(name: "Malysh", settings: settings, targets: [
     .target(name: "Malysh", destinations: [.iPhone], product: .app,
@@ -44,6 +50,8 @@ let project = Project(name: "Malysh", settings: settings, targets: [
                 "UILaunchScreen": [:], "UIBackgroundModes": ["remote-notification"],
                 "CKSharingSupported": true,
                 "NSSupportsLiveActivities": true,
+                "MalyshPartnerRelayURL": "$(MALYSH_PARTNER_RELAY_URL)",
+                "MalyshPartnerRelayEnvironment": "$(MALYSH_PARTNER_RELAY_ENVIRONMENT)",
                 "MalyshAppGroup": "$(MALYSH_APP_GROUP)",
                 "MalyshCloudKitContainer": "$(MALYSH_CLOUDKIT_CONTAINER)",
                 "MalyshWidgetURLScheme": "$(MALYSH_WIDGET_URL_SCHEME)",
@@ -57,7 +65,8 @@ let project = Project(name: "Malysh", settings: settings, targets: [
                 "Resources/PrivacyInfo.xcprivacy",
             ],
             entitlements: .file(path: "Resources/Malysh.entitlements"),
-            dependencies: [.target(name: "MalyshWidgets"), .target(name: "MalyshWatch")],
+            dependencies: [.target(name: "MalyshWidgets"), .target(name: "MalyshWatch"),
+                           .target(name: "MalyshPartnerNotifications")],
             settings: .settings(base: [
                 "INFOPLIST_KEY_CFBundleDisplayName": "Малыш",
                 "PROVISIONING_PROFILE_SPECIFIER": "$(MALYSH_PROFILE_UUID)",
@@ -98,6 +107,32 @@ let project = Project(name: "Malysh", settings: settings, targets: [
                 .debug(name: "Dev", settings: [
                     "PRODUCT_BUNDLE_IDENTIFIER": "dev.dimensi.malysh.dev.widgets",
                     "INFOPLIST_KEY_CFBundleDisplayName": "Малыш Dev · виджеты",
+                    "PROVISIONING_PROFILE_SPECIFIER": "",
+                    "REGISTER_APP_GROUPS": "YES",
+                ]),
+            ])),
+    .target(name: "MalyshPartnerNotifications", destinations: [.iPhone], product: .appExtension,
+            bundleId: "dev.dimensi.malysh.partner-notifications", deploymentTargets: .iOS(minimumIOS),
+            infoPlist: .extendingDefault(with: [
+                "CFBundleDisplayName": "Малыш · уведомления",
+                "CFBundleDevelopmentRegion": "ru",
+                "CFBundleShortVersionString": "$(MARKETING_VERSION)",
+                "CFBundleVersion": "$(CURRENT_PROJECT_VERSION)",
+                "MalyshAppGroup": "$(MALYSH_APP_GROUP)",
+                "NSExtension": [
+                    "NSExtensionPointIdentifier": "com.apple.usernotifications.service",
+                    "NSExtensionPrincipalClass": "$(PRODUCT_MODULE_NAME).NotificationService",
+                ],
+            ]), sources: ["PartnerNotificationExtension/**", "Sources/AppConfiguration.swift",
+                          "Sources/PartnerPush/PartnerPushDelivery.swift"],
+            resources: ["Resources/PrivacyInfo.xcprivacy"],
+            entitlements: .file(path: "Resources/MalyshWidgets.entitlements"),
+            settings: .settings(base: [
+                "APPLICATION_EXTENSION_API_ONLY": "YES", "SKIP_INSTALL": "YES",
+                "PROVISIONING_PROFILE_SPECIFIER": "$(MALYSH_PARTNER_NOTIFICATION_PROFILE_UUID)",
+            ], configurations: [
+                .debug(name: "Dev", settings: [
+                    "PRODUCT_BUNDLE_IDENTIFIER": "dev.dimensi.malysh.dev.partner-notifications",
                     "PROVISIONING_PROFILE_SPECIFIER": "",
                     "REGISTER_APP_GROUPS": "YES",
                 ]),

@@ -29,6 +29,7 @@ struct MalyshApp: App {
                     if phase == .active {
                         delegate.clearWatchFallbackHints()
                         if store.ready {
+                            Task { await store.partnerEventNotifier.refreshAuthorization() }
                             store.scheduleRefresh()
                             store.perform { try store.refreshAccess() }
                             store.resolveCurrentUserIdentityIfNeeded()
@@ -81,6 +82,14 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         }
         if !arguments.contains("--ui-testing"), !arguments.contains("--initialize-cloudkit-schema") {
             let runtime = CareActivityRuntime.shared
+            Task { await PartnerPushIdentity.revokeIfRelayDisabled() }
+            PartnerPushClient.shared?.startObserving(
+                activityChanged: { [weak store = runtime.store] in
+                    guard let store, store.ready else { return }
+                    store.publishOutputsNow()
+                },
+                dismissActivity: { [weak runtime] id in runtime?.dismissPartnerActivity(id: id) }
+            )
             if runtime.store.cloudRequested {
                 registerForCloudNotifications()
                 // CloudKit can wake the process without creating a SwiftUI scene.
@@ -103,6 +112,10 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         UIApplication.shared.registerForRemoteNotifications()
     }
 
+    func application(_: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken token: Data) {
+        PartnerPushClient.shared?.updateDeviceToken(token)
+    }
+
     func application(_: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: any Error) {
         requestedCloudNotifications = false
         let detail = error as NSError
@@ -115,8 +128,22 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         willPresent notification: UNNotification,
         withCompletionHandler completionHandler: @escaping @Sendable (UNNotificationPresentationOptions) -> Void
     ) {
-        if PartnerEventNotification.route(from: notification.request) != nil {
-            completionHandler([.banner, .list, .sound])
+        let request = notification.request
+        if let payload = PartnerPushDelivery.payload(request.content.userInfo) {
+            let identifier = PartnerPushDelivery.identifier(eventID: payload.eventID, transition: payload.transition)
+            PartnerPushDelivery.record(identifier)
+            let kind = payload.kind.flatMap(EventKind.init(rawValue:))
+            Task { @MainActor in
+                let notifier = CareActivityRuntime.shared.store.partnerEventNotifier
+                let duplicate = await PartnerPushDelivery.alreadyPresentedLocally(identifier)
+                let allowsKind = kind.map { notifier.kinds.contains($0) } ?? true
+                completionHandler(notifier.enabled && allowsKind && !duplicate ? [.banner, .list, .sound] : [])
+            }
+            return
+        }
+        if PartnerEventNotification.route(from: request) != nil {
+            let duplicate = PartnerPushConfiguration.current != nil && PartnerPushDelivery.received(request.identifier)
+            completionHandler(duplicate ? [] : [.banner, .list, .sound])
             return
         }
         let payload = Self.reminderPayload(notification.request)

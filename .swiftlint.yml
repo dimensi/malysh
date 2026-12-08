@@ -3,6 +3,7 @@ included:
   - Tests
   - UITests
   - WidgetExtension
+  - PartnerNotificationExtension
   - WatchApp
   - WatchShared
   - WatchWidgets

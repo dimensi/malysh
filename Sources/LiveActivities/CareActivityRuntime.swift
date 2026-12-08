@@ -56,9 +56,17 @@ final class CareActivityRuntime {
                     store.syncStatus = "Доступ к дневнику изменён · ожидаем обновление iCloud"
                     store.perform { try store.refreshAccess() }
                     store.publishOutputsNow()
+                    PartnerPushClient.shared?.accessDidChange()
                 } else if notice.sender.object === store.persistence.container.persistentStoreCoordinator {
                     store.scheduleRefresh(storeID: notice.sender.storeID)
                 }
+            }
+            .store(in: &subscriptions)
+        NotificationCenter.default.publisher(for: .CKAccountChanged)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                PartnerPushClient.shared?.accountDidChange()
+                self?.store.publishPartnerPushRegistration()
             }
             .store(in: &subscriptions)
         NotificationCenter.default.publisher(for: NSPersistentCloudKitContainer.eventChangedNotification)
@@ -78,6 +86,10 @@ final class CareActivityRuntime {
                 store.handleCloudEvent(notice.event)
             }
             .store(in: &subscriptions)
+    }
+
+    func dismissPartnerActivity(id: String) {
+        coordinator.dismissRemoteActivity(id: id)
     }
 
     func ensureReady(checkCloudAccount: Bool = true) async {

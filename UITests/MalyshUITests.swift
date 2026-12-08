@@ -56,14 +56,10 @@ final class MalyshUITests: XCTestCase {
             if element.exists, element.isHittable {
                 return
             }
-            let scrollView = app.scrollViews.firstMatch
-            if scrollView.exists {
-                scrollView.swipeUp()
-            } else if app.collectionViews.firstMatch.exists {
-                app.collectionViews.firstMatch.swipeUp()
-            } else {
-                app.swipeUp()
-            }
+            // Swipe the app window directly. A firstMatch ScrollView can be
+            // replaced during navigation between exists and swipeUp, which
+            // fails the test on an otherwise healthy screen.
+            app.swipeUp()
         }
     }
 

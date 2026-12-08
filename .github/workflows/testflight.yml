@@ -7,6 +7,7 @@ on:
       - '.github/workflows/testflight.yml'
       - 'Scripts/simulator-id.py'
       - 'Scripts/testflight-test-results.py'
+      - 'Scripts/ci-signing.sh'
       - 'Scripts/tests/test_simulator_id.py'
       - 'Scripts/tests/test_testflight_test_results.py'
       - 'Scripts/tests/test_testflight_delivery.rb'
@@ -310,6 +311,7 @@ jobs:
           IOS_DISTRIBUTION_P12_PASSWORD: ${{ secrets.IOS_DISTRIBUTION_P12_PASSWORD }}
           IOS_PROVISIONING_PROFILE_BASE64: ${{ secrets.IOS_PROVISIONING_PROFILE_BASE64 }}
           IOS_WIDGET_PROVISIONING_PROFILE_BASE64: ${{ secrets.IOS_WIDGET_PROVISIONING_PROFILE_BASE64 }}
+          IOS_PARTNER_NOTIFICATION_PROVISIONING_PROFILE_BASE64: ${{ secrets.IOS_PARTNER_NOTIFICATION_PROVISIONING_PROFILE_BASE64 }}
           WATCHOS_PROVISIONING_PROFILE_BASE64: ${{ secrets.WATCHOS_PROVISIONING_PROFILE_BASE64 }}
           WATCHOS_WIDGET_PROVISIONING_PROFILE_BASE64: ${{ secrets.WATCHOS_WIDGET_PROVISIONING_PROFILE_BASE64 }}
           ASC_PRIVATE_KEY_BASE64: ${{ secrets.ASC_PRIVATE_KEY_BASE64 }}
@@ -320,6 +322,7 @@ jobs:
         env:
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          MALYSH_PARTNER_RELAY_URL: ${{ vars.MALYSH_PARTNER_RELAY_URL }}
         # Fastlane expects a tag ref. The tag and checked-out commit were verified above.
         run: GITHUB_REF_TYPE=tag bundle exec fastlane ios beta
 
