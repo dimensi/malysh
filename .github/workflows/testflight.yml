@@ -274,6 +274,7 @@ jobs:
                 -only-testing:MalyshUITests/MalyshUITests/testCareObservationsOptInInspectAndHide
                 -only-testing:MalyshUITests/MalyshUITests/testDiaryResetRequiresConfirmationAndStaysEmptyAfterRelaunch
                 -only-testing:MalyshUITests/MalyshUITests/testFeedingReminderSettingsOfferSystemSettingsWhenDenied
+                -only-testing:MalyshUITests/MalyshUITests/testBottleCancelKeepsTodayActionsAvailable
                 -only-testing:MalyshUITests/MalyshUITests/testFirstLaunchSavesConfirmedBirthdayAndOffersExistingProfile
               )
               ;;

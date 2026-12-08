@@ -108,11 +108,17 @@ final class ProfileUITests: XCTestCase {
         XCTAssertTrue(save.waitUntilEnabled(timeout: 10), app.debugDescription)
         save.tap()
         // A previous run can leave the exported PDF in the Files destination.
-        let replaceFile = app.buttons.matching(NSPredicate(format: "label IN %@", ["Replace", "Заменить"])).firstMatch
-        if replaceFile.waitUntilExists(timeout: 5) {
+        let replaceLabels = NSPredicate(format: "label IN %@", ["Replace", "Заменить"])
+        let replaceFile = app.buttons.matching(replaceLabels).firstMatch
+        if replaceFile.waitUntilExists(timeout: 10) {
             replaceFile.tap()
+        } else {
+            let replaceAlert = app.alerts.buttons.matching(replaceLabels).firstMatch
+            if replaceAlert.waitUntilExists(timeout: 5) {
+                replaceAlert.tap()
+            }
         }
-        XCTAssertTrue(share.waitUntilHittable(timeout: 10), app.debugDescription)
+        XCTAssertTrue(share.waitUntilHittable(timeout: 20), app.debugDescription)
     }
 
     func testMeasurementAddEditAndImmediateDelete() {
