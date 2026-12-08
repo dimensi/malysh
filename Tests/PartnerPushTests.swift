@@ -40,6 +40,103 @@ final class PartnerPushTests: XCTestCase {
         XCTAssertTrue(outbox.entries().isEmpty)
     }
 
+    func testRosterBuilderCacheAndOrdering() throws {
+        let diary = PartnerPushDiary(id: UUID().uuidString.lowercased(), shareRecordName: "share",
+                                     zoneName: "zone", ownerRecordName: "_owner", isOwner: true)
+        defer { UserDefaults.standard.removeObject(forKey: "partnerPush.roster." + diary.id) }
+        // A duplicate record name keeps one entry; the owner permission is forced.
+        let participants = [(recordName: "_owner", permission: "readWrite"),
+                            (recordName: "_guest", permission: "readOnly"),
+                            (recordName: "_guest", permission: "readWrite")]
+        let roster = try XCTUnwrap(PartnerPushRosterBuilder.build(
+            diary: diary, ownerRecordName: "_owner", participants: participants, sourceModifiedAt: 1000
+        ))
+        XCTAssertEqual(roster.participants, [
+            .init(recordName: "_guest", permission: "readWrite"),
+            .init(recordName: "_owner", permission: "owner"),
+        ])
+        XCTAssertEqual(roster.version, 1)
+        XCTAssertEqual(roster.issuedAt, 1000)
+        XCTAssertNil(roster.revoked)
+
+        // Unchanged content reuses the cached roster, keeping publications stable.
+        let again = PartnerPushRosterBuilder.build(
+            diary: diary, ownerRecordName: "_owner", participants: participants, sourceModifiedAt: 2000
+        )
+        XCTAssertEqual(again, roster)
+
+        // A share older than the cached snapshot is stale and must not publish.
+        XCTAssertNil(PartnerPushRosterBuilder.build(
+            diary: diary, ownerRecordName: "_owner",
+            participants: [(recordName: "_owner", permission: "readWrite"),
+                           (recordName: "_guest", permission: "readOnly")],
+            sourceModifiedAt: 500
+        ))
+
+        // Stopping sharing publishes a revoked owner-only tombstone.
+        let tombstone = try XCTUnwrap(PartnerPushRosterBuilder.ownerOnly(
+            diary: diary, sourceModifiedAt: 1000
+        ))
+        XCTAssertEqual(tombstone.participants, [.init(recordName: "_owner", permission: "owner")])
+        XCTAssertEqual(tombstone.issuedAt, 1001)
+        XCTAssertEqual(tombstone.revoked, true)
+
+        // A repeat revocation reuses the cached tombstone.
+        XCTAssertEqual(PartnerPushRosterBuilder.ownerOnly(diary: diary, sourceModifiedAt: 1000), tombstone)
+
+        // A full roster at or below the tombstone's source cannot clear it...
+        XCTAssertNil(PartnerPushRosterBuilder.build(
+            diary: diary, ownerRecordName: "_owner", participants: participants, sourceModifiedAt: 1000
+        ))
+        // ...only a strictly newer share snapshot does, above the tombstone.
+        let reshared = try XCTUnwrap(PartnerPushRosterBuilder.build(
+            diary: diary, ownerRecordName: "_owner", participants: participants, sourceModifiedAt: 1500
+        ))
+        XCTAssertNil(reshared.revoked)
+        XCTAssertEqual(reshared.issuedAt, 1500)
+
+        // A tombstone built from a share older than the cached full roster
+        // still fences at the cached source: a later full roster between the
+        // two values cannot clear it.
+        let staleTombstone = try XCTUnwrap(PartnerPushRosterBuilder.ownerOnly(
+            diary: diary, sourceModifiedAt: 1200
+        ))
+        XCTAssertEqual(staleTombstone.revoked, true)
+        XCTAssertEqual(staleTombstone.issuedAt, 1501)
+        XCTAssertNil(PartnerPushRosterBuilder.build(
+            diary: diary, ownerRecordName: "_owner", participants: participants, sourceModifiedAt: 1400
+        ))
+
+        // A changed roster bumps the sequence even without a tombstone, so
+        // an equal-timestamp upload cannot replace the stored participants.
+        let cleared = try XCTUnwrap(PartnerPushRosterBuilder.build(
+            diary: diary, ownerRecordName: "_owner", participants: participants, sourceModifiedAt: 1501
+        ))
+        XCTAssertEqual(cleared.issuedAt, 1502)
+        let bumped = try XCTUnwrap(PartnerPushRosterBuilder.build(
+            diary: diary, ownerRecordName: "_owner",
+            participants: [(recordName: "_owner", permission: "readWrite"),
+                           (recordName: "_guest", permission: "readOnly")],
+            sourceModifiedAt: 1502
+        ))
+        XCTAssertEqual(bumped.issuedAt, 1503)
+    }
+
+    func testRegistrationPayloadEncodesTheRosterForTheWire() throws {
+        let diary = PartnerPushDiary(id: UUID().uuidString.lowercased(), shareRecordName: "share",
+                                     zoneName: "zone", ownerRecordName: "_owner", isOwner: true)
+        defer { UserDefaults.standard.removeObject(forKey: "partnerPush.roster." + diary.id) }
+        let roster = try XCTUnwrap(PartnerPushRosterBuilder.ownerOnly(diary: diary))
+        let payload = PartnerPushWorker.RegistrationPayload(
+            preferences: .init(deviceToken: nil, pushToStartToken: nil, kinds: [], showDetails: false),
+            revision: 1, roster: roster
+        )
+        let json = try XCTUnwrap(String(data: JSONEncoder().encode(payload), encoding: .utf8))
+        for key in ["\"roster\"", "\"recordName\"", "\"revoked\""] {
+            XCTAssertTrue(json.contains(key), "payload JSON is missing \(key): \(json)")
+        }
+    }
+
     func testRelayMembershipResolvesHiddenCurrentParticipantIdentity() {
         let owner = FamilyMember.relayRecordNames(
             isOwner: true, ownerRecordName: CKCurrentUserDefaultName,

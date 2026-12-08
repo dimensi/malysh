@@ -1470,10 +1470,26 @@ final class AppStore {
         }
         switch removal {
         case let .one(id, invited):
+            // The owned diary's roster must be revoked before its share and
+            // zone are purged; the worker queues the revocation durably, so
+            // even a failed attempt is retried after the share is gone.
+            if !invited, let client = PartnerPushClient.shared {
+                if let diary = persistence.partnerPushMemberships([id])[id]?.diary {
+                    await client.revokePartnerRoster(diary: diary)
+                } else {
+                    await client.revokePartnerRoster(diaryID: id.uuidString.lowercased())
+                }
+            }
             try await persistence.removeDiary(id: id, invited: invited)
             diaryRemovalInProgress = false
             commitRemovedDiaries([id])
         case .all:
+            // The reset purges every share; revoke the owned rosters first —
+            // including book entries no longer visible — so guests lose relay
+            // access with no share left to check.
+            if let client = PartnerPushClient.shared {
+                await client.revokeAllPartnerRosters()
+            }
             try await persistence.resetDiaries()
             careObservationPreferencesByBaby.removeAll()
             saveCareObservationPreferences()
@@ -1968,6 +1984,17 @@ final class AppStore {
         } catch {
             errorMessage = CloudFailure.message(for: error)
         }
+    }
+
+    /// Replaces the relay's stored roster with an owner-only one when sharing
+    /// stops, so guests lose push access without a CloudKit private lookup.
+    /// The share's modification date orders the tombstone across devices.
+    func revokePartnerRoster(share: CKShare) {
+        guard let client = PartnerPushClient.shared, let baby,
+              let diary = persistence.partnerPushDiary(id: baby.id, share: share)
+        else { return }
+        let sourceModifiedAt = share.modificationDate.map { Int64($0.timeIntervalSince1970 * 1000) }
+        Task { await client.revokePartnerRoster(diary: diary, sourceModifiedAt: sourceModifiedAt) }
     }
 
     private static let invalidInvitationMessage = "Не удалось открыть приглашение. Попросите другого родителя отправить его ещё раз."

@@ -13,11 +13,14 @@ import (
 )
 
 type relay struct {
-	store  rowStore
-	ck     shareVerifier
-	apns   pushSender
-	config map[string]string
-	now    func() time.Time
+	store rowStore
+	ck    shareVerifier
+	// identity resolves a caller's user record name through CloudKit's public
+	// database; used to authenticate roster owners and roster members.
+	identity func(context.Context, string, string) (string, error)
+	apns     pushSender
+	config   map[string]string
+	now      func() time.Time
 }
 
 type credentials struct {
@@ -88,12 +91,182 @@ func saveRevocation(tx rows, key string, now time.Time) error {
 	return tx.save(key, now.Add(revocationFenceTTL), now)
 }
 
+// storedRoster is the server-side copy of an owner-published participant
+// list. Keys are environment-scoped digests of CloudKit record names, so the
+// table never keeps plaintext identities. A revoked roster is the owner-only
+// tombstone: only the owner stays authorized.
+type storedRoster struct {
+	IssuedAt     int64             `json:"issuedAt"`
+	Participants map[string]string `json:"participants"` // digest(environment, recordName) -> permission
+	Revoked      bool              `json:"revoked,omitempty"`
+}
+
+// The roster expires with the device rows: owners re-register within 30 days,
+// and an owner who stops sharing outside the app leaves at most this window.
+const rosterTTL = 30 * 24 * time.Hour
+
+func rosterKey(environment string, d diaryRef) string {
+	return "roster/" + environment + "/" + digest(environment, d.OwnerRecordName, d.ZoneName, d.ShareRecordName)
+}
+
+// sameParticipants reports whether two rosters carry the same revoked state
+// and the same participant set, i.e. an identical re-upload.
+func sameParticipants(previous, incoming storedRoster) bool {
+	if previous.Revoked != incoming.Revoked || len(previous.Participants) != len(incoming.Participants) {
+		return false
+	}
+	for name, permission := range previous.Participants {
+		if incoming.Participants[name] != permission {
+			return false
+		}
+	}
+	return true
+}
+
+func (r *relay) loadRoster(ctx context.Context, environment string, d diaryRef) (storedRoster, bool, error) {
+	var stored storedRoster
+	found := false
+	err := r.store.transact(ctx, func(tx rows) error {
+		// Decode into a fresh value per attempt: a retried transaction must
+		// not keep participants that a newer row no longer contains.
+		var current storedRoster
+		ok, err := tx.load(rosterKey(environment, d), r.now(), &current)
+		if err != nil {
+			return err
+		}
+		stored = current
+		found = ok
+		return nil
+	})
+	return stored, found, err
+}
+
+// storeRoster publishes an owner-built roster. The owner is authenticated
+// through the public CloudKit identity, so the relay never trusts the roster
+// itself: only the diary owner can install or replace it.
+func (r *relay) storeRoster(ctx context.Context, req devicesRequest) (storedRoster, error) {
+	if req.Roster == nil || !*req.Diary.IsOwner || !req.Roster.valid(req.Diary) {
+		return storedRoster{}, errInvalid
+	}
+	if r.identity == nil {
+		return storedRoster{}, errUnavailable
+	}
+	caller, err := r.identity(ctx, req.Environment, req.WebAuthToken)
+	if err != nil {
+		return storedRoster{}, err
+	}
+	if caller == "" || caller != req.Diary.OwnerRecordName {
+		return storedRoster{}, errForbidden
+	}
+	incoming := storedRoster{
+		IssuedAt:     req.Roster.IssuedAt,
+		Revoked:      req.Roster.Revoked,
+		Participants: make(map[string]string, len(req.Roster.Participants)),
+	}
+	for _, participant := range req.Roster.Participants {
+		incoming.Participants[digest(req.Environment, participant.RecordName)] = participant.Permission
+	}
+	if incoming.Participants[digest(req.Environment, req.Diary.OwnerRecordName)] != "owner" {
+		return storedRoster{}, errInvalid
+	}
+	now := r.now()
+	// A clock far in the future would fence out every later honest upload.
+	if incoming.IssuedAt > now.Add(24*time.Hour).UnixMilli() {
+		return storedRoster{}, errInvalid
+	}
+	// The incoming roster stays immutable across attempts: a retried
+	// transaction must save the request's value, never one captured by an
+	// earlier attempt. Each attempt assigns the result before returning.
+	var result storedRoster
+	err = r.store.transact(ctx, func(tx rows) error {
+		var previous storedRoster
+		found, err := tx.load(rosterKey(req.Environment, req.Diary), now, &previous)
+		if err != nil {
+			return err
+		}
+		// An older upload never rolls the stored roster back or refreshes its
+		// TTL. An equal timestamp may only re-upload identical content; a
+		// different participant set at the same timestamp is fenced out, so
+		// a conflicting roster cannot silently replace the stored one.
+		if found && (previous.IssuedAt > incoming.IssuedAt ||
+			(previous.IssuedAt == incoming.IssuedAt && !sameParticipants(previous, incoming))) {
+			result = previous
+			return nil
+		}
+		result = incoming
+		return tx.save(rosterKey(req.Environment, req.Diary), now.Add(rosterTTL), incoming)
+	})
+	if err != nil {
+		return storedRoster{}, err
+	}
+	return result, nil
+}
+
+// access resolves the caller's share access from the stored roster. The
+// family digest matches the one the CloudKit share lookup produces for the
+// same diary, so both paths address one family. A revoked roster authorizes
+// only the owner; everyone else is rejected without a CloudKit fallback.
+func (s storedRoster) access(environment, caller string, d diaryRef) (shareAccess, error) {
+	current := digest(environment, caller)
+	permission, ok := s.Participants[current]
+	if !ok || s.Participants[digest(environment, d.OwnerRecordName)] != "owner" {
+		return shareAccess{}, errForbidden
+	}
+	if s.Revoked && caller != d.OwnerRecordName {
+		return shareAccess{}, errForbidden
+	}
+	accepted := make(map[string]bool, len(s.Participants))
+	for name := range s.Participants {
+		accepted[name] = true
+	}
+	return shareAccess{
+		Family:   digest(environment, d.OwnerRecordName, d.ZoneName, d.ShareRecordName),
+		Current:  current,
+		Accepted: accepted,
+		CanWrite: permission == "owner" || permission == "readWrite",
+	}, nil
+}
+
+// membership resolves the caller's access to a diary. A stored owner roster
+// is authoritative when present; otherwise the relay falls back to the
+// private/shared CloudKit share lookup, which serves older clients and
+// accounts without Advanced Data Protection.
+func (r *relay) membership(ctx context.Context, req signedRequest) (shareAccess, error) {
+	stored, found, err := r.loadRoster(ctx, req.Environment, req.Diary)
+	if err != nil {
+		return shareAccess{}, err
+	}
+	if !found {
+		return r.ck.verify(ctx, req)
+	}
+	if r.identity == nil {
+		return shareAccess{}, errUnavailable
+	}
+	caller, err := r.identity(ctx, req.Environment, req.WebAuthToken)
+	if err != nil {
+		return shareAccess{}, err
+	}
+	return stored.access(req.Environment, caller, req.Diary)
+}
+
 func (r *relay) register(ctx context.Context, req devicesRequest, auth credentials) error {
 	if err := r.authorize(ctx, req.installationRequest, auth, true); err != nil {
 		return err
 	}
-	access, err := r.ck.verify(ctx, req.signedRequest)
-	if err != nil {
+	var access shareAccess
+	var err error
+	if req.Roster != nil {
+		var stored storedRoster
+		stored, err = r.storeRoster(ctx, req)
+		if err != nil {
+			return err
+		}
+		// storeRoster confirmed the caller is the diary owner.
+		access, err = stored.access(req.Environment, req.Diary.OwnerRecordName, req.Diary)
+		if err != nil {
+			return err
+		}
+	} else if access, err = r.membership(ctx, req.signedRequest); err != nil {
 		return err
 	}
 	now := r.now()
@@ -349,7 +522,7 @@ func (r *relay) event(ctx context.Context, req eventRequest, auth credentials) e
 	if err := r.authorize(ctx, req.installationRequest, auth, false); err != nil {
 		return err
 	}
-	access, err := r.ck.verify(ctx, req.signedRequest)
+	access, err := r.membership(ctx, req.signedRequest)
 	if err != nil {
 		return err
 	}
@@ -439,7 +612,7 @@ func (r *relay) activity(ctx context.Context, req activitiesRequest, auth creden
 	if err := r.authorize(ctx, req.installationRequest, auth, false); err != nil {
 		return err
 	}
-	access, err := r.ck.verify(ctx, req.signedRequest)
+	access, err := r.membership(ctx, req.signedRequest)
 	if err != nil {
 		return err
 	}

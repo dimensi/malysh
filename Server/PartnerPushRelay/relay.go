@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/ydb-platform/ydb-go-sdk/v3"
-	yc "github.com/ydb-platform/ydb-go-yc"
 )
 
 const (
@@ -132,15 +131,22 @@ func configuredRelay(ctx context.Context) (*relay, error) {
 	}
 	connectCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	db, err := ydb.Open(connectCtx, connection, yc.WithMetadataCredentials())
+	db, err := ydb.Open(connectCtx, connection,
+		ydb.WithCredentials(&metadataCredentials{client: externalClient(3 * time.Second)}))
 	if err != nil {
 		return nil, errUnavailable
 	}
+	cloud := cloudKit{
+		client:         externalClient(5 * time.Second),
+		identityClient: nonReplayableClient(5 * time.Second),
+		apiTokens:      config,
+	}
 	singleton.relay = &relay{
 		store: ydbStore{db}, config: config,
-		ck:   cloudKit{client: externalClient(5 * time.Second), apiTokens: config},
-		apns: apns{client: externalClient(3 * time.Second), providers: providers},
-		now:  func() time.Time { return time.Now().UTC() },
+		ck:       cloud,
+		identity: cloud.publicIdentity,
+		apns:     apns{client: externalClient(3 * time.Second), providers: providers},
+		now:      func() time.Time { return time.Now().UTC() },
 	}
 	return singleton.relay, nil
 }

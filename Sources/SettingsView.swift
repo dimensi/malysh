@@ -177,7 +177,8 @@ struct SettingsView: View {
                 if let share = store.pendingShare {
                     ShareSheet(
                         share: share,
-                        container: CKContainer(identifier: Persistence.containerIdentifier)
+                        container: CKContainer(identifier: Persistence.containerIdentifier),
+                        onStopSharing: { share in store.revokePartnerRoster(share: share) }
                     ) { error in
                         store.errorMessage = CloudFailure.message(for: error)
                     }

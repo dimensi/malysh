@@ -201,7 +201,8 @@ private enum SharingThumbnail {
 
 extension Persistence {
     /// Only unwrap Core Data's local share metadata on the app side. The relay
-    /// independently verifies current membership using a fresh CloudKit token.
+    /// independently verifies current membership using a fresh CloudKit token;
+    /// for the owner it additionally receives the locally accepted roster.
     func partnerPushMemberships(_ ids: Set<UUID>) -> [UUID: PartnerPushMembership] {
         guard cloudEnabled, isLoaded, PartnerPushConfiguration.current != nil else { return [:] }
         let records = ids.compactMap { id in
@@ -223,14 +224,65 @@ extension Persistence {
                       currentUserRecordName: currentUserRecordName
                   )
             else { return }
-            result[id] = PartnerPushMembership(
-                diary: PartnerPushDiary(id: id.uuidString.lowercased(),
-                                        shareRecordName: share.recordID.recordName,
-                                        zoneName: share.recordID.zoneID.zoneName,
-                                        ownerRecordName: names.owner, isOwner: isOwner),
-                account: names.account
-            )
+            let diary = PartnerPushDiary(id: id.uuidString.lowercased(),
+                                         shareRecordName: share.recordID.recordName,
+                                         zoneName: share.recordID.zoneID.zoneName,
+                                         ownerRecordName: names.owner, isOwner: isOwner)
+            // Only the owner's device knows the full accepted participant list
+            // and may publish it; guests are authorized by the stored roster.
+            let roster = isOwner
+                ? PartnerPushRosterBuilder.build(diary: diary, ownerRecordName: names.owner,
+                                                 participants: rosterParticipants(share, ownerRecordName: names.owner),
+                                                 sourceModifiedAt: Self.shareModifiedAt(share))
+                : nil
+            result[id] = PartnerPushMembership(diary: diary, account: names.account, roster: roster)
         }
+    }
+
+    private static func shareModifiedAt(_ share: CKShare) -> Int64? {
+        share.modificationDate.map { Int64($0.timeIntervalSince1970 * 1000) }
+    }
+
+    /// Owner-side diary reference for publishing the owner-only roster when
+    /// sharing stops; uses the same identity resolution as the membership
+    /// path so the relay addresses the same family.
+    func partnerPushDiary(id: UUID, share: CKShare) -> PartnerPushDiary? {
+        guard let names = FamilyMember.relayRecordNames(
+            isOwner: true,
+            ownerRecordName: share.owner.userIdentity.userRecordID?.recordName,
+            currentParticipantRecordName: share.owner.userIdentity.userRecordID?.recordName,
+            currentUserRecordName: currentUserRecordName
+        ) else { return nil }
+        return PartnerPushDiary(id: id.uuidString.lowercased(),
+                                shareRecordName: share.recordID.recordName,
+                                zoneName: share.recordID.zoneID.zoneName,
+                                ownerRecordName: names.owner, isOwner: true)
+    }
+
+    /// Accepted share participants as roster entries. CloudKit can hide the
+    /// current user's own record name behind `CKCurrentUserDefaultName`; on
+    /// the owner's device only the owner's own entry may fall back to the
+    /// locally confirmed identity.
+    private func rosterParticipants(_ share: CKShare, ownerRecordName: String)
+        -> [(recordName: String, permission: String)]
+    {
+        var participants: [(recordName: String, permission: String)] = [(
+            recordName: ownerRecordName,
+            permission: "owner"
+        )]
+        for participant in share.participants {
+            guard participant.acceptanceStatus == .accepted,
+                  participant.permission != .none,
+                  participant.role != .publicUser
+            else { continue }
+            let raw = participant.userIdentity.userRecordID?.recordName
+            let recordName = FamilyMember.stableRecordName(raw) ??
+                (raw == CKCurrentUserDefaultName ? ownerRecordName : nil)
+            guard let recordName else { continue }
+            let permission = participant.permission == .readWrite ? "readWrite" : "readOnly"
+            participants.append((recordName: recordName, permission: permission))
+        }
+        return participants
     }
 
     func resolvedRevocations(_ ids: Set<UUID>) -> [UUID: Bool] {
@@ -394,10 +446,11 @@ extension Notification.Name {
 struct ShareSheet: UIViewControllerRepresentable {
     let share: CKShare
     let container: CKContainer
+    var onStopSharing: @MainActor (CKShare) -> Void = { _ in }
     var onError: @MainActor (Error) -> Void = { _ in }
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(onError: onError)
+        Coordinator(share: share, onStopSharing: onStopSharing, onError: onError)
     }
 
     func makeUIViewController(context: Context) -> UICloudSharingController {
@@ -411,8 +464,14 @@ struct ShareSheet: UIViewControllerRepresentable {
 
     @MainActor
     final class Coordinator: NSObject, UICloudSharingControllerDelegate {
+        let share: CKShare
+        let onStopSharing: @MainActor (CKShare) -> Void
         let onError: @MainActor (Error) -> Void
-        init(onError: @escaping @MainActor (Error) -> Void) {
+        init(share: CKShare, onStopSharing: @escaping @MainActor (CKShare) -> Void,
+             onError: @escaping @MainActor (Error) -> Void)
+        {
+            self.share = share
+            self.onStopSharing = onStopSharing
             self.onError = onError
         }
 
@@ -432,6 +491,8 @@ struct ShareSheet: UIViewControllerRepresentable {
             // iOS 17 automatically observes system sharing changes. Never purge the
             // owner's zone here: that API also deletes their original object graph.
             // Participant removal is imported by Core Data into the shared store.
+            // Publish the owner-only roster before the share disappears locally.
+            onStopSharing(share)
             NotificationCenter.default.post(name: .malyshSharingChanged, object: nil)
         }
 

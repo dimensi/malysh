@@ -11,9 +11,154 @@ struct PartnerPushDiary: Codable, Equatable, Sendable {
     let isOwner: Bool
 }
 
+struct PartnerPushRosterParticipant: Codable, Equatable, Sendable {
+    let recordName: String
+    let permission: String // owner/readWrite/readOnly
+}
+
+/// The owner-built participant list. The relay authenticates the owner through
+/// CloudKit's public identity before storing it, so the roster itself carries
+/// no secret and replaces the private-database share lookup that accounts
+/// with Advanced Data Protection cannot serve. A revoked roster is the
+/// owner-only tombstone published when sharing stops or the diary is deleted.
+struct PartnerPushRoster: Codable, Equatable, Sendable {
+    let version: Int
+    let diaryID: String
+    let ownerRecordName: String
+    let issuedAt: Int64
+    let participants: [PartnerPushRosterParticipant]
+    let revoked: Bool?
+}
+
 struct PartnerPushMembership: Equatable, Sendable {
     let diary: PartnerPushDiary
     let account: String
+    let roster: PartnerPushRoster?
+}
+
+/// Builds the owner's registration roster and keeps it stable between
+/// publication calls, so unchanged shares do not re-register. The share's
+/// modification date fences publications: a stale local snapshot cannot
+/// resurrect guests a tombstone just removed.
+enum PartnerPushRosterBuilder {
+    private struct Cache: Codable {
+        let content: String
+        let roster: PartnerPushRoster
+        let sourceModifiedAt: Int64?
+        let revoked: Bool
+    }
+
+    static func build(diary: PartnerPushDiary, ownerRecordName: String,
+                      participants: [(recordName: String, permission: String)],
+                      sourceModifiedAt: Int64?) -> PartnerPushRoster?
+    {
+        guard isUsableName(ownerRecordName) else { return nil }
+        var entries: [String: String] = [:]
+        for participant in participants {
+            guard isUsableName(participant.recordName), validPermission(participant.permission) else { continue }
+            entries[participant.recordName] = participant.permission
+        }
+        entries[ownerRecordName] = "owner"
+        let members = entries.sorted { $0.key < $1.key }
+            .map { PartnerPushRosterParticipant(recordName: $0.key, permission: $0.value) }
+        return resolve(diary: diary, ownerRecordName: ownerRecordName, members: members,
+                       sourceModifiedAt: sourceModifiedAt, tombstone: false)
+    }
+
+    /// The revoked owner-only roster published when sharing stops or the
+    /// diary is deleted: the relay keeps the family but rejects every guest.
+    static func ownerOnly(diary: PartnerPushDiary, sourceModifiedAt: Int64? = nil) -> PartnerPushRoster? {
+        guard isUsableName(diary.ownerRecordName) else { return nil }
+        let members = [PartnerPushRosterParticipant(recordName: diary.ownerRecordName, permission: "owner")]
+        return resolve(diary: diary, ownerRecordName: diary.ownerRecordName, members: members,
+                       sourceModifiedAt: sourceModifiedAt, tombstone: true)
+    }
+
+    private static func resolve(diary: PartnerPushDiary, ownerRecordName: String,
+                                members: [PartnerPushRosterParticipant], sourceModifiedAt: Int64?,
+                                tombstone: Bool) -> PartnerPushRoster?
+    {
+        let source = sourceModifiedAt ?? nowMilliseconds()
+        let key = "partnerPush.roster." + diary.id
+        let cached: Cache? = UserDefaults.standard.data(forKey: key)
+            .flatMap { try? JSONDecoder().decode(Cache.self, from: $0) }
+        let content = rosterContent(diary: diary, participants: members)
+
+        if tombstone {
+            let cachedFence = cached.map(sourceFence) ?? 0
+            // The tombstone fences at least at the cached source, so a share
+            // snapshot newer than the cached full roster cannot be undercut.
+            let fence = max(source, cachedFence)
+            // Repeat revocations reuse the cached tombstone.
+            if let cached, cached.revoked, cached.content == content, source <= fence {
+                return cached.roster
+            }
+            let roster = PartnerPushRoster(version: 1, diaryID: diary.id, ownerRecordName: ownerRecordName,
+                                           issuedAt: max(fence, (cached?.roster.issuedAt ?? 0) + 1),
+                                           participants: members, revoked: true)
+            saveCache(key: key, content: content, roster: roster, sourceModifiedAt: fence, revoked: true)
+            return roster
+        }
+
+        if let cached {
+            let fence = sourceFence(cached)
+            if source < fence {
+                // A stale local share snapshot must not publish participants
+                // that newer state has already replaced or removed.
+                return nil
+            }
+            if cached.revoked, source <= fence {
+                // A full roster cannot clear a tombstone without a share
+                // snapshot that is strictly newer than the revoked one.
+                return nil
+            }
+            if !cached.revoked, cached.content == content {
+                return cached.roster
+            }
+        }
+        // A changed roster stays strictly above the cached sequence: the
+        // server fences out a different participant set at an equal
+        // timestamp, so a conflicting upload cannot replace the stored one.
+        let bump = cached != nil ? 1 : 0
+        let roster = PartnerPushRoster(version: 1, diaryID: diary.id, ownerRecordName: ownerRecordName,
+                                       issuedAt: max(source, (cached?.roster.issuedAt ?? 0) + Int64(bump)),
+                                       participants: members, revoked: nil)
+        saveCache(key: key, content: content, roster: roster, sourceModifiedAt: source, revoked: false)
+        return roster
+    }
+
+    private static func sourceFence(_ cached: Cache) -> Int64 {
+        cached.sourceModifiedAt ?? cached.roster.issuedAt
+    }
+
+    private static func saveCache(key: String, content: String, roster: PartnerPushRoster,
+                                  sourceModifiedAt: Int64, revoked: Bool)
+    {
+        if let data = try? JSONEncoder().encode(
+            Cache(content: content, roster: roster, sourceModifiedAt: sourceModifiedAt, revoked: revoked)
+        ) {
+            UserDefaults.standard.set(data, forKey: key)
+        }
+    }
+
+    private static func nowMilliseconds() -> Int64 {
+        Int64(Date().timeIntervalSince1970 * 1000)
+    }
+
+    private static func isUsableName(_ name: String) -> Bool {
+        !name.isEmpty && name != CKCurrentUserDefaultName
+    }
+
+    private static func validPermission(_ permission: String) -> Bool {
+        permission == "owner" || permission == "readWrite" || permission == "readOnly"
+    }
+
+    private static func rosterContent(diary: PartnerPushDiary,
+                                      participants: [PartnerPushRosterParticipant]) -> String
+    {
+        let fields = [diary.id, diary.shareRecordName, diary.zoneName, diary.ownerRecordName, String(diary.isOwner)]
+        return (fields + participants.map { "\($0.recordName):\($0.permission)" }).joined(separator: "\n")
+    }
 }
 
 struct PartnerPushMutation: Codable, Sendable {

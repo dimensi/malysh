@@ -82,7 +82,7 @@ func TestCloudKitOneLookupAndPrivateRoster(t *testing.T) {
 			t.Errorf("unexpected CloudKit request: %s %s", req.Method, req.URL.Path)
 		}
 	})
-	ck := cloudKit{client, map[string]string{"sandbox": "public-token"}}
+	ck := cloudKit{client: client, apiTokens: map[string]string{"sandbox": "public-token"}}
 	input := requestFor(false)
 	next <- record
 	access, err := ck.verify(context.Background(), input)
