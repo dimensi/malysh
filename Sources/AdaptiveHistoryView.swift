@@ -8,6 +8,7 @@ struct AdaptiveHistoryView: View {
     @State private var filter: EventKind?
     @State private var selectedEventID: UUID?
     @State private var handledActivityScrollRequest = 0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var selectedEvent: CareEvent? {
         guard let selectedEventID, let event = store.selectedEvent(id: selectedEventID),
@@ -16,22 +17,46 @@ struct AdaptiveHistoryView: View {
         return event
     }
 
+    private var detailTransition: AnyTransition {
+        reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.98))
+    }
+
+    private var selectionAnimation: Animation {
+        reduceMotion ? .linear(duration: 0.15) : AppDesign.Motion.state
+    }
+
     var body: some View {
         DiaryAdaptiveLayout { isExpanded in
             DiaryPanes(isExpanded: isExpanded) {
                 historyList(isExpanded: isExpanded)
             } detail: {
-                if let selectedEvent {
-                    DiaryEventDetail(store: store, event: selectedEvent, edit: edit)
+                ZStack {
+                    if let selectedEvent {
+                        DiaryEventDetail(
+                            store: store,
+                            event: selectedEvent,
+                            edit: edit,
+                            onDelete: {
+                                store.perform { try store.delete(selectedEvent) }
+                                if store.selectedEvent(id: selectedEvent.id) == nil {
+                                    selectedEventID = nil
+                                }
+                            }
+                        )
                         .id(selectedEvent.id)
-                } else {
-                    ContentUnavailableView(
-                        "Запись не выбрана",
-                        systemImage: "clock",
-                        description: Text("Выберите запись в истории.")
-                    )
-                    .accessibilityIdentifier("history.detail.empty")
+                        .transition(detailTransition)
+                    } else {
+                        ContentUnavailableView(
+                            "Запись не выбрана",
+                            systemImage: "clock",
+                            description: Text("Выберите запись в истории.")
+                        )
+                        .accessibilityIdentifier("history.detail.empty")
+                        .transition(.opacity)
+                    }
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .animation(selectionAnimation, value: selectedEvent?.id)
             }
         }
         .navigationTitle("История")
@@ -85,19 +110,21 @@ struct AdaptiveHistoryView: View {
                 edit(event)
             }
         }
-        .background {
-            if isSelected {
-                RoundedRectangle(cornerRadius: AppDesign.Radius.card)
-                    .fill(AppDesign.Palette.accent.opacity(0.12))
-                    .padding(.horizontal, -AppDesign.Spacing.group)
-                    .padding(.vertical, -AppDesign.Spacing.related)
+        .listRowBackground(
+            ZStack {
+                Color(uiColor: .secondarySystemGroupedBackground)
+                if isSelected {
+                    Color(uiColor: .tertiarySystemFill)
+                }
             }
-        }
+        )
+        .animation(selectionAnimation, value: isSelected)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
         .accessibilityHint(isExpanded ? "Показывает подробности справа" : "Открыть запись")
         .id(event.id)
         .swipeActions {
             Button("Удалить", role: .destructive) { store.perform { try store.delete(event) } }
+                .tint(AppDesign.Palette.error)
         }
     }
 

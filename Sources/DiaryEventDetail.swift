@@ -4,9 +4,11 @@ struct DiaryEventDetail: View {
     @Environment(\.calendar) private var calendar
     @Environment(\.locale) private var locale
     @Environment(\.timeZone) private var timeZone
+    @State private var confirmsDelete = false
     let store: AppStore
     let event: CareEvent
     let edit: (CareEvent) -> Void
+    var onDelete: (() -> Void)?
 
     var body: some View {
         ScrollView {
@@ -31,6 +33,20 @@ struct DiaryEventDetail: View {
                         .accessibilityIdentifier("event.detail.edit")
                 }
             }
+            if onDelete != nil {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Удалить запись", systemImage: "trash", role: .destructive) {
+                        confirmsDelete = true
+                    }
+                    .accessibilityIdentifier("event.detail.delete")
+                }
+            }
+        }
+        .alert("Удалить запись?", isPresented: $confirmsDelete) {
+            Button("Удалить", role: .destructive) { onDelete?() }
+            Button("Отмена", role: .cancel) {}
+        } message: {
+            Text("Запись будет удалена без возможности восстановления.")
         }
     }
 

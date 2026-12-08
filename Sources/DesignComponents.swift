@@ -21,7 +21,7 @@ struct ActionTile: View {
             .foregroundStyle(AppDesign.Palette.primaryText)
             .diaryCard(color: color, inset: AppDesign.Spacing.actionInset)
             .contentShape(RoundedRectangle(cornerRadius: AppDesign.Radius.card))
-        }.buttonStyle(.plain).accessibilityIdentifier(id)
+        }.buttonStyle(CardPressStyle()).accessibilityIdentifier(id)
     }
 }
 

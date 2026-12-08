@@ -52,14 +52,30 @@ extension CareEvent {
 }
 
 struct ContentView: View {
+    private struct SavedConfirmation: Identifiable {
+        let id = UUID()
+        let message: String
+        let color: Color
+        let accessibilityIdentifier: String
+    }
+
+    private enum FeedingDialogSource {
+        case tile, reminder
+    }
+
     @Bindable var store: AppStore
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var hasRevealedToday = !AppDesign.Motion.animationsEnabled
+    @State private var statusReveal: CGFloat = AppDesign.Motion.animationsEnabled ? 0 : 1
     @State private var tab = 0
     @State private var actionGridFitsTwoColumns = true
     @State private var todayEventID: UUID?
     @State private var showFeed = false
     @State private var showReminderFeed = false
-    @State private var savedSleep: CareEvent?
+    @State private var savedConfirmation: SavedConfirmation?
+    @State private var pendingManualKind: EventKind?
+    @State private var pendingManualSource: FeedingDialogSource?
     @State private var showDiaper = false
     @State private var showWidgetSleep = false
     @State private var showSettings = false
@@ -82,6 +98,7 @@ struct ContentView: View {
     @State private var activityScrollRequest = 0
     @State private var activityTargetTab = 0
     @State private var handledTodayActivityScrollRequest = 0
+    @State private var visibleActiveIDs: Set<UUID> = []
 
     var body: some View {
         TabView(selection: $tab) {
@@ -130,7 +147,12 @@ struct ContentView: View {
                             for: $0,
                             babyID: event.babyID
                         ) },
-                        onSave: { try store.save($0) },
+                        onSave: { saved in
+                            try store.save(saved)
+                            if !isStored {
+                                showSavedConfirmation(for: saved)
+                            }
+                        },
                         onDelete: isStored ? { try store.delete(event) } : nil)
         }
         .sheet(item: $editingMeasurement, onDismiss: resumeWidgetRouteAfterSheet) { presentation in
@@ -148,14 +170,27 @@ struct ContentView: View {
             }
             .presentationSizing(.page)
         }
-        .task(id: savedSleep?.id) {
-            guard savedSleep != nil else { return }
+        .task(id: savedConfirmation?.id) {
+            guard savedConfirmation != nil else { return }
             try? await Task.sleep(for: .seconds(5))
             guard !Task.isCancelled else { return }
-            savedSleep = nil
+            withAnimation(AppDesign.Motion.state) {
+                savedConfirmation = nil
+            }
+        }
+        .onChange(of: showFeed) { _, isPresented in
+            guard !isPresented else { return }
+            schedulePendingManual(after: .tile)
+        }
+        .onChange(of: showReminderFeed) { _, isPresented in
+            guard !isPresented else { return }
+            schedulePendingManual(after: .reminder)
         }
         .onChange(of: store.selectedID) {
-            savedSleep = nil
+            savedConfirmation = nil
+            pendingManualKind = nil
+            pendingManualSource = nil
+            visibleActiveIDs.removeAll()
             showReminderFeed = false
             todayEventID = nil
             todayObservationPath.removeAll()
@@ -251,8 +286,10 @@ struct ContentView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: AppDesign.Spacing.section) {
                     todayHeader
+                        .revealEffect(hasRevealedToday)
                     if let suggestionID = store.inviteSuggestionID, suggestionID == store.selectedID {
                         inviteSuggestion
+                            .revealEffect(hasRevealedToday, delay: 0.04)
                     }
                     todayStatus
 
@@ -262,7 +299,7 @@ struct ContentView: View {
                     {
                         ActionTile(
                             title: "Кормление",
-                            subtitle: "Грудь или бутылочка",
+                            subtitle: hasActiveBreastTimer ? "Таймер уже идёт" : "Грудь или бутылочка",
                             symbol: "heart.fill",
                             color: AppDesign.Palette.feeding,
                             id: "action.feed"
@@ -272,9 +309,11 @@ struct ContentView: View {
                                 "breast",
                                 visible: $0
                             ) }
+                            .revealEffect(hasRevealedToday, delay: 0.16)
                             .confirmationDialog("Кормление", isPresented: $showFeed, titleVisibility: .visible) {
-                                feedingOptions
+                                feedingOptions(from: .tile)
                             }
+                            .disabled(hasActiveBreastTimer)
                         ActionTile(
                             title: "Подгузник",
                             subtitle: "Записать смену",
@@ -287,16 +326,20 @@ struct ContentView: View {
                                 "diaper",
                                 visible: $0
                             ) }
+                            .revealEffect(hasRevealedToday, delay: 0.20)
                             .confirmationDialog("Подгузник", isPresented: $showDiaper, titleVisibility: .visible) {
                                 ForEach(DiaperType.allCases, id: \.self) { type in
-                                    Button(type.label) { store.diaper(type) }
-                                        .accessibilityIdentifier("diaper.\(type.rawValue)")
+                                    Button(type.label) {
+                                        if let event = store.diaper(type) {
+                                            showSavedConfirmation(for: event)
+                                        }
+                                    }
+                                    .accessibilityIdentifier("diaper.\(type.rawValue)")
                                 }
                             }
                         ActionTile(
                             title: "Сон",
-                            subtitle: store.active
-                                .contains(where: { $0.kind == .sleep }) ? "Таймер уже идёт" : "Начать таймер",
+                            subtitle: hasActiveSleepTimer ? "Таймер уже идёт" : "Начать таймер",
                             symbol: "moon.zzz.fill",
                             color: AppDesign.Palette.sleep,
                             id: "action.sleep"
@@ -306,13 +349,15 @@ struct ContentView: View {
                                 "sleep",
                                 visible: $0
                             ) }
+                            .revealEffect(hasRevealedToday, delay: 0.24)
                             .confirmationDialog("Сон", isPresented: $showWidgetSleep, titleVisibility: .visible) {
-                                if !store.active.contains(where: { $0.kind == .sleep }) {
+                                if !hasActiveSleepTimer {
                                     Button("Начать сон") { Task { await store.start(.sleep) } }
                                         .accessibilityIdentifier("widget.sleep.start")
                                 }
                                 Button("Отмена", role: .cancel) {}
                             }
+                            .disabled(hasActiveSleepTimer)
                         ActionTile(
                             title: "Сводка",
                             subtitle: "Как прошёл день",
@@ -320,14 +365,19 @@ struct ContentView: View {
                             color: AppDesign.Palette.cardBackground,
                             id: "action.summary"
                         ) { tab = 2 }
+                            .revealEffect(hasRevealedToday, delay: 0.28)
                     }
                     if let observation = store.careObservationSnapshot.active.first {
                         CareObservationHomeCard(observation: observation)
+                            .revealEffect(hasRevealedToday, delay: 0.32)
                     }
                     if !isExpanded {
                         TodayRecentEvents(store: store, openHistory: { tab = 1 }, openEvent: edit)
+                            .revealEffect(hasRevealedToday, delay: 0.34)
                     }
                 }
+                .task { await revealTodayIfNeeded() }
+                .animation(activeAnimation, value: activeIDs)
                 .onGeometryChange(for: Bool.self) { geometry in
                     geometry.size.width >= 2 * 140 + AppDesign.Spacing.row
                 } action: { fits in
@@ -353,6 +403,9 @@ struct ContentView: View {
                     scrollProxy.scrollTo("widget." + route.destination.rawValue, anchor: .center)
                 }
             }
+            .onChange(of: activeIDs) { oldIDs, newIDs in
+                scrollToNewActiveCard(from: oldIDs, to: newIDs, using: scrollProxy)
+            }
             .onChange(of: activityScrollRequest) {
                 if tab == 0, activityTargetTab == 0, let activityScrollTarget,
                    handledTodayActivityScrollRequest != activityScrollRequest
@@ -369,27 +422,133 @@ struct ContentView: View {
         }
     }
 
-    @ViewBuilder
+    private var activeIDs: [UUID] {
+        store.active.map(\.id)
+    }
+
+    private var hasActiveBreastTimer: Bool {
+        store.active.contains { $0.kind == .breast }
+    }
+
+    private var hasActiveSleepTimer: Bool {
+        store.active.contains { $0.kind == .sleep }
+    }
+
+    private var activeAnimation: Animation {
+        guard AppDesign.Motion.animationsEnabled, !reduceMotion else { return .linear(duration: 0) }
+        return AppDesign.Motion.flip
+    }
+
+    private var activeCardRemoval: AnyTransition {
+        guard AppDesign.Motion.animationsEnabled else { return .identity }
+        if reduceMotion {
+            return .opacity.animation(.linear(duration: 0.15))
+        }
+        return .opacity.combined(with: .scale(scale: 0.97, anchor: .top))
+    }
+
+    private var summaryTransition: AnyTransition {
+        guard AppDesign.Motion.animationsEnabled else { return .opacity }
+        if reduceMotion {
+            return .opacity.animation(.linear(duration: 0.15))
+        }
+        return .opacity.combined(with: .scale(scale: 0.98, anchor: .top))
+            .animation(.easeOut(duration: 0.22))
+    }
+
+    private var savedConfirmationTransition: AnyTransition {
+        reduceMotion || !AppDesign.Motion.animationsEnabled
+            ? .opacity : .move(edge: .top).combined(with: .opacity)
+    }
+
+    private var savedConfirmationAnimation: Animation {
+        reduceMotion ? .linear(duration: 0.15) : AppDesign.Motion.state
+    }
+
     private var todayStatus: some View {
-        ForEach(store.active) { event in
-            TimerCard(
-                event: event,
-                finish: { finishTimer(event) },
-                switchSide: { store.switchSide(event) }
-            )
-            .id("activity.\(event.id.uuidString)")
+        VStack(alignment: .leading, spacing: AppDesign.Spacing.section) {
+            ForEach(store.active) { event in
+                TimerCard(
+                    event: event,
+                    finish: { finishTimer(event) },
+                    switchSide: { store.switchSide(event) }
+                )
+                .activeCardAppearance(enabled: hasRevealedToday, backdrop: event.kind.tint)
+                .cardDrawingReveal(progress: statusReveal)
+                .transition(.asymmetric(
+                    insertion: .identity,
+                    removal: activeCardRemoval
+                ))
+                .id("activity.\(event.id.uuidString)")
+                .onScrollVisibilityChange(threshold: 0.9) { visible in
+                    if visible {
+                        visibleActiveIDs.insert(event.id)
+                    } else {
+                        visibleActiveIDs.remove(event.id)
+                    }
+                }
+            }
+            if let savedConfirmation {
+                Label(savedConfirmation.message, systemImage: "checkmark.circle")
+                    .font(.subheadline)
+                    .foregroundStyle(AppDesign.Palette.primaryText)
+                    .diaryCard(color: savedConfirmation.color)
+                    .accessibilityIdentifier(savedConfirmation.accessibilityIdentifier)
+                    .transition(savedConfirmationTransition)
+            }
+            if !store.active.contains(where: { $0.kind == .breast }) {
+                currentCareSummary
+            }
         }
-        if let savedSleep, savedSleep.babyID == store.selectedID {
-            let message = "Сон сохранён · \(savedSleep.detail)"
-            Label(message, systemImage: "checkmark.circle")
-                .font(.subheadline)
-                .foregroundStyle(AppDesign.Palette.primaryText)
-                .diaryCard(color: AppDesign.Palette.sleep)
-                .accessibilityIdentifier("today.sleep.saved")
+        .animation(activeAnimation, value: activeIDs)
+        .animation(savedConfirmationAnimation, value: savedConfirmation?.id)
+    }
+
+    private func scrollToNewActiveCard(from oldIDs: [UUID], to newIDs: [UUID], using scrollProxy: ScrollViewProxy) {
+        let addedIDs = newIDs.filter { !oldIDs.contains($0) }
+        visibleActiveIDs.formIntersection(newIDs)
+        guard let addedID = addedIDs.first else { return }
+        let target = "activity.\(addedID.uuidString)"
+        let diaryID = store.selectedID
+        Task { @MainActor in
+            await Task.yield()
+            try? await Task.sleep(for: .milliseconds(60))
+            guard tab == 0, store.selectedID == diaryID,
+                  store.active.contains(where: { $0.id == addedID }),
+                  !visibleActiveIDs.contains(addedID)
+            else { return }
+            if reduceMotion || !AppDesign.Motion.animationsEnabled {
+                scrollProxy.scrollTo(target, anchor: .center)
+            } else {
+                withAnimation(AppDesign.Motion.flip) {
+                    scrollProxy.scrollTo(target, anchor: .center)
+                }
+            }
         }
-        if !store.active.contains(where: { $0.kind == .breast }) {
-            currentCareSummary
+    }
+
+    private func revealTodayIfNeeded() async {
+        guard !hasRevealedToday else { return }
+        if AppDesign.Motion.animationsEnabled {
+            try? await Task.sleep(for: .milliseconds(40))
         }
+        guard !Task.isCancelled else { return }
+        if !AppDesign.Motion.animationsEnabled {
+            statusReveal = 1
+            hasRevealedToday = true
+            return
+        }
+        if reduceMotion {
+            withAnimation(.linear(duration: 0.15)) {
+                statusReveal = 1
+            }
+            hasRevealedToday = true
+            return
+        }
+        withAnimation(AppDesign.Motion.reveal.delay(0.06)) {
+            statusReveal = 1
+        }
+        hasRevealedToday = true
     }
 
     private var todayHeader: some View {
@@ -439,13 +598,36 @@ struct ContentView: View {
     }
 
     @ViewBuilder
-    private var feedingOptions: some View {
+    private func feedingOptions(from source: FeedingDialogSource) -> some View {
         Button("Левая грудь") { Task { await store.start(.breast, side: .left) } }
             .accessibilityIdentifier("feed.left")
         Button("Правая грудь") { Task { await store.start(.breast, side: .right) } }
             .accessibilityIdentifier("feed.right")
-        Button("Бутылочка") { addManual(.bottle) }
-            .accessibilityIdentifier("feed.bottle")
+        Button("Бутылочка") {
+            pendingManualKind = .bottle
+            pendingManualSource = source
+            closeFeedingDialog(source)
+        }
+        .accessibilityIdentifier("feed.bottle")
+    }
+
+    private func closeFeedingDialog(_ source: FeedingDialogSource) {
+        switch source {
+        case .tile: showFeed = false
+        case .reminder: showReminderFeed = false
+        }
+    }
+
+    private func schedulePendingManual(after source: FeedingDialogSource) {
+        guard pendingManualSource == source, let kind = pendingManualKind else { return }
+        pendingManualKind = nil
+        pendingManualSource = nil
+        let diaryID = store.selectedID
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(300))
+            guard tab == 0, store.selectedID == diaryID else { return }
+            addManual(kind)
+        }
     }
 
     private var currentCareSummary: some View {
@@ -484,7 +666,7 @@ struct ContentView: View {
                             .confirmationDialog(
                                 "Кормление", isPresented: $showReminderFeed, titleVisibility: .visible
                             ) {
-                                feedingOptions
+                                feedingOptions(from: .reminder)
                             }
                     } else if let wakeTime {
                         Label("После пробуждения", systemImage: "sun.max")
@@ -508,20 +690,51 @@ struct ContentView: View {
                 }
                 .foregroundStyle(AppDesign.Palette.primaryText)
                 .diaryCard(color: reminderDue || wakeTime == nil ? AppDesign.Palette.feeding : AppDesign.Palette.sleep)
+                .transition(summaryTransition)
             }
         }
+        .cardDrawingReveal(progress: statusReveal)
+        .transition(.opacity)
     }
 
     private func finishTimer(_ event: CareEvent) {
         let requestedEnd = Date()
         store.perform {
             try store.finish(eventID: event.id, babyID: event.babyID, at: requestedEnd)
-            guard event.kind == .sleep, event.babyID == store.selectedID,
+            guard event.babyID == store.selectedID,
                   let saved = store.selectedEvent(id: event.id), saved.end == requestedEnd
             else { return }
-            savedSleep = saved
-            AccessibilityNotification.Announcement("Сон сохранён · \(saved.detail)").post()
+            showSavedConfirmation(for: saved)
         }
+    }
+
+    private func showSavedConfirmation(for event: CareEvent) {
+        guard event.babyID == store.selectedID else { return }
+        let message: String
+        let identifier: String
+        switch event.kind {
+        case .sleep:
+            message = "Сон сохранён · \(event.detail)"
+            identifier = "today.sleep.saved"
+        case .breast:
+            message = "Кормление сохранено · \(event.detail)"
+            identifier = "today.event.saved"
+        case .bottle:
+            message = "Бутылочка сохранена · \(event.detail)"
+            identifier = "today.event.saved"
+        case .diaper:
+            message = "Подгузник записан · \(event.detail)"
+            identifier = "today.event.saved"
+        }
+        let confirmation = SavedConfirmation(
+            message: message,
+            color: event.kind.tint,
+            accessibilityIdentifier: identifier
+        )
+        withAnimation(AppDesign.Motion.state) {
+            savedConfirmation = confirmation
+        }
+        AccessibilityNotification.Announcement(message).post()
     }
 
     private var inviteSuggestion: some View {
@@ -727,6 +940,15 @@ private struct TimerCard: View {
     let event: CareEvent
     let finish: () -> Void
     let switchSide: () -> Void
+
+    private var finishSymbol: String {
+        event.kind == .sleep ? "sun.max.fill" : "checkmark.circle.fill"
+    }
+
+    private var finishLabel: String {
+        event.kind == .sleep ? "Завершить сон" : "Завершить кормление"
+    }
+
     var body: some View {
         TimelineView(.periodic(from: .now, by: 1)) { context in
             VStack(alignment: .leading, spacing: 14) {
@@ -740,15 +962,44 @@ private struct TimerCard: View {
                 if event.kind == .breast {
                     let sides = event.breastDurations(now: context.date)
                     Text("Левая: \(durationText(sides.left)) · Правая: \(durationText(sides.right))").font(.subheadline)
-                    Button("Сменить грудь", action: switchSide).buttonStyle(.bordered).controlSize(.large)
-                        .accessibilityIdentifier("timer.switch.\(event.id.uuidString)")
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: AppDesign.Spacing.row) {
+                            switchSideButton(compact: true)
+                            finishButton(compact: true)
+                        }
+                        VStack(alignment: .leading, spacing: AppDesign.Spacing.row) {
+                            switchSideButton(compact: false)
+                            finishButton(compact: false)
+                        }
+                    }
+                } else {
+                    finishButton(compact: false)
                 }
-                Button(event.kind == .sleep ? "Завершить сон" : "Завершить кормление", action: finish)
-                    .buttonStyle(.borderedProminent).controlSize(.large).tint(AppDesign.Palette.accent)
-                    .foregroundStyle(AppDesign.Palette.onAccent)
-                    .accessibilityIdentifier("timer.finish.\(event.id.uuidString)")
             }
             .diaryCard(color: event.kind.tint)
         }
+    }
+
+    private func switchSideButton(compact: Bool) -> some View {
+        Button(action: switchSide) {
+            Label(compact ? "Сменить" : "Сменить грудь", systemImage: "arrow.left.arrow.right")
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.large)
+        .tint(AppDesign.Palette.primaryText)
+        .accessibilityLabel("Сменить грудь")
+        .accessibilityIdentifier("timer.switch.\(event.id.uuidString)")
+    }
+
+    private func finishButton(compact: Bool) -> some View {
+        Button(action: finish) {
+            Label(compact ? "Завершить" : finishLabel, systemImage: finishSymbol)
+        }
+        .buttonStyle(.borderedProminent)
+        .controlSize(.large)
+        .tint(AppDesign.Palette.accent)
+        .foregroundStyle(AppDesign.Palette.onAccent)
+        .accessibilityLabel(finishLabel)
+        .accessibilityIdentifier("timer.finish.\(event.id.uuidString)")
     }
 }

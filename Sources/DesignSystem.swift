@@ -1,3 +1,4 @@
+import Foundation
 import SwiftUI
 
 /// Shared presentation values from the existing iPhone interface.
@@ -51,6 +52,28 @@ enum AppDesign {
         static let itemTitle = Font.headline
         static let detail = Font.subheadline
         static let note = Font.caption
+    }
+
+    enum Motion {
+        static var animationsEnabled: Bool {
+            !ProcessInfo.processInfo.arguments.contains("--ui-testing")
+        }
+
+        static let press = animationsEnabled
+            ? Animation.spring(response: 0.28, dampingFraction: 0.72)
+            : Animation.linear(duration: 0)
+        static let state = animationsEnabled
+            ? Animation.snappy(duration: 0.32)
+            : Animation.linear(duration: 0)
+        static let flip = animationsEnabled
+            ? Animation.spring(response: 0.55, dampingFraction: 0.74)
+            : Animation.linear(duration: 0)
+        static let entrance = animationsEnabled
+            ? Animation.smooth(duration: 0.4)
+            : Animation.linear(duration: 0)
+        static let reveal = animationsEnabled
+            ? Animation.smooth(duration: 0.5)
+            : Animation.linear(duration: 0)
     }
 }
 
