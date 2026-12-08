@@ -24,14 +24,19 @@ enum StatisticsDaySelection {
 }
 
 struct AdaptiveStatisticsView: View {
+    private struct ViewedEvent: Identifiable {
+        let id: UUID
+    }
+
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.scenePhase) private var scenePhase
     let store: AppStore
     let edit: (CareEvent) -> Void
     @State private var selectedDay = StatisticsDaySelection.today
     @State private var selectedEventID: UUID?
-    @State private var viewedEvent: CareEvent?
-    @State private var pendingEdit: CareEvent?
+    @State private var viewedEvent: ViewedEvent?
+    @State private var pendingEditID: UUID?
+    @State private var scrolledEventID: String?
     @State private var clockAnchor = Date()
 
     var body: some View {
@@ -43,38 +48,49 @@ struct AdaptiveStatisticsView: View {
             CareObservationDestination(store: store, route: route, edit: edit)
         }
         .sheet(item: $viewedEvent, onDismiss: {
-            guard let event = pendingEdit else { return }
-            pendingEdit = nil
+            selectedEventID = nil
+            scrolledEventID = nil
+            guard let id = pendingEditID else { return }
+            pendingEditID = nil
+            guard let event = store.selectedEvent(id: id) else { return }
             edit(event)
-        }) { event in
-            NavigationStack {
-                DiaryEventDetail(
-                    store: store,
-                    event: event,
-                    edit: { edited in
-                        pendingEdit = edited
-                        viewedEvent = nil
-                    },
-                    onDelete: {
-                        store.perform { try store.delete(event) }
-                        if store.selectedEvent(id: event.id) == nil {
-                            selectedEventID = nil
-                            viewedEvent = nil
+        }) { presented in
+            Group {
+                if let event = store.selectedEvent(id: presented.id) {
+                    NavigationStack {
+                        DiaryEventDetail(
+                            store: store,
+                            event: event,
+                            edit: { _ in
+                                pendingEditID = presented.id
+                                viewedEvent = nil
+                            },
+                            onDelete: {
+                                store.perform { try store.delete(event) }
+                                if store.selectedEvent(id: event.id) == nil {
+                                    selectedEventID = nil
+                                    viewedEvent = nil
+                                }
+                            }
+                        )
+                        .toolbar {
+                            ToolbarItem(placement: .cancellationAction) {
+                                Button("Готово") { viewedEvent = nil }
+                                    .accessibilityIdentifier("statistics.event.done")
+                            }
                         }
                     }
-                )
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button("Готово") { viewedEvent = nil }
-                            .accessibilityIdentifier("statistics.event.done")
-                    }
+                } else {
+                    Color.clear
+                        .onAppear { viewedEvent = nil }
                 }
             }
         }
         .onChange(of: store.selectedID) {
             selectedEventID = nil
             viewedEvent = nil
-            pendingEdit = nil
+            pendingEditID = nil
+            scrolledEventID = nil
         }
         .onAppear { refreshClock() }
         .onChange(of: scenePhase) { _, phase in
@@ -112,13 +128,20 @@ struct AdaptiveStatisticsView: View {
             guard !calendar.isDate(date, inSameDayAs: day) else { return }
             selectedDay = StatisticsDaySelection(day: date, now: Date(), calendar: calendar)
             selectedEventID = nil
+            scrolledEventID = nil
         })
         let rhythm = StatisticsRhythm(
             events: dayEvents,
             day: dayInterval,
             currentTime: isToday ? now : nil,
             selectedID: $selectedEventID,
-            openEvent: { viewedEvent = $0 }
+            openEvent: { event in
+                viewedEvent = ViewedEvent(id: event.id)
+            },
+            onChartSelect: { id in
+                selectedEventID = id
+                scrolledEventID = "statistics.event.\(id.uuidString)"
+            }
         )
 
         return DiaryAdaptiveLayout(paneInset: AppDesign.Spacing.contentInset) { isExpanded in
@@ -137,6 +160,7 @@ struct AdaptiveStatisticsView: View {
                             Button("Сегодня") {
                                 selectedDay = .today
                                 selectedEventID = nil
+                                scrolledEventID = nil
                             }
                             .accessibilityIdentifier("statistics.today")
                         }
@@ -152,9 +176,11 @@ struct AdaptiveStatisticsView: View {
                         rhythm
                     }
                 }
+                .scrollPosition(id: $scrolledEventID)
                 .padding(.trailing, isExpanded ? AppDesign.Spacing.contentInset : 0)
             } detail: {
                 List { rhythm }
+                    .scrollPosition(id: $scrolledEventID)
                     .padding(.leading, AppDesign.Spacing.contentInset)
             }
         }
@@ -215,6 +241,7 @@ private struct StatisticsRhythm: View {
     let currentTime: Date?
     @Binding var selectedID: UUID?
     let openEvent: (CareEvent) -> Void
+    let onChartSelect: (UUID) -> Void
     private let lanes = Array(EventKind.allCases.reversed())
 
     private var axisTimes: [Date] {
@@ -255,6 +282,7 @@ private struct StatisticsRhythm: View {
                     .accessibilityValue(accessibilityDetail(item))
                     .accessibilityAddTraits(item.id == selectedID ? [.isSelected] : [])
                     .accessibilityIdentifier("statistics.event.\(item.id.uuidString)")
+                    .id("statistics.event.\(item.id.uuidString)")
                 }
             }
         }
@@ -322,6 +350,7 @@ private struct StatisticsRhythm: View {
                         let plotPoint = CGPoint(x: location.x - frame.minX, y: location.y - frame.minY)
                         if let eventID = event(at: plotPoint, in: proxy) {
                             selectedID = eventID
+                            onChartSelect(eventID)
                         }
                     }
                     .accessibilityHidden(true)
