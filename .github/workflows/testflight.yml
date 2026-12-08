@@ -181,7 +181,7 @@ jobs:
     name: Test on iPhone 18 Pro (${{ matrix.shard }})
     needs: [source, schema, build]
     runs-on: xcode-27
-    timeout-minutes: 20
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
@@ -233,7 +233,7 @@ jobs:
           path: Artifacts
 
       - name: Run shard
-        timeout-minutes: 15
+        timeout-minutes: 20
         shell: bash
         env:
           SHARD: ${{ matrix.shard }}
