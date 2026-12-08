@@ -1,0 +1,239 @@
+package main
+
+import (
+	"testing"
+	"time"
+)
+
+// Timer events are visible through the Live Activity alone: the start push
+// carries the required alert and the created/ended alerts only back up devices
+// that cannot receive a card. Non-timer kinds keep their plain alert
+// notifications, and a known actorRole names the acting parent in the text.
+
+func TestTimerStartSendsSingleLiveActivityPush(t *testing.T) {
+	f := newFixture(t, true)
+	post(t, f.server, "/v1/events", f.event("breast", "created", createID, 0), 1, 204)
+	if got := len(f.push.messages); got != 1 {
+		t.Fatalf("timer start submitted %d pushes, want one activity start", got)
+	}
+	start := f.push.messages[0]
+	aps := start.payload["aps"].(map[string]any)
+	alert := aps["alert"].(map[string]string)
+	if start.pushType != "liveactivity" || start.token != f.guest.PushToStartToken ||
+		aps["event"] != "start" || alert["body"] != "Кормление грудью началось" || alert["sound"] != "" {
+		t.Fatalf("timer start was not the single visible live activity: %v", start.payload)
+	}
+}
+
+func TestTimerStartAlertFallback(t *testing.T) {
+	cases := []struct {
+		name     string
+		prepare  func(*relayFixture)
+		outcomes []pushOutcome
+		pushes   int
+	}{
+		{"activities disabled", func(f *relayFixture) {
+			register := f.guest
+			register.Revision++
+			register.SuppressActivities = true
+			post(t, f.server, "/v1/devices", register, 2, 204)
+		}, nil, 1},
+		{"no push-to-start token", func(f *relayFixture) {
+			register := f.guest
+			register.Revision++
+			register.PushToStartToken = ""
+			post(t, f.server, "/v1/devices", register, 2, 204)
+		}, nil, 1},
+		{"start rejected", nil, []pushOutcome{pushRejected}, 2},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t, true)
+			if tc.prepare != nil {
+				tc.prepare(f)
+			}
+			f.push.outcomes = tc.outcomes
+			post(t, f.server, "/v1/events", f.event("sleep", "created", createID, 0), 1, 204)
+			if got := len(f.push.messages); got != tc.pushes {
+				t.Fatalf("timer start submitted %d pushes, want %d", got, tc.pushes)
+			}
+			if tc.pushes == 2 && f.push.messages[0].pushType != "liveactivity" {
+				t.Fatal("rejected start did not precede the fallback alert")
+			}
+			alert := f.push.messages[len(f.push.messages)-1]
+			aps := alert.payload["aps"].(map[string]any)
+			if alert.pushType != "alert" || alert.payload["partnerTransition"] != "created" ||
+				aps["alert"].(map[string]string)["body"] != "Сон начался" {
+				t.Fatalf("timer start did not fall back to a created alert: %v", alert.payload)
+			}
+		})
+	}
+}
+
+func TestTimerEndUpdatesLiveActivityOnly(t *testing.T) {
+	f := newFixture(t, true)
+	post(t, f.server, "/v1/events", f.event("breast", "created", createID, 0), 1, 204)
+	token := f.activityReport()
+	post(t, f.server, "/v1/activities", token, 2, 204)
+	f.now = f.now.Add(time.Second)
+	ended := f.event("breast", "ended", endID, 0)
+	ended.End = &ended.OccurredAt
+	post(t, f.server, "/v1/events", ended, 1, 204)
+	post(t, f.server, "/v1/events", ended, 1, 204)
+	if got := len(f.push.messages); got != 2 {
+		t.Fatalf("timer end submitted %d pushes, want the activity end only", got)
+	}
+	end := f.push.messages[1]
+	aps := end.payload["aps"].(map[string]any)
+	if end.pushType != "liveactivity" || end.token != token.PushToken ||
+		aps["event"] != "end" || aps["alert"] != nil {
+		t.Fatalf("timer end did not update the live activity: %v", end.payload)
+	}
+}
+
+func TestTimerEndAlertFallback(t *testing.T) {
+	cases := []struct {
+		name   string
+		report bool
+		// dismiss runs after a reported token to close the live card.
+		dismiss func(*relayFixture)
+	}{
+		{"activity never reported", false, nil},
+		{"activity dismissed", true, func(f *relayFixture) {
+			register := f.guest
+			register.Revision++
+			register.SuppressActivities = true
+			post(t, f.server, "/v1/devices", register, 2, 204)
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t, true)
+			post(t, f.server, "/v1/events", f.event("breast", "created", createID, 0), 1, 204)
+			if tc.report {
+				token := f.activityReport()
+				post(t, f.server, "/v1/activities", token, 2, 204)
+			}
+			if tc.dismiss != nil {
+				tc.dismiss(f)
+			}
+			f.now = f.now.Add(time.Second)
+			ended := f.event("breast", "ended", endID, 0)
+			ended.End = &ended.OccurredAt
+			post(t, f.server, "/v1/events", ended, 1, 204)
+			alert := f.push.messages[len(f.push.messages)-1]
+			aps := alert.payload["aps"].(map[string]any)
+			if alert.pushType != "alert" || alert.payload["partnerTransition"] != "ended" ||
+				aps["alert"].(map[string]string)["body"] != "Кормление грудью завершено" {
+				t.Fatalf("timer end did not fall back to an ended alert: %v", alert.payload)
+			}
+		})
+	}
+}
+
+func TestActorRoleAlertText(t *testing.T) {
+	cases := []struct {
+		role   string
+		start  string
+		ending string
+	}{
+		{"mother", "Мама начала сон", "Мама завершила сон"},
+		{"father", "Папа начал сон", "Папа завершил сон"},
+		{"parent", "Партнёр начал сон", "Партнёр завершил сон"},
+		{"", "Сон начался", "Сон завершён"},
+	}
+	for _, tc := range cases {
+		name := tc.role
+		if name == "" {
+			name = "empty"
+		}
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t, true)
+			created := f.event("sleep", "created", createID, 0)
+			created.ActorRole = tc.role
+			post(t, f.server, "/v1/events", created, 1, 204)
+			if got := len(f.push.messages); got != 1 {
+				t.Fatalf("role %q submitted %d pushes, want one activity start", tc.role, got)
+			}
+			startAlert := f.push.messages[0].payload["aps"].(map[string]any)["alert"].(map[string]string)
+			if startAlert["body"] != tc.start || startAlert["sound"] != "" {
+				t.Fatalf("role %q start alert: %v", tc.role, startAlert)
+			}
+
+			// Without a reported card the ended fallback alert names the same actor.
+			f.now = f.now.Add(time.Second)
+			ended := f.event("sleep", "ended", endID, 0)
+			ended.End = &ended.OccurredAt
+			ended.ActorRole = tc.role
+			post(t, f.server, "/v1/events", ended, 1, 204)
+			if got := len(f.push.messages); got != 2 {
+				t.Fatalf("role %q submitted %d pushes after the end, want one alert", tc.role, got)
+			}
+			endedAlert := f.push.messages[1]
+			if body := endedAlert.payload["aps"].(map[string]any)["alert"].(map[string]string)["body"]; body != tc.ending {
+				t.Fatalf("role %q ended alert body: %q", tc.role, body)
+			}
+		})
+	}
+
+	// The created fallback alert carries the same actor text.
+	f := newFixture(t, true)
+	suppressed := f.guest
+	suppressed.Revision++
+	suppressed.SuppressActivities = true
+	post(t, f.server, "/v1/devices", suppressed, 2, 204)
+	created := f.event("breast", "created", createID, 0)
+	created.ActorRole = "mother"
+	post(t, f.server, "/v1/events", created, 1, 204)
+	if got := len(f.push.messages); got != 1 || f.push.messages[0].pushType != "alert" {
+		t.Fatalf("role fallback submitted %d pushes, want one created alert", got)
+	}
+	if body := f.push.messages[0].payload["aps"].(map[string]any)["alert"].(map[string]string)["body"]; body != "Мама начала кормление грудью" {
+		t.Fatalf("role fallback alert body: %q", body)
+	}
+
+	// Hidden details keep the redacted body regardless of the role.
+	hidden := newFixture(t, false)
+	private := hidden.event("sleep", "created", createID, 0)
+	private.ActorRole = "father"
+	post(t, hidden.server, "/v1/events", private, 1, 204)
+	if got := len(hidden.push.messages); got != 1 {
+		t.Fatalf("hidden details submitted %d pushes, want one alert", got)
+	}
+	if body := hidden.push.messages[0].payload["aps"].(map[string]any)["alert"].(map[string]string)["body"]; body != "Новая запись в общем дневнике" {
+		t.Fatalf("hidden details alert body: %q", body)
+	}
+}
+
+func TestNonTimerKindsKeepCreatedAlert(t *testing.T) {
+	cases := []struct {
+		kind string
+		role string
+		want string
+	}{
+		{"bottle", "father", "Папа записал бутылочку"},
+		{"bottle", "", "Добавлена запись о кормлении из бутылочки"},
+		{"diaper", "mother", "Мама сменила подгузник"},
+		{"diaper", "", "Добавлена запись о смене подгузника"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.kind+"/"+tc.role, func(t *testing.T) {
+			f := newFixture(t, true)
+			register := f.guest
+			register.Revision++
+			register.Kinds = []string{"sleep", "breast", "bottle", "diaper"}
+			post(t, f.server, "/v1/devices", register, 2, 204)
+			created := f.event(tc.kind, "created", createID, 0)
+			created.ActorRole = tc.role
+			post(t, f.server, "/v1/events", created, 1, 204)
+			if got := len(f.push.messages); got != 1 {
+				t.Fatalf("kind %s submitted %d pushes, want one alert", tc.kind, got)
+			}
+			push := f.push.messages[0]
+			alert := push.payload["aps"].(map[string]any)["alert"].(map[string]string)
+			if push.pushType != "alert" || push.token != f.guest.DeviceToken || alert["body"] != tc.want {
+				t.Fatalf("kind %s did not keep its alert notification: %v", tc.kind, push.payload)
+			}
+		})
+	}
+}

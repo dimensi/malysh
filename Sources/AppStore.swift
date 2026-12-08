@@ -1564,7 +1564,7 @@ final class AppStore {
             normalized.lastEditedBy = nil
         }
         normalized.modifiedAt = now
-        let mutation = PartnerPushMutation(event: normalized, previous: existing, date: now)
+        let mutation = PartnerPushMutation(event: normalized, previous: existing, date: now, actorRole: author?.role)
         try commitPartnerMutation(mutation, babyID: normalized.babyID, originalAuthor: transactionAuthor) {
             try persistence.saveEvent(normalized, transactionAuthor: $0)
         }

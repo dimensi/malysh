@@ -13,7 +13,7 @@ final class PartnerPushTests: XCTestCase {
         let event = CareEvent(babyID: UUID(), kind: .breast, start: date, note: "Private note")
         let diary = PartnerPushDiary(id: event.babyID.uuidString.lowercased(), shareRecordName: "share",
                                      zoneName: "zone", ownerRecordName: "_owner", isOwner: true)
-        let created = try XCTUnwrap(PartnerPushMutation(event: event, previous: nil, date: date))
+        let created = try XCTUnwrap(PartnerPushMutation(event: event, previous: nil, date: date, actorRole: .mother))
         let author = PartnerPushOutbox.transactionAuthor(nil, mutationID: created.mutationID)
         let entry = PartnerPushOutbox.Entry(diaryID: event.babyID, diary: diary, account: "_owner",
                                             mutation: created, transactionAuthor: author)
@@ -31,11 +31,20 @@ final class PartnerPushTests: XCTestCase {
         XCTAssertEqual(saved.mutation.occurredAt, created.occurredAt)
         XCTAssertEqual(saved.mutation.eventID, event.id.uuidString.lowercased())
         XCTAssertEqual(saved.mutation.transition, .created)
+        XCTAssertEqual(saved.mutation.actorRole, .mother)
         XCTAssertEqual(saved.diary, diary)
         XCTAssertEqual(saved.account, "_owner")
         let json = try XCTUnwrap(String(data: Data(contentsOf: url), encoding: .utf8))
+        XCTAssertTrue(json.contains("\"actorRole\":\"mother\""))
         XCTAssertFalse(json.contains("Private note"))
         XCTAssertFalse(json.contains("volumeML"))
+        // A mutation without a role omits the key, so paths and relay builds
+        // that do not know actorRole keep accepting the payload.
+        let anonymous = try XCTUnwrap(PartnerPushMutation(event: event, previous: nil, date: date))
+        XCTAssertNil(anonymous.actorRole)
+        let anonymousJSON = try XCTUnwrap(String(bytes: JSONEncoder().encode(anonymous), encoding: .utf8))
+        XCTAssertFalse(anonymousJSON.contains("actorRole"))
+        XCTAssertNil(try JSONDecoder().decode(PartnerPushMutation.self, from: Data(anonymousJSON.utf8)).actorRole)
         reopened.remove(url)
         XCTAssertTrue(outbox.entries().isEmpty)
     }
