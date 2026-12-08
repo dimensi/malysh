@@ -235,7 +235,8 @@ func activityNotification(d registration, state eventState, token, action string
 		aps["input-push-token"] = 1
 		aps["attributes-type"] = "CareActivityAttributes"
 		aps["attributes"] = map[string]any{"eventID": e.EventID, "babyID": d.DiaryID, "partnerPush": true, "relayStartID": startID}
-		aps["alert"] = map[string]string{"title": "Малыш", "body": detailedBody(e)}
+		// The Live Activity itself is the timer's visible surface; the start
+		// stays silent and the created alert covers only fallback devices.
 		n.collapse = collapseKey(e.EventID, "start")
 		n.expiration = 0
 	}
