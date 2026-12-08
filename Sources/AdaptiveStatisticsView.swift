@@ -30,6 +30,8 @@ struct AdaptiveStatisticsView: View {
     let edit: (CareEvent) -> Void
     @State private var selectedDay = StatisticsDaySelection.today
     @State private var selectedEventID: UUID?
+    @State private var viewedEvent: CareEvent?
+    @State private var pendingEdit: CareEvent?
     @State private var clockAnchor = Date()
 
     var body: some View {
@@ -40,7 +42,40 @@ struct AdaptiveStatisticsView: View {
         .navigationDestination(for: CareObservationRoute.self) { route in
             CareObservationDestination(store: store, route: route, edit: edit)
         }
-        .onChange(of: store.selectedID) { selectedEventID = nil }
+        .sheet(item: $viewedEvent, onDismiss: {
+            guard let event = pendingEdit else { return }
+            pendingEdit = nil
+            edit(event)
+        }) { event in
+            NavigationStack {
+                DiaryEventDetail(
+                    store: store,
+                    event: event,
+                    edit: { edited in
+                        pendingEdit = edited
+                        viewedEvent = nil
+                    },
+                    onDelete: {
+                        store.perform { try store.delete(event) }
+                        if store.selectedEvent(id: event.id) == nil {
+                            selectedEventID = nil
+                            viewedEvent = nil
+                        }
+                    }
+                )
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Готово") { viewedEvent = nil }
+                            .accessibilityIdentifier("statistics.event.done")
+                    }
+                }
+            }
+        }
+        .onChange(of: store.selectedID) {
+            selectedEventID = nil
+            viewedEvent = nil
+            pendingEdit = nil
+        }
         .onAppear { refreshClock() }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
@@ -82,7 +117,8 @@ struct AdaptiveStatisticsView: View {
             events: dayEvents,
             day: dayInterval,
             currentTime: isToday ? now : nil,
-            selectedID: $selectedEventID
+            selectedID: $selectedEventID,
+            openEvent: { viewedEvent = $0 }
         )
 
         return DiaryAdaptiveLayout(paneInset: AppDesign.Spacing.contentInset) { isExpanded in
@@ -178,6 +214,7 @@ private struct StatisticsRhythm: View {
     let day: DateInterval
     let currentTime: Date?
     @Binding var selectedID: UUID?
+    let openEvent: (CareEvent) -> Void
     private let lanes = Array(EventKind.allCases.reversed())
 
     private var axisTimes: [Date] {
@@ -202,6 +239,7 @@ private struct StatisticsRhythm: View {
                 ForEach(events) { item in
                     Button {
                         selectedID = item.id
+                        openEvent(item.event)
                     } label: {
                         eventRow(item)
                     }
@@ -303,17 +341,10 @@ private struct StatisticsRhythm: View {
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: AppDesign.Spacing.related))
             : AnyLayout(HStackLayout(spacing: AppDesign.Spacing.group))
 
-        return HStack(alignment: .center, spacing: AppDesign.Spacing.group) {
-            Image(systemName: event.kind.symbol)
-                .font(.subheadline)
-                .frame(width: 32, height: 32)
-                .background(event.kind.tint, in: Circle())
-                .accessibilityHidden(true)
-            layout {
-                Text(item.start, style: .time).monospacedDigit()
-                Text(event.kind.label).frame(maxWidth: .infinity, alignment: .leading)
-                Text(displayedDetail(item)).foregroundStyle(.secondary)
-            }
+        return layout {
+            Text(item.start, style: .time).monospacedDigit()
+            Text(event.kind.label).frame(maxWidth: .infinity, alignment: .leading)
+            Text(displayedDetail(item)).foregroundStyle(.secondary)
         }
         .font(AppDesign.Typography.detail)
         .frame(minHeight: AppDesign.Metrics.minimumTouch)
