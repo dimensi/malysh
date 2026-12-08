@@ -240,8 +240,10 @@ jobs:
             ARCHS=arm64
             -parallel-testing-enabled NO
             -test-timeouts-enabled YES
-            -default-test-execution-time-allowance 240
-            -maximum-test-execution-time-allowance 300
+            # Cold widget/Live Activity system cards can spend ~200s in the
+            # runner; 240s cut the 205s retry off on slower hosts.
+            -default-test-execution-time-allowance 300
+            -maximum-test-execution-time-allowance 360
           )
 
           trap 'echo "shard finished $(date -u +%H:%M:%S)"' EXIT
