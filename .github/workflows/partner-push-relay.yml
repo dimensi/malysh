@@ -42,6 +42,17 @@ jobs:
           go test -race ./...
       - name: Check deployment script syntax
         run: bash -n Scripts/deploy-push-relay.sh
+      - name: Build the relay binary the deploy job will package
+        working-directory: Server/PartnerPushRelay
+        run: |
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o "$RUNNER_TEMP/relay" .
+          binary_format="$(file -b "$RUNNER_TEMP/relay")"
+          echo "$binary_format"
+          if [[ "$binary_format" != *"ELF 64-bit LSB executable, x86-64"* ||
+                "$binary_format" != *"statically linked"* ]]; then
+            echo "Relay binary is not a static x86-64 executable" >&2
+            exit 1
+          fi
 
   deploy:
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
@@ -59,6 +70,7 @@ jobs:
       YC_FUNCTION_ID: ${{ vars.YC_FUNCTION_ID }}
       YC_RUNTIME_SERVICE_ACCOUNT_ID: ${{ vars.YC_RUNTIME_SERVICE_ACCOUNT_ID }}
       YC_DEPLOY_SERVICE_ACCOUNT_ID: ${{ vars.YC_DEPLOY_SERVICE_ACCOUNT_ID }}
+      YC_DEPLOY_BUCKET: ${{ vars.YC_DEPLOY_BUCKET }}
       YDB_CONNECTION_STRING: ${{ vars.YDB_CONNECTION_STRING }}
       YC_APNS_LOCKBOX_ID: ${{ vars.YC_APNS_LOCKBOX_ID }}
       APNS_TEAM_ID: ${{ vars.APNS_TEAM_ID }}
@@ -73,6 +85,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version: '1.23.9'
+          cache-dependency-path: Server/PartnerPushRelay/go.sum
       - name: Install pinned Yandex Cloud CLI
         run: |
           curl --fail --silent --show-error --max-time 120 --retry 2 \

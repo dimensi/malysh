@@ -1,12 +1,16 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-for name in YC_FUNCTION_ID YC_RUNTIME_SERVICE_ACCOUNT_ID YDB_CONNECTION_STRING; do
+for name in YC_FUNCTION_ID YC_RUNTIME_SERVICE_ACCOUNT_ID YDB_CONNECTION_STRING YC_DEPLOY_BUCKET; do
   if [[ -z "${!name:-}" ]]; then
     echo "Missing $name" >&2
     exit 1
   fi
 done
+if ! command -v go >/dev/null 2>&1; then
+  echo "go toolchain is required to build the relay binary" >&2
+  exit 1
+fi
 
 env_vars=("YDB_CONNECTION_STRING=$YDB_CONNECTION_STRING")
 secret_refs=()
@@ -51,25 +55,46 @@ if [[ -n "$promote_version" ]]; then
     exit 1
   fi
 else
+  # The Go builder times out on this dependency stack (see
+  # Documentation/YandexFunctionsBuild.md), so the candidate ships as a
+  # statically linked binary under the bash runtime: no builder, deterministic
+  # version creation, same function id and URL.
   root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-  package="$(mktemp -d)"
-  trap 'rm -rf "$package"' EXIT
   relay="$root/Server/PartnerPushRelay"
-  cp "$relay/go.mod" "$relay/go.sum" "$package/"
-  for file in "$relay"/*.go; do
-    if [[ "$file" != *_test.go ]]; then
-      cp "$file" "$package/"
-    fi
-  done
+  package_dir="$(mktemp -d)"
+  package_zip="$(mktemp -d)/relay-candidate.zip"
+  trap 'rm -rf "$package_dir" "$(dirname "$package_zip")"' EXIT
+  (
+    cd "$relay"
+    CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
+      go build -trimpath -ldflags "-s -w" -o "$package_dir/relay" .
+  )
+  cp "$relay/handler.sh" "$package_dir/handler.sh"
+  chmod +x "$package_dir/relay" "$package_dir/handler.sh"
+  binary_format="$(file -b "$package_dir/relay")"
+  if [[ "$binary_format" != *"ELF 64-bit LSB executable, x86-64"* ||
+        "$binary_format" != *"statically linked"* ]]; then
+    echo "Relay binary is not a static x86-64 executable: $binary_format" >&2
+    exit 1
+  fi
+  (
+    cd "$package_dir"
+    zip -q -X "$package_zip" relay handler.sh
+  )
+  package_sha256="$(openssl dgst -sha256 -r "$package_zip" | cut -d ' ' -f 1)"
+  object="s3://$YC_DEPLOY_BUCKET/relay-candidate.zip"
+  yc storage s3 cp "$package_zip" "$object" >/dev/null
   environment_arg="$(IFS=,; printf '%s' "${env_vars[*]}")"
 
   # Cloud Functions also applies its own $latest tag to every new version.
   version_json="$(yc serverless function version create \
     --function-id "$YC_FUNCTION_ID" \
     --service-account-id "$YC_RUNTIME_SERVICE_ACCOUNT_ID" \
-    --runtime golang123 --entrypoint relay.Handler --memory 256MB --execution-timeout 25s \
+    --runtime bash-2204 --entrypoint handler.sh --memory 256MB --execution-timeout 25s \
     --tags candidate --description "$description" \
-    --no-logging --source-path "$package" --environment "$environment_arg" \
+    --no-logging --package-bucket-name "$YC_DEPLOY_BUCKET" \
+    --package-object-name relay-candidate.zip --package-sha256 "$package_sha256" \
+    --environment "$environment_arg" \
     ${secret_refs[@]+"${secret_refs[@]}"} --format json)"
 fi
 version="$(jq -er '.id' <<<"$version_json")"
@@ -94,13 +119,18 @@ if ! curl --fail --silent --show-error --max-time 35 --retry 2 "${headers[@]}" \
 fi
 
 # Deliberately incomplete requests exercise ingress without any diary or tokens.
+# The synthetic key is a well-formed 32-byte installation secret the relay never
+# registered, so request validation fails (400) before any store lookup; this
+# must not depend on undocumented placeholder handling of the invoke path.
+probe_authorization="Bearer $(printf 'malysh-relay-probe' | openssl dgst -sha256 -binary |
+  base64 | tr '+/' '-_' | tr -d '=')"
 events_url="$endpoint&route=/v1/events"
 without_installation="$(curl --silent --show-error --max-time 35 "${headers[@]}" \
   --header 'Content-Type: application/json' --data '{}' --output /dev/null \
   --write-out '%{http_code}' "$events_url")"
 with_installation="$(curl --silent --show-error --max-time 35 "${headers[@]}" \
   --header 'Content-Type: application/json' --data '{}' --output /dev/null \
-  --header 'X-Malysh-Authorization: Bearer AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA' \
+  --header "X-Malysh-Authorization: $probe_authorization" \
   --write-out '%{http_code}' "$events_url")"
 if [[ "$without_installation" != 401 || "$with_installation" != 400 ]]; then
   echo "Candidate authorization probe expected 401/400 and got $without_installation/$with_installation" >&2
