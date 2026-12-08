@@ -63,9 +63,14 @@ struct TodayRecentPane: View {
 }
 
 struct TodayRecentEvents: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let store: AppStore
     let openHistory: () -> Void
     let openEvent: (CareEvent) -> Void
+
+    private var recentAnimation: Animation {
+        reduceMotion ? .linear(duration: 0.15) : AppDesign.Motion.state
+    }
 
     var body: some View {
         let recent = store.recentEvents
@@ -104,7 +109,7 @@ struct TodayRecentEvents: View {
                             }
                         }
                     }
-                    .animation(AppDesign.Motion.state, value: recentIDs)
+                    .animation(recentAnimation, value: recentIDs)
                 }
             }
         }

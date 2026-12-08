@@ -532,6 +532,7 @@ struct ContentView: View {
         if AppDesign.Motion.animationsEnabled {
             try? await Task.sleep(for: .milliseconds(40))
         }
+        guard !Task.isCancelled else { return }
         if !AppDesign.Motion.animationsEnabled {
             statusReveal = 1
             hasRevealedToday = true
