@@ -291,7 +291,18 @@ func nonReplayableClient(timeout time.Duration) *http.Client {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.Proxy = nil
 	transport.ForceAttemptHTTP2 = false
-	transport.TLSNextProto = map[string]func(string, *tls.Conn) http.RoundTripper{}
+	// Keep the single-use web auth token from being replayed on a reused
+	// connection. Pin ALPN to HTTP/1.1 as well: disabling HTTP/2 alone still
+	// advertises h2, and CloudKit then answers with HTTP/2 while the
+	// transport parses HTTP/1.x.
+	tlsConfig := transport.TLSClientConfig
+	if tlsConfig == nil {
+		tlsConfig = &tls.Config{}
+	} else {
+		tlsConfig = tlsConfig.Clone()
+	}
+	tlsConfig.NextProtos = []string{"http/1.1"}
+	transport.TLSClientConfig = tlsConfig
 	transport.DisableKeepAlives = true
 	return &http.Client{
 		Transport:     transport,
