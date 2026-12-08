@@ -3,6 +3,7 @@ import SwiftUI
 struct EventEditor: View {
     @Environment(\.dismiss) private var dismiss
     @State private var draft: CareEvent
+    @State private var confirmsDelete = false
     @State private var errorMessage: String?
     @State private var volumeText: String
     @State private var editedLeftMinutes: String?
@@ -142,6 +143,12 @@ struct EventEditor: View {
                     }
                 }
             }
+            .alert("Удалить запись?", isPresented: $confirmsDelete) {
+                Button("Удалить", role: .destructive, action: delete)
+                Button("Отмена", role: .cancel) {}
+            } message: {
+                Text("Запись будет удалена без возможности восстановления.")
+            }
             .navigationTitle(draft.kind.label)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -151,8 +158,10 @@ struct EventEditor: View {
                 }
                 if onDelete != nil {
                     ToolbarItem(placement: .topBarTrailing) {
-                        Button("Удалить запись", systemImage: "trash", role: .destructive, action: delete)
-                            .accessibilityIdentifier("editor.toolbar.delete")
+                        Button("Удалить запись", systemImage: "trash", role: .destructive) {
+                            confirmsDelete = true
+                        }
+                        .accessibilityIdentifier("editor.toolbar.delete")
                     }
                 }
                 ToolbarItem(placement: .confirmationAction) {

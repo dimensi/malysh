@@ -160,6 +160,9 @@ final class MalyshUITests: XCTestCase {
         let delete = app.buttons["editor.toolbar.delete"]
         XCTAssertTrue(delete.waitForExistence(timeout: 5))
         delete.tap()
+        let confirmDelete = app.alerts.buttons["Удалить"].firstMatch
+        XCTAssertTrue(confirmDelete.waitForExistence(timeout: 5))
+        confirmDelete.tap()
         let absent = XCTNSPredicateExpectation(
             predicate: NSPredicate(format: "exists == false"),
             object: button(app, prefix: "event.")
