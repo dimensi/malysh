@@ -1624,6 +1624,21 @@ final class AppStore {
         client.commit(prepared.url)
     }
 
+    /// Queues the relay mutation for a change committed straight in CloudKit:
+    /// there is no local row to save, so a missing client or a failed prepare
+    /// only skips the push while the CloudKit import stays the fallback.
+    private func enqueuePartnerMutation(_ mutation: PartnerPushMutation?, babyID: UUID) {
+        guard storesPreferences, persistence.cloudEnabled, let mutation, let client = PartnerPushClient.shared
+        else { return }
+        let membership = persistence.partnerPushMemberships([babyID])[babyID]
+        let invitedAuthor = (try? persistence.currentEventAuthor(babyID: babyID))
+            .flatMap { $0.id.hasPrefix("user-") ? String($0.id.dropFirst(5)) : nil }
+        guard let prepared = client.prepare(mutation, diaryID: babyID, membership: membership,
+                                            invitedAuthor: invitedAuthor, originalAuthor: nil)
+        else { return }
+        client.commit(prepared.url)
+    }
+
     private func requireWritableProjection(babyID: UUID? = nil) throws {
         guard persistence.isLoaded, !cloudSwitchInProgress, !diaryRemovalInProgress else {
             throw ActivityActionFailure.unavailable
@@ -1763,6 +1778,71 @@ final class AppStore {
         }
         event.finish(at: date)
         try save(event)
+    }
+
+    /// Finishes a partner timer whose row has not been imported yet: reads the
+    /// mirrored record from CloudKit, ends that record in place and queues the
+    /// relay mutation without inserting a local row. The returned event is the
+    /// committed final state for the card; the regular import stays the
+    /// fallback for the persisted diary.
+    func finishRemote(eventID: UUID, babyID: UUID, at date: Date = Date()) async throws -> CareEvent {
+        guard ready, !diaryRemovalInProgress else { throw ActivityActionFailure.unavailable }
+        try requireWritableProjection(babyID: babyID)
+        guard try persistence.babyObject(id: babyID) != nil else {
+            commitRemovedDiaries([babyID])
+            throw ActivityActionFailure.unavailable
+        }
+        guard let remote = try await persistence.remoteEventRecord(id: eventID, babyID: babyID) else {
+            if let projected = eventsByID[eventID], projected.babyID == babyID {
+                commitProjection(removing: [DiaryRecord.event(projected).key])
+            }
+            throw ActivityActionFailure.unavailable
+        }
+        guard remote.event.end == nil else { return remote.event }
+        let author = try? persistence.currentEventAuthor(babyID: babyID)
+        do {
+            let ended = endedEvent(remote.event, author: author, at: date)
+            try applyEnd(ended, to: remote.record)
+            _ = try await remote.database.save(remote.record)
+            enqueuePartnerMutation(
+                PartnerPushMutation(event: ended, previous: remote.event, date: date, actorRole: author?.role),
+                babyID: babyID
+            )
+            return ended
+        } catch let error as CKError where error.code == .serverRecordChanged {
+            // The server record moved on: re-apply the end to its newer version once.
+            guard let record = error.serverRecord, let event = try? RemoteEventRecord.event(from: record),
+                  event.babyID == babyID
+            else { throw error }
+            guard event.end == nil else { return event }
+            let ended = endedEvent(event, author: author, at: date)
+            try applyEnd(ended, to: record)
+            _ = try await remote.database.save(record)
+            enqueuePartnerMutation(
+                PartnerPushMutation(event: ended, previous: event, date: date, actorRole: author?.role),
+                babyID: babyID
+            )
+            return ended
+        }
+    }
+
+    /// The remote end keeps the fetched origin fields; the current author signs
+    /// the finish and the last edit, and `finish` stamps the end date.
+    private func endedEvent(_ event: CareEvent, author: EventAuthor?, at date: Date) -> CareEvent {
+        var ended = event
+        ended.finish(at: date)
+        ended.endedBy = author
+        ended.lastEditedBy = author
+        return ended
+    }
+
+    /// Writes the ended payload and its scalars into the mirrored record in
+    /// place: the share, baby, kind and start fields stay owned by Core Data
+    /// mirroring, which re-imports this update as a normal server change.
+    private func applyEnd(_ event: CareEvent, to record: CKRecord) throws {
+        record["CD_payload"] = try JSONEncoder().encode(event) as CKRecordValue
+        record["CD_endAt"] = event.end as CKRecordValue?
+        record["CD_modifiedAt"] = event.modifiedAt as CKRecordValue
     }
 
     func switchSide(eventID: UUID, babyID: UUID, to side: BreastSide, at date: Date = Date()) throws {
