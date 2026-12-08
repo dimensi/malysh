@@ -29,7 +29,9 @@ permissions:
 
 concurrency:
   group: testflight-${{ github.event.pull_request.number || 'release' }}
-  cancel-in-progress: false
+  # Superseded PR runs are cancelled so re-pushes free the five test runners;
+  # tag/release runs are never cancelled.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   source:
@@ -125,16 +127,59 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
-  # One shard per job: three concurrent simulators and three xcodebuild sessions
-  # cannot actually run in parallel on a 3-core runner (CI run 47945915237), so
-  # the suite is split into five short matrix legs instead of in-job shards.
-  # Each leg builds the test products once, arm64-only with ARCHS=arm64:
-  # ONLY_ACTIVE_ARCH=YES alone still compiles x86_64 for the watchOS simulator
-  # targets. The job's own base simulator boots in the background while the
-  # build runs; with one xcodebuild per job nothing competes for a lock.
+  # Five concurrent build-for-testing jobs saturated the hosted Mac capacity
+  # (CI run 47951727718), so the test products are built once here and shared
+  # with every test leg through a build artifact. The build is arm64-only with
+  # ARCHS=arm64: ONLY_ACTIVE_ARCH=YES alone still compiles x86_64 for the
+  # watchOS simulator targets.
+  build:
+    name: Build test products
+    needs: [source, schema]
+    runs-on: xcode-27
+    timeout-minutes: 15
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+    steps:
+      - name: Check out verified source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.source.outputs.commit }}
+          persist-credentials: false
+
+      - name: Build test products once
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p Artifacts
+          xcodebuild -workspace Malysh.xcworkspace -scheme Malysh \
+            -destination "generic/platform=iOS Simulator" \
+            -derivedDataPath DerivedData/CI \
+            CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- \
+            ONLY_ACTIVE_ARCH=YES \
+            ARCHS=arm64 \
+            COMPILER_INDEX_STORE_ENABLE=NO \
+            build-for-testing 2>&1 | tee Artifacts/build.log
+          tar -czf Artifacts/build-products.tar.gz -C DerivedData/CI Build/Products
+
+      - name: Save build products
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: testflight-build-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            Artifacts/build-products.tar.gz
+            Artifacts/build.log
+          if-no-files-found: warn
+          retention-days: 1
+
+  # One shard per job: a 3-core runner cannot run three simulators and three
+  # xcodebuild sessions at once (CI run 47945915237), so the suite is split
+  # into five short matrix legs. Each leg boots its own base simulator in the
+  # background while the shared build products are downloaded, then runs
+  # exactly one shard from the downloaded xctestrun.
   test:
     name: Test on iPhone 18 Pro (${{ matrix.shard }})
-    needs: [source, schema]
+    needs: [source, schema, build]
     runs-on: xcode-27
     timeout-minutes: 20
     strategy:
@@ -165,11 +210,8 @@ jobs:
           python3 -m unittest discover -s Scripts/tests -p test_simulator_id.py
           python3 -m unittest discover -s Scripts/tests -p test_testflight_test_results.py
 
-      - name: Boot, build once and run shard
-        timeout-minutes: 15
+      - name: Select simulator and start boot
         shell: bash
-        env:
-          SHARD: ${{ matrix.shard }}
         run: |
           set -euo pipefail
           mkdir -p Artifacts
@@ -178,26 +220,42 @@ jobs:
           xcrun simctl list devices available -j > Artifacts/simulators.json
           SIMULATOR_ID="$(python3 Scripts/simulator-id.py --ci < Artifacts/simulators.json)"
           echo "Simulator: $SIMULATOR_ID"
+          printf 'SIMULATOR_ID=%s\n' "$SIMULATOR_ID" >> "$GITHUB_ENV"
 
-          # The job's only simulator boots in the background while the build runs.
+          # The job's only simulator boots in the background while the shared
+          # build products are downloaded and extracted.
           xcrun simctl bootstatus "$SIMULATOR_ID" -b > Artifacts/simulator-boot.log 2>&1 &
-          BOOT_PID=$!
 
-          xcodebuild -workspace Malysh.xcworkspace -scheme Malysh \
-            -destination "generic/platform=iOS Simulator" \
-            -derivedDataPath DerivedData/CI \
-            CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- \
-            ONLY_ACTIVE_ARCH=YES \
-            ARCHS=arm64 \
-            COMPILER_INDEX_STORE_ENABLE=NO \
-            build-for-testing 2>&1 | tee Artifacts/build.log
-          echo "build finished $(date -u +%H:%M:%S)"
+      - name: Download build products
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: testflight-build-${{ github.run_id }}-${{ github.run_attempt }}
+          path: Artifacts
 
-          if ! wait "$BOOT_PID"; then
+      - name: Run shard
+        timeout-minutes: 15
+        shell: bash
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          set -euo pipefail
+          mkdir -p DerivedData/CI
+          tar -xzf Artifacts/build-products.tar.gz -C DerivedData/CI
+
+          # bootstatus returns once the simulator is booted; the boot started
+          # before the artifact download, so it overlapped the fetch.
+          if ! xcrun simctl bootstatus "$SIMULATOR_ID" -b >> Artifacts/simulator-boot.log 2>&1; then
             echo "Simulator boot failed; see Artifacts/simulator-boot.log" >&2
             exit 1
           fi
           echo "boots finished $(date -u +%H:%M:%S)"
+
+          XCTESTRUN="$(find DerivedData/CI/Build/Products -maxdepth 1 -name '*.xctestrun' -print -quit)"
+          [[ -n "$XCTESTRUN" ]] || {
+            echo "No .xctestrun found in the downloaded build products" >&2
+            exit 1
+          }
+          echo "Shared xctestrun: $XCTESTRUN"
 
           case "$SHARD" in
             app-timers)
@@ -232,8 +290,7 @@ jobs:
           esac
 
           xcode_args=(
-            -workspace Malysh.xcworkspace
-            -scheme Malysh
+            -xctestrun "$XCTESTRUN"
             -destination "platform=iOS Simulator,id=$SIMULATOR_ID"
             -derivedDataPath DerivedData/CI
             CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=-
@@ -247,6 +304,7 @@ jobs:
           )
 
           trap 'echo "shard finished $(date -u +%H:%M:%S)"' EXIT
+          echo "shard started $(date -u +%H:%M:%S)"
           if xcodebuild "${xcode_args[@]}" -resultBundlePath Artifacts/Tests.xcresult \
             "${selection[@]}" test-without-building 2>&1 | tee Artifacts/tests.log; then
             exit 0
