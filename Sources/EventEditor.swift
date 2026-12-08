@@ -141,14 +141,6 @@ struct EventEditor: View {
                         }
                     }
                 }
-
-                if onDelete != nil {
-                    Section {
-                        Button("Удалить запись", role: .destructive, action: delete)
-                            .frame(minHeight: AppDesign.Metrics.minimumTouch)
-                            .accessibilityIdentifier("editor.delete")
-                    }
-                }
             }
             .navigationTitle(draft.kind.label)
             .navigationBarTitleDisplayMode(.inline)
@@ -156,6 +148,12 @@ struct EventEditor: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Отмена") { dismiss() }
                         .accessibilityIdentifier("editor.cancel")
+                }
+                if onDelete != nil {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("Удалить запись", systemImage: "trash", role: .destructive, action: delete)
+                            .accessibilityIdentifier("editor.toolbar.delete")
+                    }
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Сохранить", action: save)

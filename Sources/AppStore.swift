@@ -1587,10 +1587,17 @@ final class AppStore {
         }
     }
 
-    func diaper(_ type: DiaperType) {
-        guard let baby else { return }
+    @discardableResult
+    func diaper(_ type: DiaperType) -> CareEvent? {
+        guard let baby else { return nil }
         let now = Date()
-        perform { try save(CareEvent(babyID: baby.id, kind: .diaper, start: now, end: now, diaperType: type)) }
+        let event = CareEvent(babyID: baby.id, kind: .diaper, start: now, end: now, diaperType: type)
+        var saved = false
+        perform {
+            try save(event)
+            saved = true
+        }
+        return saved ? event : nil
     }
 
     func finish(_ event: CareEvent) {

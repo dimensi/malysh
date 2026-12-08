@@ -7,6 +7,7 @@ struct DiaryEventDetail: View {
     let store: AppStore
     let event: CareEvent
     let edit: (CareEvent) -> Void
+    var onDelete: (() -> Void)?
 
     var body: some View {
         ScrollView {
@@ -29,6 +30,12 @@ struct DiaryEventDetail: View {
                 if !event.isActive {
                     Button("Изменить", systemImage: "pencil") { edit(event) }
                         .accessibilityIdentifier("event.detail.edit")
+                }
+            }
+            if let onDelete {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Удалить запись", systemImage: "trash", role: .destructive, action: onDelete)
+                        .accessibilityIdentifier("event.detail.delete")
                 }
             }
         }

@@ -198,11 +198,15 @@ private struct StatisticsRhythm: View {
             }
             if let selected = events.first(where: { $0.id == selectedID }) {
                 selectedDetail(selected)
+                    .diaryCard(color: AppDesign.Palette.cardBackground)
+                    .listRowInsets(EdgeInsets(top: 8, leading: 0, bottom: 8, trailing: 0))
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(Color.clear)
             }
             if events.isEmpty {
                 Text("Запишите первое событие, чтобы увидеть ритм дня.").foregroundStyle(.secondary)
             } else {
-                ForEach(events) { item in
+                ForEach(events.filter { $0.id != selectedID }) { item in
                     Button {
                         selectedID = item.id
                     } label: {
@@ -294,23 +298,67 @@ private struct StatisticsRhythm: View {
 
     private func selectedDetail(_ item: RhythmEvent) -> some View {
         let event = item.event
-        return VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
-            Label(event.kind.label, systemImage: event.kind.symbol).font(AppDesign.Typography.itemTitle)
-            if event.kind == .sleep {
-                Text(
-                    "\(item.start.formatted(date: .omitted, time: .shortened)) – \(item.end.formatted(date: .omitted, time: .shortened))"
-                )
+        return VStack(alignment: .leading, spacing: AppDesign.Spacing.group) {
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
+                    detailTitle(event)
+                    detailValues(item)
+                }
             } else {
-                Text(item.start, style: .time)
+                HStack(alignment: .center, spacing: AppDesign.Spacing.row) {
+                    detailTitle(event)
+                    Spacer(minLength: AppDesign.Spacing.row)
+                    detailValues(item)
+                }
             }
-            Text(displayedDetail(item))
             if !event.note.isEmpty {
-                Text(event.note).foregroundStyle(.secondary)
+                Text(event.note)
+                    .font(AppDesign.Typography.detail)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("statistics.event.detail")
+    }
+
+    private func detailTitle(_ event: CareEvent) -> some View {
+        Label(event.kind.label, systemImage: event.kind.symbol)
+            .font(AppDesign.Typography.itemTitle)
+    }
+
+    @ViewBuilder
+    private func detailValues(_ item: RhythmEvent) -> some View {
+        let event = item.event
+        Group {
+            if event.kind == .sleep {
+                if event.isActive {
+                    VStack(alignment: .trailing, spacing: 2) {
+                        Text("Спит сейчас")
+                        Text("с \(item.start.formatted(date: .omitted, time: .shortened))")
+                            .foregroundStyle(.secondary)
+                    }
+                } else {
+                    VStack(alignment: .trailing, spacing: 2) {
+                        let range = [
+                            item.start.formatted(date: .omitted, time: .shortened),
+                            item.end.formatted(date: .omitted, time: .shortened),
+                        ].joined(separator: " – ")
+                        Text(range)
+                        Text(sleepDurationText(from: item.start, to: item.end))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            } else {
+                VStack(alignment: .trailing, spacing: 2) {
+                    Text(item.start, style: .time)
+                    Text(displayedDetail(item)).foregroundStyle(.secondary)
+                }
             }
         }
         .font(AppDesign.Typography.detail)
-        .accessibilityElement(children: .combine)
-        .accessibilityIdentifier("statistics.event.detail")
+        .monospacedDigit()
+        .multilineTextAlignment(.trailing)
     }
 
     private func eventRow(_ item: RhythmEvent) -> some View {
