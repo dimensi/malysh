@@ -11,7 +11,7 @@ final class LiveActivityUITests: XCTestCase {
         let app = launch()
         app.buttons["action.sleep"].tap()
         let timer = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'timer.finish.'")).firstMatch
-        XCTAssertTrue(timer.waitForExistence(timeout: 5))
+        XCTAssertTrue(timer.waitUntilExists(timeout: 5))
         let eventID = String(timer.identifier.dropFirst("timer.finish.".count))
         XCUIDevice.shared.press(.home)
         let cover = showActivity(button: "Завершить сон")
@@ -30,7 +30,7 @@ final class LiveActivityUITests: XCTestCase {
         app.terminate()
         app.launchArguments = ["--ui-testing"]
         app.launch()
-        XCTAssertTrue(app.buttons["action.feed"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["action.feed"].waitUntilExists(timeout: 10))
         XCTAssertFalse(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'timer.finish.'"))
             .firstMatch.exists)
         assertSavedEvent(eventID, in: app)
@@ -40,10 +40,10 @@ final class LiveActivityUITests: XCTestCase {
         let app = launch()
         app.buttons["action.feed"].tap()
         let left = app.buttons.matching(identifier: "feed.left").firstMatch
-        XCTAssertTrue(left.waitForExistence(timeout: 5))
+        XCTAssertTrue(left.waitUntilExists(timeout: 5))
         left.tap()
         let timer = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'timer.finish.'")).firstMatch
-        XCTAssertTrue(timer.waitForExistence(timeout: 5))
+        XCTAssertTrue(timer.waitUntilExists(timeout: 5))
         let eventID = String(timer.identifier.dropFirst("timer.finish.".count))
 
         let title = "Малыш · Кормление"
@@ -74,7 +74,7 @@ final class LiveActivityUITests: XCTestCase {
         if !event.isHittable {
             app.swipeUp()
         }
-        XCTAssertTrue(event.waitForExistence(timeout: 10))
+        XCTAssertTrue(event.waitUntilExists(timeout: 10))
     }
 
     private func openNotificationCenter(_ springboard: XCUIApplication) -> XCUIElement {
@@ -88,7 +88,7 @@ final class LiveActivityUITests: XCTestCase {
                 .press(forDuration: 0.05, thenDragTo: springboard.coordinate(
                     withNormalizedOffset: CGVector(dx: 0.1, dy: 0.65)
                 ))
-            if cover.waitForExistence(timeout: 5), cover.isHittable {
+            if cover.waitUntilExists(timeout: 5), cover.isHittable {
                 return cover
             }
         }
@@ -100,7 +100,7 @@ final class LiveActivityUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["--ui-testing", "--reset-data"]
         app.launch()
-        XCTAssertTrue(app.buttons["action.feed"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["action.feed"].waitUntilExists(timeout: 10))
         return app
     }
 
@@ -111,12 +111,9 @@ final class LiveActivityUITests: XCTestCase {
         // Await the first WidgetKit render and its permission before interacting with the card.
         for scrollCount in 0 ... 3 {
             allowActivityIfNeeded(springboard)
-            if control.waitForExistence(timeout: 10) {
+            if control.waitUntilExists(timeout: 10) {
                 allowActivityIfNeeded(springboard)
-                let ready = XCTNSPredicateExpectation(
-                    predicate: NSPredicate(format: "exists == true AND hittable == true"), object: control
-                )
-                if XCTWaiter.wait(for: [ready], timeout: 2) == .completed {
+                if control.waitUntilHittable(timeout: 2) {
                     return cover
                 }
             }
@@ -137,7 +134,7 @@ final class LiveActivityUITests: XCTestCase {
         XCUIDevice.shared.press(.home)
         let cover = openNotificationCenter(XCUIApplication(bundleIdentifier: "com.apple.springboard"))
         waitForSystemDismissal(cover.buttons[button])
-        XCTAssertTrue(cover.staticTexts[status].waitForExistence(timeout: 15))
+        XCTAssertTrue(cover.staticTexts[status].waitUntilExists(timeout: 15))
         capture("\(status) — итог")
         XCTAssertTrue(cover.isHittable)
         XCTAssertNotEqual(app.state, .runningForeground)
@@ -155,8 +152,7 @@ final class LiveActivityUITests: XCTestCase {
     }
 
     private func waitForRemoval(_ element: XCUIElement) {
-        let removed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: element)
-        XCTAssertEqual(XCTWaiter.wait(for: [removed], timeout: 10), .completed)
+        XCTAssertTrue(element.waitUntilGone(timeout: 10))
     }
 
     private func waitForSystemDismissal(_ element: XCUIElement) {

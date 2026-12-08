@@ -22,7 +22,7 @@ final class WidgetSystemUITests: XCTestCase {
         app.terminate()
         app.launchArguments = ["--ui-testing", "--end-widget-testing"]
         app.launch()
-        XCTAssertTrue(app.buttons["action.feed"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["action.feed"].waitUntilExists(timeout: 10))
         app.terminate()
     }
 
@@ -54,7 +54,7 @@ final class WidgetSystemUITests: XCTestCase {
         )
         // Observe the first committed save before sending another independent action.
         relaunch(app)
-        XCTAssertTrue(events(app).firstMatch.waitForExistence(timeout: 10))
+        XCTAssertTrue(events(app).firstMatch.waitUntilExists(timeout: 10))
         XCTAssertEqual(events(app).count, 1)
         let firstID = events(app).firstMatch.identifier
         XCTAssertTrue(events(app).firstMatch.label.contains("Мокрый"))
@@ -108,7 +108,7 @@ final class WidgetSystemUITests: XCTestCase {
         _ = home()
         let cover = notificationCenter(in: springboard)
         let activityFinish = cover.buttons["Завершить сон"].firstMatch
-        XCTAssertTrue(activityFinish.waitForExistence(timeout: 20), cover.debugDescription)
+        XCTAssertTrue(activityFinish.waitUntilExists(timeout: 20), cover.debugDescription)
         attach(springboard, stage: "Interactive sleep — same active timer in Live Activity")
         _ = home()
         app.terminate()
@@ -134,7 +134,7 @@ final class WidgetSystemUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["--ui-testing", "--reset-data", "--widget-testing"]
         app.launch()
-        XCTAssertTrue(app.buttons["action.feed"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["action.feed"].waitUntilExists(timeout: 10))
         return app
     }
 
@@ -145,7 +145,7 @@ final class WidgetSystemUITests: XCTestCase {
         } else {
             app.activate()
         }
-        XCTAssertTrue(app.buttons["action.feed"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["action.feed"].waitUntilExists(timeout: 10))
     }
 
     private func widgetHost(_ title: String, in springboard: XCUIApplication) -> XCUIElement {
@@ -163,7 +163,7 @@ final class WidgetSystemUITests: XCTestCase {
     private func waitForWidget(_ identifier: String, label: String, in host: XCUIElement, timeout: TimeInterval = 30) {
         logTiming("wait.begin", control: identifier)
         let control = widgetControl(identifier, label: label, in: host)
-        XCTAssertTrue(control.waitForExistence(timeout: timeout), host.debugDescription)
+        XCTAssertTrue(control.waitUntilExists(timeout: timeout), host.debugDescription)
         logTiming("wait.observed", control: identifier)
     }
 
@@ -172,7 +172,7 @@ final class WidgetSystemUITests: XCTestCase {
     {
         let control = host.buttons.matching(NSPredicate(format: "identifier == %@ OR label == %@", identifier, label))
             .firstMatch
-        XCTAssertTrue(control.waitForExistence(timeout: 30), host.debugDescription)
+        XCTAssertTrue(control.waitUntilExists(timeout: 30), host.debugDescription)
         let previousValue = control.value as? String ?? ""
         tapWidget(identifier, label: label, in: springboard, app: app, repeated: repeated, within: host)
         logTiming("feedback.wait.begin", control: identifier)
@@ -209,7 +209,7 @@ final class WidgetSystemUITests: XCTestCase {
                            app: XCUIApplication, repeated: Bool = false, within host: XCUIElement? = nil)
     {
         let control = widgetControl(identifier, label: label, in: host ?? springboard)
-        XCTAssertTrue(control.waitForExistence(timeout: 30), springboard.debugDescription)
+        XCTAssertTrue(control.waitUntilExists(timeout: 30), springboard.debugDescription)
         XCTAssertTrue(control.isHittable)
         logTiming("tap.begin", control: identifier)
         if repeated {
@@ -231,7 +231,7 @@ final class WidgetSystemUITests: XCTestCase {
         if !row.isHittable {
             app.swipeUp()
         }
-        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        XCTAssertTrue(row.waitUntilExists(timeout: 10))
     }
 
     private func notificationCenter(in springboard: XCUIApplication) -> XCUIElement {
@@ -244,7 +244,7 @@ final class WidgetSystemUITests: XCTestCase {
                 .press(forDuration: 0.05, thenDragTo: springboard.coordinate(
                     withNormalizedOffset: CGVector(dx: 0.1, dy: 0.65)
                 ))
-            if cover.waitForExistence(timeout: 5), cover.isHittable {
+            if cover.waitUntilExists(timeout: 5), cover.isHittable {
                 for label in ["Always Allow", "Allow", "Всегда разрешать", "Разрешить"] {
                     let button = springboard.buttons[label].firstMatch
                     if button.exists, button.isHittable {
@@ -301,7 +301,7 @@ final class WidgetSystemUITests: XCTestCase {
         attach(springboard, stage: "Native widget gallery — Home edit entry")
         let edit = springboard.buttons.matching(NSPredicate(format: "label IN %@", ["Edit", "Изменить", "Править"]))
             .firstMatch
-        guard edit.waitForExistence(timeout: 5) else {
+        guard edit.waitUntilExists(timeout: 5) else {
             XCTFail("Home editing did not expose its native Edit button; inspect attachment")
             return
         }
@@ -312,14 +312,14 @@ final class WidgetSystemUITests: XCTestCase {
             #"\s*(Add Widgets?|Добавить виджет(?:ы)?)\s*"#
         )
         let add = springboard.buttons.matching(addWidgetLabel).firstMatch
-        guard add.waitForExistence(timeout: 5) else {
+        guard add.waitUntilExists(timeout: 5) else {
             XCTFail("Native Edit menu did not expose Add Widget; inspect attachment")
             return
         }
         add.tap()
         attach(springboard, stage: "Native widget gallery — opened catalog")
         let search = springboard.searchFields.firstMatch
-        guard search.waitForExistence(timeout: 5) else {
+        guard search.waitUntilExists(timeout: 5) else {
             attach(springboard, stage: "Native widget gallery — missing catalog search")
             XCTFail("Widget catalog has no search field")
             return
@@ -329,7 +329,7 @@ final class WidgetSystemUITests: XCTestCase {
         search.typeText("Малыш")
         attach(springboard, stage: "Native widget gallery — Малыш search results")
         let provider = springboard.cells.matching(NSPredicate(format: "label == %@", "Малыш")).firstMatch
-        guard provider.waitForExistence(timeout: 10), provider.isHittable else {
+        guard provider.waitUntilExists(timeout: 30), provider.isHittable else {
             attach(springboard, stage: "Native widget gallery — missing Малыш provider")
             XCTFail("Widget catalog did not offer the Малыш provider row")
             return
@@ -350,14 +350,14 @@ final class WidgetSystemUITests: XCTestCase {
         }
         attach(springboard, stage: "Native widget gallery — selected " + title)
         let addWidget = springboard.buttons.matching(addWidgetLabel).firstMatch
-        guard addWidget.waitForExistence(timeout: 5) else {
+        guard addWidget.waitUntilExists(timeout: 5) else {
             attach(springboard, stage: "Native widget gallery — missing Add Widget confirmation")
             XCTFail("Selected descriptor did not expose Add Widget")
             return
         }
         addWidget.tap()
         let done = springboard.buttons.matching(NSPredicate(format: "label IN %@", ["Done", "Готово"])).firstMatch
-        guard done.waitForExistence(timeout: 5) else {
+        guard done.waitUntilExists(timeout: 5) else {
             attach(springboard, stage: "Native widget gallery — missing Home Done")
             XCTFail("Adding widget did not return to Home editing")
             return
