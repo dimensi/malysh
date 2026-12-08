@@ -36,12 +36,13 @@ actor PartnerPushWorker {
 
     private struct Registration {
         let diary: PartnerPushDiary
+        let roster: PartnerPushRoster?
         let preferences: Preferences
         let date: Date
         let accessRevision: Int
     }
 
-    private struct RegistrationPayload: Encodable {
+    struct RegistrationPayload: Encodable {
         let deviceToken: String?
         let retainDeviceToken: Bool
         let pushToStartToken: String?
@@ -49,8 +50,9 @@ actor PartnerPushWorker {
         let showDetails: Bool
         let suppressActivities: Bool
         let revision: UInt64
+        let roster: PartnerPushRoster?
 
-        init(preferences: Preferences, revision: UInt64) {
+        init(preferences: Preferences, revision: UInt64, roster: PartnerPushRoster?) {
             deviceToken = preferences.deviceToken
             retainDeviceToken = preferences.deviceToken == nil && !preferences.kinds.isEmpty
             pushToStartToken = preferences.pushToStartToken
@@ -58,6 +60,7 @@ actor PartnerPushWorker {
             showDetails = preferences.showDetails
             suppressActivities = preferences.suppressActivities
             self.revision = revision
+            self.roster = roster
         }
     }
 
@@ -65,10 +68,19 @@ actor PartnerPushWorker {
         var diaries: [String: PartnerPushDiary] = [:]
         var confirmed: [String: PartnerPushDiary]?
         var lastRevision: UInt64 = 0
+        /// Roster revocations that did not reach the relay yet; they survive
+        /// restarts and are retried on every synchronization.
+        var pendingRevocations: [String: PendingRevocation]?
+    }
+
+    private struct PendingRevocation: Codable {
+        let diary: PartnerPushDiary
+        let roster: PartnerPushRoster
     }
 
     private struct RegistrationAttempt {
         let diary: PartnerPushDiary
+        let roster: PartnerPushRoster?
         let preferences: Preferences
         let revision: UInt64
     }
@@ -177,8 +189,10 @@ actor PartnerPushWorker {
         )
         else { return }
 
-        let diaries = Dictionary(uniqueKeysWithValues:
-            snapshot.memberships.values.filter { $0.account == identity.account }.map { ($0.diary.id, $0.diary) })
+        let memberships = Dictionary(uniqueKeysWithValues:
+            snapshot.memberships.values.filter { $0.account == identity.account }.map { ($0.diary.id, $0) })
+        try await drainPendingRevocations(identity: identity)
+        let diaries = memberships.mapValues(\.diary)
         try await revokeObsoleteRegistrations(diaries: diaries, visibleDiaries: snapshot.visibleDiaries,
                                               identity: identity)
         let visible = Set(snapshot.visibleDiaries.map { $0.uuidString.lowercased() })
@@ -189,28 +203,33 @@ actor PartnerPushWorker {
         let entries = pendingEntries(for: identity.account)
         let pass = try await Pass(snapshot: snapshot, identity: identity, apiToken: configuredToken(),
                                   revision: revision, accessRevision: accessRevision)
-        try await deliver(diaries: diaries, cached: cached, entries: entries, pass: pass)
+        try await deliver(memberships: memberships, cached: cached, entries: entries, pass: pass)
     }
 
-    private func deliver(diaries: [String: PartnerPushDiary], cached: [String: PartnerPushDiary],
+    private func deliver(memberships: [String: PartnerPushMembership], cached: [String: PartnerPushDiary],
                          entries: [(URL, PartnerPushOutbox.Entry)], pass: Pass) async throws
     {
         var deferredError: Error?
         // A cold wake reauthenticates a cached share and updates privacy before
         // reporting activity tokens, even if UIKit has not returned its token.
-        for (id, diary) in cached.merging(diaries, uniquingKeysWith: { _, resolved in resolved }) {
+        for (id, diary) in cached.merging(
+            memberships.mapValues(\.diary),
+            uniquingKeysWith: { _, resolved in resolved }
+        ) {
             guard snapshot == pass.snapshot else { return }
             do {
-                guard try await registerIfNeeded(diary, pass: pass) else { continue }
+                guard try await registerIfNeeded(diary, roster: memberships[diary.id]?.roster, pass: pass) else {
+                    continue
+                }
                 try await sendActivityTokens(id, diary: diary, pass: pass)
             } catch {
                 deferredError = error
             }
         }
-        for diary in diaries.values where registered[diary.id] != nil {
+        for membership in memberships.values where registered[membership.diary.id] != nil {
             guard self.snapshot == pass.snapshot else { return }
             do {
-                try await sendEvents(entries, diary: diary, pass: pass)
+                try await sendEvents(entries, diary: membership.diary, pass: pass)
             } catch {
                 deferredError = error
             }
@@ -285,7 +304,7 @@ actor PartnerPushWorker {
         guard let identity = try? PartnerPushIdentity.load(), let book = try? registrationBook() else { return [:] }
         return book.diaries.values.reduce(into: [:]) { result, diary in
             if let id = UUID(uuidString: diary.id) {
-                result[id] = PartnerPushMembership(diary: diary, account: identity.account)
+                result[id] = PartnerPushMembership(diary: diary, account: identity.account, roster: nil)
             }
         }
     }
@@ -320,18 +339,96 @@ actor PartnerPushWorker {
         registrationAttempts.removeValue(forKey: diaryID)
     }
 
-    private func registrationPayload(diary: PartnerPushDiary, preferences: Preferences,
+    /// Best-effort roster revocation when sharing stops or the diary is
+    /// deleted: a revoked owner-only roster makes the relay reject the
+    /// guests, then this installation unregisters itself. The revocation is
+    /// recorded in the book before the network, so a failure is retried on
+    /// every synchronization instead of being lost with the purged share.
+    func revokePartnerRoster(diary: PartnerPushDiary, sourceModifiedAt: Int64? = nil) async {
+        guard let roster = PartnerPushRosterBuilder.ownerOnly(diary: diary, sourceModifiedAt: sourceModifiedAt),
+              let identity = try? PartnerPushIdentity.load(),
+              var book = try? Self.registrationBook()
+        else { return }
+        book.pendingRevocations = (book.pendingRevocations ?? [:])
+            .merging([diary.id: PendingRevocation(diary: diary, roster: roster)]) { _, current in current }
+        try? saveRegistrationBook(book)
+        do {
+            try await publishRevocation(PendingRevocation(diary: diary, roster: roster), identity: identity)
+            clearPendingRevocation(diary.id)
+        } catch {
+            // The pending entry stays; the next drain retries it.
+        }
+    }
+
+    /// Revocation entry point when the caller no longer holds a fresh
+    /// membership: the registration book still knows the diary's owner-side
+    /// reference.
+    func revokePartnerRoster(diaryID: String) async {
+        guard let diary = try? Self.registrationBook().diaries[diaryID] else { return }
+        await revokePartnerRoster(diary: diary)
+    }
+
+    /// Revokes every owned diary known to this installation, including book
+    /// entries that are no longer visible.
+    func revokeAllPartnerRosters() async {
+        guard let book = try? Self.registrationBook() else { return }
+        for diary in book.diaries.values where diary.isOwner {
+            await revokePartnerRoster(diary: diary)
+        }
+    }
+
+    /// Sends one recorded revocation: a minimal registration installs the
+    /// revoked roster, then the installation unregisters itself. The server
+    /// keeps the roster.
+    private func publishRevocation(_ pending: PendingRevocation, identity: PartnerPushIdentity) async throws {
+        // A minimal payload stores the roster; revision 1 stays below any
+        // normal registration revision and cannot overwrite its settings.
+        let payload = RegistrationPayload(
+            preferences: Preferences(deviceToken: nil, pushToStartToken: nil, kinds: [], showDetails: false),
+            revision: 1, roster: pending.roster
+        )
+        try await transport.send("/v1/devices", identity: identity, diary: pending.diary,
+                                 apiToken: configuredToken(), payload: payload)
+        try await revoke(diaryID: pending.diary.id, identity: identity)
+    }
+
+    /// Retries recorded revocations. The built roster is reused, so the
+    /// issuedAt fence keeps its position across retries.
+    private func drainPendingRevocations(identity: PartnerPushIdentity) async throws {
+        guard let pending = try Self.registrationBook().pendingRevocations, !pending.isEmpty else { return }
+        var deferredError: Error?
+        for (id, entry) in pending where entry.diary.ownerRecordName == identity.account {
+            do {
+                try await publishRevocation(entry, identity: identity)
+                clearPendingRevocation(id)
+            } catch {
+                deferredError = error
+            }
+        }
+        if let deferredError {
+            throw deferredError
+        }
+    }
+
+    private func clearPendingRevocation(_ diaryID: String) {
+        guard var book = try? Self.registrationBook() else { return }
+        book.pendingRevocations?.removeValue(forKey: diaryID)
+        try? saveRegistrationBook(book)
+    }
+
+    private func registrationPayload(diary: PartnerPushDiary, roster: PartnerPushRoster?, preferences: Preferences,
                                      book: inout RegistrationBook) throws -> RegistrationPayload
     {
         if let pending = registrationAttempts[diary.id],
-           pending.diary == diary, pending.preferences == preferences
+           pending.diary == diary, pending.roster == roster, pending.preferences == preferences
         {
-            return RegistrationPayload(preferences: preferences, revision: pending.revision)
+            return RegistrationPayload(preferences: preferences, revision: pending.revision, roster: roster)
         }
         book.diaries[diary.id] = diary
         let revision = try allocateRevision(in: &book)
-        registrationAttempts[diary.id] = RegistrationAttempt(diary: diary, preferences: preferences, revision: revision)
-        return RegistrationPayload(preferences: preferences, revision: revision)
+        registrationAttempts[diary.id] = RegistrationAttempt(diary: diary, roster: roster,
+                                                             preferences: preferences, revision: revision)
+        return RegistrationPayload(preferences: preferences, revision: revision, roster: roster)
     }
 
     private func allocateRevision(in book: inout RegistrationBook) throws -> UInt64 {
@@ -341,9 +438,12 @@ actor PartnerPushWorker {
         return next
     }
 
-    private func registerIfNeeded(_ diary: PartnerPushDiary, pass: Pass) async throws -> Bool {
+    private func registerIfNeeded(_ diary: PartnerPushDiary, roster: PartnerPushRoster?,
+                                  pass: Pass) async throws -> Bool
+    {
         let preferences = pass.snapshot.preferences
-        if let current = registered[diary.id], current.diary == diary, current.preferences == preferences,
+        if let current = registered[diary.id], current.diary == diary, current.roster == roster,
+           current.preferences == preferences,
            current.accessRevision == pass.accessRevision,
            Date().timeIntervalSince(current.date) < refreshInterval
         {
@@ -351,14 +451,14 @@ actor PartnerPushWorker {
         }
         // Record the attempt before giving the server a chance to accept it.
         var book = try Self.registrationBook()
-        let payload = try registrationPayload(diary: diary, preferences: preferences, book: &book)
+        let payload = try registrationPayload(diary: diary, roster: roster, preferences: preferences, book: &book)
         do {
             try await transport.send("/v1/devices", identity: pass.identity, diary: diary,
                                      apiToken: pass.apiToken, payload: payload)
             book.confirmed = (book.confirmed ?? [:]).merging([diary.id: diary]) { _, current in current }
             try saveRegistrationBook(book)
             registrationAttempts.removeValue(forKey: diary.id)
-            registered[diary.id] = Registration(diary: diary, preferences: preferences, date: Date(),
+            registered[diary.id] = Registration(diary: diary, roster: roster, preferences: preferences, date: Date(),
                                                 accessRevision: pass.accessRevision)
             return true
         } catch PartnerPushError.rejected(403) {

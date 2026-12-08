@@ -79,15 +79,66 @@ func (s signedRequest) valid() bool {
 		validString(s.WebAuthToken, 4096)
 }
 
+type rosterParticipant struct {
+	RecordName string `json:"recordName"`
+	Permission string `json:"permission"` // owner, readWrite or readOnly
+}
+
+// partnerRoster is the owner-built participant list that replaces the
+// private/shared database share lookup for accounts whose Apple ID has
+// Advanced Data Protection: CloudKit answers ACCESS_DENIED for those
+// databases while the public identity endpoint keeps working. A revoked
+// roster is the owner-only tombstone published when sharing stops.
+type partnerRoster struct {
+	Version         int                 `json:"version"`
+	DiaryID         string              `json:"diaryID"`
+	OwnerRecordName string              `json:"ownerRecordName"`
+	IssuedAt        int64               `json:"issuedAt"`
+	Participants    []rosterParticipant `json:"participants"`
+	Revoked         bool                `json:"revoked,omitempty"`
+}
+
+func (r partnerRoster) valid(d diaryRef) bool {
+	if r.Version != 1 || !validUUID(r.DiaryID) || r.DiaryID != d.ID ||
+		r.OwnerRecordName != d.OwnerRecordName || r.IssuedAt <= 0 ||
+		len(r.Participants) == 0 || len(r.Participants) > 32 {
+		return false
+	}
+	seen := make(map[string]bool, len(r.Participants))
+	owner := ""
+	owners := 0
+	for _, participant := range r.Participants {
+		if !validString(participant.RecordName, 255) || !validPermission(participant.Permission) ||
+			seen[participant.RecordName] {
+			return false
+		}
+		seen[participant.RecordName] = true
+		if participant.Permission == "owner" {
+			owner = participant.RecordName
+			owners++
+		}
+	}
+	if owners != 1 || owner != d.OwnerRecordName {
+		return false
+	}
+	// The revoked roster carries no participants besides the diary owner.
+	return !r.Revoked || len(r.Participants) == 1
+}
+
+func validPermission(permission string) bool {
+	return permission == "owner" || permission == "readWrite" || permission == "readOnly"
+}
+
 type devicesRequest struct {
 	signedRequest
-	Revision           uint64   `json:"revision"`
-	DeviceToken        string   `json:"deviceToken"`
-	RetainDeviceToken  bool     `json:"retainDeviceToken"`
-	PushToStartToken   string   `json:"pushToStartToken"`
-	Kinds              []string `json:"kinds"`
-	ShowDetails        bool     `json:"showDetails"`
-	SuppressActivities bool     `json:"suppressActivities,omitempty"`
+	Revision           uint64         `json:"revision"`
+	DeviceToken        string         `json:"deviceToken"`
+	RetainDeviceToken  bool           `json:"retainDeviceToken"`
+	PushToStartToken   string         `json:"pushToStartToken"`
+	Kinds              []string       `json:"kinds"`
+	ShowDetails        bool           `json:"showDetails"`
+	SuppressActivities bool           `json:"suppressActivities,omitempty"`
+	Roster             *partnerRoster `json:"roster,omitempty"`
 }
 
 func (d devicesRequest) valid() bool {
@@ -104,7 +155,8 @@ func (d devicesRequest) valid() bool {
 		}
 		seen[kind] = true
 	}
-	return true
+	// Only the diary owner may publish a roster; guests rely on the stored one.
+	return d.Roster == nil || (d.Roster.valid(d.Diary) && *d.Diary.IsOwner)
 }
 
 type unregisterRequest struct {

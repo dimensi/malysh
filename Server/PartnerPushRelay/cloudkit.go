@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -24,7 +25,21 @@ type shareVerifier interface {
 type cloudKit struct {
 	client    *http.Client
 	apiTokens map[string]string
+	// identityClient cannot transparently retry a request, so the single-use
+	// web auth token of the public identity call is spent at most once.
+	identityClient *http.Client
 }
+
+// cloudKitFailure keeps the sentinel HTTP semantics of errUnavailable and
+// errForbidden while marking which relay stage produced the error.
+type cloudKitFailure struct {
+	stage string
+	err   error
+}
+
+func (f cloudKitFailure) Error() string { return "cloudkit " + f.stage + ": " + f.err.Error() }
+
+func (f cloudKitFailure) Unwrap() error { return f.err }
 
 type ckZone struct {
 	Name  string `json:"zoneName"`
@@ -93,6 +108,8 @@ func (ck cloudKit) verify(ctx context.Context, input signedRequest) (shareAccess
 	// CloudKit web auth tokens are single-use. Avoid replay by the Go
 	// transport on a stale connection or resend through automatic redirects.
 	req.GetBody = nil
+	// Close keeps the transport from reusing the connection for a silent retry.
+	req.Close = true
 	req.Header.Set("Content-Type", "application/json")
 	res, err := ck.client.Do(req)
 	if err != nil {
@@ -134,6 +151,78 @@ func cloudKitError(code string) error {
 	default:
 		return errForbidden
 	}
+}
+
+type publicUser struct {
+	UserRecordName string `json:"userRecordName"`
+	ErrorCode      string `json:"serverErrorCode"`
+	Reason         string `json:"reason"`
+}
+
+// publicIdentity resolves the caller's user record name through the public
+// database. The public database stays reachable for accounts with Advanced
+// Data Protection, where private and shared database lookups answer
+// ACCESS_DENIED, so it authenticates the owner for roster registration.
+func (ck cloudKit) publicIdentity(ctx context.Context, environment, webAuthToken string) (string, error) {
+	token := ck.apiTokens[environment]
+	if token == "" {
+		return "", cloudKitFailure{stage: "public-token", err: errUnavailable}
+	}
+	env := environments[environment]
+	u := url.URL{
+		Scheme:   "https",
+		Host:     "api.apple-cloudkit.com",
+		Path:     "/database/1/" + env.container + "/" + env.cloud + "/public/users/current",
+		RawQuery: url.Values{"ckAPIToken": {token}, "ckWebAuthToken": {webAuthToken}}.Encode(),
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	if err != nil {
+		return "", cloudKitFailure{stage: "public-request", err: errUnavailable}
+	}
+	// CloudKit web auth tokens are single-use. Avoid replay by the Go
+	// transport on a stale connection or resend through automatic redirects.
+	req.GetBody = nil
+	// A bodyless GET can be transparently retried on a reused connection;
+	// closing forces a fresh one so the token is spent at most once.
+	req.Close = true
+	client := ck.identityClient
+	if client == nil {
+		client = ck.client
+	}
+	res, err := client.Do(req)
+	if err != nil {
+		return "", cloudKitFailure{stage: "public-request", err: errUnavailable}
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		// Consume a bounded error body; its contents are never echoed back.
+		data, _ := io.ReadAll(io.LimitReader(res.Body, 8*1024))
+		var failure publicUser
+		_ = json.Unmarshal(data, &failure)
+		if res.StatusCode == http.StatusUnauthorized || res.StatusCode == http.StatusMisdirectedRequest ||
+			res.StatusCode == http.StatusTooManyRequests || res.StatusCode >= 500 {
+			return "", cloudKitFailure{stage: "public-http", err: errUnavailable}
+		}
+		if failure.ErrorCode != "" {
+			return "", cloudKitFailure{stage: "public-http", err: cloudKitError(failure.ErrorCode)}
+		}
+		return "", cloudKitFailure{stage: "public-http", err: errForbidden}
+	}
+	data, err := io.ReadAll(io.LimitReader(res.Body, 8*1024+1))
+	if err != nil || len(data) > 8*1024 {
+		return "", cloudKitFailure{stage: "public-body", err: errUnavailable}
+	}
+	var user publicUser
+	if json.Unmarshal(data, &user) != nil {
+		return "", cloudKitFailure{stage: "public-body", err: errUnavailable}
+	}
+	if user.ErrorCode != "" {
+		return "", cloudKitFailure{stage: "public-body", err: cloudKitError(user.ErrorCode)}
+	}
+	if user.UserRecordName == "" {
+		return "", cloudKitFailure{stage: "public-body", err: errUnavailable}
+	}
+	return user.UserRecordName, nil
 }
 
 func (s ckShare) access(input signedRequest) (shareAccess, error) {
@@ -188,6 +277,22 @@ func externalClient(timeout time.Duration) *http.Client {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.Proxy = nil
 	transport.ForceAttemptHTTP2 = true
+	return &http.Client{
+		Transport:     transport,
+		Timeout:       timeout,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+}
+
+// nonReplayableClient disables HTTP/2 and connection reuse, so the Go
+// transport cannot transparently resend a request whose single-use web auth
+// token has already been spent.
+func nonReplayableClient(timeout time.Duration) *http.Client {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.Proxy = nil
+	transport.ForceAttemptHTTP2 = false
+	transport.TLSNextProto = map[string]func(string, *tls.Conn) http.RoundTripper{}
+	transport.DisableKeepAlives = true
 	return &http.Client{
 		Transport:     transport,
 		Timeout:       timeout,

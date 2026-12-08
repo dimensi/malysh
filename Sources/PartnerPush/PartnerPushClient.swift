@@ -71,16 +71,45 @@ final class PartnerPushClient {
     {
         let lastMemberships = snapshot?.memberships ?? [:]
         let known = cloudEnabled ? lastMemberships.filter { visibleDiaries.contains($0.key) } : [:]
-        let resolved = known.merging(memberships) { _, current in current }
+        // An owner membership the fresh fetch no longer reports is dropped,
+        // not retained: republishing its stale roster would resurrect guests
+        // another owner device just removed. Guest retention is harmless.
+        let retained = known.filter { id, membership in
+            membership.roster == nil || memberships[id] != nil
+        }
+        let resolved = retained.merging(memberships) { _, current in current }
         if cloudEnabled {
-            cachedMemberships = cachedMemberships.filter { visibleDiaries.contains($0.key) }
-                .merging(resolved) { _, current in current }
+            // The same owner-retention rule applies to the last known
+            // registrations: a dropped membership must not resurface from it.
+            let cached = cachedMemberships.filter { id, membership in
+                visibleDiaries.contains(id) && (membership.roster == nil || memberships[id] != nil)
+            }
+            cachedMemberships = cached.merging(resolved) { _, current in current }
         } else {
             cachedMemberships.removeAll()
         }
         snapshot = .init(cloudEnabled: cloudEnabled, visibleDiaries: visibleDiaries, memberships: resolved,
                          preferences: preferences)
         publish()
+    }
+
+    /// Replaces the relay's stored roster with an owner-only one, serialized
+    /// with snapshot updates so a concurrent registration cannot race it.
+    /// Failures are queued durably and retried by the worker.
+    func revokePartnerRoster(diary: PartnerPushDiary, sourceModifiedAt: Int64? = nil) async {
+        await submit { [worker] in
+            await worker.revokePartnerRoster(diary: diary, sourceModifiedAt: sourceModifiedAt)
+        }.value
+    }
+
+    /// Revocation when the fresh membership is already gone; the worker
+    /// resolves the diary from its registration book.
+    func revokePartnerRoster(diaryID: String) async {
+        await submit { [worker] in await worker.revokePartnerRoster(diaryID: diaryID) }.value
+    }
+
+    func revokeAllPartnerRosters() async {
+        await submit { [worker] in await worker.revokeAllPartnerRosters() }.value
     }
 
     func accountDidChange() {
@@ -187,13 +216,16 @@ final class PartnerPushClient {
         }
     }
 
-    private func submit(_ change: @escaping @MainActor () async -> Void) {
+    @discardableResult
+    private func submit(_ change: @escaping @MainActor () async -> Void) -> Task<Void, Never> {
         // Preserve the order of push token and preference changes across actor hops.
         let previous = relayUpdate
-        relayUpdate = Task {
+        let task = Task {
             await previous?.value
             await change()
         }
+        relayUpdate = task
+        return task
     }
 
     private func observe(_ activity: Activity<CareActivityAttributes>) {
