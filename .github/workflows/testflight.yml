@@ -124,21 +124,22 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
-  # Hosted macOS concurrency is about two jobs, so sharding happens inside each
-  # test job instead of adding more jobs that would queue. Both jobs build the
-  # test products exactly once for a generic iOS Simulator destination with
-  # ARCHS=arm64: ONLY_ACTIVE_ARCH=YES alone still compiles x86_64 for the
-  # watchOS simulator targets, roughly doubling build time on 3-core runners.
-  # Simulators are cloned before the build (cloning is instant and needs the
-  # base shutdown) but booted only after it, so bootstatus does not compete with
-  # the compile for the runner's cores. Each shard then runs concurrently on its
-  # own cloned simulator via test-without-building, from the shared xctestrun
-  # with its own DerivedData so the test sessions do not serialize on one lock.
-  app-tests:
-    name: App tests on iPhone 18 Pro (sharded)
+  # One shard per job: three concurrent simulators and three xcodebuild sessions
+  # cannot actually run in parallel on a 3-core runner (CI run 47945915237), so
+  # the suite is split into five short matrix legs instead of in-job shards.
+  # Each leg builds the test products once, arm64-only with ARCHS=arm64:
+  # ONLY_ACTIVE_ARCH=YES alone still compiles x86_64 for the watchOS simulator
+  # targets. The job's own base simulator boots in the background while the
+  # build runs; with one xcodebuild per job nothing competes for a lock.
+  test:
+    name: Test on iPhone 18 Pro (${{ matrix.shard }})
     needs: [source, schema]
     runs-on: xcode-27
-    timeout-minutes: 25
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [app-timers, app-rest, live-activity, profile-photos, widget-system]
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
     steps:
@@ -149,88 +150,37 @@ jobs:
           persist-credentials: false
 
       - name: Set up Ruby
+        if: matrix.shard == 'app-rest'
         uses: ruby/setup-ruby@de492cf36cbab201753d720ce4f4e336cd688c94 # v1
         with:
           ruby-version: '4.0'
           bundler-cache: true
 
       - name: Validate release tooling
+        if: matrix.shard == 'app-rest'
         run: |
           bundle exec fastlane lanes
           ruby Scripts/tests/test_testflight_delivery.rb
           python3 -m unittest discover -s Scripts/tests -p test_simulator_id.py
           python3 -m unittest discover -s Scripts/tests -p test_testflight_test_results.py
 
-      - name: Build once and run app test shards
-        timeout-minutes: 20
+      - name: Boot, build once and run shard
+        timeout-minutes: 15
         shell: bash
+        env:
+          SHARD: ${{ matrix.shard }}
         run: |
           set -euo pipefail
           mkdir -p Artifacts
           xcodebuild -version
           sysctl -n hw.ncpu hw.memsize
           xcrun simctl list devices available -j > Artifacts/simulators.json
-          BASE="$(python3 Scripts/simulator-id.py --ci < Artifacts/simulators.json)"
-          echo "Base simulator: $BASE"
+          SIMULATOR_ID="$(python3 Scripts/simulator-id.py --ci < Artifacts/simulators.json)"
+          echo "Simulator: $SIMULATOR_ID"
 
-          # One line per shard: "<name> <xcodebuild selection arguments>"
-          SHARDS=(
-            "app-core-1 -only-testing:MalyshUITests/MalyshUITests/testBreastAndSleepTimersSurviveRestart -only-testing:MalyshUITests/MalyshUITests/testDiaperPersistsCanBeEditedAndDeleted -only-testing:MalyshUITests/MalyshUITests/testRedundantProfileCleanupRequiresConfirmationAndPreservesFamily -only-testing:MalyshUITests/MalyshUITests/testCloudModeChangesInSettingsWithoutClosingDiary -only-testing:MalyshUITests/MalyshUITests/testFirstLaunchCanReturnFromFamilyAndCreateBeforeBirthOffline"
-            "app-core-2 -only-testing:MalyshTests -only-testing:MalyshUITests/MalyshUITests/testFeedingReminderSettingsPersistAndShowNextReminder -only-testing:MalyshUITests/MalyshUITests/testCareObservationsOptInInspectAndHide -only-testing:MalyshUITests/MalyshUITests/testDiaryResetRequiresConfirmationAndStaysEmptyAfterRelaunch -only-testing:MalyshUITests/MalyshUITests/testFeedingReminderSettingsOfferSystemSettingsWhenDenied -only-testing:MalyshUITests/MalyshUITests/testFirstLaunchSavesConfirmedBirthdayAndOffersExistingProfile"
-            "app-live -only-testing:MalyshUITests/LiveActivityUITests"
-          )
-
-          # Repeats a failed method set for one shard, mirroring the pre-shard workflow:
-          # test failures (exit 65) are retried on the shard's own simulator and the
-          # retry must pass exactly the requested methods.
-          run_shard() {
-            local shard="$1" udid="$2"
-            shift 2
-            trap 'echo "shard $shard finished $(date -u +%H:%M:%S)"' EXIT
-            local args=(
-              -xctestrun "$XCTESTRUN"
-              -destination "platform=iOS Simulator,id=$udid"
-              -derivedDataPath "DerivedData/CI-$shard"
-              CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=-
-              ARCHS=arm64
-              -parallel-testing-enabled NO
-              -test-timeouts-enabled YES
-              -default-test-execution-time-allowance 240
-              -maximum-test-execution-time-allowance 300
-            )
-            echo "shard $shard started $(date -u +%H:%M:%S)"
-            if xcodebuild "${args[@]}" -resultBundlePath "Artifacts/$shard.xcresult" "$@" test-without-building 2>&1 | tee "Artifacts/$shard.log"; then
-              return 0
-            else
-              statuses=("${PIPESTATUS[@]}")
-            fi
-            [[ "${statuses[0]}" == 65 && "${statuses[1]}" == 0 ]] || return 1
-
-            local failed
-            failed="$(python3 Scripts/testflight-test-results.py "Artifacts/$shard.xcresult")"
-            local retry_ids=() retry_selection=()
-            while IFS= read -r identifier; do
-              retry_ids+=("$identifier")
-              retry_selection+=("-only-testing:$identifier")
-            done <<< "$failed"
-            printf 'Retrying failed test: %s\n' "${retry_ids[@]}"
-            xcodebuild "${args[@]}" -resultBundlePath "Artifacts/$shard-retry.xcresult" \
-              "${retry_selection[@]}" test-without-building 2>&1 | tee "Artifacts/$shard-retry.log"
-            python3 Scripts/testflight-test-results.py "Artifacts/$shard-retry.xcresult" --verify "${retry_ids[@]}"
-          }
-
-          udids=()
-          for spec in "${SHARDS[@]}"; do
-            shard="${spec%% *}"
-            udid="$(xcrun simctl clone "$BASE" "Malysh CI $shard")"
-            [[ "$udid" =~ ^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$ ]] || {
-              echo "simctl clone returned an invalid UDID for shard $shard: $udid" >&2
-              exit 1
-            }
-            udids+=("$udid")
-            echo "Cloned $BASE for shard $shard as $udid"
-          done
-          xcrun simctl list devices > Artifacts/simulators.txt
+          # The job's only simulator boots in the background while the build runs.
+          xcrun simctl bootstatus "$SIMULATOR_ID" -b > Artifacts/simulator-boot.log 2>&1 &
+          BOOT_PID=$!
 
           xcodebuild -workspace Malysh.xcworkspace -scheme Malysh \
             -destination "generic/platform=iOS Simulator" \
@@ -242,230 +192,93 @@ jobs:
             build-for-testing 2>&1 | tee Artifacts/build.log
           echo "build finished $(date -u +%H:%M:%S)"
 
-          # Each shard runs from the shared xctestrun with its own DerivedData:
-          # a shared -derivedDataPath serializes the test session, and on the
-          # 3-core runner only one shard ever acquired it (CI run 47937487369).
-          XCTESTRUN="$(find DerivedData/CI/Build/Products -maxdepth 1 -name '*.xctestrun' -print -quit)"
-          [[ -n "$XCTESTRUN" ]] || {
-            echo "No .xctestrun found in DerivedData/CI/Build/Products" >&2
-            exit 1
-          }
-          echo "Shared xctestrun: $XCTESTRUN"
-
-          # Boots start only after the build: in CI run 47929769404 concurrent
-          # bootstatus processes starved the 3-core runner and stalled the compile.
-          boot_pids=()
-          for i in "${!SHARDS[@]}"; do
-            shard="${SHARDS[$i]%% *}"
-            xcrun simctl bootstatus "${udids[$i]}" -b > "Artifacts/$shard-boot.log" 2>&1 &
-            boot_pids+=($!)
-          done
-
-          for i in "${!boot_pids[@]}"; do
-            shard="${SHARDS[$i]%% *}"
-            if ! wait "${boot_pids[$i]}"; then
-              echo "Simulator boot failed for shard $shard; see Artifacts/$shard-boot.log" >&2
-              exit 1
-            fi
-          done
-          echo "boots finished $(date -u +%H:%M:%S)"
-
-          test_pids=()
-          for i in "${!SHARDS[@]}"; do
-            spec="${SHARDS[$i]}"
-            shard="${spec%% *}"
-            read -r -a selection <<< "${spec#* }"
-            run_shard "$shard" "${udids[$i]}" "${selection[@]}" &
-            test_pids+=($!)
-          done
-
-          failed_shards=()
-          for i in "${!test_pids[@]}"; do
-            shard="${SHARDS[$i]%% *}"
-            if ! wait "${test_pids[$i]}"; then
-              echo "Shard $shard failed" >&2
-              failed_shards+=("$shard")
-            fi
-          done
-          if [[ "${#failed_shards[@]}" -gt 0 ]]; then
-            echo "Failed shards: ${failed_shards[*]}" >&2
+          if ! wait "$BOOT_PID"; then
+            echo "Simulator boot failed; see Artifacts/simulator-boot.log" >&2
             exit 1
           fi
+          echo "boots finished $(date -u +%H:%M:%S)"
 
-      - name: Save test results and simulator logs
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: testflight-app-tests-${{ github.run_id }}-${{ github.run_attempt }}
-          path: |
-            Artifacts/*.xcresult
-            Artifacts/*.log
-            Artifacts/simulators.json
-            Artifacts/simulators.txt
-          if-no-files-found: ignore
-          retention-days: 7
+          case "$SHARD" in
+            app-timers)
+              selection=(
+                -only-testing:MalyshUITests/MalyshUITests/testBreastAndSleepTimersSurviveRestart
+                -only-testing:MalyshUITests/MalyshUITests/testDiaperPersistsCanBeEditedAndDeleted
+                -only-testing:MalyshUITests/MalyshUITests/testRedundantProfileCleanupRequiresConfirmationAndPreservesFamily
+                -only-testing:MalyshUITests/MalyshUITests/testCloudModeChangesInSettingsWithoutClosingDiary
+                -only-testing:MalyshUITests/MalyshUITests/testFirstLaunchCanReturnFromFamilyAndCreateBeforeBirthOffline
+              )
+              ;;
+            app-rest)
+              selection=(
+                -only-testing:MalyshTests
+                -only-testing:MalyshUITests/MalyshUITests/testFeedingReminderSettingsPersistAndShowNextReminder
+                -only-testing:MalyshUITests/MalyshUITests/testCareObservationsOptInInspectAndHide
+                -only-testing:MalyshUITests/MalyshUITests/testDiaryResetRequiresConfirmationAndStaysEmptyAfterRelaunch
+                -only-testing:MalyshUITests/MalyshUITests/testFeedingReminderSettingsOfferSystemSettingsWhenDenied
+                -only-testing:MalyshUITests/MalyshUITests/testFirstLaunchSavesConfirmedBirthdayAndOffersExistingProfile
+              )
+              ;;
+            live-activity)
+              selection=(-only-testing:MalyshUITests/LiveActivityUITests)
+              ;;
+            profile-photos)
+              selection=(-only-testing:MalyshUITests/ProfileUITests -only-testing:MalyshUITests/PhotoGalleryUITests)
+              ;;
+            widget-system)
+              selection=(-only-testing:MalyshUITests/WidgetSystemUITests)
+              ;;
+            *) exit 1 ;;
+          esac
 
-  system-tests:
-    name: System tests on iPhone 18 Pro (sharded)
-    needs: [source, schema]
-    runs-on: xcode-27
-    timeout-minutes: 25
-    env:
-      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
-    steps:
-      - name: Check out verified source
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ needs.source.outputs.commit }}
-          persist-credentials: false
-
-      - name: Build once and run system test shards
-        timeout-minutes: 20
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p Artifacts
-          xcodebuild -version
-          sysctl -n hw.ncpu hw.memsize
-          xcrun simctl list devices available -j > Artifacts/simulators.json
-          BASE="$(python3 Scripts/simulator-id.py --ci < Artifacts/simulators.json)"
-          echo "Base simulator: $BASE"
-
-          # One line per shard: "<name> <xcodebuild selection arguments>"
-          SHARDS=(
-            "profile-photos -only-testing:MalyshUITests/ProfileUITests -only-testing:MalyshUITests/PhotoGalleryUITests"
-            "widget-diaper -only-testing:MalyshUITests/WidgetSystemUITests/testColdDiaperControlsPersistWetAndStoolWithoutOpeningApp"
-            "widget-sleep -only-testing:MalyshUITests/WidgetSystemUITests/testColdSleepControlsPersistOneTimerAndAgreeWithLiveActivity"
+          xcode_args=(
+            -workspace Malysh.xcworkspace
+            -scheme Malysh
+            -destination "platform=iOS Simulator,id=$SIMULATOR_ID"
+            -derivedDataPath DerivedData/CI
+            CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=-
+            ARCHS=arm64
+            -parallel-testing-enabled NO
+            -test-timeouts-enabled YES
+            -default-test-execution-time-allowance 240
+            -maximum-test-execution-time-allowance 300
           )
 
-          # Repeats a failed method set for one shard, mirroring the pre-shard workflow:
-          # test failures (exit 65) are retried on the shard's own simulator and the
-          # retry must pass exactly the requested methods.
-          run_shard() {
-            local shard="$1" udid="$2"
-            shift 2
-            trap 'echo "shard $shard finished $(date -u +%H:%M:%S)"' EXIT
-            local args=(
-              -xctestrun "$XCTESTRUN"
-              -destination "platform=iOS Simulator,id=$udid"
-              -derivedDataPath "DerivedData/CI-$shard"
-              CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=-
-              ARCHS=arm64
-              -parallel-testing-enabled NO
-              -test-timeouts-enabled YES
-              -default-test-execution-time-allowance 240
-              -maximum-test-execution-time-allowance 300
-            )
-            echo "shard $shard started $(date -u +%H:%M:%S)"
-            if xcodebuild "${args[@]}" -resultBundlePath "Artifacts/$shard.xcresult" "$@" test-without-building 2>&1 | tee "Artifacts/$shard.log"; then
-              return 0
-            else
-              statuses=("${PIPESTATUS[@]}")
-            fi
-            [[ "${statuses[0]}" == 65 && "${statuses[1]}" == 0 ]] || return 1
-
-            local failed
-            failed="$(python3 Scripts/testflight-test-results.py "Artifacts/$shard.xcresult")"
-            local retry_ids=() retry_selection=()
-            while IFS= read -r identifier; do
-              retry_ids+=("$identifier")
-              retry_selection+=("-only-testing:$identifier")
-            done <<< "$failed"
-            printf 'Retrying failed test: %s\n' "${retry_ids[@]}"
-            xcodebuild "${args[@]}" -resultBundlePath "Artifacts/$shard-retry.xcresult" \
-              "${retry_selection[@]}" test-without-building 2>&1 | tee "Artifacts/$shard-retry.log"
-            python3 Scripts/testflight-test-results.py "Artifacts/$shard-retry.xcresult" --verify "${retry_ids[@]}"
-          }
-
-          udids=()
-          for spec in "${SHARDS[@]}"; do
-            shard="${spec%% *}"
-            udid="$(xcrun simctl clone "$BASE" "Malysh CI $shard")"
-            [[ "$udid" =~ ^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$ ]] || {
-              echo "simctl clone returned an invalid UDID for shard $shard: $udid" >&2
-              exit 1
-            }
-            udids+=("$udid")
-            echo "Cloned $BASE for shard $shard as $udid"
-          done
-          xcrun simctl list devices > Artifacts/simulators.txt
-
-          xcodebuild -workspace Malysh.xcworkspace -scheme Malysh \
-            -destination "generic/platform=iOS Simulator" \
-            -derivedDataPath DerivedData/CI \
-            CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- \
-            ONLY_ACTIVE_ARCH=YES \
-            ARCHS=arm64 \
-            COMPILER_INDEX_STORE_ENABLE=NO \
-            build-for-testing 2>&1 | tee Artifacts/build.log
-          echo "build finished $(date -u +%H:%M:%S)"
-
-          # Each shard runs from the shared xctestrun with its own DerivedData:
-          # a shared -derivedDataPath serializes the test session, and on the
-          # 3-core runner only one shard ever acquired it (CI run 47937487369).
-          XCTESTRUN="$(find DerivedData/CI/Build/Products -maxdepth 1 -name '*.xctestrun' -print -quit)"
-          [[ -n "$XCTESTRUN" ]] || {
-            echo "No .xctestrun found in DerivedData/CI/Build/Products" >&2
-            exit 1
-          }
-          echo "Shared xctestrun: $XCTESTRUN"
-
-          # Boots start only after the build: in CI run 47929769404 concurrent
-          # bootstatus processes starved the 3-core runner and stalled the compile.
-          boot_pids=()
-          for i in "${!SHARDS[@]}"; do
-            shard="${SHARDS[$i]%% *}"
-            xcrun simctl bootstatus "${udids[$i]}" -b > "Artifacts/$shard-boot.log" 2>&1 &
-            boot_pids+=($!)
-          done
-
-          for i in "${!boot_pids[@]}"; do
-            shard="${SHARDS[$i]%% *}"
-            if ! wait "${boot_pids[$i]}"; then
-              echo "Simulator boot failed for shard $shard; see Artifacts/$shard-boot.log" >&2
-              exit 1
-            fi
-          done
-          echo "boots finished $(date -u +%H:%M:%S)"
-
-          test_pids=()
-          for i in "${!SHARDS[@]}"; do
-            spec="${SHARDS[$i]}"
-            shard="${spec%% *}"
-            read -r -a selection <<< "${spec#* }"
-            run_shard "$shard" "${udids[$i]}" "${selection[@]}" &
-            test_pids+=($!)
-          done
-
-          failed_shards=()
-          for i in "${!test_pids[@]}"; do
-            shard="${SHARDS[$i]%% *}"
-            if ! wait "${test_pids[$i]}"; then
-              echo "Shard $shard failed" >&2
-              failed_shards+=("$shard")
-            fi
-          done
-          if [[ "${#failed_shards[@]}" -gt 0 ]]; then
-            echo "Failed shards: ${failed_shards[*]}" >&2
-            exit 1
+          trap 'echo "shard finished $(date -u +%H:%M:%S)"' EXIT
+          if xcodebuild "${xcode_args[@]}" -resultBundlePath Artifacts/Tests.xcresult \
+            "${selection[@]}" test-without-building 2>&1 | tee Artifacts/tests.log; then
+            exit 0
+          else
+            statuses=("${PIPESTATUS[@]}")
           fi
+          [[ "${statuses[0]}" == 65 && "${statuses[1]}" == 0 ]] || exit 1
+
+          failed=$(python3 Scripts/testflight-test-results.py Artifacts/Tests.xcresult)
+          retry_ids=()
+          retry_selection=()
+          while IFS= read -r identifier; do
+            retry_ids+=("$identifier")
+            retry_selection+=("-only-testing:$identifier")
+          done <<< "$failed"
+          printf 'Retrying failed test: %s\n' "${retry_ids[@]}"
+          xcodebuild "${xcode_args[@]}" -resultBundlePath Artifacts/Retry.xcresult \
+            "${retry_selection[@]}" test-without-building 2>&1 | tee Artifacts/retry.log
+          python3 Scripts/testflight-test-results.py Artifacts/Retry.xcresult --verify "${retry_ids[@]}"
 
       - name: Save test results and simulator logs
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: testflight-system-tests-${{ github.run_id }}-${{ github.run_attempt }}
+          name: testflight-tests-${{ matrix.shard }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             Artifacts/*.xcresult
             Artifacts/*.log
             Artifacts/simulators.json
-            Artifacts/simulators.txt
           if-no-files-found: ignore
           retention-days: 7
 
   release:
     name: Sign, upload and verify TestFlight
-    needs: [source, schema, app-tests, system-tests]
+    needs: [source, schema, test]
     if: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') }}
     runs-on: xcode-27
     timeout-minutes: 35
