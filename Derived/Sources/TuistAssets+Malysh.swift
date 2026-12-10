@@ -31,22 +31,32 @@ import SwiftUI
 // MARK: - Asset Catalogs
 
 public enum MalyshAsset: Sendable {
+  public enum Assets {
   public static let accentColor = MalyshColors(name: "AccentColor")
-  public static let activityBrandMark = MalyshImages(name: "ActivityBrandMark")
-  public static let activityFeeding = MalyshColors(name: "ActivityFeeding")
-  public static let activityFeedingLockScreen = MalyshColors(name: "ActivityFeedingLockScreen")
-  public static let babyBear = MalyshImages(name: "BabyBear")
-  public static let brandMark = MalyshImages(name: "BrandMark")
-  public static let diaper = MalyshColors(name: "Diaper")
-  public static let feeding = MalyshColors(name: "Feeding")
-  public static let feedingReminderSnooze = MalyshImages(name: "FeedingReminderSnooze")
-  public static let onAccent = MalyshColors(name: "OnAccent")
-  public static let sharingThumbnail = MalyshImages(name: "SharingThumbnail")
-  public static let sleep = MalyshColors(name: "Sleep")
-  public static let widgetDiaperArt = MalyshImages(name: "WidgetDiaperArt")
-  public static let widgetFeedingArt = MalyshImages(name: "WidgetFeedingArt")
-  public static let widgetSleepArt = MalyshImages(name: "WidgetSleepArt")
-  public static let widgetStoolArt = MalyshImages(name: "WidgetStoolArt")
+    public static let activityBrandMark = MalyshImages(name: "ActivityBrandMark")
+    public static let activityFeeding = MalyshColors(name: "ActivityFeeding")
+    public static let activityFeedingLockScreen = MalyshColors(name: "ActivityFeedingLockScreen")
+    public static let babyBear = MalyshImages(name: "BabyBear")
+    public static let brandMark = MalyshImages(name: "BrandMark")
+    public static let diaper = MalyshColors(name: "Diaper")
+    public static let feeding = MalyshColors(name: "Feeding")
+    public static let feedingReminderSnooze = MalyshImages(name: "FeedingReminderSnooze")
+    public static let onAccent = MalyshColors(name: "OnAccent")
+    public static let sharingThumbnail = MalyshImages(name: "SharingThumbnail")
+    public static let sleep = MalyshColors(name: "Sleep")
+    public static let widgetDiaperArt = MalyshImages(name: "WidgetDiaperArt")
+    public static let widgetFeedingArt = MalyshImages(name: "WidgetFeedingArt")
+    public static let widgetSleepArt = MalyshImages(name: "WidgetSleepArt")
+    public static let widgetStoolArt = MalyshImages(name: "WidgetStoolArt")
+  }
+  public enum HoldingGuide {
+  public static let holdingGuideChestToChestBentLegs = MalyshImages(name: "HoldingGuide-chest-to-chest-bent-legs")
+    public static let holdingGuideCradle = MalyshImages(name: "HoldingGuide-cradle")
+    public static let holdingGuideForearm = MalyshImages(name: "HoldingGuide-forearm")
+    public static let holdingGuideHip = MalyshImages(name: "HoldingGuide-hip")
+    public static let holdingGuideOutward = MalyshImages(name: "HoldingGuide-outward")
+    public static let holdingGuideShoulder = MalyshImages(name: "HoldingGuide-shoulder")
+  }
 }
 
 // MARK: - Implementation Details
