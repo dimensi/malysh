@@ -62,6 +62,8 @@ let project = Project(name: "Malysh", settings: settings, targets: [
                 "UIApplicationSceneManifest": ["UIApplicationSupportsMultipleScenes": false],
             ]), sources: ["Sources/**", "WatchShared/**"], resources: [
                 "Resources/Assets.xcassets",
+                "Resources/HoldingGuide.xcassets",
+                "Resources/HoldingGuide/poses.json",
                 "Resources/PrivacyInfo.xcprivacy",
             ],
             entitlements: .file(path: "Resources/Malysh.entitlements"),
