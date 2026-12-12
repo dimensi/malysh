@@ -296,4 +296,68 @@ final class ProfileUITests: XCTestCase {
         XCTAssertTrue(addTime.waitUntilExists(timeout: 5))
         XCTAssertFalse(removeTime.exists)
     }
+
+    func testHoldingGuideFuturePoseDetailsDebugPoseAndSafety() {
+        let app = launch()
+        app.buttons["child.profile.open"].tap()
+        XCTAssertTrue(app.navigationBars["Малыш"].waitUntilExists(timeout: 5))
+        app.buttons["child.profile.edit"].tap()
+        app.buttons["child.editor.setBirthDate"].tap()
+        app.buttons["child.editor.save"].tap()
+        XCTAssertTrue(app.navigationBars["Малыш"].waitUntilExists(timeout: 5))
+
+        let guide = app.buttons["child.profile.holdingGuide"]
+        reveal(guide, in: app)
+        guide.tap()
+        XCTAssertTrue(app.navigationBars["Справочник"].waitUntilExists(timeout: 5))
+        XCTAssertFalse(app.staticTexts["holdingGuide.draft"].exists)
+        XCTAssertFalse(app.staticTexts.containing(NSPredicate(
+            format: "label CONTAINS[c] %@",
+            "Черновик для проверки врачом"
+        )).firstMatch.exists)
+
+        let safety = app.buttons["holdingGuide.generalSafety"]
+        XCTAssertTrue(safety.waitUntilHittable(timeout: 5))
+        safety.tap()
+        XCTAssertTrue(app.navigationBars["Безопасность"].waitUntilExists(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Лицо всегда на виду"].exists)
+        backToCatalog(app)
+
+        let sixth = app.buttons["holdingGuide.pose.chest-to-chest-bent-legs"]
+        revealMore(sixth, in: app)
+        sixth.tap()
+        XCTAssertTrue(app.navigationBars["Животом к груди с согнутыми ногами"].waitUntilExists(timeout: 5))
+        XCTAssertTrue(app.descendants(matching: .any)["holdingGuide.image"].exists)
+        let source = app.descendants(matching: .any)["holdingGuide.source.uw-activities-at-home"]
+        revealMore(source, in: app)
+        XCTAssertTrue(source.isHittable)
+        XCTAssertTrue(app.descendants(matching: .any)["holdingGuide.disclaimer"].exists)
+        XCTAssertFalse(app.staticTexts.containing(NSPredicate(
+            format: "label CONTAINS[c] %@",
+            "Черновик для проверки врачом"
+        )).firstMatch.exists)
+        backToCatalog(app)
+
+        let futurePose = app.buttons["holdingGuide.pose.hip"]
+        revealMore(futurePose, in: app)
+        XCTAssertTrue(app.staticTexts["На будущее"].exists)
+        futurePose.tap()
+        XCTAssertTrue(app.navigationBars["На бедре"].waitUntilExists(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Ориентир — около 9 месяцев"].exists)
+        backToCatalog(app)
+    }
+
+    private func backToCatalog(_ app: XCUIApplication) {
+        let back = app.buttons["BackButton"].firstMatch
+        XCTAssertTrue(back.waitUntilHittable(timeout: 5), app.debugDescription)
+        back.tap()
+        XCTAssertTrue(app.navigationBars["Справочник"].waitUntilExists(timeout: 5))
+    }
+
+    private func revealMore(_ element: XCUIElement, in app: XCUIApplication, swipes: Int = 14) {
+        for _ in 0 ..< swipes where !element.isHittable {
+            app.swipeUp()
+        }
+        XCTAssertTrue(element.isHittable)
+    }
 }

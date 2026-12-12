@@ -1,8 +1,9 @@
 import SwiftUI
 
 struct ChildProfileView: View {
-    private enum Destination: Hashable {
-        case edit, history(MeasurementType), photos, report(UUID, generation: UUID)
+    enum Destination: Hashable {
+        case edit, history(MeasurementType), photos, report(UUID, generation: UUID), holdingGuide,
+             holdingGuideSafety, holdingGuidePose(String)
     }
 
     @Bindable var store: AppStore
@@ -44,6 +45,52 @@ struct ChildProfileView: View {
             PhotoGalleryView(store: store, isPresenting: $albumPresentationBusy, onDismiss: onAlbumDismiss)
         case let .report(id, generation):
             DiaryPDFReportView(store: store, diaryID: id, generation: generation)
+        case .holdingGuide:
+            if isHoldingGuideEntryVisible, let baby = store.baby {
+                HoldingGuideCatalogView(baby: baby)
+            } else {
+                HoldingGuideRouteUnavailableView()
+            }
+        case .holdingGuideSafety:
+            if isHoldingGuideEntryVisible {
+                holdingGuideSafetyDestination
+            } else {
+                HoldingGuideRouteUnavailableView()
+            }
+        case let .holdingGuidePose(id):
+            holdingGuidePoseDestination(id: id)
+        }
+    }
+
+    private var isHoldingGuideEntryVisible: Bool {
+        HoldingGuidePresentation.isEntryVisible(
+            HoldingGuideCatalogLoader.bundled,
+            isDebugBuild: HoldingGuideBuild.isDebugBuild
+        )
+    }
+
+    @ViewBuilder
+    private var holdingGuideSafetyDestination: some View {
+        switch HoldingGuideCatalogLoader.bundled {
+        case let .loaded(catalog):
+            HoldingGuideSafetyView(catalog: catalog)
+        case let .unavailable(error):
+            HoldingGuideUnavailableView(error: error)
+        }
+    }
+
+    @ViewBuilder
+    private func holdingGuidePoseDestination(id: String) -> some View {
+        if case let .loaded(catalog) = HoldingGuideCatalogLoader.bundled,
+           let pose = HoldingGuidePresentation.pose(
+               id: id,
+               in: catalog,
+               isDebugBuild: HoldingGuideBuild.isDebugBuild
+           )
+        {
+            HoldingGuideDetailView(catalog: catalog, pose: pose)
+        } else {
+            HoldingGuideRouteUnavailableView()
         }
     }
 
@@ -77,6 +124,7 @@ struct ChildProfileView: View {
                             Divider()
                             reportLink(babyID: baby.id)
                         }
+                        holdingGuideSection()
                     }
                     .padding(AppDesign.Spacing.contentInset)
                 }
@@ -109,6 +157,39 @@ struct ChildProfileView: View {
         .buttonStyle(.plain)
         .accessibilityIdentifier("child.profile.report")
         .disabled(store.cloudSwitchInProgress || store.diaryRemovalInProgress)
+    }
+
+    @ViewBuilder
+    private func holdingGuideSection() -> some View {
+        if isHoldingGuideEntryVisible {
+            VStack(alignment: .leading, spacing: AppDesign.Spacing.row) {
+                Text("Справочник")
+                    .font(.title3.bold())
+                    .accessibilityAddTraits(.isHeader)
+                NavigationLink(value: Destination.holdingGuide) {
+                    HStack(spacing: AppDesign.Spacing.row) {
+                        Image(systemName: "book.closed")
+                            .foregroundStyle(.secondary)
+                            .accessibilityHidden(true)
+                        VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
+                            Text("Как держать малыша").font(AppDesign.Typography.itemTitle)
+                            Text("Позы ношения на руках")
+                                .font(AppDesign.Typography.detail)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer(minLength: 0)
+                        Image(systemName: "chevron.right").font(.footnote).foregroundStyle(.secondary)
+                            .accessibilityHidden(true)
+                    }
+                    .frame(minHeight: AppDesign.Metrics.minimumTouch)
+                    .foregroundStyle(AppDesign.Palette.primaryText)
+                    .diaryCard(color: AppDesign.Palette.cardBackground, inset: AppDesign.Spacing.row)
+                    .contentShape(RoundedRectangle(cornerRadius: AppDesign.Radius.card))
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("child.profile.holdingGuide")
+            }
+        }
     }
 
     private func header(_ baby: Baby) -> some View {

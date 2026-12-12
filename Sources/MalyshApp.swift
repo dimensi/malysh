@@ -12,6 +12,10 @@ struct MalyshApp: App {
     @State private var store = CareActivityRuntime.shared.store
     @Environment(\.scenePhase) private var scenePhase
 
+    init() {
+        _ = HoldingGuideCatalogLoader.bundled
+    }
+
     var body: some Scene {
         WindowGroup {
             configuredContent
