@@ -1093,7 +1093,9 @@ final class AppStore {
                     pendingPartnerEventsByID.removeValue(forKey: id)
                     // The durable cache follows the in-memory drop, or a restart
                     // would reload the superseded row as a read-only pending entry.
-                    PartnerPendingEventStore.remove(eventID: id)
+                    // The event id is unique, so a tombstone also rejects a late
+                    // relay `created` replayed after the canonical import.
+                    PartnerPendingEventStore.confirmDeleted(eventID: id)
                 }
                 effective = canonical
                 isOverlay = false
@@ -1219,12 +1221,11 @@ final class AppStore {
         pendingPartnerNotifications.removeAll()
         partnerEventNotifier.publish(partnerChanges)
         publishPartnerPushRegistration()
-        // A pending partner card is already delivered by its push: the app must
-        // not request a second local Live Activity for the same event.
-        let reconciled = pendingPartnerEventIDs.isEmpty
-            ? Array(eventsByID.values)
-            : eventsByID.values.filter { !pendingPartnerEventIDs.contains($0.id) }
-        activityCoordinator?.reconcile(events: reconciled, babies: visibleBabies,
+        // A pending partner event is already delivered by its relay card or alert:
+        // its desired state still updates and finishes a remote card, while the
+        // suppressed local start keeps the app from requesting a second card.
+        activityCoordinator?.setPendingPartnerEvents(pendingPartnerEventIDs)
+        activityCoordinator?.reconcile(events: Array(eventsByID.values), babies: visibleBabies,
                                        allowStart: allowsActivityStart())
         refreshWidgetSnapshot()
         let target = feedingReminders.target(babyID: selectedID, events: events)

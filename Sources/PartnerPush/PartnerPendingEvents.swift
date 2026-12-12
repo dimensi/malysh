@@ -123,10 +123,14 @@ enum PartnerPendingEventStore {
             .appendingPathComponent("PartnerPendingEvents", isDirectory: true)
     }
 
-    static func upsert(_ event: PartnerPendingEvent, directory: URL? = appGroupDirectory) {
+    /// Returns true only when the event was written; a tombstoned id, an
+    /// older/equal revision rejected by `shouldReplace` and a write failure
+    /// (or a missing container) leave the cache untouched and return false.
+    @discardableResult
+    static func upsert(_ event: PartnerPendingEvent, directory: URL? = appGroupDirectory) -> Bool {
         // A confirmed canonical deletion outlives the push: no replayed or
         // delayed push may resurrect the cached row.
-        guard let directory, !isTombstoned(event.eventID, in: directory) else { return }
+        guard let directory, !isTombstoned(event.eventID, in: directory) else { return false }
         let url = directory.appendingPathComponent(fileName(eventID: event.eventID))
         // A delayed or replayed push must not roll the cached state back: only a
         // strictly newer revision (or a terminal timer at the same revision)
@@ -135,7 +139,7 @@ enum PartnerPendingEventStore {
            let existing = try? JSONDecoder().decode(PartnerPendingEvent.self, from: data),
            !shouldReplace(existing: existing, with: event)
         {
-            return
+            return false
         }
         var stored = event
         stored.receivedAt = Date()
@@ -147,7 +151,9 @@ enum PartnerPendingEventStore {
                 .write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
         } catch {
             // A missing cached event only delays it until the import.
+            return false
         }
+        return true
     }
 
     /// The relay's `occurredAt` orders revisions of the same event: a strictly

@@ -143,6 +143,47 @@ final class CareActivityCoordinatorTests: XCTestCase {
         XCTAssertEqual(backend.requests, 0)
     }
 
+    // PR: a pending-ended overlay finishes a remote card the coordinator already
+    // knows instead of dismissing it, and a pending event never starts a local card.
+    func testPendingOverlayFinishesKnownRemoteCardWithoutLocalStart() async {
+        let backend = Backend()
+        let baby = Baby(name: "Личное имя")
+        var event = CareEvent(babyID: baby.id, kind: .sleep)
+        let attributes = CareActivityAttributes(eventID: event.id, babyID: baby.id, partnerPush: true)
+        backend.activities = [.init(id: "remote", attributes: attributes,
+                                    content: .init(kind: .sleep, start: event.start, babyName: "Общий дневник",
+                                                   modifiedAt: event.modifiedAt, pending: true),
+                                    status: .active)]
+        let coordinator = CareActivityCoordinator(backend: backend)
+
+        // The canonical start import makes the coordinator know the remote event.
+        coordinator.reconcile(events: [event], babies: [baby], allowStart: true)
+        await coordinator.flush()
+        XCTAssertEqual(backend.requests, 0)
+        XCTAssertEqual(backend.activities.map(\.id), ["remote"])
+
+        // The end arrives as a pending overlay: the card is finished for its final
+        // 30 seconds instead of being dismissed as an unknown leftover.
+        event.finish(at: event.start.addingTimeInterval(600))
+        coordinator.setPendingPartnerEvents([event.id])
+        coordinator.reconcile(events: [event], babies: [baby], allowStart: true)
+        await coordinator.flush()
+        XCTAssertEqual(backend.requests, 0)
+        XCTAssertEqual(backend.endings, [])
+        XCTAssertEqual(backend.finishes.map(\.id), ["remote"])
+        XCTAssertEqual(backend.finishes.first?.dismissalDate, event.end?.addingTimeInterval(30))
+        XCTAssertEqual(backend.activities.first?.content.end, event.end)
+        XCTAssertEqual(backend.activities.first?.content.pending, false)
+
+        // A pending timer without any remote card must not start a local one.
+        let pending = CareEvent(babyID: baby.id, kind: .sleep, start: Date())
+        coordinator.setPendingPartnerEvents([pending.id])
+        coordinator.reconcile(events: [pending], babies: [baby], allowStart: true)
+        await coordinator.flush()
+        XCTAssertEqual(backend.requests, 0)
+        XCTAssertFalse(backend.activities.contains { $0.attributes.eventID == pending.id })
+    }
+
     func testRestoresRunningEventsAcrossAllDiariesAndIgnoresPointEvents() async {
         let backend = Backend()
         let coordinator = CareActivityCoordinator(backend: backend)

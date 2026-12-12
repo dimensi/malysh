@@ -323,11 +323,19 @@ final class PartnerPushTests: XCTestCase {
         let activeSameRevision = pending(end: nil, occurredAt: start)
         XCTAssertFalse(PartnerPendingEventStore.shouldReplace(existing: created, with: activeSameRevision))
         XCTAssertFalse(PartnerPendingEventStore.shouldReplace(existing: ended, with: endedSameRevision))
+
+        // The store reports the same verdict, so a marker written only on an
+        // accepted upsert never follows a stale push back to the active state.
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        XCTAssertTrue(PartnerPendingEventStore.upsert(ended, directory: directory))
+        XCTAssertFalse(PartnerPendingEventStore.upsert(created, directory: directory))
+        XCTAssertEqual(PartnerPendingEventStore.all(directory: directory).first?.end, end)
     }
 
-    // PR: a pending entry superseded by the canonical import drops its body
-    // without a tombstone, while a confirmed canonical deletion keeps a restart
-    // or a replayed push from resurrecting the row until the tombstone expires.
+    // PR: body-only removal keeps the id cacheable, while a tombstone blocks a
+    // restart or a replayed push from resurrecting the row until it expires;
+    // the upsert result tells the caller which of the two happened.
     func testPendingPushCacheTombstoneBlocksResurrectUntilExpiry() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -335,17 +343,17 @@ final class PartnerPushTests: XCTestCase {
         let event = PartnerPendingEvent(eventID: eventID, diaryID: UUID(), kind: "sleep",
                                         start: 1_767_000_000_000, occurredAt: 1_767_000_000_000)
 
-        // Superseded by the import: body-only removal, a replayed push re-caches.
-        PartnerPendingEventStore.upsert(event, directory: directory)
+        // Body-only removal: the id stays cacheable, a replayed push re-caches.
+        XCTAssertTrue(PartnerPendingEventStore.upsert(event, directory: directory))
         XCTAssertEqual(PartnerPendingEventStore.all(directory: directory).map(\.eventID), [eventID])
         PartnerPendingEventStore.remove(eventID: eventID, directory: directory)
-        PartnerPendingEventStore.upsert(event, directory: directory)
+        XCTAssertTrue(PartnerPendingEventStore.upsert(event, directory: directory))
         XCTAssertEqual(PartnerPendingEventStore.all(directory: directory).map(\.eventID), [eventID])
 
         // Confirmed deletion: the body is gone and no replayed push returns it.
         PartnerPendingEventStore.confirmDeleted(eventID: eventID, directory: directory)
         XCTAssertTrue(PartnerPendingEventStore.all(directory: directory).isEmpty)
-        PartnerPendingEventStore.upsert(event, directory: directory)
+        XCTAssertFalse(PartnerPendingEventStore.upsert(event, directory: directory))
         XCTAssertTrue(PartnerPendingEventStore.all(directory: directory).isEmpty)
 
         // The tombstone expires with the retention window, restoring caching.
@@ -356,7 +364,7 @@ final class PartnerPushTests: XCTestCase {
             ofItemAtPath: tombstone.path
         )
         _ = PartnerPendingEventStore.all(directory: directory)
-        PartnerPendingEventStore.upsert(event, directory: directory)
+        XCTAssertTrue(PartnerPendingEventStore.upsert(event, directory: directory))
         XCTAssertEqual(PartnerPendingEventStore.all(directory: directory).map(\.eventID), [eventID])
     }
 

@@ -7,6 +7,9 @@ protocol CareActivityCoordinating: AnyObject {
     func dismissRemoteActivity(id: String)
     func flush() async
     func hasActivePartnerTimer(babyID: UUID, kind: EventKind) -> Bool
+    /// Partner events delivered by push before their import: the desired state
+    /// still drives remote cards, but a local card is never started for them.
+    func setPendingPartnerEvents(_ ids: Set<UUID>)
 }
 
 extension CareActivityCoordinating {
@@ -15,6 +18,8 @@ extension CareActivityCoordinating {
     func hasActivePartnerTimer(babyID _: UUID, kind _: EventKind) -> Bool {
         false
     }
+
+    func setPendingPartnerEvents(_: Set<UUID>) {}
 }
 
 struct CareActivityInstance {
@@ -78,6 +83,9 @@ final class CareActivityCoordinator: CareActivityCoordinating {
     private var remoteFinishedEvents: Set<UUID> = []
     private var remoteDismissals: Set<String> = []
     private var pendingFinalContent: [String: CareActivityAttributes.ContentState] = [:]
+    /// Partner events not yet imported: their desired state updates and finishes
+    /// remote cards, but never starts a local one.
+    private var pendingPartnerEventIDs: Set<UUID> = []
     private var allowStart = false
     private var revision = 0
     private var worker: Task<Void, Never>?
@@ -117,6 +125,10 @@ final class CareActivityCoordinator: CareActivityCoordinating {
         if remoteDismissals.insert(id).inserted {
             schedule()
         }
+    }
+
+    func setPendingPartnerEvents(_ ids: Set<UUID>) {
+        pendingPartnerEventIDs = ids
     }
 
     /// A partner card from ActivityKit is visible before the CloudKit import writes
@@ -231,6 +243,9 @@ final class CareActivityCoordinator: CareActivityCoordinating {
         desired[eventID]?.content.end == nil && !active.contains(eventID)
             && !hasRemoteEnd(eventID)
             && !backend.dismissedEventIDs.contains(eventID) && !attempted.contains(eventID)
+            // A pending partner event is delivered by its relay card or alert:
+            // the app must not start a second local Live Activity for it.
+            && !pendingPartnerEventIDs.contains(eventID)
     }
 
     private func obsoleteInstance(in instances: [CareActivityInstance]) -> CareActivityInstance? {
@@ -416,34 +431,40 @@ final class SystemCareActivityBackend: CareActivityBackend {
             let active = instance.content.end == nil && instance.content.deleted != true
             if partnerCardActive[eventID] != active {
                 partnerCardActive[eventID] = active
-                if active {
-                    PartnerPushDelivery.rememberPartnerTimer(diaryID: instance.attributes.babyID, eventID: eventID,
-                                                             kind: instance.content.kind.rawValue)
-                } else {
+                if !active {
                     PartnerPushDelivery.forgetPartnerTimer(eventID: eventID)
                 }
             }
-            mirrorPartnerPendingEvent(instance, eventID: eventID)
+            // The marker follows the accepted pending state: a stale card snapshot
+            // the cache rejected must not re-block local starts.
+            let acceptedPending = mirrorPartnerPendingEvent(instance, eventID: eventID)
+            if active, acceptedPending {
+                PartnerPushDelivery.rememberPartnerTimer(diaryID: instance.attributes.babyID, eventID: eventID,
+                                                         kind: instance.content.kind.rawValue)
+            }
         }
     }
 
     /// A deleted card removes the mirrored pending event; a changed card state
     /// rewrites it. Only a real boundary transition records its delivery marker;
     /// edits within the same state stay silent so the import keeps its regular
-    /// notification path.
-    private func mirrorPartnerPendingEvent(_ instance: CareActivityInstance, eventID: UUID) {
+    /// notification path. Returns true only when an active card state was written
+    /// into the pending cache.
+    private func mirrorPartnerPendingEvent(_ instance: CareActivityInstance, eventID: UUID) -> Bool {
         if instance.content.deleted == true {
-            guard partnerCardMirrors.removeValue(forKey: eventID) != nil else { return }
-            PartnerPendingEventStore.remove(eventID: eventID)
+            guard partnerCardMirrors.removeValue(forKey: eventID) != nil else { return false }
+            // A deleted card is a terminal deletion: the tombstone keeps a late
+            // push or card snapshot from resurrecting the event.
+            PartnerPendingEventStore.confirmDeleted(eventID: eventID)
             PartnerPushDelivery.record(PartnerPushDelivery.identifier(eventID: eventID, transition: "ended"))
-            return
+            return false
         }
 
         let mirror = mirroredPendingEvent(instance)
         let previous = partnerCardMirrors[eventID]
-        guard previous != mirror else { return }
+        guard previous != mirror else { return false }
         partnerCardMirrors[eventID] = mirror
-        PartnerPendingEventStore.upsert(PartnerPendingEvent.from(mirror))
+        let accepted = PartnerPendingEventStore.upsert(PartnerPendingEvent.from(mirror))
         let transition: String? = if let previous {
             switch (previous.end == nil, mirror.end == nil) {
             case (true, false): "ended"
@@ -456,6 +477,7 @@ final class SystemCareActivityBackend: CareActivityBackend {
         if let transition {
             PartnerPushDelivery.record(PartnerPushDelivery.identifier(eventID: eventID, transition: transition))
         }
+        return accepted && mirror.end == nil
     }
 
     /// The card's authoritative fields as a domain event for the pending cache.

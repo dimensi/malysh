@@ -14,20 +14,22 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
         }
         // The event may still be unimported: cache the pushed state in the app group
         // so the app can show it before CloudKit writes the row.
+        var pendingAccepted = false
         if let pending = PartnerPendingEvent.fromPush(request.content.userInfo) {
             if pending.deleted == true {
                 // A confirmed deletion tombstones the id so a replayed push
                 // cannot resurrect the cached row.
                 PartnerPendingEventStore.confirmDeleted(eventID: pending.eventID)
             } else {
-                PartnerPendingEventStore.upsert(pending)
+                pendingAccepted = PartnerPendingEventStore.upsert(pending)
             }
         }
         // The partner timer may still be unimported: the marker blocks a duplicate local
-        // start, and the ended push removes it.
+        // start, and the ended push removes it. A created push the cache rejected as
+        // stale or terminal must not recreate the marker after an end.
         if payload.transition == "ended" {
             PartnerPushDelivery.forgetPartnerTimer(eventID: payload.eventID)
-        } else if let kind = payload.kind, kind == "sleep" || kind == "breast" {
+        } else if pendingAccepted, let kind = payload.kind, kind == "sleep" || kind == "breast" {
             PartnerPushDelivery.rememberPartnerTimer(diaryID: payload.diaryID, eventID: payload.eventID, kind: kind)
         }
         let content = redactedContent(request.content)
