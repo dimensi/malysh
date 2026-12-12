@@ -1,263 +1,255 @@
 import SwiftUI
-import UIKit
 import WidgetKit
 
 struct CurrentCareWidget: View {
-    private enum Category { case sleep, feeding }
+    let scene: WidgetScene
 
-    private struct Status {
-        let title: LocalizedStringKey
-        let symbol: String
-        var value: Text?
-        var detail: Text?
-        var side: LocalizedStringKey?
-
-        var accessibilityValue: Text {
-            if let value, let detail {
-                return Text("\(value), \(detail)")
-            }
-            return value ?? detail ?? Text(verbatim: "")
-        }
-    }
-
-    let entry: DiaryWidgetEntry
-    let summary: WidgetSummary
-    let snapshot: WidgetSnapshot
-    let age: String?
-
-    @Environment(\.calendar) private var calendar
-    @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.widgetRenderingMode) private var renderingMode
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @ScaledMetric(relativeTo: .title2) private var valueSize = 26.0
 
-    private var compact: Bool {
-        typeSize >= .xxLarge
+    private var showsArt: Bool {
+        typeSize < .xLarge
     }
 
-    private var stacked: Bool {
-        typeSize >= .accessibility3
-    }
-
-    private var activeSleep: WidgetActiveEvent? {
-        summary.activeEvents.first { $0.kind == .sleep }
-    }
-
-    private var activeFeeding: WidgetActiveEvent? {
-        summary.activeEvents.first { $0.kind == .breast }
-    }
-
-    private var emphasizesSleep: Bool {
-        guard activeFeeding == nil, activeSleep != nil || summary.lastSleep != nil,
-              let next = snapshot.nextFeedingAt else { return false }
-        return next.timeIntervalSince(entry.date) > 90 * 60
-    }
-
-    private var emphasizesFeeding: Bool {
-        if activeFeeding != nil {
-            return activeSleep == nil
-        }
-        guard let next = snapshot.nextFeedingAt else { return false }
-        return next.timeIntervalSince(entry.date) <= 30 * 60
+    private var showsClouds: Bool {
+        showsArt && renderingMode == .fullColor
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
-            if !stacked {
-                WidgetDiaryHeader(snapshot: snapshot, age: age)
+        GeometryReader { geometry in
+            let size = geometry.size
+            ZStack {
+                if showsArt {
+                    landscape(size)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+                if typeSize.isAccessibilitySize {
+                    VStack(spacing: 0) {
+                        links(width: size.width, height: size.height / 2)
+                    }
+                } else {
+                    HStack(spacing: 0) {
+                        links(width: size.width / 2, height: size.height)
+                    }
+                }
             }
-            let layout = stacked
-                ? AnyLayout(VStackLayout(spacing: AppDesign.Spacing.related))
-                : AnyLayout(HStackLayout(spacing: AppDesign.Spacing.group))
-            layout {
-                statusField(sleepStatus, category: .sleep)
-                statusField(feedingStatus, category: .feeding)
-            }
+            .frame(width: size.width, height: size.height)
+            .clipped()
         }
     }
 
-    private var sleepStatus: Status {
-        if let activeSleep {
-            Status(title: "Спит", symbol: "moon.fill", value: elapsed(since: activeSleep.start),
-                   detail: sinceTime(activeSleep.start))
-        } else if let lastSleep = summary.lastSleep {
-            Status(title: "Бодрствует", symbol: "sun.max.fill", value: elapsed(since: lastSleep.end),
-                   detail: sinceTime(lastSleep.end))
-        } else {
-            Status(title: "Записей о сне нет", symbol: "moon.fill")
-        }
+    @ViewBuilder private func links(width: CGFloat, height: CGFloat) -> some View {
+        statusLink(feeding, active: scene.breast, destination: .breast, tint: SceneColor.feeding)
+            .frame(width: width, height: height)
+        statusLink(sleep, active: scene.sleep, destination: .today, tint: SceneColor.sleep)
+            .frame(width: width, height: height)
     }
 
-    private var feedingStatus: Status {
-        if let activeFeeding {
-            let title: LocalizedStringKey = activeFeeding.side == .left ? "Левая грудь" : "Правая грудь"
-            let side: LocalizedStringKey = activeFeeding.side == .left ? "Л" : "П"
-            return Status(title: title, symbol: "fork.knife", value: elapsed(since: activeFeeding.start),
-                          detail: sinceTime(activeFeeding.start), side: side)
-        } else if let due = snapshot.nextFeedingAt {
-            if due > entry.date {
-                return Status(
-                    title: "До кормления", symbol: "timer",
-                    value: Text(timerInterval: entry.date ... due, countsDown: true, showsHours: true),
-                    detail: feedingTime(due)
-                )
+    private struct Status {
+        let value: Text
+        var detail: Text?
+        var isTimer = false
+        var symbol: String?
+        var side: String?
+    }
+
+    private var feeding: Status {
+        if let breast = scene.breast {
+            return Status(value: careSessionTimer(breast.start),
+                          detail: breast.side == .left ? Text("Левая грудь") : Text("Правая грудь"), isTimer: true,
+                          symbol: "heart", side: breast.side == .left ? "Л" : "П")
+        }
+        guard let last = scene.summary.lastFeeding else {
+            return Status(value: Text("Нет кормлений"))
+        }
+        if let due = scene.snapshot.nextFeedingAt, scene.summary.feedingProgress != nil {
+            if due <= scene.entry.date {
+                return Status(value: Text("Пора кормить"))
             }
-            let date = calendar.isDate(due, inSameDayAs: entry.date)
-                ? nil : Text(due, format: .dateTime.day().month(.abbreviated))
-            return Status(title: "Пора кормить", symbol: "alarm.fill",
-                          value: Text(due, format: .dateTime.hour().minute()), detail: date)
-        } else if let lastFeeding = summary.lastFeeding {
-            return Status(title: "После кормления", symbol: "fork.knife", value: elapsed(since: lastFeeding.end),
-                          detail: feedingTime(lastFeeding.end))
-        } else {
-            return Status(title: "Кормлений ещё нет", symbol: "fork.knife")
+            let roundedDue = due.addingTimeInterval(59)
+            return Status(value: Text(.dateRange(endingAt: roundedDue), format: careClockFormat),
+                          detail: Text("До кормления"), isTimer: true, symbol: "timer")
         }
+
+        return Status(value: careElapsedTimer(last.end), detail: Text("После кормления"), isTimer: true,
+                      symbol: "waterbottle")
     }
 
-    private func statusField(_ status: Status, category: Category) -> some View {
-        let active = category == .sleep ? activeSleep : activeFeeding
-        let destination: WidgetRoute.Destination = category == .sleep ? .today : .breast
-        let tint = category == .sleep ? AppDesign.Palette.sleep : AppDesign.Palette.feeding
-        let prominent = category == .sleep ? emphasizesSleep : emphasizesFeeding
-        let route = active.map { WidgetRoute(.activity, babyID: snapshot.babyID, eventID: $0.id) }
-            ?? WidgetRoute(destination, babyID: snapshot.babyID)
-        let shape = RoundedRectangle(cornerRadius: 15)
+    private var sleep: Status {
+        if let sleep = scene.sleep {
+            return Status(value: careSessionTimer(sleep.start), detail: Text("Спит"), isTimer: true, symbol: "moon")
+        }
+        if let last = scene.summary.lastSleep {
+            return Status(value: careElapsedTimer(last.end), detail: Text("Бодрствует"), isTimer: true,
+                          symbol: "sun.max")
+        }
+
+        return Status(value: Text("Сон не записан"))
+    }
+
+    private func statusLink(
+        _ status: Status,
+        active: WidgetActiveEvent?,
+        destination: WidgetRoute.Destination,
+        tint: Color
+    ) -> some View {
+        let route = active.map { WidgetRoute(.activity, babyID: scene.babyID, eventID: $0.id) }
+            ?? WidgetRoute(destination, babyID: scene.babyID)
 
         return Link(destination: route.url) {
-            let layout = stacked
-                ? AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: AppDesign.Spacing.group))
+            let layout = typeSize.isAccessibilitySize
+                ? AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 8))
                 : AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
             layout {
-                statusHeading(status)
-                    .font((compact ? Font.caption2 : .caption).weight(prominent ? .bold : .semibold))
-
-                if let value = status.value ?? (compact ? Text(verbatim: "—") : nil) {
-                    value
-                        .font((stacked ? Font.caption2 : compact ? .caption : .title2).weight(.semibold))
-                        .monospacedDigit()
-                        .lineLimit(1)
-                        .invalidatableContent()
-                        .layoutPriority(1)
+                if status.isTimer {
+                    ViewThatFits(in: .horizontal) {
+                        status.value.font(valueFont(isTimer: true)).fixedSize()
+                        status.value.font(.system(size: 20, weight: .bold, design: .rounded)).fixedSize()
+                    }
+                    .monospacedDigit()
+                    .foregroundStyle(renderingMode == .fullColor ? tint : .primary)
+                    .layoutPriority(1)
+                    .invalidatableContent()
+                } else {
+                    status.value.font(valueFont(isTimer: false))
+                        .foregroundStyle(renderingMode == .fullColor ? tint : .primary)
                 }
-                if let detail = status.detail, !compact {
+                if typeSize.isAccessibilitySize, let symbol = status.symbol, let detail = status.detail {
+                    HStack(spacing: 4) {
+                        Image(systemName: symbol)
+                        if let side = status.side {
+                            Text(verbatim: side)
+                        }
+                    }
+                    .font(.system(size: 19, weight: .semibold))
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(detail)
+                } else if let detail = status.detail {
                     detail
-                        .font(.caption2.weight(.medium))
-                        .foregroundStyle(.primary)
-                        .monospacedDigit()
-                        .lineLimit(1)
+                        .font((typeSize.isAccessibilitySize ? Font.caption2 : .footnote).weight(.medium))
+                        .foregroundStyle(renderingMode == .fullColor ? SceneColor.secondary : .primary)
                 }
             }
-            .padding(compact ? AppDesign.Spacing.related : AppDesign.Spacing.group)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: stacked ? .leading : .topLeading)
-            .background {
-                if renderingMode == .fullColor {
-                    shape.fill(tint.opacity(prominent ? 0.8 : 0.4))
-                }
-            }
-            .overlay {
-                shape.strokeBorder(.primary.opacity(prominent ? 0.23 : 0.11))
-            }
-            .contentShape(shape)
-        }
-        .accessibilityLabel(Text(status.title))
-        .accessibilityValue(status.accessibilityValue)
-        .privacySensitive()
-    }
-
-    @ViewBuilder private func statusHeading(_ status: Status) -> some View {
-        let symbol = Image(systemName: status.symbol).widgetAccentable()
-        if compact {
-            HStack(spacing: AppDesign.Spacing.related) {
-                symbol
-                if let side = status.side {
-                    Text(side)
-                }
-            }
-        } else {
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: AppDesign.Spacing.related) {
-                    symbol
-                    Text(status.title)
-                }
-                .fixedSize(horizontal: true, vertical: false)
-                Text(status.title)
-                    .lineLimit(2)
-            }
+            .padding(.leading, typeSize.isAccessibilitySize ? 11 : 14)
+            .padding(.trailing, 6)
+            .padding(.vertical, typeSize.isAccessibilitySize ? 4 : 12)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: showsArt ? .topLeading : .leading)
+            .contentShape(Rectangle())
+            .accessibilityElement(children: .combine)
         }
     }
 
-    private func elapsed(since start: Date) -> Text {
-        Text(timerInterval: start ... Date.distantFuture, countsDown: false, showsHours: true)
-    }
-
-    private func sinceTime(_ date: Date) -> Text {
-        Text("с \(clockTime(date))")
-    }
-
-    private func feedingTime(_ date: Date) -> Text {
-        if calendar.isDate(date, inSameDayAs: entry.date) {
-            Text("в \(clockTime(date))")
-        } else {
-            clockTime(date)
+    private func valueFont(isTimer: Bool) -> Font {
+        if typeSize >= .accessibility3 {
+            return .system(.caption2, design: .rounded, weight: .bold)
         }
+        if typeSize.isAccessibilitySize {
+            return .system(isTimer ? .body : .callout, design: .rounded, weight: .bold)
+        }
+
+        return .system(size: isTimer ? valueSize : valueSize * 20 / 26, weight: .bold, design: .rounded)
     }
 
-    private func clockTime(_ date: Date) -> Text {
-        if calendar.isDate(date, inSameDayAs: entry.date) {
-            Text(date, format: .dateTime.hour().minute())
-        } else {
-            Text(date, format: .dateTime.day().month(.abbreviated).hour().minute())
+    private func landscape(_ size: CGSize) -> some View {
+        let height = size.height
+        let width = size.width
+        let bottle = CGPoint(x: width * 0.248, y: height * 0.63)
+        let sky = CGPoint(x: width * 0.755, y: height * 0.65)
+        let ringDiameter = height * 0.45
+        let awake = scene.sleep == nil && scene.summary.lastSleep != nil
+
+        return ZStack {
+            if showsClouds {
+                CareCloud(name: "SceneCloudBack", width: width)
+                    .opacity(colorScheme == .dark ? 0.72 : 0.80)
+                    .position(x: width / 2, y: height - width * 3 / 16 - 5)
+            }
+            if scene.breast != nil {
+                SceneArt("SceneHeart", symbol: "heart", size: height * 0.31)
+                    .position(bottle)
+            } else {
+                SceneArt("SceneBottle", symbol: "waterbottle", size: ringDiameter * 0.87)
+                    .position(bottle)
+            }
+            SceneArt(awake ? "SceneSun" : "SceneMoon", symbol: awake ? "sun.max" : "moon",
+                     size: height * (awake ? 0.43 : 0.49))
+                .position(sky)
+            if showsClouds, !awake {
+                SceneArt("SceneStars", symbol: "sparkles", size: height * 0.18)
+                    .position(x: sky.x + height * 0.14, y: sky.y - height * 0.12)
+            }
+            if showsClouds {
+                CareCloud(name: "SceneCloudFront", width: width)
+                    .position(x: width / 2, y: height - width * 3 / 16 + 3)
+                    .mask {
+                        if scene.summary.feedingProgress != nil {
+                            // Keep foreground cloud pixels out of the feeding dial, not out of the whole left zone.
+                            Rectangle()
+                                .overlay {
+                                    Circle()
+                                        .frame(width: ringDiameter + 3, height: ringDiameter + 3)
+                                        .position(bottle)
+                                        .blendMode(.destinationOut)
+                                }
+                                .compositingGroup()
+                        } else {
+                            Rectangle()
+                        }
+                    }
+            }
+            if let progress = scene.summary.feedingProgress {
+                CareFeedingRing(progress: progress, diameter: ringDiameter)
+                    .position(bottle)
+            }
         }
     }
 }
 
-struct WidgetDiaryHeader: View {
-    let snapshot: WidgetSnapshot
-    let age: String?
+struct CareFeedingRing: View {
+    let progress: Double
+    let diameter: CGFloat
 
-    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.widgetRenderingMode) private var renderingMode
 
     var body: some View {
-        HStack(spacing: AppDesign.Spacing.group) {
-            if !typeSize.isAccessibilitySize {
-                avatar.accessibilityHidden(true)
-            }
-            Group {
-                if let name = snapshot.babyName {
-                    Text(verbatim: name)
-                } else {
-                    Text("Малыш")
-                }
-            }
-            .font(.headline)
-            .lineLimit(1)
-            .accessibilityAddTraits(.isHeader)
+        let style = StrokeStyle(lineWidth: diameter * 0.042, lineCap: .round)
+        let ink: Color = renderingMode == .fullColor ? SceneColor.ring : .primary
 
-            Spacer(minLength: 0)
-            if let age, !typeSize.isAccessibilitySize {
-                Text(verbatim: age)
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+        ZStack {
+            Circle().stroke(renderingMode == .fullColor ? SceneColor.track : .primary.opacity(0.23), style: style)
+            if progress == 1 {
+                Circle().stroke(ink, style: style)
+            } else if progress > 0 {
+                Circle().trim(from: 0, to: progress).stroke(ink, style: style)
+                    .rotationEffect(.degrees(-90))
             }
         }
-        .accessibilityElement(children: .combine)
-        .privacySensitive()
+        .frame(width: diameter, height: diameter)
+        .accessibilityHidden(true)
     }
+}
 
-    private var avatar: some View {
-        Group {
-            if let data = snapshot.avatarJPEG, let image = UIImage(data: data) {
-                Image(uiImage: image)
-                    .resizable()
-                    .widgetAccentedRenderingMode(.desaturated)
-                    .scaledToFill()
-            } else {
-                Image("BabyBear")
-                    .renderingMode(.template)
-                    .resizable()
-                    .scaledToFit()
-            }
-        }
-        .frame(width: 28, height: 28)
-        .clipShape(.circle)
+struct CareCloud: View {
+    let name: String
+    let width: CGFloat
+
+    var body: some View {
+        Image(name)
+            .resizable()
+            .scaledToFit()
+            .frame(width: width, height: width * 3 / 8)
     }
+}
+
+func careSessionTimer(_ start: Date) -> Text {
+    Text(timerInterval: start ... Date.distantFuture, countsDown: false, showsHours: true)
+}
+
+private let careClockFormat = Date.ComponentsFormatStyle(style: .abbreviated, fields: [.hour, .minute])
+
+func careElapsedTimer(_ start: Date) -> Text {
+    Text(.dateRange(startingAt: start), format: careClockFormat)
 }

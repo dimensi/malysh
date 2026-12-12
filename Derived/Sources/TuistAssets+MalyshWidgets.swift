@@ -31,22 +31,37 @@ import SwiftUI
 // MARK: - Asset Catalogs
 
 public enum MalyshWidgetsAsset: Sendable {
+  public enum Assets {
   public static let accentColor = MalyshWidgetsColors(name: "AccentColor")
-  public static let activityBrandMark = MalyshWidgetsImages(name: "ActivityBrandMark")
-  public static let activityFeeding = MalyshWidgetsColors(name: "ActivityFeeding")
-  public static let activityFeedingLockScreen = MalyshWidgetsColors(name: "ActivityFeedingLockScreen")
-  public static let babyBear = MalyshWidgetsImages(name: "BabyBear")
-  public static let brandMark = MalyshWidgetsImages(name: "BrandMark")
-  public static let diaper = MalyshWidgetsColors(name: "Diaper")
-  public static let feeding = MalyshWidgetsColors(name: "Feeding")
-  public static let feedingReminderSnooze = MalyshWidgetsImages(name: "FeedingReminderSnooze")
-  public static let onAccent = MalyshWidgetsColors(name: "OnAccent")
-  public static let sharingThumbnail = MalyshWidgetsImages(name: "SharingThumbnail")
-  public static let sleep = MalyshWidgetsColors(name: "Sleep")
-  public static let widgetDiaperArt = MalyshWidgetsImages(name: "WidgetDiaperArt")
-  public static let widgetFeedingArt = MalyshWidgetsImages(name: "WidgetFeedingArt")
-  public static let widgetSleepArt = MalyshWidgetsImages(name: "WidgetSleepArt")
-  public static let widgetStoolArt = MalyshWidgetsImages(name: "WidgetStoolArt")
+    public static let activityBrandMark = MalyshWidgetsImages(name: "ActivityBrandMark")
+    public static let activityFeeding = MalyshWidgetsColors(name: "ActivityFeeding")
+    public static let activityFeedingLockScreen = MalyshWidgetsColors(name: "ActivityFeedingLockScreen")
+    public static let babyBear = MalyshWidgetsImages(name: "BabyBear")
+    public static let brandMark = MalyshWidgetsImages(name: "BrandMark")
+    public static let diaper = MalyshWidgetsColors(name: "Diaper")
+    public static let feeding = MalyshWidgetsColors(name: "Feeding")
+    public static let feedingReminderSnooze = MalyshWidgetsImages(name: "FeedingReminderSnooze")
+    public static let onAccent = MalyshWidgetsColors(name: "OnAccent")
+    public static let sharingThumbnail = MalyshWidgetsImages(name: "SharingThumbnail")
+    public static let sleep = MalyshWidgetsColors(name: "Sleep")
+    public static let widgetDiaperArt = MalyshWidgetsImages(name: "WidgetDiaperArt")
+    public static let widgetFeedingArt = MalyshWidgetsImages(name: "WidgetFeedingArt")
+    public static let widgetSleepArt = MalyshWidgetsImages(name: "WidgetSleepArt")
+  }
+  public enum MalyshScenes {
+  public static let sceneBottle = MalyshWidgetsImages(name: "SceneBottle")
+    public static let sceneBottleMini = MalyshWidgetsImages(name: "SceneBottleMini")
+    public static let sceneCloudBack = MalyshWidgetsImages(name: "SceneCloudBack")
+    public static let sceneCloudFront = MalyshWidgetsImages(name: "SceneCloudFront")
+    public static let sceneDiaper = MalyshWidgetsImages(name: "SceneDiaper")
+    public static let sceneDrop = MalyshWidgetsImages(name: "SceneDrop")
+    public static let sceneHeart = MalyshWidgetsImages(name: "SceneHeart")
+    public static let sceneMoon = MalyshWidgetsImages(name: "SceneMoon")
+    public static let sceneMoonMini = MalyshWidgetsImages(name: "SceneMoonMini")
+    public static let sceneStars = MalyshWidgetsImages(name: "SceneStars")
+    public static let sceneStool = MalyshWidgetsImages(name: "SceneStool")
+    public static let sceneSun = MalyshWidgetsImages(name: "SceneSun")
+  }
 }
 
 // MARK: - Implementation Details

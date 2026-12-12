@@ -2,6 +2,8 @@
 
 Созданы встроенным imagegen 6 ноября 2026. Оригиналы остаются в локальном каталоге generated_images; в приложение включены только прозрачные PNG 64/128/192 px для 1×/2×/3×. Это один объект на ресурс, без фона и текста. В Tinted/Clear используются нативные или векторные силуэты. Ниже сохранены точные запросы генерации.
 
+Историческая справка: при редизайне домашних виджетов `WidgetStoolArt` удалён; `WidgetFeedingArt`, `WidgetDiaperArt` и `WidgetSleepArt` остаются для Apple Watch, а `WidgetSleepArt` также используется в Live Activity. Новые иллюстрации домашних виджетов из макетов редизайна поставляются отдельным каталогом `MalyshScenes.xcassets` и описаны в [WidgetDesign.md](../WidgetDesign.md).
+
 ## WidgetFeedingArt
 
 Use case: stylized-concept. Asset type: a single compact transparent app icon illustration for the Russian baby-care iOS app Malysh. Style: premium friendly soft 3D clay/satin material, rounded simple forms, subtle dimensional shading, broad soft upper-left lighting, no hard specular glare. Must read very clearly when reduced to 40 points. Square composition, ONE object centered occupying 78 percent of canvas, clear transparent margin, no background, no tile, no text, no letters, no numbers, no face or eyes, no watermark, no cast shadow on a floor. Palette coordinated with warm golden feeding, soft sky blue diapers, teal stool, lavender sleep. Clean alpha edge. Subject: ONE small baby milk feeding bottle leaning slightly 15 degrees right. Creamy ivory milk body, warm honey-gold ring and soft pale golden silicone teat. Rounded simple bottle shape, a couple of subtle measure notches but no writing. Cozy, elegant, like a tasteful handcrafted app illustration.

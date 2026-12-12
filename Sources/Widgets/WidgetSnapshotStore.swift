@@ -2,7 +2,6 @@ import Foundation
 
 struct WidgetSnapshotStore: Sendable {
     static let appGroupIdentifier = AppConfiguration.appGroup
-    static let widgetKind = "MalyshDiary"
     private static let maximumBytes = 2_000_000
     private let directory: URL?
     private var fileURL: URL? {
@@ -74,8 +73,8 @@ actor WidgetSnapshotWriter {
         self.store = store
     }
 
-    func publish(baby: Baby?, events: [CareEvent], generatedAt: Date, nextFeedingAt: Date?,
-                 avatar: WidgetAvatarInput?) -> Bool
+    func publish(baby: Baby?, events: [CareEvent], nextFeedingAt: Date?,
+                 avatar: WidgetAvatarInput?, pendingPartnerEventIDs: Set<UUID>) -> Bool
     {
         let coldStart = !didReadBaseline
         if coldStart {
@@ -88,10 +87,11 @@ actor WidgetSnapshotWriter {
         // Within this process an invalidated generation/revision must complete a fresh read.
         let carryAvatar = avatar?.awaitsLoad == true && (coldStart || lastAvatarKey == avatar?.key) &&
             lastPublished?.babyID == avatar?.key.babyID && lastPublished?.avatarPhotoID == avatar?.key.photoID
-        let candidate = WidgetSnapshot(baby: baby, events: events, generatedAt: generatedAt, makeActionToken: false,
+        let candidate = WidgetSnapshot(baby: baby, events: events, makeActionToken: false,
                                        nextFeedingAt: nextFeedingAt,
                                        avatarJPEG: carryAvatar ? lastPublished?.avatarJPEG : avatar?.jpeg,
-                                       avatarPhotoID: avatar?.key.photoID)
+                                       avatarPhotoID: avatar?.key.photoID,
+                                       pendingPartnerEventIDs: pendingPartnerEventIDs)
         if lastPublished?.hasSameContent(as: candidate) == true {
             lastAvatarKey = avatar?.key
             return false

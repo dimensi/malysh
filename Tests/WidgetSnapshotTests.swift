@@ -8,8 +8,9 @@ final class WidgetSnapshotTests: XCTestCase {
         let baby = Baby(name: "Малыш")
         let now = Date()
         let old = now.addingTimeInterval(-20 * 86400)
-        let wet = CareEvent(babyID: baby.id, kind: .diaper, start: old, diaperType: .mixed)
-        let dirty = CareEvent(babyID: baby.id, kind: .diaper, start: old.addingTimeInterval(60), diaperType: .dirty)
+        let wet = CareEvent(babyID: baby.id, kind: .diaper, start: old.addingTimeInterval(60), diaperType: .wet)
+        let dirty = CareEvent(babyID: baby.id, kind: .diaper, start: old.addingTimeInterval(-60), diaperType: .dirty)
+        let mixed = CareEvent(babyID: baby.id, kind: .diaper, start: old, diaperType: .mixed)
         let sleep = CareEvent(babyID: baby.id, kind: .sleep, start: old, end: old.addingTimeInterval(3600))
         let bottles = (0 ..< WidgetSnapshot.historyLimit).map { index in
             CareEvent(babyID: baby.id, kind: .bottle, start: now.addingTimeInterval(-Double(index)))
@@ -17,14 +18,14 @@ final class WidgetSnapshotTests: XCTestCase {
         let latestFeed = try CareEvent(id: XCTUnwrap(UUID(uuidString: "FFFFFFFF-FFFF-FFFF-FFFF-FFFFFFFFFFFF")),
                                        babyID: baby.id, kind: .breast, start: old, end: now)
         let latestWake = CareEvent(babyID: baby.id, kind: .sleep, start: old.addingTimeInterval(-86400), end: now)
-        let snapshot = WidgetSnapshot(baby: baby, events: bottles + [wet, dirty, sleep, latestFeed, latestWake],
+        let snapshot = WidgetSnapshot(baby: baby, events: bottles + [wet, dirty, mixed, sleep, latestFeed, latestWake],
                                       generatedAt: now)
         XCTAssertEqual(snapshot.events.count, WidgetSnapshot.historyLimit)
         XCTAssertEqual(Set(snapshot.events.map(\.id)).count, WidgetSnapshot.historyLimit)
         XCTAssertEqual(snapshot.summary(at: now).lastFeeding?.id, latestFeed.id)
         XCTAssertEqual(snapshot.summary(at: now).lastSleep?.id, latestWake.id)
         XCTAssertEqual(snapshot.summary(at: now).lastWetDiaper?.id, wet.id)
-        XCTAssertEqual(snapshot.events.first { $0.kind == .diaper && $0.diaperType == .dirty }?.id, dirty.id)
+        XCTAssertEqual(snapshot.summary(at: now).lastStool?.id, mixed.id)
         XCTAssertEqual(snapshot.summary(at: now).recentEvents.map(\.id), Array(bottles.prefix(3)).map(\.id))
     }
 
@@ -41,6 +42,17 @@ final class WidgetSnapshotTests: XCTestCase {
         XCTAssertEqual(snapshot.birthDate, baby.birthDate)
         XCTAssertEqual(snapshot.birthDay, baby.birthDay)
         XCTAssertNil(snapshot.nextFeedingAt)
+        XCTAssertNil(snapshot.summary(at: now).feedingProgress)
+        let invalid = WidgetSnapshot(baby: baby, events: [finished], generatedAt: now, nextFeedingAt: finished.end)
+        XCTAssertNil(invalid.summary(at: now).feedingProgress)
+        let plan = WidgetSnapshot(
+            baby: baby,
+            events: [finished],
+            generatedAt: now,
+            nextFeedingAt: now.addingTimeInterval(600)
+        )
+        XCTAssertEqual(plan.summary(at: now).feedingProgress, 0.5)
+        XCTAssertEqual(plan.summary(at: now.addingTimeInterval(900)).feedingProgress, 1)
         XCTAssertEqual(snapshot.forPublication().avatarJPEG, snapshot.avatarJPEG)
         XCTAssertNotEqual(snapshot.commandID(for: .wetDiaper), snapshot.commandID(for: .dirtyDiaper))
         let withoutAvatar = WidgetSnapshot(baby: baby, events: [event, finished], generatedAt: now)
@@ -63,6 +75,7 @@ final class WidgetSnapshotTests: XCTestCase {
         XCTAssertNil(legacy.birthDate)
         XCTAssertNil(legacy.avatarJPEG)
         XCTAssertNil(legacy.nextFeedingAt)
+        XCTAssertNil(legacy.summary(at: now).feedingProgress)
         XCTAssertEqual(legacy.summary(at: now).lastFeeding?.id, finished.id)
         XCTAssertNil(legacy.summary(at: now).lastFeeding?.side)
         XCTAssertNil(WidgetSnapshot(baby: Baby(name: "Legacy"), events: []).birthDate)
@@ -136,12 +149,6 @@ final class WidgetSnapshotTests: XCTestCase {
         XCTAssertNil(store.read()?.partnerCardName(babyID: baby))
     }
 
-    private func calendar() -> Calendar {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = TimeZone(identifier: "UTC")!
-        return calendar
-    }
-
     private func date(_ value: String) -> Date {
         ISO8601DateFormatter().date(from: value)!
     }
@@ -187,7 +194,7 @@ final class WidgetSnapshotTests: XCTestCase {
         XCTAssertEqual(try persistence.events(babyID: babyID), [remote])
     }
 
-    // PR: a pending partner timer reaches the widget snapshot without a local row.
+    // W/PR: pending timers reach the cache before import; an identical canonical row clears the switch gate.
     @MainActor
     func testWidgetSnapshotCarriesPendingPartnerTimer() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -197,34 +204,60 @@ final class WidgetSnapshotTests: XCTestCase {
         await store.load()
         try store.createFirstDiary(name: "Малыш", birthDate: nil)
         let babyID = try XCTUnwrap(store.selectedID)
-        let pending = CareEvent(babyID: babyID, kind: .sleep, start: Date().addingTimeInterval(-300))
-        store.pendingPartnerEventsLoader = { [pending] }
+        let start = Date().addingTimeInterval(-300)
+        let sleep = CareEvent(babyID: babyID, kind: .sleep, start: start)
+        let breast = CareEvent(babyID: babyID, kind: .breast, start: start, side: .left)
+        store.pendingPartnerEventsLoader = { [sleep, breast] }
         await store.refreshPendingPartnerEvents()
         store.publishOutputsNow()
         await store.flushWidgetSnapshot()
-        XCTAssertEqual(try cache.read()?.activeEvents.first?.id, pending.id)
+        let pending = try XCTUnwrap(cache.read())
+        XCTAssertEqual(pending.activeEvents.map(\.id), [breast.id, sleep.id])
+        XCTAssertEqual(pending.activeEvents.map(\.pending), [true, true])
         XCTAssertTrue(try store.persistence.events(babyID: babyID).isEmpty)
+
+        // Simulate CloudKit writing the canonical row without changing its display data.
+        try store.persistence.saveEvent(breast)
+        try await store.refresh()
+        await store.flushScheduledOutputs()
+        let imported = try XCTUnwrap(cache.read())
+        XCTAssertEqual(imported.activeEvents.map(\.id), [breast.id, sleep.id])
+        XCTAssertEqual(imported.activeEvents.map(\.pending), [nil, true])
     }
 
-    func testCompletedEventsOnlyAndPrivateFieldsAreNotSerialized() throws {
+    // W: A DST jump must not move points or fill the skipped hour; completed and active sleep share their overlap.
+    func testDayPlotsMergeSleepAcrossMidnightAndDSTWithoutSerializingPrivateFields() throws {
         let baby = Baby(name: "Малыш")
-        let now = date("2026-11-04T12:00:00Z")
-        let start = now.addingTimeInterval(-3600)
+        var local = Calendar(identifier: .gregorian)
+        local.timeZone = try XCTUnwrap(TimeZone(identifier: "America/New_York"))
+        let now = date("2026-03-08T08:00:00Z")
+        let start = date("2026-03-08T07:45:00Z")
         let events = [
             CareEvent(babyID: baby.id, kind: .breast, start: start, note: "SECRET"),
             CareEvent(babyID: baby.id, kind: .sleep, start: start),
+            CareEvent(babyID: baby.id, kind: .sleep, start: date("2026-03-08T07:15:00Z")),
+            CareEvent(babyID: baby.id, kind: .sleep, start: date("2026-03-08T04:00:00Z"),
+                      end: date("2026-03-08T07:30:00Z")),
             CareEvent(babyID: baby.id, kind: .bottle, start: start, end: start, note: "SECRET"),
             CareEvent(babyID: baby.id, kind: .diaper, start: start, end: start, diaperType: .mixed),
             CareEvent(babyID: UUID(), kind: .bottle, start: start, end: start),
         ]
-        let snapshot = WidgetSnapshot(baby: baby, events: events, generatedAt: now)
-        let summary = snapshot.summary(at: now, calendar: calendar())
-        XCTAssertEqual(snapshot.events.count, 2)
+        let candidate = WidgetSnapshot(baby: baby, events: events, generatedAt: now.addingTimeInterval(300))
+        let encoded = try JSONEncoder().encode(candidate.forPublication())
+        let snapshot = try JSONDecoder().decode(WidgetSnapshot.self, from: encoded)
+        let summary = snapshot.summary(at: now, calendar: local)
+        XCTAssertEqual(snapshot.events.count, 3)
         XCTAssertEqual(summary.feeds, 1)
+        XCTAssertEqual(summary.day.feedingHours, [3.75])
         XCTAssertEqual(summary.wetDiapers, 1)
-        XCTAssertEqual(summary.sleepSeconds, 0)
+        XCTAssertEqual(summary.day.wetHours, [3.75])
+        XCTAssertEqual(summary.lastStool?.id, summary.lastWetDiaper?.id)
+        XCTAssertEqual(summary.activeEvents.filter { $0.kind == .sleep }.map(\.start), [start])
+        XCTAssertEqual(summary.sleepSeconds, 150 * 60)
+        XCTAssertEqual(summary.day.sleepSeconds, 180 * 60)
+        XCTAssertEqual(summary.day.sleepHours, [0 ..< 2, 3 ..< 4])
         XCTAssertEqual(summary.lastFeeding?.kind, .bottle)
-        let json = try XCTUnwrap(String(data: JSONEncoder().encode(snapshot), encoding: .utf8))
+        let json = try XCTUnwrap(String(data: encoded, encoding: .utf8))
         XCTAssertFalse(json.contains("SECRET"))
         XCTAssertFalse(json.contains("parentProfiles"))
         XCTAssertFalse(json.contains("note"))
@@ -278,6 +311,7 @@ final class WidgetSnapshotTests: XCTestCase {
         relaunched.publishOutputsNow()
         await relaunched.flushWidgetSnapshot()
         XCTAssertEqual(try cache.read()?.nextFeedingAt, start.addingTimeInterval(120 * 60))
+        XCTAssertEqual(try cache.read()?.summary(at: start.addingTimeInterval(60 * 60)).feedingProgress, 0.5)
         reminders.setShowsInterval(false)
         relaunched.publishOutputsNow()
         await relaunched.flushWidgetSnapshot()

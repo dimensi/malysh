@@ -20,6 +20,12 @@ final class DiaryOutputCoordinator {
         publish()
     }
 
+    #if DEBUG
+        func flush() async {
+            await pending?.value
+        }
+    #endif
+
     deinit {
         pending?.cancel()
     }

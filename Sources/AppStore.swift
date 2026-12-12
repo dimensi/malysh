@@ -116,6 +116,11 @@ final class AppStore {
         func flushScheduledRefresh() async {
             await scheduledRefresh?.value
         }
+
+        func flushScheduledOutputs() async {
+            await outputCoordinator.flush()
+            await flushWidgetSnapshot()
+        }
     #endif
     private(set) var readFailure: String?
     var ready = false
@@ -546,9 +551,9 @@ final class AppStore {
                 let avatar = avatarKey.map {
                     WidgetAvatarInput(key: $0, jpeg: cachedAvatar?.jpeg, awaitsLoad: cachedAvatar == nil)
                 }
-                guard await widgetSnapshotWriter.publish(baby: baby, events: events, generatedAt: Date(),
+                guard await widgetSnapshotWriter.publish(baby: baby, events: events,
                                                          nextFeedingAt: widgetFeedingDeadline(babyID: baby?.id),
-                                                         avatar: avatar)
+                                                         avatar: avatar, pendingPartnerEventIDs: pendingPartnerEventIDs)
                 else { continue }
                 #if DEBUG
                     WidgetCommandTiming.current?.mark("snapshotPublished")
@@ -1293,6 +1298,10 @@ final class AppStore {
             // preserves its author; without a canonical row there is no origin.
             updateEvent(effective, origin: isOverlay && canonical == nil ? nil : eventOrigins[id],
                         replacing: eventsByID[id], bulk: false)
+            changed.insert("EventRecord")
+        }
+        // Outputs track whether the row is pending even when the imported event is identical.
+        if overlaid != overlaidPendingEventIDs {
             changed.insert("EventRecord")
         }
         overlaidPendingEventIDs = overlaid

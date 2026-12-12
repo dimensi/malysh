@@ -98,7 +98,8 @@ let project = Project(name: "Malysh", settings: settings, targets: [
                           "Sources/LiveActivities/CareActivityIntents.swift",
                           "Sources/LiveActivities/FeedingReminderActivityAttributes.swift",
                           "Sources/LiveActivities/FeedingReminderActivityIntents.swift"],
-            resources: ["Resources/Assets.xcassets", "Resources/PrivacyInfo.xcprivacy"],
+            resources: ["Resources/Assets.xcassets", "Resources/MalyshScenes.xcassets",
+                        "Resources/PrivacyInfo.xcprivacy"],
             entitlements: .file(path: "Resources/MalyshWidgets.entitlements"),
             settings: .settings(base: [
                 "APPLICATION_EXTENSION_API_ONLY": "YES", "SKIP_INSTALL": "YES",
