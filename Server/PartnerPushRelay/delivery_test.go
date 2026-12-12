@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"testing"
 	"time"
 )
@@ -235,5 +236,85 @@ func TestNonTimerKindsKeepCreatedAlert(t *testing.T) {
 				t.Fatalf("kind %s did not keep its alert notification: %v", tc.kind, push.payload)
 			}
 		})
+	}
+}
+
+// The alert push carries the event itself, so the recipient can insert the
+// record before CloudKit imports it. Comparing the marshaled object keeps
+// the exact wire shape, including the omission of absent keys.
+func TestAlertPayloadCarriesPartnerEvent(t *testing.T) {
+	f := newFixture(t, true)
+	register := f.guest
+	register.Revision++
+	register.Kinds = []string{"sleep", "breast", "bottle", "diaper"}
+	post(t, f.server, "/v1/devices", register, 2, 204)
+
+	bottle := f.event("bottle", "created", createID, 0)
+	bottle.EventID = "30000000-0000-4000-8000-000000000021"
+	bottle.ActorRole, bottle.BottleType, bottle.VolumeML = "mother", "expressed", 90
+	post(t, f.server, "/v1/events", bottle, 1, 204)
+	if got := len(f.push.messages); got != 1 {
+		t.Fatalf("bottle submitted %d pushes, want one alert", got)
+	}
+	assertPartnerEvent(t, f.push.messages[0], map[string]any{
+		"eventID": bottle.EventID, "diaryID": guestDiary, "kind": "bottle",
+		"start": bottle.Start, "occurredAt": bottle.OccurredAt,
+		"actorRole": "mother", "bottleType": "expressed", "volumeML": 90,
+	})
+
+	diaper := f.event("diaper", "created", updateID, 0)
+	diaper.EventID = "30000000-0000-4000-8000-000000000022"
+	diaper.DiaperType = "dirty"
+	post(t, f.server, "/v1/events", diaper, 1, 204)
+	if got := len(f.push.messages); got != 2 {
+		t.Fatalf("diaper submitted %d pushes, want one more alert", got)
+	}
+	assertPartnerEvent(t, f.push.messages[1], map[string]any{
+		"eventID": diaper.EventID, "diaryID": guestDiary, "kind": "diaper",
+		"start": diaper.Start, "occurredAt": diaper.OccurredAt, "diaperType": "dirty",
+	})
+
+	// A timer start keeps its fields when no Live Activity is available.
+	suppressed := register
+	suppressed.Revision++
+	suppressed.SuppressActivities = true
+	post(t, f.server, "/v1/devices", suppressed, 2, 204)
+	sleep := f.event("sleep", "created", endID, 0)
+	sleep.EventID = "30000000-0000-4000-8000-000000000023"
+	post(t, f.server, "/v1/events", sleep, 1, 204)
+	if got := len(f.push.messages); got != 3 {
+		t.Fatalf("sleep start submitted %d pushes, want one fallback alert", got)
+	}
+	assertPartnerEvent(t, f.push.messages[2], map[string]any{
+		"eventID": sleep.EventID, "diaryID": guestDiary, "kind": "sleep",
+		"start": sleep.Start, "occurredAt": sleep.OccurredAt,
+	})
+
+	f.now = f.now.Add(time.Second)
+	ended := f.event("sleep", "ended", "30000000-0000-4000-8000-000000000024", 0)
+	ended.EventID = sleep.EventID
+	ended.End = &ended.OccurredAt
+	post(t, f.server, "/v1/events", ended, 1, 204)
+	if got := len(f.push.messages); got != 4 {
+		t.Fatalf("sleep end submitted %d pushes, want one ended alert", got)
+	}
+	assertPartnerEvent(t, f.push.messages[3], map[string]any{
+		"eventID": ended.EventID, "diaryID": guestDiary, "kind": "sleep",
+		"start": ended.Start, "end": *ended.End, "occurredAt": ended.OccurredAt,
+	})
+}
+
+func assertPartnerEvent(t *testing.T, push notification, want map[string]any) {
+	t.Helper()
+	encoded, err := json.Marshal(push.payload["partnerEvent"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	expected, err := json.Marshal(want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(encoded) != string(expected) {
+		t.Fatalf("partnerEvent = %s, want %s", encoded, expected)
 	}
 }

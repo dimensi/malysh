@@ -180,6 +180,9 @@ type eventInput struct {
 	Side       string `json:"side,omitempty"`
 	ActorRole  string `json:"actorRole,omitempty"`
 	Deleted    bool   `json:"deleted,omitempty"`
+	BottleType string `json:"bottleType,omitempty"`
+	VolumeML   int    `json:"volumeML,omitempty"`
+	DiaperType string `json:"diaperType,omitempty"`
 }
 
 func (e eventInput) valid(now time.Time) bool {
@@ -195,6 +198,9 @@ func (e eventInput) valid(now time.Time) bool {
 		return false
 	}
 	if e.Side != "" && (e.Kind != "breast" || (e.Side != "left" && e.Side != "right")) {
+		return false
+	}
+	if !e.detailsValid() {
 		return false
 	}
 	if e.Deleted && e.Transition != "ended" {
@@ -213,6 +219,23 @@ func (e eventInput) valid(now time.Time) bool {
 }
 
 func (e eventInput) isTimer() bool { return e.Kind == "sleep" || e.Kind == "breast" }
+
+// detailsValid checks the optional bottle and diaper fields. Old clients
+// send none of them, so an absent value stays valid; a provided value must
+// belong to the event's kind and its domain, and a value on the wrong kind
+// is rejected. Bottle and diaper events carry no end.
+func (e eventInput) detailsValid() bool {
+	if !e.isTimer() && e.End != nil {
+		return false
+	}
+	if e.BottleType != "" && (e.Kind != "bottle" || !validBottleType(e.BottleType)) {
+		return false
+	}
+	if e.VolumeML != 0 && (e.Kind != "bottle" || e.VolumeML < 1 || e.VolumeML > 2000) {
+		return false
+	}
+	return e.DiaperType == "" || (e.Kind == "diaper" && validDiaperType(e.DiaperType))
+}
 
 func (e eventInput) fresh(now time.Time) bool {
 	return now.Sub(time.UnixMilli(e.OccurredAt)) <= freshFor
@@ -257,6 +280,14 @@ func validToken(value string) bool {
 
 func validKind(kind string) bool {
 	return kind == "sleep" || kind == "breast" || kind == "bottle" || kind == "diaper"
+}
+
+func validBottleType(value string) bool {
+	return value == "formula" || value == "expressed"
+}
+
+func validDiaperType(value string) bool {
+	return value == "wet" || value == "dirty" || value == "mixed"
 }
 
 func digest(parts ...string) string {

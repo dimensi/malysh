@@ -476,6 +476,56 @@ func TestInactiveRegistrationCannotPublish(t *testing.T) {
 	}
 }
 
+func TestEventDetailsValidation(t *testing.T) {
+	// Old clients send no detail fields, so absent values stay valid; a
+	// provided value must belong to the event's kind and its domain, and
+	// non-timer events carry no end.
+	now := time.Unix(1800000000, 0).UTC()
+	occurred := now.UnixMilli()
+	end := occurred
+	cases := []struct {
+		name       string
+		kind       string
+		end        *int64
+		bottleType string
+		volumeML   int
+		diaperType string
+		want       bool
+	}{
+		{"bottle without details", "bottle", nil, "", 0, "", true},
+		{"bottle with details", "bottle", nil, "formula", 120, "", true},
+		{"bottle type without volume", "bottle", nil, "expressed", 0, "", true},
+		{"bottle volume minimum", "bottle", nil, "formula", 1, "", true},
+		{"bottle volume maximum", "bottle", nil, "formula", 2000, "", true},
+		{"bottle volume above maximum", "bottle", nil, "formula", 2001, "", false},
+		{"bottle negative volume", "bottle", nil, "formula", -5, "", false},
+		{"bottle invalid type", "bottle", nil, "water", 120, "", false},
+		{"bottle with diaper type", "bottle", nil, "", 0, "wet", false},
+		{"bottle with end", "bottle", &end, "", 0, "", false},
+		{"diaper without details", "diaper", nil, "", 0, "", true},
+		{"diaper with mixed type", "diaper", nil, "", 0, "mixed", true},
+		{"diaper invalid type", "diaper", nil, "", 0, "soiled", false},
+		{"diaper with bottle fields", "diaper", nil, "formula", 120, "", false},
+		{"diaper with end", "diaper", &end, "", 0, "", false},
+		{"sleep without details", "sleep", nil, "", 0, "", true},
+		{"sleep with end", "sleep", &end, "", 0, "", true},
+		{"sleep with bottle fields", "sleep", nil, "formula", 120, "", false},
+		{"sleep with diaper type", "sleep", nil, "", 0, "wet", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			event := eventInput{
+				EventID: eventID, MutationID: createID, Transition: "created", Kind: tc.kind,
+				OccurredAt: occurred, Start: occurred - 1000, End: tc.end,
+				BottleType: tc.bottleType, VolumeML: tc.volumeML, DiaperType: tc.diaperType,
+			}
+			if got := event.valid(now); got != tc.want {
+				t.Fatalf("valid() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestFinishedCardsDoNotConsumeActiveIndexCapacity(t *testing.T) {
 	now := time.Now().UTC()
 	store := &memoryStore{rows: make(memoryRows)}

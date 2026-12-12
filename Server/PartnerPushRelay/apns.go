@@ -168,6 +168,7 @@ func alertNotification(d registration, e eventInput) notification {
 			"partnerEventID":    e.EventID,
 			"partnerDiaryID":    d.DiaryID,
 			"partnerTransition": e.Transition,
+			"partnerEvent":      partnerEventPayload(d, e),
 			"aps": map[string]any{
 				"alert":           map[string]string{"title": "Малыш", "body": body},
 				"sound":           "default",
@@ -175,6 +176,41 @@ func alertNotification(d registration, e eventInput) notification {
 			},
 		},
 	}
+}
+
+// partnerEventPayload carries the event fields the recipient needs to insert
+// the record before CloudKit imports it. Keys without a value stay omitted,
+// so the JSON shape is stable across old and new clients.
+func partnerEventPayload(d registration, e eventInput) map[string]any {
+	event := map[string]any{
+		"eventID":    e.EventID,
+		"diaryID":    d.DiaryID,
+		"kind":       e.Kind,
+		"start":      e.Start,
+		"occurredAt": e.OccurredAt,
+	}
+	if e.End != nil {
+		event["end"] = *e.End
+	}
+	if e.Side != "" {
+		event["side"] = e.Side
+	}
+	if e.BottleType != "" {
+		event["bottleType"] = e.BottleType
+	}
+	if e.VolumeML != 0 {
+		event["volumeML"] = e.VolumeML
+	}
+	if e.DiaperType != "" {
+		event["diaperType"] = e.DiaperType
+	}
+	if e.ActorRole != "" {
+		event["actorRole"] = e.ActorRole
+	}
+	if e.Deleted {
+		event["deleted"] = true
+	}
+	return event
 }
 
 // detailedBody renders the visible alert text. A known actorRole matches the
