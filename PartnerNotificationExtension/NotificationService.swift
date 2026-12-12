@@ -16,7 +16,9 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
         // so the app can show it before CloudKit writes the row.
         if let pending = PartnerPendingEvent.fromPush(request.content.userInfo) {
             if pending.deleted == true {
-                PartnerPendingEventStore.remove(eventID: pending.eventID)
+                // A confirmed deletion tombstones the id so a replayed push
+                // cannot resurrect the cached row.
+                PartnerPendingEventStore.confirmDeleted(eventID: pending.eventID)
             } else {
                 PartnerPendingEventStore.upsert(pending)
             }

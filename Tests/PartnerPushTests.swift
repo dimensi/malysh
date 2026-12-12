@@ -299,6 +299,59 @@ final class PartnerPushTests: XCTestCase {
         XCTAssertFalse(PartnerPendingEventStore.shouldReplace(existing: ended, with: endedSameRevision))
     }
 
+    // PR: a pending entry superseded by the canonical import drops its body
+    // without a tombstone, while a confirmed canonical deletion keeps a restart
+    // or a replayed push from resurrecting the row until the tombstone expires.
+    func testPendingPushCacheTombstoneBlocksResurrectUntilExpiry() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let eventID = UUID()
+        let event = PartnerPendingEvent(eventID: eventID, diaryID: UUID(), kind: "sleep",
+                                        start: 1_767_000_000_000, occurredAt: 1_767_000_000_000)
+
+        // Superseded by the import: body-only removal, a replayed push re-caches.
+        PartnerPendingEventStore.upsert(event, directory: directory)
+        XCTAssertEqual(PartnerPendingEventStore.all(directory: directory).map(\.eventID), [eventID])
+        PartnerPendingEventStore.remove(eventID: eventID, directory: directory)
+        PartnerPendingEventStore.upsert(event, directory: directory)
+        XCTAssertEqual(PartnerPendingEventStore.all(directory: directory).map(\.eventID), [eventID])
+
+        // Confirmed deletion: the body is gone and no replayed push returns it.
+        PartnerPendingEventStore.confirmDeleted(eventID: eventID, directory: directory)
+        XCTAssertTrue(PartnerPendingEventStore.all(directory: directory).isEmpty)
+        PartnerPendingEventStore.upsert(event, directory: directory)
+        XCTAssertTrue(PartnerPendingEventStore.all(directory: directory).isEmpty)
+
+        // The tombstone expires with the retention window, restoring caching.
+        let tombstone = directory.appendingPathComponent("Deleted", isDirectory: true)
+            .appendingPathComponent("partner.\(eventID.uuidString)")
+        try FileManager.default.setAttributes(
+            [.modificationDate: Date().addingTimeInterval(-PartnerPendingEventStore.maxAge - 60)],
+            ofItemAtPath: tombstone.path
+        )
+        _ = PartnerPendingEventStore.all(directory: directory)
+        PartnerPendingEventStore.upsert(event, directory: directory)
+        XCTAssertEqual(PartnerPendingEventStore.all(directory: directory).map(\.eventID), [eventID])
+    }
+
+    // PR: removing a diary drops its pending bodies while other diaries stay cached.
+    func testPendingPushCacheRemoveAllDropsOnlyItsDiary() {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let diaryID = UUID()
+        func event(in diary: UUID) -> PartnerPendingEvent {
+            PartnerPendingEvent(eventID: UUID(), diaryID: diary, kind: "sleep",
+                                start: 1_767_000_000_000, occurredAt: 1_767_000_000_000)
+        }
+        let kept = event(in: UUID())
+        PartnerPendingEventStore.upsert(event(in: diaryID), directory: directory)
+        PartnerPendingEventStore.upsert(kept, directory: directory)
+        PartnerPendingEventStore.upsert(event(in: diaryID), directory: directory)
+
+        PartnerPendingEventStore.removeAll(diaryID: diaryID, directory: directory)
+        XCTAssertEqual(PartnerPendingEventStore.all(directory: directory).map(\.eventID), [kept.eventID])
+    }
+
     func testRemoteAlertRoutesToTheDiaryAndSharesFallbackIdentifier() {
         let diaryID = UUID()
         let event = CareEvent(babyID: diaryID, kind: .sleep)

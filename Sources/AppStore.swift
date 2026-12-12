@@ -917,7 +917,14 @@ final class AppStore {
         case "MeasurementRecord": return measurementsByID.removeValue(forKey: key.id) != nil
         case "PhotoRecord": return photosByID.removeValue(forKey: key.id) != nil
         case "EventRecord":
-            canonicalEventsByID.removeValue(forKey: key.id)
+            let canonical = canonicalEventsByID.removeValue(forKey: key.id)
+            // Only a canonical deletion retires the partner timer marker and
+            // tombstones the pending cache; a removed pending overlay is not
+            // a deletion and must stay cacheable.
+            if canonical != nil {
+                PartnerPushDelivery.forgetPartnerTimer(eventID: key.id)
+                PartnerPendingEventStore.confirmDeleted(eventID: key.id)
+            }
             guard let old = eventsByID[key.id] else { return false }
             updateEvent(nil, origin: nil, replacing: old, bulk: bulk)
             return true
@@ -946,6 +953,11 @@ final class AppStore {
         case let .event(event, origin):
             let old = eventsByID[event.id]
             canonicalEventsByID[event.id] = event
+            // A canonical end retires the partner timer marker even when the
+            // alert push that recorded it was the only trace of the event.
+            if event.end != nil {
+                PartnerPushDelivery.forgetPartnerTimer(eventID: event.id)
+            }
             guard old != event || eventOrigins[event.id] != origin else { return false }
             updateEvent(event, origin: origin, replacing: old, bulk: bulk)
         }
@@ -1035,6 +1047,9 @@ final class AppStore {
         pendingPartnerEventsByID[event.id] = event
         pendingPartnerEventIDs.insert(event.id)
         PartnerPendingEventStore.upsert(PartnerPendingEvent.from(event))
+        // The remote stop ended the timer: the marker must not block a local
+        // start of the same kind for the rest of its lifetime.
+        PartnerPushDelivery.forgetPartnerTimer(eventID: event.id)
         finishApplying(reconcilePendingPartnerEvents(), replacing: false, bulk: false)
     }
 
@@ -1076,6 +1091,9 @@ final class AppStore {
                 // The import caught up or disagrees: the canonical row is authoritative.
                 if pending != nil {
                     pendingPartnerEventsByID.removeValue(forKey: id)
+                    // The durable cache follows the in-memory drop, or a restart
+                    // would reload the superseded row as a read-only pending entry.
+                    PartnerPendingEventStore.remove(eventID: id)
                 }
                 effective = canonical
                 isOverlay = false
@@ -1567,6 +1585,9 @@ final class AppStore {
         // Pending overlays of removed diaries must not re-enter the projection.
         pendingPartnerEventsByID = pendingPartnerEventsByID.filter { !ids.contains($0.value.babyID) }
         pendingPartnerEventIDs = Set(pendingPartnerEventsByID.keys)
+        for id in ids {
+            PartnerPendingEventStore.removeAll(diaryID: id)
+        }
         saveCareObservationPreferences()
         var keys = Set(ids.map { DiaryRecord.Key(entity: "BabyRecord", id: $0) })
         for id in ids {
@@ -1734,6 +1755,8 @@ final class AppStore {
         try commitPartnerMutation(mutation, babyID: event.babyID) {
             try persistence.deleteEvent(id: event.id, transactionAuthor: $0)
         }
+        // A deleted timer must not keep blocking a new local start of the same kind.
+        PartnerPushDelivery.forgetPartnerTimer(eventID: event.id)
         commitProjection(removing: [DiaryRecord.event(event).key])
     }
 
@@ -1934,6 +1957,9 @@ final class AppStore {
         }
         event.finish(at: date)
         try save(event)
+        // The finished timer releases the partner marker even if the projection
+        // apply fails: the store mutation is the authority.
+        PartnerPushDelivery.forgetPartnerTimer(eventID: eventID)
     }
 
     /// Finishes a partner timer whose row has not been imported yet: reads the
