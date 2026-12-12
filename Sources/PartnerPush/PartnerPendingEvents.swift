@@ -74,13 +74,26 @@ struct PartnerPendingEvent: Codable, Equatable, Sendable {
     /// legacy flat keys. Nil for an absent or malformed payload keeps pushes from
     /// old relays working.
     static func fromPush(_ userInfo: [AnyHashable: Any]) -> PartnerPendingEvent? {
-        guard let payload = userInfo["partnerEvent"] as? [String: Any],
+        guard let payload = partnerEventPayload(userInfo),
               let data = try? JSONSerialization.data(withJSONObject: payload),
               let event = try? JSONDecoder().decode(PartnerPendingEvent.self, from: data)
         else { return nil }
         var pending = event
         pending.receivedAt = Date()
         return pending
+    }
+
+    /// APNs bridges the payload dictionary as `NSDictionary`, not as a
+    /// string-keyed Swift dictionary, so keys are normalized before
+    /// `JSONSerialization` can consume the object.
+    private static func partnerEventPayload(_ userInfo: [AnyHashable: Any]) -> [String: Any]? {
+        guard let raw = userInfo["partnerEvent"] as? [AnyHashable: Any] else { return nil }
+        var payload: [String: Any] = [:]
+        for (key, value) in raw {
+            guard let key = key as? String else { continue }
+            payload[key] = value
+        }
+        return payload.isEmpty ? nil : payload
     }
 }
 
@@ -98,6 +111,16 @@ enum PartnerPendingEventStore {
 
     static func upsert(_ event: PartnerPendingEvent) {
         guard let directory else { return }
+        let url = directory.appendingPathComponent(fileName(eventID: event.eventID))
+        // A delayed or replayed push must not roll the cached state back: only a
+        // strictly newer revision (or a terminal timer at the same revision)
+        // replaces the file, so an ignored push never resets `receivedAt`.
+        if let data = try? Data(contentsOf: url),
+           let existing = try? JSONDecoder().decode(PartnerPendingEvent.self, from: data),
+           !shouldReplace(existing: existing, with: event)
+        {
+            return
+        }
         var stored = event
         stored.receivedAt = Date()
         do {
@@ -105,11 +128,21 @@ enum PartnerPendingEventStore {
                                                     attributes: [.protectionKey: FileProtectionType
                                                         .completeUntilFirstUserAuthentication])
             try JSONEncoder().encode(stored)
-                .write(to: directory.appendingPathComponent(fileName(eventID: stored.eventID)),
-                       options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+                .write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
         } catch {
             // A missing cached event only delays it until the import.
         }
+    }
+
+    /// The relay's `occurredAt` orders revisions of the same event: a strictly
+    /// newer push replaces the cached one, an older push is dropped. At equal
+    /// revisions a terminal timer state (an end) supersedes an active one, while
+    /// identical states are idempotent and keep the cached `receivedAt`.
+    static func shouldReplace(existing: PartnerPendingEvent, with new: PartnerPendingEvent) -> Bool {
+        if new.occurredAt != existing.occurredAt {
+            return new.occurredAt > existing.occurredAt
+        }
+        return new.end != nil && existing.end == nil
     }
 
     static func remove(eventID: UUID) {

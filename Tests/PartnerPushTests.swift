@@ -241,6 +241,64 @@ final class PartnerPushTests: XCTestCase {
         XCTAssertNil(recorded.side)
     }
 
+    func testPartnerPushMutationCarriesBottleAndDiaperDetails() throws {
+        let date = Date(timeIntervalSince1970: 1_767_000_000)
+        let babyID = UUID()
+
+        let bottle = CareEvent(babyID: babyID, kind: .bottle, start: date, volumeML: 120, bottleType: .expressed)
+        let bottleMutation = try XCTUnwrap(
+            PartnerPushMutation(event: bottle, previous: nil, date: date, actorRole: .mother)
+        )
+        XCTAssertEqual(bottleMutation.bottleType, .expressed)
+        XCTAssertEqual(bottleMutation.volumeML, 120)
+        XCTAssertNil(bottleMutation.diaperType)
+        let bottleJSON = try XCTUnwrap(String(data: JSONEncoder().encode(bottleMutation), encoding: .utf8))
+        XCTAssertTrue(bottleJSON.contains("\"bottleType\":\"expressed\""))
+        XCTAssertTrue(bottleJSON.contains("\"volumeML\":120"))
+        XCTAssertFalse(bottleJSON.contains("diaperType"))
+        let decodedBottle = try JSONDecoder().decode(PartnerPushMutation.self, from: Data(bottleJSON.utf8))
+        XCTAssertEqual(decodedBottle.bottleType, .expressed)
+        XCTAssertEqual(decodedBottle.volumeML, 120)
+
+        let diaper = CareEvent(babyID: babyID, kind: .diaper, start: date, diaperType: .mixed)
+        let diaperMutation = try XCTUnwrap(PartnerPushMutation(event: diaper, previous: nil, date: date))
+        XCTAssertEqual(diaperMutation.diaperType, .mixed)
+        XCTAssertNil(diaperMutation.bottleType)
+        XCTAssertNil(diaperMutation.volumeML)
+        let diaperJSON = try XCTUnwrap(String(data: JSONEncoder().encode(diaperMutation), encoding: .utf8))
+        XCTAssertTrue(diaperJSON.contains("\"diaperType\":\"mixed\""))
+        XCTAssertFalse(diaperJSON.contains("bottleType"))
+        XCTAssertFalse(diaperJSON.contains("volumeML"))
+    }
+
+    func testPendingPushCacheRejectsOutOfOrderCreated() {
+        let eventID = UUID()
+        let diaryID = UUID()
+        let start: Int64 = 1_767_000_000_000
+        let end = start + 3_600_000
+
+        func pending(end: Int64?, occurredAt: Int64) -> PartnerPendingEvent {
+            PartnerPendingEvent(eventID: eventID, diaryID: diaryID, kind: "sleep", start: start, end: end,
+                                occurredAt: occurredAt, receivedAt: Date())
+        }
+
+        let created = pending(end: nil, occurredAt: start)
+        let ended = pending(end: end, occurredAt: end)
+        // A newer ended push replaces the cached created state...
+        XCTAssertTrue(PartnerPendingEventStore.shouldReplace(existing: created, with: ended))
+        // ...and an out-of-order created push never rolls the ended state back
+        // or resets its receivedAt.
+        XCTAssertFalse(PartnerPendingEventStore.shouldReplace(existing: ended, with: created))
+
+        // Equal revisions: the terminal state supersedes the active one...
+        let endedSameRevision = pending(end: end, occurredAt: start)
+        XCTAssertTrue(PartnerPendingEventStore.shouldReplace(existing: created, with: endedSameRevision))
+        // ...while equal active or equal ended states stay idempotent.
+        let activeSameRevision = pending(end: nil, occurredAt: start)
+        XCTAssertFalse(PartnerPendingEventStore.shouldReplace(existing: created, with: activeSameRevision))
+        XCTAssertFalse(PartnerPendingEventStore.shouldReplace(existing: ended, with: endedSameRevision))
+    }
+
     func testRemoteAlertRoutesToTheDiaryAndSharesFallbackIdentifier() {
         let diaryID = UUID()
         let event = CareEvent(babyID: diaryID, kind: .sleep)
@@ -307,5 +365,32 @@ final class PartnerPushTests: XCTestCase {
         let sleep = try XCTUnwrap(PartnerPendingEvent.fromPush(sleepUserInfo)?.careEvent())
         XCTAssertEqual(sleep.kind, .sleep)
         XCTAssertEqual(sleep.end, Date(timeIntervalSince1970: Double(end) / 1000))
+
+        // APNs bridges the nested payload as NSDictionary or as an
+        // AnyHashable-keyed dictionary instead of [String: Any].
+        let bridgedPayload: [AnyHashable: Any] = [
+            "eventID": sleepID.uuidString,
+            "diaryID": diaryID.uuidString,
+            "kind": "sleep",
+            "start": start,
+            "end": end,
+            "occurredAt": end,
+        ]
+        let bridgedUserInfo: [AnyHashable: Any] = ["partnerEvent": bridgedPayload]
+        XCTAssertEqual(PartnerPendingEvent.fromPush(bridgedUserInfo)?.careEvent()?.end, sleep.end)
+
+        let nsdPayload = NSDictionary(dictionary: [
+            "eventID": eventID.uuidString,
+            "diaryID": diaryID.uuidString,
+            "kind": "bottle",
+            "start": start,
+            "volumeML": 120,
+            "bottleType": "expressed",
+            "occurredAt": start + 60000,
+        ])
+        let nsdUserInfo: [AnyHashable: Any] = ["partnerEvent": nsdPayload]
+        let nsdBottle = try XCTUnwrap(PartnerPendingEvent.fromPush(nsdUserInfo)?.careEvent())
+        XCTAssertEqual(nsdBottle.bottleType, .expressed)
+        XCTAssertEqual(nsdBottle.volumeML, 120)
     }
 }

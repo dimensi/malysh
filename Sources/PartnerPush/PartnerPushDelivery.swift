@@ -152,7 +152,10 @@ enum PartnerPushDelivery {
               let markers = try? FileManager.default.contentsOfDirectory(
                   at: directory, includingPropertiesForKeys: [.contentModificationDateKey]
               ) else { return }
-        let cutoff = Date().addingTimeInterval(-172_800)
+        // Delivery markers outlive the 48-hour fallback window: a CloudKit
+        // import delayed past two days must not re-present an already-alerted
+        // push as a duplicate local notification.
+        let cutoff = Date().addingTimeInterval(-14 * 24 * 60 * 60)
         for marker in markers {
             if let date = try? marker.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
                date < cutoff

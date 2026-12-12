@@ -172,6 +172,9 @@ struct PartnerPushMutation: Codable, Sendable {
     let start: Int64
     let end: Int64?
     let side: BreastSide?
+    let bottleType: BottleType?
+    let volumeML: Int?
+    let diaperType: DiaperType?
     let actorRole: ParentRole?
     let deleted: Bool?
 
@@ -204,6 +207,9 @@ struct PartnerPushMutation: Codable, Sendable {
         start = Self.milliseconds(event.start)
         end = deleting ? Self.milliseconds(max(date, event.start)) : (timer ? event.end.map(Self.milliseconds) : nil)
         side = event.kind == .breast ? event.side : nil
+        bottleType = event.kind == .bottle ? event.bottleType : nil
+        volumeML = event.kind == .bottle ? event.volumeML : nil
+        diaperType = event.kind == .diaper ? event.diaperType : nil
         self.actorRole = actorRole
         deleted = deleting ? true : nil
     }
