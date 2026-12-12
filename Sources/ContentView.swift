@@ -784,6 +784,11 @@ struct ContentView: View {
         Button("Пригласить") {
             inviteOnOpen = true
             showSettings = true
+            // Settings auto-invites once iCloud is ready; enable it right away
+            // so the invite sheet appears without a disabled intermediate state.
+            if !store.persistence.cloudEnabled {
+                store.requestCloud(true)
+            }
         }
         .frame(minHeight: AppDesign.Metrics.minimumTouch)
         Button("Позже") { store.dismissInviteSuggestion() }
