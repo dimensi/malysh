@@ -906,7 +906,8 @@ final class AppStore {
 
     private func reduce(_ upserts: [DiaryRecord], removing: Set<DiaryRecord.Key>, bulk: Bool) -> Set<String> {
         var changed: Set<String> = []
-        for key in removing where removeRecord(key, bulk: bulk) {
+        let replacedKeys = Set(upserts.map(\.key))
+        for key in removing where removeRecord(key, replacing: replacedKeys.contains(key), bulk: bulk) {
             changed.insert(key.entity)
         }
         for record in upserts where upsertRecord(record, bulk: bulk) {
@@ -915,7 +916,7 @@ final class AppStore {
         return changed
     }
 
-    private func removeRecord(_ key: DiaryRecord.Key, bulk: Bool) -> Bool {
+    private func removeRecord(_ key: DiaryRecord.Key, replacing: Bool, bulk: Bool) -> Bool {
         switch key.entity {
         case "BabyRecord":
             guard babies.contains(where: { $0.id == key.id }) else { return false }
@@ -928,8 +929,10 @@ final class AppStore {
             let canonical = canonicalEventsByID.removeValue(forKey: key.id)
             // Only a canonical deletion retires the partner timer marker and
             // tombstones the pending cache; a removed pending overlay is not
-            // a deletion and must stay cacheable.
-            if canonical != nil {
+            // a deletion and must stay cacheable. A history identity
+            // replacement (removal plus upsert of the same key) is not a
+            // deletion either: the surviving row must accept later pushes.
+            if canonical != nil, !replacing {
                 PartnerPushDelivery.forgetPartnerTimer(eventID: key.id)
                 PartnerPendingEventStore.confirmDeleted(eventID: key.id)
             }

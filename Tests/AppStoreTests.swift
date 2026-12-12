@@ -620,6 +620,31 @@ final class AppStoreTests: XCTestCase {
         XCTAssertTrue(try persistence.events(babyID: babyID).isEmpty)
     }
 
+    // PR: a history identity replacement (delete plus save of the same id in one
+    // delta) must not tombstone the pending cache: a later ending push is still
+    // accepted instead of being treated as a canonical deletion.
+    func testIdentityReplacementKeepsPendingPartnerCache() async throws {
+        let persistence = Persistence(inMemory: true)
+        let store = AppStore(persistence: persistence)
+        await store.load()
+        try store.createFirstDiary(name: "Малыш", birthDate: nil)
+        let babyID = try XCTUnwrap(store.selectedID)
+        let start = Date().addingTimeInterval(-300)
+        let event = CareEvent(babyID: babyID, kind: .sleep, start: start)
+        try persistence.saveEvent(event)
+        try await store.refresh()
+
+        try persistence.deleteEvent(id: event.id)
+        try persistence.saveEvent(event)
+        try await store.refresh()
+        XCTAssertNotNil(store.eventsByID[event.id])
+
+        var ended = event
+        ended.finish(at: start.addingTimeInterval(60))
+        XCTAssertTrue(PartnerPendingEventStore.upsert(PartnerPendingEvent.from(ended)))
+        PartnerPendingEventStore.remove(eventID: event.id)
+    }
+
     // H: Large deltas preserve sorted indexes; a subsequent small date edit
     // deletes the old section and moves the event without replacing the projection.
     func testBulkEventsAndIncrementalDayMove() async throws {
