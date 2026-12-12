@@ -465,7 +465,9 @@ final class SystemCareActivityBackend: CareActivityBackend {
     /// into the pending cache.
     private func mirrorPartnerPendingEvent(_ instance: CareActivityInstance, eventID: UUID) -> Bool {
         if instance.content.deleted == true {
-            guard partnerCardMirrors.removeValue(forKey: eventID) != nil else { return false }
+            // The cleanup must not depend on a mirror from this session: after a
+            // restart only the card knows the event was deleted.
+            partnerCardMirrors.removeValue(forKey: eventID)
             // A deleted card is a terminal deletion: the tombstone keeps a late
             // push or card snapshot from resurrecting the event.
             PartnerPendingEventStore.confirmDeleted(eventID: eventID)

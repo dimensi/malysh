@@ -96,11 +96,15 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
             let runtime = CareActivityRuntime.shared
             Task { await PartnerPushIdentity.revokeIfRelayDisabled() }
             PartnerPushClient.shared?.startObserving(
-                activityChanged: { [weak store = runtime.store] in
-                    guard let store, store.ready else { return }
-                    // A Live Activity card start/update writes the pending cache:
-                    // load the overlay before republishing diary outputs.
+                activityChanged: { [weak runtime] in
+                    guard let store = runtime?.store, store.ready else { return }
+                    // A relay-started card is mirrored into the pending cache by
+                    // the coordinator run of the first publish. Flushing lets the
+                    // mirror land before the overlay read, so the second publish
+                    // includes the pending timer.
                     Task {
+                        store.publishOutputsNow()
+                        await runtime?.flushActivities()
                         await store.refreshPendingPartnerEvents()
                         store.publishOutputsNow()
                     }

@@ -333,6 +333,57 @@ final class PartnerPushTests: XCTestCase {
         XCTAssertEqual(PartnerPendingEventStore.all(directory: directory).first?.end, end)
     }
 
+    // PR: a canonical import supersedes the pending revision instead of deleting
+    // it — only a strictly newer push re-caches the row, while a replayed
+    // older/equal revision stays ignored; a deletion tombstone blocks everything.
+    func testPendingPushCacheSupersedeAcceptsOnlyNewerRevisions() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let eventID = UUID()
+        let start: Int64 = 1_767_000_000_000
+        let end = start + 3_600_000
+        func pending(end: Int64?, occurredAt: Int64) -> PartnerPendingEvent {
+            PartnerPendingEvent(eventID: eventID, diaryID: UUID(), kind: "sleep", start: start, end: end,
+                                occurredAt: occurredAt, receivedAt: Date())
+        }
+        let created = pending(end: nil, occurredAt: start)
+
+        // The canonical row imports while the timer is still active: the body
+        // is retired, the id stays cacheable for a newer revision only.
+        XCTAssertTrue(PartnerPendingEventStore.upsert(created, directory: directory))
+        PartnerPendingEventStore.supersede(eventID: eventID, occurredAt: created.occurredAt, directory: directory)
+        XCTAssertTrue(PartnerPendingEventStore.all(directory: directory).isEmpty)
+        XCTAssertFalse(PartnerPendingEventStore.upsert(pending(end: nil, occurredAt: start - 1), directory: directory))
+        XCTAssertFalse(PartnerPendingEventStore.upsert(created, directory: directory))
+        XCTAssertTrue(PartnerPendingEventStore.all(directory: directory).isEmpty)
+
+        // The marker expires with the retention window like a tombstone, so a
+        // late replayed revision is cacheable again.
+        let marker = directory.appendingPathComponent("Superseded", isDirectory: true)
+            .appendingPathComponent("partner.\(eventID.uuidString)")
+        try FileManager.default.setAttributes(
+            [.modificationDate: Date().addingTimeInterval(-PartnerPendingEventStore.maxAge - 60)],
+            ofItemAtPath: marker.path
+        )
+        XCTAssertTrue(PartnerPendingEventStore.upsert(created, directory: directory))
+        XCTAssertEqual(PartnerPendingEventStore.all(directory: directory).map(\.eventID), [eventID])
+
+        // The canonical import supersedes the replayed row again, and the later
+        // ending push — strictly newer — re-caches the row and clears the
+        // marker, so the overlay can show the end before its own import.
+        PartnerPendingEventStore.supersede(eventID: eventID, occurredAt: created.occurredAt, directory: directory)
+        let ended = pending(end: end, occurredAt: end)
+        XCTAssertTrue(PartnerPendingEventStore.upsert(ended, directory: directory))
+        XCTAssertEqual(PartnerPendingEventStore.all(directory: directory).map(\.eventID), [eventID])
+        XCTAssertEqual(PartnerPendingEventStore.all(directory: directory).first?.end, end)
+
+        // A confirmed deletion still blocks every revision.
+        PartnerPendingEventStore.confirmDeleted(eventID: eventID, directory: directory)
+        XCTAssertTrue(PartnerPendingEventStore.all(directory: directory).isEmpty)
+        XCTAssertFalse(PartnerPendingEventStore.upsert(pending(end: nil, occurredAt: end + 1), directory: directory))
+        XCTAssertTrue(PartnerPendingEventStore.all(directory: directory).isEmpty)
+    }
+
     // PR: body-only removal keeps the id cacheable, while a tombstone blocks a
     // restart or a replayed push from resurrecting the row until it expires;
     // the upsert result tells the caller which of the two happened.

@@ -1089,13 +1089,17 @@ final class AppStore {
                 isOverlay = true
             } else if let canonical {
                 // The import caught up or disagrees: the canonical row is authoritative.
-                if pending != nil {
+                if let pending {
                     pendingPartnerEventsByID.removeValue(forKey: id)
                     // The durable cache follows the in-memory drop, or a restart
                     // would reload the superseded row as a read-only pending entry.
-                    // The event id is unique, so a tombstone also rejects a late
-                    // relay `created` replayed after the canonical import.
-                    PartnerPendingEventStore.confirmDeleted(eventID: id)
+                    // The canonical row replaced the pending body without deleting
+                    // the event, so the supersede marker rejects only older/equal
+                    // revisions: a later ending push still lands until its import,
+                    // while a late relay `created` replay stays ignored.
+                    PartnerPendingEventStore.supersede(
+                        eventID: id, occurredAt: PartnerPendingEvent.milliseconds(pending.modifiedAt)
+                    )
                 }
                 effective = canonical
                 isOverlay = false

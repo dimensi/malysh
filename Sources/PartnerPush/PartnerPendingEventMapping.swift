@@ -45,8 +45,8 @@ extension PartnerPendingEvent {
             eventID: event.id,
             diaryID: event.babyID,
             kind: event.kind.rawValue,
-            start: milliseconds(event.start),
-            end: timer ? event.end.map(milliseconds) : nil,
+            start: PartnerPendingEvent.milliseconds(event.start),
+            end: timer ? event.end.map(PartnerPendingEvent.milliseconds) : nil,
             side: breast ? event.side.rawValue : nil,
             bottleType: event.kind == .bottle ? event.bottleType.rawValue : nil,
             volumeML: event.kind == .bottle ? event.volumeML : nil,
@@ -54,8 +54,8 @@ extension PartnerPendingEvent {
             actorRole: nil,
             leftSeconds: breast ? event.leftSeconds : nil,
             rightSeconds: breast ? event.rightSeconds : nil,
-            sideStartedAt: breast ? event.sideStartedAt.map(milliseconds) : nil,
-            occurredAt: milliseconds(event.modifiedAt),
+            sideStartedAt: breast ? event.sideStartedAt.map(PartnerPendingEvent.milliseconds) : nil,
+            occurredAt: PartnerPendingEvent.milliseconds(event.modifiedAt),
             receivedAt: Date()
         )
     }
@@ -63,8 +63,4 @@ extension PartnerPendingEvent {
 
 private func date(_ milliseconds: Int64) -> Date {
     Date(timeIntervalSince1970: Double(milliseconds) / 1000)
-}
-
-private func milliseconds(_ date: Date) -> Int64 {
-    Int64(date.timeIntervalSince1970 * 1000)
 }

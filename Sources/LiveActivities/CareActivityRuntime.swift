@@ -99,6 +99,12 @@ final class CareActivityRuntime {
         coordinator.dismissRemoteActivity(id: id)
     }
 
+    /// Waits for the scheduled coordinator run to finish. The card mirror it
+    /// performs must land before the pending overlay is read again.
+    func flushActivities() async {
+        await coordinator.flush()
+    }
+
     /// The same duplicate-start guard the store uses, exposed for the Watch bridge:
     /// an ActivityKit partner card, an alert marker or a pending overlay row
     /// outranks the not-yet-imported row.

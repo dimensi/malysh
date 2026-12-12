@@ -61,6 +61,12 @@ struct PartnerPendingEvent: Codable, Equatable, Sendable {
              leftSeconds, rightSeconds, sideStartedAt, occurredAt, receivedAt
     }
 
+    /// Milliseconds since 1970: the revision clock the relay pushes and the
+    /// card mirror share for `occurredAt`.
+    static func milliseconds(_ date: Date) -> Int64 {
+        Int64(date.timeIntervalSince1970 * 1000)
+    }
+
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         eventID = try values.decode(UUID.self, forKey: .eventID)
@@ -123,14 +129,21 @@ enum PartnerPendingEventStore {
             .appendingPathComponent("PartnerPendingEvents", isDirectory: true)
     }
 
-    /// Returns true only when the event was written; a tombstoned id, an
-    /// older/equal revision rejected by `shouldReplace` and a write failure
-    /// (or a missing container) leave the cache untouched and return false.
+    /// Returns true only when the event was written; a tombstoned id, a
+    /// revision older than or equal to the supersede marker or the cached one,
+    /// and a write failure (or a missing container) leave the cache untouched
+    /// and return false.
     @discardableResult
     static func upsert(_ event: PartnerPendingEvent, directory: URL? = appGroupDirectory) -> Bool {
         // A confirmed canonical deletion outlives the push: no replayed or
         // delayed push may resurrect the cached row.
         guard let directory, !isTombstoned(event.eventID, in: directory) else { return false }
+        // A canonical import superseded the cached revision: only a strictly
+        // newer push re-caches the row and clears the marker.
+        if let superseded = supersededOccurredAt(event.eventID, in: directory) {
+            guard event.occurredAt > superseded else { return false }
+            clearSuperseded(event.eventID, in: directory)
+        }
         let url = directory.appendingPathComponent(fileName(eventID: event.eventID))
         // A delayed or replayed push must not roll the cached state back: only a
         // strictly newer revision (or a terminal timer at the same revision)
@@ -167,12 +180,33 @@ enum PartnerPendingEventStore {
         return new.end != nil && existing.end == nil
     }
 
-    /// Removes the cached body of a pending entry superseded by a canonical
-    /// import. No tombstone: the event was only reconciled, so a replayed push
-    /// may re-cache it until the retention window.
+    /// Removes the cached body without any marker: the id stays cacheable and
+    /// a replayed push re-caches it. `supersede` and `confirmDeleted` build
+    /// their retirement semantics on top of the body drop.
     static func remove(eventID: UUID, directory: URL? = appGroupDirectory) {
         guard let directory else { return }
         try? FileManager.default.removeItem(at: directory.appendingPathComponent(fileName(eventID: eventID)))
+    }
+
+    /// Retires a pending entry a canonical row replaced: the body is dropped
+    /// and a marker in `PartnerPendingEvents/Superseded` remembers the last
+    /// accepted revision, so a replayed older/equal push stays ignored while a
+    /// strictly newer one — a later ending push before its import — re-caches
+    /// the row.
+    static func supersede(eventID: UUID, occurredAt: Int64, directory: URL? = appGroupDirectory) {
+        guard let directory else { return }
+        remove(eventID: eventID, directory: directory)
+        let url = supersededURL(eventID: eventID, in: directory)
+        do {
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(),
+                                                    withIntermediateDirectories: true,
+                                                    attributes: [.protectionKey: FileProtectionType
+                                                        .completeUntilFirstUserAuthentication])
+            try Data(String(occurredAt).utf8)
+                .write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        } catch {
+            // A missing marker only risks a replayed push re-caching the row.
+        }
     }
 
     /// A confirmed canonical deletion: the body is dropped and a tombstone in
@@ -210,20 +244,22 @@ enum PartnerPendingEventStore {
 
     /// Events sorted by start ascending, pruning entries not refreshed within
     /// the retention window. Malformed files are ignored, not deleted, and a
-    /// tombstoned id never re-enters the projection.
+    /// tombstoned or superseded id never re-enters the projection.
     static func all(directory: URL? = appGroupDirectory) -> [PartnerPendingEvent] {
         guard let directory,
               let files = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
         else { return [] }
         let cutoff = Date().addingTimeInterval(-maxAge)
-        let tombstones = prunedTombstoneFileNames(in: directory, cutoff: cutoff)
+        let tombstones = prunedMarkerFileNames(subdirectory: deletedDirectoryName, in: directory, cutoff: cutoff)
+        let superseded = prunedMarkerFileNames(subdirectory: supersededDirectoryName, in: directory, cutoff: cutoff)
         var events: [PartnerPendingEvent] = []
         for file in files where !file.hasDirectoryPath {
             guard let event = try? JSONDecoder().decode(PartnerPendingEvent.self, from: Data(contentsOf: file))
             else { continue }
+            let name = fileName(eventID: event.eventID)
             if event.receivedAt < cutoff {
                 try? FileManager.default.removeItem(at: file)
-            } else if !tombstones.contains(fileName(eventID: event.eventID)) {
+            } else if !tombstones.contains(name), !superseded.contains(name) {
                 events.append(event)
             }
         }
@@ -232,10 +268,11 @@ enum PartnerPendingEventStore {
         }
     }
 
-    /// Tombstone file names, deleting markers older than the retention window.
-    private static func prunedTombstoneFileNames(in directory: URL, cutoff: Date) -> Set<String> {
+    /// Marker file names in a subdirectory, deleting markers older than the
+    /// retention window.
+    private static func prunedMarkerFileNames(subdirectory: String, in directory: URL, cutoff: Date) -> Set<String> {
         guard let markers = try? FileManager.default.contentsOfDirectory(
-            at: directory.appendingPathComponent(deletedDirectoryName, isDirectory: true),
+            at: directory.appendingPathComponent(subdirectory, isDirectory: true),
             includingPropertiesForKeys: [.contentModificationDateKey]
         ) else { return [] }
         var names: Set<String> = []
@@ -258,12 +295,34 @@ enum PartnerPendingEventStore {
         return date >= Date().addingTimeInterval(-maxAge)
     }
 
+    /// The revision a canonical import superseded, or nil when the marker is
+    /// absent, unreadable or beyond the retention window.
+    private static func supersededOccurredAt(_ eventID: UUID, in directory: URL) -> Int64? {
+        let url = supersededURL(eventID: eventID, in: directory)
+        guard let date = try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
+              date >= Date().addingTimeInterval(-maxAge),
+              let data = try? Data(contentsOf: url),
+              let text = String(data: data, encoding: .utf8)
+        else { return nil }
+        return Int64(text)
+    }
+
+    private static func clearSuperseded(_ eventID: UUID, in directory: URL) {
+        try? FileManager.default.removeItem(at: supersededURL(eventID: eventID, in: directory))
+    }
+
     private static func tombstoneURL(eventID: UUID, in directory: URL) -> URL {
         directory.appendingPathComponent(deletedDirectoryName, isDirectory: true)
             .appendingPathComponent(fileName(eventID: eventID))
     }
 
+    private static func supersededURL(eventID: UUID, in directory: URL) -> URL {
+        directory.appendingPathComponent(supersededDirectoryName, isDirectory: true)
+            .appendingPathComponent(fileName(eventID: eventID))
+    }
+
     private static let deletedDirectoryName = "Deleted"
+    private static let supersededDirectoryName = "Superseded"
 
     private static func fileName(eventID: UUID) -> String {
         "partner.\(eventID.uuidString)"
