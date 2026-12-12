@@ -507,6 +507,54 @@ final class AppStoreTests: XCTestCase {
         )
     }
 
+    // PR: a partner event pushed before its import overlays the projection without
+    // a mirrored row, and the import collapses the overlay into one row.
+    func testPendingPartnerEventOverlaysUntilImport() async throws {
+        let persistence = Persistence(inMemory: true)
+        let store = AppStore(persistence: persistence)
+        await store.load()
+        try store.createFirstDiary(name: "Малыш", birthDate: nil)
+        let babyID = try XCTUnwrap(store.selectedID)
+
+        let pending = CareEvent(babyID: babyID, kind: .sleep, start: Date().addingTimeInterval(-300))
+        store.pendingPartnerEventsLoader = { [pending] }
+        await store.refreshPendingPartnerEvents()
+        XCTAssertTrue(store.isPendingPartnerEvent(pending.id))
+        XCTAssertEqual(store.eventsByID[pending.id], pending)
+        XCTAssertEqual(store.active.map(\.id), [pending.id])
+        XCTAssertEqual(store.events.map(\.id), [pending.id])
+        XCTAssertTrue(try persistence.events(babyID: babyID).isEmpty)
+
+        // The CloudKit import writes the same id: one effective row replaces the overlay.
+        try persistence.saveEvent(pending)
+        try await store.refresh()
+        XCTAssertEqual(store.events.filter { $0.id == pending.id }.count, 1)
+        XCTAssertEqual(store.activeEvents[pending.id], pending)
+        XCTAssertFalse(store.isPendingPartnerEvent(pending.id))
+        XCTAssertEqual(try persistence.events(babyID: babyID).map(\.id), [pending.id])
+    }
+
+    // PR: a pending partner timer rejects a local start of the same kind without
+    // persisting an event.
+    func testPendingPartnerTimerRejectsLocalStart() async throws {
+        let persistence = Persistence(inMemory: true)
+        let store = AppStore(persistence: persistence)
+        await store.load()
+        try store.createFirstDiary(name: "Малыш", birthDate: nil)
+        let babyID = try XCTUnwrap(store.selectedID)
+
+        let pending = CareEvent(babyID: babyID, kind: .sleep, start: Date().addingTimeInterval(-120))
+        store.pendingPartnerEventsLoader = { [pending] }
+        await store.start(.sleep)
+        XCTAssertEqual(store.errorMessage, "Этот таймер уже запущен. Завершите его на карточке выше.")
+        XCTAssertEqual(store.active.map(\.id), [pending.id])
+        XCTAssertTrue(store.hasPendingPartnerTimer(babyID: babyID, kind: .sleep))
+        XCTAssertFalse(store.hasPendingPartnerTimer(babyID: babyID, kind: .breast))
+        XCTAssertFalse(store.hasPendingPartnerTimer(babyID: babyID, kind: .sleep,
+                                                    now: pending.start.addingTimeInterval(24 * 60 * 60 + 1)))
+        XCTAssertTrue(try persistence.events(babyID: babyID).isEmpty)
+    }
+
     // H: Large deltas preserve sorted indexes; a subsequent small date edit
     // deletes the old section and moves the event without replacing the projection.
     func testBulkEventsAndIncrementalDayMove() async throws {
