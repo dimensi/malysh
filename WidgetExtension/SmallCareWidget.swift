@@ -7,8 +7,8 @@ struct SmallCareWidget: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.widgetRenderingMode) private var renderingMode
     @Environment(\.calendar) private var calendar
-    @ScaledMetric(relativeTo: .title) private var timerSize = 30.0
-    @ScaledMetric(relativeTo: .title2) private var durationSize = 26.0
+    @ScaledMetric(relativeTo: .title) private var timerSize = 25.0
+    @ScaledMetric(relativeTo: .title2) private var durationSize = 22.0
     @ScaledMetric(relativeTo: .title) private var countSize = 34.0
 
     private var showsArt: Bool {
@@ -72,7 +72,7 @@ struct SmallCareWidget: View {
                     }
                 }
             }
-            metric(careSessionTimer(breast.start), size: timerSize, tint: SceneColor.text)
+            clock(careSessionTimer(breast.start), size: timerSize, tint: SceneColor.text)
         } else if let last = scene.summary.lastFeeding {
             let elapsed = careElapsedTimer(last.end)
             HStack(spacing: 4) {
@@ -90,7 +90,7 @@ struct SmallCareWidget: View {
                     }
                 }
             }
-            metric(elapsed, size: durationSize, tint: SceneColor.feeding)
+            clock(elapsed, size: durationSize, tint: SceneColor.feeding)
                 .accessibilityLabel(Text("После кормления: \(elapsed), \(recordedTime(last.end))"))
         } else {
             emptyStatus("Нет кормлений", symbol: "waterbottle", art: "SceneBottle", size: artSize)
@@ -100,10 +100,10 @@ struct SmallCareWidget: View {
     @ViewBuilder private func sleepStatus(artSize: CGFloat) -> some View {
         if let sleep = scene.sleep {
             sleepHeading("Спит", awake: false, artSize: artSize)
-            metric(careSessionTimer(sleep.start), size: durationSize, tint: SceneColor.text)
+            clock(careSessionTimer(sleep.start), size: timerSize, tint: SceneColor.text)
         } else if let last = scene.summary.lastSleep {
             sleepHeading("Бодрствует", awake: true, artSize: artSize)
-            metric(careElapsedTimer(last.end), size: durationSize, tint: SceneColor.text)
+            clock(careElapsedTimer(last.end), size: durationSize, tint: SceneColor.text)
                 .accessibilityLabel(careElapsedTimer(last.end))
         } else {
             emptyStatus("Сон не записан", symbol: "moon", art: "SceneMoon", size: artSize)
@@ -307,6 +307,12 @@ struct SmallCareWidget: View {
         }
         .monospacedDigit()
         .foregroundStyle(renderingMode == .fullColor ? tint : .primary)
+    }
+
+    private func clock(_ value: Text, size: CGFloat, tint: Color) -> some View {
+        CareClock(value: value, font: .system(size: typeSize.isAccessibilitySize ? 32 : size,
+                                              weight: .bold, design: .rounded))
+            .foregroundStyle(renderingMode == .fullColor ? tint : .primary)
     }
 
     private func recordedTime(_ date: Date) -> Text {

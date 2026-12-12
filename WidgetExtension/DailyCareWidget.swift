@@ -28,6 +28,7 @@ struct DailyCareWidget: View {
 
 struct DayDialView: View {
     let scene: WidgetScene
+    var dashboard = false
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
@@ -37,10 +38,10 @@ struct DayDialView: View {
                 DayTotals(day: day, allowsStackedUnits: true)
             } else {
                 HStack(spacing: AppDesign.Spacing.group) {
-                    DayDial(day: day)
+                    DayDial(day: day, dashboard: dashboard, avatarJPEG: scene.snapshot.avatarJPEG)
                         .frame(width: geometry.size.width * 0.52)
                         .accessibilityHidden(true)
-                    DayTotals(day: day, allowsStackedUnits: true)
+                    DayTotals(day: day, allowsStackedUnits: true, dashboard: dashboard)
                 }
             }
         }
@@ -51,6 +52,7 @@ struct DayDialView: View {
 private struct DayTotals: View {
     let day: WidgetDayProjection
     let allowsStackedUnits: Bool
+    var dashboard = false
     @Environment(\.widgetRenderingMode) private var renderingMode
     @Environment(\.dynamicTypeSize) private var typeSize
 
@@ -83,15 +85,24 @@ private struct DayTotals: View {
         let spoken = hours == 0 ? spokenMinutes :
             "\(hours) \(plural(hours, "час", "часа", "часов")) \(spokenMinutes)"
         let clock = "\(hours):\(String(format: "%02d", remainder))"
+        let spokenValue = hours == 0 ? "\(minutes) мин" : "\(hours) ч \(remainder) мин"
 
         return accessibleRow(label: "Сон сегодня: \(spoken)") {
             if typeSize.isAccessibilitySize {
                 symbolMetric(clock, symbol: "moon", color: SceneColor.sleep)
             } else {
                 ViewThatFits(in: .horizontal) {
-                    numeral(hours == 0 ? "\(minutes) мин" : "\(hours) ч \(remainder) мин", color: SceneColor.sleep)
+                    if dashboard {
+                        HStack(alignment: .firstTextBaseline, spacing: 4) {
+                            numeral(hours == 0 ? "\(minutes)" : "\(hours) ч \(remainder)",
+                                    color: SceneColor.sleep)
+                            unitText("мин сна")
+                        }
+                        .fixedSize()
+                    }
+                    numeral(spokenValue, color: SceneColor.sleep)
                     if hours > 0 {
-                        numeral("\(hours) ч \(remainder) м", color: SceneColor.sleep)
+                        numeral("\(hours) ч \(remainder) м", color: SceneColor.sleep)
                     }
                     symbolMetric(clock, symbol: "moon", color: SceneColor.sleep)
                 }
@@ -265,21 +276,31 @@ private struct DayTimeline: View {
 }
 
 private struct DayDial: View {
+    private static let sleepLineWidth: CGFloat = 5
+    private static let sleepRadiusInset: CGFloat = 19
+    private static let avatarScale: CGFloat = 1.25
+
     let day: WidgetDayProjection
+    var dashboard = false
+    var avatarJPEG: Data?
     @Environment(\.widgetRenderingMode) private var renderingMode
 
     var body: some View {
         GeometryReader { geometry in
             let center = CGPoint(x: geometry.size.width / 2, y: geometry.size.height / 2)
             let radius = min(geometry.size.width - 43, geometry.size.height * 0.76) / 2
+            let ticks = tickLength(radius: radius)
             ZStack(alignment: .topLeading) {
+                dialTracks(radius: radius, center: center)
+
                 Path { path in
                     for hour in 0 ..< 24 {
-                        path.move(to: point(Double(hour), radius: radius - 2.5, center: center))
+                        let length = hour.isMultiple(of: 6) ? ticks.major : ticks.minor
+                        path.move(to: point(Double(hour), radius: radius - length, center: center))
                         path.addLine(to: point(Double(hour), radius: radius, center: center))
                     }
                 }
-                .stroke(renderingMode == .fullColor ? SceneColor.tick : Color.primary.opacity(0.45), lineWidth: 0.75)
+                .stroke(tickColor, style: StrokeStyle(lineWidth: 0.75, lineCap: .round))
 
                 Path { path in
                     for hour in Set(day.feedingHours) {
@@ -299,9 +320,13 @@ private struct DayDial: View {
                 .fill(markColor(SceneColor.wetMark))
                 .widgetAccentable()
 
-                sleepArcs(radius: radius - 19, center: center)
-                    .stroke(markColor(SceneColor.sleepMark), style: StrokeStyle(lineWidth: 5, lineCap: .round))
-                    .widgetAccentable()
+                ForEach(day.sleepHours, id: \.self) { span in
+                    sleepMark(span, radius: radius - Self.sleepRadiusInset, center: center)
+                }
+
+                if dashboard {
+                    avatar(radius: radius, center: center)
+                }
 
                 ForEach(0 ..< 4) { index in
                     Text(["00", "06", "12", "18"][index])
@@ -313,19 +338,89 @@ private struct DayDial: View {
         }
     }
 
-    private func sleepArcs(radius: CGFloat, center: CGPoint) -> Path {
-        if day.sleepHours == [0 ..< 24] {
-            return Path(ellipseIn: CGRect(x: center.x - radius, y: center.y - radius,
-                                          width: 2 * radius, height: 2 * radius))
-        }
+    private func tickLength(radius: CGFloat) -> (minor: CGFloat, major: CGFloat) {
+        dashboard ? (radius * 0.06, radius * 0.11) : (2, 4)
+    }
 
-        return Path { path in
-            for span in day.sleepHours {
-                path.move(to: point(span.lowerBound, radius: radius, center: center))
-                path.addArc(center: center, radius: radius, startAngle: angle(span.lowerBound),
-                            endAngle: angle(span.upperBound), clockwise: false)
+    private func avatar(radius: CGFloat, center: CGPoint) -> some View {
+        let diameter = (radius - Self.sleepRadiusInset) * Self.avatarScale
+        return Group {
+            if let data = avatarJPEG, let image = UIImage(data: data) {
+                Image(uiImage: image)
+                    .resizable()
+                    .widgetAccentedRenderingMode(.desaturated)
+                    .scaledToFill()
+            } else {
+                Image("BabyBear")
+                    .renderingMode(.template)
+                    .resizable()
+                    .scaledToFit()
+                    .padding(diameter * 0.1)
+                    .foregroundStyle(renderingMode == .fullColor ? SceneColor.text : .primary)
             }
         }
+        .frame(width: diameter, height: diameter)
+        .background {
+            if renderingMode == .fullColor {
+                Circle().fill(SceneColor.switchFill)
+            } else {
+                Circle().fill(.primary.opacity(0.16))
+            }
+        }
+        .clipShape(.circle)
+        .position(center)
+    }
+
+    private func dialTracks(radius: CGFloat, center: CGPoint) -> some View {
+        let sleepRadius = radius - Self.sleepRadiusInset
+        return ZStack {
+            Circle()
+                .stroke(trackColor, lineWidth: 0.75)
+                .frame(width: radius * 2, height: radius * 2)
+            Circle()
+                .stroke(trackColor, lineWidth: 0.75)
+                .frame(width: sleepRadius * 2, height: sleepRadius * 2)
+        }
+        .position(center)
+    }
+
+    @ViewBuilder
+    private func sleepMark(_ span: Range<Double>, radius: CGFloat, center: CGPoint) -> some View {
+        let hours = span.upperBound - span.lowerBound
+        let diameter = radius * 2
+        let ink = markColor(SceneColor.sleepMark)
+
+        if hours >= 24 {
+            Circle()
+                .stroke(ink, lineWidth: Self.sleepLineWidth)
+                .frame(width: diameter, height: diameter)
+                .position(center)
+                .widgetAccentable()
+        } else if CGFloat(hours / 24) * .pi * diameter < 1 {
+            // A subpixel span would be hidden inside a stroke cap anywhere on the arc,
+            // so it is drawn as the 5 pt dot the line cap produces, on its start hour.
+            Circle()
+                .fill(ink)
+                .frame(width: Self.sleepLineWidth, height: Self.sleepLineWidth)
+                .position(point(span.lowerBound, radius: radius, center: center))
+                .widgetAccentable()
+        } else {
+            Circle()
+                .trim(from: CGFloat(span.lowerBound / 24), to: CGFloat(span.upperBound / 24))
+                .stroke(ink, style: StrokeStyle(lineWidth: Self.sleepLineWidth, lineCap: .round))
+                .frame(width: diameter, height: diameter)
+                .rotationEffect(.degrees(-90))
+                .position(center)
+                .widgetAccentable()
+        }
+    }
+
+    private var tickColor: Color {
+        renderingMode == .fullColor ? SceneColor.tick : Color.primary.opacity(0.45)
+    }
+
+    private var trackColor: Color {
+        renderingMode == .fullColor ? SceneColor.track : Color.primary.opacity(0.2)
     }
 
     private func markColor(_ color: Color) -> Color {

@@ -239,6 +239,87 @@ struct QuickCareWidget: View {
     }
 }
 
+struct DashboardActions: View {
+    private static let artSize: CGFloat = 34
+    private static let diameter: CGFloat = 44
+    private static let gap: CGFloat = 8
+
+    let scene: WidgetScene
+
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.widgetRenderingMode) private var renderingMode
+
+    var body: some View {
+        Group {
+            if typeSize.isAccessibilitySize {
+                columns(captions: false)
+            } else {
+                ViewThatFits(in: .vertical) {
+                    columns(captions: true)
+                    columns(captions: false)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .foregroundStyle(renderingMode == .fullColor ? SceneColor.text : .primary)
+    }
+
+    private func columns(captions: Bool) -> some View {
+        HStack(spacing: Self.gap) {
+            if let breast = scene.breast {
+                column("SceneHeart", symbol: "heart",
+                       caption: breast.side == .left ? "Левая" : "Правая", captions: captions)
+                {
+                    if breast.pending != true {
+                        SceneCircle(.switchSide, scene: scene, diameter: Self.diameter)
+                    }
+                    SceneCircle(.finishFeed, scene: scene, diameter: Self.diameter)
+                }
+                .layoutPriority(1)
+            } else {
+                column("SceneBottleMini", symbol: "waterbottle", caption: "Кормление", captions: captions) {
+                    SceneCircle(.feed, scene: scene, diameter: Self.diameter)
+                }
+                .fixedSize(horizontal: true, vertical: false)
+                .layoutPriority(1)
+            }
+
+            column("SceneDiaper", symbol: "drop", caption: "Мокрый", captions: captions) {
+                SceneCircle(.wet, scene: scene, diameter: Self.diameter)
+            }
+            .frame(maxWidth: .infinity)
+
+            column("SceneStool", symbol: "circle.hexagongrid", caption: "Стул", captions: captions) {
+                SceneCircle(.stool, scene: scene, diameter: Self.diameter)
+            }
+            .frame(maxWidth: .infinity)
+
+            column("SceneMoonMini", symbol: "moon.stars", caption: "Сон", captions: captions) {
+                SceneCircle(.sleep, scene: scene, diameter: Self.diameter)
+            }
+            .frame(maxWidth: .infinity)
+        }
+    }
+
+    private func column(_ art: String, symbol: String, caption: String, captions: Bool,
+                        @ViewBuilder controls: () -> some View) -> some View
+    {
+        VStack(spacing: 6) {
+            SceneArt(art, symbol: symbol, size: Self.artSize)
+            if captions {
+                Text(verbatim: caption)
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .lineLimit(1)
+                    .accessibilityHidden(true)
+            }
+            HStack(spacing: Self.gap) {
+                controls()
+            }
+            .frame(minHeight: AppDesign.Metrics.minimumTouch)
+        }
+    }
+}
+
 struct WidgetSceneTimer: View {
     let start: Date
     let size: CGFloat

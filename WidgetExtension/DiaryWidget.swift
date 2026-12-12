@@ -27,7 +27,7 @@ struct DiaryWidgetProvider: TimelineProvider {
         ))
     }
 
-    func getTimeline(in _: Context, completion: @escaping (Timeline<DiaryWidgetEntry>) -> Void) {
+    func getTimeline(in context: Context, completion: @escaping (Timeline<DiaryWidgetEntry>) -> Void) {
         let now = Date()
         let snapshot = try? WidgetSnapshotStore().read()
         let calendar = Calendar.current
@@ -40,7 +40,8 @@ struct DiaryWidgetProvider: TimelineProvider {
                 dates.append(day)
             }
         }
-        let showsRing = surface == .feeding || surface == .now
+        let extraLarge = [.systemExtraLarge, .systemExtraLargePortrait].contains(context.family)
+        let showsRing = surface == .feeding || surface == .now || (surface == .dashboard && extraLarge)
         let ringDeadline = showsRing && first.summary?.feedingProgress != nil ? snapshot?.nextFeedingAt : nil
         if let ringDeadline, ringDeadline > now {
             dates.append(ringDeadline)
@@ -83,7 +84,7 @@ enum DiaryWidgetSurface: String, CaseIterable {
         switch self {
         case .feeding, .diaper, .sleep: [.systemSmall]
         case .quickActions, .summary, .now: [.systemMedium]
-        case .dashboard: [.systemLarge]
+        case .dashboard: [.systemLarge, .systemExtraLarge, .systemExtraLargePortrait]
         case .lastFeeding, .sleepStatus: [.accessoryRectangular, .accessoryInline]
         case .wetDiapers, .age: [.accessoryCircular, .accessoryRectangular, .accessoryInline]
         }
@@ -387,6 +388,22 @@ private enum DiaryWidgetPreview {
 }
 
 #Preview("Два таймера", as: .systemLarge) { CareDiaryWidget(surface: .dashboard) } timeline: {
+    DiaryWidgetPreview.sample(activeFeed: true)
+}
+
+#Preview("Дневник и действия · XL", as: .systemExtraLarge) { CareDiaryWidget(surface: .dashboard) } timeline: {
+    DiaryWidgetPreview.entry
+}
+
+#Preview("Дневник и действия · XL · таймеры", as: .systemExtraLarge) {
+    CareDiaryWidget(surface: .dashboard)
+} timeline: {
+    DiaryWidgetPreview.sample(activeFeed: true)
+}
+
+#Preview("Дневник и действия · XL портрет", as: .systemExtraLargePortrait) {
+    CareDiaryWidget(surface: .dashboard)
+} timeline: {
     DiaryWidgetPreview.sample(activeFeed: true)
 }
 

@@ -13,6 +13,7 @@ struct DashboardCareWidget: View {
     let scene: WidgetScene
 
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.widgetFamily) private var family
     @Environment(\.widgetRenderingMode) private var renderingMode
     @ScaledMetric(relativeTo: .title3) private var titleSize = 21.0
     @ScaledMetric(relativeTo: .subheadline) private var labelSize = 15.0
@@ -29,7 +30,23 @@ struct DashboardCareWidget: View {
         WidgetRoute(.today, babyID: scene.babyID).url
     }
 
+    private var extraLarge: Bool {
+        [.systemExtraLarge, .systemExtraLargePortrait].contains(family)
+    }
+
     var body: some View {
+        Group {
+            if extraLarge {
+                extraLargeBoard
+            } else {
+                largeBoard
+            }
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(fullColor ? SceneColor.text : .primary)
+    }
+
+    private var largeBoard: some View {
         GeometryReader { geometry in
             let compact = geometry.size.height < 354
             let inset: CGFloat = compact ? 11 : 16
@@ -75,8 +92,129 @@ struct DashboardCareWidget: View {
             .padding(inset)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         }
-        .buttonStyle(.plain)
-        .foregroundStyle(fullColor ? SceneColor.text : .primary)
+    }
+
+    private var extraLargeBoard: some View {
+        GeometryReader { geometry in
+            let horizontal: CGFloat = 18
+            let vertical: CGFloat = 6
+            let portrait = typeSize.isAccessibilitySize || geometry.size.height > geometry.size.width
+            let size = CGSize(width: geometry.size.width - horizontal * 2,
+                              height: geometry.size.height - vertical * 2)
+            Group {
+                if portrait {
+                    extraLargeStack(size: size, inset: horizontal)
+                } else {
+                    extraLargeColumns(size: size)
+                }
+            }
+            .padding(.horizontal, portrait ? 0 : horizontal)
+            .padding(.vertical, vertical)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        }
+    }
+
+    private var extraLargeHeader: some View {
+        Link(destination: today) {
+            HStack(alignment: .firstTextBaseline, spacing: AppDesign.Spacing.group) {
+                Text(scene.snapshot.babyName ?? "Малыш")
+                    .font(.system(size: 20, weight: .bold, design: .rounded))
+                    .accessibilityAddTraits(.isHeader)
+                if let age = scene.age {
+                    Text(verbatim: age)
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(fullColor ? SceneColor.secondary : .secondary)
+                }
+                Spacer(minLength: AppDesign.Spacing.group)
+                Text(scene.entry.date, format: .dateTime.day().month())
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(fullColor ? SceneColor.secondary : .secondary)
+                    .monospacedDigit()
+            }
+            .lineLimit(1)
+            .frame(minHeight: 42)
+            .contentShape(Rectangle())
+            .accessibilityElement(children: .combine)
+        }
+        .accessibilityHint("Открыть дневник")
+        .privacySensitive()
+    }
+
+    /// The «Сейчас» block keeps the full widget width, so its clouds reach the edges.
+    private func extraLargeStack(size: CGSize, inset: CGFloat) -> some View {
+        let gap = AppDesign.Spacing.related
+        let headerHeight: CGFloat = 42
+        let actionsHeight: CGFloat = 110
+        let base = size.height - headerHeight - actionsHeight - gap * 3
+        let rows = extraLargeHistoryRows(space: base - 300 - gap, maximum: 2)
+        let share = base - (rows > 0 ? historyHeight(rows) + gap : 0)
+        let statusHeight = max(0, min(185, share * 0.5))
+        let dayHeight = max(0, min(185, share - statusHeight))
+        let blocks = headerHeight + statusHeight + dayHeight + actionsHeight
+            + (rows > 0 ? historyHeight(rows) : 0)
+        let gapCount = CGFloat(rows > 0 ? 4 : 3)
+        let spacing = max(gap, (size.height - blocks) / gapCount)
+
+        return VStack(spacing: spacing) {
+            extraLargeHeader
+                .padding(.horizontal, inset)
+            CurrentCareWidget(scene: scene, dashboard: true)
+                .frame(height: statusHeight)
+            DayDialView(scene: scene, dashboard: true)
+                .frame(height: dayHeight)
+                .padding(.horizontal, inset)
+            if rows > 0 {
+                recentEvents(limit: rows, wetTitle: "Мокрый подгузник")
+                    .padding(.horizontal, inset)
+            }
+            DashboardActions(scene: scene)
+                .frame(height: actionsHeight)
+                .padding(.horizontal, inset)
+        }
+    }
+
+    private func extraLargeColumns(size: CGSize) -> some View {
+        let gap = AppDesign.Spacing.group
+        let actionsHeight: CGFloat = 110
+        let baseHeight = size.height - 42 - gap
+        let rows = extraLargeHistoryRows(space: baseHeight - 160 - gap, maximum: 2)
+        let statusHeight = max(0, min(190, baseHeight - actionsHeight - gap))
+
+        return VStack(spacing: gap) {
+            extraLargeHeader
+            HStack(alignment: .top, spacing: gap) {
+                VStack(spacing: gap) {
+                    DayDialView(scene: scene, dashboard: true)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    if rows > 0 {
+                        recentEvents(limit: rows, wetTitle: "Мокрый подгузник")
+                    }
+                }
+                .frame(maxWidth: .infinity)
+
+                VStack(spacing: gap) {
+                    CurrentCareWidget(scene: scene, dashboard: true)
+                        .frame(height: statusHeight)
+                    DashboardActions(scene: scene)
+                        .frame(height: actionsHeight)
+                    Spacer(minLength: 0)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            }
+        }
+    }
+
+    private func extraLargeHistoryRows(space: CGFloat, maximum: Int) -> Int {
+        guard !typeSize.isAccessibilitySize else { return 0 }
+        let count = min(maximum, scene.summary.recentEvents.count)
+        if count >= 2, historyHeight(2) <= space {
+            return 2
+        }
+        return count >= 1 && historyHeight(1) <= space ? 1 : 0
+    }
+
+    private func historyHeight(_ rows: Int) -> CGFloat {
+        rows <= 1 ? AppDesign.Metrics.minimumTouch : CGFloat(rows) * 34 + 1
     }
 
     private func header(size: CGFloat) -> some View {
@@ -247,7 +385,7 @@ struct DashboardCareWidget: View {
         }
     }
 
-    private func recentEvents(limit: Int) -> some View {
+    private func recentEvents(limit: Int, wetTitle: String = DiaperType.wet.label) -> some View {
         let events = scene.summary.recentEvents.prefix(limit)
         return Link(destination: WidgetRoute(.history, babyID: scene.babyID).url) {
             VStack(spacing: 0) {
@@ -259,7 +397,7 @@ struct DashboardCareWidget: View {
                         .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                 } else {
                     ForEach(events) { event in
-                        recentRow(event, height: events.count == 1 ? 44 : 34)
+                        recentRow(event, height: events.count == 1 ? 44 : 34, wetTitle: wetTitle)
                         divider
                     }
                 }
@@ -270,8 +408,8 @@ struct DashboardCareWidget: View {
         .invalidatableContent()
     }
 
-    private func recentRow(_ event: WidgetSnapshotEvent, height: CGFloat) -> some View {
-        let appearance = recentAppearance(event)
+    private func recentRow(_ event: WidgetSnapshotEvent, height: CGFloat, wetTitle: String) -> some View {
+        let appearance = recentAppearance(event, wetTitle: wetTitle)
         let date = Calendar.current.isDate(event.start, inSameDayAs: scene.entry.date)
             ? event.start.formatted(date: .omitted, time: .shortened)
             : event.start.formatted(.dateTime.day().month(.twoDigits))
@@ -299,7 +437,7 @@ struct DashboardCareWidget: View {
         .accessibilityElement(children: .combine)
     }
 
-    private func recentAppearance(_ event: WidgetSnapshotEvent) -> RecentAppearance {
+    private func recentAppearance(_ event: WidgetSnapshotEvent, wetTitle: String) -> RecentAppearance {
         switch event.kind {
         case .bottle:
             RecentAppearance(symbol: "waterbottle", title: "Кормление", detail: "\(event.volumeML) мл",
@@ -310,7 +448,7 @@ struct DashboardCareWidget: View {
         case .diaper:
             RecentAppearance(
                 symbol: event.diaperType == .dirty ? "circle.hexagongrid" : "drop",
-                title: event.diaperType.label,
+                title: event.diaperType == .wet ? wetTitle : event.diaperType.label,
                 detail: nil,
                 color: event.diaperType == .dirty ? SceneColor.stool : SceneColor.wet
             )

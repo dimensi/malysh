@@ -72,6 +72,7 @@ enum SceneColor {
 struct SceneBackground: View {
     let surface: DiaryWidgetSurface
     let activeFeed: Bool
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         GeometryReader { geometry in
@@ -83,6 +84,7 @@ struct SceneBackground: View {
                 case .feeding:
                     glow(SceneColor.amber, x: activeFeed ? 0.80 : 0.73, y: activeFeed ? 0.20 : 0.23,
                          radius: height * (activeFeed ? 0.60 : 0.76))
+                        .opacity(colorScheme == .dark ? 0.6 : 1)
                 case .sleep:
                     glow(SceneColor.violet, x: 0.78, y: 0.25, radius: height * 0.63)
                 case .now:

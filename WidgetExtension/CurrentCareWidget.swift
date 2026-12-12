@@ -3,11 +3,13 @@ import WidgetKit
 
 struct CurrentCareWidget: View {
     let scene: WidgetScene
+    var dashboard = false
 
     @Environment(\.widgetRenderingMode) private var renderingMode
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var typeSize
     @ScaledMetric(relativeTo: .title2) private var valueSize = 26.0
+    @ScaledMetric(relativeTo: .title2) private var dashboardValueSize = 28.0
 
     private var showsArt: Bool {
         typeSize < .xLarge
@@ -20,15 +22,26 @@ struct CurrentCareWidget: View {
     var body: some View {
         GeometryReader { geometry in
             let size = geometry.size
+            let usesDashboard = dashboard && !typeSize.isAccessibilitySize
             ZStack {
                 if showsArt {
-                    landscape(size)
-                        .allowsHitTesting(false)
-                        .accessibilityHidden(true)
+                    Group {
+                        if dashboard {
+                            dashboardArt(size)
+                        } else {
+                            landscape(size)
+                        }
+                    }
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
                 }
                 if typeSize.isAccessibilitySize {
                     VStack(spacing: 0) {
                         links(width: size.width, height: size.height / 2)
+                    }
+                } else if usesDashboard {
+                    HStack(spacing: 0) {
+                        dashboardLinks(width: size.width / 2, height: size.height)
                     }
                 } else {
                     HStack(spacing: 0) {
@@ -45,6 +58,13 @@ struct CurrentCareWidget: View {
         statusLink(feeding, active: scene.breast, destination: .breast, tint: SceneColor.feeding)
             .frame(width: width, height: height)
         statusLink(sleep, active: scene.sleep, destination: .today, tint: SceneColor.sleep)
+            .frame(width: width, height: height)
+    }
+
+    @ViewBuilder private func dashboardLinks(width: CGFloat, height: CGFloat) -> some View {
+        dashboardLink(feeding, active: scene.breast, destination: .breast)
+            .frame(width: width, height: height)
+        dashboardLink(sleep, active: scene.sleep, destination: .today)
             .frame(width: width, height: height)
     }
 
@@ -80,7 +100,10 @@ struct CurrentCareWidget: View {
 
     private var sleep: Status {
         if let sleep = scene.sleep {
-            return Status(value: careSessionTimer(sleep.start), detail: Text("Спит"), isTimer: true, symbol: "moon")
+            let detail = dashboard
+                ? Text("Спит с \(sleep.start.formatted(date: .omitted, time: .shortened))")
+                : Text("Спит")
+            return Status(value: careSessionTimer(sleep.start), detail: detail, isTimer: true, symbol: "moon")
         }
         if let last = scene.summary.lastSleep {
             return Status(value: careElapsedTimer(last.end), detail: Text("Бодрствует"), isTimer: true,
@@ -96,25 +119,17 @@ struct CurrentCareWidget: View {
         destination: WidgetRoute.Destination,
         tint: Color
     ) -> some View {
-        let route = active.map { WidgetRoute(.activity, babyID: scene.babyID, eventID: $0.id) }
-            ?? WidgetRoute(destination, babyID: scene.babyID)
-
-        return Link(destination: route.url) {
+        Link(destination: linkURL(active, destination: destination)) {
             let layout = typeSize.isAccessibilitySize
                 ? AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 8))
                 : AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
             layout {
                 if status.isTimer {
-                    ViewThatFits(in: .horizontal) {
-                        status.value.font(valueFont(isTimer: true)).fixedSize()
-                        status.value.font(.system(size: 20, weight: .bold, design: .rounded)).fixedSize()
-                    }
-                    .monospacedDigit()
-                    .foregroundStyle(renderingMode == .fullColor ? tint : .primary)
-                    .layoutPriority(1)
-                    .invalidatableContent()
+                    CareClock(value: status.value, font: valueFont(status))
+                        .foregroundStyle(renderingMode == .fullColor ? tint : .primary)
+                        .layoutPriority(1)
                 } else {
-                    status.value.font(valueFont(isTimer: false))
+                    status.value.font(valueFont(status))
                         .foregroundStyle(renderingMode == .fullColor ? tint : .primary)
                 }
                 if typeSize.isAccessibilitySize, let symbol = status.symbol, let detail = status.detail {
@@ -142,15 +157,62 @@ struct CurrentCareWidget: View {
         }
     }
 
-    private func valueFont(isTimer: Bool) -> Font {
+    private func dashboardLink(
+        _ status: Status,
+        active: WidgetActiveEvent?,
+        destination: WidgetRoute.Destination
+    ) -> some View {
+        Link(destination: linkURL(active, destination: destination)) {
+            VStack(spacing: 2) {
+                if status.isTimer {
+                    CareClock(value: status.value, font: dashboardFont(status), alignment: .center)
+                } else {
+                    status.value
+                        .font(dashboardFont(status))
+                        .lineLimit(2)
+                }
+                if let detail = status.detail {
+                    detail
+                        .font(.subheadline.weight(.medium))
+                        .lineLimit(2)
+                }
+            }
+            .multilineTextAlignment(.center)
+            .foregroundStyle(renderingMode == .fullColor ? SceneColor.text : .primary)
+            .padding(.horizontal, 6)
+            .padding(.top, 2)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: showsArt ? .top : .center)
+            .contentShape(Rectangle())
+            .accessibilityElement(children: .combine)
+        }
+    }
+
+    private func linkURL(_ active: WidgetActiveEvent?, destination: WidgetRoute.Destination) -> URL {
+        let route = active.map { WidgetRoute(.activity, babyID: scene.babyID, eventID: $0.id) }
+            ?? WidgetRoute(destination, babyID: scene.babyID)
+
+        return route.url
+    }
+
+    private func isActive(_ status: Status) -> Bool {
+        status.symbol == "heart" || status.symbol == "moon"
+    }
+
+    private func valueFont(_ status: Status) -> Font {
         if typeSize >= .accessibility3 {
             return .system(.caption2, design: .rounded, weight: .bold)
         }
         if typeSize.isAccessibilitySize {
-            return .system(isTimer ? .body : .callout, design: .rounded, weight: .bold)
+            return .system(status.isTimer ? .body : .callout, design: .rounded, weight: .bold)
         }
 
-        return .system(size: isTimer ? valueSize : valueSize * 20 / 26, weight: .bold, design: .rounded)
+        let size = isActive(status) ? valueSize : valueSize * 22 / 26
+        return .system(size: size, weight: .bold, design: .rounded)
+    }
+
+    private func dashboardFont(_ status: Status) -> Font {
+        let size = isActive(status) ? dashboardValueSize : dashboardValueSize * 24 / 28
+        return .system(size: size, weight: .bold, design: .rounded)
     }
 
     private func landscape(_ size: CGSize) -> some View {
@@ -206,6 +268,78 @@ struct CurrentCareWidget: View {
             }
         }
     }
+
+    private func dashboardArt(_ size: CGSize) -> some View {
+        let height = size.height
+        let width = size.width
+        let bottle = CGPoint(x: width * 0.25, y: height * 0.71)
+        let sky = CGPoint(x: width * 0.75, y: height * 0.71)
+        let ringDiameter = min(height * 0.45, width * 0.23)
+        let awake = scene.sleep == nil && scene.summary.lastSleep != nil
+
+        return ZStack {
+            if renderingMode == .fullColor {
+                glow(SceneColor.ring, x: 0.25, y: 0.78, radius: height * 0.72,
+                     opacity: colorScheme == .dark ? 0.55 : 0.34)
+                glow(SceneColor.sleepMark, x: 0.75, y: 0.70, radius: height * 0.70,
+                     opacity: colorScheme == .dark ? 0.45 : 0.20)
+            }
+            if showsClouds {
+                CareCloud(name: "SceneCloudBack", width: width)
+                    .opacity(colorScheme == .dark ? 0.72 : 0.80)
+                    .position(x: width / 2, y: height - width * 3 / 16 - 5)
+                    .mask { cloudFade }
+            }
+            if scene.breast != nil {
+                SceneArt("SceneHeart", symbol: "heart", size: ringDiameter * 0.69)
+                    .position(bottle)
+            } else {
+                SceneArt("SceneBottle", symbol: "waterbottle", size: ringDiameter * 0.87)
+                    .position(bottle)
+            }
+            SceneArt(awake ? "SceneSun" : "SceneMoon", symbol: awake ? "sun.max" : "moon",
+                     size: height * (awake ? 0.40 : 0.46))
+                .position(sky)
+            if showsClouds, !awake {
+                SceneArt("SceneStars", symbol: "sparkles", size: height * 0.16)
+                    .position(x: sky.x + height * 0.13, y: sky.y - height * 0.10)
+            }
+            if showsClouds {
+                CareCloud(name: "SceneCloudFront", width: width)
+                    .position(x: width / 2, y: height - width * 3 / 16 + 3)
+                    .mask {
+                        if scene.summary.feedingProgress != nil {
+                            Rectangle()
+                                .overlay {
+                                    Circle()
+                                        .frame(width: ringDiameter + 3, height: ringDiameter + 3)
+                                        .position(bottle)
+                                        .blendMode(.destinationOut)
+                                }
+                                .compositingGroup()
+                        } else {
+                            Rectangle()
+                        }
+                    }
+                    .mask { cloudFade }
+            }
+            if let progress = scene.summary.feedingProgress {
+                CareFeedingRing(progress: progress, diameter: ringDiameter)
+                    .position(bottle)
+            }
+        }
+    }
+
+    private func glow(_ color: Color, x: CGFloat, y: CGFloat, radius: CGFloat, opacity: Double) -> some View {
+        RadialGradient(colors: [color.opacity(opacity), color.opacity(0)],
+                       center: UnitPoint(x: x, y: y), startRadius: 0, endRadius: radius)
+    }
+
+    private var cloudFade: LinearGradient {
+        LinearGradient(stops: [.init(color: .white, location: 0.80),
+                               .init(color: .clear, location: 1)],
+                       startPoint: .top, endPoint: .bottom)
+    }
 }
 
 struct CareFeedingRing: View {
@@ -245,11 +379,31 @@ struct CareCloud: View {
 }
 
 func careSessionTimer(_ start: Date) -> Text {
-    Text(timerInterval: start ... Date.distantFuture, countsDown: false, showsHours: true)
+    Text(start, style: .timer)
 }
 
 private let careClockFormat = Date.ComponentsFormatStyle(style: .abbreviated, fields: [.hour, .minute])
 
 func careElapsedTimer(_ start: Date) -> Text {
     Text(.dateRange(startingAt: start), format: careClockFormat)
+}
+
+struct CareClock: View {
+    let value: Text
+    let font: Font
+    var alignment: Alignment = .leading
+
+    private var textAlignment: TextAlignment {
+        alignment == .center ? .center : .leading
+    }
+
+    var body: some View {
+        value
+            .font(font)
+            .monospacedDigit()
+            .lineLimit(1)
+            .multilineTextAlignment(textAlignment)
+            .frame(maxWidth: .infinity, alignment: alignment)
+            .invalidatableContent()
+    }
 }

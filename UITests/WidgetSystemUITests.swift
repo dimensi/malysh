@@ -3,6 +3,11 @@ import XCTest
 /// Exercises the real SpringBoard host. Attachments are system evidence, not view renders.
 @MainActor
 final class WidgetSystemUITests: XCTestCase {
+    private enum HomeWidget: String {
+        case smallSleep = "Сон"
+        case quickActions = "Быстрые действия"
+    }
+
     private var keyboardRecoveryNeeded = false
 
     override func setUp() async throws {
@@ -38,11 +43,10 @@ final class WidgetSystemUITests: XCTestCase {
         print("WIDGET_SYSTEM_STAGE: " + stage)
     }
 
-    func testColdDiaperControlsPersistWetAndStoolWithoutOpeningApp() {
+    func testColdDiaperControlsPersistWetAndStoolWithoutOpeningApp() throws {
         let app = launchIsolatedDiary()
         let springboard = home()
-        let medium = widgetHost("Быстрые действия", in: springboard)
-        installWidget("Быстрые действия", in: springboard, within: medium)
+        let medium = try installWidget(.quickActions, in: springboard)
         app.terminate()
         tapDiaperWidget(
             "widget.diaper.wet",
@@ -60,7 +64,8 @@ final class WidgetSystemUITests: XCTestCase {
         XCTAssertTrue(events(app).firstMatch.label.contains("Мокрый"))
         _ = home()
         app.terminate()
-        tapDiaperWidget("widget.diaper.dirty", label: "Стул", in: springboard, app: app, within: medium)
+        let stoolHost = try XCTUnwrap(findWidget(.quickActions, in: springboard), springboard.debugDescription)
+        tapDiaperWidget("widget.diaper.dirty", label: "Стул", in: springboard, app: app, within: stoolHost)
         attach(springboard, stage: "Interactive diapers — stool feedback persisted on Home")
         relaunch(app)
         let committed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "count == 2"), object: events(app))
@@ -74,11 +79,10 @@ final class WidgetSystemUITests: XCTestCase {
         attach(app, stage: "Interactive diapers — wet and stool persisted after cold dispatch")
     }
 
-    func testColdSleepControlsPersistOneTimerAndAgreeWithLiveActivity() {
+    func testColdSleepControlsPersistOneTimerAndAgreeWithLiveActivity() throws {
         let app = launchIsolatedDiary()
         let springboard = home()
-        let smallSleep = widgetHost("Сон", in: springboard)
-        installWidget("Сон", in: springboard, within: smallSleep)
+        let smallSleep = try installWidget(.smallSleep, in: springboard)
         app.terminate()
         tapWidget(
             "widget.sleep.start",
@@ -112,9 +116,11 @@ final class WidgetSystemUITests: XCTestCase {
         attach(springboard, stage: "Interactive sleep — same active timer in Live Activity")
         _ = home()
         app.terminate()
-        tapWidget("widget.sleep.finish", label: "Завершить сон", in: springboard, app: app, within: smallSleep)
-        waitForWidget("widget.sleep.start", label: "Начать сон", in: smallSleep, timeout: 90)
-        XCTAssertFalse(finish.exists)
+        let finishHost = try XCTUnwrap(findWidget(.smallSleep, in: springboard), springboard.debugDescription)
+        tapWidget("widget.sleep.finish", label: "Завершить сон", in: springboard, app: app, within: finishHost)
+        waitForWidget("widget.sleep.start", label: "Начать сон", in: finishHost, timeout: 90)
+        let stopControl = widgetControl("widget.sleep.finish", label: "Завершить сон", in: finishHost)
+        XCTAssertTrue(stopControl.waitForNonExistence(timeout: 5))
         let endedCover = notificationCenter(in: springboard)
         let removed = XCTNSPredicateExpectation(
             predicate: NSPredicate(format: "exists == false OR hittable == false"),
@@ -148,16 +154,49 @@ final class WidgetSystemUITests: XCTestCase {
         XCTAssertTrue(app.buttons["action.feed"].waitUntilExists(timeout: 10))
     }
 
-    private func widgetHost(_ title: String, in springboard: XCUIApplication) -> XCUIElement {
-        springboard.icons.matching(identifier: "Малыш").containing(.staticText, identifier: title).firstMatch
+    private func visibleWidget(_ widget: HomeWidget, in springboard: XCUIApplication) -> XCUIElement? {
+        let homeIcons = springboard.otherElements["Home screen icons"].firstMatch
+        let screen = homeIcons.frame
+        return homeIcons.icons.matching(identifier: "Малыш").allElementsBoundByIndex.first { host in
+            let frame = host.frame
+            // The icon frame includes the caption. Adjacent Home pages also appear in the tree.
+            guard !frame.isEmpty, screen.contains(frame), host.isHittable else { return false }
+            switch widget {
+            case .smallSleep:
+                guard frame.width < screen.width / 2, frame.height < frame.width * 1.25 else { return false }
+            case .quickActions:
+                guard frame.width > frame.height * 1.5,
+                      widgetControl("widget.diaper.wet", label: "Мокрый подгузник", in: host).exists,
+                      widgetControl("widget.diaper.dirty", label: "Стул", in: host).exists
+                else { return false }
+            }
+            return widgetControl("widget.sleep.start", label: "Начать сон", in: host).exists
+                || widgetControl("widget.sleep.finish", label: "Завершить сон", in: host).exists
+        }
+    }
+
+    private func findWidget(_ widget: HomeWidget, in springboard: XCUIApplication) -> XCUIElement? {
+        if let host = visibleWidget(widget, in: springboard) {
+            return host
+        }
+        XCUIDevice.shared.press(.home)
+        let page = springboard.pageIndicators["Page control"].firstMatch
+        while true {
+            if let host = visibleWidget(widget, in: springboard) {
+                return host
+            }
+            guard let previousPage = page.value as? String else { return nil }
+            // Swipe below the widgets so SpringBoard pages rather than scrolling a widget.
+            springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.83))
+                .press(forDuration: 0.05, thenDragTo: springboard.coordinate(
+                    withNormalizedOffset: CGVector(dx: 0.1, dy: 0.83)
+                ))
+            guard let currentPage = page.value as? String, currentPage != previousPage else { return nil }
+        }
     }
 
     private func widgetControl(_ identifier: String, label: String, in host: XCUIElement) -> XCUIElement {
-        let identified = host.descendants(matching: .any).matching(identifier: identifier).firstMatch
-        if identified.exists {
-            return identified
-        }
-        return host.buttons[label].firstMatch
+        host.buttons.matching(NSPredicate(format: "identifier == %@ OR label == %@", identifier, label)).firstMatch
     }
 
     private func waitForWidget(_ identifier: String, label: String, in host: XCUIElement, timeout: TimeInterval = 30) {
@@ -170,8 +209,7 @@ final class WidgetSystemUITests: XCTestCase {
     private func tapDiaperWidget(_ identifier: String, label: String, in springboard: XCUIApplication,
                                  app: XCUIApplication, repeated: Bool = false, within host: XCUIElement)
     {
-        let control = host.buttons.matching(NSPredicate(format: "identifier == %@ OR label == %@", identifier, label))
-            .firstMatch
+        let control = widgetControl(identifier, label: label, in: host)
         XCTAssertTrue(control.waitUntilExists(timeout: 30), host.debugDescription)
         let previousValue = control.value as? String ?? ""
         tapWidget(identifier, label: label, in: springboard, app: app, repeated: repeated, within: host)
@@ -290,11 +328,27 @@ final class WidgetSystemUITests: XCTestCase {
         return true
     }
 
-    private func installWidget(_ title: String, in springboard: XCUIApplication, within host: XCUIElement) {
-        let installed = widgetControl("widget.sleep.start", label: "Начать сон", in: host)
-        if installed.exists, installed.isHittable {
-            return
+    private func installWidget(_ widget: HomeWidget, in springboard: XCUIApplication) throws -> XCUIElement {
+        if let host = findWidget(widget, in: springboard) {
+            return host
         }
+        addWidgetFromGallery(widget.rawValue, in: springboard)
+        let icons = springboard.otherElements["Home screen icons"].firstMatch.icons.matching(identifier: "Малыш")
+        let start = NSPredicate(
+            format: "elementType == %@ AND (identifier == %@ OR label == %@)",
+            NSNumber(value: XCUIElement.ElementType.button.rawValue),
+            "widget.sleep.start",
+            "Начать сон"
+        )
+        let installed = icons.containing(start).firstMatch
+        XCTAssertTrue(installed.waitUntilExists(timeout: 30), springboard.debugDescription)
+        let host = try XCTUnwrap(findWidget(widget, in: springboard), springboard.debugDescription)
+        waitForWidget("widget.sleep.start", label: "Начать сон", in: host)
+        attach(springboard, stage: "Native widget gallery — installed on Home")
+        return host
+    }
+
+    private func addWidgetFromGallery(_ title: String, in springboard: XCUIApplication) {
         // A second Home press returns from Today/App Library to the first Home page.
         XCUIDevice.shared.press(.home)
         springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.79)).press(forDuration: 2)
@@ -363,8 +417,6 @@ final class WidgetSystemUITests: XCTestCase {
             return
         }
         done.tap()
-        waitForWidget("widget.sleep.start", label: "Начать сон", in: host)
-        attach(springboard, stage: "Native widget gallery — installed on Home")
     }
 
     private func timers(_ app: XCUIApplication) -> XCUIElementQuery {
