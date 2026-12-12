@@ -70,6 +70,12 @@ final class AppStore {
     @ObservationIgnored private var pendingPartnerEventsByID: [UUID: CareEvent] = [:]
     /// Ids whose effective projection row currently comes from the pending overlay.
     @ObservationIgnored private var overlaidPendingEventIDs: Set<UUID> = []
+    /// Monotonic id of the last started pending-overlay cache read.
+    @ObservationIgnored private var pendingOverlayReadSeq = 0
+    /// The read id whose snapshot was last applied to the overlay.
+    @ObservationIgnored private var appliedPendingOverlayReadSeq = 0
+    /// Bumped by every in-memory overlay mutation a stale read must not lose.
+    @ObservationIgnored private var pendingOverlayMutationSeq = 0
     private(set) var pendingPartnerEventIDs: Set<UUID> = []
     @ObservationIgnored private var measurementsByID: [UUID: ChildMeasurement] = [:]
     @ObservationIgnored private var photosByID: [UUID: BabyPhoto] = [:]
@@ -1015,9 +1021,15 @@ final class AppStore {
     /// Overlays partner events delivered by push before their CloudKit import:
     /// the app-group cache is the input, the projection is the output, and the
     /// mirrored Core Data store is never written. The loader replaces the cache
-    /// read for tests.
+    /// read for tests. A read is applied only when no in-memory overlay
+    /// mutation committed meanwhile and no newer read was applied first, so an
+    /// overlapping refresh cannot roll a committed end back with a stale
+    /// snapshot.
     func refreshPendingPartnerEvents() async {
         guard persistence.isLoaded, !diaryRemovalInProgress, !cloudSwitchInProgress else { return }
+        pendingOverlayReadSeq += 1
+        let readSeq = pendingOverlayReadSeq
+        let mutationSeq = pendingOverlayMutationSeq
         let generation = persistence.generation
         let loaded = if let pendingPartnerEventsLoader {
             await pendingPartnerEventsLoader()
@@ -1028,15 +1040,39 @@ final class AppStore {
             }.value
         }
         guard generation == persistence.generation, persistence.isLoaded,
-              !diaryRemovalInProgress, !cloudSwitchInProgress else { return }
+              !diaryRemovalInProgress, !cloudSwitchInProgress,
+              mutationSeq == pendingOverlayMutationSeq, readSeq > appliedPendingOverlayReadSeq
+        else { return }
+        appliedPendingOverlayReadSeq = readSeq
         let diaries = Set(visibleBabies.map(\.id)).subtracting(revokedDiaryIDs)
         applyPendingPartnerEvents(loaded.filter { diaries.contains($0.babyID) })
     }
 
     private func applyPendingPartnerEvents(_ events: [CareEvent]) {
-        pendingPartnerEventsByID = Dictionary(uniqueKeysWithValues: events.map { ($0.id, $0) })
-        pendingPartnerEventIDs = Set(pendingPartnerEventsByID.keys)
+        var pending = Dictionary(uniqueKeysWithValues: events.map { ($0.id, $0) })
+        for (id, committed) in pendingPartnerEventsByID {
+            // A read that raced an in-memory overlay mutation keeps the
+            // committed row per shared id: only a strictly newer revision, or
+            // a terminal state at an equal revision, replaces it — the shared
+            // cache's revision rule. Ids absent from the snapshot still
+            // disappear, so a tombstoned or retired row does not return.
+            if let loaded = pending[id], !Self.shouldReplaceOverlay(existing: committed, with: loaded) {
+                pending[id] = committed
+            }
+        }
+        pendingPartnerEventsByID = pending
+        pendingPartnerEventIDs = Set(pending.keys)
         finishApplying(reconcilePendingPartnerEvents(), replacing: false, bulk: false)
+    }
+
+    /// The `PartnerPendingEventStore.shouldReplace` revision rule for the
+    /// overlay: a loaded snapshot row replaces the committed in-memory one
+    /// only when strictly newer, or terminal at an equal revision.
+    private static func shouldReplaceOverlay(existing: CareEvent, with loaded: CareEvent) -> Bool {
+        if loaded.modifiedAt != existing.modifiedAt {
+            return loaded.modifiedAt > existing.modifiedAt
+        }
+        return loaded.end != nil && existing.end == nil
     }
 
     /// Applies the ended state of a partner timer finished before its import:
@@ -1048,6 +1084,9 @@ final class AppStore {
         pendingPartnerEventsByID[event.id] = event
         pendingPartnerEventIDs.insert(event.id)
         PartnerPendingEventStore.upsert(PartnerPendingEvent.from(event))
+        // The durable cache mirrors the end before the bump, so a read that
+        // starts afterwards sees the ended body instead of discarding.
+        pendingOverlayMutationSeq += 1
         // The remote stop ended the timer: the marker must not block a local
         // start of the same kind for the rest of its lifetime.
         PartnerPushDelivery.forgetPartnerTimer(eventID: event.id)

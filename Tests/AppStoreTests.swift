@@ -554,6 +554,51 @@ final class AppStoreTests: XCTestCase {
         XCTAssertTrue(try persistence.events(babyID: babyID).isEmpty)
     }
 
+    // PR: a pending-overlay read that started before a committed remote end is
+    // discarded, and a later stale snapshot cannot roll the end back either.
+    func testStalePendingOverlayReadKeepsCommittedEnd() async throws {
+        let persistence = Persistence(inMemory: true)
+        let store = AppStore(persistence: persistence)
+        store.pendingPartnerEventsLoader = { [] }
+        await store.load()
+        try store.createFirstDiary(name: "Малыш", birthDate: nil)
+        let babyID = try XCTUnwrap(store.selectedID)
+
+        let start = Date().addingTimeInterval(-300)
+        let pending = CareEvent(babyID: babyID, kind: .sleep, start: start, createdAt: start, modifiedAt: start)
+        var ended = pending
+        ended.finish(at: start.addingTimeInterval(120))
+
+        // The gated read parks inside the loader while the test commits the end.
+        let readStarted = AsyncStream<Void>.makeStream()
+        let readRelease = AsyncStream<Void>.makeStream()
+        store.pendingPartnerEventsLoader = { [pending] in
+            readStarted.continuation.yield()
+            var release = readRelease.stream.makeAsyncIterator()
+            _ = await release.next()
+            return [pending]
+        }
+
+        let refresh = Task { await store.refreshPendingPartnerEvents() }
+        var started = readStarted.stream.makeAsyncIterator()
+        _ = await started.next()
+        store.applyPendingPartnerEnd(ended)
+        readRelease.continuation.yield()
+        await refresh.value
+
+        XCTAssertEqual(store.eventsByID[ended.id], ended)
+        XCTAssertTrue(store.isPendingPartnerEvent(ended.id))
+        XCTAssertTrue(store.active.isEmpty)
+
+        // The next read carries the stale active start again: the revision
+        // merge keeps the committed end.
+        store.pendingPartnerEventsLoader = { [pending] }
+        await store.refreshPendingPartnerEvents()
+        XCTAssertEqual(store.eventsByID[ended.id], ended)
+        XCTAssertTrue(store.isPendingPartnerEvent(ended.id))
+        XCTAssertTrue(store.active.isEmpty)
+    }
+
     // PR: a pending partner timer rejects a local start of the same kind without
     // persisting an event.
     func testPendingPartnerTimerRejectsLocalStart() async throws {
