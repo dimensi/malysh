@@ -192,9 +192,14 @@ enum PartnerPendingEventStore {
     /// and a marker in `PartnerPendingEvents/Superseded` remembers the last
     /// accepted revision, so a replayed older/equal push stays ignored while a
     /// strictly newer one — a later ending push before its import — re-caches
-    /// the row.
+    /// the row. A cached body strictly newer than the import's revision stays
+    /// untouched without a marker: the canonical row replaced only the
+    /// revision it saw.
     static func supersede(eventID: UUID, occurredAt: Int64, directory: URL? = appGroupDirectory) {
         guard let directory else { return }
+        if let cached = cachedBody(eventID: eventID, in: directory), cached.occurredAt > occurredAt {
+            return
+        }
         remove(eventID: eventID, directory: directory)
         let url = supersededURL(eventID: eventID, in: directory)
         do {
@@ -244,14 +249,16 @@ enum PartnerPendingEventStore {
 
     /// Events sorted by start ascending, pruning entries not refreshed within
     /// the retention window. Malformed files are ignored, not deleted, and a
-    /// tombstoned or superseded id never re-enters the projection.
+    /// tombstoned or superseded id never re-enters the projection — except a
+    /// body strictly newer than the marker revision: a revision cached
+    /// concurrently with the import survives and clears the stale marker.
     static func all(directory: URL? = appGroupDirectory) -> [PartnerPendingEvent] {
         guard let directory,
               let files = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
         else { return [] }
         let cutoff = Date().addingTimeInterval(-maxAge)
         let tombstones = prunedMarkerFileNames(subdirectory: deletedDirectoryName, in: directory, cutoff: cutoff)
-        let superseded = prunedMarkerFileNames(subdirectory: supersededDirectoryName, in: directory, cutoff: cutoff)
+        let superseded = prunedSupersededRevisions(in: directory, cutoff: cutoff)
         var events: [PartnerPendingEvent] = []
         for file in files where !file.hasDirectoryPath {
             guard let event = try? JSONDecoder().decode(PartnerPendingEvent.self, from: Data(contentsOf: file))
@@ -259,9 +266,20 @@ enum PartnerPendingEventStore {
             let name = fileName(eventID: event.eventID)
             if event.receivedAt < cutoff {
                 try? FileManager.default.removeItem(at: file)
-            } else if !tombstones.contains(name), !superseded.contains(name) {
-                events.append(event)
+                continue
             }
+            // A confirmed deletion outlives every concurrent revision.
+            if tombstones.contains(name) {
+                continue
+            }
+            if let revision = superseded[name] {
+                // The marker retired only revisions at or below the imported
+                // one: a body that landed concurrently in the other order
+                // stays valid until its own import and drops the stale marker.
+                guard event.occurredAt > revision else { continue }
+                clearSuperseded(event.eventID, in: directory)
+            }
+            events.append(event)
         }
         return events.sorted {
             ($0.start, $0.eventID.uuidString) < ($1.start, $1.eventID.uuidString)
@@ -286,6 +304,40 @@ enum PartnerPendingEventStore {
             }
         }
         return names
+    }
+
+    /// Supersede markers within the retention window, keyed by the cached
+    /// body's file name; the value is the retired revision. Expired markers
+    /// are deleted, and an unreadable one is treated as absent, matching the
+    /// `upsert` guard.
+    private static func prunedSupersededRevisions(in directory: URL, cutoff: Date) -> [String: Int64] {
+        guard let markers = try? FileManager.default.contentsOfDirectory(
+            at: directory.appendingPathComponent(supersededDirectoryName, isDirectory: true),
+            includingPropertiesForKeys: [.contentModificationDateKey]
+        ) else { return [:] }
+        var revisions: [String: Int64] = [:]
+        for marker in markers {
+            guard let date = try? marker.resourceValues(forKeys: [.contentModificationDateKey])
+                .contentModificationDate
+            else { continue }
+            guard date >= cutoff else {
+                try? FileManager.default.removeItem(at: marker)
+                continue
+            }
+            guard let data = try? Data(contentsOf: marker),
+                  let text = String(data: data, encoding: .utf8),
+                  let revision = Int64(text)
+            else { continue }
+            revisions[marker.lastPathComponent] = revision
+        }
+        return revisions
+    }
+
+    /// The currently cached body, or nil when absent, unreadable or malformed.
+    private static func cachedBody(eventID: UUID, in directory: URL) -> PartnerPendingEvent? {
+        guard let data = try? Data(contentsOf: directory.appendingPathComponent(fileName(eventID: eventID)))
+        else { return nil }
+        return try? JSONDecoder().decode(PartnerPendingEvent.self, from: data)
     }
 
     private static func isTombstoned(_ eventID: UUID, in directory: URL) -> Bool {

@@ -377,6 +377,28 @@ final class PartnerPushTests: XCTestCase {
         XCTAssertEqual(PartnerPendingEventStore.all(directory: directory).map(\.eventID), [eventID])
         XCTAssertEqual(PartnerPendingEventStore.all(directory: directory).first?.end, end)
 
+        // The app read the cache before that ending push landed: a supersede
+        // for the older start revision keeps the newer body and writes no
+        // marker — the canonical row replaced only the revision it saw.
+        PartnerPendingEventStore.supersede(eventID: eventID, occurredAt: created.occurredAt, directory: directory)
+        XCTAssertEqual(PartnerPendingEventStore.all(directory: directory).map(\.eventID), [eventID])
+        XCTAssertEqual(PartnerPendingEventStore.all(directory: directory).first?.end, end)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: marker.path))
+
+        // The other interleaving: the marker write lands after the newer body —
+        // the extension's upsert had already passed its marker check. all()
+        // keeps the newer body and clears the stale marker, so later pushes
+        // still cache and a tombstone still blocks.
+        try FileManager.default.createDirectory(
+            at: marker.deletingLastPathComponent(), withIntermediateDirectories: true
+        )
+        try Data(String(created.occurredAt).utf8).write(to: marker)
+        XCTAssertEqual(PartnerPendingEventStore.all(directory: directory).map(\.eventID), [eventID])
+        XCTAssertEqual(PartnerPendingEventStore.all(directory: directory).first?.end, end)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: marker.path))
+        XCTAssertTrue(PartnerPendingEventStore.upsert(pending(end: end, occurredAt: end + 1), directory: directory))
+        XCTAssertEqual(PartnerPendingEventStore.all(directory: directory).first?.occurredAt, end + 1)
+
         // A confirmed deletion still blocks every revision.
         PartnerPendingEventStore.confirmDeleted(eventID: eventID, directory: directory)
         XCTAssertTrue(PartnerPendingEventStore.all(directory: directory).isEmpty)

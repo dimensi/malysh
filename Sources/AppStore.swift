@@ -1041,9 +1041,10 @@ final class AppStore {
 
     /// Applies the ended state of a partner timer finished before its import:
     /// the overlay keeps the end visible and the shared cache mirrors it
-    /// best-effort until CloudKit writes the row.
+    /// best-effort until CloudKit writes the row. A cold-launch Stop can
+    /// commit before the pending cache was read, so no previously loaded
+    /// pending row is required.
     func applyPendingPartnerEnd(_ event: CareEvent) {
-        guard pendingPartnerEventsByID[event.id] != nil else { return }
         pendingPartnerEventsByID[event.id] = event
         pendingPartnerEventIDs.insert(event.id)
         PartnerPendingEventStore.upsert(PartnerPendingEvent.from(event))

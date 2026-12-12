@@ -534,6 +534,26 @@ final class AppStoreTests: XCTestCase {
         XCTAssertEqual(try persistence.events(babyID: babyID).map(\.id), [pending.id])
     }
 
+    // PR: a cold-launch Stop commits the remote end before the pending cache
+    // was read; the overlay still accepts the ended state without a loaded row.
+    func testPendingPartnerEndOverlaysWithoutLoadedPendingRow() async throws {
+        let persistence = Persistence(inMemory: true)
+        let store = AppStore(persistence: persistence)
+        store.pendingPartnerEventsLoader = { [] }
+        await store.load()
+        try store.createFirstDiary(name: "Малыш", birthDate: nil)
+        let babyID = try XCTUnwrap(store.selectedID)
+
+        var ended = CareEvent(babyID: babyID, kind: .sleep, start: Date().addingTimeInterval(-600))
+        ended.finish(at: Date())
+        store.applyPendingPartnerEnd(ended)
+
+        XCTAssertTrue(store.isPendingPartnerEvent(ended.id))
+        XCTAssertEqual(store.eventsByID[ended.id], ended)
+        XCTAssertTrue(store.active.isEmpty)
+        XCTAssertTrue(try persistence.events(babyID: babyID).isEmpty)
+    }
+
     // PR: a pending partner timer rejects a local start of the same kind without
     // persisting an event.
     func testPendingPartnerTimerRejectsLocalStart() async throws {
