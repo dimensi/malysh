@@ -93,6 +93,9 @@ final class CareActivityRuntime {
                 store.handleCloudEvent(notice.event)
             }
             .store(in: &subscriptions)
+        // The duplicate-start guard reads a background-loaded marker index;
+        // warm it once so the first user action does not wait for a refresh.
+        PartnerPushDelivery.refreshPartnerTimerIndex()
     }
 
     func dismissPartnerActivity(id: String) {

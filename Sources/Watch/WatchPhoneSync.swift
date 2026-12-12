@@ -124,15 +124,19 @@ final class WatchPhoneSync {
         return snapshot
     }
 
-    /// A conflict receipt is authoritative about persisted rows, but the timer it
-    /// rejects may be a pending partner event without a row: its overlay events
-    /// are merged in so the receipt does not erase the timer from the snapshot.
+    /// A conflict receipt is authoritative about persisted rows, but the timer
+    /// it rejects may be a pending partner event: the projected overlay event
+    /// replaces a stale persisted row with the same id and appends ids without
+    /// a row, so the receipt carries the ended overlay instead of restoring a
+    /// running timer on the Watch.
     private func mergedWithPendingPartnerEvents(_ events: [CareEvent], babyID: UUID) -> [CareEvent] {
         let pending = store.pendingPartnerEventIDs
         guard !pending.isEmpty else { return events }
         var merged = events
         for event in store.projectedEvents(babyID: babyID) where pending.contains(event.id) {
-            if !merged.contains(where: { $0.id == event.id }) {
+            if let index = merged.firstIndex(where: { $0.id == event.id }) {
+                merged[index] = event
+            } else {
                 merged.append(event)
             }
         }

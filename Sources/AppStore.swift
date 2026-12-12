@@ -1029,6 +1029,9 @@ final class AppStore {
     /// snapshot.
     func refreshPendingPartnerEvents() async {
         guard persistence.isLoaded, !diaryRemovalInProgress, !cloudSwitchInProgress else { return }
+        // The same triggers reload the timer-marker index off the main actor;
+        // the schedule call never waits.
+        PartnerPushDelivery.refreshPartnerTimerIndex()
         pendingOverlayReadSeq += 1
         let readSeq = pendingOverlayReadSeq
         let mutationSeq = pendingOverlayMutationSeq

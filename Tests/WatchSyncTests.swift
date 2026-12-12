@@ -211,6 +211,39 @@ final class WatchSyncTests: XCTestCase {
         XCTAssertEqual(rejectedDiary.pendingEventIDs, [pending.id])
     }
 
+    // PR: a conflict receipt for a pending-ended timer replaces the persisted
+    // active row with the ended overlay instead of restoring a running timer.
+    func testConflictReceiptReplacesStaleTimerRowWithPendingOverlay() async throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = AppStore(persistence: Persistence(directory: directory))
+        defer { closeStores(store.persistence) }
+        await store.load(checkCloudAccount: false)
+        try store.createFirstDiary(name: "Малыш", birthDate: nil)
+        let baby = try XCTUnwrap(store.baby)
+
+        let timer = CareEvent(babyID: baby.id, kind: .breast, start: Date().addingTimeInterval(-300))
+        try store.persistence.saveEvent(timer)
+        try await store.refresh()
+        var ended = timer
+        ended.finish(at: timer.start.addingTimeInterval(120))
+        store.applyPendingPartnerEnd(ended)
+
+        // The Watch saw a side the persisted row never had: the expected
+        // version mismatches, so the finish is rejected with a conflict receipt.
+        var expected = timer
+        expected.switchSide(at: timer.start.addingTimeInterval(15))
+        let operation = WatchOperation(babyID: baby.id, eventID: timer.id, date: timer.start.addingTimeInterval(60),
+                                       action: .finish(expected: WatchTimerVersion(expected)))
+        let sync = WatchPhoneSync(store: store, directory: directory.appending(path: "receipts"))
+        let receipt = try sync.receive(operation)
+        XCTAssertEqual(receipt.rejection, .timerChanged)
+        let rejectedDiary = try XCTUnwrap(receipt.snapshot.diaries.first)
+        XCTAssertNil(rejectedDiary.active(.breast))
+        XCTAssertEqual(rejectedDiary.latestCompletedFeeding?.id, ended.id)
+        XCTAssertEqual(rejectedDiary.pendingEventIDs, [ended.id])
+    }
+
     // AW: the runtime coalesces pending-overlay reads per store generation; a push
     // written after the last read must still mark the timer pending in the Watch
     // command's snapshot instead of waiting for a later republish.

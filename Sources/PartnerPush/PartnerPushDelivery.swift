@@ -49,6 +49,14 @@ enum PartnerPushDelivery {
     /// An unseen end keeps the marker only this long; the guard itself stays advisory.
     static let partnerTimerLifetime: TimeInterval = 24 * 60 * 60
 
+    /// The duplicate-start guard reads this in-memory snapshot instead of
+    /// scanning the app-group directory: the lock plus `nonisolated(unsafe)`
+    /// statics are the manual discipline, the enum has no actor isolation.
+    private static let timerIndexLock = NSLock()
+    private nonisolated(unsafe) static var timerIndexLoaded = false
+    private nonisolated(unsafe) static var timerMarkersByID: [UUID: PartnerTimerMarker] = [:]
+    private nonisolated(unsafe) static var timerIndexRefreshTask: Task<Void, Never>?
+
     private static var timersDirectory: URL? {
         FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: AppConfiguration.appGroup)?
             .appendingPathComponent("PartnerTimers", isDirectory: true)
@@ -63,40 +71,89 @@ enum PartnerPushDelivery {
         {
             return
         }
+        let marker = PartnerTimerMarker(diaryID: diaryID, eventID: eventID, kind: kind, createdAt: Date())
         do {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
                                                     attributes: [.protectionKey: FileProtectionType
                                                         .completeUntilFirstUserAuthentication])
-            try JSONEncoder().encode(PartnerTimerMarker(diaryID: diaryID, eventID: eventID, kind: kind,
-                                                        createdAt: Date()))
+            try JSONEncoder().encode(marker)
                 .write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
         } catch {
             // A missing marker only weakens duplicate protection for this timer.
+            return
         }
+        // The in-process snapshot follows the durable write, so the guard sees
+        // the marker without waiting for the next background reload.
+        timerIndexLock.lock()
+        timerMarkersByID[eventID] = marker
+        timerIndexLock.unlock()
     }
 
     static func forgetPartnerTimer(eventID: UUID) {
         guard let directory = timersDirectory else { return }
         try? FileManager.default.removeItem(at: directory.appendingPathComponent("partner.\(eventID.uuidString)"))
+        timerIndexLock.lock()
+        timerMarkersByID.removeValue(forKey: eventID)
+        timerIndexLock.unlock()
     }
 
     static func hasActivePartnerTimer(diaryID: UUID, kind: String) -> Bool {
+        timerIndexLock.lock()
+        let loaded = timerIndexLoaded
+        let cutoff = Date().addingTimeInterval(-partnerTimerLifetime)
+        let active = loaded && timerMarkersByID.values.contains { marker in
+            marker.diaryID == diaryID && marker.kind == kind && marker.createdAt >= cutoff
+        }
+        timerIndexLock.unlock()
+        if !loaded {
+            // The index has never loaded: schedule the background refresh and
+            // stay advisory, like a missing container today. The extension is a
+            // separate process: its writes surface on the next refresh.
+            refreshPartnerTimerIndex()
+        }
+        return active
+    }
+
+    /// Reloads the timer-marker index off the main actor: one detached task
+    /// enumerates the directory, decodes the markers, prunes every expired
+    /// file regardless of diary or kind, and replaces the snapshot. A refresh
+    /// already in flight makes this a no-op.
+    static func refreshPartnerTimerIndex() {
+        timerIndexLock.lock()
+        defer { timerIndexLock.unlock() }
+        guard timerIndexRefreshTask == nil else { return }
+        timerIndexRefreshTask = Task.detached(priority: .utility) {
+            PartnerPushDelivery.reloadTimerIndex()
+            PartnerPushDelivery.timerIndexRefreshDidFinish()
+        }
+    }
+
+    /// All marker file I/O lives here, off the main actor.
+    private static func reloadTimerIndex() {
         guard let directory = timersDirectory,
               let markers = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
-        else { return false }
+        else { return }
         let cutoff = Date().addingTimeInterval(-partnerTimerLifetime)
-        var active = false
+        var index: [UUID: PartnerTimerMarker] = [:]
         for marker in markers {
-            guard let saved = try? JSONDecoder().decode(PartnerTimerMarker.self, from: Data(contentsOf: marker)),
-                  saved.diaryID == diaryID, saved.kind == kind
+            guard let saved = try? JSONDecoder().decode(PartnerTimerMarker.self, from: Data(contentsOf: marker))
             else { continue }
             if saved.createdAt < cutoff {
                 try? FileManager.default.removeItem(at: marker)
             } else {
-                active = true
+                index[saved.eventID] = saved
             }
         }
-        return active
+        timerIndexLock.lock()
+        timerMarkersByID = index
+        timerIndexLoaded = true
+        timerIndexLock.unlock()
+    }
+
+    private static func timerIndexRefreshDidFinish() {
+        timerIndexLock.lock()
+        timerIndexRefreshTask = nil
+        timerIndexLock.unlock()
     }
 
     private static var directory: URL? {
