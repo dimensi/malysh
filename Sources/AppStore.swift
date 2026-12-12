@@ -76,6 +76,8 @@ final class AppStore {
     @ObservationIgnored private var appliedPendingOverlayReadSeq = 0
     /// Bumped by every in-memory overlay mutation a stale read must not lose.
     @ObservationIgnored private var pendingOverlayMutationSeq = 0
+    /// Chained off-main-actor task retiring superseded pending bodies in order.
+    @ObservationIgnored private var pendingRetirementTask: Task<Void, Never>?
     private(set) var pendingPartnerEventIDs: Set<UUID> = []
     @ObservationIgnored private var measurementsByID: [UUID: ChildMeasurement] = [:]
     @ObservationIgnored private var photosByID: [UUID: BabyPhoto] = [:]
@@ -1118,6 +1120,7 @@ final class AppStore {
 
         var changed: Set<String> = []
         var overlaid: Set<UUID> = []
+        var retirements: [(id: UUID, occurredAt: Int64)] = []
         for id in ids {
             let canonical = canonicalEventsByID[id]
             let pending = pendingPartnerEventsByID[id]
@@ -1131,15 +1134,15 @@ final class AppStore {
                 // The import caught up or disagrees: the canonical row is authoritative.
                 if let pending {
                     pendingPartnerEventsByID.removeValue(forKey: id)
-                    // The durable cache follows the in-memory drop, or a restart
-                    // would reload the superseded row as a read-only pending entry.
-                    // The canonical row replaced the pending body without deleting
-                    // the event, so the supersede marker rejects only older/equal
-                    // revisions: a later ending push still lands until its import,
-                    // while a late relay `created` replay stays ignored.
-                    PartnerPendingEventStore.supersede(
-                        eventID: id, occurredAt: PartnerPendingEvent.milliseconds(pending.modifiedAt)
-                    )
+                    // The in-memory drop stays synchronous; the durable cache
+                    // retires off the main actor in reconciliation order, or a
+                    // restart would reload the superseded row as a read-only
+                    // pending entry. The canonical row replaced the pending body
+                    // without deleting the event, so the supersede marker rejects
+                    // only older/equal revisions: a later ending push still lands
+                    // until its import, while a late relay `created` replay stays
+                    // ignored.
+                    retirements.append((id, PartnerPendingEvent.milliseconds(pending.modifiedAt)))
                 }
                 effective = canonical
                 isOverlay = false
@@ -1162,7 +1165,24 @@ final class AppStore {
         }
         overlaidPendingEventIDs = overlaid
         pendingPartnerEventIDs = Set(pendingPartnerEventsByID.keys)
+        if !retirements.isEmpty {
+            scheduleDurablePendingRetirement(retirements)
+        }
         return changed
+    }
+
+    /// Retires superseded pending bodies off the main actor: a CloudKit backlog
+    /// import must not block the UI on cache file I/O. Each batch awaits the
+    /// previous one, so retirements for the same event land in reconciliation
+    /// order.
+    private func scheduleDurablePendingRetirement(_ batch: [(id: UUID, occurredAt: Int64)]) {
+        let previous = pendingRetirementTask
+        pendingRetirementTask = Task.detached(priority: .utility) {
+            await previous?.value
+            for (id, occurredAt) in batch {
+                PartnerPendingEventStore.supersede(eventID: id, occurredAt: occurredAt)
+            }
+        }
     }
 
     private static func newestEventFirst(_ lhs: CareEvent, _ rhs: CareEvent) -> Bool {
