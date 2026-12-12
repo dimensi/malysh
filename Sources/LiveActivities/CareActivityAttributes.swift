@@ -14,6 +14,11 @@ struct CareActivityAttributes: ActivityAttributes, Sendable {
         /// The card exists only through the relay push, before the canonical
         /// CloudKit import writes its row; the switch-side control waits for it.
         var pending: Bool?
+        /// Accumulated breast-feeding seconds per side and the current side's
+        /// start; nil on legacy cards that predate the duration relay.
+        var leftSeconds: Double?
+        var rightSeconds: Double?
+        var sideStartedAt: Date?
     }
 
     let eventID: UUID

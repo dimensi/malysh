@@ -13,7 +13,9 @@ import (
 
 func TestTimerStartSendsSingleLiveActivityPush(t *testing.T) {
 	f := newFixture(t, true)
-	post(t, f.server, "/v1/events", f.event("breast", "created", createID, 0), 1, 204)
+	created := f.event("breast", "created", createID, 0)
+	created.SideStartedAt = created.Start
+	post(t, f.server, "/v1/events", created, 1, 204)
 	if got := len(f.push.messages); got != 1 {
 		t.Fatalf("timer start submitted %d pushes, want one activity start", got)
 	}
@@ -23,6 +25,12 @@ func TestTimerStartSendsSingleLiveActivityPush(t *testing.T) {
 	if start.pushType != "liveactivity" || start.token != f.guest.PushToStartToken ||
 		aps["event"] != "start" || alert["body"] != "Кормление грудью началось" || alert["sound"] != "" {
 		t.Fatalf("timer start was not the single visible live activity: %v", start.payload)
+	}
+	// The card carries the current side's start so the mirrored pending row
+	// keeps running durations before the CloudKit import.
+	state := aps["content-state"].(map[string]any)
+	if got, want := state["sideStartedAt"], float64(created.Start)/1000-978307200; got != want {
+		t.Fatalf("timer start content-state sideStartedAt = %v, want %v", got, want)
 	}
 }
 
@@ -79,6 +87,7 @@ func TestTimerEndUpdatesLiveActivityOnly(t *testing.T) {
 	f.now = f.now.Add(time.Second)
 	ended := f.event("breast", "ended", endID, 0)
 	ended.End = &ended.OccurredAt
+	ended.LeftSeconds, ended.RightSeconds = 60.5, 120
 	post(t, f.server, "/v1/events", ended, 1, 204)
 	post(t, f.server, "/v1/events", ended, 1, 204)
 	if got := len(f.push.messages); got != 2 {
@@ -89,6 +98,12 @@ func TestTimerEndUpdatesLiveActivityOnly(t *testing.T) {
 	if end.pushType != "liveactivity" || end.token != token.PushToken ||
 		aps["event"] != "end" || aps["alert"] != nil {
 		t.Fatalf("timer end did not update the live activity: %v", end.payload)
+	}
+	// The finished card carries the accumulated durations, a finished timer
+	// has no current side start.
+	state := aps["content-state"].(map[string]any)
+	if state["leftSeconds"] != 60.5 || state["rightSeconds"] != 120.0 || state["sideStartedAt"] != nil {
+		t.Fatalf("timer end content-state lost the breast durations: %v", state)
 	}
 }
 
@@ -301,6 +316,23 @@ func TestAlertPayloadCarriesPartnerEvent(t *testing.T) {
 	assertPartnerEvent(t, f.push.messages[3], map[string]any{
 		"eventID": ended.EventID, "diaryID": guestDiary, "kind": "sleep",
 		"start": ended.Start, "end": *ended.End, "occurredAt": ended.OccurredAt,
+	})
+
+	// A finished breast carries its accumulated per-side durations so the
+	// recipient's pending row shows them before the CloudKit import.
+	f.now = f.now.Add(time.Second)
+	fed := f.event("breast", "ended", "30000000-0000-4000-8000-000000000025", 0)
+	fed.EventID = "30000000-0000-4000-8000-000000000026"
+	fed.End = &fed.OccurredAt
+	fed.LeftSeconds, fed.RightSeconds = 420.5, 90
+	post(t, f.server, "/v1/events", fed, 1, 204)
+	if got := len(f.push.messages); got != 5 {
+		t.Fatalf("breast end submitted %d pushes, want one ended alert", got)
+	}
+	assertPartnerEvent(t, f.push.messages[4], map[string]any{
+		"eventID": fed.EventID, "diaryID": guestDiary, "kind": "breast",
+		"start": fed.Start, "end": *fed.End, "occurredAt": fed.OccurredAt,
+		"leftSeconds": 420.5, "rightSeconds": 90,
 	})
 }
 

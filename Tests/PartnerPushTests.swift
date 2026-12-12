@@ -269,6 +269,32 @@ final class PartnerPushTests: XCTestCase {
         XCTAssertTrue(diaperJSON.contains("\"diaperType\":\"mixed\""))
         XCTAssertFalse(diaperJSON.contains("bottleType"))
         XCTAssertFalse(diaperJSON.contains("volumeML"))
+
+        // A finished breast carries its accumulated per-side durations and no
+        // current side start; an active one carries the side start, and only
+        // breast ever carries these fields.
+        var breast = CareEvent(babyID: babyID, kind: .breast, start: date)
+        breast.switchSide(at: date.addingTimeInterval(120))
+        breast.finish(at: date.addingTimeInterval(300))
+        let endedMutation = try XCTUnwrap(PartnerPushMutation(event: breast, previous: nil, date: date))
+        XCTAssertEqual(endedMutation.leftSeconds, 120)
+        XCTAssertEqual(endedMutation.rightSeconds, 180)
+        XCTAssertNil(endedMutation.sideStartedAt)
+        let endedJSON = try XCTUnwrap(String(data: JSONEncoder().encode(endedMutation), encoding: .utf8))
+        XCTAssertTrue(endedJSON.contains("\"leftSeconds\":120"))
+        XCTAssertTrue(endedJSON.contains("\"rightSeconds\":180"))
+        XCTAssertFalse(endedJSON.contains("sideStartedAt"))
+        let decodedEnded = try JSONDecoder().decode(PartnerPushMutation.self, from: Data(endedJSON.utf8))
+        XCTAssertEqual(decodedEnded.leftSeconds, 120)
+        XCTAssertEqual(decodedEnded.rightSeconds, 180)
+
+        let activeMutation = try XCTUnwrap(PartnerPushMutation(
+            event: CareEvent(babyID: babyID, kind: .breast, start: date), previous: nil, date: date
+        ))
+        XCTAssertEqual(activeMutation.sideStartedAt, 1_767_000_000_000)
+        XCTAssertEqual(activeMutation.leftSeconds, 0)
+        XCTAssertNil(bottleMutation.leftSeconds)
+        XCTAssertNil(bottleMutation.sideStartedAt)
     }
 
     func testPendingPushCacheRejectsOutOfOrderCreated() {
@@ -445,5 +471,54 @@ final class PartnerPushTests: XCTestCase {
         let nsdBottle = try XCTUnwrap(PartnerPendingEvent.fromPush(nsdUserInfo)?.careEvent())
         XCTAssertEqual(nsdBottle.bottleType, .expressed)
         XCTAssertEqual(nsdBottle.volumeML, 120)
+
+        // A finished breast push carries the accumulated per-side durations, so
+        // the pending row shows them before the CloudKit import; an active one
+        // uses the pushed side start, and a legacy push falls back to the start.
+        let fedUserInfo: [AnyHashable: Any] = [
+            "partnerEvent": [
+                "eventID": UUID().uuidString,
+                "diaryID": diaryID.uuidString,
+                "kind": "breast",
+                "start": start,
+                "end": end,
+                "occurredAt": end,
+                "leftSeconds": 240,
+                "rightSeconds": 121.5,
+            ] as [String: Any],
+        ]
+        let fed = try XCTUnwrap(PartnerPendingEvent.fromPush(fedUserInfo)?.careEvent())
+        XCTAssertEqual(fed.breastDurations().left, 240)
+        XCTAssertEqual(fed.breastDurations().right, 121.5)
+        XCTAssertNil(fed.sideStartedAt)
+
+        let activeUserInfo: [AnyHashable: Any] = [
+            "partnerEvent": [
+                "eventID": UUID().uuidString,
+                "diaryID": diaryID.uuidString,
+                "kind": "breast",
+                "start": start,
+                "occurredAt": start + 60000,
+                "sideStartedAt": start + 30000,
+            ] as [String: Any],
+        ]
+        let active = try XCTUnwrap(PartnerPendingEvent.fromPush(activeUserInfo)?.careEvent())
+        let sideStart = Date(timeIntervalSince1970: Double(start + 30000) / 1000)
+        XCTAssertEqual(active.sideStartedAt, sideStart)
+        XCTAssertEqual(active.leftSeconds, 0)
+        XCTAssertEqual(active.breastDurations(now: sideStart.addingTimeInterval(60)).left, 60)
+
+        // A legacy active push without sideStartedAt falls back to the start.
+        let legacyUserInfo: [AnyHashable: Any] = [
+            "partnerEvent": [
+                "eventID": UUID().uuidString,
+                "diaryID": diaryID.uuidString,
+                "kind": "breast",
+                "start": start,
+                "occurredAt": start + 60000,
+            ] as [String: Any],
+        ]
+        let legacy = try XCTUnwrap(PartnerPendingEvent.fromPush(legacyUserInfo)?.careEvent())
+        XCTAssertEqual(legacy.sideStartedAt, Date(timeIntervalSince1970: Double(start) / 1000))
     }
 }

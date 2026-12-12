@@ -24,13 +24,19 @@ struct PartnerPendingEvent: Codable, Equatable, Sendable {
     /// mother/father/parent.
     let actorRole: String?
     let deleted: Bool?
+    /// Accumulated breast-feeding seconds per side.
+    let leftSeconds: Double?
+    let rightSeconds: Double?
+    /// Milliseconds since 1970; the current side's start for an active timer.
+    let sideStartedAt: Int64?
     /// Milliseconds since 1970.
     let occurredAt: Int64
     var receivedAt: Date
 
     init(eventID: UUID, diaryID: UUID, kind: String, start: Int64, end: Int64? = nil, side: String? = nil,
          bottleType: String? = nil, volumeML: Int? = nil, diaperType: String? = nil, actorRole: String? = nil,
-         deleted: Bool? = nil, occurredAt: Int64, receivedAt: Date = Date())
+         deleted: Bool? = nil, leftSeconds: Double? = nil, rightSeconds: Double? = nil,
+         sideStartedAt: Int64? = nil, occurredAt: Int64, receivedAt: Date = Date())
     {
         self.eventID = eventID
         self.diaryID = diaryID
@@ -43,13 +49,16 @@ struct PartnerPendingEvent: Codable, Equatable, Sendable {
         self.diaperType = diaperType
         self.actorRole = actorRole
         self.deleted = deleted
+        self.leftSeconds = leftSeconds
+        self.rightSeconds = rightSeconds
+        self.sideStartedAt = sideStartedAt
         self.occurredAt = occurredAt
         self.receivedAt = receivedAt
     }
 
     private enum CodingKeys: String, CodingKey {
         case eventID, diaryID, kind, start, end, side, bottleType, volumeML, diaperType, actorRole, deleted,
-             occurredAt, receivedAt
+             leftSeconds, rightSeconds, sideStartedAt, occurredAt, receivedAt
     }
 
     init(from decoder: Decoder) throws {
@@ -65,6 +74,9 @@ struct PartnerPendingEvent: Codable, Equatable, Sendable {
         diaperType = try values.decodeIfPresent(String.self, forKey: .diaperType)
         actorRole = try values.decodeIfPresent(String.self, forKey: .actorRole)
         deleted = try values.decodeIfPresent(Bool.self, forKey: .deleted)
+        leftSeconds = try values.decodeIfPresent(Double.self, forKey: .leftSeconds)
+        rightSeconds = try values.decodeIfPresent(Double.self, forKey: .rightSeconds)
+        sideStartedAt = try values.decodeIfPresent(Int64.self, forKey: .sideStartedAt)
         occurredAt = try values.decode(Int64.self, forKey: .occurredAt)
         // A push payload never carries receivedAt; the store writes it.
         receivedAt = try values.decodeIfPresent(Date.self, forKey: .receivedAt) ?? Date()

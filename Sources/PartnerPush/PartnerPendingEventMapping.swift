@@ -24,6 +24,9 @@ extension PartnerPendingEvent {
             createdAt: startDate,
             modifiedAt: modifiedAt,
             side: side.flatMap(BreastSide.init(rawValue:)) ?? .left,
+            sideStartedAt: sideStartedAt.map(date),
+            leftSeconds: leftSeconds ?? 0,
+            rightSeconds: rightSeconds ?? 0,
             volumeML: min(max(volumeML ?? 60, 1), 2000),
             bottleType: bottleType.flatMap(BottleType.init(rawValue:)) ?? .formula,
             diaperType: diaperType.flatMap(DiaperType.init(rawValue:)) ?? .wet,
@@ -37,17 +40,21 @@ extension PartnerPendingEvent {
     /// actor is unknown at this boundary.
     static func from(_ event: CareEvent) -> PartnerPendingEvent {
         let timer = event.kind == .sleep || event.kind == .breast
+        let breast = event.kind == .breast
         return PartnerPendingEvent(
             eventID: event.id,
             diaryID: event.babyID,
             kind: event.kind.rawValue,
             start: milliseconds(event.start),
             end: timer ? event.end.map(milliseconds) : nil,
-            side: event.kind == .breast ? event.side.rawValue : nil,
+            side: breast ? event.side.rawValue : nil,
             bottleType: event.kind == .bottle ? event.bottleType.rawValue : nil,
             volumeML: event.kind == .bottle ? event.volumeML : nil,
             diaperType: event.kind == .diaper ? event.diaperType.rawValue : nil,
             actorRole: nil,
+            leftSeconds: breast ? event.leftSeconds : nil,
+            rightSeconds: breast ? event.rightSeconds : nil,
+            sideStartedAt: breast ? event.sideStartedAt.map(milliseconds) : nil,
             occurredAt: milliseconds(event.modifiedAt),
             receivedAt: Date()
         )

@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"math"
 	"regexp"
 	"slices"
 	"strings"
@@ -170,19 +171,22 @@ type eventRequest struct {
 }
 
 type eventInput struct {
-	EventID    string `json:"eventID"`
-	MutationID string `json:"mutationID"`
-	Transition string `json:"transition"`
-	Kind       string `json:"kind"`
-	OccurredAt int64  `json:"occurredAt"`
-	Start      int64  `json:"start"`
-	End        *int64 `json:"end,omitempty"`
-	Side       string `json:"side,omitempty"`
-	ActorRole  string `json:"actorRole,omitempty"`
-	Deleted    bool   `json:"deleted,omitempty"`
-	BottleType string `json:"bottleType,omitempty"`
-	VolumeML   int    `json:"volumeML,omitempty"`
-	DiaperType string `json:"diaperType,omitempty"`
+	EventID       string  `json:"eventID"`
+	MutationID    string  `json:"mutationID"`
+	Transition    string  `json:"transition"`
+	Kind          string  `json:"kind"`
+	OccurredAt    int64   `json:"occurredAt"`
+	Start         int64   `json:"start"`
+	End           *int64  `json:"end,omitempty"`
+	Side          string  `json:"side,omitempty"`
+	ActorRole     string  `json:"actorRole,omitempty"`
+	Deleted       bool    `json:"deleted,omitempty"`
+	BottleType    string  `json:"bottleType,omitempty"`
+	VolumeML      int     `json:"volumeML,omitempty"`
+	DiaperType    string  `json:"diaperType,omitempty"`
+	LeftSeconds   float64 `json:"leftSeconds,omitempty"`
+	RightSeconds  float64 `json:"rightSeconds,omitempty"`
+	SideStartedAt int64   `json:"sideStartedAt,omitempty"`
 }
 
 func (e eventInput) valid(now time.Time) bool {
@@ -201,6 +205,9 @@ func (e eventInput) valid(now time.Time) bool {
 		return false
 	}
 	if !e.detailsValid() {
+		return false
+	}
+	if !e.durationsValid(latest) {
 		return false
 	}
 	if e.Deleted && e.Transition != "ended" {
@@ -235,6 +242,27 @@ func (e eventInput) detailsValid() bool {
 		return false
 	}
 	return e.DiaperType == "" || (e.Kind == "diaper" && validDiaperType(e.DiaperType))
+}
+
+// durationsValid checks the optional breast-feeding fields. Old clients send
+// none of them, so zero values stay valid on every kind; nonzero values must
+// belong to a breast event, the seconds must be finite and non-negative, and
+// a nonzero sideStartedAt must lie within the start and the same clock-skew
+// tolerance as the other timestamps.
+func (e eventInput) durationsValid(latest int64) bool {
+	if e.LeftSeconds != 0 || e.RightSeconds != 0 || e.SideStartedAt != 0 {
+		if e.Kind != "breast" {
+			return false
+		}
+		if e.SideStartedAt != 0 && (e.SideStartedAt < e.Start || e.SideStartedAt > latest) {
+			return false
+		}
+	}
+	return finiteNonNegative(e.LeftSeconds) && finiteNonNegative(e.RightSeconds)
+}
+
+func finiteNonNegative(value float64) bool {
+	return !math.IsNaN(value) && !math.IsInf(value, 0) && value >= 0
 }
 
 func (e eventInput) fresh(now time.Time) bool {

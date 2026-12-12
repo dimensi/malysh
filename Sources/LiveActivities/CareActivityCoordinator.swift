@@ -93,12 +93,16 @@ final class CareActivityCoordinator: CareActivityCoordinating {
         desired = [:]
         for event in events where event.kind == .breast || event.kind == .sleep {
             guard let name = names[event.babyID] else { continue }
+            let breast = event.kind == .breast
             desired[event.id] = Desired(
                 attributes: CareActivityAttributes(eventID: event.id, babyID: event.babyID),
                 content: .init(kind: event.kind, start: event.start,
-                               side: event.kind == .breast ? event.side : nil,
+                               side: breast ? event.side : nil,
                                babyName: String(String.UnicodeScalarView(name.unicodeScalars.prefix(120))),
-                               end: event.end, pending: false),
+                               end: event.end, pending: false,
+                               leftSeconds: breast ? event.leftSeconds : nil,
+                               rightSeconds: breast ? event.rightSeconds : nil,
+                               sideStartedAt: breast ? event.sideStartedAt : nil),
                 modifiedAt: event.modifiedAt
             )
         }
@@ -462,7 +466,10 @@ final class SystemCareActivityBackend: CareActivityBackend {
         return CareEvent(id: instance.attributes.eventID, babyID: instance.attributes.babyID,
                          kind: instance.content.kind, start: start, end: instance.content.end,
                          createdAt: start, modifiedAt: instance.content.modifiedAt ?? start,
-                         side: instance.content.side ?? .left)
+                         side: instance.content.side ?? .left,
+                         sideStartedAt: instance.content.sideStartedAt,
+                         leftSeconds: instance.content.leftSeconds ?? 0,
+                         rightSeconds: instance.content.rightSeconds ?? 0)
     }
 
     func request(attributes: CareActivityAttributes, content: CareActivityAttributes.ContentState) async throws {

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -488,34 +489,50 @@ func TestEventDetailsValidation(t *testing.T) {
 	now := time.Unix(1800000000, 0).UTC()
 	occurred := now.UnixMilli()
 	end := occurred
+	latest := now.Add(2 * time.Minute).UnixMilli()
 	cases := []struct {
-		name       string
-		kind       string
-		end        *int64
-		bottleType string
-		volumeML   int
-		diaperType string
-		want       bool
+		name          string
+		kind          string
+		end           *int64
+		bottleType    string
+		volumeML      int
+		diaperType    string
+		leftSeconds   float64
+		rightSeconds  float64
+		sideStartedAt int64
+		want          bool
 	}{
-		{"bottle without details", "bottle", nil, "", 0, "", true},
-		{"bottle with details", "bottle", nil, "formula", 120, "", true},
-		{"bottle type without volume", "bottle", nil, "expressed", 0, "", true},
-		{"bottle volume minimum", "bottle", nil, "formula", 1, "", true},
-		{"bottle volume maximum", "bottle", nil, "formula", 2000, "", true},
-		{"bottle volume above maximum", "bottle", nil, "formula", 2001, "", false},
-		{"bottle negative volume", "bottle", nil, "formula", -5, "", false},
-		{"bottle invalid type", "bottle", nil, "water", 120, "", false},
-		{"bottle with diaper type", "bottle", nil, "", 0, "wet", false},
-		{"bottle with end", "bottle", &end, "", 0, "", false},
-		{"diaper without details", "diaper", nil, "", 0, "", true},
-		{"diaper with mixed type", "diaper", nil, "", 0, "mixed", true},
-		{"diaper invalid type", "diaper", nil, "", 0, "soiled", false},
-		{"diaper with bottle fields", "diaper", nil, "formula", 120, "", false},
-		{"diaper with end", "diaper", &end, "", 0, "", false},
-		{"sleep without details", "sleep", nil, "", 0, "", true},
-		{"sleep with end", "sleep", &end, "", 0, "", true},
-		{"sleep with bottle fields", "sleep", nil, "formula", 120, "", false},
-		{"sleep with diaper type", "sleep", nil, "", 0, "wet", false},
+		{"bottle without details", "bottle", nil, "", 0, "", 0, 0, 0, true},
+		{"bottle with details", "bottle", nil, "formula", 120, "", 0, 0, 0, true},
+		{"bottle type without volume", "bottle", nil, "expressed", 0, "", 0, 0, 0, true},
+		{"bottle volume minimum", "bottle", nil, "formula", 1, "", 0, 0, 0, true},
+		{"bottle volume maximum", "bottle", nil, "formula", 2000, "", 0, 0, 0, true},
+		{"bottle volume above maximum", "bottle", nil, "formula", 2001, "", 0, 0, 0, false},
+		{"bottle negative volume", "bottle", nil, "formula", -5, "", 0, 0, 0, false},
+		{"bottle invalid type", "bottle", nil, "water", 120, "", 0, 0, 0, false},
+		{"bottle with diaper type", "bottle", nil, "", 0, "wet", 0, 0, 0, false},
+		{"bottle with end", "bottle", &end, "", 0, "", 0, 0, 0, false},
+		{"diaper without details", "diaper", nil, "", 0, "", 0, 0, 0, true},
+		{"diaper with mixed type", "diaper", nil, "", 0, "mixed", 0, 0, 0, true},
+		{"diaper invalid type", "diaper", nil, "", 0, "soiled", 0, 0, 0, false},
+		{"diaper with bottle fields", "diaper", nil, "formula", 120, "", 0, 0, 0, false},
+		{"diaper with end", "diaper", &end, "", 0, "", 0, 0, 0, false},
+		{"diaper with side start", "diaper", nil, "", 0, "", 0, 0, occurred, false},
+		{"sleep without details", "sleep", nil, "", 0, "", 0, 0, 0, true},
+		{"sleep with end", "sleep", &end, "", 0, "", 0, 0, 0, true},
+		{"sleep with bottle fields", "sleep", nil, "formula", 120, "", 0, 0, 0, false},
+		{"sleep with diaper type", "sleep", nil, "", 0, "wet", 0, 0, 0, false},
+		{"sleep with durations", "sleep", nil, "", 0, "", 300, 0, 0, false},
+		{"sleep with side start", "sleep", nil, "", 0, "", 0, 0, occurred, false},
+		{"breast with durations", "breast", nil, "", 0, "", 300.5, 120, 0, true},
+		{"breast with end and durations", "breast", &end, "", 0, "", 300, 120, 0, true},
+		{"breast with side start", "breast", nil, "", 0, "", 0, 0, occurred, true},
+		{"breast with side start at start", "breast", nil, "", 0, "", 0, 0, occurred - 1000, true},
+		{"breast with side start before start", "breast", nil, "", 0, "", 0, 0, occurred - 1001, false},
+		{"breast with side start after tolerance", "breast", nil, "", 0, "", 0, 0, latest + 1, false},
+		{"breast negative duration", "breast", nil, "", 0, "", -1, 0, 0, false},
+		{"breast NaN duration", "breast", nil, "", 0, "", math.NaN(), 0, 0, false},
+		{"breast infinite duration", "breast", nil, "", 0, "", 0, math.Inf(-1), 0, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -523,6 +540,7 @@ func TestEventDetailsValidation(t *testing.T) {
 				EventID: eventID, MutationID: createID, Transition: "created", Kind: tc.kind,
 				OccurredAt: occurred, Start: occurred - 1000, End: tc.end,
 				BottleType: tc.bottleType, VolumeML: tc.volumeML, DiaperType: tc.diaperType,
+				LeftSeconds: tc.leftSeconds, RightSeconds: tc.rightSeconds, SideStartedAt: tc.sideStartedAt,
 			}
 			if got := event.valid(now); got != tc.want {
 				t.Fatalf("valid() = %v, want %v", got, tc.want)

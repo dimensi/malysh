@@ -204,6 +204,15 @@ func partnerEventPayload(d registration, e eventInput) map[string]any {
 	if e.DiaperType != "" {
 		event["diaperType"] = e.DiaperType
 	}
+	if e.LeftSeconds != 0 {
+		event["leftSeconds"] = e.LeftSeconds
+	}
+	if e.RightSeconds != 0 {
+		event["rightSeconds"] = e.RightSeconds
+	}
+	if e.SideStartedAt != 0 {
+		event["sideStartedAt"] = e.SideStartedAt
+	}
 	if e.ActorRole != "" {
 		event["actorRole"] = e.ActorRole
 	}
@@ -290,6 +299,19 @@ func activityNotification(d registration, state eventState, token, action string
 	}
 	if e.Side != "" {
 		content["side"] = e.Side
+	}
+	// The card mirrors the accumulated breast durations into the pending cache
+	// until the CloudKit import replaces them with the canonical row.
+	if e.Kind == "breast" {
+		if e.LeftSeconds != 0 {
+			content["leftSeconds"] = e.LeftSeconds
+		}
+		if e.RightSeconds != 0 {
+			content["rightSeconds"] = e.RightSeconds
+		}
+		if e.SideStartedAt != 0 {
+			content["sideStartedAt"] = float64(e.SideStartedAt)/1000 - dateEpoch
+		}
 	}
 	aps := map[string]any{"event": action, "timestamp": state.Timestamp, "content-state": content}
 	if action == "end" {

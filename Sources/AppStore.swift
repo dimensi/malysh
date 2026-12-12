@@ -1585,8 +1585,12 @@ final class AppStore {
         // Pending overlays of removed diaries must not re-enter the projection.
         pendingPartnerEventsByID = pendingPartnerEventsByID.filter { !ids.contains($0.value.babyID) }
         pendingPartnerEventIDs = Set(pendingPartnerEventsByID.keys)
-        for id in ids {
-            PartnerPendingEventStore.removeAll(diaryID: id)
+        // The durable cleanup enumerates and JSON-decodes the whole shared cache;
+        // it runs off the main actor, the in-memory drop above is synchronous.
+        Task.detached(priority: .utility) {
+            for id in ids {
+                PartnerPendingEventStore.removeAll(diaryID: id)
+            }
         }
         saveCareObservationPreferences()
         var keys = Set(ids.map { DiaryRecord.Key(entity: "BabyRecord", id: $0) })
