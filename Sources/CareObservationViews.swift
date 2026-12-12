@@ -465,7 +465,8 @@ private struct CareObservationEvents: View {
     @ViewBuilder
     private var detailPane: some View {
         if let selectedEvent {
-            DiaryEventDetail(store: store, event: selectedEvent, edit: edit)
+            let isPending = store.isPendingPartnerEvent(selectedEvent.id)
+            DiaryEventDetail(store: store, event: selectedEvent, edit: edit, isPending: isPending)
                 .id(selectedEvent.id)
         } else {
             ContentUnavailableView(
