@@ -1,7 +1,7 @@
 import Foundation
 import SwiftUI
 
-/// Shared presentation values from the existing iPhone interface.
+/// Shared presentation values for the iPhone, Watch and Home Screen widgets.
 /// Native forms, alerts, sheets and system typography keep their platform behavior.
 enum AppDesign {
     enum Palette {
@@ -25,7 +25,52 @@ enum AppDesign {
         static let chartFeeding = Color.orange
         static let chartDiaper = Color.blue
         static let chartSleep = Color.purple
+
+        #if os(iOS)
+            /// High-contrast text counterparts of the pastel care fills.
+            static let feedingInk = appColorPair(0x885300, 0xFFDC91)
+            static let diaperInk = appColorPair(0x075FB9, 0x78D7FF)
+            static let sleepInk = appColorPair(0x6835A7, 0xD6B3FF)
+        #endif
     }
+
+    #if os(iOS)
+        /// Home Screen widget scene and controls tuned for their diagonal gradients.
+        /// Shared text and care roles stay in `Palette`.
+        enum WidgetPalette {
+            static let text = Palette.primaryText
+            // Small captions over the pastel gradient need more contrast than the system secondary role.
+            static let secondary = Palette.primaryText.opacity(0.76)
+            static let axis = appColorPair(0x56516B, 0xBCBDD5)
+            static let feeding = Palette.feedingInk
+            static let wet = Palette.diaperInk
+            static let stool = appColorPair(0x086B60, 0x93F0DF)
+            static let sleep = Palette.sleepInk
+            static let feedingMark = appColorPair(0xB2730D, 0xFFD166)
+            static let wetMark = appColorPair(0x1874D0, 0x5CD2FF)
+            static let sleepMark = appColorPair(0x8750CA, 0xB988FF)
+            static let ring = appColorPair(0xC7780B, 0xFFD163)
+            static let track = appColorPair(0x81512C, 0xFFFFFF, lightAlpha: 0.15, darkAlpha: 0.19)
+            static let tick = appColorPair(0x292350, 0xDAD8FF, lightAlpha: 0.30, darkAlpha: 0.40)
+            static let divider = appColorPair(0x292350, 0xDAD8FF, lightAlpha: 0.15, darkAlpha: 0.16)
+            static let switchFill = appColorPair(0xDADAF0, 0xFFFFFF, darkAlpha: 0.16)
+            static let switchInk = appColorPair(0x201A3B, 0xFFFFFF)
+            static let feedStop = appColorPair(0xFFE2AC, 0xFFE3B7)
+            static let feedStopInk = appColorPair(0x421F07, 0x281822)
+            static let sleepStop = appColorPair(0xE5D5FF, 0xDDC5FF)
+            static let sleepStopInk = appColorPair(0x3E2268, 0x20172F)
+            static let sleepFill = appColorPair(0xE8DFFF, 0x533B7D)
+            static let sleepInk = appColorPair(0x35205D, 0xFFFFFF)
+            static let wetFill = appColorPair(0xD9EDFF, 0x203F60)
+            static let stoolFill = appColorPair(0xD3F5EC, 0x173F45)
+            static let plusFill = appColorPair(0xE1E3F5, 0xF5F4FB)
+            static let plusInk = appColorPair(0x17152E, 0x16142B)
+            static let upper = appColorPair(0xE0E8FF, 0x242442)
+            static let lower = appColorPair(0xF9F9FF, 0x141226)
+            static let amber = appColorPair(0xFFD18A, 0xFF7A26, lightAlpha: 0.46, darkAlpha: 0.72)
+            static let violet = appColorPair(0xA159F0, 0xA159F0, lightAlpha: 0.22, darkAlpha: 0.59)
+        }
+    #endif
 
     enum Spacing {
         static let related: CGFloat = 4
@@ -76,6 +121,23 @@ enum AppDesign {
             : Animation.linear(duration: 0)
     }
 }
+
+#if os(iOS)
+    private func appColorPair(_ light: UInt32, _ dark: UInt32, lightAlpha: CGFloat = 1,
+                              darkAlpha: CGFloat = 1) -> Color
+    {
+        Color(uiColor: UIColor { traits in
+            let isDark = traits.userInterfaceStyle == .dark
+            let hex = isDark ? dark : light
+            return UIColor(
+                red: CGFloat((hex >> 16) & 255) / 255,
+                green: CGFloat((hex >> 8) & 255) / 255,
+                blue: CGFloat(hex & 255) / 255,
+                alpha: isDark ? darkAlpha : lightAlpha
+            )
+        })
+    }
+#endif
 
 private struct DiaryCardStyle: ViewModifier {
     let color: Color
