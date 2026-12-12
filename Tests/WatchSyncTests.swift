@@ -12,6 +12,8 @@ final class WatchSyncTests: XCTestCase {
         let start = Date().addingTimeInterval(-120)
         var state = WatchLocalState()
         state.receive(snapshot(1, babyID: babyID))
+        XCTAssertNil(state.selectedDiary?.statistics(at: .now))
+        XCTAssertNil(state.selectedDiary?.nextFeedingAt)
         let breast = WatchOperation(babyID: babyID, date: start, action: .startBreast(.left))
         let sleep = WatchOperation(babyID: babyID, date: start, action: .startSleep)
         try state.enqueue(breast)
@@ -131,6 +133,7 @@ final class WatchSyncTests: XCTestCase {
         try store.createFirstDiary(name: "Малыш", birthDate: nil)
         let baby = try XCTUnwrap(store.baby)
         let sync = WatchPhoneSync(store: store, directory: directory.appending(path: "receipts"))
+        store.feedingReminders.setShowsInterval(true)
         let start = Date().addingTimeInterval(-120)
         let breast = WatchOperation(babyID: baby.id, date: start, action: .startBreast(.left))
         let initial = try XCTUnwrap(sync.receive(breast).snapshot.diaries.first?.active(.breast))
@@ -152,6 +155,34 @@ final class WatchSyncTests: XCTestCase {
         let invalid = WatchOperation(babyID: baby.id, action: .bottle(.formula, 2001))
         XCTAssertEqual(try sync.receive(invalid).rejection, .invalidOperation)
         XCTAssertEqual(store.events.count, 1)
+
+        // AW: the compact phone projection and the offline queue must agree on the
+        // next feeding, completed sleep and intersecting/overlapping sleep totals.
+        let sleepEnd = Date()
+        let dayStart = Calendar.current.startOfDay(for: sleepEnd)
+        let sleep = CareEvent(babyID: baby.id, kind: .sleep, start: dayStart.addingTimeInterval(-120),
+                              end: sleepEnd.addingTimeInterval(-1), note: "Private")
+        let overlapping = CareEvent(babyID: baby.id, kind: .sleep, start: sleepEnd.addingTimeInterval(-30),
+                                    end: sleepEnd)
+        try store.save(sleep)
+        try store.save(overlapping)
+        let snapshot = try sync.snapshot()
+        XCTAssertEqual(snapshot.diaries.first?.latestCompletedSleep?.id, overlapping.id)
+        XCTAssertEqual(snapshot.diaries.first?.nextFeedingAt, finish.date.addingTimeInterval(180 * 60))
+        XCTAssertEqual(snapshot.diaries.first?.statistics(at: snapshot.generatedAt),
+                       DailyStatistics(events: store.events, day: snapshot.generatedAt, now: snapshot.generatedAt))
+        let wire = try XCTUnwrap(String(bytes: JSONEncoder().encode(snapshot), encoding: .utf8))
+        XCTAssertFalse(wire.contains("Private"))
+
+        var local = WatchLocalState()
+        local.receive(snapshot)
+        let bottle = WatchOperation(babyID: baby.id, action: .bottle(.formula, 80))
+        let diaper = WatchOperation(babyID: baby.id, action: .diaper(.mixed))
+        try local.enqueue(bottle)
+        try local.enqueue(diaper)
+        XCTAssertEqual(local.selectedDiary?.nextFeedingAt, bottle.date.addingTimeInterval(180 * 60))
+        XCTAssertEqual(local.selectedDiary?.latestDiaper?.id, diaper.id)
+        XCTAssertEqual(local.selectedDiary?.statistics(at: .now)?.bottleML, 80)
     }
 
     // PR: a partner timer known only from a card or alert marker rejects the same-kind start.

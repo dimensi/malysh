@@ -11,6 +11,9 @@ struct WidgetSnapshot: Codable, Equatable, Sendable {
     let events: [WidgetSnapshotEvent]
     let birthDate: Date?
     let birthDay: CivilDay?
+    let nextFeedingAt: Date?
+    let avatarJPEG: Data?
+    let avatarPhotoID: UUID?
     private let activeEventValues: [WidgetActiveEvent]?
     private let actionToken: UUID?
     var activeEvents: [WidgetActiveEvent] {
@@ -24,7 +27,9 @@ struct WidgetSnapshot: Codable, Equatable, Sendable {
         return UUID(uuid: bytes)
     }
 
-    init(baby: Baby?, events: [CareEvent], generatedAt: Date = Date(), makeActionToken: Bool = true) {
+    init(baby: Baby?, events: [CareEvent], generatedAt: Date = Date(), makeActionToken: Bool = true,
+         nextFeedingAt: Date? = nil, avatarJPEG: Data? = nil, avatarPhotoID: UUID? = nil)
+    {
         version = Self.currentVersion
         self.generatedAt = generatedAt
         babyID = baby?.id
@@ -39,6 +44,9 @@ struct WidgetSnapshot: Codable, Equatable, Sendable {
         activeEventValues = [EventKind.breast, .sleep].compactMap { kind in
             active.first { $0.kind == kind }.map(WidgetActiveEvent.init)
         }
+        self.nextFeedingAt = baby != nil && !active.contains { $0.kind == .breast } ? nextFeedingAt : nil
+        self.avatarJPEG = baby != nil ? avatarJPEG : nil
+        self.avatarPhotoID = self.avatarJPEG != nil ? avatarPhotoID : nil
         // Retain a week for offline day/time-zone projection and the latest category
         // events in quiet diaries. Never serialize notes or authors.
         let normalizedEvents: [CareEvent] = events.map { event in
@@ -56,8 +64,10 @@ struct WidgetSnapshot: Codable, Equatable, Sendable {
         }.sorted { $0.start == $1.start ? $0.id.uuidString < $1.id.uuidString : $0.start > $1.start }
         let cutoff = generatedAt.addingTimeInterval(-8 * 86400)
         let anchors = Array(completed.prefix(3)) + [
-            completed.first { $0.kind == .breast || $0.kind == .bottle },
-            completed.first { $0.kind == .sleep },
+            Self.latestFeeding(in: completed, at: generatedAt),
+            completed.lazy.filter { $0.kind == .sleep }.max {
+                Self.earlier($0.end!, $0.id, than: $1.end!, $1.id)
+            },
             completed.first { $0.kind == .diaper && $0.diaperType != .dirty },
             completed.first { $0.kind == .diaper && $0.diaperType == .dirty },
         ].compactMap(\.self)
@@ -77,25 +87,45 @@ struct WidgetSnapshot: Codable, Equatable, Sendable {
         self.events = retained.map(WidgetSnapshotEvent.init)
     }
 
-    private init(content: Self) {
+    private init(content: Self, actionToken: UUID?) {
         version = content.version
         generatedAt = content.generatedAt
         babyID = content.babyID
         babyName = content.babyName
         birthDate = content.birthDate
         birthDay = content.birthDay
+        nextFeedingAt = content.nextFeedingAt
+        avatarJPEG = content.avatarJPEG
+        avatarPhotoID = content.avatarPhotoID
         events = content.events
         activeEventValues = content.activeEventValues
-        actionToken = UUID()
+        self.actionToken = actionToken
     }
 
-    func forPublication() -> Self {
-        Self(content: self)
+    func forPublication(keepingCommandsFrom previous: Self? = nil) -> Self {
+        if let previous, hasSameContent(as: previous, includingAvatar: false) {
+            return Self(content: self, actionToken: previous.actionToken)
+        }
+        return Self(content: self, actionToken: UUID())
     }
 
-    func hasSameContent(as other: Self) -> Bool {
+    func hasSameContent(as other: Self, includingAvatar: Bool = true) -> Bool {
         babyID == other.babyID && babyName == other.babyName && birthDate == other.birthDate &&
-            birthDay == other.birthDay && events == other.events && activeEvents == other.activeEvents
+            birthDay == other.birthDay && events == other.events && activeEvents == other.activeEvents &&
+            nextFeedingAt == other.nextFeedingAt &&
+            (!includingAvatar || (avatarJPEG == other.avatarJPEG && avatarPhotoID == other.avatarPhotoID))
+    }
+
+    static func latestFeeding(in events: [CareEvent], at date: Date) -> CareEvent? {
+        events.lazy.filter {
+            ($0.kind == .bottle || ($0.kind == .breast && $0.end != nil)) && $0.feedingReferenceDate <= date
+        }.max {
+            earlier($0.feedingReferenceDate, $0.id, than: $1.feedingReferenceDate, $1.id)
+        }
+    }
+
+    private static func earlier(_ lhs: Date, _ lhsID: UUID, than rhs: Date, _ rhsID: UUID) -> Bool {
+        lhs == rhs ? lhsID.uuidString < rhsID.uuidString : lhs < rhs
     }
 
     func summary(at date: Date = Date(), calendar: Calendar = .current) -> WidgetSummary {
@@ -109,8 +139,12 @@ struct WidgetSnapshot: Codable, Equatable, Sendable {
         let statistics = DailyStatistics(events: domainEvents, day: date, calendar: calendar, now: date)
         return WidgetSummary(babyID: babyID, babyName: babyName, feeds: statistics.feeds,
                              wetDiapers: statistics.wetDiapers, sleepSeconds: statistics.sleepSeconds,
-                             lastFeeding: completed.first { $0.kind == .breast || $0.kind == .bottle },
-                             lastSleep: completed.first { $0.kind == .sleep },
+                             lastFeeding: completed.lazy.filter { $0.kind == .breast || $0.kind == .bottle }.max {
+                                 Self.earlier($0.end, $0.id, than: $1.end, $1.id)
+                             },
+                             lastSleep: completed.lazy.filter { $0.kind == .sleep }.max {
+                                 Self.earlier($0.end, $0.id, than: $1.end, $1.id)
+                             },
                              lastWetDiaper: completed.first { $0.kind == .diaper && $0.diaperType != .dirty },
                              recentEvents: Array(completed.prefix(3)), generatedAt: generatedAt, birthDate: birthDate,
                              birthDay: birthDay, activeEvents: activeEvents)

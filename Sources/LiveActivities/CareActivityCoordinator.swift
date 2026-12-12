@@ -5,6 +5,7 @@ import Foundation
 protocol CareActivityCoordinating: AnyObject {
     func reconcile(events: [CareEvent], babies: [Baby], allowStart: Bool)
     func dismissRemoteActivity(id: String)
+    func refreshPartnerDiaryNames(_ names: PartnerDiaryNames)
     func flush() async
     func hasActivePartnerTimer(babyID: UUID, kind: EventKind) -> Bool
     /// Partner events delivered by push before their import: the desired state
@@ -14,6 +15,8 @@ protocol CareActivityCoordinating: AnyObject {
 
 extension CareActivityCoordinating {
     func dismissRemoteActivity(id _: String) {}
+
+    func refreshPartnerDiaryNames(_: PartnerDiaryNames) {}
 
     func hasActivePartnerTimer(babyID _: UUID, kind _: EventKind) -> Bool {
         false
@@ -46,6 +49,7 @@ protocol CareActivityBackend: AnyObject {
     func instances() -> [CareActivityInstance]
     func request(attributes: CareActivityAttributes, content: CareActivityAttributes.ContentState) async throws
     func update(id: String, content: CareActivityAttributes.ContentState) async
+    func updatePartnerName(id: String, name: String) async
     func end(id: String) async
     func finish(id: String, content: CareActivityAttributes.ContentState, dismissalDate: Date) async
 }
@@ -89,7 +93,9 @@ final class CareActivityCoordinator: CareActivityCoordinating {
     /// until the canonical import supersedes the overlay.
     private var pendingPartnerEventIDs: Set<UUID> = []
     private var allowStart = false
+    private var partnerDiaryNames = PartnerDiaryNames.empty
     private var revision = 0
+    private var reconciledRevision = 0
     private var worker: Task<Void, Never>?
 
     init(backend: any CareActivityBackend = SystemCareActivityBackend()) {
@@ -108,7 +114,7 @@ final class CareActivityCoordinator: CareActivityCoordinating {
                 attributes: CareActivityAttributes(eventID: event.id, babyID: event.babyID),
                 content: .init(kind: event.kind, start: event.start,
                                side: breast ? event.side : nil,
-                               babyName: String(String.UnicodeScalarView(name.unicodeScalars.prefix(120))),
+                               babyName: PartnerDiaryNames.display(name),
                                end: event.end, pending: pendingPartnerEventIDs.contains(event.id),
                                leftSeconds: breast ? event.leftSeconds : nil,
                                rightSeconds: breast ? event.rightSeconds : nil,
@@ -129,6 +135,12 @@ final class CareActivityCoordinator: CareActivityCoordinating {
         }
     }
 
+    func refreshPartnerDiaryNames(_ names: PartnerDiaryNames) {
+        partnerDiaryNames = names
+        // A catalogue change must not retry event requests or reapply a timer snapshot.
+        startWorker()
+    }
+
     func setPendingPartnerEvents(_ ids: Set<UUID>) {
         pendingPartnerEventIDs = ids
     }
@@ -145,6 +157,10 @@ final class CareActivityCoordinator: CareActivityCoordinating {
 
     private func schedule() {
         revision += 1
+        startWorker()
+    }
+
+    private func startWorker() {
         if worker == nil {
             worker = Task { await self.drain() }
         }
@@ -161,6 +177,7 @@ final class CareActivityCoordinator: CareActivityCoordinating {
         var attemptedRequests = Set<UUID>()
         var attemptedUpdates = Set<String>()
         var attemptedFinishes = Set<String>()
+        var attemptedNames: [String: String] = [:]
         while true {
             if attemptedRevision != revision {
                 attemptedRevision = revision
@@ -169,14 +186,21 @@ final class CareActivityCoordinator: CareActivityCoordinating {
                 attemptedFinishes = []
             }
             let instances = backend.instances().sorted { $0.id < $1.id }
-            for instance in instances where instance.attributes.partnerPush == true &&
-                (instance.content.end != nil || instance.content.deleted == true)
-            {
-                let id = instance.attributes.eventID
-                if remoteFinishedEvents.insert(id).inserted {
-                    backend.rememberRemoteEnd(id)
+            if reconciledRevision == revision {
+                guard let card = instances.first(where: {
+                    $0.isRunning && $0.attributes.partnerPush == true &&
+                        $0.content.babyName != partnerName(for: $0) &&
+                        attemptedNames[$0.id] != partnerName(for: $0)
+                }) else {
+                    worker = nil
+                    return
                 }
+                let name = partnerName(for: card)
+                attemptedNames[card.id] = name
+                await backend.updatePartnerName(id: card.id, name: name)
+                continue
             }
+            rememberRemoteEnds(in: instances)
             let instanceIDs = Set(instances.map(\.id))
             remoteDismissals.formIntersection(instanceIDs)
             pendingFinalContent = pendingFinalContent.filter { instanceIDs.contains($0.key) }
@@ -220,8 +244,18 @@ final class CareActivityCoordinator: CareActivityCoordinating {
                 try? await backend.request(attributes: target.attributes, content: target.content)
                 continue
             }
-            worker = nil
-            return
+            reconciledRevision = revision
+        }
+    }
+
+    private func rememberRemoteEnds(in instances: [CareActivityInstance]) {
+        for instance in instances where instance.attributes.partnerPush == true &&
+            (instance.content.end != nil || instance.content.deleted == true)
+        {
+            let id = instance.attributes.eventID
+            if remoteFinishedEvents.insert(id).inserted {
+                backend.rememberRemoteEnd(id)
+            }
         }
     }
 
@@ -337,12 +371,16 @@ final class CareActivityCoordinator: CareActivityCoordinating {
         -> CareActivityAttributes.ContentState
     {
         guard instance.attributes.partnerPush == true else { return target.content }
-        var neutral = target.content
-        neutral.babyName = "Общий дневник"
-        neutral.modifiedAt = target.modifiedAt
         // The pending flag follows the desired state: it stays true while the
         // overlay is pending and clears when the canonical row supersedes it.
-        return neutral
+        var content = target.content
+        content.babyName = partnerName(for: instance)
+        content.modifiedAt = target.modifiedAt
+        return content
+    }
+
+    private func partnerName(for instance: CareActivityInstance) -> String {
+        partnerDiaryNames.partnerCardName(babyID: instance.attributes.babyID) ?? ""
     }
 }
 
@@ -517,6 +555,16 @@ final class SystemCareActivityBackend: CareActivityBackend {
 
     func update(id: String, content: CareActivityAttributes.ContentState) async {
         await observedActivities[id]?.update(ActivityContent(state: content, staleDate: nil))
+    }
+
+    func updatePartnerName(id: String, name: String) async {
+        guard let activity = observedActivities[id] else { return }
+        // Read ActivityKit's current content, not the possibly older imported event.
+        let current = activity.content
+        var state = current.state
+        state.babyName = name
+        await activity.update(ActivityContent(state: state, staleDate: current.staleDate,
+                                              relevanceScore: current.relevanceScore))
     }
 
     func end(id: String) async {

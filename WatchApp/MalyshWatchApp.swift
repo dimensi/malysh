@@ -24,6 +24,7 @@ private struct WatchDiaryView: View {
     private enum Page: Hashable {
         case bottle(UUID)
         case timer(diaryID: UUID, eventID: UUID)
+        case today(UUID)
     }
 
     private struct DiaperChoice {
@@ -45,8 +46,16 @@ private struct WatchDiaryView: View {
 
     private let tileSpacing: CGFloat = 6
 
+    private var isWideWatch: Bool {
+        WKInterfaceDevice.current().screenBounds.width >= 190
+    }
+
+    private var homeInset: CGFloat {
+        isWideWatch ? AppDesign.Spacing.row : AppDesign.Spacing.group
+    }
+
     private var usesSquareTiles: Bool {
-        dynamicTypeSize < .xxLarge
+        dynamicTypeSize <= (isWideWatch ? .xxLarge : .large)
     }
 
     var body: some View {
@@ -63,7 +72,12 @@ private struct WatchDiaryView: View {
                                     .font(AppDesign.Typography.note)
                                     .foregroundStyle(.secondary)
                             }
-                            actions(diary, tileSide: squareSide(in: geometry.size.width))
+                            VStack(alignment: .leading, spacing: 0) {
+                                if let date = store.snapshotDate {
+                                    WatchSnapshotFreshness(date: date, bottomInset: AppDesign.Spacing.group)
+                                }
+                                actions(diary, tileSide: squareSide(in: geometry.size.width))
+                            }
                         } else {
                             emptyDiary
                         }
@@ -72,9 +86,9 @@ private struct WatchDiaryView: View {
                                 .font(AppDesign.Typography.note)
                                 .foregroundStyle(.secondary)
                         }
-                        WatchSyncStatus(store: store)
+                        WatchSyncStatus(store: store, showsFreshness: false)
                     }
-                    .padding(.horizontal, AppDesign.Spacing.group)
+                    .padding(.horizontal, homeInset)
                     .padding(.bottom, AppDesign.Spacing.group)
                 }
                 .contentMargins(.top, 0, for: .scrollContent)
@@ -127,7 +141,7 @@ private struct WatchDiaryView: View {
 
     private func squareSide(in width: CGFloat) -> CGFloat? {
         guard usesSquareTiles else { return nil }
-        let contentWidth = width - 2 * AppDesign.Spacing.group
+        let contentWidth = width - 2 * homeInset
         return max(AppDesign.Metrics.minimumTouch, floor((contentWidth - tileSpacing) / 2))
     }
 
@@ -179,70 +193,224 @@ private struct WatchDiaryView: View {
     private func actions(_ diary: WatchDiary, tileSide: CGFloat?) -> some View {
         let breast = diary.active(.breast)
         let sleep = diary.active(.sleep)
-        let columns = if let tileSide {
-            [GridItem(.fixed(tileSide), spacing: tileSpacing), GridItem(.fixed(tileSide))]
-        } else {
-            [GridItem(.flexible())]
-        }
+        let timerActive = breast != nil || sleep != nil
+        let showsSleepContext = sleep != nil && breast == nil
 
-        return LazyVGrid(columns: columns, spacing: tileSpacing) {
-            WatchCareTile(
-                title: "Кормление", artwork: "WidgetFeedingArt", tint: AppDesign.Palette.feeding,
-                tileSide: tileSide, running: breast != nil
-            ) {
+        return VStack(alignment: .leading, spacing: 0) {
+            VStack(spacing: tileSpacing) {
                 if let breast {
-                    path = [.timer(diaryID: diary.id, eventID: breast.id)]
+                    timerCard(breast, diaryID: diary.id)
+                    if let sleep {
+                        timerCard(sleep, diaryID: diary.id)
+                        diaperTile(diary, tileSide: nil, compact: true)
+                    } else {
+                        actionRow {
+                            diaperTile(diary, tileSide: tileSide, compact: true)
+                            sleepTile(diary, tileSide: tileSide, compact: true)
+                        }
+                    }
                 } else {
-                    feedingChoice = diary.id
+                    actionRow {
+                        feedingTile(diary, tileSide: tileSide, compact: timerActive)
+                        diaperTile(diary, tileSide: tileSide, compact: timerActive)
+                    }
+                    if let sleep {
+                        timerCard(sleep, diaryID: diary.id)
+                    } else {
+                        actionRow {
+                            sleepTile(diary, tileSide: tileSide, compact: false)
+                            Button {
+                                path = [.today(diary.id)]
+                            } label: {
+                                WatchFeedingStatus(diary: diary, tileSide: tileSide)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("watch.status")
+                            .accessibilityHint("Открыть сводку за сегодня")
+                        }
+                    }
                 }
             }
-            .disabled(!diary.canWrite && breast == nil)
-            .accessibilityIdentifier("watch.feed")
-            .confirmationDialog(
-                "Кормление",
-                isPresented: choiceBinding($feedingChoice),
-                titleVisibility: .visible,
-                presenting: feedingChoice
-            ) { diaryID in
-                ForEach(BreastSide.allCases, id: \.self) { side in
-                    Button("\(side.label) грудь") { startBreast(side, diaryID: diaryID) }
+
+            if timerActive {
+                Button {
+                    path = [.today(diary.id)]
+                } label: {
+                    HStack(spacing: AppDesign.Spacing.group) {
+                        VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
+                            if showsSleepContext {
+                                sleepFeedingContext(diary)
+                            }
+                            Label("Сегодня", systemImage: "list.bullet")
+                                .font(AppDesign.Typography.note.weight(.semibold))
+                                .foregroundStyle(.primary)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        Image(systemName: "chevron.right")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .accessibilityHidden(true)
+                    }
+                    .frame(minHeight: AppDesign.Metrics.minimumTouch)
+                    .contentShape(.rect)
                 }
-                Button("Бутылочка") { path = [.bottle(diaryID)] }
-                Button("Отмена", role: .cancel) {}
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("watch.today")
+                .padding(.top, showsSleepContext ? AppDesign.Spacing.related : AppDesign.Spacing.group)
             }
 
-            WatchCareTile(
-                title: "Подгузник", artwork: "WidgetDiaperArt", tint: AppDesign.Palette.diaper,
-                tileSide: tileSide
-            ) {
-                diaperChoice = DiaperChoice(diaryID: diary.id)
-            }
-            .disabled(!diary.canWrite)
-            .accessibilityIdentifier("watch.diaper")
-            .confirmationDialog(
-                "Подгузник",
-                isPresented: choiceBinding($diaperChoice),
-                titleVisibility: .visible,
-                presenting: diaperChoice
-            ) { choice in
-                ForEach(DiaperType.allCases, id: \.self) { type in
-                    Button(type.label) { recordDiaper(type, choice: choice) }
-                }
-                Button("Отмена", role: .cancel) {}
-            }
-
-            WatchCareTile(
-                title: "Сон", artwork: "WidgetSleepArt", tint: AppDesign.Palette.sleep,
-                tileSide: tileSide, running: sleep != nil
-            ) {
-                openSleep(diaryID: diary.id)
-            }
-            .disabled(!diary.canWrite && sleep == nil)
-            .accessibilityIdentifier("watch.sleep")
-
-            WatchHomeStatus(diary: diary, breast: breast, sleep: sleep, tileSide: tileSide)
+            homeContext(diary, showWake: sleep == nil)
+                .padding(.top, AppDesign.Spacing.group)
         }
         .disabled(isLuminanceReduced)
+    }
+
+    private func actionRow(@ViewBuilder content: () -> some View) -> some View {
+        let layout = usesSquareTiles
+            ? AnyLayout(HStackLayout(alignment: .top, spacing: tileSpacing))
+            : AnyLayout(VStackLayout(spacing: tileSpacing))
+
+        return layout(content)
+    }
+
+    private func feedingTile(_ diary: WatchDiary, tileSide: CGFloat?, compact: Bool) -> some View {
+        WatchCareTile(
+            title: "Кормление", artwork: "WidgetFeedingArt", tint: AppDesign.Palette.feeding,
+            tileSide: tileSide, compact: compact
+        ) {
+            feedingChoice = diary.id
+        }
+        .disabled(!diary.canWrite)
+        .accessibilityIdentifier("watch.feed")
+        .confirmationDialog(
+            "Кормление",
+            isPresented: choiceBinding($feedingChoice),
+            titleVisibility: .visible,
+            presenting: feedingChoice
+        ) { diaryID in
+            ForEach(BreastSide.allCases, id: \.self) { side in
+                Button("\(side.label) грудь") { startBreast(side, diaryID: diaryID) }
+            }
+            Button("Бутылочка") { path = [.bottle(diaryID)] }
+            Button("Отмена", role: .cancel) {}
+        }
+    }
+
+    private func diaperTile(_ diary: WatchDiary, tileSide: CGFloat?, compact: Bool) -> some View {
+        WatchCareTile(
+            title: "Подгузник", artwork: "WidgetDiaperArt", tint: AppDesign.Palette.diaper,
+            tileSide: tileSide, compact: compact
+        ) {
+            diaperChoice = DiaperChoice(diaryID: diary.id)
+        }
+        .disabled(!diary.canWrite)
+        .accessibilityIdentifier("watch.diaper")
+        .confirmationDialog(
+            "Подгузник",
+            isPresented: choiceBinding($diaperChoice),
+            titleVisibility: .visible,
+            presenting: diaperChoice
+        ) { choice in
+            ForEach(DiaperType.allCases, id: \.self) { type in
+                Button(type.label) { recordDiaper(type, choice: choice) }
+            }
+            Button("Отмена", role: .cancel) {}
+        }
+    }
+
+    private func sleepTile(_ diary: WatchDiary, tileSide: CGFloat?, compact: Bool) -> some View {
+        WatchCareTile(
+            title: "Сон", artwork: "WidgetSleepArt", tint: AppDesign.Palette.sleep,
+            tileSide: tileSide, compact: compact
+        ) {
+            openSleep(diaryID: diary.id)
+        }
+        .disabled(!diary.canWrite)
+        .accessibilityIdentifier("watch.sleep")
+    }
+
+    private func timerCard(_ event: CareEvent, diaryID: UUID) -> some View {
+        Button {
+            path = [.timer(diaryID: diaryID, eventID: event.id)]
+        } label: {
+            WatchRunningTimer(event: event)
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier(event.kind == .sleep ? "watch.sleep" : "watch.feed")
+    }
+
+    private func sleepFeedingContext(_ diary: WatchDiary) -> some View {
+        TimelineView(.everyMinute) { _ in
+            let now = Date.now
+            if let next = diary.nextFeedingAt {
+                if let remaining = feedingTimeRemaining(to: next, at: now) {
+                    Label("через \(remaining)", systemImage: "fork.knife")
+                        .accessibilityLabel("Кормление через \(remaining)")
+                } else {
+                    Label("Сейчас", systemImage: "fork.knife")
+                        .accessibilityLabel("Время кормления")
+                }
+            } else if let latest = diary.latestCompletedFeeding {
+                let elapsed = now.timeIntervalSince(latest.feedingReferenceDate)
+                Label("\(watchMinutes(elapsed, compact: true)) назад", systemImage: "fork.knife")
+                    .accessibilityLabel("Кормили \(watchMinutes(elapsed)) назад")
+            } else {
+                Label("Нет кормлений", systemImage: "fork.knife")
+            }
+        }
+        .font(AppDesign.Typography.note.weight(.semibold))
+        .foregroundStyle(.primary)
+    }
+
+    private func homeContext(_ diary: WatchDiary, showWake: Bool) -> some View {
+        VStack(alignment: .leading, spacing: tileSpacing) {
+            if showWake, let wake = diary.latestCompletedSleep?.end {
+                homeContextCell("Проснулся", symbol: "sun.max.fill", tint: AppDesign.Palette.sleep, date: wake)
+            }
+            if let diaper = diary.latestDiaper {
+                homeContextCell("Подгузник", symbol: "drop.fill", tint: AppDesign.Palette.diaper, date: diaper.start)
+            }
+        }
+        .privacySensitive()
+        .redacted(reason: isLuminanceReduced ? .privacy : [])
+    }
+
+    private func homeContextCell(_ title: LocalizedStringKey, symbol: String, tint: Color, date: Date) -> some View {
+        let name = Text(title)
+        let time = Text(watchEventTime(date))
+            .fontWeight(.semibold)
+            .monospacedDigit()
+
+        return HStack(alignment: .firstTextBaseline, spacing: tileSpacing) {
+            Image(systemName: symbol)
+                .foregroundStyle(tint)
+                .frame(width: 20)
+                .accessibilityHidden(true)
+
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .firstTextBaseline, spacing: tileSpacing) {
+                    name
+                        .fixedSize()
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    time.fixedSize()
+                }
+
+                VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
+                    name
+                    time
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .font(AppDesign.Typography.note)
+        .foregroundStyle(.primary)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, AppDesign.Spacing.group)
+        .padding(.vertical, AppDesign.Spacing.related)
+        .frame(minHeight: AppDesign.Metrics.minimumTouch)
+        .watchCard(.white.opacity(0.10))
+        .accessibilityElement(children: .combine)
     }
 
     private var emptyDiary: some View {
@@ -288,6 +456,12 @@ private struct WatchDiaryView: View {
                 }
             } else {
                 unavailable("Таймер больше не активен")
+            }
+        case let .today(diaryID):
+            if let diary = store.selectedDiary, diary.id == diaryID {
+                WatchTodayView(diary: diary)
+            } else {
+                unavailable("Дневник недоступен")
             }
         }
     }
@@ -374,155 +548,339 @@ private struct WatchCareTile: View {
     let artwork: String
     let tint: Color
     let tileSide: CGFloat?
-    var running = false
+    let compact: Bool
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: AppDesign.Spacing.group) {
-                let imageSide = tileSide.map { $0 * 0.63 } ?? 32
-                Image(artwork)
-                    .resizable()
-                    .scaledToFit()
-                    .frame(width: imageSide, height: imageSide)
-                    .accessibilityHidden(true)
+            Group {
                 if tileSide == nil {
-                    Text(title).font(AppDesign.Typography.itemTitle)
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: AppDesign.Spacing.group) {
+                            illustration
+                            Text(title).fixedSize()
+                        }
+                        VStack(spacing: AppDesign.Spacing.related) {
+                            illustration
+                            Text(title)
+                        }
+                        .multilineTextAlignment(.center)
+                    }
+                    .font(AppDesign.Typography.itemTitle)
+                    .padding(.horizontal, AppDesign.Spacing.group)
+                    .padding(.vertical, AppDesign.Spacing.related)
+                } else {
+                    illustration
                 }
             }
             .frame(maxWidth: .infinity, minHeight: AppDesign.Metrics.minimumTouch)
-            .frame(width: tileSide, height: tileSide)
-            .background {
-                RoundedRectangle(cornerRadius: AppDesign.Radius.card)
-                    .fill(tint.opacity(0.21))
-                    .environment(\.colorScheme, .light)
-            }
-            .overlay(alignment: .topTrailing) {
-                if running {
-                    Circle()
-                        .fill(tint)
-                        .frame(width: 5, height: 5)
-                        .padding(AppDesign.Spacing.cardContent)
-                        .environment(\.colorScheme, .light)
-                        .accessibilityHidden(true)
-                }
-            }
-            .contentShape(.rect(cornerRadius: AppDesign.Radius.card))
+            .frame(width: tileSide, height: compact ? nil : tileSide)
+            .watchCard(tint.opacity(0.21))
             .opacity(isEnabled ? 1 : 0.55)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(title)
-        .accessibilityValue(running ? "Таймер запущен" : "")
+    }
+
+    private var illustration: some View {
+        let imageSide = compact ? 28 : tileSide.map { $0 * 0.63 } ?? 32
+        return Image(artwork)
+            .resizable()
+            .scaledToFit()
+            .frame(width: imageSide, height: imageSide)
+            .accessibilityHidden(true)
     }
 }
 
-private struct WatchHomeStatus: View {
+private extension View {
+    func watchCard(_ tint: Color) -> some View {
+        background {
+            RoundedRectangle(cornerRadius: AppDesign.Radius.card)
+                .fill(tint)
+                .environment(\.colorScheme, .light)
+        }
+        .contentShape(.rect(cornerRadius: AppDesign.Radius.card))
+    }
+}
+
+private struct WatchRunningTimer: View {
     @Environment(\.isLuminanceReduced) private var isLuminanceReduced
+    let event: CareEvent
+
+    var body: some View {
+        let sleeping = event.kind == .sleep
+        let tint = sleeping ? AppDesign.Palette.sleep : AppDesign.Palette.feeding
+
+        TimelineView(.everyMinute) { _ in
+            HStack(spacing: AppDesign.Spacing.cardContent) {
+                Image(sleeping ? "WidgetSleepArt" : "WidgetFeedingArt")
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: 34, height: 34)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 2) {
+                    let elapsed = event.elapsed(now: .now)
+                    Text(sleeping ? "Спит уже" : "Кормление")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                    ViewThatFits(in: .horizontal) {
+                        Text(watchMinutes(elapsed)).fixedSize()
+                        Text(watchMinutes(elapsed, compact: true))
+                    }
+                    .font(.title3.bold())
+                    .monospacedDigit()
+                    .accessibilityLabel(watchMinutes(elapsed))
+                    Group {
+                        if sleeping {
+                            Text("с \(event.start.formatted(date: .omitted, time: .shortened))")
+                        } else {
+                            Text(event.side.label)
+                                .accessibilityLabel("\(event.side.label) грудь")
+                        }
+                    }
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .privacySensitive()
+                    .redacted(reason: isLuminanceReduced ? .privacy : [])
+                }
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, AppDesign.Spacing.cardContent)
+            .padding(.vertical, AppDesign.Spacing.related)
+            .frame(maxWidth: .infinity, minHeight: AppDesign.Metrics.minimumTouch, alignment: .leading)
+            .watchCard(tint.opacity(0.21))
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(.updatesFrequently)
+        }
+    }
+}
+
+private struct WatchFeedingStatus: View {
     let diary: WatchDiary
-    let breast: CareEvent?
-    let sleep: CareEvent?
     let tileSide: CGFloat?
 
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 60)) { context in
-            VStack(alignment: .leading, spacing: 2) {
-                if let breast, let sleep {
-                    Text("Сейчас")
-                    timerRow(breast, at: context.date, artwork: "WidgetFeedingArt", tint: AppDesign.Palette.feeding)
-                    timerRow(sleep, at: context.date, artwork: "WidgetSleepArt", tint: AppDesign.Palette.sleep)
-                } else if let breast {
-                    Text("Грудь")
-                    value(breast.elapsed(now: context.date), tint: AppDesign.Palette.feeding)
-                    Text(breast.side.label)
-                        .accessibilityLabel("\(breast.side.label) грудь")
-                        .privacySensitive()
-                        .redacted(reason: isLuminanceReduced ? .privacy : [])
-                } else if let sleep {
-                    Text("Сон")
-                    value(sleep.elapsed(now: context.date), tint: AppDesign.Palette.sleep)
+        TimelineView(.everyMinute) { _ in
+            let now = Date.now
+            VStack(spacing: 2) {
+                if let next = diary.nextFeedingAt {
+                    Image(systemName: "fork.knife")
+                        .foregroundStyle(AppDesign.Palette.feeding)
+                        .accessibilityLabel("Следующее кормление")
+                    if let remaining = feedingTimeRemaining(to: next, at: now) {
+                        Text("через")
+                        Text(remaining)
+                            .font(.headline)
+                            .monospacedDigit()
+                            .foregroundStyle(.primary)
+                    } else {
+                        Text("Сейчас")
+                            .font(.headline)
+                            .foregroundStyle(.primary)
+                    }
                 } else if let latest = diary.latestCompletedFeeding {
-                    ViewThatFits(in: .horizontal) {
-                        Text("Кормили").fixedSize()
-                        Text("Еда").fixedSize()
-                    }
-                    .accessibilityLabel("Последнее кормление")
-                    value(context.date.timeIntervalSince(latest.feedingReferenceDate), tint: .white)
+                    Image(systemName: "fork.knife")
+                        .foregroundStyle(AppDesign.Palette.feeding)
+                        .accessibilityLabel("Последнее кормление")
+                    let elapsed = now.timeIntervalSince(latest.feedingReferenceDate)
+                    Text(watchMinutes(elapsed, compact: tileSide != nil))
+                        .font(.headline)
+                        .monospacedDigit()
+                        .foregroundStyle(.primary)
+                        .accessibilityLabel(watchMinutes(elapsed))
                         .accessibilityIdentifier("watch.lastFeeding.elapsed")
-                    HStack(spacing: 2) {
-                        Text("назад")
-                        feedingMark(latest)
-                            .privacySensitive()
-                            .redacted(reason: isLuminanceReduced ? .privacy : [])
-                    }
+                    Text("назад")
                 } else {
-                    Text("Пока пусто")
-                        .accessibilityLabel("Кормлений пока нет")
+                    Image(systemName: "list.bullet")
+                        .accessibilityHidden(true)
+                    Text("Сегодня")
+                        .font(AppDesign.Typography.itemTitle)
+                        .foregroundStyle(.primary)
                 }
             }
             .font(.caption2)
             .foregroundStyle(.secondary)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(6)
-            .frame(width: tileSide, height: tileSide, alignment: .leading)
-            .background(.white.opacity(0.10), in: .rect(cornerRadius: AppDesign.Radius.card))
+            .fixedSize(horizontal: false, vertical: true)
+            .multilineTextAlignment(.center)
+            .frame(maxWidth: .infinity)
+            .padding(AppDesign.Spacing.related)
+            .frame(minHeight: AppDesign.Metrics.minimumTouch)
+            .frame(width: tileSide, height: tileSide)
+            .watchCard(.white.opacity(0.10))
             .accessibilityElement(children: .combine)
-            .accessibilityIdentifier("watch.status")
-        }
-    }
-
-    private func value(_ elapsed: TimeInterval, tint: Color, font: Font = .subheadline) -> some View {
-        ViewThatFits(in: .horizontal) {
-            Text(compactWatchDuration(elapsed)).fixedSize()
-            Text(compactWatchDuration(elapsed, minuteSuffix: "м")).fixedSize()
-        }
-        .font(font.weight(.semibold))
-        .monospacedDigit()
-        .foregroundStyle(tint)
-        .environment(\.colorScheme, .light)
-        .accessibilityLabel(elapsed < 60 ? "Меньше минуты" : watchMinutes(elapsed))
-    }
-
-    private func timerRow(_ event: CareEvent, at date: Date, artwork: String, tint: Color) -> some View {
-        let elapsed = event.elapsed(now: date)
-        return HStack(spacing: 2) {
-            Image(artwork)
-                .resizable()
-                .scaledToFit()
-                .frame(width: 11, height: 11)
-                .accessibilityHidden(true)
-            value(elapsed, tint: tint, font: .caption2)
-        }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(
-            "\(event.kind == .sleep ? "Сон" : "Кормление"), \(elapsed < 60 ? "меньше минуты" : watchMinutes(elapsed))"
-        )
-    }
-
-    @ViewBuilder
-    private func feedingMark(_ event: CareEvent) -> some View {
-        if event.kind == .bottle {
-            Image("WidgetFeedingArt")
-                .resizable()
-                .scaledToFit()
-                .frame(width: 12, height: 12)
-                .accessibilityLabel("Бутылочка, \(event.bottleType.label), \(event.volumeML) миллилитров")
-        } else {
-            Image(systemName: "heart.fill")
-                .foregroundStyle(AppDesign.Palette.feeding)
-                .environment(\.colorScheme, .light)
-                .accessibilityLabel("Грудь")
         }
     }
 }
 
-private func compactWatchDuration(_ elapsed: TimeInterval, minuteSuffix: String = " мин") -> String {
-    let minutes = max(0, Int(elapsed / 60))
-    return switch minutes {
-    case 0: "<1\(minuteSuffix)"
-    case 1 ..< 60: "\(minutes)\(minuteSuffix)"
-    case 60 ..< 1440: "\(minutes / 60) ч"
-    default: "\(minutes / 1440) д"
+private struct WatchFeedingContext: View {
+    @Environment(\.isLuminanceReduced) private var isLuminanceReduced
+    let diary: WatchDiary
+    let now: Date
+
+    var body: some View {
+        if let active = diary.active(.breast) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Кормление идёт: \(watchMinutes(active.elapsed(now: now)))")
+                Text("\(active.side.label) грудь")
+                    .privacySensitive()
+                    .redacted(reason: isLuminanceReduced ? .privacy : [])
+            }
+        } else if let next = diary.nextFeedingAt {
+            let remaining = feedingTimeRemaining(to: next, at: now)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(remaining == nil ? "Время кормления" : "До кормления")
+                HStack(spacing: AppDesign.Spacing.related) {
+                    if let remaining {
+                        Text(remaining)
+                            .monospacedDigit()
+                        Text("·")
+                            .accessibilityHidden(true)
+                    }
+                    Text(next, format: .dateTime.hour().minute())
+                        .privacySensitive()
+                        .redacted(reason: isLuminanceReduced ? .privacy : [])
+                }
+            }
+        } else if let latest = diary.latestCompletedFeeding {
+            let elapsed = now.timeIntervalSince(latest.feedingReferenceDate)
+            Text("Кормили \(watchMinutes(elapsed)) назад")
+        } else {
+            Text("Кормлений пока нет")
+        }
     }
+}
+
+private struct WatchTodayView: View {
+    @Environment(\.isLuminanceReduced) private var isLuminanceReduced
+    @ScaledMetric(relativeTo: .headline) private var iconWidth = 20.0
+    let diary: WatchDiary
+
+    var body: some View {
+        ScrollView {
+            TimelineView(.everyMinute) { _ in
+                let now = Date.now
+                let stats = diary.statistics(at: now)
+                let activeSleep = diary.active(.sleep)
+                let latestSleep = todayTime(activeSleep?.start ?? diary.latestCompletedSleep?.end, at: now)
+                let latestDiaper = todayTime(diary.latestDiaper?.start, at: now)
+
+                VStack(alignment: .leading, spacing: AppDesign.Spacing.group) {
+                    if let stats {
+                        VStack(spacing: AppDesign.Spacing.group) {
+                            totalRow(
+                                "Кормления", "\(stats.feeds)",
+                                icon: Image(systemName: "fork.knife").foregroundStyle(AppDesign.Palette.feeding)
+                            )
+                            totalRow(
+                                "Сон", watchMinutes(stats.sleepSeconds, compact: true),
+                                spokenValue: watchMinutes(stats.sleepSeconds),
+                                icon: Image(systemName: "moon.zzz.fill").foregroundStyle(AppDesign.Palette.sleep)
+                            )
+                            totalRow(
+                                "Мокрые", "\(stats.wetDiapers)", spokenLabel: "Мокрые подгузники",
+                                icon: Image(systemName: "drop.fill").foregroundStyle(AppDesign.Palette.diaper)
+                            )
+                            totalRow(
+                                "Грязные", "\(stats.dirtyDiapers)", spokenLabel: "Грязные подгузники",
+                                icon: Image("WidgetDiaperArt")
+                                    .resizable()
+                                    .scaledToFit()
+                                    .frame(height: iconWidth)
+                            )
+                        }
+                        .padding(.bottom, AppDesign.Spacing.group)
+
+                        Divider()
+
+                        VStack(alignment: .leading, spacing: AppDesign.Spacing.group) {
+                            Text("Подробности")
+                                .font(AppDesign.Typography.itemTitle)
+                                .accessibilityAddTraits(.isHeader)
+                            WatchFeedingContext(diary: diary, now: now)
+                            VStack(alignment: .leading, spacing: AppDesign.Spacing.group) {
+                                if stats.bottleML > 0 {
+                                    Text("Из бутылочки: \(stats.bottleML) мл")
+                                }
+                                if let latestSleep {
+                                    Text(activeSleep == nil ? "Проснулся в \(latestSleep)" : "Спит с \(latestSleep)")
+                                }
+                                if let latestDiaper {
+                                    Text("Последний подгузник в \(latestDiaper)")
+                                }
+                            }
+                            .privacySensitive()
+                            .redacted(reason: isLuminanceReduced ? .privacy : [])
+                            .accessibilityHidden(isLuminanceReduced)
+                        }
+                        .font(AppDesign.Typography.detail)
+                    } else {
+                        WatchFeedingContext(diary: diary, now: now)
+                            .font(AppDesign.Typography.note)
+                        Text("Для сводки откройте «Малыш» на iPhone.")
+                    }
+                }
+                .padding(.horizontal, AppDesign.Spacing.group)
+            }
+        }
+        .navigationTitle("Сегодня")
+    }
+
+    private func totalRow(
+        _ title: String, _ total: String, spokenLabel: String? = nil, spokenValue: String? = nil,
+        icon: some View
+    ) -> some View {
+        let value = Text(total)
+            .font(.title3.weight(.semibold))
+            .monospacedDigit()
+
+        return HStack(alignment: .firstTextBaseline, spacing: AppDesign.Spacing.group) {
+            icon
+                .font(AppDesign.Typography.itemTitle)
+                .frame(width: iconWidth)
+                .accessibilityHidden(true)
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .firstTextBaseline, spacing: AppDesign.Spacing.group) {
+                    Text(title).fixedSize()
+                    Spacer(minLength: 0)
+                    value.fixedSize()
+                }
+                VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
+                    Text(title)
+                    value
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .font(AppDesign.Typography.detail)
+        .foregroundStyle(.primary)
+        .privacySensitive()
+        .redacted(reason: isLuminanceReduced ? .privacy : [])
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(spokenLabel ?? title)
+        .accessibilityValue(spokenValue ?? total)
+        .accessibilityHidden(isLuminanceReduced)
+    }
+
+    private func todayTime(_ date: Date?, at now: Date) -> String? {
+        guard let date, date <= now, Calendar.current.isDate(date, inSameDayAs: now) else { return nil }
+        return date.formatted(date: .omitted, time: .shortened)
+    }
+}
+
+private func feedingTimeRemaining(to next: Date, at date: Date) -> String? {
+    let remaining = next.timeIntervalSince(date)
+    guard remaining > 0 else { return nil }
+    return watchMinutes(ceil(remaining / 60) * 60, compact: true)
+}
+
+private func watchEventTime(_ date: Date) -> String {
+    if Calendar.current.isDateInToday(date) {
+        return date.formatted(date: .omitted, time: .shortened)
+    }
+    if Calendar.current.isDateInYesterday(date) {
+        return "вчера, \(date.formatted(date: .omitted, time: .shortened))"
+    }
+    return date.formatted(.dateTime.day().month(.abbreviated).hour().minute())
 }
 
 private struct WatchBottleView: View {
@@ -770,13 +1128,17 @@ private func spokenTimerDuration(_ elapsed: TimeInterval, precise: Bool) -> Stri
     return precise ? "\(minutes) \(Int(elapsed) % 60) сек" : minutes
 }
 
-private func watchMinutes(_ elapsed: TimeInterval) -> String {
+private func watchMinutes(_ elapsed: TimeInterval, compact: Bool = false) -> String {
     let minutes = max(0, Int(elapsed / 60))
+    if compact {
+        return minutes >= 60 ? "\(minutes / 60)ч \(minutes % 60)м" : "\(minutes)м"
+    }
     return minutes >= 60 ? "\(minutes / 60) ч \(minutes % 60) мин" : "\(minutes) мин"
 }
 
 private struct WatchSyncStatus: View {
     let store: WatchStore
+    var showsFreshness = true
 
     var body: some View {
         VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
@@ -786,29 +1148,36 @@ private struct WatchSyncStatus: View {
                     .accessibilityIdentifier("watch.sync.error")
             }
             if store.pendingCount > 0 {
-                Label("На часах, ждут iPhone: \(store.pendingCount)", systemImage: "arrow.trianglehead.clockwise")
+                Label("Ждут iPhone: \(store.pendingCount)", systemImage: "arrow.trianglehead.clockwise")
                     .accessibilityIdentifier("watch.sync.pending")
             }
             if store.hasSnapshot, store.isCompanionInstalled == false {
                 Label("Установите «Малыш» на iPhone", systemImage: "iphone.slash")
-            } else if store.hasSnapshot, !store.isReachable {
-                Label("iPhone недоступен", systemImage: "iphone.slash")
             }
-            if let date = store.snapshotDate, store.selectedDiary != nil {
-                TimelineView(.everyMinute) { context in
-                    let isStale = context.date.timeIntervalSince(date) >= WatchSnapshot.freshnessInterval
-                    if isStale || !store.isReachable {
-                        let timestamp = date.formatted(.dateTime.day().month(.abbreviated).hour().minute())
-                        Text(isStale ? "Данные могли устареть · \(timestamp)" : "Данные с iPhone: \(timestamp)")
-                            .accessibilityIdentifier("watch.sync.snapshotDate")
-                    } else if store.pendingCount == 0, store.statusMessage == nil {
-                        Label("Синхронизировано с iPhone", systemImage: "checkmark")
-                    }
-                }
+            if showsFreshness, let date = store.snapshotDate, store.selectedDiary != nil {
+                WatchSnapshotFreshness(date: date)
             }
         }
         .font(AppDesign.Typography.note)
         .foregroundStyle(.secondary)
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+private struct WatchSnapshotFreshness: View {
+    let date: Date
+    var bottomInset: CGFloat = 0
+
+    var body: some View {
+        TimelineView(.everyMinute) { _ in
+            if Date.now.timeIntervalSince(date) >= WatchSnapshot.freshnessInterval {
+                Label("Данные могли устареть", systemImage: "clock.badge.exclamationmark")
+                    .font(AppDesign.Typography.note)
+                    .foregroundStyle(.secondary)
+                    .accessibilityValue(date.formatted(.dateTime.day().month(.abbreviated).hour().minute()))
+                    .accessibilityIdentifier("watch.sync.snapshotDate")
+                    .padding(.bottom, bottomInset)
+            }
+        }
     }
 }

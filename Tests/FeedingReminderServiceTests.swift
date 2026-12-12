@@ -171,6 +171,15 @@ final class FeedingReminderServiceTests: XCTestCase {
         await service.flush()
         XCTAssertEqual(scheduler.permissionRequests, 0)
         XCTAssertEqual(service.intervalMinutes, 180)
+        XCTAssertFalse(service.showsInterval)
+        let lastFeed = try XCTUnwrap(feeds.first)
+        XCTAssertNil(service.displayDueAt(for: lastFeed))
+        service.setShowsInterval(true)
+        XCTAssertEqual(service.displayDueAt(for: lastFeed),
+                       fixture.now.addingTimeInterval(170 * 60))
+        XCTAssertFalse(service.enabled)
+        XCTAssertEqual(scheduler.permissionRequests, 0)
+        service.setShowsInterval(false)
 
         service.setEnabled(true)
         service.setIntervalMinutes(135)
@@ -181,8 +190,10 @@ final class FeedingReminderServiceTests: XCTestCase {
         XCTAssertEqual(scheduler.permissionRequests, 1)
         XCTAssertNil(scheduler.pending)
 
+        fixture.defaults.removeObject(forKey: "feedingReminder.showsInterval")
         let restored = fixture.service()
         XCTAssertTrue(restored.enabled)
+        XCTAssertTrue(restored.showsInterval)
         XCTAssertEqual(restored.intervalMinutes, 135)
         restored.update(babyID: fixture.babyID, events: feeds)
         await restored.flush()
@@ -266,6 +277,7 @@ final class FeedingReminderServiceTests: XCTestCase {
         XCTAssertNil(fixture.scheduler.pending)
         XCTAssertTrue(restored.canOpen(token: first.token, babyID: fixture.babyID))
         XCTAssertEqual(restored.inAppReminderDueAt(babyID: fixture.babyID), fixture.now)
+        XCTAssertEqual(restored.displayDueAt(for: feed), fixture.now)
 
         await restored.snooze(token: first.token)
         let snoozed = try XCTUnwrap(fixture.scheduler.pending)
@@ -364,5 +376,19 @@ final class FeedingReminderServiceTests: XCTestCase {
         XCTAssertNil(scheduler.pending)
         await restored.snooze(token: first.token)
         XCTAssertEqual(scheduler.liveActivityRequests.count, 2)
+
+        // FR: turning off delivery must not reset the displayed snooze or leak it to another diary.
+        restored.setEnabled(false)
+        await restored.flush()
+        let displayOnly = fixture.service()
+        XCTAssertTrue(displayOnly.showsInterval)
+        XCTAssertEqual(displayOnly.displayDueAt(for: feed), replacement.due)
+        var otherFeed = feed
+        otherFeed.babyID = UUID()
+        XCTAssertEqual(displayOnly.displayDueAt(for: otherFeed), first.due)
+        otherFeed = feed
+        otherFeed.id = UUID()
+        XCTAssertEqual(displayOnly.displayDueAt(for: otherFeed), first.due)
+        XCTAssertTrue(scheduler.activities.isEmpty)
     }
 }

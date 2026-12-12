@@ -88,7 +88,7 @@ struct CareActivityLockScreen: View {
 
     private var information: some View {
         VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
-            Text("\(state.babyName) · \(state.title)")
+            Text(state.headline(replacing: CareActivityNameLookup.name(for: attributes, state: state)))
                 .font(AppDesign.Typography.detail.weight(.semibold))
                 .fixedSize(horizontal: false, vertical: true)
             CareActivityTimer(start: state.start, end: state.end)
@@ -173,6 +173,140 @@ struct CareActivityTimer: View {
         formatter.unitsStyle = .abbreviated
         formatter.maximumUnitCount = 2
         return formatter.string(from: max(0, end.timeIntervalSince(start))) ?? "0 сек."
+    }
+}
+
+/// Resolves the diary name for a card from the small App Group projection written by the app.
+enum CareActivityNameLookup {
+    static func name(for attributes: CareActivityAttributes,
+                     state: CareActivityAttributes.ContentState) -> String?
+    {
+        guard attributes.partnerPush == true else {
+            // Local cards never touch the App Group projection.
+            return PartnerDiaryNames.localCardName(state.babyName)
+        }
+        return (PartnerDiaryNameStore().read() ?? .empty).partnerCardName(babyID: attributes.babyID)
+    }
+}
+
+/// Compact card used by the watch Smart Stack mirror and CarPlay.
+struct CareActivitySmallCard: View {
+    let attributes: CareActivityAttributes
+    let state: CareActivityAttributes.ContentState
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.isLuminanceReduced) private var isLuminanceReduced
+    @ScaledMetric(relativeTo: .headline) private var glyphSize = 24.0
+
+    var body: some View {
+        Group {
+            if typeSize.isAccessibilitySize || showsMinuteOffset {
+                stacked
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    row
+                    stacked
+                }
+            }
+        }
+        .padding(.horizontal, 12)
+        .frame(maxHeight: .infinity, alignment: .center)
+        .privacySensitive()
+    }
+
+    private var showsMinuteOffset: Bool {
+        isLuminanceReduced && state.end == nil
+    }
+
+    private var row: some View {
+        HStack(alignment: .center, spacing: 6) {
+            glyph
+            titles
+                .fixedSize(horizontal: true, vertical: false)
+            rowDuration
+                .font(.subheadline.weight(.semibold))
+                .monospacedDigit()
+        }
+    }
+
+    @ViewBuilder private var rowDuration: some View {
+        if state.end == nil {
+            // The proxy sizes the row; the system-updated timer only draws in the space it gets.
+            Text(verbatim: "0:00:00")
+                .fixedSize()
+                .hidden()
+                .accessibilityHidden(true)
+                .frame(maxWidth: .infinity, alignment: .trailing)
+                .overlay(alignment: .trailing) {
+                    duration(alignment: .trailing)
+                }
+        } else {
+            duration(alignment: .trailing)
+                .fixedSize(horizontal: true, vertical: false)
+                .frame(maxWidth: .infinity, alignment: .trailing)
+        }
+    }
+
+    private var stacked: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(alignment: .center, spacing: 6) {
+                glyph
+                titles
+            }
+            duration(alignment: .leading)
+                .font(.subheadline.weight(.semibold))
+                .monospacedDigit()
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var titles: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(state.smallTitle)
+                .font(.headline)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+            if let name {
+                Text(name)
+                    .font(.caption)
+                    .foregroundStyle(Color.primary.opacity(0.8))
+                    .lineLimit(1)
+            }
+        }
+    }
+
+    private func duration(alignment: TextAlignment) -> some View {
+        Group {
+            if showsMinuteOffset {
+                // Always On keeps a dynamic minute offset without a second-by-second timer.
+                Text(.currentDate, format: .timer(countingUpIn: state.start ..< Date.distantFuture,
+                                                  showsHours: true, maxFieldCount: 2,
+                                                  maxPrecision: .seconds(60)))
+            } else {
+                CareActivityTimer(start: state.start, end: state.end, alignment: alignment)
+            }
+        }
+        .lineLimit(showsMinuteOffset ? 2 : 1)
+        .multilineTextAlignment(alignment)
+    }
+
+    @ViewBuilder private var glyph: some View {
+        if state.kind == .sleep {
+            Image("WidgetSleepArt")
+                .renderingMode(.original)
+                .resizable()
+                .scaledToFit()
+                .frame(width: glyphSize, height: glyphSize)
+                .accessibilityHidden(true)
+        } else {
+            Image(systemName: state.appearance.symbol)
+                .font(.headline)
+                .frame(width: glyphSize, height: glyphSize)
+                .accessibilityHidden(true)
+        }
+    }
+
+    private var name: String? {
+        CareActivityNameLookup.name(for: attributes, state: state)
     }
 }
 
@@ -294,6 +428,20 @@ extension CareActivityAttributes.ContentState {
 
     var title: String {
         kind == .breast ? "Кормление" : "Сон"
+    }
+
+    /// Lock screen headline without the diary name when it is unknown.
+    func headline(replacing name: String?) -> String {
+        name.map { "\($0) · \(title)" } ?? title
+    }
+
+    /// Active sleep reads as a state. The narrow card always uses the compact «Грудь» for breast
+    /// so the label never truncates next to the timer.
+    var smallTitle: String {
+        if kind == .sleep {
+            return end == nil ? "Спит" : "Сон"
+        }
+        return "Грудь"
     }
 
     var appearance: CareActivityAppearance {

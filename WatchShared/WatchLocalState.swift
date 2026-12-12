@@ -40,21 +40,23 @@ struct WatchLocalState: Codable, Equatable, Sendable {
 
     var diaries: [WatchDiary] {
         guard let snapshot else { return [] }
-        return snapshot.diaries.map { diary in
+        return snapshot.diaries.map { confirmed in
+            var diary = confirmed
             guard diary.canWrite else { return diary }
-            var events = diary.events
             let now = Date()
             for operation in pending where operation.babyID == diary.id {
-                if operation.action.createsEvent, events.contains(where: { $0.id == operation.eventID }) {
+                if operation.action.createsEvent,
+                   diary.events.contains(where: { $0.id == operation.eventID })
+                   || diary.statisticsWindow?.entries.contains(where: { $0.id == operation.eventID }) == true
+                {
                     continue
                 }
-                if let event = try? operation.applying(to: events, now: max(now, operation.date)) {
-                    events.removeAll { $0.id == event.id }
-                    events.append(event)
+                if let event = try? operation.applying(to: diary.events, now: max(now, operation.date)) {
+                    diary.events.removeAll { $0.id == event.id }
+                    diary.events.append(event)
                 }
             }
-            return WatchDiary(id: diary.id, name: diary.name, canWrite: diary.canWrite, events: events,
-                              pendingEventIDs: diary.pendingEventIDs)
+            return diary
         }
     }
 

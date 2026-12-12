@@ -113,8 +113,9 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
             )
             if runtime.store.cloudRequested {
                 registerForCloudNotifications()
-                // CloudKit can wake the process without creating a SwiftUI scene.
-                Task { await runtime.ensureReady(checkCloudAccount: false) }
+                // A background wake may never create a scene to verify the account.
+                // The runtime shares this check with foreground callers after local readiness.
+                Task { await runtime.ensureReady() }
             }
             watchBridge = WatchPhoneBridge(runtime: runtime)
             watchBridge?.activate()

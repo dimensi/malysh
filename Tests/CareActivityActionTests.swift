@@ -44,7 +44,7 @@ final class CareActivityActionTests: XCTestCase {
         XCTAssertTrue(store.events.contains { $0.id == outsideEvent.id })
     }
 
-    // FR: A cold notification response waits for the local diary and its replacement request.
+    // FR: A cold notification response uses the latest feeding and a valid snooze updates the widget before returning.
     func testColdSnoozeUsesLatestPersistedFeedingBeforeReturning() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -52,7 +52,7 @@ final class CareActivityActionTests: XCTestCase {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let scheduler = IsolatedFeedingReminderScheduler(authorization: .allowed)
-        let firstFeeding = Date(timeIntervalSinceReferenceDate: 810_000_000)
+        let firstFeeding = Date().addingTimeInterval(-6 * 60 * 60)
         let setup = Persistence(directory: directory)
         let service = FeedingReminderService(defaults: defaults, scheduler: scheduler, now: { firstFeeding })
         let first = CareActivityRuntime(
@@ -71,15 +71,23 @@ final class CareActivityActionTests: XCTestCase {
         // Simulate a newly imported feeding without going through the first AppStore.
         let latestFeeding = previous.due.addingTimeInterval(-30 * 60)
         try setup.saveEvent(CareEvent(babyID: babyID, kind: .bottle, start: latestFeeding, end: latestFeeding))
+        let widgetSnapshots = WidgetSnapshotStore(directory: directory.appendingPathComponent("Widget"))
+        var now = previous.due
         let reopened = CareActivityRuntime(
             persistence: Persistence(directory: directory), coordinator: RecordingCareCoordinator(),
-            feedingReminders: FeedingReminderService(defaults: defaults, scheduler: scheduler, now: { previous.due })
+            widgetSnapshotStore: widgetSnapshots,
+            feedingReminders: FeedingReminderService(defaults: defaults, scheduler: scheduler, now: { now })
         )
         await reopened.snoozeFeedingReminder(token: previous.token, babyID: babyID)
 
         let replacement = try XCTUnwrap(scheduler.pending)
         XCTAssertNotEqual(replacement.token, previous.token)
         XCTAssertEqual(replacement.due, latestFeeding.addingTimeInterval(180 * 60))
+
+        now = replacement.due
+        await reopened.snoozeFeedingReminder(token: replacement.token, babyID: babyID)
+
+        XCTAssertEqual(try widgetSnapshots.read()?.nextFeedingAt, replacement.due.addingTimeInterval(15 * 60))
     }
 
     // FR: Both side buttons share one durable command, and the old card cannot restart it.

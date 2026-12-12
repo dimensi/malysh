@@ -5,8 +5,12 @@ import WidgetKit
 struct DiaryWidgetEntry: TimelineEntry {
     let date: Date
     let snapshot: WidgetSnapshot?
-    var summary: WidgetSummary? {
-        snapshot?.summary(at: date)
+    let summary: WidgetSummary?
+
+    init(date: Date, snapshot: WidgetSnapshot?) {
+        self.date = date
+        self.snapshot = snapshot
+        summary = snapshot?.summary(at: date)
     }
 }
 
@@ -33,7 +37,10 @@ struct DiaryWidgetProvider: TimelineProvider {
                 dates.append(day)
             }
         }
-        completion(Timeline(entries: dates.map { DiaryWidgetEntry(date: $0, snapshot: snapshot) },
+        if let deadline = snapshot?.nextFeedingAt {
+            dates += [-5400, -1800, 0].map { deadline.addingTimeInterval($0) }.filter { $0 > now }
+        }
+        completion(Timeline(entries: Set(dates).sorted().map { DiaryWidgetEntry(date: $0, snapshot: snapshot) },
                             policy: .after(now.addingTimeInterval(1800))))
     }
 }
@@ -53,7 +60,7 @@ struct DiaryWidget: Widget {
 /// Separate gallery entries make the choice of task explicit; the original kind remains
 /// installed and maps each existing family onto the corresponding new surface.
 enum DiaryWidgetSurface: String, CaseIterable {
-    case feeding, diaper, sleep, quickActions, summary, dashboard
+    case feeding, diaper, sleep, quickActions, summary, dashboard, now
     case lastFeeding, wetDiapers, sleepStatus, age
 
     var title: String {
@@ -64,6 +71,7 @@ enum DiaryWidgetSurface: String, CaseIterable {
         case .quickActions: "Быстрые действия"
         case .summary: "Сегодня"
         case .dashboard: "Дневник и действия"
+        case .now: "Сейчас"
         case .lastFeeding: "Последнее кормление"
         case .wetDiapers: "Мокрые подгузники"
         case .sleepStatus: "Сон малыша"
@@ -74,7 +82,7 @@ enum DiaryWidgetSurface: String, CaseIterable {
     var families: [WidgetFamily] {
         switch self {
         case .feeding, .diaper, .sleep: [.systemSmall]
-        case .quickActions, .summary: [.systemMedium]
+        case .quickActions, .summary, .now: [.systemMedium]
         case .dashboard: [.systemLarge]
         case .lastFeeding, .sleepStatus: [.accessoryRectangular, .accessoryInline]
         case .wetDiapers, .age: [.accessoryCircular, .accessoryRectangular, .accessoryInline]
@@ -111,6 +119,7 @@ struct CareDiaryWidget: Widget {
         case .quickActions: "Кормление, подгузник и сон одним нажатием."
         case .summary: "Кормления, мокрые подгузники и завершённый сон за сегодня."
         case .dashboard: "Дневные итоги, таймеры, быстрые действия и последние события."
+        case .now: "Активные таймеры, время до кормления и последние записи об уходе."
         case .lastFeeding: "Время последнего завершённого кормления."
         case .wetDiapers: "Мокрые и смешанные подгузники за сегодня."
         case .sleepStatus: "Длительность завершённого сна за сегодня."
@@ -286,8 +295,6 @@ private struct HomeDiaryWidget: View {
     @Environment(\.widgetRenderingMode) private var renderingMode
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.widgetFamily) private var family
-
     private var summary: WidgetSummary? {
         entry.summary
     }
@@ -315,6 +322,7 @@ private struct HomeDiaryWidget: View {
                 case .feeding, .diaper, .sleep: small(summary, babyID: babyID, snapshot: snapshot)
                 case .summary: dailySummary(summary)
                 case .dashboard: dashboard(summary, babyID: babyID, snapshot: snapshot)
+                case .now: CurrentCareWidget(entry: entry, summary: summary, snapshot: snapshot, age: age)
                 default: quickActions(babyID: babyID, snapshot: snapshot)
                 }
             } else {
@@ -328,11 +336,13 @@ private struct HomeDiaryWidget: View {
         .buttonStyle(.plain)
         .containerBackground(for: .widget) {
             if renderingMode == .fullColor {
-                AppDesign.Palette.cardBackground
+                let darkDashboard = colorScheme == .dark && (surface == .dashboard || surface == .now)
+                let background = darkDashboard ? Color(uiColor: .systemBackground) : AppDesign.Palette.cardBackground
+                background
                     .overlay(alignment: .bottomTrailing) {
                         RadialGradient(colors: [
                             activeCategory ? categoryAccent(surface).opacity(colorScheme == .dark ? 0.34 : 0.19) :
-                                color(surface).opacity(0.9),
+                                color(surface).opacity(darkDashboard ? 0.32 : 0.9),
                             .clear,
                         ], center: .bottomTrailing, startRadius: 8, endRadius: 190)
                     }
@@ -479,15 +489,19 @@ private struct HomeDiaryWidget: View {
 
     @ViewBuilder private func feedingButtons(babyID: UUID, snapshot: WidgetSnapshot, compact: Bool) -> some View {
         if let breast {
-            HStack(spacing: 4) {
+            HStack(spacing: surface == .dashboard ? 0 : 4) {
                 Button(intent: FinishCareActivityIntent(eventID: breast.id, babyID: babyID)) {
-                    tile("Стоп", icon: "stop.fill", category: .feeding,
-                         timer: compact ? nil : breast.start, compact: compact)
+                    if surface == .dashboard {
+                        dashboardTile("Грудь", icon: "heart.fill", category: .feeding, liveStart: breast.start)
+                    } else {
+                        tile("Стоп", icon: "stop.fill", category: .feeding,
+                             timer: compact ? nil : breast.start, compact: compact)
+                    }
                 }
                 .accessibilityLabel("Завершить кормление")
                 .accessibilityValue(Text("\(breast.side.label) грудь, \(breast.start, style: .timer)"))
                 .accessibilityIdentifier("widget.breast.finish")
-                if !typeSize.isAccessibilitySize, compact || family == .systemLarge {
+                if !typeSize.isAccessibilitySize, surface == .dashboard || compact {
                     Button(intent: SwitchCareSideIntent(eventID: breast.id, babyID: babyID,
                                                         side: breast.side == .left ? "right" : "left"))
                     {
@@ -495,15 +509,23 @@ private struct HomeDiaryWidget: View {
                             tile("Смена", icon: "arrow.left.arrow.right", category: .feeding, compact: true)
                         } else {
                             symbol("arrow.left.arrow.right", category: .feeding)
-                                .font(.subheadline.weight(.semibold))
+                                .font(.caption.weight(.semibold))
                                 .frame(width: AppDesign.Metrics.minimumTouch)
-                                .frame(minHeight: 56)
-                                .background { tileSurface(.feeding) }
+                                .frame(minHeight: dashboardTileMinimumHeight)
+                                .background(alignment: .leading) {
+                                    Rectangle().fill(.primary.opacity(0.15)).frame(width: 1, height: 26)
+                                }
                                 .contentShape(Rectangle())
                         }
                     }
                     .accessibilityLabel("Сменить грудь")
                     .accessibilityIdentifier("widget.breast.switch")
+                }
+            }
+            .frame(minWidth: 0, maxWidth: .infinity)
+            .background {
+                if surface == .dashboard {
+                    tileSurface(.feeding, active: true)
                 }
             }
         } else if compact {
@@ -514,11 +536,23 @@ private struct HomeDiaryWidget: View {
                 .accessibilityLabel("Начать кормление")
         } else {
             Link(destination: WidgetRoute(.breast, babyID: babyID).url) {
-                tile("Кормить", icon: "heart.fill", category: .feeding, compact: false)
+                if surface == .dashboard {
+                    dashboardTile("Кормить", icon: "heart.fill", category: .feeding,
+                                  elapsedSince: summary?.lastFeeding?.end)
+                        .background { tileSurface(.feeding) }
+                } else {
+                    tile("Кормить", icon: "heart.fill", category: .feeding, compact: false)
+                }
             }
             .accessibilityLabel("Открыть выбор кормления")
+            .accessibilityValue(dashboardFeedingElapsed)
             .accessibilityIdentifier("widget.breast.open")
         }
+    }
+
+    private var dashboardFeedingElapsed: Text {
+        guard surface == .dashboard, let end = summary?.lastFeeding?.end else { return Text(verbatim: "") }
+        return Text("С последнего кормления прошло \(end, style: .relative)")
     }
 
     private func feedingSides(snapshot: WidgetSnapshot, compact: Bool) -> some View {
@@ -557,8 +591,14 @@ private struct HomeDiaryWidget: View {
         return start(action, snapshot: snapshot,
                      label: wet ? "Мокрый подгузник" : "Стул", id: wet ? "widget.diaper.wet" : "widget.diaper.dirty")
         {
-            tile(wet ? "Мокрый" : "Стул", icon: wet ? "drop.fill" : "care.stool", category: .diaper,
-                 subtitle: latest.map { timestamp($0.start) }, compact: compact)
+            if surface == .dashboard {
+                dashboardTile(wet ? "Мокрый" : "Стул", icon: wet ? "drop.fill" : "care.stool", category: .diaper,
+                              subtitle: latest.map { timestamp($0.start) })
+                    .background { tileSurface(.diaper) }
+            } else {
+                tile(wet ? "Мокрый" : "Стул", icon: wet ? "drop.fill" : "care.stool", category: .diaper,
+                     subtitle: latest.map { timestamp($0.start) }, compact: compact)
+            }
         }
         .accessibilityValue(latest.map { "Последняя запись: " + timestamp($0.start) } ?? "")
     }
@@ -566,17 +606,106 @@ private struct HomeDiaryWidget: View {
     @ViewBuilder private func sleepButton(babyID: UUID, snapshot: WidgetSnapshot, compact: Bool) -> some View {
         if let sleep {
             Button(intent: FinishCareActivityIntent(eventID: sleep.id, babyID: babyID)) {
-                tile("Стоп", icon: "stop.fill", category: .sleep,
-                     timer: compact ? nil : sleep.start, compact: compact)
+                if surface == .dashboard {
+                    dashboardTile("Спит", icon: "moon.zzz.fill", category: .sleep, liveStart: sleep.start)
+                        .background { tileSurface(.sleep, active: true) }
+                } else {
+                    tile("Стоп", icon: "stop.fill", category: .sleep,
+                         timer: compact ? nil : sleep.start, compact: compact)
+                }
             }
             .accessibilityLabel("Завершить сон")
             .accessibilityValue(Text("Спит \(sleep.start, style: .timer)"))
             .accessibilityIdentifier("widget.sleep.finish")
         } else {
             start(.startSleep, snapshot: snapshot, label: "Начать сон", id: "widget.sleep.start") {
-                tile(compact ? "Начать" : "Спать", icon: "moon.zzz.fill", category: .sleep, compact: compact)
+                if surface == .dashboard {
+                    dashboardTile("Спать", icon: "moon.zzz.fill", category: .sleep)
+                        .background { tileSurface(.sleep) }
+                } else {
+                    tile(compact ? "Начать" : "Спать", icon: "moon.zzz.fill", category: .sleep, compact: compact)
+                }
             }
         }
+    }
+
+    private let dashboardTileMinimumHeight: CGFloat = 50
+
+    private func dashboardTile(
+        _ title: LocalizedStringKey,
+        icon: String,
+        category: DiaryWidgetSurface,
+        subtitle: String? = nil,
+        elapsedSince: Date? = nil,
+        liveStart: Date? = nil
+    ) -> some View {
+        Group {
+            if typeSize >= .accessibility3 {
+                VStack(spacing: 2) {
+                    HStack(spacing: 5) {
+                        careArt(icon == "heart.fill" ? "fork.knife" : icon, category: category, size: 36)
+                            .accessibilityHidden(true)
+                        if liveStart != nil {
+                            dashboardStop(category)
+                        }
+                    }
+                    if let liveStart {
+                        ViewThatFits(in: .horizontal) {
+                            elapsed(liveStart, font: .caption2.bold()).fixedSize()
+                            EmptyView()
+                        }
+                    }
+                }
+            } else {
+                HStack(spacing: 4) {
+                    if !typeSize.isAccessibilitySize, category != .feeding || liveStart == nil {
+                        careArt(icon, category: category, size: 32).accessibilityHidden(true)
+                    }
+                    VStack(alignment: .leading, spacing: 1) {
+                        HStack(spacing: 3) {
+                            Text(title).font(.caption.weight(.semibold))
+                            if liveStart != nil {
+                                dashboardStop(category)
+                            }
+                        }
+                        if let liveStart {
+                            elapsed(liveStart, font: .caption2.bold())
+                        } else if let elapsedSince {
+                            let time = Text(elapsedSince, style: .relative)
+                            ViewThatFits(in: .horizontal) {
+                                Text("\(time) назад").fixedSize()
+                                HStack(spacing: 3) {
+                                    Image(systemName: "clock.arrow.circlepath").accessibilityHidden(true)
+                                    time
+                                }
+                                .fixedSize()
+                                time
+                            }
+                            .font(.caption2).monospacedDigit().invalidatableContent()
+                        } else if let subtitle {
+                            Text(subtitle).font(.caption2).monospacedDigit().invalidatableContent()
+                        }
+                    }
+                    .lineLimit(1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .padding(.leading, 6)
+                .padding(.trailing, 2)
+            }
+        }
+        .frame(minWidth: 0, maxWidth: .infinity)
+        .frame(minHeight: typeSize >= .accessibility3 ? 88 : dashboardTileMinimumHeight)
+        .contentShape(Rectangle())
+    }
+
+    private func dashboardStop(_ category: DiaryWidgetSurface) -> some View {
+        let accent = categoryAccent(category)
+        let tint = colorScheme == .light ? accent.mix(with: .black, by: 0.48) : accent
+        let font: Font = typeSize >= .accessibility3 ? .caption2 : .callout
+        return Image(systemName: "stop.circle.fill").font(font.weight(.semibold))
+            .foregroundStyle(renderingMode == .fullColor ? tint : .primary)
+            .widgetAccentable()
+            .accessibilityHidden(true)
     }
 
     @ViewBuilder private func start(
@@ -605,12 +734,6 @@ private struct HomeDiaryWidget: View {
         Group {
             if compact, typeSize.isAccessibilitySize, icon == "drop.fill" {
                 symbol(icon, category: category).font(.title3.weight(.semibold)).accessibilityHidden(true)
-            } else if !compact, family == .systemLarge, !typeSize.isAccessibilitySize {
-                HStack(spacing: 7) {
-                    careArt(icon, category: category, size: 36).accessibilityHidden(true)
-                    tileText(title, subtitle: subtitle, timer: timer, compact: compact)
-                }
-                .padding(.horizontal, 6)
             } else {
                 VStack(spacing: 2) {
                     if !compact, !typeSize.isAccessibilitySize {
@@ -621,8 +744,7 @@ private struct HomeDiaryWidget: View {
             }
         }
         .frame(minWidth: AppDesign.Metrics.minimumTouch, maxWidth: .infinity,
-               minHeight: compact || typeSize.isAccessibilitySize ? AppDesign.Metrics.minimumTouch :
-                   family == .systemLarge ? 56 : 64)
+               minHeight: compact || typeSize.isAccessibilitySize ? AppDesign.Metrics.minimumTouch : 64)
         .background { tileSurface(category) }
         .contentShape(Rectangle())
     }
@@ -684,36 +806,131 @@ private struct HomeDiaryWidget: View {
     }
 
     private func dashboard(_ summary: WidgetSummary, babyID: UUID, snapshot: WidgetSnapshot) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 8) {
-                Image("BabyBear").renderingMode(.template).resizable().scaledToFit()
-                    .foregroundStyle(.primary).frame(width: 32, height: 32)
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(summary.babyName ?? "Малыш").font(.headline).accessibilityAddTraits(.isHeader)
-                    if let age, !typeSize.isAccessibilitySize {
-                        Text(age).font(.caption2)
-                    }
-                }
-            }
+        VStack(alignment: .leading, spacing: 5) {
+            WidgetDiaryHeader(snapshot: snapshot, age: age)
             if !typeSize.isAccessibilitySize {
-                totals(summary)
-                    .padding(.vertical, 5)
-                    .background { tileSurface(.summary) }
+                HStack(spacing: 4) {
+                    dashboardMetric("Кормлений", value: "\(summary.feeds)", icon: "fork.knife", category: .feeding)
+                    dashboardMetric("Мокрых", value: "\(summary.wetDiapers)", icon: "drop.fill", category: .diaper)
+                    dashboardMetric(
+                        "Сон",
+                        value: duration(summary.sleepSeconds),
+                        icon: "moon.zzz.fill",
+                        category: .sleep
+                    )
+                }
+                .padding(.vertical, 3)
+                .background { tileSurface(.summary) }
+                .invalidatableContent()
             }
             actions(babyID: babyID, snapshot: snapshot, grid: true)
             if !typeSize.isAccessibilitySize || typeSize <= .accessibility2 {
-                lastFeeding(summary)
+                feedingContext(summary, snapshot: snapshot)
             }
-            if !typeSize.isAccessibilitySize {
+            if typeSize < .xxxLarge {
                 recentEvents(summary).layoutPriority(1)
-            } else if typeSize >= .accessibility3 {
-                diaryLink("Дневник", destination: .today, babyID: babyID) {
-                    Label("Дневник", systemImage: "book.closed").font(.caption)
+            } else if typeSize == .xxxLarge {
+                diaryLink("Последние события", destination: .history, babyID: babyID) {
+                    Label("Последние события", systemImage: "clock").font(.caption)
                 }
             }
         }
-        .frame(maxHeight: .infinity, alignment: .top)
+        .frame(maxHeight: .infinity, alignment: typeSize.isAccessibilitySize ? .center : .top)
+    }
+
+    private func dashboardMetric(_ title: String, value: String, icon: String,
+                                 category: DiaryWidgetSurface) -> some View
+    {
+        VStack(spacing: 0) {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 3) {
+                    symbol(icon, category: category).font(.caption2)
+                    Text(value).font(.headline.bold()).monospacedDigit()
+                }
+                .fixedSize()
+                Text(value).font(.headline.bold()).monospacedDigit()
+            }
+            Text(title).font(.caption2.weight(.medium))
+        }
+        .multilineTextAlignment(.center)
+        .frame(minWidth: 0, maxWidth: .infinity)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(title): \(value)")
+    }
+
+    @ViewBuilder private func feedingContext(_ summary: WidgetSummary, snapshot: WidgetSnapshot) -> some View {
+        if breast == nil, let deadline = snapshot.nextFeedingAt, let last = summary.lastFeeding, deadline > last.end {
+            let upcoming = entry.date < deadline
+            let showDeadline = !typeSize.isAccessibilitySize && (!upcoming || typeSize < .xxLarge)
+            let row = typeSize.isAccessibilitySize && upcoming
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
+                : AnyLayout(HStackLayout(spacing: 5))
+            Link(destination: WidgetRoute(.breast, babyID: summary.babyID).url) {
+                VStack(alignment: .leading, spacing: 3) {
+                    row {
+                        if !typeSize.isAccessibilitySize {
+                            symbol("fork.knife", category: .feeding).font(.caption)
+                                .accessibilityHidden(true)
+                        }
+                        Text(upcoming ? "До кормления" : "Время кормления").fontWeight(.semibold)
+                        if upcoming {
+                            Text(timerInterval: entry.date ... deadline, countsDown: true, showsHours: true)
+                                .bold().monospacedDigit().multilineTextAlignment(.leading)
+                                .layoutPriority(1)
+                        }
+                        if showDeadline {
+                            Spacer(minLength: 0)
+                            Text(recordedTime(deadline)).monospacedDigit().fixedSize()
+                            Image(systemName: "chevron.right").accessibilityHidden(true)
+                        }
+                    }
+                    if upcoming, !typeSize.isAccessibilitySize {
+                        ProgressView(timerInterval: last.end ... deadline, countsDown: false) {
+                            EmptyView()
+                        } currentValueLabel: {
+                            EmptyView()
+                        }
+                        .labelsHidden()
+                        .progressViewStyle(.linear)
+                        .tint(renderingMode == .fullColor ? categoryAccent(.feeding) : .primary)
+                        .accessibilityHidden(true)
+                    }
+                }
+                .font(.caption2)
+                .lineLimit(1)
+                .padding(.horizontal, 8)
+                .frame(maxWidth: .infinity, minHeight: AppDesign.Metrics.minimumTouch, alignment: .leading)
+                .background { tileSurface(.summary) }
+                .contentShape(Rectangle())
+                .invalidatableContent()
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityHint("Открыть выбор кормления")
+        } else if let last = summary.lastFeeding, summary.recentEvents.prefix(2).contains(where: { $0.id == last.id }) {
+            dashboardSleepContext(summary)
+        } else {
+            lastFeeding(summary)
+        }
+    }
+
+    private func dashboardSleepContext(_ summary: WidgetSummary) -> some View {
+        let wake = summary.lastSleep.map { recordedTime($0.end) }
+        return diaryLink(wake.map { "Последнее пробуждение: \($0)" } ?? "Записей о завершённом сне ещё нет",
+                         destination: .today, babyID: summary.babyID)
+        {
+            symbol("moon.zzz.fill", category: .sleep).font(.caption).accessibilityHidden(true)
+            if let wake {
+                ViewThatFits(in: .horizontal) {
+                    Text("Последнее пробуждение").fixedSize()
+                    Text("Пробуждение").lineLimit(1)
+                }
+                Text(wake).bold().monospacedDigit().fixedSize()
+            } else {
+                Text("Завершённого сна ещё нет").lineLimit(1)
+            }
+        }
+        .font(.caption2)
+        .invalidatableContent()
     }
 
     private func totals(_ summary: WidgetSummary) -> some View {
@@ -785,7 +1002,7 @@ private struct HomeDiaryWidget: View {
         return diaryLink("Последнее кормление: " + (description.isEmpty ? "ещё нет" : description),
                          destination: .today, babyID: summary.babyID)
         {
-            symbol("heart.fill", category: .feeding).font(.caption)
+            symbol(surface == .dashboard ? "fork.knife" : "heart.fill", category: .feeding).font(.caption)
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 5) {
                     Text("Последнее кормление")
@@ -827,9 +1044,9 @@ private struct HomeDiaryWidget: View {
                             category: eventCategory(event.kind), compact: true
                         )
                         .frame(width: 16).accessibilityHidden(true)
-                        Text(eventLabel(event))
+                        Text(recentEventLabel(event)).lineLimit(1)
                         Spacer(minLength: 0)
-                        Text(timestamp(event.start)).monospacedDigit()
+                        Text(timestamp(event.start)).monospacedDigit().fixedSize()
                     }
                 }
             }
@@ -843,12 +1060,22 @@ private struct HomeDiaryWidget: View {
         .fixedSize(horizontal: false, vertical: true)
         .accessibilityLabel("Последние события")
         .accessibilityValue(events.isEmpty ? "Событий ещё нет" :
-            events.map { "\(eventLabel($0)), \(timestamp($0.start))" }.joined(separator: ". "))
+            events.map { "\(recentEventLabel($0)), \(timestamp($0.start))" }.joined(separator: ". "))
         .accessibilityHint("Открыть историю")
     }
 
-    private func eventLabel(_ event: WidgetSnapshotEvent) -> String {
-        event.kind == .diaper ? event.diaperType.label : event.kind.label
+    private func recentEventLabel(_ event: WidgetSnapshotEvent) -> String {
+        let length = duration(event.end.timeIntervalSince(event.start))
+        switch event.kind {
+        case .diaper:
+            return event.diaperType.label
+        case .bottle:
+            return "\(event.kind.label) · \(event.volumeML) мл"
+        case .breast:
+            return [event.kind.label, feedingDetail(event), length].compactMap(\.self).joined(separator: " · ")
+        case .sleep:
+            return "\(event.kind.label) · \(length)"
+        }
     }
 
     private func diaryLink(
@@ -872,21 +1099,28 @@ private struct HomeDiaryWidget: View {
         .accessibilityHint("Открыть дневник")
     }
 
-    private func tileSurface(_ category: DiaryWidgetSurface) -> some View {
+    private func tileSurface(_ category: DiaryWidgetSurface, active: Bool = false) -> some View {
         let shape = RoundedRectangle(cornerRadius: 15, style: .continuous)
+        let activeMix = colorScheme == .dark ? 0.32 : 0.24
+        let base = active && colorScheme == .dark ? color(category).mix(with: .black, by: 0.25) : color(category)
         return shape.fill(.clear)
             .background {
                 if renderingMode == .fullColor {
                     shape.fill(LinearGradient(
                         colors: [
-                            color(category).mix(with: categoryAccent(category), by: category == .summary ? 0 : 0.20),
-                            color(category),
+                            base.mix(
+                                with: categoryAccent(category),
+                                by: active ? activeMix : category == .summary ? 0 : 0.20
+                            ),
+                            base,
                         ],
                         startPoint: .topLeading, endPoint: .bottomTrailing
                     ))
-                    .overlay { shape.strokeBorder(Color.primary.opacity(0.09)) }
+                    .overlay {
+                        shape.strokeBorder(active ? categoryAccent(category).opacity(0.4) : .primary.opacity(0.09))
+                    }
                 } else {
-                    shape.strokeBorder(Color.primary.opacity(0.25))
+                    shape.strokeBorder(Color.primary.opacity(active ? 0.55 : 0.25))
                 }
             }
     }
@@ -960,7 +1194,7 @@ private struct HomeDiaryWidget: View {
 
     private func eventSymbol(_ kind: EventKind) -> String {
         switch kind {
-        case .breast: "heart.fill"
+        case .breast: "fork.knife"
         case .bottle: "waterbottle.fill"
         case .diaper: "drop.fill"
         case .sleep: "moon.zzz.fill"
@@ -1074,7 +1308,7 @@ private enum DiaryWidgetPreview {
                 volumeML: 90
             ),
             CareEvent(babyID: baby.id, kind: .sleep, start: now.addingTimeInterval(-900)),
-        ], generatedAt: now))
+        ], generatedAt: now, nextFeedingAt: now.addingTimeInterval(2700)))
     }
 }
 
@@ -1086,6 +1320,7 @@ private enum DiaryWidgetPreview {
 }
 
 #Preview("Сегодня", as: .systemMedium) { CareDiaryWidget(surface: .summary) } timeline: { DiaryWidgetPreview.entry }
+#Preview("Сейчас", as: .systemMedium) { CareDiaryWidget(surface: .now) } timeline: { DiaryWidgetPreview.entry }
 #Preview("Дневник и действия", as: .systemLarge) { CareDiaryWidget(surface: .dashboard) } timeline: {
     DiaryWidgetPreview.entry
 }

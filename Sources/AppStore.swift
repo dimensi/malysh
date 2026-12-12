@@ -29,6 +29,8 @@ final class AppStore {
     let partnerEventNotifier: PartnerEventNotifier
     private let activityCoordinator: (any CareActivityCoordinating)?
     private let widgetSnapshotWriter: WidgetSnapshotWriter
+    private let projectsWidgetSnapshot: Bool
+    private let partnerDiaryNameWriter: PartnerDiaryNameWriter
     private let reloadsWidgetTimelines: Bool
     private let selectionPreferenceKey: String
     private let careObservationDefaults: UserDefaults?
@@ -94,8 +96,17 @@ final class AppStore {
     @ObservationIgnored private var outputCoordinator = DiaryOutputCoordinator()
     @ObservationIgnored private var pendingPartnerNotifications: [PartnerEventChange] = []
     @ObservationIgnored private var localWriteKeys: Set<DiaryRecord.Key> = []
-    @ObservationIgnored private var pendingWidgetInput: (baby: Baby?, events: [CareEvent])?
+    @ObservationIgnored private var pendingWidgetInput = false
     @ObservationIgnored private var widgetSnapshotTask: Task<Void, Never>?
+    @ObservationIgnored private var widgetProjectionGeneration: UUID?
+    @ObservationIgnored private var widgetAvatarRevision = 0
+    @ObservationIgnored private var widgetAvatarCache: (key: WidgetAvatarKey, jpeg: Data?)?
+    @ObservationIgnored private var widgetAvatarRequest: (key: WidgetAvatarKey, task: Task<Void, Never>)?
+    @ObservationIgnored private var partnerDiaryNameTask: Task<Void, Never>?
+    @ObservationIgnored private var verifiedPartnerAccount: String?
+    @ObservationIgnored private var partnerCatalogue = PartnerDiaryCatalogue()
+    private static let partnerCatalogueKey = "partnerDiaryCatalogue"
+    @ObservationIgnored private var partnerDiaryNameRevision = 0
     @ObservationIgnored private var reminderTarget: FeedingReminderService.Target?
     @ObservationIgnored private var reminderName: String?
     @ObservationIgnored private var needsProjectionReplacement = false
@@ -355,8 +366,12 @@ final class AppStore {
         )
         let publishesWidgets = injectedPersistence == nil && (!testing || widgetTesting)
         reloadsWidgetTimelines = publishesWidgets
+        projectsWidgetSnapshot = publishesWidgets || widgetSnapshotStore != nil
         widgetSnapshotWriter = WidgetSnapshotWriter(store: widgetSnapshotStore ?? (publishesWidgets
                 ? WidgetSnapshotStore() : WidgetSnapshotStore(directory: nil)))
+        partnerDiaryNameWriter = PartnerDiaryNameWriter(store: PartnerDiaryNameStore(
+            directory: publishesWidgets ? WidgetSnapshotStore.defaultDirectory : nil
+        ))
         if let injectedPersistence {
             persistence = injectedPersistence
             cloudRequested = injectedPersistence.cloudEnabled
@@ -366,6 +381,7 @@ final class AppStore {
                     .appendingPathComponent("PhotoWorkflowTests-" + UUID().uuidString)
             )
             observeCalendarChanges()
+            observeFeedingIntervalChanges()
             return
         }
         var directory: URL?
@@ -385,10 +401,19 @@ final class AppStore {
             configureStoreDescription: testing ? { $0.cloudKitContainerOptions = nil } : nil
         )
         cloudRequested = requested
+        if storesPreferences, let data = UserDefaults.standard.data(forKey: Self.partnerCatalogueKey),
+           let catalogue = try? JSONDecoder().decode(PartnerDiaryCatalogue.self, from: data)
+        {
+            partnerCatalogue = catalogue
+        } else {
+            partnerCatalogue.account = persistence.currentUserRecordName
+        }
+        refreshPartnerDiaryNames()
         if storesPreferences {
             restoreLaunchPreferences(savedInvitation)
         }
         observeCalendarChanges()
+        observeFeedingIntervalChanges()
         partnerEventNotifier.registrationChanged = { [weak self] in self?.publishPartnerPushRegistration() }
     }
 
@@ -471,19 +496,60 @@ final class AppStore {
             }.store(in: &widgetRefreshObservers)
     }
 
+    private func observeFeedingIntervalChanges() {
+        feedingReminders.displayScheduleDidChange = { [weak self] in
+            self?.scheduleOutputs()
+        }
+    }
+
+    private var widgetBaby: Baby? {
+        guard persistence.isLoaded, widgetProjectionGeneration == persistence.generation,
+              let baby, !revokedDiaryIDs.contains(baby.id) else { return nil }
+        return baby
+    }
+
+    private var widgetAvatarKey: WidgetAvatarKey? {
+        guard let baby = widgetBaby else { return nil }
+        let pinned = baby.pinnedPhotoID.flatMap { photosByID[$0] }
+        // BabyPhoto.avatar's pinned-first/newest fallback, without sorting on MainActor.
+        let photo = pinned?.babyID == baby.id ? pinned :
+            photosByID.values.lazy.filter { $0.babyID == baby.id }.min(by: BabyPhoto.newestFirst)
+        return photo.map {
+            WidgetAvatarKey(generation: persistence.generation, revision: widgetAvatarRevision,
+                            babyID: baby.id, photoID: $0.id)
+        }
+    }
+
     private func refreshWidgetSnapshot() {
+        guard projectsWidgetSnapshot else { return }
         guard widgetSnapshotBatchDepth == 0 else {
             widgetSnapshotRefreshPending = true
             return
         }
-        pendingWidgetInput = (baby, events)
+        pendingWidgetInput = true
         guard widgetSnapshotTask == nil else { return }
         // One producer awaits each write; intermediate inputs collapse to the latest one.
         widgetSnapshotTask = Task {
             defer { widgetSnapshotTask = nil }
-            while let input = pendingWidgetInput {
-                pendingWidgetInput = nil
-                guard await widgetSnapshotWriter.publish(baby: input.baby, events: input.events) else { continue }
+            while pendingWidgetInput {
+                pendingWidgetInput = false
+                if widgetSnapshotBatchDepth > 0 {
+                    widgetSnapshotRefreshPending = true
+                    return
+                }
+                guard !diaryRemovalInProgress else { return }
+                let avatarKey = widgetAvatarKey
+                refreshWidgetAvatar(for: avatarKey)
+                let baby = widgetBaby
+                let events = baby.flatMap { eventsByBaby[$0.id] } ?? []
+                let cachedAvatar = widgetAvatarCache.flatMap { $0.key == avatarKey ? $0 : nil }
+                let avatar = avatarKey.map {
+                    WidgetAvatarInput(key: $0, jpeg: cachedAvatar?.jpeg, awaitsLoad: cachedAvatar == nil)
+                }
+                guard await widgetSnapshotWriter.publish(baby: baby, events: events, generatedAt: Date(),
+                                                         nextFeedingAt: widgetFeedingDeadline(babyID: baby?.id),
+                                                         avatar: avatar)
+                else { continue }
                 #if DEBUG
                     WidgetCommandTiming.current?.mark("snapshotPublished")
                 #endif
@@ -495,9 +561,54 @@ final class AppStore {
         }
     }
 
+    private func widgetFeedingDeadline(babyID: UUID?) -> Date? {
+        guard case let .feeding(feed) = reminderTarget, feed.babyID == babyID,
+              let event = eventsByID[feed.eventID], event.babyID == feed.babyID,
+              event.modifiedAt == feed.modifiedAt, event.feedingReferenceDate == feed.completedAt
+        else { return nil }
+        return feedingReminders.displayDueAt(for: event)
+    }
+
+    private func refreshWidgetAvatar(for key: WidgetAvatarKey?) {
+        if widgetAvatarRequest?.key != key {
+            widgetAvatarRequest?.task.cancel()
+            widgetAvatarRequest = nil
+        }
+        guard let key else {
+            widgetAvatarCache = nil
+            return
+        }
+        guard widgetAvatarCache?.key != key, widgetAvatarRequest == nil,
+              let reader = persistence.diaryReader else { return }
+        widgetAvatarRequest = (key, Task { [weak self] in
+            let result: Result<Data?, Error>
+            do {
+                try Task.checkCancellation()
+                let jpeg = try await reader.widgetAvatarJPEG(babyID: key.babyID, photoID: key.photoID)
+                result = .success(jpeg)
+            } catch {
+                result = .failure(error)
+            }
+            guard !Task.isCancelled, let self, widgetAvatarRequest?.key == key else { return }
+            widgetAvatarRequest = nil
+            guard widgetAvatarKey == key, case let .success(jpeg) = result else { return }
+            // Successful absence is stable for this key; thrown reads may retry on later outputs.
+            widgetAvatarCache = (key, jpeg)
+            refreshWidgetSnapshot()
+        })
+    }
+
     func flushWidgetSnapshot() async {
         await widgetSnapshotTask?.value
     }
+
+    #if DEBUG
+        func flushWidgetAvatar() async {
+            await flushWidgetSnapshot()
+            await widgetAvatarRequest?.task.value
+            await flushWidgetSnapshot()
+        }
+    #endif
 
     /// Test hook: waits for a scheduled backfill pass without starting one. The
     /// completing pass can schedule a rerun, so keep awaiting until the slot is free.
@@ -736,6 +847,7 @@ final class AppStore {
         if selectedID != nil, invitation == nil {
             hasOpenedDiary = true
         }
+        refreshSwitchedPartnerAccess()
         scheduleEventScalarBackfillAfterAccessRefresh()
     }
 
@@ -757,6 +869,7 @@ final class AppStore {
         claimPartnerDiaries(in: result)
         let partnerCandidates = partnerEventCandidates(in: result)
         if result.replacesProjection {
+            widgetAvatarRevision += 1
             pendingPartnerNotifications.removeAll()
             babies = []
             eventsByID = [:]
@@ -797,6 +910,7 @@ final class AppStore {
         changedEntities.formUnion(reconcilePendingPartnerEvents())
         pendingPartnerNotifications += partnerEventChanges(partnerCandidates)
             .filter(partnerEventNotifier.isAfterBaseline)
+        widgetProjectionGeneration = result.generation
         finishApplying(changedEntities, replacing: result.replacesProjection, bulk: bulk)
         Self.diaryLog.debug("Applied diary revision \(result.revision), rows \(upserts.count + result.removals.count)")
         scheduleEventScalarBackfillAfterApply(result)
@@ -924,7 +1038,10 @@ final class AppStore {
             sharedDiaryIDs.remove(key.id)
             return true
         case "MeasurementRecord": return measurementsByID.removeValue(forKey: key.id) != nil
-        case "PhotoRecord": return photosByID.removeValue(forKey: key.id) != nil
+        case "PhotoRecord":
+            guard photosByID.removeValue(forKey: key.id) != nil else { return false }
+            widgetAvatarRevision += 1
+            return true
         case "EventRecord":
             let canonical = canonicalEventsByID.removeValue(forKey: key.id)
             // Only a canonical deletion retires the partner timer marker and
@@ -1010,6 +1127,10 @@ final class AppStore {
             Task { await photoGallery.saveReceivedIfEnabled() }
         }
         activeTimersDidChange?(Set(activeEvents.keys))
+        scheduleOutputs()
+    }
+
+    private func scheduleOutputs() {
         outputCoordinator.schedule { [weak self] in self?.publishOutputs() }
     }
 
@@ -1302,14 +1423,85 @@ final class AppStore {
         activityCoordinator?.setPendingPartnerEvents(pendingPartnerEventIDs)
         activityCoordinator?.reconcile(events: Array(eventsByID.values), babies: visibleBabies,
                                        allowStart: allowsActivityStart())
-        refreshWidgetSnapshot()
+        refreshPartnerDiaryNames()
         let target = feedingReminders.target(babyID: selectedID, events: events)
         if forceReminder || target != reminderTarget || baby?.name != reminderName {
             reminderTarget = target
             reminderName = baby?.name
             feedingReminders.update(babyID: selectedID, events: events, babyName: baby?.name)
         }
+        refreshWidgetSnapshot()
         watchSnapshotDidChange?()
+    }
+
+    /// Replaces the permitted diary names used by partner Live Activity cards. Revoked diaries,
+    /// renames and leaving iCloud are reflected by replacing the whole projection. After an
+    /// account change the invalidated catalogue is not republished until CloudKit confirms the
+    /// new account, so an old diary name never returns through the next outputs.
+    private func refreshPartnerDiaryNames() {
+        guard persistence.cloudEnabled, let account = verifiedPartnerAccount,
+              account == persistence.currentUserRecordName
+        else {
+            clearPartnerDiaryNames()
+            return
+        }
+        let visibleIDs = Set(visibleBabies.map(\.id)).subtracting(revokedDiaryIDs)
+        // Only rows present at an unowned startup or an account cutover need
+        // stronger evidence than the ordinary access projection.
+        let permitted = partnerCatalogue.permitted(visibleIDs)
+        let names = Dictionary(visibleBabies.compactMap { baby in
+            permitted.contains(baby.id) ? (baby.id, baby.name) : nil
+        }, uniquingKeysWith: { _, latest in latest })
+        publishPartnerDiaryNames(names)
+    }
+
+    private func refreshSwitchedPartnerAccess() {
+        guard let account = verifiedPartnerAccount, account == persistence.currentUserRecordName,
+              !partnerCatalogue.restrictedIDs.isEmpty else { return }
+        let restricted = partnerCatalogue.restrictedIDs
+        partnerCatalogue.restrictedIDs.formIntersection(Set(babies.map(\.id)))
+        let candidates = partnerCatalogue.restrictedIDs.intersection(visibleBabies.map(\.id))
+        if let confirmed = try? persistence.partnerDiaryIDs(candidates, verifiedAccount: account) {
+            partnerCatalogue.restrictedIDs.subtract(confirmed)
+        }
+        if restricted != partnerCatalogue.restrictedIDs {
+            persistPartnerCatalogue()
+        }
+    }
+
+    private func persistPartnerCatalogue() {
+        if storesPreferences, let data = try? JSONEncoder().encode(partnerCatalogue) {
+            UserDefaults.standard.set(data, forKey: Self.partnerCatalogueKey)
+        }
+    }
+
+    private func clearPartnerDiaryNames() {
+        verifiedPartnerAccount = nil
+        publishPartnerDiaryNames([:])
+    }
+
+    func handleCloudAccountChange() {
+        cloudAccountCheckID = nil
+        cloudAccountAvailable = false
+        updateCloudStatus()
+        clearPartnerDiaryNames()
+        publishPartnerPushRegistration()
+        Task { [weak self] in await self?.checkAccount() }
+    }
+
+    private func publishPartnerDiaryNames(_ names: [UUID: String]) {
+        // Unordered tasks could publish an older catalogue after a revocation, so the
+        // writes are chained in call order.
+        partnerDiaryNameRevision += 1
+        let revision = partnerDiaryNameRevision
+        let previous = partnerDiaryNameTask
+        let writer = partnerDiaryNameWriter
+        partnerDiaryNameTask = Task { [weak self] in
+            await previous?.value
+            guard names.isEmpty || self?.partnerDiaryNameRevision == revision,
+                  let projection = await writer.publish(names) else { return }
+            self?.activityCoordinator?.refreshPartnerDiaryNames(projection)
+        }
     }
 
     func publishPartnerPushRegistration() {
@@ -1419,6 +1611,7 @@ final class AppStore {
             cloudSetup = CloudSetupState()
             cloudImport = CloudSetupState()
             cloudAccountCheckID = nil
+            clearPartnerDiaryNames()
             cloudAccountAvailable = false
             cloudAccountFailure = nil
             didRecoverAuthors = false
@@ -1435,6 +1628,9 @@ final class AppStore {
             ready = false
             loadFailed = true
             errorMessage = cloudSwitchFailure
+        }
+        if widgetProjectionGeneration != persistence.generation || !persistence.isLoaded {
+            scheduleOutputs()
         }
     }
 
@@ -1694,6 +1890,7 @@ final class AppStore {
         diaryRemovalInProgress = true
         defer {
             diaryRemovalInProgress = false
+            refreshWidgetSnapshot()
             scheduleRefresh()
             if cloudRequested != persistence.cloudEnabled {
                 scheduleCloudSwitch()
@@ -2121,7 +2318,7 @@ final class AppStore {
     }
 
     func checkAccount() async {
-        guard persistence.isLoaded, persistence.cloudEnabled, !cloudSwitchInProgress,
+        guard ready, persistence.isLoaded, persistence.cloudEnabled, !cloudSwitchInProgress,
               cloudAccountCheckID == nil else { return }
         let id = UUID()
         cloudAccountCheckID = id
@@ -2136,22 +2333,53 @@ final class AppStore {
             result = await fetchCloudAccountStatus()
         #endif
         guard cloudAccountCheckID == id else { return }
-        cloudAccountCheckID = nil
+        defer {
+            if cloudAccountCheckID == id {
+                cloudAccountCheckID = nil
+            }
+        }
+        applyCloudAccountStatus(result)
+        await resumeInvitation()
+        guard cloudAccountCheckID == id, cloudAccountAvailable else { return }
+        // Verify even a cached identity: the Apple ID may have changed while the app was closed.
+        // Run after handling the invitation so a slow identity lookup does not delay it.
+        persistPartnerCatalogue()
+        let previous = persistence.currentUserRecordName
+        let account = await persistence.resolveCurrentUserRecordName(force: true)
+        guard cloudAccountCheckID == id else { return }
+        if let account {
+            applyVerifiedPartnerAccount(account, previous: previous)
+        }
+        await recoverLegacyEventAuthors()
+    }
+
+    private func applyCloudAccountStatus(_ result: Result<CKAccountStatus, Error>) {
         switch result {
         case let .success(status):
             cloudAccountAvailable = status == .available
             cloudAccountFailure = cloudAccountAvailable ? nil : "Войдите в iCloud в настройках iPhone."
+            if status == .noAccount || status == .restricted {
+                clearPartnerDiaryNames()
+            }
         case let .failure(error):
             cloudAccountAvailable = false
             cloudAccountFailure = CloudFailure.message(for: error)
         }
         updateCloudStatus()
-        await resumeInvitation()
-        // The cached identity can outlive an account switch made while the app
-        // was terminated; re-verify it against CloudKit on every account check.
-        // Runs after the invitation so a slow CloudKit reply never delays it.
-        await resolveCurrentUserIdentity(force: true)
-        await recoverLegacyEventAuthors()
+    }
+
+    private func applyVerifiedPartnerAccount(_ account: String, previous: String?) {
+        partnerCatalogue.verify(account, existingIDs: Set(babies.map(\.id)))
+        persistPartnerCatalogue()
+        verifiedPartnerAccount = account
+        if ready, !diaryRemovalInProgress, !cloudSwitchInProgress {
+            if previous != account {
+                try? refreshAccess(reproject: true)
+            } else {
+                refreshSwitchedPartnerAccess()
+            }
+        }
+        refreshPartnerDiaryNames()
     }
 
     /// Restores signatures of legacy events in one background pass, but only
@@ -2267,22 +2495,11 @@ final class AppStore {
         }
     }
 
-    /// Resolves the current user's CloudKit identity; `force` re-verifies a cached
-    /// value. Reprojects the family and author signatures only when it changed.
-    private func resolveCurrentUserIdentity(force: Bool) async {
-        let previous = persistence.currentUserRecordName
-        guard await persistence.resolveCurrentUserRecordName(force: force) != nil,
-              ready, !diaryRemovalInProgress, !cloudSwitchInProgress,
-              previous != persistence.currentUserRecordName else { return }
-
-        try? refreshAccess(reproject: true)
-    }
-
-    /// Foreground hook: fills a still-missing identity without re-fetching a known one.
+    /// Retry an unverified account on foreground entry, even if the UI has a cached identity.
     func resolveCurrentUserIdentityIfNeeded() {
-        guard persistence.cloudEnabled, persistence.currentUserRecordName == nil,
+        guard persistence.cloudEnabled, verifiedPartnerAccount == nil,
               !ProcessInfo.processInfo.arguments.contains("--ui-testing") else { return }
-        Task { await resolveCurrentUserIdentity(force: false) }
+        Task { [weak self] in await self?.checkAccount() }
     }
 
     private func fetchCloudAccountStatus() async -> Result<CKAccountStatus, Error> {

@@ -1,4 +1,3 @@
-@preconcurrency import CloudKit
 import Combine
 @preconcurrency import CoreData
 import UIKit
@@ -68,13 +67,10 @@ final class CareActivityRuntime {
                 }
             }
             .store(in: &subscriptions)
-        NotificationCenter.default.publisher(for: .CKAccountChanged)
-            .receive(on: RunLoop.main)
-            .sink { [weak self] _ in
-                PartnerPushClient.shared?.accountDidChange()
-                self?.store.publishPartnerPushRegistration()
-            }
-            .store(in: &subscriptions)
+        store.persistence.cloudAccountDidChange = { [weak store] in
+            PartnerPushClient.shared?.accountDidChange()
+            store?.handleCloudAccountChange()
+        }
         NotificationCenter.default.publisher(for: NSPersistentCloudKitContainer.eventChangedNotification)
             .compactMap { @Sendable notification -> (
                 sender: NotificationSender,
@@ -165,8 +161,7 @@ final class CareActivityRuntime {
     }
 
     func snoozeFeedingReminder(token: String, babyID: UUID) async {
-        guard await acceptFeedingReminderDelivery(token: token, babyID: babyID) else { return }
-        await store.feedingReminders.snooze(token: token)
+        await snoozeFeedingReminder(token: token, babyID: babyID, channel: .notification)
     }
 
     func openFeedingReminder(token: String, babyID: UUID) async {
@@ -218,9 +213,15 @@ final class CareActivityRuntime {
     }
 
     func snoozeFeedingReminderActivity(token: String, babyID: UUID) async {
-        guard await acceptFeedingReminderDelivery(token: token, babyID: babyID, channel: .liveActivity)
+        await snoozeFeedingReminder(token: token, babyID: babyID, channel: .liveActivity)
+    }
+
+    private func snoozeFeedingReminder(token: String, babyID: UUID, channel: FeedingReminderDeliveryChannel) async {
+        guard await acceptFeedingReminderDelivery(token: token, babyID: babyID, channel: channel)
         else { return }
         await store.feedingReminders.snooze(token: token)
+        store.publishOutputsNow()
+        await store.flushWidgetSnapshot()
     }
 
     func acceptFeedingReminderDelivery(

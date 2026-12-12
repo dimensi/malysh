@@ -384,17 +384,18 @@ private struct FeedingReminderSettings: View {
 
     var body: some View {
         Section {
-            Toggle("Напоминать о кормлении", isOn: Binding(
-                get: { reminders.enabled },
-                set: { enabled in
-                    reminders.setEnabled(enabled)
-                    if !enabled {
+            Toggle("Показывать интервал на «Сегодня»", isOn: Binding(
+                get: { reminders.showsInterval },
+                set: { showsInterval in
+                    reminders.setShowsInterval(showsInterval)
+                    if !showsInterval {
                         editsCustomInterval = false
                     }
                 }
             ))
-            .accessibilityIdentifier("feeding-reminder.enabled")
-            if reminders.enabled {
+            .disabled(reminders.enabled)
+            .accessibilityIdentifier("feeding-reminder.shows-interval")
+            if reminders.showsInterval {
                 intervalPicker
                 if editsCustomInterval {
                     FeedingReminderIntervalInput(intervalMinutes: reminders.intervalMinutes) { minutes in
@@ -402,19 +403,32 @@ private struct FeedingReminderSettings: View {
                         editsCustomInterval = false
                     }
                 }
-                if reminders.authorization == .denied {
-                    Button("Открыть настройки уведомлений") {
-                        if let url = URL(string: UIApplication.openNotificationSettingsURLString) {
-                            openURL(url)
-                        }
+            }
+            Toggle("Напоминать о кормлении", isOn: Binding(
+                get: { reminders.enabled },
+                set: { enabled in
+                    reminders.setEnabled(enabled)
+                    if !reminders.showsInterval {
+                        editsCustomInterval = false
                     }
-                    .accessibilityIdentifier("feeding-reminder.notification-settings")
                 }
+            ))
+            .accessibilityIdentifier("feeding-reminder.enabled")
+            if reminders.enabled, reminders.authorization == .denied {
+                Button("Открыть настройки уведомлений") {
+                    if let url = URL(string: UIApplication.openNotificationSettingsURLString) {
+                        openURL(url)
+                    }
+                }
+                .accessibilityIdentifier("feeding-reminder.notification-settings")
             }
         } header: {
-            Text("Напоминания")
+            Text("Интервал кормления")
         } footer: {
             VStack(alignment: .leading, spacing: 4) {
+                Text(reminders.enabled
+                    ? "При включённых напоминаниях интервал всегда виден на «Сегодня» и на Apple Watch."
+                    : "Интервал можно показывать на «Сегодня» и на Apple Watch.")
                 Text(statusText)
                     .accessibilityIdentifier("feeding-reminder.status")
                 if reminders.enabled {
@@ -452,7 +466,9 @@ private struct FeedingReminderSettings: View {
     }
 
     private var statusText: String {
-        guard reminders.enabled else { return "Одно напоминание после последнего кормления на этом устройстве." }
+        guard reminders.enabled else {
+            return "Интервал можно показывать без напоминаний на экране блокировки и уведомлений."
+        }
 
         switch reminders.status {
         case .off:

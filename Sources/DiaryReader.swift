@@ -1,6 +1,8 @@
 @preconcurrency import CoreData
 import Foundation
+import ImageIO
 import OSLog
+import UniformTypeIdentifiers
 
 enum DiaryRecord: Equatable, Sendable {
     case baby(Baby, shared: Bool)
@@ -93,6 +95,14 @@ actor DiaryReader {
     func materialize(_ keys: Set<DiaryRecord.Key>) async throws -> [DiaryRecord.Key: DiaryRecord] {
         let queue = queue
         return try await queue.context.perform { try queue.materialize(keys) }
+    }
+
+    func widgetAvatarJPEG(babyID: UUID, photoID: UUID) async throws -> Data? {
+        try Task.checkCancellation()
+        let queue = queue
+        return try await queue.context.perform {
+            try queue.widgetAvatarJPEG(babyID: babyID, photoID: photoID)
+        }
     }
 
     func committedPartnerTransactions(_ authors: [String]) async throws -> Set<String> {
@@ -417,6 +427,41 @@ private final class ReadQueue: @unchecked Sendable {
 
     private static func earlierIdentity(_ lhs: NSManagedObjectID, _ rhs: NSManagedObjectID) -> Bool {
         lhs.uriRepresentation().absoluteString < rhs.uriRepresentation().absoluteString
+    }
+
+    func widgetAvatarJPEG(babyID: UUID, photoID: UUID) throws -> Data? {
+        guard !invalidated else { return nil }
+        context.reset()
+        try context.setQueryGenerationFrom(nil)
+        defer { context.reset() }
+        let request = NSFetchRequest<NSDictionary>(entityName: "PhotoRecord")
+        request.predicate = NSPredicate(format: "id == %@ AND babyID == %@", photoID as NSUUID, babyID as NSUUID)
+        request.resultType = .dictionaryResultType
+        request.propertiesToFetch = ["thumbnailData"]
+        request.fetchLimit = 1
+        guard let thumbnail = try context.fetch(request).first?["thumbnailData"] as? Data,
+              thumbnail.count <= 2_000_000,
+              let source = CGImageSourceCreateWithData(thumbnail as CFData,
+                                                       [kCGImageSourceShouldCache: false] as CFDictionary)
+        else { return nil }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: 96,
+            kCGImageSourceShouldCacheImmediately: true,
+        ]
+        let result = NSMutableData()
+        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary),
+              let destination = CGImageDestinationCreateWithData(result, UTType.jpeg.identifier as CFString, 1, nil)
+        else { return nil }
+        // Re-encode pixels, not source EXIF/GPS or any original image attributes.
+        CGImageDestinationAddImage(
+            destination,
+            image,
+            [kCGImageDestinationLossyCompressionQuality: 0.72] as CFDictionary
+        )
+        guard CGImageDestinationFinalize(destination), result.length <= 64 * 1024 else { return nil }
+        return result as Data
     }
 
     func materialize(_ keys: Set<DiaryRecord.Key>) throws -> [DiaryRecord.Key: DiaryRecord] {

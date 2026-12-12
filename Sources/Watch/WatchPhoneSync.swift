@@ -41,6 +41,11 @@ final class WatchPhoneSync {
         -> WatchSnapshot
     {
         try checkReady()
+        let now = Date()
+        let dayStart = Calendar.current.startOfDay(for: now)
+        // The entire snapshot, including all diaries, travels in one WatchConnectivity message.
+        // Never report truncated totals for a diary that exceeds the remaining budget.
+        var statisticsBudget = 192
         var resolving: [UUID] = []
         let diaries = try store.visibleBabies.compactMap { baby -> WatchDiary? in
             let access = try access(babyID: baby.id)
@@ -67,12 +72,22 @@ final class WatchPhoneSync {
             }
             let events = freshEvents ?? store.projectedEvents(babyID: baby.id)
             var diary = WatchDiary(id: baby.id, name: baby.name, canWrite: canWrite, events: events)
+            let completedFeed = diary.latestCompletedFeeding(at: now)
+            if store.feedingReminders.showsInterval {
+                diary.feedingInterval = .init(
+                    minutes: store.feedingReminders.intervalMinutes,
+                    confirmedFeedID: completedFeed?.id,
+                    confirmedDueAt: completedFeed.flatMap { store.feedingReminders.displayDueAt(for: $0) }
+                )
+            }
             var included = Set<UUID>()
             diary.events = [
                 diary.latestFeeding,
-                diary.latestCompletedFeeding,
+                completedFeed,
                 diary.active(.breast),
                 diary.active(.sleep),
+                diary.latestCompletedSleep,
+                diary.latestDiaper,
             ]
             .compactMap(\.self)
             .filter { included.insert($0.id).inserted }
@@ -80,11 +95,21 @@ final class WatchPhoneSync {
                 var event = event
                 event.createdBy = nil
                 event.lastEditedBy = nil
+                event.endedBy = nil
                 event.note = ""
                 return event
             }
             let pendingIDs = Set(diary.events.filter { store.isPendingPartnerEvent($0.id) }.map(\.id))
             diary.pendingEventIDs = pendingIDs.isEmpty ? nil : pendingIDs
+
+            let entries = events.lazy.filter {
+                !included.contains($0.id)
+                    && ($0.start >= dayStart || ($0.kind == .sleep && ($0.end ?? now) > dayStart))
+            }.prefix(statisticsBudget + 1).map(WatchDiary.StatisticsEntry.init)
+            if entries.count <= statisticsBudget {
+                diary.statisticsWindow = .init(start: dayStart, entries: Array(entries))
+                statisticsBudget -= entries.count
+            }
             return diary
         }
         let resolvingDiaryIDs = resolving.isEmpty ? nil : Set(resolving)
@@ -114,7 +139,7 @@ final class WatchPhoneSync {
         let snapshot = WatchSnapshot(
             streamID: stream.id,
             revision: stream.revision,
-            generatedAt: Date(),
+            generatedAt: now,
             selectedID: selectedID,
             diaries: diaries,
             resolvingDiaryIDs: resolvingDiaryIDs
