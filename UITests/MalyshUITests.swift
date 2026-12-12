@@ -698,6 +698,9 @@ final class MalyshUITests: XCTestCase {
             } else {
                 toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
             }
+            // Turning iCloud on reveals the family section above and pushes
+            // the toggle down the form; re-reveal it before reading the value.
+            reveal(toggle, in: app)
             XCTAssertEqual(toggle.value as? String, enabled ? "1" : "0")
             XCTAssertTrue((enabled ? cloudStatus : localStatus).waitUntilExists(timeout: 5))
             XCTAssertTrue(app.navigationBars["Настройки"].exists)

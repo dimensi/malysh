@@ -17,6 +17,9 @@ final class CareActivityRuntime {
     private var readiness: Task<Void, Never>?
     private var deferredCloudAccountCheck = false
     private var cloudAccountReadiness: Task<Void, Never>?
+    /// Overlapping pending overlay reads share one task instead of rereading
+    /// the push cache files concurrently.
+    private var pendingOverlayTask: Task<Void, Never>?
     private var subscriptions: Set<AnyCancellable> = []
     private var actionsInFlight = 0
     private var reminderStartsInFlight = 0
@@ -44,6 +47,9 @@ final class CareActivityRuntime {
         store.allowsActivityStart = { [weak self] in
             guard let self, reminderStartsInFlight == 0 else { return false }
             return actionsInFlight > 0 || applicationActive()
+        }
+        store.activePartnerTimer = { [weak self] babyID, kind in
+            self?.hasActivePartnerTimer(babyID: babyID, kind: kind) ?? false
         }
         NotificationCenter.default.publisher(for: .NSPersistentStoreRemoteChange)
             .merge(with: NotificationCenter.default.publisher(for: .malyshSharingChanged))
@@ -86,10 +92,28 @@ final class CareActivityRuntime {
                 store.handleCloudEvent(notice.event)
             }
             .store(in: &subscriptions)
+        // The duplicate-start guard reads a background-loaded marker index;
+        // warm it once so the first user action does not wait for a refresh.
+        PartnerPushDelivery.refreshPartnerTimerIndex()
     }
 
     func dismissPartnerActivity(id: String) {
         coordinator.dismissRemoteActivity(id: id)
+    }
+
+    /// Waits for the scheduled coordinator run to finish. The card mirror it
+    /// performs must land before the pending overlay is read again.
+    func flushActivities() async {
+        await coordinator.flush()
+    }
+
+    /// The same duplicate-start guard the store uses, exposed for the Watch bridge:
+    /// an ActivityKit partner card, an alert marker or a pending overlay row
+    /// outranks the not-yet-imported row.
+    func hasActivePartnerTimer(babyID: UUID, kind: EventKind) -> Bool {
+        coordinator.hasActivePartnerTimer(babyID: babyID, kind: kind)
+            || PartnerPushDelivery.hasActivePartnerTimer(diaryID: babyID, kind: kind.rawValue)
+            || store.hasPendingPartnerTimer(babyID: babyID, kind: kind)
     }
 
     func ensureReady(checkCloudAccount: Bool = true) async {
@@ -104,6 +128,10 @@ final class CareActivityRuntime {
                 await task.value
                 readiness = nil
             }
+            // `load(checkCloudAccount: false)` refreshed the pending overlay.
+            // The next readiness call on this loaded store reads it again.
+        } else {
+            await refreshPendingPartnerOverlay()
         }
         // An intent may have opened the local diary before the scene exists.
         // Finish the postponed account check when foreground code first asks,
@@ -120,6 +148,22 @@ final class CareActivityRuntime {
         }
     }
 
+    /// Reads the pending partner overlay on every readiness call, so a partner
+    /// push that lands without a store change is not missed. Only overlapping
+    /// calls share one read. Runs before Watch receipts and widget or reminder
+    /// commands consume the store.
+    private func refreshPendingPartnerOverlay() async {
+        guard store.ready else { return }
+        if let pendingOverlayTask {
+            await pendingOverlayTask.value
+            return
+        }
+        let task = Task { await store.refreshPendingPartnerEvents() }
+        pendingOverlayTask = task
+        await task.value
+        pendingOverlayTask = nil
+    }
+
     func snoozeFeedingReminder(token: String, babyID: UUID) async {
         guard await acceptFeedingReminderDelivery(token: token, babyID: babyID) else { return }
         await store.feedingReminders.snooze(token: token)
@@ -131,6 +175,9 @@ final class CareActivityRuntime {
     }
 
     func openPartnerEvent(_ route: WidgetRoute) async {
+        // The tap follows a push that may have landed after the last overlay
+        // read; `ensureReady` re-reads it so the route resolves against the
+        // fresh pending event.
         await ensureReady(checkCloudAccount: false)
         let unavailable = "Дневник недоступен. Проверьте доступ к нему и попробуйте ещё раз."
         guard store.ready, let babyID = route.babyID,
@@ -234,8 +281,19 @@ final class CareActivityRuntime {
         #endif
         actionsInFlight += 1
         defer { actionsInFlight -= 1 }
+        // A relay-started partner card can be stopped before the diary import
+        // writes the event row; that stop finishes the mirrored CloudKit record.
+        let localEvent = (try? store.persistence.event(id: eventID, babyID: babyID)) ?? nil
         do {
-            try store.finish(eventID: eventID, babyID: babyID)
+            if localEvent != nil {
+                try store.finish(eventID: eventID, babyID: babyID)
+            } else {
+                let ended = try await store.finishRemote(eventID: eventID, babyID: babyID)
+                // The in-app pending row shows the final time before the import lands;
+                // the overlay end reconciles the remote card through the output
+                // coordinator, which stays the only ActivityKit writer.
+                store.applyPendingPartnerEnd(ended)
+            }
         } catch {
             #if DEBUG
                 WidgetCommandTiming.current?.mark("mutationFailed")

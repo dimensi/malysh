@@ -259,6 +259,17 @@ final class CareActivityActionTests: XCTestCase {
         XCTAssertFalse(store.active.contains { $0.kind == .breast })
     }
 
+    // PR: a partner timer known only from a card or alert marker rejects the same-kind start.
+    func testStartRejectsPartnerTimerActiveBeforeImport() async throws {
+        let store = AppStore(persistence: Persistence(inMemory: true))
+        await store.load()
+        try store.createFirstDiary(name: "Малыш", birthDate: nil)
+        store.activePartnerTimer = { _, kind in kind == .sleep }
+        await store.start(.sleep)
+        XCTAssertTrue(store.active.isEmpty)
+        XCTAssertEqual(store.errorMessage, "Этот таймер уже запущен. Завершите его на карточке выше.")
+    }
+
     func testActionsUseLatestPersistedSideAndDuplicateRequestsAreIdempotent() async throws {
         let store = AppStore(persistence: Persistence(inMemory: true))
         await store.load()

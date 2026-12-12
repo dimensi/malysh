@@ -305,6 +305,41 @@ extension Persistence {
         return result
     }
 
+    /// A pending placeholder that matches an accepted participant by the lookup
+    /// info CloudKit exposes for the invitation is the same person: CloudKit does
+    /// not merge the placeholder with the participant created on acceptance, so
+    /// the accepted participant wins. Matching requires a non-empty normalized
+    /// email or phone on both sides; absent lookup info never merges.
+    private static func isSameInvitation(
+        _ pending: CKShare.Participant,
+        accepted: [CKShare.Participant]
+    ) -> Bool {
+        let lookups = accepted.compactMap(\.userIdentity.lookupInfo)
+        let emails = Set(lookups.compactMap { normalizedEmail($0.emailAddress) })
+        let phones = Set(lookups.compactMap { phoneDigits($0.phoneNumber) })
+        if let email = normalizedEmail(pending.userIdentity.lookupInfo?.emailAddress), emails.contains(email) {
+            return true
+        }
+        if let phone = phoneDigits(pending.userIdentity.lookupInfo?.phoneNumber), phones.contains(phone) {
+            return true
+        }
+
+        return false
+    }
+
+    private static func normalizedEmail(_ email: String?) -> String? {
+        guard let email = email?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              !email.isEmpty
+        else { return nil }
+        return email
+    }
+
+    private static func phoneDigits(_ phone: String?) -> String? {
+        guard let phone else { return nil }
+        let digits = phone.filter(\.isNumber)
+        return digits.isEmpty ? nil : digits
+    }
+
     /// Reads Core Data's locally maintained share, including while offline.
     func familySnapshot(babyID: UUID) throws -> FamilySnapshot? {
         guard let baby = try babyObject(id: babyID) else { throw Failure.missingBaby }
@@ -320,13 +355,49 @@ extension Persistence {
             privateStore != nil && baby.objectID.persistentStore == privateStore
         }
         var participants = [owner]
+        // CloudKit can retain the pending placeholder created for the invitation
+        // after the invitee accepts: acceptance registers a separate participant
+        // with the invitee's identity, so the placeholder is not merged and would
+        // surface as a stale extra pending "Родитель". Removed participants and
+        // public users are never family members.
+        var others: [CKShare.Participant] = []
         for participant in share.participants {
-            guard participant.role != .owner,
-                  !participants.contains(where: { $0.isEqual(participant) }) else { continue }
-            participants.append(participant)
+            guard participant.role != .owner, participant.role != .publicUser,
+                  participant.acceptanceStatus != .removed,
+                  !participants.contains(where: { $0.isEqual(participant) }),
+                  !others.contains(where: { $0.isEqual(participant) })
+            else { continue }
+            others.append(participant)
         }
-        if let current, !isOwner, !participants.contains(where: { $0.isEqual(current) }) {
-            participants.append(current)
+        let accepted = others.filter { $0.acceptanceStatus == .accepted }
+        // The current user's accepted participant can be absent from the cached
+        // participant list; keep it so they still see themselves in the family.
+        var currentAccepted: CKShare.Participant?
+        if let current, !isOwner, current.acceptanceStatus == .accepted,
+           !accepted.contains(where: { $0.isEqual(current) })
+        {
+            currentAccepted = current
+        }
+        // When CloudKit exposes lookup info, a pending placeholder that matches an
+        // accepted participant by email or phone is the same invitation; prefer
+        // the accepted participant and drop the placeholder.
+        let acceptedLookups = accepted + [owner] + [currentAccepted].compactMap(\.self)
+        let pending = others.filter { participant in
+            participant.acceptanceStatus != .accepted
+                && !Self.isSameInvitation(participant, accepted: acceptedLookups)
+        }
+        // Until the first non-owner participant accepts, pending invites stay
+        // visible so the owner still sees "Приглашение отправлено"; afterwards
+        // only accepted participants are shown and further invites are managed
+        // in the system CKShare "Управлять доступом" sheet. The share is never
+        // modified here.
+        if accepted.isEmpty, currentAccepted == nil {
+            participants.append(contentsOf: pending)
+        } else {
+            participants.append(contentsOf: accepted)
+            if let currentAccepted {
+                participants.append(currentAccepted)
+            }
         }
         let members = participants.enumerated().map { index, participant in
             let participantIsOwner = index == 0

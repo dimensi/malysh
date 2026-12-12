@@ -10,6 +10,22 @@ import OSLog
 /// reference it: a class static would be main-actor isolated.
 let eventScalarBackfillAuthor = "Malysh.backfill"
 
+/// A diary event mirrored in CloudKit before this device imported its row.
+/// Stop on a partner card can beat the first import, so the intent reads the
+/// server record and finishes it in place instead of inserting a local row.
+struct RemoteEventRecord {
+    let record: CKRecord
+    let event: CareEvent
+    let database: CKDatabase
+
+    /// Decodes the mirrored payload; the server record of a save conflict
+    /// needs the same read before the end is re-applied to it.
+    static func event(from record: CKRecord) throws -> CareEvent {
+        guard let data = record["CD_payload"] as? Data else { throw CocoaError(.coderReadCorrupt) }
+        return try JSONDecoder().decode(CareEvent.self, from: data)
+    }
+}
+
 @MainActor
 final class Persistence {
     static let containerIdentifier = AppConfiguration.cloudKitContainer
@@ -463,6 +479,38 @@ final class Persistence {
             sort: "start",
             limit: 1
         ).first.map { try decode($0) }
+    }
+
+    /// Reads a mirrored event straight from CloudKit when the local import has
+    /// not delivered its row yet. The diary's share resolves the database and
+    /// zone matching its store; Core Data does not guarantee UUID string case,
+    /// so an empty query retries with the lowercased spelling.
+    func remoteEventRecord(id: UUID, babyID: UUID) async throws -> RemoteEventRecord? {
+        let share = try await share(babyID: babyID)
+        guard let baby = try babyObject(id: babyID), let store = baby.objectID.persistentStore else {
+            throw Failure.missingStore
+        }
+        let cloud = CKContainer(identifier: Self.containerIdentifier)
+        let database = store == privateStore ? cloud.privateCloudDatabase : cloud.sharedCloudDatabase
+        func matching(_ idString: String) async throws -> [CKRecord] {
+            let query = CKQuery(
+                recordType: "CD_EventRecord",
+                predicate: NSPredicate(format: "CD_id == %@", idString)
+            )
+            let (results, _) = try await database.records(matching: query, inZoneWith: share.recordID.zoneID)
+            return results.compactMap { try? $0.1.get() }
+        }
+        var records = try await matching(id.uuidString)
+        if records.isEmpty {
+            records = try await matching(id.uuidString.lowercased())
+        }
+        for record in records {
+            guard let event = try? RemoteEventRecord.event(from: record),
+                  event.id == id, event.babyID == babyID
+            else { continue }
+            return RemoteEventRecord(record: record, event: event, database: database)
+        }
+        return nil
     }
 
     private func eventRecords(babyID: UUID) throws -> [NSManagedObject] {

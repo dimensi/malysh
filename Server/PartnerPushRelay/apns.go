@@ -168,6 +168,7 @@ func alertNotification(d registration, e eventInput) notification {
 			"partnerEventID":    e.EventID,
 			"partnerDiaryID":    d.DiaryID,
 			"partnerTransition": e.Transition,
+			"partnerEvent":      partnerEventPayload(d, e),
 			"aps": map[string]any{
 				"alert":           map[string]string{"title": "Малыш", "body": body},
 				"sound":           "default",
@@ -175,6 +176,50 @@ func alertNotification(d registration, e eventInput) notification {
 			},
 		},
 	}
+}
+
+// partnerEventPayload carries the event fields the recipient needs to insert
+// the record before CloudKit imports it. Keys without a value stay omitted,
+// so the JSON shape is stable across old and new clients.
+func partnerEventPayload(d registration, e eventInput) map[string]any {
+	event := map[string]any{
+		"eventID":    e.EventID,
+		"diaryID":    d.DiaryID,
+		"kind":       e.Kind,
+		"start":      e.Start,
+		"occurredAt": e.OccurredAt,
+	}
+	if e.End != nil {
+		event["end"] = *e.End
+	}
+	if e.Side != "" {
+		event["side"] = e.Side
+	}
+	if e.BottleType != "" {
+		event["bottleType"] = e.BottleType
+	}
+	if e.VolumeML != 0 {
+		event["volumeML"] = e.VolumeML
+	}
+	if e.DiaperType != "" {
+		event["diaperType"] = e.DiaperType
+	}
+	if e.LeftSeconds != 0 {
+		event["leftSeconds"] = e.LeftSeconds
+	}
+	if e.RightSeconds != 0 {
+		event["rightSeconds"] = e.RightSeconds
+	}
+	if e.SideStartedAt != 0 {
+		event["sideStartedAt"] = e.SideStartedAt
+	}
+	if e.ActorRole != "" {
+		event["actorRole"] = e.ActorRole
+	}
+	if e.Deleted {
+		event["deleted"] = true
+	}
+	return event
 }
 
 // detailedBody renders the visible alert text. A known actorRole matches the
@@ -255,6 +300,19 @@ func activityNotification(d registration, state eventState, token, action string
 	if e.Side != "" {
 		content["side"] = e.Side
 	}
+	// The card mirrors the accumulated breast durations into the pending cache
+	// until the CloudKit import replaces them with the canonical row.
+	if e.Kind == "breast" {
+		if e.LeftSeconds != 0 {
+			content["leftSeconds"] = e.LeftSeconds
+		}
+		if e.RightSeconds != 0 {
+			content["rightSeconds"] = e.RightSeconds
+		}
+		if e.SideStartedAt != 0 {
+			content["sideStartedAt"] = float64(e.SideStartedAt)/1000 - dateEpoch
+		}
+	}
 	aps := map[string]any{"event": action, "timestamp": state.Timestamp, "content-state": content}
 	if action == "end" {
 		if e.Deleted {
@@ -262,6 +320,9 @@ func activityNotification(d registration, state eventState, token, action string
 		}
 		aps["dismissal-date"] = max(now.Unix()-1, time.UnixMilli(*e.End).Add(30*time.Second).Unix())
 	} else {
+		// The card exists before the canonical CloudKit import reaches the partner
+		// device; pending keeps the switch-side control disabled until then.
+		content["pending"] = true
 		aps["stale-date"] = now.Add(5 * time.Minute).Unix()
 	}
 	n := notification{

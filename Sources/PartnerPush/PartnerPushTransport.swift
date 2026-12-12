@@ -172,8 +172,16 @@ struct PartnerPushMutation: Codable, Sendable {
     let start: Int64
     let end: Int64?
     let side: BreastSide?
+    let bottleType: BottleType?
+    let volumeML: Int?
+    let diaperType: DiaperType?
     let actorRole: ParentRole?
     let deleted: Bool?
+    /// Accumulated breast-feeding seconds per side; nil outside `breast`.
+    let leftSeconds: Double?
+    let rightSeconds: Double?
+    /// Milliseconds since 1970; nil for a finished breast event.
+    let sideStartedAt: Int64?
 
     init?(event: CareEvent, previous: CareEvent?, date: Date = Date(), deleting: Bool = false,
           actorRole: ParentRole? = nil)
@@ -204,8 +212,14 @@ struct PartnerPushMutation: Codable, Sendable {
         start = Self.milliseconds(event.start)
         end = deleting ? Self.milliseconds(max(date, event.start)) : (timer ? event.end.map(Self.milliseconds) : nil)
         side = event.kind == .breast ? event.side : nil
+        bottleType = event.kind == .bottle ? event.bottleType : nil
+        volumeML = event.kind == .bottle ? event.volumeML : nil
+        diaperType = event.kind == .diaper ? event.diaperType : nil
         self.actorRole = actorRole
         deleted = deleting ? true : nil
+        leftSeconds = event.kind == .breast ? event.leftSeconds : nil
+        rightSeconds = event.kind == .breast ? event.rightSeconds : nil
+        sideStartedAt = event.kind == .breast ? event.sideStartedAt.map(Self.milliseconds) : nil
     }
 
     private static func milliseconds(_ date: Date) -> Int64 {

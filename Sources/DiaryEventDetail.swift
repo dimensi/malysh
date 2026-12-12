@@ -9,11 +9,18 @@ struct DiaryEventDetail: View {
     let event: CareEvent
     let edit: (CareEvent) -> Void
     var onDelete: (() -> Void)?
+    /// A pending partner event has no local row: it is displayed read-only until
+    /// the CloudKit import lands, so editing and deleting stay hidden.
+    var isPending: Bool = false
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: AppDesign.Spacing.row) {
                 header
+
+                if isPending {
+                    pendingSyncBanner
+                }
 
                 if event.isActive {
                     TimelineView(.periodic(from: .now, by: 60)) { context in
@@ -28,12 +35,12 @@ struct DiaryEventDetail: View {
         }
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                if !event.isActive {
+                if !event.isActive, !isPending {
                     Button("Изменить", systemImage: "pencil") { edit(event) }
                         .accessibilityIdentifier("event.detail.edit")
                 }
             }
-            if onDelete != nil {
+            if !isPending, onDelete != nil {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("Удалить запись", systemImage: "trash", role: .destructive) {
                         confirmsDelete = true
@@ -42,12 +49,28 @@ struct DiaryEventDetail: View {
                 }
             }
         }
-        .alert("Удалить запись?", isPresented: $confirmsDelete) {
+        .alert("Удалить запись?", isPresented: deleteConfirmation) {
             Button("Удалить", role: .destructive) { onDelete?() }
             Button("Отмена", role: .cancel) {}
         } message: {
             Text("Запись будет удалена без возможности восстановления.")
         }
+    }
+
+    /// A pending overlay must not confirm a destructive action even if its
+    /// canonical row disappeared while the alert state was already set.
+    private var deleteConfirmation: Binding<Bool> {
+        Binding(
+            get: { !isPending && confirmsDelete },
+            set: { confirmsDelete = $0 }
+        )
+    }
+
+    private var pendingSyncBanner: some View {
+        Label("Ожидает синхронизации с iCloud", systemImage: "icloud")
+            .font(.subheadline)
+            .foregroundStyle(AppDesign.Palette.secondaryText)
+            .accessibilityIdentifier("event.detail.pending")
     }
 
     private var header: some View {

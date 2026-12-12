@@ -23,16 +23,18 @@ struct TodayRecentPane: View {
     var body: some View {
         ZStack {
             if let selectedEvent {
+                let isPending = store.isPendingPartnerEvent(selectedEvent.id)
                 DiaryEventDetail(
                     store: store,
                     event: selectedEvent,
                     edit: edit,
-                    onDelete: {
+                    onDelete: isPending ? nil : {
                         store.perform { try store.delete(selectedEvent) }
                         if store.selectedEvent(id: selectedEvent.id) == nil {
                             selectedID = nil
                         }
-                    }
+                    },
+                    isPending: isPending
                 )
                 .transition(paneTransition)
             } else {
@@ -93,23 +95,35 @@ struct TodayRecentEvents: View {
                     let now = Date.now
                     VStack(alignment: .leading, spacing: AppDesign.Spacing.row) {
                         ForEach(recent) { event in
-                            EventRow(event: event, authorLabel: store.eventAuthorLabel(for: event),
-                                     referenceDate: now)
-                            {
-                                openEvent(event)
-                            }
-                            .transition(.opacity)
-                            .contextMenu {
-                                Button("Удалить", systemImage: "trash", role: .destructive) {
-                                    store.perform { try store.delete(event) }
-                                }
-                            }
+                            recentRow(event, now: now)
                             if event.id != recent.last?.id {
                                 Divider()
                             }
                         }
                     }
                     .animation(recentAnimation, value: recentIDs)
+                }
+            }
+        }
+    }
+
+    /// A pending partner row has no local row to delete, so it carries no
+    /// context menu at all instead of an empty one.
+    @ViewBuilder
+    private func recentRow(_ event: CareEvent, now: Date) -> some View {
+        let row = EventRow(event: event, authorLabel: store.eventAuthorLabel(for: event),
+                           referenceDate: now)
+        {
+            openEvent(event)
+        }
+        .transition(.opacity)
+
+        if store.isPendingPartnerEvent(event.id) {
+            row
+        } else {
+            row.contextMenu {
+                Button("Удалить", systemImage: "trash", role: .destructive) {
+                    store.perform { try store.delete(event) }
                 }
             }
         }

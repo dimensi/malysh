@@ -126,6 +126,25 @@ final class WidgetSnapshotTests: XCTestCase {
         XCTAssertEqual(try persistence.events(babyID: babyID), [remote])
     }
 
+    // PR: a pending partner timer reaches the widget snapshot without a local row.
+    @MainActor
+    func testWidgetSnapshotCarriesPendingPartnerTimer() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let cache = WidgetSnapshotStore(directory: directory)
+        let store = AppStore(persistence: Persistence(inMemory: true), widgetSnapshotStore: cache)
+        await store.load()
+        try store.createFirstDiary(name: "Малыш", birthDate: nil)
+        let babyID = try XCTUnwrap(store.selectedID)
+        let pending = CareEvent(babyID: babyID, kind: .sleep, start: Date().addingTimeInterval(-300))
+        store.pendingPartnerEventsLoader = { [pending] }
+        await store.refreshPendingPartnerEvents()
+        store.publishOutputsNow()
+        await store.flushWidgetSnapshot()
+        XCTAssertEqual(try cache.read()?.activeEvents.first?.id, pending.id)
+        XCTAssertTrue(try store.persistence.events(babyID: babyID).isEmpty)
+    }
+
     func testCompletedEventsOnlyAndPrivateFieldsAreNotSerialized() throws {
         let baby = Baby(name: "Малыш")
         let now = date("2026-11-04T12:00:00Z")

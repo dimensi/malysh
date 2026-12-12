@@ -241,6 +241,224 @@ final class PartnerPushTests: XCTestCase {
         XCTAssertNil(recorded.side)
     }
 
+    func testPartnerPushMutationCarriesBottleAndDiaperDetails() throws {
+        let date = Date(timeIntervalSince1970: 1_767_000_000)
+        let babyID = UUID()
+
+        let bottle = CareEvent(babyID: babyID, kind: .bottle, start: date, volumeML: 120, bottleType: .expressed)
+        let bottleMutation = try XCTUnwrap(
+            PartnerPushMutation(event: bottle, previous: nil, date: date, actorRole: .mother)
+        )
+        XCTAssertEqual(bottleMutation.bottleType, .expressed)
+        XCTAssertEqual(bottleMutation.volumeML, 120)
+        XCTAssertNil(bottleMutation.diaperType)
+        let bottleJSON = try XCTUnwrap(String(data: JSONEncoder().encode(bottleMutation), encoding: .utf8))
+        XCTAssertTrue(bottleJSON.contains("\"bottleType\":\"expressed\""))
+        XCTAssertTrue(bottleJSON.contains("\"volumeML\":120"))
+        XCTAssertFalse(bottleJSON.contains("diaperType"))
+        let decodedBottle = try JSONDecoder().decode(PartnerPushMutation.self, from: Data(bottleJSON.utf8))
+        XCTAssertEqual(decodedBottle.bottleType, .expressed)
+        XCTAssertEqual(decodedBottle.volumeML, 120)
+
+        let diaper = CareEvent(babyID: babyID, kind: .diaper, start: date, diaperType: .mixed)
+        let diaperMutation = try XCTUnwrap(PartnerPushMutation(event: diaper, previous: nil, date: date))
+        XCTAssertEqual(diaperMutation.diaperType, .mixed)
+        XCTAssertNil(diaperMutation.bottleType)
+        XCTAssertNil(diaperMutation.volumeML)
+        let diaperJSON = try XCTUnwrap(String(data: JSONEncoder().encode(diaperMutation), encoding: .utf8))
+        XCTAssertTrue(diaperJSON.contains("\"diaperType\":\"mixed\""))
+        XCTAssertFalse(diaperJSON.contains("bottleType"))
+        XCTAssertFalse(diaperJSON.contains("volumeML"))
+
+        // A finished breast carries its accumulated per-side durations and no
+        // current side start; an active one carries the side start, and only
+        // breast ever carries these fields.
+        var breast = CareEvent(babyID: babyID, kind: .breast, start: date)
+        breast.switchSide(at: date.addingTimeInterval(120))
+        breast.finish(at: date.addingTimeInterval(300))
+        let endedMutation = try XCTUnwrap(PartnerPushMutation(event: breast, previous: nil, date: date))
+        XCTAssertEqual(endedMutation.leftSeconds, 120)
+        XCTAssertEqual(endedMutation.rightSeconds, 180)
+        XCTAssertNil(endedMutation.sideStartedAt)
+        let endedJSON = try XCTUnwrap(String(data: JSONEncoder().encode(endedMutation), encoding: .utf8))
+        XCTAssertTrue(endedJSON.contains("\"leftSeconds\":120"))
+        XCTAssertTrue(endedJSON.contains("\"rightSeconds\":180"))
+        XCTAssertFalse(endedJSON.contains("sideStartedAt"))
+        let decodedEnded = try JSONDecoder().decode(PartnerPushMutation.self, from: Data(endedJSON.utf8))
+        XCTAssertEqual(decodedEnded.leftSeconds, 120)
+        XCTAssertEqual(decodedEnded.rightSeconds, 180)
+
+        let activeMutation = try XCTUnwrap(PartnerPushMutation(
+            event: CareEvent(babyID: babyID, kind: .breast, start: date), previous: nil, date: date
+        ))
+        XCTAssertEqual(activeMutation.sideStartedAt, 1_767_000_000_000)
+        XCTAssertEqual(activeMutation.leftSeconds, 0)
+        XCTAssertNil(bottleMutation.leftSeconds)
+        XCTAssertNil(bottleMutation.sideStartedAt)
+    }
+
+    func testPendingPushCacheRejectsOutOfOrderCreated() {
+        let eventID = UUID()
+        let diaryID = UUID()
+        let start: Int64 = 1_767_000_000_000
+        let end = start + 3_600_000
+
+        func pending(end: Int64?, occurredAt: Int64) -> PartnerPendingEvent {
+            PartnerPendingEvent(eventID: eventID, diaryID: diaryID, kind: "sleep", start: start, end: end,
+                                occurredAt: occurredAt, receivedAt: Date())
+        }
+
+        let created = pending(end: nil, occurredAt: start)
+        let ended = pending(end: end, occurredAt: end)
+        // A newer ended push replaces the cached created state...
+        XCTAssertTrue(PartnerPendingEventStore.shouldReplace(existing: created, with: ended))
+        // ...and an out-of-order created push never rolls the ended state back
+        // or resets its receivedAt.
+        XCTAssertFalse(PartnerPendingEventStore.shouldReplace(existing: ended, with: created))
+
+        // Equal revisions: the terminal state supersedes the active one...
+        let endedSameRevision = pending(end: end, occurredAt: start)
+        XCTAssertTrue(PartnerPendingEventStore.shouldReplace(existing: created, with: endedSameRevision))
+        // ...while equal active or equal ended states stay idempotent.
+        let activeSameRevision = pending(end: nil, occurredAt: start)
+        XCTAssertFalse(PartnerPendingEventStore.shouldReplace(existing: created, with: activeSameRevision))
+        XCTAssertFalse(PartnerPendingEventStore.shouldReplace(existing: ended, with: endedSameRevision))
+
+        // The store reports the same verdict, so a marker written only on an
+        // accepted upsert never follows a stale push back to the active state.
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        XCTAssertTrue(PartnerPendingEventStore.upsert(ended, directory: directory))
+        XCTAssertFalse(PartnerPendingEventStore.upsert(created, directory: directory))
+        XCTAssertEqual(PartnerPendingEventStore.all(directory: directory).first?.end, end)
+    }
+
+    // PR: a canonical import supersedes the pending revision instead of deleting
+    // it — only a strictly newer push re-caches the row, while a replayed
+    // older/equal revision stays ignored; a deletion tombstone blocks everything.
+    func testPendingPushCacheSupersedeAcceptsOnlyNewerRevisions() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let eventID = UUID()
+        let start: Int64 = 1_767_000_000_000
+        let end = start + 3_600_000
+        func pending(end: Int64?, occurredAt: Int64) -> PartnerPendingEvent {
+            PartnerPendingEvent(eventID: eventID, diaryID: UUID(), kind: "sleep", start: start, end: end,
+                                occurredAt: occurredAt, receivedAt: Date())
+        }
+        let created = pending(end: nil, occurredAt: start)
+
+        // The canonical row imports while the timer is still active: the body
+        // is retired, the id stays cacheable for a newer revision only.
+        XCTAssertTrue(PartnerPendingEventStore.upsert(created, directory: directory))
+        PartnerPendingEventStore.supersede(eventID: eventID, occurredAt: created.occurredAt, directory: directory)
+        XCTAssertTrue(PartnerPendingEventStore.all(directory: directory).isEmpty)
+        XCTAssertFalse(PartnerPendingEventStore.upsert(pending(end: nil, occurredAt: start - 1), directory: directory))
+        XCTAssertFalse(PartnerPendingEventStore.upsert(created, directory: directory))
+        XCTAssertTrue(PartnerPendingEventStore.all(directory: directory).isEmpty)
+
+        // The marker expires with the retention window like a tombstone, so a
+        // late replayed revision is cacheable again.
+        let marker = directory.appendingPathComponent("Superseded", isDirectory: true)
+            .appendingPathComponent("partner.\(eventID.uuidString)")
+        try FileManager.default.setAttributes(
+            [.modificationDate: Date().addingTimeInterval(-PartnerPendingEventStore.maxAge - 60)],
+            ofItemAtPath: marker.path
+        )
+        XCTAssertTrue(PartnerPendingEventStore.upsert(created, directory: directory))
+        XCTAssertEqual(PartnerPendingEventStore.all(directory: directory).map(\.eventID), [eventID])
+
+        // The canonical import supersedes the replayed row again, and the later
+        // ending push — strictly newer — re-caches the row and clears the
+        // marker, so the overlay can show the end before its own import.
+        PartnerPendingEventStore.supersede(eventID: eventID, occurredAt: created.occurredAt, directory: directory)
+        let ended = pending(end: end, occurredAt: end)
+        XCTAssertTrue(PartnerPendingEventStore.upsert(ended, directory: directory))
+        XCTAssertEqual(PartnerPendingEventStore.all(directory: directory).map(\.eventID), [eventID])
+        XCTAssertEqual(PartnerPendingEventStore.all(directory: directory).first?.end, end)
+
+        // The app read the cache before that ending push landed: a supersede
+        // for the older start revision keeps the newer body and writes no
+        // marker — the canonical row replaced only the revision it saw.
+        PartnerPendingEventStore.supersede(eventID: eventID, occurredAt: created.occurredAt, directory: directory)
+        XCTAssertEqual(PartnerPendingEventStore.all(directory: directory).map(\.eventID), [eventID])
+        XCTAssertEqual(PartnerPendingEventStore.all(directory: directory).first?.end, end)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: marker.path))
+
+        // The other interleaving: the marker write lands after the newer body —
+        // the extension's upsert had already passed its marker check. all()
+        // keeps the newer body and clears the stale marker, so later pushes
+        // still cache and a tombstone still blocks.
+        try FileManager.default.createDirectory(
+            at: marker.deletingLastPathComponent(), withIntermediateDirectories: true
+        )
+        try Data(String(created.occurredAt).utf8).write(to: marker)
+        XCTAssertEqual(PartnerPendingEventStore.all(directory: directory).map(\.eventID), [eventID])
+        XCTAssertEqual(PartnerPendingEventStore.all(directory: directory).first?.end, end)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: marker.path))
+        XCTAssertTrue(PartnerPendingEventStore.upsert(pending(end: end, occurredAt: end + 1), directory: directory))
+        XCTAssertEqual(PartnerPendingEventStore.all(directory: directory).first?.occurredAt, end + 1)
+
+        // A confirmed deletion still blocks every revision.
+        PartnerPendingEventStore.confirmDeleted(eventID: eventID, directory: directory)
+        XCTAssertTrue(PartnerPendingEventStore.all(directory: directory).isEmpty)
+        XCTAssertFalse(PartnerPendingEventStore.upsert(pending(end: nil, occurredAt: end + 1), directory: directory))
+        XCTAssertTrue(PartnerPendingEventStore.all(directory: directory).isEmpty)
+    }
+
+    // PR: body-only removal keeps the id cacheable, while a tombstone blocks a
+    // restart or a replayed push from resurrecting the row until it expires;
+    // the upsert result tells the caller which of the two happened.
+    func testPendingPushCacheTombstoneBlocksResurrectUntilExpiry() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let eventID = UUID()
+        let event = PartnerPendingEvent(eventID: eventID, diaryID: UUID(), kind: "sleep",
+                                        start: 1_767_000_000_000, occurredAt: 1_767_000_000_000)
+
+        // Body-only removal: the id stays cacheable, a replayed push re-caches.
+        XCTAssertTrue(PartnerPendingEventStore.upsert(event, directory: directory))
+        XCTAssertEqual(PartnerPendingEventStore.all(directory: directory).map(\.eventID), [eventID])
+        PartnerPendingEventStore.remove(eventID: eventID, directory: directory)
+        XCTAssertTrue(PartnerPendingEventStore.upsert(event, directory: directory))
+        XCTAssertEqual(PartnerPendingEventStore.all(directory: directory).map(\.eventID), [eventID])
+
+        // Confirmed deletion: the body is gone and no replayed push returns it.
+        PartnerPendingEventStore.confirmDeleted(eventID: eventID, directory: directory)
+        XCTAssertTrue(PartnerPendingEventStore.all(directory: directory).isEmpty)
+        XCTAssertFalse(PartnerPendingEventStore.upsert(event, directory: directory))
+        XCTAssertTrue(PartnerPendingEventStore.all(directory: directory).isEmpty)
+
+        // The tombstone expires with the retention window, restoring caching.
+        let tombstone = directory.appendingPathComponent("Deleted", isDirectory: true)
+            .appendingPathComponent("partner.\(eventID.uuidString)")
+        try FileManager.default.setAttributes(
+            [.modificationDate: Date().addingTimeInterval(-PartnerPendingEventStore.maxAge - 60)],
+            ofItemAtPath: tombstone.path
+        )
+        _ = PartnerPendingEventStore.all(directory: directory)
+        XCTAssertTrue(PartnerPendingEventStore.upsert(event, directory: directory))
+        XCTAssertEqual(PartnerPendingEventStore.all(directory: directory).map(\.eventID), [eventID])
+    }
+
+    // PR: removing a diary drops its pending bodies while other diaries stay cached.
+    func testPendingPushCacheRemoveAllDropsOnlyItsDiary() {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let diaryID = UUID()
+        func event(in diary: UUID) -> PartnerPendingEvent {
+            PartnerPendingEvent(eventID: UUID(), diaryID: diary, kind: "sleep",
+                                start: 1_767_000_000_000, occurredAt: 1_767_000_000_000)
+        }
+        let kept = event(in: UUID())
+        PartnerPendingEventStore.upsert(event(in: diaryID), directory: directory)
+        PartnerPendingEventStore.upsert(kept, directory: directory)
+        PartnerPendingEventStore.upsert(event(in: diaryID), directory: directory)
+
+        PartnerPendingEventStore.removeAll(diaryID: diaryID, directory: directory)
+        XCTAssertEqual(PartnerPendingEventStore.all(directory: directory).map(\.eventID), [kept.eventID])
+    }
+
     func testRemoteAlertRoutesToTheDiaryAndSharesFallbackIdentifier() {
         let diaryID = UUID()
         let event = CareEvent(babyID: diaryID, kind: .sleep)
@@ -264,5 +482,163 @@ final class PartnerPushTests: XCTestCase {
         content.userInfo["partnerTransition"] = "updated"
         let invalid = UNNotificationRequest(identifier: request.identifier, content: content, trigger: nil)
         XCTAssertNil(PartnerEventNotification.route(from: invalid))
+    }
+
+    func testPendingPushEventDecodesAndMapsToCareEvent() throws {
+        let diaryID = UUID()
+        let eventID = UUID()
+        let start: Int64 = 1_767_000_000_000
+
+        // A relay push carries the full event before CloudKit imports its row.
+        let userInfo: [AnyHashable: Any] = [
+            "partnerEvent": [
+                "eventID": eventID.uuidString,
+                "diaryID": diaryID.uuidString,
+                "kind": "bottle",
+                "start": start,
+                "volumeML": 120,
+                "bottleType": "expressed",
+                "occurredAt": start + 60000,
+            ] as [String: Any],
+        ]
+        let bottle = try XCTUnwrap(PartnerPendingEvent.fromPush(userInfo)?.careEvent())
+        XCTAssertEqual(bottle.id, eventID)
+        XCTAssertEqual(bottle.babyID, diaryID)
+        XCTAssertEqual(bottle.kind, .bottle)
+        XCTAssertEqual(bottle.volumeML, 120)
+        XCTAssertEqual(bottle.bottleType, .expressed)
+        // A point event ends at its start even without a pushed end.
+        XCTAssertEqual(bottle.end, bottle.start)
+
+        let sleepID = UUID()
+        let end: Int64 = start + 3_600_000
+        let sleepUserInfo: [AnyHashable: Any] = [
+            "partnerEvent": [
+                "eventID": sleepID.uuidString,
+                "diaryID": diaryID.uuidString,
+                "kind": "sleep",
+                "start": start,
+                "end": end,
+                "occurredAt": end,
+            ] as [String: Any],
+        ]
+        let sleep = try XCTUnwrap(PartnerPendingEvent.fromPush(sleepUserInfo)?.careEvent())
+        XCTAssertEqual(sleep.kind, .sleep)
+        XCTAssertEqual(sleep.end, Date(timeIntervalSince1970: Double(end) / 1000))
+
+        // APNs bridges the nested payload as NSDictionary or as an
+        // AnyHashable-keyed dictionary instead of [String: Any].
+        let bridgedPayload: [AnyHashable: Any] = [
+            "eventID": sleepID.uuidString,
+            "diaryID": diaryID.uuidString,
+            "kind": "sleep",
+            "start": start,
+            "end": end,
+            "occurredAt": end,
+        ]
+        let bridgedUserInfo: [AnyHashable: Any] = ["partnerEvent": bridgedPayload]
+        XCTAssertEqual(PartnerPendingEvent.fromPush(bridgedUserInfo)?.careEvent()?.end, sleep.end)
+
+        let nsdPayload = NSDictionary(dictionary: [
+            "eventID": eventID.uuidString,
+            "diaryID": diaryID.uuidString,
+            "kind": "bottle",
+            "start": start,
+            "volumeML": 120,
+            "bottleType": "expressed",
+            "occurredAt": start + 60000,
+        ])
+        let nsdUserInfo: [AnyHashable: Any] = ["partnerEvent": nsdPayload]
+        let nsdBottle = try XCTUnwrap(PartnerPendingEvent.fromPush(nsdUserInfo)?.careEvent())
+        XCTAssertEqual(nsdBottle.bottleType, .expressed)
+        XCTAssertEqual(nsdBottle.volumeML, 120)
+
+        // A finished breast push carries the accumulated per-side durations, so
+        // the pending row shows them before the CloudKit import; an active one
+        // uses the pushed side start, and a legacy push falls back to the start.
+        let fedUserInfo: [AnyHashable: Any] = [
+            "partnerEvent": [
+                "eventID": UUID().uuidString,
+                "diaryID": diaryID.uuidString,
+                "kind": "breast",
+                "start": start,
+                "end": end,
+                "occurredAt": end,
+                "leftSeconds": 240,
+                "rightSeconds": 121.5,
+            ] as [String: Any],
+        ]
+        let fed = try XCTUnwrap(PartnerPendingEvent.fromPush(fedUserInfo)?.careEvent())
+        XCTAssertEqual(fed.breastDurations().left, 240)
+        XCTAssertEqual(fed.breastDurations().right, 121.5)
+        XCTAssertNil(fed.sideStartedAt)
+
+        let activeUserInfo: [AnyHashable: Any] = [
+            "partnerEvent": [
+                "eventID": UUID().uuidString,
+                "diaryID": diaryID.uuidString,
+                "kind": "breast",
+                "start": start,
+                "occurredAt": start + 60000,
+                "sideStartedAt": start + 30000,
+            ] as [String: Any],
+        ]
+        let active = try XCTUnwrap(PartnerPendingEvent.fromPush(activeUserInfo)?.careEvent())
+        let sideStart = Date(timeIntervalSince1970: Double(start + 30000) / 1000)
+        XCTAssertEqual(active.sideStartedAt, sideStart)
+        XCTAssertEqual(active.leftSeconds, 0)
+        XCTAssertEqual(active.breastDurations(now: sideStart.addingTimeInterval(60)).left, 60)
+
+        // A legacy active push without sideStartedAt falls back to the start.
+        let legacyUserInfo: [AnyHashable: Any] = [
+            "partnerEvent": [
+                "eventID": UUID().uuidString,
+                "diaryID": diaryID.uuidString,
+                "kind": "breast",
+                "start": start,
+                "occurredAt": start + 60000,
+            ] as [String: Any],
+        ]
+        let legacy = try XCTUnwrap(PartnerPendingEvent.fromPush(legacyUserInfo)?.careEvent())
+        XCTAssertEqual(legacy.sideStartedAt, Date(timeIntervalSince1970: Double(start) / 1000))
+
+        // A legacy push without the quantitative details stays withheld: the
+        // overlay never fabricates a 60 ml formula feed or a wet diaper.
+        let legacyBottleUserInfo: [AnyHashable: Any] = [
+            "partnerEvent": [
+                "eventID": UUID().uuidString,
+                "diaryID": diaryID.uuidString,
+                "kind": "bottle",
+                "start": start,
+                "occurredAt": start + 60000,
+            ] as [String: Any],
+        ]
+        XCTAssertNil(PartnerPendingEvent.fromPush(legacyBottleUserInfo)?.careEvent())
+
+        let legacyDiaperUserInfo: [AnyHashable: Any] = [
+            "partnerEvent": [
+                "eventID": UUID().uuidString,
+                "diaryID": diaryID.uuidString,
+                "kind": "diaper",
+                "start": start,
+                "occurredAt": start + 60000,
+            ] as [String: Any],
+        ]
+        XCTAssertNil(PartnerPendingEvent.fromPush(legacyDiaperUserInfo)?.careEvent())
+
+        // The same payloads with details still map.
+        let diaperUserInfo: [AnyHashable: Any] = [
+            "partnerEvent": [
+                "eventID": UUID().uuidString,
+                "diaryID": diaryID.uuidString,
+                "kind": "diaper",
+                "start": start,
+                "diaperType": "dirty",
+                "occurredAt": start + 60000,
+            ] as [String: Any],
+        ]
+        let diaper = try XCTUnwrap(PartnerPendingEvent.fromPush(diaperUserInfo)?.careEvent())
+        XCTAssertEqual(diaper.kind, .diaper)
+        XCTAssertEqual(diaper.diaperType, .dirty)
     }
 }

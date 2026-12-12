@@ -57,6 +57,7 @@ struct AdaptiveStatisticsView: View {
         }) { presented in
             Group {
                 if let event = store.selectedEvent(id: presented.id) {
+                    let isPending = store.isPendingPartnerEvent(event.id)
                     NavigationStack {
                         DiaryEventDetail(
                             store: store,
@@ -65,13 +66,14 @@ struct AdaptiveStatisticsView: View {
                                 pendingEditID = presented.id
                                 viewedEvent = nil
                             },
-                            onDelete: {
+                            onDelete: isPending ? nil : {
                                 store.perform { try store.delete(event) }
                                 if store.selectedEvent(id: event.id) == nil {
                                     selectedEventID = nil
                                     viewedEvent = nil
                                 }
-                            }
+                            },
+                            isPending: isPending
                         )
                         .toolbar {
                             ToolbarItem(placement: .cancellationAction) {

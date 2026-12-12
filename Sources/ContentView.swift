@@ -139,21 +139,25 @@ struct ContentView: View {
             }
         }
         .sheet(item: $editing, onDismiss: resumeWidgetRouteAfterSheet) { event in
-            let isStored = store.selectedEvent(id: event.id) != nil
-            EventEditor(event: event,
-                        isNew: !isStored,
-                        creatorLabel: store.authorLabel(for: event.createdBy, babyID: event.babyID),
-                        lastEditorLabel: event.lastEditedBy.map { store.authorLabel(
-                            for: $0,
-                            babyID: event.babyID
-                        ) },
-                        onSave: { saved in
-                            try store.save(saved)
-                            if !isStored {
-                                showSavedConfirmation(for: saved)
-                            }
-                        },
-                        onDelete: isStored ? { try store.delete(event) } : nil)
+            if store.isPendingPartnerEvent(event.id) {
+                pendingEventDetail(event)
+            } else {
+                let isStored = store.selectedEvent(id: event.id) != nil
+                EventEditor(event: event,
+                            isNew: !isStored,
+                            creatorLabel: store.authorLabel(for: event.createdBy, babyID: event.babyID),
+                            lastEditorLabel: event.lastEditedBy.map { store.authorLabel(
+                                for: $0,
+                                babyID: event.babyID
+                            ) },
+                            onSave: { saved in
+                                try store.save(saved)
+                                if !isStored {
+                                    showSavedConfirmation(for: saved)
+                                }
+                            },
+                            onDelete: isStored ? { try store.delete(event) } : nil)
+            }
         }
         .sheet(item: $editingMeasurement, onDismiss: resumeWidgetRouteAfterSheet) { presentation in
             MeasurementEditor(store: store, measurement: presentation.measurement, isNew: presentation.isNew)
@@ -470,6 +474,7 @@ struct ContentView: View {
             ForEach(store.active) { event in
                 TimerCard(
                     event: event,
+                    isPending: store.isPendingPartnerEvent(event.id),
                     finish: { finishTimer(event) },
                     switchSide: { store.switchSide(event) }
                 )
@@ -698,6 +703,10 @@ struct ContentView: View {
     }
 
     private func finishTimer(_ event: CareEvent) {
+        if store.isPendingPartnerEvent(event.id) {
+            finishPendingTimer(event)
+            return
+        }
         let requestedEnd = Date()
         store.perform {
             try store.finish(eventID: event.id, babyID: event.babyID, at: requestedEnd)
@@ -705,6 +714,23 @@ struct ContentView: View {
                   let saved = store.selectedEvent(id: event.id), saved.end == requestedEnd
             else { return }
             showSavedConfirmation(for: saved)
+        }
+    }
+
+    /// A pending partner timer has no local row: Stop finishes the mirrored
+    /// CloudKit record through the runtime, which updates the overlay itself.
+    private func finishPendingTimer(_ event: CareEvent) {
+        Task {
+            do {
+                try await CareActivityRuntime.current.finish(eventID: event.id, babyID: event.babyID)
+            } catch {
+                store.errorMessage = error.localizedDescription
+                return
+            }
+
+            if let saved = store.selectedEvent(id: event.id), saved.end != nil {
+                showSavedConfirmation(for: saved)
+            }
         }
     }
 
@@ -758,6 +784,11 @@ struct ContentView: View {
         Button("Пригласить") {
             inviteOnOpen = true
             showSettings = true
+            // Settings auto-invites once iCloud is ready; enable it right away
+            // so the invite sheet appears without a disabled intermediate state.
+            if !store.persistence.cloudEnabled {
+                store.requestCloud(true)
+            }
         }
         .frame(minHeight: AppDesign.Metrics.minimumTouch)
         Button("Позже") { store.dismissInviteSuggestion() }
@@ -862,6 +893,12 @@ struct ContentView: View {
                 showActivity(event)
                 return
             }
+            // A pending overlay resolves through the projection, so its detail
+            // opens immediately instead of waiting for the import poll.
+            if store.baby?.id == babyID, let event = store.selectedEvent(id: eventID) {
+                showActivity(event)
+                return
+            }
             try await waitForPartnerRecord(eventID: eventID, babyID: babyID)
         } catch {
             guard !Task.isCancelled else { return }
@@ -928,16 +965,46 @@ struct ContentView: View {
     }
 
     private func edit(_ event: CareEvent) {
+        // A pending overlay has no local row: editing would fabricate one, so the
+        // sheet routes it to the read-only pending detail instead. An active
+        // pending timer also lands there, never on the activity card route.
+        if store.isPendingPartnerEvent(event.id) {
+            editing = event
+            return
+        }
         if event.isActive {
             showActivity(event)
             return
         }
         editing = event
     }
+
+    /// The sheet content for a pending event: a read-only detail instead of the
+    /// editable editor, also covering an event that became pending after
+    /// `editing` was already set.
+    private func pendingEventDetail(_ event: CareEvent) -> some View {
+        NavigationStack {
+            DiaryEventDetail(
+                store: store,
+                event: store.selectedEvent(id: event.id) ?? event,
+                edit: { _ in },
+                isPending: true
+            )
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Закрыть") { editing = nil }
+                        .accessibilityIdentifier("event.detail.pending.close")
+                }
+            }
+        }
+    }
 }
 
 private struct TimerCard: View {
     let event: CareEvent
+    /// A pending partner timer is read-only except Stop, so switching sides
+    /// stays disabled while the finish button keeps working.
+    var isPending = false
     let finish: () -> Void
     let switchSide: () -> Void
 
@@ -957,6 +1024,11 @@ private struct TimerCard: View {
                     systemImage: event.kind.symbol
                 )
                 .font(.headline)
+                if isPending {
+                    Label("Ожидает синхронизации", systemImage: "icloud")
+                        .font(AppDesign.Typography.note)
+                        .foregroundStyle(AppDesign.Palette.secondaryText)
+                }
                 Text(event.start, style: .timer).font(.largeTitle.bold()).monospacedDigit()
                     .accessibilityLabel("Прошло \(durationText(event.elapsed(now: context.date)))")
                 if event.kind == .breast {
@@ -987,6 +1059,7 @@ private struct TimerCard: View {
         .buttonStyle(.bordered)
         .controlSize(.large)
         .tint(AppDesign.Palette.primaryText)
+        .disabled(isPending)
         .accessibilityLabel("Сменить грудь")
         .accessibilityIdentifier("timer.switch.\(event.id.uuidString)")
     }

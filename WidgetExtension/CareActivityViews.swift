@@ -182,6 +182,7 @@ struct CareActivityControls: View {
     var body: some View {
         HStack(spacing: AppDesign.Spacing.group) {
             if state.kind == .breast, let side = state.side {
+                let pending = state.pending == true
                 CareActivityCircleButton(
                     intent: SwitchCareSideIntent(
                         eventID: attributes.eventID.uuidString, babyID: attributes.babyID.uuidString,
@@ -191,7 +192,9 @@ struct CareActivityControls: View {
                 ) {
                     Image(systemName: "arrow.left.arrow.right")
                 }
+                .disabled(pending)
                 .accessibilityLabel(side == .left ? "Переключить на правую грудь" : "Переключить на левую грудь")
+                .accessibilityHint(pending ? "Смена груди станет доступна после синхронизации" : "")
             }
             CareActivityCircleButton(
                 intent: FinishCareActivityIntent(
