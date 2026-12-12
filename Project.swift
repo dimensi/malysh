@@ -124,7 +124,8 @@ let project = Project(name: "Malysh", settings: settings, targets: [
                     "NSExtensionPrincipalClass": "$(PRODUCT_MODULE_NAME).NotificationService",
                 ],
             ]), sources: ["PartnerNotificationExtension/**", "Sources/AppConfiguration.swift",
-                          "Sources/PartnerPush/PartnerPushDelivery.swift"],
+                          "Sources/PartnerPush/PartnerPushDelivery.swift",
+                          "Sources/PartnerPush/PartnerPendingEvents.swift"],
             resources: ["Resources/PrivacyInfo.xcprivacy"],
             entitlements: .file(path: "Resources/MalyshWidgets.entitlements"),
             settings: .settings(base: [

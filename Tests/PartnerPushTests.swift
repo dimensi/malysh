@@ -265,4 +265,47 @@ final class PartnerPushTests: XCTestCase {
         let invalid = UNNotificationRequest(identifier: request.identifier, content: content, trigger: nil)
         XCTAssertNil(PartnerEventNotification.route(from: invalid))
     }
+
+    func testPendingPushEventDecodesAndMapsToCareEvent() throws {
+        let diaryID = UUID()
+        let eventID = UUID()
+        let start: Int64 = 1_767_000_000_000
+
+        // A relay push carries the full event before CloudKit imports its row.
+        let userInfo: [AnyHashable: Any] = [
+            "partnerEvent": [
+                "eventID": eventID.uuidString,
+                "diaryID": diaryID.uuidString,
+                "kind": "bottle",
+                "start": start,
+                "volumeML": 120,
+                "bottleType": "expressed",
+                "occurredAt": start + 60000,
+            ] as [String: Any],
+        ]
+        let bottle = try XCTUnwrap(PartnerPendingEvent.fromPush(userInfo)?.careEvent())
+        XCTAssertEqual(bottle.id, eventID)
+        XCTAssertEqual(bottle.babyID, diaryID)
+        XCTAssertEqual(bottle.kind, .bottle)
+        XCTAssertEqual(bottle.volumeML, 120)
+        XCTAssertEqual(bottle.bottleType, .expressed)
+        // A point event ends at its start even without a pushed end.
+        XCTAssertEqual(bottle.end, bottle.start)
+
+        let sleepID = UUID()
+        let end: Int64 = start + 3_600_000
+        let sleepUserInfo: [AnyHashable: Any] = [
+            "partnerEvent": [
+                "eventID": sleepID.uuidString,
+                "diaryID": diaryID.uuidString,
+                "kind": "sleep",
+                "start": start,
+                "end": end,
+                "occurredAt": end,
+            ] as [String: Any],
+        ]
+        let sleep = try XCTUnwrap(PartnerPendingEvent.fromPush(sleepUserInfo)?.careEvent())
+        XCTAssertEqual(sleep.kind, .sleep)
+        XCTAssertEqual(sleep.end, Date(timeIntervalSince1970: Double(end) / 1000))
+    }
 }

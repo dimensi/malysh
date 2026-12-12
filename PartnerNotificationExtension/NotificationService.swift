@@ -12,6 +12,15 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
             contentHandler(request.content)
             return
         }
+        // The event may still be unimported: cache the pushed state in the app group
+        // so the app can show it before CloudKit writes the row.
+        if let pending = PartnerPendingEvent.fromPush(request.content.userInfo) {
+            if pending.deleted == true {
+                PartnerPendingEventStore.remove(eventID: pending.eventID)
+            } else {
+                PartnerPendingEventStore.upsert(pending)
+            }
+        }
         // The partner timer may still be unimported: the marker blocks a duplicate local
         // start, and the ended push removes it.
         if payload.transition == "ended" {
