@@ -244,7 +244,7 @@ final class WatchSyncTests: XCTestCase {
         XCTAssertEqual(rejectedDiary.pendingEventIDs, [ended.id])
     }
 
-    // AW: the runtime coalesces pending-overlay reads per store generation; a push
+    // AW: the runtime coalesces only overlapping pending-overlay reads; a push
     // written after the last read must still mark the timer pending in the Watch
     // command's snapshot instead of waiting for a later republish.
     func testWatchCommandSeesPendingTimerWrittenAfterCoalescedOverlayRead() async throws {
@@ -269,6 +269,28 @@ final class WatchSyncTests: XCTestCase {
         let snapshotData = try XCTUnwrap(reply[WatchWire.snapshot] as? Data)
         let snapshot = try JSONDecoder().decode(WatchSnapshot.self, from: snapshotData)
         let diary = try XCTUnwrap(snapshot.diaries.first)
+        XCTAssertEqual(diary.active(.sleep)?.id, pending.id)
+        XCTAssertEqual(diary.pendingEventIDs, [pending.id])
+    }
+
+    // AW: a later intent on the loaded store re-reads the pending overlay even
+    // though the store generation did not change. Skipping that read leaves the
+    // timer unseen and lets a widget start persist a second timer of that kind.
+    func testRuntimeRefreshPicksUpPendingTimerWrittenAfterLoad() async throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let persistence = Persistence(directory: directory.appending(path: "store"))
+        defer { closeStores(persistence) }
+        let runtime = CareActivityRuntime(persistence: persistence, coordinator: RecordingCareCoordinator())
+        await runtime.ensureReady(checkCloudAccount: false)
+        try runtime.store.createFirstDiary(name: "Малыш", birthDate: nil)
+        let babyID = try XCTUnwrap(runtime.store.selectedID)
+        let pending = CareEvent(babyID: babyID, kind: .sleep, start: Date().addingTimeInterval(-300))
+        runtime.store.pendingPartnerEventsLoader = { [pending] }
+
+        await runtime.ensureReady(checkCloudAccount: false)
+        let sync = WatchPhoneSync(store: runtime.store, directory: directory.appending(path: "receipts"))
+        let diary = try XCTUnwrap(try sync.snapshot().diaries.first)
         XCTAssertEqual(diary.active(.sleep)?.id, pending.id)
         XCTAssertEqual(diary.pendingEventIDs, [pending.id])
     }
