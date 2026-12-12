@@ -35,8 +35,12 @@ struct MalyshApp: App {
                 .onChange(of: scenePhase) { _, phase in
                     if phase == .active {
                         delegate.clearWatchFallbackHints()
-                        Task { await store.refreshPendingPartnerEvents() }
-                        if store.ready {
+                        Task {
+                            // The pending cache may have been written while the scene
+                            // was inactive; the overlay must land before outputs are
+                            // republished.
+                            await store.refreshPendingPartnerEvents()
+                            guard store.ready else { return }
                             Task { await store.partnerEventNotifier.refreshAuthorization() }
                             store.scheduleRefresh()
                             store.perform { try store.refreshAccess() }
@@ -96,8 +100,10 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
                     guard let store, store.ready else { return }
                     // A Live Activity card start/update writes the pending cache:
                     // load the overlay before republishing diary outputs.
-                    Task { await store.refreshPendingPartnerEvents() }
-                    store.publishOutputsNow()
+                    Task {
+                        await store.refreshPendingPartnerEvents()
+                        store.publishOutputsNow()
+                    }
                 },
                 dismissActivity: { [weak runtime] id in runtime?.dismissPartnerActivity(id: id) }
             )

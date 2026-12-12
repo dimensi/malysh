@@ -63,6 +63,9 @@ final class WatchPhoneBridge: NSObject, WCSessionDelegate {
         publishing = Task { @MainActor [weak self] in
             guard let self else { return }
             await runtime.ensureReady(checkCloudAccount: false)
+            // A Live Activity card or alert can write the pending cache after the
+            // runtime's coalesced overlay read; the published snapshot must carry it.
+            await runtime.store.refreshPendingPartnerEvents()
             publishing = nil
             if let snapshot = try? sync.snapshot() {
                 publish(snapshot)
@@ -82,6 +85,9 @@ final class WatchPhoneBridge: NSObject, WCSessionDelegate {
 
     func handle(operation data: Data?, refresh: Bool) async -> [String: Any] {
         await runtime.ensureReady(checkCloudAccount: false)
+        // The runtime coalesces overlay reads per store generation; a push that
+        // arrived after the last read must still reach this Watch command.
+        await runtime.store.refreshPendingPartnerEvents()
         do {
             try await runtime.store.refresh()
             if let data {

@@ -211,6 +211,35 @@ final class WatchSyncTests: XCTestCase {
         XCTAssertEqual(rejectedDiary.pendingEventIDs, [pending.id])
     }
 
+    // AW: the runtime coalesces pending-overlay reads per store generation; a push
+    // written after the last read must still mark the timer pending in the Watch
+    // command's snapshot instead of waiting for a later republish.
+    func testWatchCommandSeesPendingTimerWrittenAfterCoalescedOverlayRead() async throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let persistence = Persistence(directory: directory.appending(path: "store"))
+        defer { closeStores(persistence) }
+        let runtime = CareActivityRuntime(persistence: persistence, coordinator: RecordingCareCoordinator())
+        await runtime.ensureReady(checkCloudAccount: false)
+        try runtime.store.createFirstDiary(name: "Малыш", birthDate: nil)
+        let babyID = try XCTUnwrap(runtime.store.selectedID)
+        let pending = CareEvent(babyID: babyID, kind: .sleep, start: Date().addingTimeInterval(-300))
+        // The partner push writes the pending cache after the coalesced overlay read.
+        runtime.store.pendingPartnerEventsLoader = { [pending] }
+        let bridge = WatchPhoneBridge(
+            runtime: runtime,
+            sync: WatchPhoneSync(store: runtime.store, directory: directory.appending(path: "receipts")),
+            session: nil
+        )
+
+        let reply = await bridge.handle(operation: nil, refresh: true)
+        let snapshotData = try XCTUnwrap(reply[WatchWire.snapshot] as? Data)
+        let snapshot = try JSONDecoder().decode(WatchSnapshot.self, from: snapshotData)
+        let diary = try XCTUnwrap(snapshot.diaries.first)
+        XCTAssertEqual(diary.active(.sleep)?.id, pending.id)
+        XCTAssertEqual(diary.pendingEventIDs, [pending.id])
+    }
+
     // H: Phone refresh is not the authority for a subsequent Watch command.
     func testPhoneRejectsTimerChangesCommittedAfterRefresh() async throws {
         let directory = try temporaryDirectory()
