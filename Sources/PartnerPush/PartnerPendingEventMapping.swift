@@ -4,8 +4,34 @@ extension PartnerPendingEvent {
     /// Maps a cached push event into the domain model for the projection before
     /// the CloudKit import writes its row. Unknown kinds, deleted events and a
     /// non-positive start return nil; the import stays the source of truth.
+    /// A legacy push without the bottle or diaper details also returns nil: the
+    /// projection stays withheld instead of fabricating a 60 ml formula feed or
+    /// a wet diaper until the import writes the real row.
     func careEvent(now _: Date = Date()) -> CareEvent? {
         guard deleted != true, start > 0, let kind = EventKind(rawValue: kind) else { return nil }
+
+        // Fields a kind never reads keep the domain defaults.
+        let volume: Int
+        let bottle: BottleType
+        let diaper: DiaperType
+        switch kind {
+        case .bottle:
+            guard let pushedVolume = volumeML, (1 ... 2000).contains(pushedVolume),
+                  let pushedBottle = bottleType, let type = BottleType(rawValue: pushedBottle)
+            else { return nil }
+            volume = pushedVolume
+            bottle = type
+            diaper = .wet
+        case .diaper:
+            guard let pushedDiaper = diaperType, let type = DiaperType(rawValue: pushedDiaper) else { return nil }
+            volume = 60
+            bottle = .formula
+            diaper = type
+        case .sleep, .breast:
+            volume = 60
+            bottle = .formula
+            diaper = .wet
+        }
 
         let startDate = date(start)
         // Point events always end at their start; timers keep the pushed end.
@@ -27,9 +53,9 @@ extension PartnerPendingEvent {
             sideStartedAt: sideStartedAt.map(date),
             leftSeconds: leftSeconds ?? 0,
             rightSeconds: rightSeconds ?? 0,
-            volumeML: min(max(volumeML ?? 60, 1), 2000),
-            bottleType: bottleType.flatMap(BottleType.init(rawValue:)) ?? .formula,
-            diaperType: diaperType.flatMap(DiaperType.init(rawValue:)) ?? .wet,
+            volumeML: volume,
+            bottleType: bottle,
+            diaperType: diaper,
             note: ""
         )
     }

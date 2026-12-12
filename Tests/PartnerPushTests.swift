@@ -601,5 +601,44 @@ final class PartnerPushTests: XCTestCase {
         ]
         let legacy = try XCTUnwrap(PartnerPendingEvent.fromPush(legacyUserInfo)?.careEvent())
         XCTAssertEqual(legacy.sideStartedAt, Date(timeIntervalSince1970: Double(start) / 1000))
+
+        // A legacy push without the quantitative details stays withheld: the
+        // overlay never fabricates a 60 ml formula feed or a wet diaper.
+        let legacyBottleUserInfo: [AnyHashable: Any] = [
+            "partnerEvent": [
+                "eventID": UUID().uuidString,
+                "diaryID": diaryID.uuidString,
+                "kind": "bottle",
+                "start": start,
+                "occurredAt": start + 60000,
+            ] as [String: Any],
+        ]
+        XCTAssertNil(PartnerPendingEvent.fromPush(legacyBottleUserInfo)?.careEvent())
+
+        let legacyDiaperUserInfo: [AnyHashable: Any] = [
+            "partnerEvent": [
+                "eventID": UUID().uuidString,
+                "diaryID": diaryID.uuidString,
+                "kind": "diaper",
+                "start": start,
+                "occurredAt": start + 60000,
+            ] as [String: Any],
+        ]
+        XCTAssertNil(PartnerPendingEvent.fromPush(legacyDiaperUserInfo)?.careEvent())
+
+        // The same payloads with details still map.
+        let diaperUserInfo: [AnyHashable: Any] = [
+            "partnerEvent": [
+                "eventID": UUID().uuidString,
+                "diaryID": diaryID.uuidString,
+                "kind": "diaper",
+                "start": start,
+                "diaperType": "dirty",
+                "occurredAt": start + 60000,
+            ] as [String: Any],
+        ]
+        let diaper = try XCTUnwrap(PartnerPendingEvent.fromPush(diaperUserInfo)?.careEvent())
+        XCTAssertEqual(diaper.kind, .diaper)
+        XCTAssertEqual(diaper.diaperType, .dirty)
     }
 }
