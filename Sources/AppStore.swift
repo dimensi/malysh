@@ -933,8 +933,13 @@ final class AppStore {
             // replacement (removal plus upsert of the same key) is not a
             // deletion either: the surviving row must accept later pushes.
             if canonical != nil, !replacing {
+                // The canonical row is gone: tombstone the durable cache, drop
+                // the in-memory overlay and invalidate in-flight overlay reads,
+                // so reconciliation cannot reinstall the deleted row.
                 PartnerPushDelivery.forgetPartnerTimer(eventID: key.id)
                 PartnerPendingEventStore.confirmDeleted(eventID: key.id)
+                pendingPartnerEventsByID.removeValue(forKey: key.id)
+                pendingOverlayMutationSeq += 1
             }
             guard let old = eventsByID[key.id] else { return false }
             updateEvent(nil, origin: nil, replacing: old, bulk: bulk)

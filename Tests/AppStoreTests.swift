@@ -645,6 +645,34 @@ final class AppStoreTests: XCTestCase {
         PartnerPendingEventStore.remove(eventID: event.id)
     }
 
+    // PR: a canonical deletion drops the in-memory pending overlay too, so the
+    // same apply's reconciliation cannot reinstall the deleted row; the durable
+    // tombstone still rejects a replayed push.
+    func testCanonicalDeletionDropsPendingOverlay() async throws {
+        let persistence = Persistence(inMemory: true)
+        let store = AppStore(persistence: persistence)
+        await store.load()
+        try store.createFirstDiary(name: "Малыш", birthDate: nil)
+        let babyID = try XCTUnwrap(store.selectedID)
+        let start = Date().addingTimeInterval(-300)
+        let event = CareEvent(babyID: babyID, kind: .sleep, start: start)
+        try persistence.saveEvent(event)
+        try await store.refresh()
+
+        var ended = event
+        ended.finish(at: start.addingTimeInterval(60))
+        store.applyPendingPartnerEnd(ended)
+        XCTAssertTrue(store.isPendingPartnerEvent(event.id))
+        XCTAssertEqual(store.eventsByID[event.id], ended)
+
+        try persistence.deleteEvent(id: event.id)
+        try await store.refresh()
+        XCTAssertNil(store.eventsByID[event.id])
+        XCTAssertFalse(store.isPendingPartnerEvent(event.id))
+        XCTAssertFalse(store.events.contains { $0.id == event.id })
+        XCTAssertFalse(PartnerPendingEventStore.upsert(PartnerPendingEvent.from(ended)))
+    }
+
     // H: Large deltas preserve sorted indexes; a subsequent small date edit
     // deletes the old section and moves the event without replacing the projection.
     func testBulkEventsAndIncrementalDayMove() async throws {
