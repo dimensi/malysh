@@ -327,6 +327,8 @@ final class SystemCareActivityBackend: CareActivityBackend {
     /// Partner card states already written to the marker cache; a fresh instance
     /// writes the current cards once, later only real state changes touch the disk.
     private var partnerCardActive: [UUID: Bool] = [:]
+    /// The last card state mirrored into the pending event cache per event.
+    private var partnerCardMirrors: [UUID: CareEvent] = [:]
 
     var enabled: Bool {
         ActivityAuthorizationInfo().areActivitiesEnabled
@@ -398,20 +400,67 @@ final class SystemCareActivityBackend: CareActivityBackend {
     }
 
     /// Mirrors partner cards into the shared marker cache, covering starts whose
-    /// alert push never reached the notification service extension.
+    /// alert push never reached the notification service extension. The full card
+    /// state also feeds the pending event cache, so the diary shows the timer
+    /// before its CloudKit import, and a boundary transition records its delivery
+    /// marker so the later import does not notify about it again.
     private func syncPartnerTimerCache(_ instances: [CareActivityInstance]) {
         for instance in instances where instance.attributes.partnerPush == true {
             let eventID = instance.attributes.eventID
             let active = instance.content.end == nil && instance.content.deleted != true
-            guard partnerCardActive[eventID] != active else { continue }
-            partnerCardActive[eventID] = active
-            if active {
-                PartnerPushDelivery.rememberPartnerTimer(diaryID: instance.attributes.babyID, eventID: eventID,
-                                                         kind: instance.content.kind.rawValue)
-            } else {
-                PartnerPushDelivery.forgetPartnerTimer(eventID: eventID)
+            if partnerCardActive[eventID] != active {
+                partnerCardActive[eventID] = active
+                if active {
+                    PartnerPushDelivery.rememberPartnerTimer(diaryID: instance.attributes.babyID, eventID: eventID,
+                                                             kind: instance.content.kind.rawValue)
+                } else {
+                    PartnerPushDelivery.forgetPartnerTimer(eventID: eventID)
+                }
             }
+            mirrorPartnerPendingEvent(instance, eventID: eventID)
         }
+    }
+
+    /// A deleted card removes the mirrored pending event; a changed card state
+    /// rewrites it. Only a real boundary transition records its delivery marker;
+    /// edits within the same state stay silent so the import keeps its regular
+    /// notification path.
+    private func mirrorPartnerPendingEvent(_ instance: CareActivityInstance, eventID: UUID) {
+        if instance.content.deleted == true {
+            guard partnerCardMirrors.removeValue(forKey: eventID) != nil else { return }
+            PartnerPendingEventStore.remove(eventID: eventID)
+            PartnerPushDelivery.record(PartnerPushDelivery.identifier(eventID: eventID, transition: "ended"))
+            return
+        }
+
+        let mirror = mirroredPendingEvent(instance)
+        let previous = partnerCardMirrors[eventID]
+        guard previous != mirror else { return }
+        partnerCardMirrors[eventID] = mirror
+        PartnerPendingEventStore.upsert(PartnerPendingEvent.from(mirror))
+        let transition: String? = if let previous {
+            switch (previous.end == nil, mirror.end == nil) {
+            case (true, false): "ended"
+            case (false, true): "created"
+            default: nil
+            }
+        } else {
+            mirror.end == nil ? "created" : "ended"
+        }
+        if let transition {
+            PartnerPushDelivery.record(PartnerPushDelivery.identifier(eventID: eventID, transition: transition))
+        }
+    }
+
+    /// The card's authoritative fields as a domain event for the pending cache.
+    /// The construction is deterministic, so an unchanged card does not rewrite
+    /// the mirrored file.
+    private func mirroredPendingEvent(_ instance: CareActivityInstance) -> CareEvent {
+        let start = instance.content.start
+        return CareEvent(id: instance.attributes.eventID, babyID: instance.attributes.babyID,
+                         kind: instance.content.kind, start: start, end: instance.content.end,
+                         createdAt: start, modifiedAt: instance.content.modifiedAt ?? start,
+                         side: instance.content.side ?? .left)
     }
 
     func request(attributes: CareActivityAttributes, content: CareActivityAttributes.ContentState) async throws {

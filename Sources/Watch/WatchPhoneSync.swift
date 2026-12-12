@@ -55,7 +55,13 @@ final class WatchPhoneSync {
             }
             let canWrite = access == .readWrite
             let freshEvents: [CareEvent]? = if let rejectedDiary, rejectedDiary.id == baby.id {
-                rejectedDiary.events ?? (try? store.persistence.events(babyID: baby.id))
+                if let events = rejectedDiary.events {
+                    mergedWithPendingPartnerEvents(events, babyID: baby.id)
+                } else if let persisted = try? store.persistence.events(babyID: baby.id) {
+                    mergedWithPendingPartnerEvents(persisted, babyID: baby.id)
+                } else {
+                    nil
+                }
             } else {
                 nil
             }
@@ -77,6 +83,8 @@ final class WatchPhoneSync {
                 event.note = ""
                 return event
             }
+            let pendingIDs = Set(diary.events.filter { store.isPendingPartnerEvent($0.id) }.map(\.id))
+            diary.pendingEventIDs = pendingIDs.isEmpty ? nil : pendingIDs
             return diary
         }
         let resolvingDiaryIDs = resolving.isEmpty ? nil : Set(resolving)
@@ -114,6 +122,22 @@ final class WatchPhoneSync {
         try write(stream, to: streamURL)
         lastSnapshot = snapshot
         return snapshot
+    }
+
+    /// A conflict receipt is authoritative about persisted rows, but the timer it
+    /// rejects may be a pending partner event without a row: its overlay events
+    /// are merged in so the receipt does not erase the timer from the snapshot.
+    private func mergedWithPendingPartnerEvents(_ events: [CareEvent], babyID: UUID) -> [CareEvent] {
+        let pending = store.pendingPartnerEventIDs
+        guard !pending.isEmpty else { return events }
+        var merged = events
+        for event in store.projectedEvents(babyID: babyID) where pending.contains(event.id) {
+            if !merged.contains(where: { $0.id == event.id }) {
+                merged.append(event)
+            }
+        }
+
+        return merged
     }
 
     func receive(_ operation: WatchOperation) throws -> WatchReceipt {

@@ -281,7 +281,9 @@ private struct WatchDiaryView: View {
                    $0.id == eventID && $0.end == nil && ($0.kind == .breast || $0.kind == .sleep)
                })
             {
-                WatchTimerView(store: store, event: event, canWrite: diary.canWrite) {
+                WatchTimerView(store: store, event: event, canWrite: diary.canWrite,
+                               pendingSync: diary.isPendingPartnerEvent(event.id))
+                {
                     path = []
                 }
             } else {
@@ -653,6 +655,9 @@ private struct WatchTimerView: View {
     let store: WatchStore
     let event: CareEvent
     let canWrite: Bool
+    /// A partner timer that waits for its CloudKit import: the phone cannot
+    /// finish or switch it yet, so the Watch keeps it read-only.
+    let pendingSync: Bool
     let onFinish: () -> Void
 
     var body: some View {
@@ -666,6 +671,13 @@ private struct WatchTimerView: View {
                 .accessibilityAddTraits(.isHeader)
                 .privacySensitive(event.kind == .breast)
                 .redacted(reason: isLuminanceReduced ? .privacy : [])
+
+                if pendingSync {
+                    Label("Ожидает синхронизации", systemImage: "icloud")
+                        .font(AppDesign.Typography.note)
+                        .foregroundStyle(.secondary)
+                        .accessibilityIdentifier("watch.timer.pending")
+                }
 
                 WatchElapsedText(start: event.start)
                     .font(.largeTitle.bold())
@@ -705,8 +717,9 @@ private struct WatchTimerView: View {
                             .frame(maxWidth: .infinity, minHeight: AppDesign.Metrics.minimumTouch)
                     }
                     .buttonStyle(.bordered)
-                    .disabled(!canWrite || isLuminanceReduced)
+                    .disabled(!canWrite || isLuminanceReduced || pendingSync)
                     .accessibilityIdentifier("watch.timer.switch")
+                    .accessibilityHint(pendingSync ? "Таймер запущен партнёром и ждёт синхронизации" : "")
                 }
 
                 Button {
@@ -720,8 +733,9 @@ private struct WatchTimerView: View {
                 .buttonStyle(.borderedProminent)
                 .tint(AppDesign.Palette.accent)
                 .foregroundStyle(AppDesign.Palette.onAccent)
-                .disabled(!canWrite || isLuminanceReduced)
+                .disabled(!canWrite || isLuminanceReduced || pendingSync)
                 .accessibilityIdentifier("watch.timer.finish")
+                .accessibilityHint(pendingSync ? "Таймер запущен партнёром и ждёт синхронизации" : "")
 
                 WatchSyncStatus(store: store)
             }

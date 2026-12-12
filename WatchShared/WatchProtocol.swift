@@ -124,6 +124,22 @@ struct WatchDiary: Codable, Equatable, Identifiable, Sendable {
     let name: String
     let canWrite: Bool
     var events: [CareEvent]
+    /// Partner events delivered by push before their CloudKit import: their
+    /// timers run read-only on the Watch. Older snapshots decode nil.
+    var pendingEventIDs: Set<UUID>?
+
+    init(id: UUID, name: String, canWrite: Bool, events: [CareEvent], pendingEventIDs: Set<UUID>? = nil) {
+        self.id = id
+        self.name = name
+        self.canWrite = canWrite
+        self.events = events
+        self.pendingEventIDs = pendingEventIDs
+    }
+
+    /// True for an event whose row still waits for the CloudKit import.
+    func isPendingPartnerEvent(_ id: UUID) -> Bool {
+        pendingEventIDs?.contains(id) == true
+    }
 
     var latestFeeding: CareEvent? {
         events.filter { $0.kind == .breast || $0.kind == .bottle }.max(by: Self.earlierFeeding)

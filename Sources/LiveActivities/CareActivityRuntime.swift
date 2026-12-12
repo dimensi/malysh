@@ -18,6 +18,10 @@ final class CareActivityRuntime {
     private var readiness: Task<Void, Never>?
     private var deferredCloudAccountCheck = false
     private var cloudAccountReadiness: Task<Void, Never>?
+    /// Pending overlay reads are coalesced per store generation: a burst of
+    /// intents awaits one task instead of rereading the push cache files.
+    private var pendingOverlayTask: Task<Void, Never>?
+    private var pendingOverlayGeneration: UUID?
     private var subscriptions: Set<AnyCancellable> = []
     private var actionsInFlight = 0
     private var reminderStartsInFlight = 0
@@ -97,10 +101,12 @@ final class CareActivityRuntime {
     }
 
     /// The same duplicate-start guard the store uses, exposed for the Watch bridge:
-    /// an ActivityKit partner card or an alert marker outranks the not-yet-imported row.
+    /// an ActivityKit partner card, an alert marker or a pending overlay row
+    /// outranks the not-yet-imported row.
     func hasActivePartnerTimer(babyID: UUID, kind: EventKind) -> Bool {
         coordinator.hasActivePartnerTimer(babyID: babyID, kind: kind)
             || PartnerPushDelivery.hasActivePartnerTimer(diaryID: babyID, kind: kind.rawValue)
+            || store.hasPendingPartnerTimer(babyID: babyID, kind: kind)
     }
 
     func ensureReady(checkCloudAccount: Bool = true) async {
@@ -115,6 +121,12 @@ final class CareActivityRuntime {
                 await task.value
                 readiness = nil
             }
+            // `load` refreshed the pending overlay for this store generation.
+            if store.ready {
+                pendingOverlayGeneration = store.persistence.generation
+            }
+        } else {
+            await refreshPendingPartnerOverlay()
         }
         // An intent may have opened the local diary before the scene exists.
         // Finish the postponed account check when foreground code first asks,
@@ -131,6 +143,23 @@ final class CareActivityRuntime {
         }
     }
 
+    /// Reads the pending partner overlay once per store generation, so repeated
+    /// intents share one push-cache read. Runs before Watch receipts and widget
+    /// or reminder commands consume the store.
+    private func refreshPendingPartnerOverlay() async {
+        guard store.ready, pendingOverlayGeneration != store.persistence.generation else { return }
+        if let pendingOverlayTask {
+            await pendingOverlayTask.value
+            return
+        }
+        let generation = store.persistence.generation
+        let task = Task { await store.refreshPendingPartnerEvents() }
+        pendingOverlayTask = task
+        await task.value
+        pendingOverlayTask = nil
+        pendingOverlayGeneration = generation
+    }
+
     func snoozeFeedingReminder(token: String, babyID: UUID) async {
         guard await acceptFeedingReminderDelivery(token: token, babyID: babyID) else { return }
         await store.feedingReminders.snooze(token: token)
@@ -142,6 +171,9 @@ final class CareActivityRuntime {
     }
 
     func openPartnerEvent(_ route: WidgetRoute) async {
+        // The tap follows a push that may have landed after the last overlay
+        // read; the route must resolve against the fresh pending event.
+        pendingOverlayGeneration = nil
         await ensureReady(checkCloudAccount: false)
         let unavailable = "Дневник недоступен. Проверьте доступ к нему и попробуйте ещё раз."
         guard store.ready, let babyID = route.babyID,
@@ -253,6 +285,8 @@ final class CareActivityRuntime {
                 try store.finish(eventID: eventID, babyID: babyID)
             } else {
                 let ended = try await store.finishRemote(eventID: eventID, babyID: babyID)
+                // The in-app pending row shows the final time before the import lands.
+                store.applyPendingPartnerEnd(ended)
                 await endActivityCard(eventID: eventID, babyID: babyID, ended: ended)
             }
         } catch {
