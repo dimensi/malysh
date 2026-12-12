@@ -53,7 +53,8 @@ struct WatchLocalState: Codable, Equatable, Sendable {
                     events.append(event)
                 }
             }
-            return WatchDiary(id: diary.id, name: diary.name, canWrite: diary.canWrite, events: events)
+            return WatchDiary(id: diary.id, name: diary.name, canWrite: diary.canWrite, events: events,
+                              pendingEventIDs: diary.pendingEventIDs)
         }
     }
 

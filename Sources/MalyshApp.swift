@@ -22,6 +22,9 @@ struct MalyshApp: App {
                 .task {
                     await CareActivityRuntime.shared.ensureReady(checkCloudAccount: false)
                     await store.resumeInvitation()
+                    // The Live Activity card writer may populate the pending cache
+                    // after the initial load.
+                    await store.refreshPendingPartnerEvents()
                 }
                 .task { await CareActivityRuntime.shared.ensureReady() }
                 .onChange(of: store.cloudMirroringEnabled, initial: true) { _, enabled in
@@ -32,7 +35,12 @@ struct MalyshApp: App {
                 .onChange(of: scenePhase) { _, phase in
                     if phase == .active {
                         delegate.clearWatchFallbackHints()
-                        if store.ready {
+                        Task {
+                            // The pending cache may have been written while the scene
+                            // was inactive; the overlay must land before outputs are
+                            // republished.
+                            await store.refreshPendingPartnerEvents()
+                            guard store.ready else { return }
                             Task { await store.partnerEventNotifier.refreshAuthorization() }
                             store.scheduleRefresh()
                             store.perform { try store.refreshAccess() }
@@ -88,9 +96,18 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
             let runtime = CareActivityRuntime.shared
             Task { await PartnerPushIdentity.revokeIfRelayDisabled() }
             PartnerPushClient.shared?.startObserving(
-                activityChanged: { [weak store = runtime.store] in
-                    guard let store, store.ready else { return }
-                    store.publishOutputsNow()
+                activityChanged: { [weak runtime] in
+                    guard let store = runtime?.store, store.ready else { return }
+                    // A relay-started card is mirrored into the pending cache by
+                    // the coordinator run of the first publish. Flushing lets the
+                    // mirror land before the overlay read, so the second publish
+                    // includes the pending timer.
+                    Task {
+                        store.publishOutputsNow()
+                        await runtime?.flushActivities()
+                        await store.refreshPendingPartnerEvents()
+                        store.publishOutputsNow()
+                    }
                 },
                 dismissActivity: { [weak runtime] id in runtime?.dismissPartnerActivity(id: id) }
             )
@@ -141,6 +158,9 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
                 let notifier = CareActivityRuntime.shared.store.partnerEventNotifier
                 let duplicate = await PartnerPushDelivery.alreadyPresentedLocally(identifier)
                 let allowsKind = kind.map { notifier.kinds.contains($0) } ?? true
+                // The push arrives before its CloudKit import: surface the pending
+                // overlay without holding the presentation completion.
+                Task { await CareActivityRuntime.shared.store.refreshPendingPartnerEvents() }
                 completionHandler(notifier.enabled && allowsKind && !duplicate ? [.banner, .list, .sound] : [])
             }
             return
@@ -174,6 +194,8 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
             // iOS can update scene restoration as part of this completion.
             defer { completionHandler() }
             if let partnerRoute, action == UNNotificationDefaultActionIdentifier {
+                // The route needs the pending overlay before it can open the event.
+                await CareActivityRuntime.shared.store.refreshPendingPartnerEvents()
                 await CareActivityRuntime.shared.openPartnerEvent(partnerRoute)
                 return
             }

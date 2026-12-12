@@ -182,6 +182,9 @@ final class ProfileUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["Настройки"].waitUntilExists(timeout: 5))
         XCTAssertFalse(app.buttons["settings.child.open"].exists)
         XCTAssertFalse(app.textFields["baby-name"].exists)
+        // A local diary without iCloud keeps only the owner's profile row;
+        // the family/invite section stays hidden until iCloud is requested.
+        XCTAssertFalse(app.buttons["invite-family"].exists)
         let parent = app.buttons["family.member.owner"]
         XCTAssertTrue(parent.waitUntilExists(timeout: 5))
         parent.tap()
@@ -196,14 +199,32 @@ final class ProfileUITests: XCTestCase {
         XCTAssertTrue(parent.waitUntilExists(timeout: 5))
         XCTAssertTrue(parent.label.contains("Nikita"))
         XCTAssertTrue(parent.label.contains("Папа"))
+        // Requesting iCloud replaces the profile row with the full family section.
+        enableCloudSync(app)
+        XCTAssertTrue(app.buttons["invite-family"].waitUntilExists(timeout: 5))
+        XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "family.status").firstMatch
+            .waitUntilExists(timeout: 5))
         app.terminate()
         app.launchArguments = ["--ui-testing"]
         app.launch()
         XCTAssertTrue(app.buttons["settings.open"].waitUntilExists(timeout: 10))
         app.buttons["settings.open"].tap()
+        // The saved name and role persist across relaunch in local mode.
+        XCTAssertFalse(app.buttons["invite-family"].exists)
         XCTAssertTrue(parent.waitUntilExists(timeout: 5))
         XCTAssertTrue(parent.label.contains("Nikita"))
         XCTAssertTrue(parent.label.contains("Папа"))
+    }
+
+    private func enableCloudSync(_ app: XCUIApplication) {
+        let toggle = app.switches["cloud-toggle"]
+        reveal(toggle, in: app)
+        let control = toggle.switches.firstMatch
+        if control.exists {
+            control.tap()
+        } else {
+            toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
+        }
     }
 
     func testBirthMeasurementRequiresBirthdayAndCanBeEditedInHistory() {

@@ -507,6 +507,119 @@ final class AppStoreTests: XCTestCase {
         )
     }
 
+    // PR: a partner event pushed before its import overlays the projection without
+    // a mirrored row, and the import collapses the overlay into one row.
+    func testPendingPartnerEventOverlaysUntilImport() async throws {
+        let persistence = Persistence(inMemory: true)
+        let store = AppStore(persistence: persistence)
+        await store.load()
+        try store.createFirstDiary(name: "Малыш", birthDate: nil)
+        let babyID = try XCTUnwrap(store.selectedID)
+
+        let pending = CareEvent(babyID: babyID, kind: .sleep, start: Date().addingTimeInterval(-300))
+        store.pendingPartnerEventsLoader = { [pending] }
+        await store.refreshPendingPartnerEvents()
+        XCTAssertTrue(store.isPendingPartnerEvent(pending.id))
+        XCTAssertEqual(store.eventsByID[pending.id], pending)
+        XCTAssertEqual(store.active.map(\.id), [pending.id])
+        XCTAssertEqual(store.events.map(\.id), [pending.id])
+        XCTAssertTrue(try persistence.events(babyID: babyID).isEmpty)
+
+        // The CloudKit import writes the same id: one effective row replaces the overlay.
+        try persistence.saveEvent(pending)
+        try await store.refresh()
+        XCTAssertEqual(store.events.filter { $0.id == pending.id }.count, 1)
+        XCTAssertEqual(store.activeEvents[pending.id], pending)
+        XCTAssertFalse(store.isPendingPartnerEvent(pending.id))
+        XCTAssertEqual(try persistence.events(babyID: babyID).map(\.id), [pending.id])
+    }
+
+    // PR: a cold-launch Stop commits the remote end before the pending cache
+    // was read; the overlay still accepts the ended state without a loaded row.
+    func testPendingPartnerEndOverlaysWithoutLoadedPendingRow() async throws {
+        let persistence = Persistence(inMemory: true)
+        let store = AppStore(persistence: persistence)
+        store.pendingPartnerEventsLoader = { [] }
+        await store.load()
+        try store.createFirstDiary(name: "Малыш", birthDate: nil)
+        let babyID = try XCTUnwrap(store.selectedID)
+
+        var ended = CareEvent(babyID: babyID, kind: .sleep, start: Date().addingTimeInterval(-600))
+        ended.finish(at: Date())
+        store.applyPendingPartnerEnd(ended)
+
+        XCTAssertTrue(store.isPendingPartnerEvent(ended.id))
+        XCTAssertEqual(store.eventsByID[ended.id], ended)
+        XCTAssertTrue(store.active.isEmpty)
+        XCTAssertTrue(try persistence.events(babyID: babyID).isEmpty)
+    }
+
+    // PR: a pending-overlay read that started before a committed remote end is
+    // discarded, and a later stale snapshot cannot roll the end back either.
+    func testStalePendingOverlayReadKeepsCommittedEnd() async throws {
+        let persistence = Persistence(inMemory: true)
+        let store = AppStore(persistence: persistence)
+        store.pendingPartnerEventsLoader = { [] }
+        await store.load()
+        try store.createFirstDiary(name: "Малыш", birthDate: nil)
+        let babyID = try XCTUnwrap(store.selectedID)
+
+        let start = Date().addingTimeInterval(-300)
+        let pending = CareEvent(babyID: babyID, kind: .sleep, start: start, createdAt: start, modifiedAt: start)
+        var ended = pending
+        ended.finish(at: start.addingTimeInterval(120))
+
+        // The gated read parks inside the loader while the test commits the end.
+        let readStarted = AsyncStream<Void>.makeStream()
+        let readRelease = AsyncStream<Void>.makeStream()
+        store.pendingPartnerEventsLoader = { [pending] in
+            readStarted.continuation.yield()
+            var release = readRelease.stream.makeAsyncIterator()
+            _ = await release.next()
+            return [pending]
+        }
+
+        let refresh = Task { await store.refreshPendingPartnerEvents() }
+        var started = readStarted.stream.makeAsyncIterator()
+        _ = await started.next()
+        store.applyPendingPartnerEnd(ended)
+        readRelease.continuation.yield()
+        await refresh.value
+
+        XCTAssertEqual(store.eventsByID[ended.id], ended)
+        XCTAssertTrue(store.isPendingPartnerEvent(ended.id))
+        XCTAssertTrue(store.active.isEmpty)
+
+        // The next read carries the stale active start again: the revision
+        // merge keeps the committed end.
+        store.pendingPartnerEventsLoader = { [pending] }
+        await store.refreshPendingPartnerEvents()
+        XCTAssertEqual(store.eventsByID[ended.id], ended)
+        XCTAssertTrue(store.isPendingPartnerEvent(ended.id))
+        XCTAssertTrue(store.active.isEmpty)
+    }
+
+    // PR: a pending partner timer rejects a local start of the same kind without
+    // persisting an event.
+    func testPendingPartnerTimerRejectsLocalStart() async throws {
+        let persistence = Persistence(inMemory: true)
+        let store = AppStore(persistence: persistence)
+        await store.load()
+        try store.createFirstDiary(name: "Малыш", birthDate: nil)
+        let babyID = try XCTUnwrap(store.selectedID)
+
+        let pending = CareEvent(babyID: babyID, kind: .sleep, start: Date().addingTimeInterval(-120))
+        store.pendingPartnerEventsLoader = { [pending] }
+        await store.start(.sleep)
+        XCTAssertEqual(store.errorMessage, "Этот таймер уже запущен. Завершите его на карточке выше.")
+        XCTAssertEqual(store.active.map(\.id), [pending.id])
+        XCTAssertTrue(store.hasPendingPartnerTimer(babyID: babyID, kind: .sleep))
+        XCTAssertFalse(store.hasPendingPartnerTimer(babyID: babyID, kind: .breast))
+        XCTAssertFalse(store.hasPendingPartnerTimer(babyID: babyID, kind: .sleep,
+                                                    now: pending.start.addingTimeInterval(24 * 60 * 60 + 1)))
+        XCTAssertTrue(try persistence.events(babyID: babyID).isEmpty)
+    }
+
     // H: Large deltas preserve sorted indexes; a subsequent small date edit
     // deletes the old section and moves the event without replacing the projection.
     func testBulkEventsAndIncrementalDayMove() async throws {

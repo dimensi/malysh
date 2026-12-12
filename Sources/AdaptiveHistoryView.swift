@@ -32,16 +32,18 @@ struct AdaptiveHistoryView: View {
             } detail: {
                 ZStack {
                     if let selectedEvent {
+                        let isPending = store.isPendingPartnerEvent(selectedEvent.id)
                         DiaryEventDetail(
                             store: store,
                             event: selectedEvent,
                             edit: edit,
-                            onDelete: {
+                            onDelete: isPending ? nil : {
                                 store.perform { try store.delete(selectedEvent) }
                                 if store.selectedEvent(id: selectedEvent.id) == nil {
                                     selectedEventID = nil
                                 }
-                            }
+                            },
+                            isPending: isPending
                         )
                         .id(selectedEvent.id)
                         .transition(detailTransition)
@@ -123,8 +125,11 @@ struct AdaptiveHistoryView: View {
         .accessibilityHint(isExpanded ? "Показывает подробности справа" : "Открыть запись")
         .id(event.id)
         .swipeActions {
-            Button("Удалить", role: .destructive) { store.perform { try store.delete(event) } }
-                .tint(AppDesign.Palette.error)
+            // A pending partner row has no local row to delete.
+            if !store.isPendingPartnerEvent(event.id) {
+                Button("Удалить", role: .destructive) { store.perform { try store.delete(event) } }
+                    .tint(AppDesign.Palette.error)
+            }
         }
     }
 

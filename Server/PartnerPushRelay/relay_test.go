@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -212,6 +213,7 @@ func TestTimerDeliveryOrdersAndCatchup(t *testing.T) {
 	attributes := aps["attributes"].(map[string]any)
 	if start.pushType != "liveactivity" || start.token != f.guest.PushToStartToken ||
 		aps["event"] != "start" || aps["input-push-token"] != 1 || content["side"] != "right" ||
+		content["pending"] != true ||
 		content["start"] != float64(update.Start)/1000-978307200 || attributes["babyID"] != guestDiary ||
 		attributes["partnerPush"] != true || start.collapse != collapseKey(eventID, "start") || aps["alert"].(map[string]string)["sound"] != "" {
 		t.Fatalf("start has incorrect latest state or routing: %v", start.payload)
@@ -243,6 +245,9 @@ func TestTimerDeliveryOrdersAndCatchup(t *testing.T) {
 	if got := aps["dismissal-date"]; got != f.now.Add(30*time.Second).Unix() {
 		t.Fatalf("on-time end dismissal date: %v", got)
 	}
+	if state := aps["content-state"].(map[string]any); state["pending"] != nil {
+		t.Fatalf("end content-state carries pending: %v", state)
+	}
 
 	f.now = f.now.Add(2 * time.Minute) // Delayed token arrives after the alert freshness window.
 	wrong := late
@@ -257,6 +262,7 @@ func TestTimerDeliveryOrdersAndCatchup(t *testing.T) {
 	aps = end.payload["aps"].(map[string]any)
 	if end.token != late.PushToken || aps["event"] != "end" || aps["timestamp"].(int64) <= start.payload["aps"].(map[string]any)["timestamp"].(int64) ||
 		aps["content-state"].(map[string]any)["end"] != float64(*ended.End)/1000-978307200 ||
+		aps["content-state"].(map[string]any)["pending"] != nil ||
 		aps["dismissal-date"].(int64) >= f.now.Unix() {
 		t.Fatalf("late token did not receive final state: %v", end.payload)
 	}
@@ -476,6 +482,73 @@ func TestInactiveRegistrationCannotPublish(t *testing.T) {
 	}
 }
 
+func TestEventDetailsValidation(t *testing.T) {
+	// Old clients send no detail fields, so absent values stay valid; a
+	// provided value must belong to the event's kind and its domain, and
+	// non-timer events carry no end.
+	now := time.Unix(1800000000, 0).UTC()
+	occurred := now.UnixMilli()
+	end := occurred
+	latest := now.Add(2 * time.Minute).UnixMilli()
+	cases := []struct {
+		name          string
+		kind          string
+		end           *int64
+		bottleType    string
+		volumeML      int
+		diaperType    string
+		leftSeconds   float64
+		rightSeconds  float64
+		sideStartedAt int64
+		want          bool
+	}{
+		{"bottle without details", "bottle", nil, "", 0, "", 0, 0, 0, true},
+		{"bottle with details", "bottle", nil, "formula", 120, "", 0, 0, 0, true},
+		{"bottle type without volume", "bottle", nil, "expressed", 0, "", 0, 0, 0, true},
+		{"bottle volume minimum", "bottle", nil, "formula", 1, "", 0, 0, 0, true},
+		{"bottle volume maximum", "bottle", nil, "formula", 2000, "", 0, 0, 0, true},
+		{"bottle volume above maximum", "bottle", nil, "formula", 2001, "", 0, 0, 0, false},
+		{"bottle negative volume", "bottle", nil, "formula", -5, "", 0, 0, 0, false},
+		{"bottle invalid type", "bottle", nil, "water", 120, "", 0, 0, 0, false},
+		{"bottle with diaper type", "bottle", nil, "", 0, "wet", 0, 0, 0, false},
+		{"bottle with end", "bottle", &end, "", 0, "", 0, 0, 0, false},
+		{"diaper without details", "diaper", nil, "", 0, "", 0, 0, 0, true},
+		{"diaper with mixed type", "diaper", nil, "", 0, "mixed", 0, 0, 0, true},
+		{"diaper invalid type", "diaper", nil, "", 0, "soiled", 0, 0, 0, false},
+		{"diaper with bottle fields", "diaper", nil, "formula", 120, "", 0, 0, 0, false},
+		{"diaper with end", "diaper", &end, "", 0, "", 0, 0, 0, false},
+		{"diaper with side start", "diaper", nil, "", 0, "", 0, 0, occurred, false},
+		{"sleep without details", "sleep", nil, "", 0, "", 0, 0, 0, true},
+		{"sleep with end", "sleep", &end, "", 0, "", 0, 0, 0, true},
+		{"sleep with bottle fields", "sleep", nil, "formula", 120, "", 0, 0, 0, false},
+		{"sleep with diaper type", "sleep", nil, "", 0, "wet", 0, 0, 0, false},
+		{"sleep with durations", "sleep", nil, "", 0, "", 300, 0, 0, false},
+		{"sleep with side start", "sleep", nil, "", 0, "", 0, 0, occurred, false},
+		{"breast with durations", "breast", nil, "", 0, "", 300.5, 120, 0, true},
+		{"breast with end and durations", "breast", &end, "", 0, "", 300, 120, 0, true},
+		{"breast with side start", "breast", nil, "", 0, "", 0, 0, occurred, true},
+		{"breast with side start at start", "breast", nil, "", 0, "", 0, 0, occurred - 1000, true},
+		{"breast with side start before start", "breast", nil, "", 0, "", 0, 0, occurred - 1001, false},
+		{"breast with side start after tolerance", "breast", nil, "", 0, "", 0, 0, latest + 1, false},
+		{"breast negative duration", "breast", nil, "", 0, "", -1, 0, 0, false},
+		{"breast NaN duration", "breast", nil, "", 0, "", math.NaN(), 0, 0, false},
+		{"breast infinite duration", "breast", nil, "", 0, "", 0, math.Inf(-1), 0, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			event := eventInput{
+				EventID: eventID, MutationID: createID, Transition: "created", Kind: tc.kind,
+				OccurredAt: occurred, Start: occurred - 1000, End: tc.end,
+				BottleType: tc.bottleType, VolumeML: tc.volumeML, DiaperType: tc.diaperType,
+				LeftSeconds: tc.leftSeconds, RightSeconds: tc.rightSeconds, SideStartedAt: tc.sideStartedAt,
+			}
+			if got := event.valid(now); got != tc.want {
+				t.Fatalf("valid() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestFinishedCardsDoNotConsumeActiveIndexCapacity(t *testing.T) {
 	now := time.Now().UTC()
 	store := &memoryStore{rows: make(memoryRows)}
@@ -591,7 +664,8 @@ func TestAccessChangesDismissExistingCardsWithoutSendingDiaryData(t *testing.T) 
 				state := aps["content-state"].(map[string]any)
 				if message.token != token.PushToken || aps["event"] != "end" || aps["alert"] != nil ||
 					aps["dismissal-date"].(int64) >= f.now.Unix() || state["start"] != 0 || state["babyName"] != "" ||
-					state["side"] != nil || state["end"] != nil || state["modifiedAt"] != nil || state["removed"] != true {
+					state["side"] != nil || state["end"] != nil || state["modifiedAt"] != nil || state["pending"] != nil ||
+					state["removed"] != true {
 					t.Fatalf("dismissal disclosed state or targeted the wrong activity: %v", message.payload)
 				}
 			}
@@ -860,6 +934,9 @@ func TestActivityReportRevisionsFenceRotationAndTerminal(t *testing.T) {
 	post(t, f.server, "/v1/events", update, 1, 204)
 	if got := f.push.messages[len(f.push.messages)-1].token; got != current.PushToken {
 		t.Fatal("older activity report overwrote the current token")
+	}
+	if state := f.push.messages[len(f.push.messages)-1].payload["aps"].(map[string]any)["content-state"].(map[string]any); state["pending"] != true {
+		t.Fatalf("update content-state is not pending: %v", state)
 	}
 	conflict := current
 	conflict.PushToken = old.PushToken

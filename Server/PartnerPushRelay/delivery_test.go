@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"testing"
 	"time"
 )
@@ -12,7 +13,9 @@ import (
 
 func TestTimerStartSendsSingleLiveActivityPush(t *testing.T) {
 	f := newFixture(t, true)
-	post(t, f.server, "/v1/events", f.event("breast", "created", createID, 0), 1, 204)
+	created := f.event("breast", "created", createID, 0)
+	created.SideStartedAt = created.Start
+	post(t, f.server, "/v1/events", created, 1, 204)
 	if got := len(f.push.messages); got != 1 {
 		t.Fatalf("timer start submitted %d pushes, want one activity start", got)
 	}
@@ -22,6 +25,12 @@ func TestTimerStartSendsSingleLiveActivityPush(t *testing.T) {
 	if start.pushType != "liveactivity" || start.token != f.guest.PushToStartToken ||
 		aps["event"] != "start" || alert["body"] != "Кормление грудью началось" || alert["sound"] != "" {
 		t.Fatalf("timer start was not the single visible live activity: %v", start.payload)
+	}
+	// The card carries the current side's start so the mirrored pending row
+	// keeps running durations before the CloudKit import.
+	state := aps["content-state"].(map[string]any)
+	if got, want := state["sideStartedAt"], float64(created.Start)/1000-978307200; got != want {
+		t.Fatalf("timer start content-state sideStartedAt = %v, want %v", got, want)
 	}
 }
 
@@ -78,6 +87,7 @@ func TestTimerEndUpdatesLiveActivityOnly(t *testing.T) {
 	f.now = f.now.Add(time.Second)
 	ended := f.event("breast", "ended", endID, 0)
 	ended.End = &ended.OccurredAt
+	ended.LeftSeconds, ended.RightSeconds = 60.5, 120
 	post(t, f.server, "/v1/events", ended, 1, 204)
 	post(t, f.server, "/v1/events", ended, 1, 204)
 	if got := len(f.push.messages); got != 2 {
@@ -88,6 +98,12 @@ func TestTimerEndUpdatesLiveActivityOnly(t *testing.T) {
 	if end.pushType != "liveactivity" || end.token != token.PushToken ||
 		aps["event"] != "end" || aps["alert"] != nil {
 		t.Fatalf("timer end did not update the live activity: %v", end.payload)
+	}
+	// The finished card carries the accumulated durations, a finished timer
+	// has no current side start.
+	state := aps["content-state"].(map[string]any)
+	if state["leftSeconds"] != 60.5 || state["rightSeconds"] != 120.0 || state["sideStartedAt"] != nil {
+		t.Fatalf("timer end content-state lost the breast durations: %v", state)
 	}
 }
 
@@ -235,5 +251,102 @@ func TestNonTimerKindsKeepCreatedAlert(t *testing.T) {
 				t.Fatalf("kind %s did not keep its alert notification: %v", tc.kind, push.payload)
 			}
 		})
+	}
+}
+
+// The alert push carries the event itself, so the recipient can insert the
+// record before CloudKit imports it. Comparing the marshaled object keeps
+// the exact wire shape, including the omission of absent keys.
+func TestAlertPayloadCarriesPartnerEvent(t *testing.T) {
+	f := newFixture(t, true)
+	register := f.guest
+	register.Revision++
+	register.Kinds = []string{"sleep", "breast", "bottle", "diaper"}
+	post(t, f.server, "/v1/devices", register, 2, 204)
+
+	bottle := f.event("bottle", "created", createID, 0)
+	bottle.EventID = "30000000-0000-4000-8000-000000000021"
+	bottle.ActorRole, bottle.BottleType, bottle.VolumeML = "mother", "expressed", 90
+	post(t, f.server, "/v1/events", bottle, 1, 204)
+	if got := len(f.push.messages); got != 1 {
+		t.Fatalf("bottle submitted %d pushes, want one alert", got)
+	}
+	assertPartnerEvent(t, f.push.messages[0], map[string]any{
+		"eventID": bottle.EventID, "diaryID": guestDiary, "kind": "bottle",
+		"start": bottle.Start, "occurredAt": bottle.OccurredAt,
+		"actorRole": "mother", "bottleType": "expressed", "volumeML": 90,
+	})
+
+	diaper := f.event("diaper", "created", updateID, 0)
+	diaper.EventID = "30000000-0000-4000-8000-000000000022"
+	diaper.DiaperType = "dirty"
+	post(t, f.server, "/v1/events", diaper, 1, 204)
+	if got := len(f.push.messages); got != 2 {
+		t.Fatalf("diaper submitted %d pushes, want one more alert", got)
+	}
+	assertPartnerEvent(t, f.push.messages[1], map[string]any{
+		"eventID": diaper.EventID, "diaryID": guestDiary, "kind": "diaper",
+		"start": diaper.Start, "occurredAt": diaper.OccurredAt, "diaperType": "dirty",
+	})
+
+	// A timer start keeps its fields when no Live Activity is available.
+	suppressed := register
+	suppressed.Revision++
+	suppressed.SuppressActivities = true
+	post(t, f.server, "/v1/devices", suppressed, 2, 204)
+	sleep := f.event("sleep", "created", endID, 0)
+	sleep.EventID = "30000000-0000-4000-8000-000000000023"
+	post(t, f.server, "/v1/events", sleep, 1, 204)
+	if got := len(f.push.messages); got != 3 {
+		t.Fatalf("sleep start submitted %d pushes, want one fallback alert", got)
+	}
+	assertPartnerEvent(t, f.push.messages[2], map[string]any{
+		"eventID": sleep.EventID, "diaryID": guestDiary, "kind": "sleep",
+		"start": sleep.Start, "occurredAt": sleep.OccurredAt,
+	})
+
+	f.now = f.now.Add(time.Second)
+	ended := f.event("sleep", "ended", "30000000-0000-4000-8000-000000000024", 0)
+	ended.EventID = sleep.EventID
+	ended.End = &ended.OccurredAt
+	post(t, f.server, "/v1/events", ended, 1, 204)
+	if got := len(f.push.messages); got != 4 {
+		t.Fatalf("sleep end submitted %d pushes, want one ended alert", got)
+	}
+	assertPartnerEvent(t, f.push.messages[3], map[string]any{
+		"eventID": ended.EventID, "diaryID": guestDiary, "kind": "sleep",
+		"start": ended.Start, "end": *ended.End, "occurredAt": ended.OccurredAt,
+	})
+
+	// A finished breast carries its accumulated per-side durations so the
+	// recipient's pending row shows them before the CloudKit import.
+	f.now = f.now.Add(time.Second)
+	fed := f.event("breast", "ended", "30000000-0000-4000-8000-000000000025", 0)
+	fed.EventID = "30000000-0000-4000-8000-000000000026"
+	fed.End = &fed.OccurredAt
+	fed.LeftSeconds, fed.RightSeconds = 420.5, 90
+	post(t, f.server, "/v1/events", fed, 1, 204)
+	if got := len(f.push.messages); got != 5 {
+		t.Fatalf("breast end submitted %d pushes, want one ended alert", got)
+	}
+	assertPartnerEvent(t, f.push.messages[4], map[string]any{
+		"eventID": fed.EventID, "diaryID": guestDiary, "kind": "breast",
+		"start": fed.Start, "end": *fed.End, "occurredAt": fed.OccurredAt,
+		"leftSeconds": 420.5, "rightSeconds": 90,
+	})
+}
+
+func assertPartnerEvent(t *testing.T, push notification, want map[string]any) {
+	t.Helper()
+	encoded, err := json.Marshal(push.payload["partnerEvent"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	expected, err := json.Marshal(want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(encoded) != string(expected) {
+		t.Fatalf("partnerEvent = %s, want %s", encoded, expected)
 	}
 }

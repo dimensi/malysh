@@ -36,6 +36,69 @@ enum PartnerPushDelivery {
                        kind: userInfo["partnerEventKind"] as? String)
     }
 
+    /// A partner timer recorded before its CloudKit import, so a local start of the
+    /// same kind can be rejected. Shared with the notification service extension,
+    /// which does not compile `EventKind`: kinds are plain strings here.
+    struct PartnerTimerMarker: Codable {
+        let diaryID: UUID
+        let eventID: UUID
+        let kind: String
+        let createdAt: Date
+    }
+
+    /// An unseen end keeps the marker only this long; the guard itself stays advisory.
+    static let partnerTimerLifetime: TimeInterval = 24 * 60 * 60
+
+    private static var timersDirectory: URL? {
+        FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: AppConfiguration.appGroup)?
+            .appendingPathComponent("PartnerTimers", isDirectory: true)
+    }
+
+    static func rememberPartnerTimer(diaryID: UUID, eventID: UUID, kind: String) {
+        guard let directory = timersDirectory else { return }
+        let url = directory.appendingPathComponent("partner.\(eventID.uuidString)")
+        if let saved = try? JSONDecoder().decode(PartnerTimerMarker.self, from: Data(contentsOf: url)),
+           saved.diaryID == diaryID, saved.kind == kind,
+           Date().timeIntervalSince(saved.createdAt) < partnerTimerLifetime
+        {
+            return
+        }
+        do {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
+                                                    attributes: [.protectionKey: FileProtectionType
+                                                        .completeUntilFirstUserAuthentication])
+            try JSONEncoder().encode(PartnerTimerMarker(diaryID: diaryID, eventID: eventID, kind: kind,
+                                                        createdAt: Date()))
+                .write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        } catch {
+            // A missing marker only weakens duplicate protection for this timer.
+        }
+    }
+
+    static func forgetPartnerTimer(eventID: UUID) {
+        guard let directory = timersDirectory else { return }
+        try? FileManager.default.removeItem(at: directory.appendingPathComponent("partner.\(eventID.uuidString)"))
+    }
+
+    static func hasActivePartnerTimer(diaryID: UUID, kind: String) -> Bool {
+        guard let directory = timersDirectory,
+              let markers = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+        else { return false }
+        let cutoff = Date().addingTimeInterval(-partnerTimerLifetime)
+        var active = false
+        for marker in markers {
+            guard let saved = try? JSONDecoder().decode(PartnerTimerMarker.self, from: Data(contentsOf: marker)),
+                  saved.diaryID == diaryID, saved.kind == kind
+            else { continue }
+            if saved.createdAt < cutoff {
+                try? FileManager.default.removeItem(at: marker)
+            } else {
+                active = true
+            }
+        }
+        return active
+    }
+
     private static var directory: URL? {
         FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: AppConfiguration.appGroup)?
             .appendingPathComponent("PartnerPushDelivery", isDirectory: true)
@@ -89,7 +152,10 @@ enum PartnerPushDelivery {
               let markers = try? FileManager.default.contentsOfDirectory(
                   at: directory, includingPropertiesForKeys: [.contentModificationDateKey]
               ) else { return }
-        let cutoff = Date().addingTimeInterval(-172_800)
+        // Delivery markers outlive the 48-hour fallback window: a CloudKit
+        // import delayed past two days must not re-present an already-alerted
+        // push as a duplicate local notification.
+        let cutoff = Date().addingTimeInterval(-14 * 24 * 60 * 60)
         for marker in markers {
             if let date = try? marker.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
                date < cutoff

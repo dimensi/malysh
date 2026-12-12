@@ -202,79 +202,95 @@ struct SettingsView: View {
         }
     }
 
+    @ViewBuilder
     private var familySection: some View {
-        Section {
-            VStack(alignment: .leading, spacing: 8) {
-                Label(
-                    store.isSharedDiary ? "Общий дневник" : "Дневник на этом iPhone",
-                    systemImage: store.isSharedDiary ? "person.2.fill" : "iphone"
-                )
-                .font(.headline)
-                .accessibilityIdentifier("family.status")
-                Text(store.isSharedDiary
-                    ? "Записи этого малыша доступны участникам семьи и синхронизируются через iCloud."
-                    : "Пригласите второго родителя, чтобы вместе вести дневник малыша.")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            if let baby = store.baby, let members = store.family?.members ?? store.localParent.map({ [$0] }) {
-                ForEach(members) { member in
-                    if member.canEdit {
-                        NavigationLink {
-                            FamilyProfileEditor(store: store, baby: baby, member: member)
-                        } label: {
-                            familyMemberLabel(member)
-                        }
-                        .accessibilityIdentifier("family.member.\(member.id)")
-                    } else {
-                        familyMemberLabel(member)
-                            .accessibilityIdentifier("family.member.\(member.id)")
-                    }
-                }
-            } else if store.isSharedDiary {
-                Label("Синхронизируем список участников", systemImage: "arrow.triangle.2.circlepath")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("family.loading")
-            }
-            Button {
-                Task { await store.invite() }
-            } label: {
-                HStack {
+        // Without iCloud, a shared diary or a family snapshot the invite UI is
+        // meaningless; only the owner's own profile row stays reachable.
+        if cloudEnabled || store.isSharedDiary || store.family != nil {
+            Section {
+                VStack(alignment: .leading, spacing: 8) {
                     Label(
-                        store.family != nil ? "Управлять доступом" : "Пригласить второго родителя",
-                        systemImage: store.family != nil ? "person.2.badge.gearshape" : "person.badge.plus"
+                        store.isSharedDiary ? "Общий дневник" : "Дневник на этом iPhone",
+                        systemImage: store.isSharedDiary ? "person.2.fill" : "iphone"
                     )
-                    .fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 8)
-                    if store.cloudBusy {
-                        ProgressView()
+                    .font(.headline)
+                    .accessibilityIdentifier("family.status")
+                    Text(store.isSharedDiary
+                        ? "Записи этого малыша доступны участникам семьи и синхронизируются через iCloud."
+                        : "Пригласите второго родителя, чтобы вместе вести дневник малыша.")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if let baby = store.baby, let members = store.family?.members ?? store.localParent.map({ [$0] }) {
+                    ForEach(members) { member in
+                        if member.canEdit {
+                            NavigationLink {
+                                FamilyProfileEditor(store: store, baby: baby, member: member)
+                            } label: {
+                                familyMemberLabel(member)
+                            }
+                            .accessibilityIdentifier("family.member.\(member.id)")
+                        } else {
+                            familyMemberLabel(member)
+                                .accessibilityIdentifier("family.member.\(member.id)")
+                        }
                     }
+                } else if store.isSharedDiary {
+                    Label("Синхронизируем список участников", systemImage: "arrow.triangle.2.circlepath")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("family.loading")
                 }
-                .frame(minHeight: AppDesign.Metrics.minimumTouch)
-            }
-            .disabled(!store.cloudSharingReady || !cloudEnabled || !store.canChangeCloudMode || store.baby == nil)
-            .accessibilityIdentifier("invite-family")
-            if !store.redundantBabies.isEmpty {
-                Button("Удалить лишний «Малыш»", role: .destructive) {
-                    redundantEventCount = store.redundantEventCount
-                    cleanupError = nil
-                    confirmsCleanup = true
+                Button {
+                    Task { await store.invite() }
+                } label: {
+                    HStack {
+                        Label(
+                            store.family != nil ? "Управлять доступом" : "Пригласить второго родителя",
+                            systemImage: store.family != nil ? "person.2.badge.gearshape" : "person.badge.plus"
+                        )
+                        .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 8)
+                        if store.cloudBusy {
+                            ProgressView()
+                        }
+                    }
+                    .frame(minHeight: AppDesign.Metrics.minimumTouch)
                 }
-                .frame(minHeight: AppDesign.Metrics.minimumTouch)
-                .accessibilityIdentifier("family.cleanup")
+                .disabled(!store.cloudSharingReady || !cloudEnabled || !store.canChangeCloudMode || store.baby == nil)
+                .accessibilityIdentifier("invite-family")
+                if !store.redundantBabies.isEmpty {
+                    Button("Удалить лишний «Малыш»", role: .destructive) {
+                        redundantEventCount = store.redundantEventCount
+                        cleanupError = nil
+                        confirmsCleanup = true
+                    }
+                    .frame(minHeight: AppDesign.Metrics.minimumTouch)
+                    .accessibilityIdentifier("family.cleanup")
+                }
+                if let cleanupError {
+                    Text(cleanupError).foregroundStyle(AppDesign.Palette.error)
+                }
+            } header: {
+                Text("Семья")
+            } footer: {
+                Text(
+                    "Для общего дневника нужен iCloud у обоих родителей. Приглашение даёт доступ только к выбранному профилю малыша."
+                )
             }
-            if let cleanupError {
-                Text(cleanupError).foregroundStyle(AppDesign.Palette.error)
+        } else if let baby = store.baby, let owner = store.localParent {
+            Section {
+                NavigationLink {
+                    FamilyProfileEditor(store: store, baby: baby, member: owner)
+                } label: {
+                    familyMemberLabel(owner)
+                }
+                .accessibilityIdentifier("family.member.owner")
+            } header: {
+                Text("Профиль")
             }
-        } header: {
-            Text("Семья")
-        } footer: {
-            Text(
-                "Для общего дневника нужен iCloud у обоих родителей. Приглашение даёт доступ только к выбранному профилю малыша."
-            )
         }
     }
 

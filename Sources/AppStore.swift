@@ -41,6 +41,10 @@ final class AppStore {
     @ObservationIgnored private var widgetSnapshotRefreshPending = false
     @ObservationIgnored var watchSnapshotDidChange: (() -> Void)?
     @ObservationIgnored var activeTimersDidChange: ((Set<UUID>) -> Void)?
+    /// Blocks starting a timer kind that a partner runs before its CloudKit import.
+    @ObservationIgnored var activePartnerTimer: ((UUID, EventKind) -> Bool)?
+    /// Test hook: replaces the app-group pending cache read in `refreshPendingPartnerEvents`.
+    @ObservationIgnored var pendingPartnerEventsLoader: (() async -> [CareEvent])?
     var allowsActivityStart: () -> Bool = { false }
     private var loading = false
     var babies: [Baby] = []
@@ -59,6 +63,20 @@ final class AppStore {
     private(set) var daySections: [Date: [CareEvent]] = [:]
     @ObservationIgnored private var eventsByBaby: [UUID: [CareEvent]] = [:]
     @ObservationIgnored private var eventOrigins: [UUID: DiaryRecord.EventOrigin] = [:]
+    /// Canonical rows delivered by the mirrored store, before the pending overlay
+    /// chooses the effective projection row for an id.
+    @ObservationIgnored private var canonicalEventsByID: [UUID: CareEvent] = [:]
+    /// Partner events delivered by push before their CloudKit import.
+    @ObservationIgnored private var pendingPartnerEventsByID: [UUID: CareEvent] = [:]
+    /// Ids whose effective projection row currently comes from the pending overlay.
+    @ObservationIgnored private var overlaidPendingEventIDs: Set<UUID> = []
+    /// Monotonic id of the last started pending-overlay cache read.
+    @ObservationIgnored private var pendingOverlayReadSeq = 0
+    /// The read id whose snapshot was last applied to the overlay.
+    @ObservationIgnored private var appliedPendingOverlayReadSeq = 0
+    /// Bumped by every in-memory overlay mutation a stale read must not lose.
+    @ObservationIgnored private var pendingOverlayMutationSeq = 0
+    private(set) var pendingPartnerEventIDs: Set<UUID> = []
     @ObservationIgnored private var measurementsByID: [UUID: ChildMeasurement] = [:]
     @ObservationIgnored private var photosByID: [UUID: BabyPhoto] = [:]
     @ObservationIgnored private var sharedDiaryIDs: Set<UUID> = []
@@ -72,7 +90,7 @@ final class AppStore {
     @ObservationIgnored private var allStoresDirty = false
     @ObservationIgnored private var importAccessDirty = false
     @ObservationIgnored private var outputCoordinator = DiaryOutputCoordinator()
-    @ObservationIgnored private var pendingPartnerEvents: [PartnerEventChange] = []
+    @ObservationIgnored private var pendingPartnerNotifications: [PartnerEventChange] = []
     @ObservationIgnored private var localWriteKeys: Set<DiaryRecord.Key> = []
     @ObservationIgnored private var pendingWidgetInput: (baby: Baby?, events: [CareEvent])?
     @ObservationIgnored private var widgetSnapshotTask: Task<Void, Never>?
@@ -532,6 +550,7 @@ final class AppStore {
             if PartnerPushConfiguration.current != nil {
                 Task { await partnerEventNotifier.refreshAuthorization() }
             }
+            await refreshPendingPartnerEvents()
             publishOutputsNow()
             scheduleEventScalarBackfill()
             scheduleRefresh()
@@ -736,9 +755,10 @@ final class AppStore {
         claimPartnerDiaries(in: result)
         let partnerCandidates = partnerEventCandidates(in: result)
         if result.replacesProjection {
-            pendingPartnerEvents.removeAll()
+            pendingPartnerNotifications.removeAll()
             babies = []
             eventsByID = [:]
+            canonicalEventsByID = [:]
             activeEvents = [:]
             eventsByBaby = [:]
             eventOrigins = [:]
@@ -759,7 +779,7 @@ final class AppStore {
                 affectedDiaries.insert(event.babyID)
             }
         }
-        let changed = reduce(upserts, removing: result.removals, bulk: bulk)
+        var changedEntities = reduce(upserts, removing: result.removals, bulk: bulk)
         if bulk {
             let grouped = Dictionary(grouping: eventsByID.values.filter { affectedDiaries.contains($0.babyID) },
                                      by: \.babyID)
@@ -770,9 +790,12 @@ final class AppStore {
                 projectSelectedEvents()
             }
         }
-        pendingPartnerEvents += partnerEventChanges(partnerCandidates)
+        // The overlay survives a projection replacement in the same application:
+        // no intermediate publish without pending rows.
+        changedEntities.formUnion(reconcilePendingPartnerEvents())
+        pendingPartnerNotifications += partnerEventChanges(partnerCandidates)
             .filter(partnerEventNotifier.isAfterBaseline)
-        finishApplying(changed, replacing: result.replacesProjection, bulk: bulk)
+        finishApplying(changedEntities, replacing: result.replacesProjection, bulk: bulk)
         Self.diaryLog.debug("Applied diary revision \(result.revision), rows \(upserts.count + result.removals.count)")
         scheduleEventScalarBackfillAfterApply(result)
     }
@@ -853,8 +876,10 @@ final class AppStore {
         guard partnerEventNotifier.enabled else { return [] }
         return result.partnerEventCandidates.compactMap { record in
             guard case let .event(event, origin) = record else { return nil }
+            // The canonical previous keeps a pending overlay from turning an
+            // import into a false transition.
             return PartnerEventCandidate(event: event, origin: origin ?? eventOrigins[event.id],
-                                         previous: eventsByID[event.id])
+                                         previous: canonicalEventsByID[event.id])
         }
     }
 
@@ -898,6 +923,14 @@ final class AppStore {
         case "MeasurementRecord": return measurementsByID.removeValue(forKey: key.id) != nil
         case "PhotoRecord": return photosByID.removeValue(forKey: key.id) != nil
         case "EventRecord":
+            let canonical = canonicalEventsByID.removeValue(forKey: key.id)
+            // Only a canonical deletion retires the partner timer marker and
+            // tombstones the pending cache; a removed pending overlay is not
+            // a deletion and must stay cacheable.
+            if canonical != nil {
+                PartnerPushDelivery.forgetPartnerTimer(eventID: key.id)
+                PartnerPendingEventStore.confirmDeleted(eventID: key.id)
+            }
             guard let old = eventsByID[key.id] else { return false }
             updateEvent(nil, origin: nil, replacing: old, bulk: bulk)
             return true
@@ -925,6 +958,12 @@ final class AppStore {
             photosByID[value.id] = value
         case let .event(event, origin):
             let old = eventsByID[event.id]
+            canonicalEventsByID[event.id] = event
+            // A canonical end retires the partner timer marker even when the
+            // alert push that recorded it was the only trace of the event.
+            if event.end != nil {
+                PartnerPushDelivery.forgetPartnerTimer(eventID: event.id)
+            }
             guard old != event || eventOrigins[event.id] != origin else { return false }
             updateEvent(event, origin: origin, replacing: old, bulk: bulk)
         }
@@ -977,6 +1016,153 @@ final class AppStore {
             readFailure = "Запись сохранена, но не удалось обновить дневник: \(error.localizedDescription)"
             scheduleRefresh()
         }
+    }
+
+    /// Overlays partner events delivered by push before their CloudKit import:
+    /// the app-group cache is the input, the projection is the output, and the
+    /// mirrored Core Data store is never written. The loader replaces the cache
+    /// read for tests. A read is applied only when no in-memory overlay
+    /// mutation committed meanwhile and no newer read was applied first, so an
+    /// overlapping refresh cannot roll a committed end back with a stale
+    /// snapshot.
+    func refreshPendingPartnerEvents() async {
+        guard persistence.isLoaded, !diaryRemovalInProgress, !cloudSwitchInProgress else { return }
+        pendingOverlayReadSeq += 1
+        let readSeq = pendingOverlayReadSeq
+        let mutationSeq = pendingOverlayMutationSeq
+        let generation = persistence.generation
+        let loaded = if let pendingPartnerEventsLoader {
+            await pendingPartnerEventsLoader()
+        } else {
+            // The cache is file I/O; the main actor only applies the result.
+            await Task.detached(priority: .utility) {
+                PartnerPendingEventStore.all().compactMap { $0.careEvent() }
+            }.value
+        }
+        guard generation == persistence.generation, persistence.isLoaded,
+              !diaryRemovalInProgress, !cloudSwitchInProgress,
+              mutationSeq == pendingOverlayMutationSeq, readSeq > appliedPendingOverlayReadSeq
+        else { return }
+        appliedPendingOverlayReadSeq = readSeq
+        let diaries = Set(visibleBabies.map(\.id)).subtracting(revokedDiaryIDs)
+        applyPendingPartnerEvents(loaded.filter { diaries.contains($0.babyID) })
+    }
+
+    private func applyPendingPartnerEvents(_ events: [CareEvent]) {
+        var pending = Dictionary(uniqueKeysWithValues: events.map { ($0.id, $0) })
+        for (id, committed) in pendingPartnerEventsByID {
+            // A read that raced an in-memory overlay mutation keeps the
+            // committed row per shared id: only a strictly newer revision, or
+            // a terminal state at an equal revision, replaces it — the shared
+            // cache's revision rule. Ids absent from the snapshot still
+            // disappear, so a tombstoned or retired row does not return.
+            if let loaded = pending[id], !Self.shouldReplaceOverlay(existing: committed, with: loaded) {
+                pending[id] = committed
+            }
+        }
+        pendingPartnerEventsByID = pending
+        pendingPartnerEventIDs = Set(pending.keys)
+        finishApplying(reconcilePendingPartnerEvents(), replacing: false, bulk: false)
+    }
+
+    /// The `PartnerPendingEventStore.shouldReplace` revision rule for the
+    /// overlay: a loaded snapshot row replaces the committed in-memory one
+    /// only when strictly newer, or terminal at an equal revision.
+    private static func shouldReplaceOverlay(existing: CareEvent, with loaded: CareEvent) -> Bool {
+        if loaded.modifiedAt != existing.modifiedAt {
+            return loaded.modifiedAt > existing.modifiedAt
+        }
+        return loaded.end != nil && existing.end == nil
+    }
+
+    /// Applies the ended state of a partner timer finished before its import:
+    /// the overlay keeps the end visible and the shared cache mirrors it
+    /// best-effort until CloudKit writes the row. A cold-launch Stop can
+    /// commit before the pending cache was read, so no previously loaded
+    /// pending row is required.
+    func applyPendingPartnerEnd(_ event: CareEvent) {
+        pendingPartnerEventsByID[event.id] = event
+        pendingPartnerEventIDs.insert(event.id)
+        PartnerPendingEventStore.upsert(PartnerPendingEvent.from(event))
+        // The durable cache mirrors the end before the bump, so a read that
+        // starts afterwards sees the ended body instead of discarding.
+        pendingOverlayMutationSeq += 1
+        // The remote stop ended the timer: the marker must not block a local
+        // start of the same kind for the rest of its lifetime.
+        PartnerPushDelivery.forgetPartnerTimer(eventID: event.id)
+        finishApplying(reconcilePendingPartnerEvents(), replacing: false, bulk: false)
+    }
+
+    func isPendingPartnerEvent(_ id: UUID) -> Bool {
+        pendingPartnerEventIDs.contains(id)
+    }
+
+    /// A partner timer known only from the pending overlay: active and started
+    /// within the last 24 hours, measured from the event's start.
+    func hasPendingPartnerTimer(babyID: UUID, kind: EventKind, now: Date = Date()) -> Bool {
+        pendingPartnerEventsByID.values.contains { event in
+            event.babyID == babyID && event.kind == kind && event.end == nil
+                && now.timeIntervalSince(event.start) < 24 * 60 * 60
+        }
+    }
+
+    /// Chooses the effective row for every pending overlay: pending wins until
+    /// the canonical import lands, an ended overlay keeps a just-finished timer
+    /// from visibly restarting, and neither removes the row. The caller merges
+    /// the changed entities into one `finishApplying`; rows are never published
+    /// individually.
+    private func reconcilePendingPartnerEvents() -> Set<String> {
+        var ids = Set(pendingPartnerEventsByID.keys)
+        ids.formUnion(overlaidPendingEventIDs)
+        guard !ids.isEmpty else { return [] }
+
+        var changed: Set<String> = []
+        var overlaid: Set<UUID> = []
+        for id in ids {
+            let canonical = canonicalEventsByID[id]
+            let pending = pendingPartnerEventsByID[id]
+            let effective: CareEvent?
+            let isOverlay: Bool
+            if let canonical, let pending, pending.end != nil, canonical.end == nil {
+                // The push already delivered the end; keep it over the stale start import.
+                effective = pending
+                isOverlay = true
+            } else if let canonical {
+                // The import caught up or disagrees: the canonical row is authoritative.
+                if let pending {
+                    pendingPartnerEventsByID.removeValue(forKey: id)
+                    // The durable cache follows the in-memory drop, or a restart
+                    // would reload the superseded row as a read-only pending entry.
+                    // The canonical row replaced the pending body without deleting
+                    // the event, so the supersede marker rejects only older/equal
+                    // revisions: a later ending push still lands until its import,
+                    // while a late relay `created` replay stays ignored.
+                    PartnerPendingEventStore.supersede(
+                        eventID: id, occurredAt: PartnerPendingEvent.milliseconds(pending.modifiedAt)
+                    )
+                }
+                effective = canonical
+                isOverlay = false
+            } else if let pending {
+                effective = pending
+                isOverlay = true
+            } else {
+                effective = nil
+                isOverlay = false
+            }
+            if isOverlay {
+                overlaid.insert(id)
+            }
+            guard eventsByID[id] != effective else { continue }
+            // An overlay keeps the canonical origin so a later canonical restore
+            // preserves its author; without a canonical row there is no origin.
+            updateEvent(effective, origin: isOverlay && canonical == nil ? nil : eventOrigins[id],
+                        replacing: eventsByID[id], bulk: false)
+            changed.insert("EventRecord")
+        }
+        overlaidPendingEventIDs = overlaid
+        pendingPartnerEventIDs = Set(pendingPartnerEventsByID.keys)
+        return changed
     }
 
     private static func newestEventFirst(_ lhs: CareEvent, _ rhs: CareEvent) -> Bool {
@@ -1073,12 +1259,16 @@ final class AppStore {
     private func publishOutputs(forceReminder: Bool = false) {
         guard !diaryRemovalInProgress else { return }
         Self.diaryLog.debug("Publishing diary outputs")
-        let partnerChanges = pendingPartnerEvents.filter {
+        let partnerChanges = pendingPartnerNotifications.filter {
             !revokedDiaryIDs.contains($0.event.babyID) && eventsByID[$0.event.id] != nil
         }
-        pendingPartnerEvents.removeAll()
+        pendingPartnerNotifications.removeAll()
         partnerEventNotifier.publish(partnerChanges)
         publishPartnerPushRegistration()
+        // A pending partner event is already delivered by its relay card or alert:
+        // its desired state still updates and finishes a remote card, while the
+        // suppressed local start keeps the app from requesting a second card.
+        activityCoordinator?.setPendingPartnerEvents(pendingPartnerEventIDs)
         activityCoordinator?.reconcile(events: Array(eventsByID.values), babies: visibleBabies,
                                        allowStart: allowsActivityStart())
         refreshWidgetSnapshot()
@@ -1437,6 +1627,16 @@ final class AppStore {
         for id in ids {
             careObservationPreferencesByBaby.removeValue(forKey: id)
         }
+        // Pending overlays of removed diaries must not re-enter the projection.
+        pendingPartnerEventsByID = pendingPartnerEventsByID.filter { !ids.contains($0.value.babyID) }
+        pendingPartnerEventIDs = Set(pendingPartnerEventsByID.keys)
+        // The durable cleanup enumerates and JSON-decodes the whole shared cache;
+        // it runs off the main actor, the in-memory drop above is synchronous.
+        Task.detached(priority: .utility) {
+            for id in ids {
+                PartnerPendingEventStore.removeAll(diaryID: id)
+            }
+        }
         saveCareObservationPreferences()
         var keys = Set(ids.map { DiaryRecord.Key(entity: "BabyRecord", id: $0) })
         for id in ids {
@@ -1559,6 +1759,11 @@ final class AppStore {
             normalized.createdBy = existing.createdBy
             normalized.lastEditedBy = author
         } else {
+            // Editing an overlay must not insert a mirrored row with the pushed
+            // event id: the CloudKit import would duplicate it.
+            if isPendingPartnerEvent(normalized.id) {
+                throw ActivityActionFailure.pendingPartnerEvent
+            }
             normalized.createdAt = now
             normalized.createdBy = author
             normalized.lastEditedBy = nil
@@ -1591,11 +1796,16 @@ final class AppStore {
 
     func delete(_ event: CareEvent) throws {
         try requireWritableProjection(babyID: event.babyID)
+        if isPendingPartnerEvent(event.id) {
+            throw ActivityActionFailure.pendingPartnerEvent
+        }
         let current = try persistence.event(id: event.id, babyID: event.babyID)
         let mutation = current.flatMap { PartnerPushMutation(event: $0, previous: nil, deleting: true) }
         try commitPartnerMutation(mutation, babyID: event.babyID) {
             try persistence.deleteEvent(id: event.id, transactionAuthor: $0)
         }
+        // A deleted timer must not keep blocking a new local start of the same kind.
+        PartnerPushDelivery.forgetPartnerTimer(eventID: event.id)
         commitProjection(removing: [DiaryRecord.event(event).key])
     }
 
@@ -1624,6 +1834,21 @@ final class AppStore {
         client.commit(prepared.url)
     }
 
+    /// Queues the relay mutation for a change committed straight in CloudKit:
+    /// there is no local row to save, so a missing client or a failed prepare
+    /// only skips the push while the CloudKit import stays the fallback.
+    private func enqueuePartnerMutation(_ mutation: PartnerPushMutation?, babyID: UUID) {
+        guard storesPreferences, persistence.cloudEnabled, let mutation, let client = PartnerPushClient.shared
+        else { return }
+        let membership = persistence.partnerPushMemberships([babyID])[babyID]
+        let invitedAuthor = (try? persistence.currentEventAuthor(babyID: babyID))
+            .flatMap { $0.id.hasPrefix("user-") ? String($0.id.dropFirst(5)) : nil }
+        guard let prepared = client.prepare(mutation, diaryID: babyID, membership: membership,
+                                            invitedAuthor: invitedAuthor, originalAuthor: nil)
+        else { return }
+        client.commit(prepared.url)
+    }
+
     private func requireWritableProjection(babyID: UUID? = nil) throws {
         guard persistence.isLoaded, !cloudSwitchInProgress, !diaryRemovalInProgress else {
             throw ActivityActionFailure.unavailable
@@ -1638,6 +1863,7 @@ final class AppStore {
     }
 
     func start(_ kind: EventKind, side: BreastSide = .left) async {
+        await refreshPendingPartnerEvents()
         guard let baby else { return }
         let refreshed = await (try? refresh()) != nil
         guard !Task.isCancelled, selectedID == baby.id else { return }
@@ -1645,11 +1871,16 @@ final class AppStore {
         // payload-based view: it catches a mixed-version active timer whose stale
         // scalar hides it from the SQL index, which remains the direct store
         // authority. If the barrier failed, the projection is not trusted.
+        // Pending partner timers enter `activeEvents` through the overlay.
         let projectedActive = refreshed && activeEvents.values.contains {
             $0.babyID == baby.id && $0.kind == kind
         }
         perform {
-            guard !projectedActive, try !persistence.hasActiveEvent(babyID: baby.id, kind: kind) else {
+            // A partner timer can be active before its row is imported; the card or
+            // alert marker, not the local projection, is the authority then.
+            guard !projectedActive, try !persistence.hasActiveEvent(babyID: baby.id, kind: kind),
+                  activePartnerTimer?(baby.id, kind) != true
+            else {
                 errorMessage = "Этот таймер уже запущен. Завершите его на карточке выше."
                 return
             }
@@ -1680,12 +1911,13 @@ final class AppStore {
     }
 
     enum ActivityActionFailure: LocalizedError {
-        case unavailable, wrongKind
+        case unavailable, wrongKind, pendingPartnerEvent
 
         var errorDescription: String? {
             switch self {
             case .unavailable: "Запись больше недоступна. Откройте дневник и проверьте синхронизацию."
             case .wrongKind: "Это действие недоступно для выбранной записи."
+            case .pendingPartnerEvent: "Запись ещё синхронизируется с iCloud. Действие станет доступно после обновления."
             }
         }
     }
@@ -1699,6 +1931,11 @@ final class AppStore {
             throw ActivityActionFailure.unavailable
         }
         guard let event = try persistence.event(id: eventID, babyID: babyID) else {
+            // A pending overlay has no local row by design; its absence is not a
+            // stale projection and must not drop the overlay.
+            if isPendingPartnerEvent(eventID) {
+                throw ActivityActionFailure.pendingPartnerEvent
+            }
             if let projected = eventsByID[eventID], projected.babyID == babyID {
                 commitProjection(removing: [DiaryRecord.event(projected).key])
             }
@@ -1737,7 +1974,13 @@ final class AppStore {
         case .wetDiaper, .dirtyDiaper: .diaper
         }
         // A stale start cannot create a second timer or switch a newer timer's side.
-        if kind != .diaper, try persistence.hasActiveEvent(babyID: babyID, kind: kind) {
+        // A partner timer before its import is the same conflict — from a card, an
+        // alert marker or the pending overlay: record the receipt so a retry
+        // cannot create the duplicate after the import either.
+        if kind != .diaper, try persistence.hasActiveEvent(babyID: babyID, kind: kind)
+            || activePartnerTimer?(babyID, kind) == true
+            || hasPendingPartnerTimer(babyID: babyID, kind: kind)
+        {
             UserDefaults.standard.set(Array(([commandID.uuidString] + receipts).prefix(512)), forKey: receiptKey)
             // A stale duplicate is still a committed command for this baby; reconcile outputs
             // so ActivityKit can see the persisted active timer.
@@ -1763,6 +2006,74 @@ final class AppStore {
         }
         event.finish(at: date)
         try save(event)
+        // The finished timer releases the partner marker even if the projection
+        // apply fails: the store mutation is the authority.
+        PartnerPushDelivery.forgetPartnerTimer(eventID: eventID)
+    }
+
+    /// Finishes a partner timer whose row has not been imported yet: reads the
+    /// mirrored record from CloudKit, ends that record in place and queues the
+    /// relay mutation without inserting a local row. The returned event is the
+    /// committed final state for the card; the regular import stays the
+    /// fallback for the persisted diary.
+    func finishRemote(eventID: UUID, babyID: UUID, at date: Date = Date()) async throws -> CareEvent {
+        guard ready, !diaryRemovalInProgress else { throw ActivityActionFailure.unavailable }
+        try requireWritableProjection(babyID: babyID)
+        guard try persistence.babyObject(id: babyID) != nil else {
+            commitRemovedDiaries([babyID])
+            throw ActivityActionFailure.unavailable
+        }
+        guard let remote = try await persistence.remoteEventRecord(id: eventID, babyID: babyID) else {
+            if let projected = eventsByID[eventID], projected.babyID == babyID {
+                commitProjection(removing: [DiaryRecord.event(projected).key])
+            }
+            throw ActivityActionFailure.unavailable
+        }
+        guard remote.event.end == nil else { return remote.event }
+        let author = try? persistence.currentEventAuthor(babyID: babyID)
+        do {
+            let ended = endedEvent(remote.event, author: author, at: date)
+            try applyEnd(ended, to: remote.record)
+            _ = try await remote.database.save(remote.record)
+            enqueuePartnerMutation(
+                PartnerPushMutation(event: ended, previous: remote.event, date: date, actorRole: author?.role),
+                babyID: babyID
+            )
+            return ended
+        } catch let error as CKError where error.code == .serverRecordChanged {
+            // The server record moved on: re-apply the end to its newer version once.
+            guard let record = error.serverRecord, let event = try? RemoteEventRecord.event(from: record),
+                  event.babyID == babyID
+            else { throw error }
+            guard event.end == nil else { return event }
+            let ended = endedEvent(event, author: author, at: date)
+            try applyEnd(ended, to: record)
+            _ = try await remote.database.save(record)
+            enqueuePartnerMutation(
+                PartnerPushMutation(event: ended, previous: event, date: date, actorRole: author?.role),
+                babyID: babyID
+            )
+            return ended
+        }
+    }
+
+    /// The remote end keeps the fetched origin fields; the current author signs
+    /// the finish and the last edit, and `finish` stamps the end date.
+    private func endedEvent(_ event: CareEvent, author: EventAuthor?, at date: Date) -> CareEvent {
+        var ended = event
+        ended.finish(at: date)
+        ended.endedBy = author
+        ended.lastEditedBy = author
+        return ended
+    }
+
+    /// Writes the ended payload and its scalars into the mirrored record in
+    /// place: the share, baby, kind and start fields stay owned by Core Data
+    /// mirroring, which re-imports this update as a normal server change.
+    private func applyEnd(_ event: CareEvent, to record: CKRecord) throws {
+        record["CD_payload"] = try JSONEncoder().encode(event) as CKRecordValue
+        record["CD_endAt"] = event.end as CKRecordValue?
+        record["CD_modifiedAt"] = event.modifiedAt as CKRecordValue
     }
 
     func switchSide(eventID: UUID, babyID: UUID, to side: BreastSide, at date: Date = Date()) throws {

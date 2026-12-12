@@ -154,6 +154,92 @@ final class WatchSyncTests: XCTestCase {
         XCTAssertEqual(store.events.count, 1)
     }
 
+    // PR: a partner timer known only from a card or alert marker rejects the same-kind start.
+    func testPhoneRejectsWatchStartWhilePartnerTimerRunsBeforeImport() async throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = AppStore(persistence: Persistence(directory: directory))
+        defer { closeStores(store.persistence) }
+        await store.load(checkCloudAccount: false)
+        try store.createFirstDiary(name: "Малыш", birthDate: nil)
+        let baby = try XCTUnwrap(store.baby)
+        let sync = WatchPhoneSync(store: store, directory: directory.appending(path: "receipts"),
+                                  activePartnerTimer: { _, kind in kind == .sleep })
+        let operation = WatchOperation(babyID: baby.id, action: .startSleep)
+        XCTAssertEqual(try sync.receive(operation).rejection, .timerChanged)
+        XCTAssertTrue(try store.persistence.events(babyID: baby.id).isEmpty)
+    }
+
+    // PR: a pending partner timer overlays the Watch snapshot marked as waiting for
+    // sync, rejects a same-kind start without a row and survives the conflict
+    // receipt it produced.
+    func testPendingPartnerTimerOverlaysWatchSnapshotAndRejectsStart() async throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = AppStore(persistence: Persistence(directory: directory))
+        defer { closeStores(store.persistence) }
+        await store.load(checkCloudAccount: false)
+        try store.createFirstDiary(name: "Малыш", birthDate: nil)
+        let baby = try XCTUnwrap(store.baby)
+        let pending = CareEvent(babyID: baby.id, kind: .sleep, start: Date().addingTimeInterval(-300))
+        store.pendingPartnerEventsLoader = { [pending] }
+        await store.refreshPendingPartnerEvents()
+        let sync = WatchPhoneSync(store: store, directory: directory.appending(path: "receipts"),
+                                  activePartnerTimer: { babyID, kind in
+                                      store.hasPendingPartnerTimer(babyID: babyID, kind: kind)
+                                  })
+
+        let snapshot = try sync.snapshot()
+        let diary = try XCTUnwrap(snapshot.diaries.first)
+        XCTAssertEqual(diary.active(.sleep)?.id, pending.id)
+        XCTAssertEqual(diary.pendingEventIDs, [pending.id])
+
+        // The Watch's local duplicate guard relies on the pending timer being carried.
+        var state = WatchLocalState()
+        try state.receive(snapshot)
+        XCTAssertThrowsError(try state.enqueue(WatchOperation(babyID: baby.id, action: .startSleep))) { error in
+            XCTAssertEqual(error as? WatchRejection, .timerChanged)
+        }
+
+        let operation = WatchOperation(babyID: baby.id, action: .startSleep)
+        let receipt = try sync.receive(operation)
+        XCTAssertEqual(receipt.rejection, .timerChanged)
+        XCTAssertTrue(try store.persistence.events(babyID: baby.id).isEmpty)
+        // The conflict receipt must not erase the pending timer it was rejecting.
+        let rejectedDiary = try XCTUnwrap(receipt.snapshot.diaries.first)
+        XCTAssertEqual(rejectedDiary.active(.sleep)?.id, pending.id)
+        XCTAssertEqual(rejectedDiary.pendingEventIDs, [pending.id])
+    }
+
+    // AW: the runtime coalesces pending-overlay reads per store generation; a push
+    // written after the last read must still mark the timer pending in the Watch
+    // command's snapshot instead of waiting for a later republish.
+    func testWatchCommandSeesPendingTimerWrittenAfterCoalescedOverlayRead() async throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let persistence = Persistence(directory: directory.appending(path: "store"))
+        defer { closeStores(persistence) }
+        let runtime = CareActivityRuntime(persistence: persistence, coordinator: RecordingCareCoordinator())
+        await runtime.ensureReady(checkCloudAccount: false)
+        try runtime.store.createFirstDiary(name: "Малыш", birthDate: nil)
+        let babyID = try XCTUnwrap(runtime.store.selectedID)
+        let pending = CareEvent(babyID: babyID, kind: .sleep, start: Date().addingTimeInterval(-300))
+        // The partner push writes the pending cache after the coalesced overlay read.
+        runtime.store.pendingPartnerEventsLoader = { [pending] }
+        let bridge = WatchPhoneBridge(
+            runtime: runtime,
+            sync: WatchPhoneSync(store: runtime.store, directory: directory.appending(path: "receipts")),
+            session: nil
+        )
+
+        let reply = await bridge.handle(operation: nil, refresh: true)
+        let snapshotData = try XCTUnwrap(reply[WatchWire.snapshot] as? Data)
+        let snapshot = try JSONDecoder().decode(WatchSnapshot.self, from: snapshotData)
+        let diary = try XCTUnwrap(snapshot.diaries.first)
+        XCTAssertEqual(diary.active(.sleep)?.id, pending.id)
+        XCTAssertEqual(diary.pendingEventIDs, [pending.id])
+    }
+
     // H: Phone refresh is not the authority for a subsequent Watch command.
     func testPhoneRejectsTimerChangesCommittedAfterRefresh() async throws {
         let directory = try temporaryDirectory()
