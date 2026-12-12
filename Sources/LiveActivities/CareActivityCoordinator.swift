@@ -84,7 +84,9 @@ final class CareActivityCoordinator: CareActivityCoordinating {
     private var remoteDismissals: Set<String> = []
     private var pendingFinalContent: [String: CareActivityAttributes.ContentState] = [:]
     /// Partner events not yet imported: their desired state updates and finishes
-    /// remote cards, but never starts a local one.
+    /// remote cards, but never starts a local one. While an event stays in the
+    /// set its desired content is pending, so the card keeps its relay state
+    /// until the canonical import supersedes the overlay.
     private var pendingPartnerEventIDs: Set<UUID> = []
     private var allowStart = false
     private var revision = 0
@@ -107,7 +109,7 @@ final class CareActivityCoordinator: CareActivityCoordinating {
                 content: .init(kind: event.kind, start: event.start,
                                side: breast ? event.side : nil,
                                babyName: String(String.UnicodeScalarView(name.unicodeScalars.prefix(120))),
-                               end: event.end, pending: false,
+                               end: event.end, pending: pendingPartnerEventIDs.contains(event.id),
                                leftSeconds: breast ? event.leftSeconds : nil,
                                rightSeconds: breast ? event.rightSeconds : nil,
                                sideStartedAt: breast ? event.sideStartedAt : nil),
@@ -186,7 +188,7 @@ final class CareActivityCoordinator: CareActivityCoordinating {
                let target = desired[finished.attributes.eventID], let end = target.content.end
             {
                 attemptedFinishes.insert(finished.id)
-                let dismissalDate = end.addingTimeInterval(Self.finishedCardLifetime)
+                let dismissalDate = finalCardDeadline(eventID: finished.attributes.eventID, end: end)
                 if dismissalDate > Date() {
                     let content = displayContent(target, for: finished)
                     pendingFinalContent[finished.id] = content
@@ -306,11 +308,22 @@ final class CareActivityCoordinator: CareActivityCoordinating {
         }
         guard instance.status == .ended else { return true }
         guard let end = target.content.end ?? instance.content.end else { return false }
-        return end.addingTimeInterval(Self.finishedCardLifetime) > Date()
+        return finalCardDeadline(eventID: eventID, end: end) > Date()
     }
 
     private func hasRemoteEnd(_ eventID: UUID) -> Bool {
         remoteFinishedEvents.contains(eventID) || backend.hasSeenRemoteEnd(eventID)
+    }
+
+    /// The finished summary stays for 30 seconds from the event's end. A pending
+    /// overlay end is a just-confirmed stop: the fetched end can be older than
+    /// the stop that confirmed it, so the summary counts from now instead of
+    /// being dismissed immediately; the canonical import keeps the end date.
+    private func finalCardDeadline(eventID: UUID, end: Date) -> Date {
+        guard pendingPartnerEventIDs.contains(eventID) else {
+            return end.addingTimeInterval(Self.finishedCardLifetime)
+        }
+        return max(end, Date()).addingTimeInterval(Self.finishedCardLifetime)
     }
 
     private func canApply(_ target: Desired, to instance: CareActivityInstance) -> Bool {
@@ -327,8 +340,8 @@ final class CareActivityCoordinator: CareActivityCoordinating {
         var neutral = target.content
         neutral.babyName = "Общий дневник"
         neutral.modifiedAt = target.modifiedAt
-        // The canonical row is known: the card leaves its relay pending state.
-        neutral.pending = false
+        // The pending flag follows the desired state: it stays true while the
+        // overlay is pending and clears when the canonical row supersedes it.
         return neutral
     }
 }

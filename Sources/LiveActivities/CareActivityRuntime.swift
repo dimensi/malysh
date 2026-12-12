@@ -1,4 +1,3 @@
-@preconcurrency import ActivityKit
 @preconcurrency import CloudKit
 import Combine
 @preconcurrency import CoreData
@@ -285,9 +284,10 @@ final class CareActivityRuntime {
                 try store.finish(eventID: eventID, babyID: babyID)
             } else {
                 let ended = try await store.finishRemote(eventID: eventID, babyID: babyID)
-                // The in-app pending row shows the final time before the import lands.
+                // The in-app pending row shows the final time before the import lands;
+                // the overlay end reconciles the remote card through the output
+                // coordinator, which stays the only ActivityKit writer.
                 store.applyPendingPartnerEnd(ended)
-                await endActivityCard(eventID: eventID, babyID: babyID, ended: ended)
             }
         } catch {
             #if DEBUG
@@ -307,26 +307,6 @@ final class CareActivityRuntime {
             WidgetCommandTiming.current?.mark("coordinatorFlushComplete")
         #endif
         await store.feedingReminders.flush()
-    }
-
-    /// Ends the matching Live Activity cards with the committed final state, so
-    /// the stop is visible immediately instead of waiting for the CloudKit import.
-    private func endActivityCard(eventID: UUID, babyID: UUID, ended: CareEvent) async {
-        let end = ended.end ?? Date()
-        let matches = Activity<CareActivityAttributes>.activities.filter {
-            $0.attributes.eventID == eventID && $0.attributes.babyID == babyID
-        }
-        for activity in matches {
-            var state = activity.content.state
-            state.end = end
-            state.modifiedAt = ended.modifiedAt
-            // Show the final time for the usual 30 seconds even when the fetched
-            // end is older than the stop that just confirmed it.
-            await activity.end(
-                ActivityContent(state: state, staleDate: nil),
-                dismissalPolicy: .after(max(end, Date()).addingTimeInterval(30))
-            )
-        }
     }
 
     func switchSide(eventID: UUID, babyID: UUID, to side: BreastSide) async throws {

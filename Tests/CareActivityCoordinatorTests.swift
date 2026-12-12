@@ -143,12 +143,14 @@ final class CareActivityCoordinatorTests: XCTestCase {
         XCTAssertEqual(backend.requests, 0)
     }
 
-    // PR: a pending-ended overlay finishes a remote card the coordinator already
-    // knows instead of dismissing it, and a pending event never starts a local card.
-    func testPendingOverlayFinishesKnownRemoteCardWithoutLocalStart() async {
+    // PR: a pending overlay drives the remote card without starting a local one,
+    // keeps the card pending until the canonical import and finishes a
+    // just-confirmed stop for its usual 30 seconds.
+    func testPendingOverlayFinishesKnownRemoteCardWithoutLocalStart() async throws {
         let backend = Backend()
         let baby = Baby(name: "Личное имя")
-        var event = CareEvent(babyID: baby.id, kind: .sleep)
+        // The end fetched from CloudKit can be older than the stop that confirmed it.
+        var event = CareEvent(babyID: baby.id, kind: .sleep, start: Date().addingTimeInterval(-600))
         let attributes = CareActivityAttributes(eventID: event.id, babyID: baby.id, partnerPush: true)
         backend.activities = [.init(id: "remote", attributes: attributes,
                                     content: .init(kind: .sleep, start: event.start, babyName: "Общий дневник",
@@ -156,24 +158,45 @@ final class CareActivityCoordinatorTests: XCTestCase {
                                     status: .active)]
         let coordinator = CareActivityCoordinator(backend: backend)
 
-        // The canonical start import makes the coordinator know the remote event.
+        // The pending overlay keeps the card pending: the switch-side control
+        // waits for the canonical row.
+        coordinator.setPendingPartnerEvents([event.id])
         coordinator.reconcile(events: [event], babies: [baby], allowStart: true)
         await coordinator.flush()
         XCTAssertEqual(backend.requests, 0)
         XCTAssertEqual(backend.activities.map(\.id), ["remote"])
+        XCTAssertEqual(backend.activities.first?.content.pending, true)
 
-        // The end arrives as a pending overlay: the card is finished for its final
-        // 30 seconds instead of being dismissed as an unknown leftover.
-        event.finish(at: event.start.addingTimeInterval(600))
+        // The canonical import supersedes the overlay and clears the pending flag.
+        coordinator.setPendingPartnerEvents([])
+        coordinator.reconcile(events: [event], babies: [baby], allowStart: true)
+        await coordinator.flush()
+        XCTAssertEqual(backend.requests, 0)
+        XCTAssertEqual(backend.activities.map(\.id), ["remote"])
+        XCTAssertEqual(backend.activities.first?.content.pending, false)
+
+        // The end arrives as a pending overlay: the card is finished for the
+        // usual 30 seconds from the confirmed stop instead of being dismissed
+        // immediately by its already-old end date.
+        event.finish(at: Date().addingTimeInterval(-90))
         coordinator.setPendingPartnerEvents([event.id])
         coordinator.reconcile(events: [event], babies: [baby], allowStart: true)
         await coordinator.flush()
         XCTAssertEqual(backend.requests, 0)
         XCTAssertEqual(backend.endings, [])
         XCTAssertEqual(backend.finishes.map(\.id), ["remote"])
-        XCTAssertEqual(backend.finishes.first?.dismissalDate, event.end?.addingTimeInterval(30))
+        let dismissalDate = try XCTUnwrap(backend.finishes.first?.dismissalDate)
+        XCTAssertGreaterThan(dismissalDate, Date().addingTimeInterval(29))
+        XCTAssertLessThanOrEqual(dismissalDate, Date().addingTimeInterval(31))
         XCTAssertEqual(backend.activities.first?.content.end, event.end)
-        XCTAssertEqual(backend.activities.first?.content.pending, false)
+        XCTAssertEqual(backend.activities.first?.content.pending, true)
+
+        // The summary survives later reconciliations while the import is pending.
+        coordinator.reconcile(events: [event], babies: [baby], allowStart: true)
+        await coordinator.flush()
+        XCTAssertEqual(backend.endings, [])
+        XCTAssertEqual(backend.finishes.count, 1)
+        XCTAssertEqual(backend.activities.map(\.id), ["remote"])
 
         // A pending timer without any remote card must not start a local one.
         let pending = CareEvent(babyID: baby.id, kind: .sleep, start: Date())
