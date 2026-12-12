@@ -99,10 +99,13 @@ struct DashboardCareWidget: View {
             let horizontal: CGFloat = 18
             let vertical: CGFloat = 6
             let portrait = typeSize.isAccessibilitySize || geometry.size.height > geometry.size.width
+            let shortAccessibility = typeSize.isAccessibilitySize && geometry.size.width > geometry.size.height
             let size = CGSize(width: geometry.size.width - horizontal * 2,
                               height: geometry.size.height - vertical * 2)
             Group {
-                if portrait {
+                if shortAccessibility {
+                    extraLargeAccessibilityLandscape(inset: horizontal)
+                } else if portrait {
                     extraLargeStack(size: size, inset: horizontal)
                 } else {
                     extraLargeColumns(size: size)
@@ -169,6 +172,31 @@ struct DashboardCareWidget: View {
             }
             DashboardActions(scene: scene)
                 .frame(height: actionsHeight)
+                .padding(.horizontal, inset)
+        }
+    }
+
+    /// A short accessibility extra-large widget keeps one column without the header
+    /// and history: the status takes two fifths of the space above the actions.
+    private func extraLargeAccessibilityLandscape(inset: CGFloat) -> some View {
+        let gap = AppDesign.Spacing.related
+
+        return VStack(spacing: gap) {
+            GeometryReader { board in
+                let available = board.size.height - gap
+                VStack(spacing: gap) {
+                    CurrentCareWidget(scene: scene, dashboard: true)
+                        .frame(height: available * 2 / 5)
+                    Link(destination: today) {
+                        DayDialView(scene: scene, dashboard: true)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityHint("Открыть дневник")
+                    .invalidatableContent()
+                    .padding(.horizontal, inset)
+                }
+            }
+            DashboardActions(scene: scene)
                 .padding(.horizontal, inset)
         }
     }

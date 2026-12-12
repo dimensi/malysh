@@ -21,8 +21,16 @@ struct DailyCareWidget: View {
             }
         }
         .padding(.horizontal, AppDesign.Spacing.actionInset)
-        .padding(.vertical, typeSize >= .accessibility3 ? AppDesign.Spacing.group : AppDesign.Spacing.actionInset)
+        .padding(.vertical, verticalPadding)
         .invalidatableContent()
+    }
+
+    private var verticalPadding: CGFloat {
+        if typeSize >= .accessibility3 {
+            // Largest sizes get a hairline inset so three totals still fit the 148–158 pt medium.
+            return 2
+        }
+        return typeSize.isAccessibilitySize ? AppDesign.Spacing.group : AppDesign.Spacing.actionInset
     }
 }
 
@@ -55,11 +63,11 @@ private struct DayTotals: View {
     var dashboard = false
     @Environment(\.widgetRenderingMode) private var renderingMode
     @Environment(\.dynamicTypeSize) private var typeSize
+    @ScaledMetric(relativeTo: .largeTitle) private var valueSize = 22.0
+    @ScaledMetric(relativeTo: .largeTitle) private var symbolColumn = 24.0
 
     var body: some View {
-        let layout = usesColumns ? AnyLayout(HStackLayout(spacing: 8)) :
-            AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
-        layout {
+        VStack(alignment: .leading, spacing: 0) {
             let feeds = day.feedingHours.count
             let wet = day.wetHours.count
             countRow(feeds, unit: plural(feeds, "кормление", "кормления", "кормлений"),
@@ -71,10 +79,6 @@ private struct DayTotals: View {
             sleepRow
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-    }
-
-    private var usesColumns: Bool {
-        typeSize >= .accessibility3
     }
 
     private var sleepRow: some View {
@@ -137,27 +141,19 @@ private struct DayTotals: View {
 
     private func accessibleRow(label: String, @ViewBuilder content: () -> some View) -> some View {
         content()
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: usesColumns ? .center : .leading)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(label)
     }
 
-    private var valueFont: Font {
-        if typeSize >= .accessibility3 {
-            return .caption2
-        }
-        return typeSize.isAccessibilitySize ? .subheadline : .title2
-    }
-
     private func symbolMetric(_ value: String, symbol: String, color: Color) -> some View {
-        let layout = usesColumns ? AnyLayout(VStackLayout(spacing: 4)) : AnyLayout(HStackLayout(spacing: 8))
-        return layout {
+        HStack(spacing: AppDesign.Spacing.group) {
             Image(systemName: symbol)
-                .font(valueFont.weight(.semibold))
+                .font(.system(size: valueSize, weight: .semibold))
                 .imageScale(.small)
                 .foregroundStyle(renderingMode == .fullColor ? color : .primary)
                 .widgetAccentable()
-                .frame(width: typeSize.isAccessibilitySize ? 36 : 24)
+                .frame(width: symbolColumn)
             numeral(value, color: color)
         }
         .fixedSize()
@@ -165,8 +161,7 @@ private struct DayTotals: View {
 
     private func numeral(_ value: String, color: Color) -> some View {
         Text(value)
-            .font(valueFont.bold())
-            .fontDesign(.rounded)
+            .font(.system(size: valueSize, weight: .bold, design: .rounded))
             .monospacedDigit()
             .foregroundStyle(renderingMode == .fullColor ? color : .primary)
             .widgetAccentable()
