@@ -298,6 +298,9 @@ func activityNotification(d registration, state eventState, token, action string
 		}
 		aps["dismissal-date"] = max(now.Unix()-1, time.UnixMilli(*e.End).Add(30*time.Second).Unix())
 	} else {
+		// The card exists before the canonical CloudKit import reaches the partner
+		// device; pending keeps the switch-side control disabled until then.
+		content["pending"] = true
 		aps["stale-date"] = now.Add(5 * time.Minute).Unix()
 	}
 	n := notification{

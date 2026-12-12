@@ -11,6 +11,9 @@ struct CareActivityAttributes: ActivityAttributes, Sendable {
         var modifiedAt: Date?
         var removed: Bool?
         var deleted: Bool?
+        /// The card exists only through the relay push, before the canonical
+        /// CloudKit import writes its row; the switch-side control waits for it.
+        var pending: Bool?
     }
 
     let eventID: UUID

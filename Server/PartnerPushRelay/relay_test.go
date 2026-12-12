@@ -212,6 +212,7 @@ func TestTimerDeliveryOrdersAndCatchup(t *testing.T) {
 	attributes := aps["attributes"].(map[string]any)
 	if start.pushType != "liveactivity" || start.token != f.guest.PushToStartToken ||
 		aps["event"] != "start" || aps["input-push-token"] != 1 || content["side"] != "right" ||
+		content["pending"] != true ||
 		content["start"] != float64(update.Start)/1000-978307200 || attributes["babyID"] != guestDiary ||
 		attributes["partnerPush"] != true || start.collapse != collapseKey(eventID, "start") || aps["alert"].(map[string]string)["sound"] != "" {
 		t.Fatalf("start has incorrect latest state or routing: %v", start.payload)
@@ -243,6 +244,9 @@ func TestTimerDeliveryOrdersAndCatchup(t *testing.T) {
 	if got := aps["dismissal-date"]; got != f.now.Add(30*time.Second).Unix() {
 		t.Fatalf("on-time end dismissal date: %v", got)
 	}
+	if state := aps["content-state"].(map[string]any); state["pending"] != nil {
+		t.Fatalf("end content-state carries pending: %v", state)
+	}
 
 	f.now = f.now.Add(2 * time.Minute) // Delayed token arrives after the alert freshness window.
 	wrong := late
@@ -257,6 +261,7 @@ func TestTimerDeliveryOrdersAndCatchup(t *testing.T) {
 	aps = end.payload["aps"].(map[string]any)
 	if end.token != late.PushToken || aps["event"] != "end" || aps["timestamp"].(int64) <= start.payload["aps"].(map[string]any)["timestamp"].(int64) ||
 		aps["content-state"].(map[string]any)["end"] != float64(*ended.End)/1000-978307200 ||
+		aps["content-state"].(map[string]any)["pending"] != nil ||
 		aps["dismissal-date"].(int64) >= f.now.Unix() {
 		t.Fatalf("late token did not receive final state: %v", end.payload)
 	}
@@ -641,7 +646,8 @@ func TestAccessChangesDismissExistingCardsWithoutSendingDiaryData(t *testing.T) 
 				state := aps["content-state"].(map[string]any)
 				if message.token != token.PushToken || aps["event"] != "end" || aps["alert"] != nil ||
 					aps["dismissal-date"].(int64) >= f.now.Unix() || state["start"] != 0 || state["babyName"] != "" ||
-					state["side"] != nil || state["end"] != nil || state["modifiedAt"] != nil || state["removed"] != true {
+					state["side"] != nil || state["end"] != nil || state["modifiedAt"] != nil || state["pending"] != nil ||
+					state["removed"] != true {
 					t.Fatalf("dismissal disclosed state or targeted the wrong activity: %v", message.payload)
 				}
 			}
@@ -910,6 +916,9 @@ func TestActivityReportRevisionsFenceRotationAndTerminal(t *testing.T) {
 	post(t, f.server, "/v1/events", update, 1, 204)
 	if got := f.push.messages[len(f.push.messages)-1].token; got != current.PushToken {
 		t.Fatal("older activity report overwrote the current token")
+	}
+	if state := f.push.messages[len(f.push.messages)-1].payload["aps"].(map[string]any)["content-state"].(map[string]any); state["pending"] != true {
+		t.Fatalf("update content-state is not pending: %v", state)
 	}
 	conflict := current
 	conflict.PushToken = old.PushToken

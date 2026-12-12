@@ -87,7 +87,8 @@ final class CareActivityCoordinatorTests: XCTestCase {
         let attributes = CareActivityAttributes(eventID: event.id, babyID: baby.id, partnerPush: true)
         let remote = CareActivityInstance(id: "remote", attributes: attributes,
                                           content: .init(kind: .breast, start: event.start, side: .right,
-                                                         babyName: "Общий дневник", modifiedAt: remoteEdit),
+                                                         babyName: "Общий дневник", modifiedAt: remoteEdit,
+                                                         pending: true),
                                           status: .active)
         backend.activities = [remote]
         let coordinator = CareActivityCoordinator(backend: backend)
@@ -95,6 +96,7 @@ final class CareActivityCoordinatorTests: XCTestCase {
         coordinator.reconcile(events: [], babies: [baby], allowStart: false)
         await coordinator.flush()
         XCTAssertEqual(backend.activities.map(\.id), ["remote"])
+        XCTAssertEqual(backend.activities.first?.content.pending, true)
 
         backend.insert(event, baby: baby, id: "local")
         coordinator.reconcile(events: [event], babies: [baby], allowStart: true)
@@ -112,6 +114,7 @@ final class CareActivityCoordinatorTests: XCTestCase {
         XCTAssertEqual(kept.status, .active)
         XCTAssertEqual(kept.content.side, .left)
         XCTAssertEqual(kept.content.babyName, "Общий дневник")
+        XCTAssertEqual(kept.content.pending, false)
         XCTAssertEqual(backend.requests, 0)
 
         let restarted = CareActivityCoordinator(backend: backend)

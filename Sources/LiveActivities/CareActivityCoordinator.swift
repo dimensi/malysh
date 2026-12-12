@@ -98,7 +98,7 @@ final class CareActivityCoordinator: CareActivityCoordinating {
                 content: .init(kind: event.kind, start: event.start,
                                side: event.kind == .breast ? event.side : nil,
                                babyName: String(String.UnicodeScalarView(name.unicodeScalars.prefix(120))),
-                               end: event.end),
+                               end: event.end, pending: false),
                 modifiedAt: event.modifiedAt
             )
         }
@@ -308,6 +308,8 @@ final class CareActivityCoordinator: CareActivityCoordinating {
         var neutral = target.content
         neutral.babyName = "Общий дневник"
         neutral.modifiedAt = target.modifiedAt
+        // The canonical row is known: the card leaves its relay pending state.
+        neutral.pending = false
         return neutral
     }
 }
