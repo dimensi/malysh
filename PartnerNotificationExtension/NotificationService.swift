@@ -12,6 +12,13 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
             contentHandler(request.content)
             return
         }
+        // The partner timer may still be unimported: the marker blocks a duplicate local
+        // start, and the ended push removes it.
+        if payload.transition == "ended" {
+            PartnerPushDelivery.forgetPartnerTimer(eventID: payload.eventID)
+        } else if let kind = payload.kind, kind == "sleep" || kind == "breast" {
+            PartnerPushDelivery.rememberPartnerTimer(diaryID: payload.diaryID, eventID: payload.eventID, kind: kind)
+        }
         let content = redactedContent(request.content)
         lock.withLock { pending = { contentHandler(content) } }
         PartnerPushDelivery.record(PartnerPushDelivery.identifier(eventID: payload.eventID,

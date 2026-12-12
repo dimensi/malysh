@@ -41,6 +41,8 @@ final class AppStore {
     @ObservationIgnored private var widgetSnapshotRefreshPending = false
     @ObservationIgnored var watchSnapshotDidChange: (() -> Void)?
     @ObservationIgnored var activeTimersDidChange: ((Set<UUID>) -> Void)?
+    /// Blocks starting a timer kind that a partner runs before its CloudKit import.
+    @ObservationIgnored var activePartnerTimer: ((UUID, EventKind) -> Bool)?
     var allowsActivityStart: () -> Bool = { false }
     private var loading = false
     var babies: [Baby] = []
@@ -1664,7 +1666,11 @@ final class AppStore {
             $0.babyID == baby.id && $0.kind == kind
         }
         perform {
-            guard !projectedActive, try !persistence.hasActiveEvent(babyID: baby.id, kind: kind) else {
+            // A partner timer can be active before its row is imported; the card or
+            // alert marker, not the local projection, is the authority then.
+            guard !projectedActive, try !persistence.hasActiveEvent(babyID: baby.id, kind: kind),
+                  activePartnerTimer?(baby.id, kind) != true
+            else {
                 errorMessage = "Этот таймер уже запущен. Завершите его на карточке выше."
                 return
             }
@@ -1752,7 +1758,11 @@ final class AppStore {
         case .wetDiaper, .dirtyDiaper: .diaper
         }
         // A stale start cannot create a second timer or switch a newer timer's side.
-        if kind != .diaper, try persistence.hasActiveEvent(babyID: babyID, kind: kind) {
+        // A partner timer before its import is the same conflict: record the receipt
+        // so a retry cannot create the duplicate after the import either.
+        if kind != .diaper, try persistence.hasActiveEvent(babyID: babyID, kind: kind)
+            || activePartnerTimer?(babyID, kind) == true
+        {
             UserDefaults.standard.set(Array(([commandID.uuidString] + receipts).prefix(512)), forKey: receiptKey)
             // A stale duplicate is still a committed command for this baby; reconcile outputs
             // so ActivityKit can see the persisted active timer.

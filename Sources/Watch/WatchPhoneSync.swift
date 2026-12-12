@@ -18,9 +18,11 @@ final class WatchPhoneSync {
     private let directory: URL
     private var lastSnapshot: WatchSnapshot?
     private let sharedAccess: (NSManagedObjectID, Persistence) -> DiaryAccess
+    private let activePartnerTimer: (UUID, EventKind) -> Bool
 
     init(store: AppStore, directory: URL? = nil,
-         sharedAccess: ((NSManagedObjectID, Persistence) -> DiaryAccess)? = nil)
+         sharedAccess: ((NSManagedObjectID, Persistence) -> DiaryAccess)? = nil,
+         activePartnerTimer: @escaping (UUID, EventKind) -> Bool = { _, _ in false })
     {
         self.sharedAccess = sharedAccess ?? Self.checkSharedAccess
         self.store = store
@@ -28,6 +30,7 @@ final class WatchPhoneSync {
             path: "WatchSync",
             directoryHint: .isDirectory
         )
+        self.activePartnerTimer = activePartnerTimer
     }
 
     func snapshot(refresh: Bool = false) throws -> WatchSnapshot {
@@ -151,6 +154,10 @@ final class WatchPhoneSync {
             throw WatchRejection.diaryUnavailable
         case .resolving:
             throw Retry.storeUnavailable
+        }
+        // A partner timer may run before its CloudKit import writes a local row.
+        if let kind = operation.action.startedTimerKind, activePartnerTimer(operation.babyID, kind) {
+            throw WatchRejection.timerChanged
         }
         // Only the active timers and the command's target are needed here; decoding
         // the whole diary would fail the command on an unrelated corrupt payload.

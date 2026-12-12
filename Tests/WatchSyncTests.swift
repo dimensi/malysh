@@ -154,6 +154,22 @@ final class WatchSyncTests: XCTestCase {
         XCTAssertEqual(store.events.count, 1)
     }
 
+    // PR: a partner timer known only from a card or alert marker rejects the same-kind start.
+    func testPhoneRejectsWatchStartWhilePartnerTimerRunsBeforeImport() async throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = AppStore(persistence: Persistence(directory: directory))
+        defer { closeStores(store.persistence) }
+        await store.load(checkCloudAccount: false)
+        try store.createFirstDiary(name: "Малыш", birthDate: nil)
+        let baby = try XCTUnwrap(store.baby)
+        let sync = WatchPhoneSync(store: store, directory: directory.appending(path: "receipts"),
+                                  activePartnerTimer: { _, kind in kind == .sleep })
+        let operation = WatchOperation(babyID: baby.id, action: .startSleep)
+        XCTAssertEqual(try sync.receive(operation).rejection, .timerChanged)
+        XCTAssertTrue(try store.persistence.events(babyID: baby.id).isEmpty)
+    }
+
     // H: Phone refresh is not the authority for a subsequent Watch command.
     func testPhoneRejectsTimerChangesCommittedAfterRefresh() async throws {
         let directory = try temporaryDirectory()

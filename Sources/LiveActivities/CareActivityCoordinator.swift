@@ -6,10 +6,15 @@ protocol CareActivityCoordinating: AnyObject {
     func reconcile(events: [CareEvent], babies: [Baby], allowStart: Bool)
     func dismissRemoteActivity(id: String)
     func flush() async
+    func hasActivePartnerTimer(babyID: UUID, kind: EventKind) -> Bool
 }
 
 extension CareActivityCoordinating {
     func dismissRemoteActivity(id _: String) {}
+
+    func hasActivePartnerTimer(babyID _: UUID, kind _: EventKind) -> Bool {
+        false
+    }
 }
 
 struct CareActivityInstance {
@@ -107,6 +112,16 @@ final class CareActivityCoordinator: CareActivityCoordinating {
     func dismissRemoteActivity(id: String) {
         if remoteDismissals.insert(id).inserted {
             schedule()
+        }
+    }
+
+    /// A partner card from ActivityKit is visible before the CloudKit import writes
+    /// its row, so it is the authority for the duplicate-start guard.
+    func hasActivePartnerTimer(babyID: UUID, kind: EventKind) -> Bool {
+        backend.instances().contains { instance in
+            instance.attributes.partnerPush == true && instance.attributes.babyID == babyID
+                && instance.content.kind == kind && instance.content.end == nil
+                && instance.content.deleted != true && instance.isRunning
         }
     }
 
@@ -309,6 +324,9 @@ final class SystemCareActivityBackend: CareActivityBackend {
     private var observations: [String: Task<Void, Never>] = [:]
     private var observedActivities: [String: Activity<CareActivityAttributes>] = [:]
     private var endedIDs = Set<String>()
+    /// Partner card states already written to the marker cache; a fresh instance
+    /// writes the current cards once, later only real state changes touch the disk.
+    private var partnerCardActive: [UUID: Bool] = [:]
 
     var enabled: Bool {
         ActivityAuthorizationInfo().areActivitiesEnabled
@@ -352,7 +370,7 @@ final class SystemCareActivityBackend: CareActivityBackend {
         for activity in Activity<CareActivityAttributes>.activities {
             observe(activity)
         }
-        return Array(observedActivities.values).compactMap { activity in
+        let instances: [CareActivityInstance] = Array(observedActivities.values).compactMap { activity in
             if activity.activityState == .ended {
                 endedIDs.insert(activity.id)
             }
@@ -374,6 +392,25 @@ final class SystemCareActivityBackend: CareActivityBackend {
             }
             return CareActivityInstance(id: activity.id, attributes: activity.attributes,
                                         content: activity.content.state, status: status)
+        }
+        syncPartnerTimerCache(instances)
+        return instances
+    }
+
+    /// Mirrors partner cards into the shared marker cache, covering starts whose
+    /// alert push never reached the notification service extension.
+    private func syncPartnerTimerCache(_ instances: [CareActivityInstance]) {
+        for instance in instances where instance.attributes.partnerPush == true {
+            let eventID = instance.attributes.eventID
+            let active = instance.content.end == nil && instance.content.deleted != true
+            guard partnerCardActive[eventID] != active else { continue }
+            partnerCardActive[eventID] = active
+            if active {
+                PartnerPushDelivery.rememberPartnerTimer(diaryID: instance.attributes.babyID, eventID: eventID,
+                                                         kind: instance.content.kind.rawValue)
+            } else {
+                PartnerPushDelivery.forgetPartnerTimer(eventID: eventID)
+            }
         }
     }
 

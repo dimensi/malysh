@@ -46,6 +46,9 @@ final class CareActivityRuntime {
             guard let self, reminderStartsInFlight == 0 else { return false }
             return actionsInFlight > 0 || applicationActive()
         }
+        store.activePartnerTimer = { [weak self] babyID, kind in
+            self?.hasActivePartnerTimer(babyID: babyID, kind: kind) ?? false
+        }
         NotificationCenter.default.publisher(for: .NSPersistentStoreRemoteChange)
             .merge(with: NotificationCenter.default.publisher(for: .malyshSharingChanged))
             .map { @Sendable in (name: $0.name, sender: NotificationSender($0)) }
@@ -91,6 +94,13 @@ final class CareActivityRuntime {
 
     func dismissPartnerActivity(id: String) {
         coordinator.dismissRemoteActivity(id: id)
+    }
+
+    /// The same duplicate-start guard the store uses, exposed for the Watch bridge:
+    /// an ActivityKit partner card or an alert marker outranks the not-yet-imported row.
+    func hasActivePartnerTimer(babyID: UUID, kind: EventKind) -> Bool {
+        coordinator.hasActivePartnerTimer(babyID: babyID, kind: kind)
+            || PartnerPushDelivery.hasActivePartnerTimer(diaryID: babyID, kind: kind.rawValue)
     }
 
     func ensureReady(checkCloudAccount: Bool = true) async {

@@ -27,7 +27,10 @@ final class WatchPhoneBridge: NSObject, WCSessionDelegate {
          session: WCSession? = WCSession.isSupported() ? .default : nil)
     {
         self.runtime = runtime
-        self.sync = sync ?? WatchPhoneSync(store: runtime.store)
+        self.sync = sync ?? WatchPhoneSync(
+            store: runtime.store,
+            activePartnerTimer: { babyID, kind in runtime.hasActivePartnerTimer(babyID: babyID, kind: kind) }
+        )
         self.fallback = fallback
         self.liveActivitiesEnabled = liveActivitiesEnabled
         self.hasActiveActivity = hasActiveActivity
