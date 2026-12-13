@@ -2,6 +2,7 @@ import SwiftUI
 
 struct EventEditor: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var draft: CareEvent
     @State private var confirmsDelete = false
     @State private var errorMessage: String?
@@ -81,11 +82,7 @@ struct EventEditor: View {
                     }
                 case .bottle:
                     Section("Бутылочка") {
-                        Picker("Содержимое", selection: $draft.bottleType) {
-                            ForEach(BottleType.allCases, id: \.self) { type in
-                                Text(type.label).tag(type)
-                            }
-                        }
+                        bottleTypeControl
                         labeledNumberField(
                             label: "Объём, мл",
                             prompt: "",
@@ -198,6 +195,24 @@ struct EventEditor: View {
             get: { draft.end ?? max(draft.start, Date()) },
             set: { draft.end = $0 }
         )
+    }
+
+    private var bottleTypePicker: some View {
+        Picker("Содержимое", selection: $draft.bottleType) {
+            ForEach(BottleType.allCases, id: \.self) { type in
+                Text(type.label).tag(type)
+            }
+        }
+    }
+
+    /// The segmented row keeps both types one tap away until the long label
+    /// would be truncated; then the same options stack with the system checkmark.
+    @ViewBuilder private var bottleTypeControl: some View {
+        if dynamicTypeSize >= .xxLarge {
+            bottleTypePicker.pickerStyle(.inline)
+        } else {
+            bottleTypePicker.pickerStyle(.segmented).labelsHidden()
+        }
     }
 
     private var leftMinutesText: Binding<String> {

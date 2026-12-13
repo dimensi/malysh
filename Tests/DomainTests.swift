@@ -51,15 +51,22 @@ final class DomainTests: XCTestCase {
                 end: midnight.addingTimeInterval(1200)
             ),
             CareEvent(babyID: babyID, kind: .sleep, start: midnight.addingTimeInterval(1800)),
-            CareEvent(babyID: babyID, kind: .bottle, start: midnight, volumeML: 90),
+            CareEvent(babyID: babyID, kind: .bottle, start: midnight.addingTimeInterval(1800), volumeML: 80),
+            CareEvent(babyID: babyID, kind: .bottle, start: midnight, volumeML: 150),
+            CareEvent(
+                babyID: babyID, kind: .breast, start: midnight.addingTimeInterval(2400),
+                end: midnight.addingTimeInterval(3000)
+            ),
+            CareEvent(babyID: babyID, kind: .bottle, start: yesterday, volumeML: 120),
             CareEvent(babyID: babyID, kind: .diaper, start: midnight, diaperType: .mixed),
             CareEvent(babyID: babyID, kind: .bottle, start: now.addingTimeInterval(1)),
         ]
         let stats = DailyStatistics(events: events, day: today.day(at: now, calendar: calendar), calendar: calendar,
                                     now: now)
         XCTAssertEqual(stats.sleepSeconds, 3000)
-        XCTAssertEqual(stats.feeds, 1)
-        XCTAssertEqual(stats.bottleML, 90)
+        XCTAssertEqual(stats.feeds, 3)
+        XCTAssertEqual(stats.bottleML, 230)
+        XCTAssertEqual(stats.latestBottleML, 80)
         XCTAssertEqual(stats.wetDiapers, 1)
         XCTAssertEqual(stats.dirtyDiapers, 1)
     }

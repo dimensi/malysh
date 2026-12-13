@@ -76,8 +76,7 @@ struct ContentView: View {
     @State private var showFeed = false
     @State private var showReminderFeed = false
     @State private var savedConfirmation: SavedConfirmation?
-    @State private var pendingManualKind: EventKind?
-    @State private var pendingManualSource: FeedingDialogSource?
+    @State private var pendingBottle: (source: FeedingDialogSource, type: BottleType)?
     @State private var showDiaper = false
     @State private var showWidgetSleep = false
     @State private var showSettings = false
@@ -194,8 +193,7 @@ struct ContentView: View {
         }
         .onChange(of: store.selectedID) {
             savedConfirmation = nil
-            pendingManualKind = nil
-            pendingManualSource = nil
+            pendingBottle = nil
             visibleActiveIDs.removeAll()
             showReminderFeed = false
             todayEventID = nil
@@ -586,12 +584,16 @@ struct ContentView: View {
             .accessibilityIdentifier("feed.left")
         Button("Правая грудь") { Task { await store.start(.breast, side: .right) } }
             .accessibilityIdentifier("feed.right")
-        Button("Бутылочка") {
-            pendingManualKind = .bottle
-            pendingManualSource = source
+        Button("Бутылочка: смесь") {
+            pendingBottle = (source, .formula)
             closeFeedingDialog(source)
         }
         .accessibilityIdentifier("feed.bottle")
+        Button("Бутылочка: молоко") {
+            pendingBottle = (source, .expressed)
+            closeFeedingDialog(source)
+        }
+        .accessibilityIdentifier("feed.bottle.expressed")
     }
 
     private func closeFeedingDialog(_ source: FeedingDialogSource) {
@@ -602,14 +604,14 @@ struct ContentView: View {
     }
 
     private func schedulePendingManual(after source: FeedingDialogSource) {
-        guard pendingManualSource == source, let kind = pendingManualKind else { return }
-        pendingManualKind = nil
-        pendingManualSource = nil
+        guard let pending = pendingBottle, pending.source == source else { return }
+        pendingBottle = nil
+        let bottleType = pending.type
         let diaryID = store.selectedID
         Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(300))
             guard tab == 0, store.selectedID == diaryID else { return }
-            addManual(kind)
+            addManual(.bottle, bottleType: bottleType)
         }
     }
 
@@ -1072,12 +1074,13 @@ struct ContentView: View {
         openPendingWidgetRoute()
     }
 
-    private func addManual(_ kind: EventKind) {
+    private func addManual(_ kind: EventKind, bottleType: BottleType = .formula) {
         guard let baby = store.baby else { return }
         let now = Date()
         let start = (kind == .sleep || kind == .breast) ? now.addingTimeInterval(-600) : now
         editing = CareEvent(babyID: baby.id, kind: kind, start: start, end: now,
-                            leftSeconds: kind == .breast ? 600 : 0)
+                            leftSeconds: kind == .breast ? 600 : 0,
+                            bottleType: bottleType)
     }
 
     private func edit(_ event: CareEvent) {

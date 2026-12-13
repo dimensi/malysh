@@ -183,6 +183,7 @@ final class WatchSyncTests: XCTestCase {
         XCTAssertEqual(local.selectedDiary?.nextFeedingAt, bottle.date.addingTimeInterval(180 * 60))
         XCTAssertEqual(local.selectedDiary?.latestDiaper?.id, diaper.id)
         XCTAssertEqual(local.selectedDiary?.statistics(at: .now)?.bottleML, 80)
+        XCTAssertEqual(local.selectedDiary?.statistics(at: .now)?.latestBottleML, 80)
     }
 
     // PR: a partner timer known only from a card or alert marker rejects the same-kind start.

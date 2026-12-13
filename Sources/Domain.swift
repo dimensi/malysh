@@ -363,10 +363,13 @@ public struct DailyStatistics: Sendable, Equatable {
     public var dirtyDiapers = 0
     public var sleepSeconds: TimeInterval = 0
     public var bottleML = 0
+    /// Volume of the last bottle that started today; nil when there was none.
+    public var latestBottleML: Int?
 
     public init(events: [CareEvent], day: Date, calendar: Calendar = .current, now: Date = Date()) {
         guard let interval = calendar.dateInterval(of: .day, for: day) else { return }
         var sleeps: [(Date, Date)] = []
+        var latestBottle: CareEvent?
         for event in events where event.start <= now {
             if event.kind == .sleep {
                 let start = max(event.start, interval.start)
@@ -377,8 +380,12 @@ public struct DailyStatistics: Sendable, Equatable {
             }
             guard event.start >= interval.start, event.start < interval.end else { continue }
             tally(event)
+            if event.kind == .bottle, latestBottle.map({ Self.earlier($0, event) }) ?? true {
+                latestBottle = event
+            }
         }
         sleepSeconds = Self.unionDuration(sleeps)
+        latestBottleML = latestBottle.map { max(0, $0.volumeML) }
     }
 
     private mutating func tally(_ event: CareEvent) {
@@ -396,6 +403,14 @@ public struct DailyStatistics: Sendable, Equatable {
             }
         case .sleep: break
         }
+    }
+
+    /// Mirrors `WatchDiary.earlier`: order by start, then UUID.
+    private static func earlier(_ lhs: CareEvent, _ rhs: CareEvent) -> Bool {
+        if lhs.start != rhs.start {
+            return lhs.start < rhs.start
+        }
+        return lhs.id.uuidString < rhs.id.uuidString
     }
 
     private static func unionDuration(_ intervals: [(Date, Date)]) -> TimeInterval {
