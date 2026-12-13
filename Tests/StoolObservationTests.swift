@@ -12,7 +12,7 @@ final class StoolObservationTests: XCTestCase {
         return calendar
     }
 
-    // SO: Unrecorded and unknown details must not trigger a rule or a marker.
+    // SO: Unrecorded, unknown and usual details must not trigger a rule or a marker.
     func testColorConsistencyAndPresenceRules() {
         struct Case {
             let details: StoolDetails
@@ -37,16 +37,16 @@ final class StoolObservationTests: XCTestCase {
             .init(.init(containsBlood: false, containsMucus: false), nil, nil),
             .init(.init(color: .unknown("violet"), consistency: .unknown("sticky")), nil, nil),
             .init(.init(color: .black), .black, .urgent, marker: true),
-            .init(.init(color: .darkGreen), .usualColor, .information),
-            .init(.init(color: .green), .usualColor, .information),
-            .init(.init(color: .yellow), .usualColor, .information),
-            .init(.init(color: .mustard), .usualColor, .information),
-            .init(.init(color: .brown), .usualColor, .information),
+            .init(.init(color: .darkGreen), nil, nil),
+            .init(.init(color: .green), nil, nil),
+            .init(.init(color: .yellow), nil, nil),
+            .init(.init(color: .mustard, consistency: .loose), nil, nil),
+            .init(.init(color: .brown), nil, nil),
             .init(.init(color: .gray), .pale, .contact, marker: true),
             .init(.init(color: .pale), .pale, .contact, marker: true),
             .init(.init(color: .red), .blood, .urgent, marker: true),
             .init(.init(consistency: .watery), .wateryStool, .information, marker: true),
-            .init(.init(consistency: .loose), .looseStool, .information),
+            .init(.init(consistency: .loose), nil, nil),
             .init(.init(consistency: .mushy), nil, nil),
             .init(.init(consistency: .soft), nil, nil),
             .init(.init(consistency: .firm), .firmStool, .information, marker: true),
@@ -65,7 +65,7 @@ final class StoolObservationTests: XCTestCase {
             if item.details.consistency == .watery || item.details.consistency == .loose {
                 XCTAssertEqual(
                     result.flatMap { $0.message.components(separatedBy: "3 месяца или меньше").dropFirst() }.count,
-                    1
+                    item.rule == nil ? 0 : 1
                 )
             }
         }
@@ -92,6 +92,8 @@ final class StoolObservationTests: XCTestCase {
             ).first)
             XCTAssertEqual(observation.rule, rule)
             XCTAssertTrue(observation.isHistorical)
+            let blackAndLoose = evaluate(event(.init(color: .black, consistency: .loose)), baby: baby)
+            XCTAssertEqual(blackAndLoose.map(\.rule), rule == .possibleMeconium ? [rule] : [rule, .looseStool])
             XCTAssertEqual(
                 StoolObservationEngine.needsColorHistory(for: black, baby: baby, calendar: calendar),
                 rule == .possibleMeconium
@@ -153,7 +155,7 @@ final class StoolObservationTests: XCTestCase {
         XCTAssertEqual(redAndFirm.map(\.field), [.color, .consistency])
         XCTAssertEqual(redAndFirm.map(\.rule), [.blood, .firmStool])
         let usualAndBlood = evaluate(event(.init(color: .yellow, containsBlood: true)))
-        XCTAssertEqual(usualAndBlood.map(\.rule), [.blood, .usualColor])
+        XCTAssertEqual(usualAndBlood.map(\.rule), [.blood])
 
         for observation in bloodAndPale + blackAndMucus + redAndFirm + usualAndBlood {
             XCTAssertEqual(Set(observation.sources).count, observation.sources.count)

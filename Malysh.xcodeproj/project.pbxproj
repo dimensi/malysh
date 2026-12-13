@@ -11,6 +11,7 @@
 		00C4630DD6A8518B9C12EB4C /* WidgetSystemUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BC935FA1D40894DB96CA64B5 /* WidgetSystemUITests.swift */; };
 		02255FDD39C61BF71D5F3254 /* DiaryOutputCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 096D373C6FD463FBBBAE69B2 /* DiaryOutputCoordinator.swift */; };
 		02BA7D41F08D181577756F61 /* TodayRecentPane.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9BB9CAB09BACFB0A6F211E53 /* TodayRecentPane.swift */; };
+		0367A3B83F9E0F1E1D33558E /* StoolObservationEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3598D62F05C34E31651C6FEF /* StoolObservationEngine.swift */; };
 		0383B4F0D3586F8C0C656C8C /* DiaryPDFReport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 639368953D5424F6E1495276 /* DiaryPDFReport.swift */; };
 		0386C41659211636A3778DF9 /* HoldingGuideTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 170B496B599083324981C601 /* HoldingGuideTests.swift */; };
 		044CC4A95792B366AD24160D /* CareObservationPreferences.swift in Sources */ = {isa = PBXBuildFile; fileRef = 676C366264AA31CC1358A6D0 /* CareObservationPreferences.swift */; };
@@ -92,6 +93,7 @@
 		8886130B58ED428FA3882547 /* WidgetCommandTiming.swift in Sources */ = {isa = PBXBuildFile; fileRef = 25F8DAFA491923A13031F3D6 /* WidgetCommandTiming.swift */; };
 		891A56698AC608E53300989F /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 3EC1589C84F4006C41A0DDA4 /* Assets.xcassets */; };
 		89D88FDE4C6D215B120357CC /* FeedingReminderActivityIntents.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9B8857822990B914F74E212F /* FeedingReminderActivityIntents.swift */; };
+		8B2AEA6FCFD0F5FC646AD6CC /* WatchStoolDetails.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5EF142EF24453377883DB768 /* WatchStoolDetails.swift */; };
 		8B724FFB56415E5C640997E7 /* DesignSystem.swift in Sources */ = {isa = PBXBuildFile; fileRef = BEE7445CB125A24CB62679A8 /* DesignSystem.swift */; };
 		8E3B1F4C83417E3B73F65B09 /* PartnerPushDelivery.swift in Sources */ = {isa = PBXBuildFile; fileRef = 86C8AC6CA17A19415B0917F9 /* PartnerPushDelivery.swift */; };
 		9018789A63CD7F2FCA764977 /* WidgetCareIntent.swift in Sources */ = {isa = PBXBuildFile; fileRef = 49004F5825FA22D6ABA4331B /* WidgetCareIntent.swift */; };
@@ -397,6 +399,7 @@
 		54B5885ACCC409989C1F4056 /* WidgetRoute.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WidgetRoute.swift; sourceTree = "<group>"; };
 		560645A59253855B600292EA /* WatchDiaryWidget.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchDiaryWidget.swift; sourceTree = "<group>"; };
 		5777AC8BD2FBB805A3988C6A /* TuistAssets+Malysh.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "TuistAssets+Malysh.swift"; sourceTree = "<group>"; };
+		5EF142EF24453377883DB768 /* WatchStoolDetails.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchStoolDetails.swift; sourceTree = "<group>"; };
 		5F7E2F79CB57428010AA6282 /* PartnerPushTransport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PartnerPushTransport.swift; sourceTree = "<group>"; };
 		5FAE9FD1EF9937E07BA2FE34 /* MalyshWidgets.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = MalyshWidgets.entitlements; sourceTree = "<group>"; };
 		604CCA56F679D50A48F5E04A /* MalyshTests-Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = "MalyshTests-Info.plist"; sourceTree = "<group>"; };
@@ -826,6 +829,7 @@
 			isa = PBXGroup;
 			children = (
 				29D50383D939498F1F69C565 /* MalyshWatchApp.swift */,
+				5EF142EF24453377883DB768 /* WatchStoolDetails.swift */,
 				13C2BC60F24B5184C5DA9013 /* WatchStore.swift */,
 			);
 			path = WatchApp;
@@ -1296,8 +1300,10 @@
 				D70FBC24FCCF1FFDE4023FD4 /* AppConfiguration.swift in Sources */,
 				4D81981C4E30D30392151B0C /* DesignSystem.swift in Sources */,
 				273C4C4158E344D853340E09 /* Domain.swift in Sources */,
+				0367A3B83F9E0F1E1D33558E /* StoolObservationEngine.swift in Sources */,
 				42307F99BB7745B3045D3763 /* WidgetRoute.swift in Sources */,
 				191F2C034AFC5DDD3572EC73 /* MalyshWatchApp.swift in Sources */,
+				8B2AEA6FCFD0F5FC646AD6CC /* WatchStoolDetails.swift in Sources */,
 				EB8AEE8B537E3DBB3C49F0F4 /* WatchStore.swift in Sources */,
 				56934996A024869CF81C45EE /* WatchLocalState.swift in Sources */,
 				AE03845DF13CC0CD4942F8E9 /* WatchProtocol.swift in Sources */,

@@ -28,7 +28,7 @@ struct StoolObservation: Equatable, Sendable {
 
     enum Rule: String, Sendable {
         case blood, pale, black, possibleMeconium, recurrentMucus
-        case mucusWithLooseStool, mucus, looseStool, firmStool, usualColor
+        case mucusWithLooseStool, mucus, looseStool, firmStool
         case wateryStool, repeatedWateryStoolUnderOneMonth
     }
 
@@ -184,7 +184,7 @@ enum StoolObservationEngine {
         let consistency = consistencyObservation(
             details.consistency,
             repeatedUnderOneMonth: history.hasRecentWateryStool && age?.underOneMonth == true,
-            hasOtherConcern: blood != nil || mucus != nil || (color != nil && color?.rule != .usualColor),
+            hasOtherConcern: blood != nil || mucus != nil || (color != nil && color?.rule != .possibleMeconium),
             historical: historical
         )
 
@@ -260,12 +260,6 @@ enum StoolObservationEngine {
                 explanation: "Расскажите врачу, был ли стул липким и похожим на дёготь и какой цвет был до этого.",
                 sources: [bleeding, colors, newborn], historical: historical
             )
-        case .darkGreen, .green, .yellow, .mustard, .brown:
-            return StoolObservation(
-                .color, .usualColor, .information, "Отмеченный оттенок стула — один из обычных.",
-                explanation: "Жёлтые, горчичные, коричневые и зелёные оттенки могут меняться в зависимости от питания.",
-                sources: [colors, nappies], historical: historical
-            )
         default:
             return nil
         }
@@ -292,14 +286,11 @@ enum StoolObservationEngine {
                 explanation: "При водянистом стуле полезно отмечать, как часто он бывает и не стало ли меньше мокрых подгузников.",
                 sources: [diarrhea, diarrheaSigns], historical: historical
             )
-        case .loose:
-            let message = hasOtherConcern
-                ? changeAdvice
-                : "При грудном вскармливании жидкий стул бывает нормой. " + changeAdvice
+        case .loose where hasOtherConcern:
             return StoolObservation(
-                .consistency, .looseStool, .information, message,
+                .consistency, .looseStool, .information, changeAdvice,
                 explanation: "Одна запись о жидком стуле не показывает, изменилась ли его частота или консистенция по сравнению с привычной.",
-                sources: hasOtherConcern ? [diarrhea, diarrheaSigns] : [newborn, diarrhea, diarrheaSigns],
+                sources: [diarrhea, diarrheaSigns],
                 historical: historical
             )
         case .firm, .hardDry:

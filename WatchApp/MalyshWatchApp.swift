@@ -25,11 +25,17 @@ private struct WatchDiaryView: View {
         case bottle(UUID)
         case timer(diaryID: UUID, eventID: UUID)
         case today(UUID)
+        case stoolDetails(WatchStoolTarget)
     }
 
     private struct DiaperChoice {
         let diaryID: UUID
         let eventID = UUID()
+    }
+
+    private struct StoolOffer {
+        let target: WatchStoolTarget
+        let expiresAt = ContinuousClock.now.advanced(by: .seconds(15))
     }
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -39,6 +45,7 @@ private struct WatchDiaryView: View {
     @State private var feedingChoice: UUID?
     @State private var diaperChoice: DiaperChoice?
     @State private var lastRecordedDiaperID: UUID?
+    @State private var stoolOffer: StoolOffer?
     @State private var showDiaries = false
     @State private var pendingRoute: WidgetRoute?
     @State private var routeMessage: String?
@@ -58,40 +65,58 @@ private struct WatchDiaryView: View {
         dynamicTypeSize <= (isWideWatch ? .xxLarge : .large)
     }
 
+    private var visibleStoolOffer: StoolOffer? {
+        guard let stoolOffer, !isLuminanceReduced, ContinuousClock.now < stoolOffer.expiresAt,
+              stoolOffer.target.canEdit(in: store.selectedDiary) else { return nil }
+
+        return stoolOffer
+    }
+
     var body: some View {
         NavigationStack(path: $path) {
-            GeometryReader { geometry in
-                ScrollView {
-                    VStack(alignment: .leading, spacing: AppDesign.Spacing.group) {
-                        if let diary = store.selectedDiary {
-                            if !usesSquareTiles {
-                                diaryHeader(diary)
+            ScrollViewReader { proxy in
+                GeometryReader { geometry in
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: AppDesign.Spacing.group) {
+                            if let diary = store.selectedDiary {
+                                if !usesSquareTiles {
+                                    diaryHeader(diary)
+                                }
+                                if !diary.canWrite {
+                                    Label("Только просмотр", systemImage: "lock")
+                                        .font(AppDesign.Typography.note)
+                                        .foregroundStyle(.secondary)
+                                }
+                                VStack(alignment: .leading, spacing: 0) {
+                                    if let date = store.snapshotDate {
+                                        WatchSnapshotFreshness(date: date, bottomInset: AppDesign.Spacing.group)
+                                    }
+                                    if let offer = visibleStoolOffer {
+                                        stoolConfirmation(offer)
+                                            .padding(.bottom, AppDesign.Spacing.group)
+                                            .id(offer.target.eventID)
+                                    }
+                                    actions(diary, tileSide: squareSide(in: geometry.size.width))
+                                }
+                            } else {
+                                emptyDiary
                             }
-                            if !diary.canWrite {
-                                Label("Только просмотр", systemImage: "lock")
+                            if let routeMessage {
+                                Text(routeMessage)
                                     .font(AppDesign.Typography.note)
                                     .foregroundStyle(.secondary)
                             }
-                            VStack(alignment: .leading, spacing: 0) {
-                                if let date = store.snapshotDate {
-                                    WatchSnapshotFreshness(date: date, bottomInset: AppDesign.Spacing.group)
-                                }
-                                actions(diary, tileSide: squareSide(in: geometry.size.width))
-                            }
-                        } else {
-                            emptyDiary
+                            WatchSyncStatus(store: store, showsFreshness: false)
                         }
-                        if let routeMessage {
-                            Text(routeMessage)
-                                .font(AppDesign.Typography.note)
-                                .foregroundStyle(.secondary)
-                        }
-                        WatchSyncStatus(store: store, showsFreshness: false)
+                        .padding(.horizontal, homeInset)
+                        .padding(.bottom, AppDesign.Spacing.group)
                     }
-                    .padding(.horizontal, homeInset)
-                    .padding(.bottom, AppDesign.Spacing.group)
+                    .contentMargins(.top, 0, for: .scrollContent)
                 }
-                .contentMargins(.top, 0, for: .scrollContent)
+                .onChange(of: visibleStoolOffer?.target.eventID) { _, id in
+                    guard let id, path.isEmpty else { return }
+                    proxy.scrollTo(id, anchor: .top)
+                }
             }
             .toolbar {
                 if usesSquareTiles, let diary = store.selectedDiary {
@@ -115,6 +140,12 @@ private struct WatchDiaryView: View {
             applyRoute()
         }
         .onChange(of: store.snapshotDate) { applyRoute() }
+        .onChange(of: store.selectedID) { stoolOffer = nil }
+        .onChange(of: stoolOffer?.target.canEdit(in: store.selectedDiary)) { _, canEdit in
+            if canEdit == false {
+                stoolOffer = nil
+            }
+        }
         .onChange(of: !path.isEmpty || feedingChoice != nil || diaperChoice != nil || showDiaries) { _, opened in
             if opened {
                 pendingRoute = nil
@@ -128,6 +159,12 @@ private struct WatchDiaryView: View {
             pendingRoute = nil
             routeMessage = route.destination == .activity
                 ? "Таймер завершён или недоступен." : "Этот дневник недоступен."
+        }
+        .task(id: stoolOffer?.target.eventID) {
+            guard let offer = stoolOffer else { return }
+            try? await ContinuousClock().sleep(until: offer.expiresAt)
+            guard !Task.isCancelled, stoolOffer?.target == offer.target else { return }
+            stoolOffer = nil
         }
         .onChange(of: store.statusMessage, initial: true) {
             errorPresented = store.statusMessage != nil
@@ -188,6 +225,29 @@ private struct WatchDiaryView: View {
             .accessibilityAddTraits(.isHeader)
             .privacySensitive()
             .redacted(reason: isLuminanceReduced ? .privacy : [])
+    }
+
+    private func stoolConfirmation(_ offer: StoolOffer) -> some View {
+        VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
+            Label("Подгузник записан", systemImage: "checkmark.circle")
+                .font(AppDesign.Typography.note)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Button {
+                guard !isLuminanceReduced, ContinuousClock.now < offer.expiresAt,
+                      offer.target.canEdit(in: store.selectedDiary) else { return }
+                stoolOffer = nil
+                path = [.stoolDetails(offer.target)]
+            } label: {
+                Text("Указать подробности")
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, minHeight: AppDesign.Metrics.minimumTouch)
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(AppDesign.Palette.accent)
+            .foregroundStyle(AppDesign.Palette.onAccent)
+            .accessibilityIdentifier("watch.stool.details")
+        }
     }
 
     private func actions(_ diary: WatchDiary, tileSide: CGFloat?) -> some View {
@@ -463,6 +523,12 @@ private struct WatchDiaryView: View {
             } else {
                 unavailable("Дневник недоступен")
             }
+        case let .stoolDetails(target):
+            if target.canEdit(in: store.selectedDiary) {
+                WatchStoolDetails(store: store, target: target)
+            } else {
+                unavailable("Запись подробностей недоступна")
+            }
         }
     }
 
@@ -488,10 +554,16 @@ private struct WatchDiaryView: View {
 
     private func recordDiaper(_ type: DiaperType, choice: DiaperChoice) {
         guard lastRecordedDiaperID != choice.eventID, store.selectedID == choice.diaryID else { return }
-        if store.record(.diaper(type), eventID: choice.eventID) {
-            lastRecordedDiaperID = choice.eventID
-            WKInterfaceDevice.current().play(.click)
-        }
+        stoolOffer = nil
+        guard store.record(.diaper(type), eventID: choice.eventID) else { return }
+        lastRecordedDiaperID = choice.eventID
+        WKInterfaceDevice.current().play(.click)
+
+        guard type != .wet, let diary = store.selectedDiary, diary.supportsStoolDetails == true,
+              let event = diary.events.first(where: { $0.id == choice.eventID }) else { return }
+        stoolOffer = StoolOffer(target: WatchStoolTarget(
+            diaryID: choice.diaryID, eventID: choice.eventID, type: type, start: event.start
+        ))
     }
 
     private func startBreast(_ side: BreastSide, diaryID: UUID) {

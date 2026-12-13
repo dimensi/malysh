@@ -29,6 +29,9 @@ struct WatchOperation: Codable, Equatable, Sendable {
         case let .diaper(type):
             event = try newEvent(.diaper, in: events)
             event.diaperType = type
+        case let .stoolDetails(details, expectedType: type, start: start):
+            try validateStoolDetailsCommand(now: now)
+            event = try supplementDiaper(in: events, details: details, type: type, start: start)
         case let .switchBreast(to: side, expected: expected):
             event = try activeTimer(in: events, expected: expected)
             guard event.kind == .breast, event.side != side else { throw WatchRejection.timerChanged }
@@ -62,12 +65,30 @@ struct WatchOperation: Codable, Equatable, Sendable {
         else { throw WatchRejection.timerChanged }
         return event
     }
+
+    private func supplementDiaper(in events: [CareEvent], details: StoolDetails, type: DiaperType, start: Date) throws
+        -> CareEvent
+    {
+        guard var event = events.first(where: { $0.id == eventID && $0.babyID == babyID }),
+              event.kind == .diaper, event.start == start, event.diaperType == type, event.stoolDetails == nil
+        else { throw WatchRejection.diaperChanged }
+        event.stoolDetails = details
+
+        return event
+    }
+
+    func validateStoolDetailsCommand(now: Date = Date()) throws {
+        guard case let .stoolDetails(details, expectedType: type, start: start) = action,
+              id != eventID, !details.isEmpty, type != .wet, start <= now
+        else { throw WatchRejection.invalidOperation }
+    }
 }
 
 enum WatchAction: Codable, Equatable, Sendable {
     case startBreast(BreastSide)
     case bottle(BottleType, Int)
     case diaper(DiaperType)
+    case stoolDetails(StoolDetails, expectedType: DiaperType, start: Date)
     case startSleep
     case switchBreast(to: BreastSide, expected: WatchTimerVersion)
     case finish(expected: WatchTimerVersion)
@@ -75,7 +96,7 @@ enum WatchAction: Codable, Equatable, Sendable {
     var createsEvent: Bool {
         switch self {
         case .startBreast, .startSleep, .bottle, .diaper: true
-        case .switchBreast, .finish: false
+        case .switchBreast, .finish, .stoolDetails: false
         }
     }
 
@@ -108,12 +129,13 @@ struct WatchTimerVersion: Codable, Equatable, Sendable {
 }
 
 enum WatchRejection: String, Codable, Equatable, LocalizedError, Sendable {
-    case diaryUnavailable, timerChanged, invalidOperation
+    case diaryUnavailable, timerChanged, diaperChanged, invalidOperation
 
     var errorDescription: String? {
         switch self {
         case .diaryUnavailable: "Дневник больше недоступен для записи."
         case .timerChanged: "Таймер уже идёт или изменился. Проверьте его состояние."
+        case .diaperChanged: "Запись о подгузнике изменилась или была удалена. Подробности не сохранены."
         case .invalidOperation: "Не удалось сохранить запись с такими данными."
         }
     }
@@ -163,9 +185,11 @@ struct WatchDiary: Codable, Equatable, Identifiable, Sendable {
     var pendingEventIDs: Set<UUID>?
     var feedingInterval: FeedingInterval?
     var statisticsWindow: StatisticsWindow?
+    var supportsStoolDetails: Bool?
 
     init(id: UUID, name: String, canWrite: Bool, events: [CareEvent], pendingEventIDs: Set<UUID>? = nil,
-         feedingInterval: FeedingInterval? = nil, statisticsWindow: StatisticsWindow? = nil)
+         feedingInterval: FeedingInterval? = nil, statisticsWindow: StatisticsWindow? = nil,
+         supportsStoolDetails: Bool? = nil)
     {
         self.id = id
         self.name = name
@@ -174,6 +198,7 @@ struct WatchDiary: Codable, Equatable, Identifiable, Sendable {
         self.pendingEventIDs = pendingEventIDs
         self.feedingInterval = feedingInterval
         self.statisticsWindow = statisticsWindow
+        self.supportsStoolDetails = supportsStoolDetails
     }
 
     /// True for an event whose row still waits for the CloudKit import.

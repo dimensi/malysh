@@ -3,7 +3,7 @@ import SwiftUI
 struct StoolDetailsSections: View {
     @Environment(\.calendar) private var calendar
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @ScaledMetric(relativeTo: .caption) private var colorColumnWidth: CGFloat = 90
+    @ScaledMetric(relativeTo: .caption) private var colorColumnWidth: CGFloat = 96
     @ScaledMetric(relativeTo: .caption) private var consistencyColumnWidth: CGFloat = 128
     @Binding var event: CareEvent
     let store: AppStore
@@ -30,9 +30,6 @@ struct StoolDetailsSections: View {
             hint(for: .color, in: observations)
         } header: {
             Text("Цвет стула")
-        } footer: {
-            Text("«Белёсый» — очень бледный. Цвет зависит от освещения и экрана; образцы не калиброваны.")
-                .foregroundStyle(AppDesign.Palette.primaryText)
         }
 
         Section("Консистенция") {
@@ -102,29 +99,39 @@ struct StoolDetailsSections: View {
         @ViewBuilder illustration: () -> some View
     ) -> some View {
         Button(action: action) {
-            let layout = dynamicTypeSize.isAccessibilitySize
+            let isAccessibilitySize = dynamicTypeSize.isAccessibilitySize
+            let layout = isAccessibilitySize
                 ? AnyLayout(HStackLayout(spacing: AppDesign.Spacing.group))
                 : AnyLayout(VStackLayout(spacing: AppDesign.Spacing.related))
+            let outline = RoundedRectangle(cornerRadius: AppDesign.Radius.card)
 
             layout {
                 illustration().accessibilityHidden(true)
                 Text(title)
                     .font(AppDesign.Typography.note)
-                    .multilineTextAlignment(dynamicTypeSize.isAccessibilitySize ? .leading : .center)
+                    .multilineTextAlignment(isAccessibilitySize ? .leading : .center)
                     .fixedSize(horizontal: false, vertical: true)
             }
             .frame(
                 maxWidth: .infinity,
                 minHeight: AppDesign.Metrics.minimumTouch,
-                alignment: dynamicTypeSize.isAccessibilitySize ? .leading : .center
+                alignment: isAccessibilitySize ? .leading : .center
             )
-            .padding(.vertical, AppDesign.Spacing.related)
-            .padding(.trailing, dynamicTypeSize.isAccessibilitySize ? 24 : 0)
-            .overlay(alignment: dynamicTypeSize.isAccessibilitySize ? .trailing : .topTrailing) {
+            .padding(AppDesign.Spacing.group)
+            .padding(.trailing, isAccessibilitySize ? 24 : 0)
+            .background(selected ? AppDesign.Palette.accent.opacity(0.10) : .clear, in: outline)
+            .overlay {
+                if selected {
+                    outline.strokeBorder(AppDesign.Palette.accent, lineWidth: 1.5)
+                }
+            }
+            .overlay(alignment: isAccessibilitySize ? .trailing : .topTrailing) {
                 if selected {
                     Image(systemName: "checkmark.circle.fill")
                         .font(.system(size: 16))
-                        .foregroundStyle(AppDesign.Palette.accent)
+                        .symbolRenderingMode(.palette)
+                        .foregroundStyle(AppDesign.Palette.onAccent, AppDesign.Palette.accent)
+                        .padding(AppDesign.Spacing.group)
                         .accessibilityHidden(true)
                 }
             }

@@ -64,6 +64,10 @@ private struct StoolObservationDetails: View {
             Section("Пояснение") {
                 Text(observation.explanation)
                     .fixedSize(horizontal: false, vertical: true)
+                if observation.field == .color {
+                    Text("Цвет зависит от освещения и экрана; образцы не калиброваны.")
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
 
             if showsSafety {
@@ -118,7 +122,6 @@ private extension StoolObservation {
         case .mucusWithLooseStool, .mucus: "Слизь в стуле"
         case .looseStool: "Жидкий стул"
         case .firmStool: "Плотный стул"
-        case .usualColor: "Цвет стула"
         case .wateryStool, .repeatedWateryStoolUnderOneMonth: "Водянистый стул"
         }
     }

@@ -165,8 +165,8 @@ final class MalyshUITests: XCTestCase {
         confirmDelete.tap()
         XCTAssertTrue(button(app, prefix: "event.").waitUntilGone(timeout: 5))
 
-        // SO: opening sources must not discard the selected color; changing
-        // the saved entry to wet must clear the old observations.
+        // SO: usual colors must not offer sources, and opening sources for
+        // black must preserve the selection. Changing to wet clears observations.
         tap(app, id: "action.diaper")
         tap(app, id: "diaper.details", label: "Указать подробности")
         let type = app.buttons["editor.diaper.type"]
@@ -178,12 +178,27 @@ final class MalyshUITests: XCTestCase {
         mustard.tap()
 
         let colorSources = app.descendants(matching: .any).matching(identifier: "stool.sources.color").firstMatch
+        XCTAssertFalse(colorSources.exists)
+        let black = app.buttons["stool.color.black"]
+        for _ in 0 ..< 4 where !black.isHittable {
+            app.swipeDown()
+        }
+        XCTAssertTrue(black.isHittable)
+        black.tap()
         reveal(colorSources, in: app)
         colorSources.tap()
         let source = app.descendants(matching: .any)
             .matching(NSPredicate(format: "identifier BEGINSWITH %@", "stool.source.")).firstMatch
+        reveal(source, in: app)
         XCTAssertTrue(source.waitUntilExists(timeout: 5))
+        XCTAssertTrue(source.isHittable)
         goBack(in: app)
+        for _ in 0 ..< 4 where !mustard.isHittable || !black.isHittable {
+            app.swipeDown()
+        }
+        XCTAssertTrue(black.isSelected)
+        XCTAssertTrue(mustard.isHittable)
+        mustard.tap()
 
         let stoolOptionIDs = ["stool.consistency.loose", "stool.blood"]
         for id in stoolOptionIDs {
