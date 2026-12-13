@@ -153,8 +153,8 @@ struct DiaryWidgetView: View {
     let entry: DiaryWidgetEntry
     let surface: DiaryWidgetSurface
     @Environment(\.widgetFamily) private var family
-    @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.widgetContentMargins) private var margins
+    @Environment(\.redactionReasons) private var redactionReasons
 
     private var summary: WidgetSummary? {
         entry.summary
@@ -170,12 +170,10 @@ struct DiaryWidgetView: View {
 
     var body: some View {
         Group {
-            if [.accessoryCircular, .accessoryRectangular, .accessoryInline].contains(family) {
-                lockContent
-                    .padding(margins)
-                    .foregroundStyle(AppDesign.Palette.primaryText)
-                    .containerBackground(for: .widget) { AppDesign.Palette.cardBackground }
-            } else {
+            switch family {
+            case .accessoryInline, .accessoryCircular, .accessoryRectangular:
+                lockContent.containerBackground(for: .widget) { Color.clear }
+            default:
                 HomeDiaryWidget(entry: entry, surface: surface, age: confirmedBirthDate == nil ? nil : ageText)
             }
         }
@@ -184,50 +182,150 @@ struct DiaryWidgetView: View {
     }
 
     @ViewBuilder private var lockContent: some View {
-        if family == .accessoryInline {
-            if typeSize >= .accessibility2 {
-                Image(systemName: surface.symbol).resizable().scaledToFit().frame(width: 20, height: 20)
-                    .accessibilityLabel(lockAccessibility)
-            } else {
-                HStack(spacing: 4) {
-                    if typeSize <= .large {
-                        Image(systemName: surface.symbol)
-                    }
-                    lockValue
-                }.font(.caption2).accessibilityElement(children: .ignore).accessibilityLabel(lockAccessibility)
-            }
-        } else if family == .accessoryCircular {
-            VStack(spacing: 2) {
-                if typeSize <= .large {
-                    Image(systemName: surface.symbol).font(.caption).widgetAccentable()
-                }
-                Text(lockNumericValue).font(typeSize > .large ? .caption2 : .title2).bold().monospacedDigit()
-                if typeSize <= .large {
-                    Text(surface == .age ? "дней" : "сегодня").font(.caption2)
-                }
-            }.accessibilityElement(children: .ignore).accessibilityLabel(lockAccessibility)
-        } else {
-            VStack(alignment: .leading, spacing: 2) {
-                if typeSize <= .large {
-                    Label(surface.title, systemImage: surface.symbol).font(.caption.weight(.semibold))
-                }
-                if typeSize >= .accessibility2 {
-                    Text(lockCompactValue).font(.caption2).monospacedDigit()
-                } else {
-                    lockValue.font(.caption)
-                }
-            }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-                .accessibilityElement(children: .ignore).accessibilityLabel(lockAccessibility)
+        let metric = lockMetric
+        let spoken = redactionReasons.contains(.privacy) ? surface.title : metric.spoken
+
+        switch family {
+        case .accessoryInline:
+            Label(metric.inline, systemImage: surface.symbol)
+                .accessibilityLabel(Text(spoken))
+        case .accessoryCircular:
+            metric.circle(symbol: surface.symbol)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(Text(spoken))
+        default:
+            metric.rectangle(symbol: surface.symbol)
+                .padding(margins)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(Text(spoken))
         }
     }
 
-    @ViewBuilder private var lockValue: some View {
+    private var lockMetric: LockMetric {
+        guard entry.snapshot != nil, let summary else {
+            return LockMetric("—", "Откройте дневник", spoken: "\(surface.title). Откройте дневник")
+        }
+        guard ready else {
+            return LockMetric("—", "Выберите дневник", spoken: "\(surface.title). Выберите дневник")
+        }
         switch surface {
-        case .wetDiapers: Text(ready ? "\(summary?.wetDiapers ?? 0) мокрых сегодня" : "—")
-        case .age: Text(ageText)
+        case .age:
+            return lockAgeMetric
+        case .wetDiapers:
+            let count = summary.wetDiapers
+            let unit = plural(count, "мокрый", "мокрых", "мокрых")
+            let last = summary.lastWetDiaper?.start
+            let detail = if count > 0, let last, Calendar.current.isDate(last, inSameDayAs: entry.date) {
+                "Последний в \(last.formatted(date: .omitted, time: .shortened))"
+            } else {
+                "За сегодня"
+            }
+            let value = "\(count) \(unit)"
+            return LockMetric(value, detail, compact: "\(count)", number: "\(count)", inline: value,
+                              spoken: "Мокрых подгузников сегодня: \(count). \(detail)")
         case .sleepStatus:
-            Text(ready ? "Сон: \(duration(summary?.sleepSeconds ?? 0))" : "—")
-        default: lastFeedingTime
+            let value = lockDuration(summary.sleepSeconds)
+            let compact = value.replacingOccurrences(of: " ч ", with: "ч ").replacingOccurrences(of: " мин", with: "м")
+            return LockMetric(value, "Сон за сегодня", compact: compact, inline: value,
+                              spoken: "Завершённый сон сегодня: \(lockDuration(summary.sleepSeconds, spoken: true))")
+        default:
+            return feedingMetric(summary.lastFeeding)
+        }
+    }
+
+    private var lockAgeMetric: LockMetric {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .current
+        guard let birth = entry.snapshot?.birthDay?.date(calendar: calendar) ?? summary?.birthDate else {
+            return LockMetric("—", "Нет даты рождения", spoken: "Возраст малыша. Укажите дату рождения")
+        }
+        let today = calendar.startOfDay(for: entry.date)
+        let start = min(calendar.startOfDay(for: birth), today)
+        let days = calendar.dateComponents([.day], from: start, to: today).day ?? 0
+        let parts = calendar.dateComponents([.year, .month, .day], from: start, to: today)
+        let years = parts.year ?? 0
+        let months = parts.month ?? 0
+        let remainingDays = parts.day ?? 0
+        let dayText = "\(days) \(plural(days, "день", "дня", "дней"))"
+        let week = "\(days / 7 + 1)-я неделя жизни"
+        guard years > 0 || months > 0 else {
+            return LockMetric(dayText, week, compact: "\(days) дн", number: "\(days)", inline: dayText,
+                              spoken: "Возраст малыша: \(dayText). \(week)")
+        }
+
+        let monthText = "\(months) \(plural(months, "месяц", "месяца", "месяцев"))"
+        let value = years > 0 ? "\(years) \(plural(years, "год", "года", "лет"))" : monthText
+        let compact = years > 0 ? "\(years) г" : "\(months) мес"
+        let remainder = years > 0
+            ? (months > 0 ? monthText : nil)
+            : (remainingDays > 0 ? "\(remainingDays) \(plural(remainingDays, "день", "дня", "дней"))" : nil)
+        let detail = remainder.map { "+ \($0)" } ?? "Д. р. \(birth.formatted(.dateTime.day().month(.abbreviated)))"
+        let inline = years > 0 && months > 0 ? "\(compact) \(months) мес" : compact
+        let spoken = remainder.map { "\(value) \($0)" } ?? value
+
+        return LockMetric(value, detail, compact: compact, number: "\(days)", inline: inline,
+                          spoken: "Возраст малыша: \(spoken). Всего \(dayText)")
+    }
+
+    private func feedingMetric(_ feed: WidgetSnapshotEvent?) -> LockMetric {
+        guard let feed else {
+            return LockMetric("—", "Нет кормлений", spoken: "Кормлений ещё нет")
+        }
+        let time = feed.start.formatted(date: .omitted, time: .shortened)
+        let kind = feed.kind.label
+        let amount: String?
+        let spokenAmount: String?
+        if feed.kind == .bottle {
+            let volume = feed.volumeML
+            amount = volume > 0 ? "\(volume) мл" : nil
+            spokenAmount = volume > 0 ? "\(volume) \(plural(volume, "миллилитр", "миллилитра", "миллилитров"))" : nil
+        } else {
+            let duration = feed.end.timeIntervalSince(feed.start)
+            amount = duration > 0 ? lockDuration(duration) : nil
+            spokenAmount = duration > 0 ? lockDuration(duration, spoken: true) : nil
+        }
+        let detail = amount.map { "\(kind) · \($0)" } ?? kind
+        let spokenDetail = spokenAmount.map { "\(kind), \($0)" } ?? kind
+        let calendar = Calendar.current
+        if calendar.isDate(feed.start, inSameDayAs: entry.date) {
+            return LockMetric(time, detail, spoken: "Последнее кормление сегодня в \(time). \(spokenDetail)")
+        }
+        let previousYear = !calendar.isDate(feed.start, equalTo: entry.date, toGranularity: .year)
+        let dateStyle = Date.FormatStyle.dateTime.day().month(.wide)
+        let compactStyle = Date.FormatStyle.dateTime.day().month(.twoDigits)
+        let date = feed.start.formatted(previousYear ? dateStyle.year() : dateStyle)
+        let compactDate = feed.start.formatted(previousYear ? compactStyle.year(.twoDigits) : compactStyle)
+        return LockMetric(time, detail, compact: "\(compactDate) \(time)", inline: "\(compactDate) \(time)",
+                          context: compactDate, spoken: "Последнее кормление \(date) в \(time). \(spokenDetail)")
+    }
+
+    private func lockDuration(_ seconds: TimeInterval, spoken: Bool = false) -> String {
+        if seconds > 0, seconds < 60 {
+            return spoken ? "меньше минуты" : "<1 мин"
+        }
+        let minutes = Int(seconds / 60)
+        let hours = minutes / 60
+        let remainder = minutes % 60
+        let minuteText = spoken ? plural(remainder, "минута", "минуты", "минут") : "мин"
+        let hourText = spoken ? plural(hours, "час", "часа", "часов") : "ч"
+        if hours == 0 {
+            return "\(remainder) \(minuteText)"
+        }
+        if remainder == 0 {
+            return "\(hours) \(hourText)"
+        }
+
+        return "\(hours) \(hourText) \(remainder) \(minuteText)"
+    }
+
+    private func plural(_ count: Int, _ one: String, _ few: String, _ many: String) -> String {
+        if (11 ... 14).contains(count % 100) {
+            return many
+        }
+        switch count % 10 {
+        case 1: return one
+        case 2 ... 4: return few
+        default: return many
         }
     }
 
@@ -256,45 +354,101 @@ struct DiaryWidgetView: View {
         }
         return "\(ageDays ?? 0) дн"
     }
+}
 
-    private var lockNumericValue: String {
-        surface == .age ? ageDays.map(String.init) ?? "—" : ready ? "\(summary?.wetDiapers ?? 0)" : "—"
+@MainActor
+private struct LockMetric {
+    let value: String
+    let detail: String
+    let compact: String
+    let number: String
+    let inline: String
+    let context: String?
+    let spoken: String
+
+    init(_ value: String, _ detail: String, compact: String? = nil, number: String? = nil,
+         inline: String? = nil, context: String? = nil, spoken: String)
+    {
+        self.value = value
+        self.detail = detail
+        self.compact = compact ?? value
+        self.number = number ?? value
+        self.inline = inline ?? value
+        self.context = context
+        self.spoken = spoken
     }
 
-    private var lockCompactValue: String {
-        switch surface {
-        case .age: ageDays.map(String.init) ?? "—"
-        case .wetDiapers: lockNumericValue
-        case .sleepStatus: ready ? duration(summary?.sleepSeconds ?? 0) : "—"
-        default: summary?.lastFeeding?.start.formatted(date: .omitted, time: .shortened) ?? "—"
+    func rectangle(symbol: String) -> some View {
+        ViewThatFits {
+            reading(symbol, detail, date: context)
+            if let context {
+                reading(symbol, context)
+            } else {
+                headline(symbol, value)
+                headline(nil, value)
+            }
+            if compact != value {
+                headline(symbol, compact)
+                headline(nil, compact)
+            }
+            if let context {
+                Text(context).font(.caption.weight(.medium)).fixedSize()
+            }
+            icon(symbol)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
     }
 
-    private var lockAccessibility: String {
-        switch surface {
-        case .age: "Возраст малыша: " + ageText
-        case .wetDiapers: "Мокрых подгузников сегодня: " + lockNumericValue
-        case .sleepStatus: ready ? "Завершённый сон сегодня: \(duration(summary?.sleepSeconds ?? 0))" : "Откройте дневник"
-        default: summary?.lastFeeding
-            .map { "Последнее кормление: \($0.kind.label), \($0.start.formatted(date: .omitted, time: .shortened))" }
-            ?? (ready ? "Кормлений ещё нет" : "Откройте дневник")
+    private func reading(_ symbol: String, _ subtitle: String, date: String? = nil) -> some View {
+        VStack(alignment: .leading, spacing: 1) {
+            HStack(spacing: AppDesign.Spacing.related) {
+                headline(symbol, value)
+                if let date {
+                    Text(date).font(.caption.weight(.medium)).monospacedDigit()
+                }
+            }
+            Text(subtitle).font(AppDesign.Typography.note.weight(.medium)).foregroundStyle(.secondary)
+                .monospacedDigit()
+        }.fixedSize()
+    }
+
+    private func headline(_ symbol: String?, _ text: String) -> some View {
+        HStack(spacing: AppDesign.Spacing.related) {
+            if let symbol {
+                icon(symbol)
+            }
+            Text(text).font(.system(.title2, design: .rounded, weight: .bold)).monospacedDigit()
+        }.fixedSize()
+    }
+
+    private func icon(_ symbol: String) -> some View {
+        Image(systemName: symbol).font(.body.weight(.semibold)).widgetAccentable()
+    }
+
+    func circle(symbol: String) -> some View {
+        AccessoryWidgetBackground().overlay {
+            GeometryReader { geometry in
+                let diameter = min(geometry.size.width, geometry.size.height)
+                let value = Text(number).font(.system(.title3, design: .rounded, weight: .bold))
+                    .monospacedDigit().fixedSize()
+                let mark = Image(systemName: symbol).font(.caption.weight(.semibold)).widgetAccentable()
+                // Both fit boxes are inscribed in the circle. A single centered row can be wider.
+                ViewThatFits {
+                    VStack(spacing: 0) {
+                        mark
+                        value
+                    }
+                    .fixedSize()
+                    .padding(diameter * 0.15)
+                    value
+                        .padding(.horizontal, diameter * 0.05)
+                        .padding(.vertical, diameter * 0.28)
+                    mark
+                }
+                .frame(width: diameter, height: diameter)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
         }
-    }
-
-    @ViewBuilder private var lastFeedingTime: some View {
-        if let feed = summary?.lastFeeding {
-            let time = Calendar.current.isDate(feed.start, inSameDayAs: entry.date)
-                ? feed.start.formatted(date: .omitted, time: .shortened)
-                : feed.start.formatted(.dateTime.day().month().hour().minute())
-            Text(time).font(.caption).monospacedDigit().accessibilityLabel("Последнее кормление: " + time)
-        } else {
-            Text(ready ? "Кормлений ещё нет" : "—").font(.caption)
-        }
-    }
-
-    private func duration(_ seconds: TimeInterval) -> String {
-        let minutes = max(0, Int(seconds / 60))
-        return minutes >= 60 ? "\(minutes / 60) ч \(minutes % 60) м" : "\(minutes) м"
     }
 }
 
