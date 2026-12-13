@@ -312,7 +312,7 @@ private struct PDFReportSettingsView: View {
                         }
                     }
                 }
-                Section("Содержание") {
+                Section {
                     Picker("Вид отчёта", selection: $settings.detailed) {
                         Text("Краткий").tag(false)
                         Text("Подробный").tag(true)
@@ -322,6 +322,10 @@ private struct PDFReportSettingsView: View {
                         Toggle("Включить заметки", isOn: $settings.includesNotes)
                             .accessibilityIdentifier("diary.pdf.notes")
                     }
+                } header: {
+                    Text("Содержание")
+                } footer: {
+                    Text("Чтобы включить в PDF характеристики стула, выберите **«Подробный»** отчёт.")
                 }
             }
             .environment(\.calendar, PDFReportSettings.selectionCalendar)

@@ -155,7 +155,8 @@ let project = Project(name: "Malysh", settings: settings, targets: [
                 "ITSAppUsesNonExemptEncryption": false,
             ]) { _, value in value }),
             sources: ["WatchApp/**", "WatchShared/**", "Sources/AppConfiguration.swift",
-                      "Sources/Domain.swift", "Sources/DesignSystem.swift", "Sources/Widgets/WidgetRoute.swift"],
+                      "Sources/Domain.swift", "Sources/DesignSystem.swift", "Sources/StoolObservationEngine.swift",
+                      "Sources/Widgets/WidgetRoute.swift"],
             resources: watchResources, entitlements: .file(path: "Resources/MalyshWidgets.entitlements"),
             dependencies: [.target(name: "MalyshWatchWidgets")],
             settings: .settings(base: [

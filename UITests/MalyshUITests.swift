@@ -164,6 +164,88 @@ final class MalyshUITests: XCTestCase {
         XCTAssertTrue(confirmDelete.waitUntilExists(timeout: 5))
         confirmDelete.tap()
         XCTAssertTrue(button(app, prefix: "event.").waitUntilGone(timeout: 5))
+
+        // SO: usual colors must not offer sources, and opening sources for
+        // black must preserve the selection. Changing to wet clears observations.
+        tap(app, id: "action.diaper")
+        tap(app, id: "diaper.details", label: "Указать подробности")
+        let type = app.buttons["editor.diaper.type"]
+        XCTAssertTrue(type.waitUntilExists(timeout: 5))
+        XCTAssertTrue(type.label.contains("Стул") || (type.value as? String) == "Стул")
+
+        let mustard = app.buttons["stool.color.mustard"]
+        reveal(mustard, in: app)
+        mustard.tap()
+
+        let colorSources = app.descendants(matching: .any).matching(identifier: "stool.sources.color").firstMatch
+        XCTAssertFalse(colorSources.exists)
+        let black = app.buttons["stool.color.black"]
+        for _ in 0 ..< 4 where !black.isHittable {
+            app.swipeDown()
+        }
+        XCTAssertTrue(black.isHittable)
+        black.tap()
+        reveal(colorSources, in: app)
+        colorSources.tap()
+        let source = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier BEGINSWITH %@", "stool.source.")).firstMatch
+        reveal(source, in: app)
+        XCTAssertTrue(source.waitUntilExists(timeout: 5))
+        XCTAssertTrue(source.isHittable)
+        goBack(in: app)
+        for _ in 0 ..< 4 where !mustard.isHittable || !black.isHittable {
+            app.swipeDown()
+        }
+        XCTAssertTrue(black.isSelected)
+        XCTAssertTrue(mustard.isHittable)
+        mustard.tap()
+
+        let stoolOptionIDs = ["stool.consistency.loose", "stool.blood"]
+        for id in stoolOptionIDs {
+            let option = app.buttons[id]
+            reveal(option, in: app)
+            XCTAssertTrue(option.isHittable, "Не найден параметр \(id)")
+            option.tap()
+        }
+        scrollEditorFormBackToTop(app)
+        tap(app, id: "editor.save")
+        XCTAssertTrue(app.buttons["editor.save"].waitUntilGone(timeout: 5))
+
+        openTab(app, "История")
+        let stoolRow = button(app, prefix: "event.")
+        XCTAssertTrue(stoolRow.waitUntilExists(timeout: 5))
+        let savedStoolRow = app.buttons[stoolRow.identifier]
+        let stoolLabels = ["Горчичный", "Жидкий", "Заметна кровь"]
+        for label in stoolLabels {
+            XCTAssertTrue(savedStoolRow.label.contains(label), "В истории нет характеристики «\(label)»")
+        }
+
+        openTab(app, "Статистика")
+        let stoolStatistics = app.staticTexts["statistics.stool"]
+        reveal(stoolStatistics, in: app)
+        XCTAssertTrue(stoolStatistics.exists)
+
+        openTab(app, "История")
+        XCTAssertTrue(savedStoolRow.waitUntilExists(timeout: 5))
+        reveal(savedStoolRow, in: app)
+        savedStoolRow.tap()
+        if app.buttons["event.detail.edit"].exists {
+            tap(app, id: "event.detail.edit")
+        }
+        XCTAssertTrue(type.waitUntilExists(timeout: 5))
+        type.tap()
+        let wetButton = app.buttons["Мокрый"].firstMatch
+        let wet = wetButton.waitUntilExists(timeout: 2) ? wetButton : app.menuItems["Мокрый"].firstMatch
+        XCTAssertTrue(wet.waitUntilExists(timeout: 5))
+        wet.tap()
+        scrollEditorFormBackToTop(app)
+        tap(app, id: "editor.save")
+        XCTAssertTrue(app.buttons["editor.save"].waitUntilGone(timeout: 5))
+        XCTAssertTrue(savedStoolRow.waitUntilExists(timeout: 5))
+        XCTAssertTrue(savedStoolRow.label.contains("Мокрый"))
+        for label in stoolLabels {
+            XCTAssertFalse(savedStoolRow.label.contains(label), "После сохранения мокрого осталась «\(label)»")
+        }
     }
 
     func testBottleCancelKeepsTodayActionsAvailable() {

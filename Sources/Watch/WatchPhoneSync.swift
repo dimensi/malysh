@@ -71,7 +71,8 @@ final class WatchPhoneSync {
                 nil
             }
             let events = freshEvents ?? store.projectedEvents(babyID: baby.id)
-            var diary = WatchDiary(id: baby.id, name: baby.name, canWrite: canWrite, events: events)
+            var diary = WatchDiary(id: baby.id, name: baby.name, canWrite: canWrite, events: events,
+                                   supportsStoolDetails: true)
             let completedFeed = diary.latestCompletedFeeding(at: now)
             if store.feedingReminders.showsInterval {
                 diary.feedingInterval = .init(
@@ -97,6 +98,7 @@ final class WatchPhoneSync {
                 event.lastEditedBy = nil
                 event.endedBy = nil
                 event.note = ""
+                event.stoolDetails = nil
                 return event
             }
             let pendingIDs = Set(diary.events.filter { store.isPendingPartnerEvent($0.id) }.map(\.id))
@@ -208,6 +210,10 @@ final class WatchPhoneSync {
         case .resolving:
             throw Retry.storeUnavailable
         }
+        if case .stoolDetails = operation.action {
+            try applyStoolDetails(operation, author: author)
+            return nil
+        }
         // A partner timer may run before its CloudKit import writes a local row.
         if let kind = operation.action.startedTimerKind, activePartnerTimer(operation.babyID, kind) {
             throw WatchRejection.timerChanged
@@ -236,6 +242,19 @@ final class WatchPhoneSync {
         }
         try store.save(event, transactionAuthor: author)
         return nil
+    }
+
+    private func applyStoolDetails(_ operation: WatchOperation, author: String) throws {
+        guard !store.isPendingPartnerEvent(operation.eventID),
+              let original = try store.persistence.event(id: operation.eventID, babyID: operation.babyID)
+        else { throw WatchRejection.diaperChanged }
+
+        let edited = try operation.applying(to: [original])
+        do {
+            try store.save(edited, transactionAuthor: author, replacing: original)
+        } catch ChildProfileError.conflict {
+            throw WatchRejection.diaperChanged
+        }
     }
 
     private func hasCommitted(author: String) throws -> Bool {

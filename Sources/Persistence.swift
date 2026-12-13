@@ -686,36 +686,52 @@ final class Persistence {
         return merged.parentProfiles
     }
 
-    func saveEvent(_ event: CareEvent, transactionAuthor: String? = nil) throws {
+    func saveEvent(_ event: CareEvent, transactionAuthor: String? = nil, replacing original: CareEvent? = nil) throws {
         guard isLoaded else { throw Failure.notLoaded }
         let context = container.viewContext
         let previousAuthor = context.transactionAuthor
+        let previousMergePolicy = context.mergePolicy
         if let transactionAuthor {
             context.transactionAuthor = transactionAuthor
         }
+        if original != nil {
+            context.mergePolicy = NSErrorMergePolicy
+        }
         defer {
             context.transactionAuthor = previousAuthor
+            if original != nil {
+                context.mergePolicy = previousMergePolicy
+            }
         }
-        try transaction {
-            guard let baby = try babyObject(id: event.babyID) else { throw Failure.missingBaby }
-            let existing = try objects(
-                entity: "EventRecord",
-                predicate: NSPredicate(format: "id == %@", event.id as NSUUID)
-            ).first
-            let object = try existing ?? insert(entity: "EventRecord", store: baby.objectID.persistentStore)
-            guard object.objectID.isTemporaryID || object.objectID.persistentStore == baby.objectID.persistentStore
-            else { throw Failure.missingStore }
-            object.setValue(1, forKey: "schemaVersion")
-            object.setValue(event.id, forKey: "id")
-            object.setValue(event.babyID, forKey: "babyID")
-            object.setValue(event.start, forKey: "start")
-            object.setValue(event.modifiedAt, forKey: "modifiedAt")
-            // Scalars are derived in the same transaction as the payload, which stays authoritative.
-            let scalars = event.scalarFields
-            object.setValue(scalars.kind, forKey: "kind")
-            object.setValue(scalars.endAt, forKey: "endAt")
-            try object.setValue(JSONEncoder().encode(event), forKey: "payload")
-            object.setValue(baby, forKey: "baby")
+        do {
+            try transaction {
+                guard let baby = try babyObject(id: event.babyID) else { throw Failure.missingBaby }
+                let existing = try objects(
+                    entity: "EventRecord",
+                    predicate: NSPredicate(format: "id == %@", event.id as NSUUID)
+                ).first
+                if let original {
+                    guard let existing, try decode(existing) == original else { throw ChildProfileError.conflict }
+                }
+                let object = try existing ?? insert(entity: "EventRecord", store: baby.objectID.persistentStore)
+                guard object.objectID.isTemporaryID || object.objectID.persistentStore == baby.objectID.persistentStore
+                else { throw Failure.missingStore }
+                object.setValue(1, forKey: "schemaVersion")
+                object.setValue(event.id, forKey: "id")
+                object.setValue(event.babyID, forKey: "babyID")
+                object.setValue(event.start, forKey: "start")
+                object.setValue(event.modifiedAt, forKey: "modifiedAt")
+                // Scalars are derived in the same transaction as the payload, which stays authoritative.
+                let scalars = event.scalarFields
+                object.setValue(scalars.kind, forKey: "kind")
+                object.setValue(scalars.endAt, forKey: "endAt")
+                try object.setValue(JSONEncoder().encode(event), forKey: "payload")
+                object.setValue(baby, forKey: "baby")
+            }
+        } catch let error as NSError where original != nil && error.domain == NSCocoaErrorDomain &&
+            (error.code == NSPersistentStoreSaveConflictsError || error.code == NSManagedObjectMergeError)
+        {
+            throw ChildProfileError.conflict
         }
         try? eventAuthorBackfillCache.remove(eventIDs: [event.id])
     }

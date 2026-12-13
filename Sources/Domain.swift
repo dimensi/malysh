@@ -37,6 +37,123 @@ public enum DiaperType: String, Codable, CaseIterable, Sendable {
     }
 }
 
+public enum StoolColor: Codable, CaseIterable, Hashable, Sendable {
+    case black, darkGreen, green, yellow, mustard, brown, gray, pale, red
+    case unknown(String)
+
+    public static let allCases: [Self] = [.black, .darkGreen, .green, .yellow, .mustard, .brown, .gray, .pale, .red]
+
+    public var label: String {
+        switch self {
+        case .black: "Чёрный"
+        case .darkGreen: "Тёмно-зелёный"
+        case .green: "Зелёный"
+        case .yellow: "Жёлтый"
+        case .mustard: "Горчичный"
+        case .brown: "Коричневый"
+        case .gray: "Серый"
+        case .pale: "Белёсый / очень бледный"
+        case .red: "Красный"
+        case .unknown: "Неизвестный"
+        }
+    }
+
+    var code: String {
+        switch self {
+        case .black: "black"
+        case .darkGreen: "darkGreen"
+        case .green: "green"
+        case .yellow: "yellow"
+        case .mustard: "mustard"
+        case .brown: "brown"
+        case .gray: "gray"
+        case .pale: "pale"
+        case .red: "red"
+        case let .unknown(code): code
+        }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let code = try decoder.singleValueContainer().decode(String.self)
+        self = Self.allCases.first { $0.code == code } ?? .unknown(code)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(code)
+    }
+}
+
+public enum StoolConsistency: Codable, CaseIterable, Hashable, Sendable {
+    case watery, loose, mushy, soft, firm, hardDry
+    case unknown(String)
+
+    public static let allCases: [Self] = [.watery, .loose, .mushy, .soft, .firm, .hardDry]
+
+    public var label: String {
+        switch self {
+        case .watery: "Водянистый"
+        case .loose: "Жидкий"
+        case .mushy: "Кашицеобразный"
+        case .soft: "Мягкий"
+        case .firm: "Плотный"
+        case .hardDry: "Твёрдый, сухой"
+        case .unknown: "Неизвестный"
+        }
+    }
+
+    var code: String {
+        switch self {
+        case .watery: "watery"
+        case .loose: "loose"
+        case .mushy: "mushy"
+        case .soft: "soft"
+        case .firm: "firm"
+        case .hardDry: "hardDry"
+        case let .unknown(code): code
+        }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let code = try decoder.singleValueContainer().decode(String.self)
+        self = Self.allCases.first { $0.code == code } ?? .unknown(code)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(code)
+    }
+}
+
+public struct StoolDetails: Codable, Sendable, Equatable {
+    public var color: StoolColor?
+    public var consistency: StoolConsistency?
+    public var containsBlood: Bool?
+    public var containsMucus: Bool?
+
+    public init(color: StoolColor? = nil, consistency: StoolConsistency? = nil,
+                containsBlood: Bool? = nil, containsMucus: Bool? = nil)
+    {
+        self.color = color
+        self.consistency = consistency
+        self.containsBlood = containsBlood
+        self.containsMucus = containsMucus
+    }
+
+    public var isEmpty: Bool {
+        color == nil && consistency == nil && containsBlood == nil && containsMucus == nil
+    }
+
+    public var recordedLabels: [String] {
+        [
+            color?.label,
+            consistency?.label,
+            containsBlood.map { $0 ? "Заметна кровь" : "Кровь не замечена" },
+            containsMucus.map { $0 ? "Заметна слизь" : "Слизь не замечена" },
+        ].compactMap(\.self)
+    }
+}
+
 public enum ParentRole: String, Codable, CaseIterable, Sendable {
     case father, mother, parent
 
@@ -233,14 +350,34 @@ public struct CareEvent: Identifiable, Codable, Sendable, Equatable {
     public var createdBy: EventAuthor?
     public var lastEditedBy: EventAuthor?
     public var endedBy: EventAuthor?
-    public var kind: EventKind
+    public var kind: EventKind {
+        didSet {
+            if !allowsStoolDetails {
+                stoolDetails = nil
+            }
+        }
+    }
+
     public var side: BreastSide
     public var sideStartedAt: Date?
     public var leftSeconds: TimeInterval
     public var rightSeconds: TimeInterval
     public var volumeML: Int
     public var bottleType: BottleType
-    public var diaperType: DiaperType
+    public var diaperType: DiaperType {
+        didSet {
+            if !allowsStoolDetails {
+                stoolDetails = nil
+            }
+        }
+    }
+
+    public var stoolDetails: StoolDetails? {
+        didSet {
+            stoolDetails = eligibleStoolDetails(stoolDetails)
+        }
+    }
+
     public var note: String
 
     public init(id: UUID = UUID(), babyID: UUID, kind: EventKind, start: Date = Date(),
@@ -248,7 +385,7 @@ public struct CareEvent: Identifiable, Codable, Sendable, Equatable {
                 side: BreastSide = .left, sideStartedAt: Date? = nil,
                 leftSeconds: TimeInterval = 0, rightSeconds: TimeInterval = 0,
                 volumeML: Int = 60, bottleType: BottleType = .formula,
-                diaperType: DiaperType = .wet, note: String = "",
+                diaperType: DiaperType = .wet, stoolDetails: StoolDetails? = nil, note: String = "",
                 createdBy: EventAuthor? = nil, lastEditedBy: EventAuthor? = nil, endedBy: EventAuthor? = nil)
     {
         self.id = id
@@ -269,6 +406,40 @@ public struct CareEvent: Identifiable, Codable, Sendable, Equatable {
         self.bottleType = bottleType
         self.diaperType = diaperType
         self.note = note
+        self.stoolDetails = eligibleStoolDetails(stoolDetails)
+    }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        id = try values.decode(UUID.self, forKey: .id)
+        babyID = try values.decode(UUID.self, forKey: .babyID)
+        start = try values.decode(Date.self, forKey: .start)
+        end = try values.decodeIfPresent(Date.self, forKey: .end)
+        createdAt = try values.decode(Date.self, forKey: .createdAt)
+        modifiedAt = try values.decode(Date.self, forKey: .modifiedAt)
+        createdBy = try values.decodeIfPresent(EventAuthor.self, forKey: .createdBy)
+        lastEditedBy = try values.decodeIfPresent(EventAuthor.self, forKey: .lastEditedBy)
+        endedBy = try values.decodeIfPresent(EventAuthor.self, forKey: .endedBy)
+        kind = try values.decode(EventKind.self, forKey: .kind)
+        side = try values.decode(BreastSide.self, forKey: .side)
+        sideStartedAt = try values.decodeIfPresent(Date.self, forKey: .sideStartedAt)
+        leftSeconds = try values.decode(TimeInterval.self, forKey: .leftSeconds)
+        rightSeconds = try values.decode(TimeInterval.self, forKey: .rightSeconds)
+        volumeML = try values.decode(Int.self, forKey: .volumeML)
+        bottleType = try values.decode(BottleType.self, forKey: .bottleType)
+        diaperType = try values.decode(DiaperType.self, forKey: .diaperType)
+        note = try values.decode(String.self, forKey: .note)
+        if allowsStoolDetails {
+            stoolDetails = try eligibleStoolDetails(values.decodeIfPresent(StoolDetails.self, forKey: .stoolDetails))
+        }
+    }
+
+    private var allowsStoolDetails: Bool {
+        kind == .diaper && diaperType != .wet
+    }
+
+    private func eligibleStoolDetails(_ details: StoolDetails?) -> StoolDetails? {
+        allowsStoolDetails && details?.isEmpty == false ? details : nil
     }
 
     var feedingReferenceDate: Date {

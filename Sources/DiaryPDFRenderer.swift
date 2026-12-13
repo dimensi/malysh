@@ -363,6 +363,9 @@ enum DiaryPDFRenderer {
                     case .dirty: row.detail = "Со стулом"
                     case .mixed: row.detail = "С мочой и стулом"
                     }
+                    if let labels = event.stoolDetails?.recordedLabels, !labels.isEmpty {
+                        row.detail += "\n" + labels.joined(separator: "\n")
+                    }
                 case .breast, .sleep:
                     describeTimedEvent(event, row: &row)
                 }

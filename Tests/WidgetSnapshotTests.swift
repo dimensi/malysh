@@ -239,7 +239,8 @@ final class WidgetSnapshotTests: XCTestCase {
             CareEvent(babyID: baby.id, kind: .sleep, start: date("2026-03-08T04:00:00Z"),
                       end: date("2026-03-08T07:30:00Z")),
             CareEvent(babyID: baby.id, kind: .bottle, start: start, end: start, note: "SECRET"),
-            CareEvent(babyID: baby.id, kind: .diaper, start: start, end: start, diaperType: .mixed),
+            CareEvent(babyID: baby.id, kind: .diaper, start: start, end: start, diaperType: .mixed,
+                      stoolDetails: StoolDetails(containsBlood: true)),
             CareEvent(babyID: UUID(), kind: .bottle, start: start, end: start),
         ]
         let candidate = WidgetSnapshot(baby: baby, events: events, generatedAt: now.addingTimeInterval(300))
@@ -261,6 +262,8 @@ final class WidgetSnapshotTests: XCTestCase {
         XCTAssertFalse(json.contains("SECRET"))
         XCTAssertFalse(json.contains("parentProfiles"))
         XCTAssertFalse(json.contains("note"))
+        XCTAssertTrue(json.contains("\"diaperType\":\"mixed\""))
+        XCTAssertFalse(json.contains("\"stoolDetails\""))
     }
 
     @MainActor

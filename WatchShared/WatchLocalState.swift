@@ -51,6 +51,9 @@ struct WatchLocalState: Codable, Equatable, Sendable {
                 {
                     continue
                 }
+                if case .stoolDetails = operation.action, diary.isPendingPartnerEvent(operation.eventID) {
+                    continue
+                }
                 if let event = try? operation.applying(to: diary.events, now: max(now, operation.date)) {
                     diary.events.removeAll { $0.id == event.id }
                     diary.events.append(event)
@@ -81,7 +84,21 @@ struct WatchLocalState: Codable, Equatable, Sendable {
         guard let diary = diaries.first(where: { $0.id == operation.babyID }), diary.canWrite else {
             throw WatchRejection.diaryUnavailable
         }
-        _ = try operation.applying(to: diary.events)
+        if case .stoolDetails = operation.action {
+            guard diary.supportsStoolDetails == true else { throw WatchRejection.invalidOperation }
+            guard !diary.isPendingPartnerEvent(operation.eventID) else { throw WatchRejection.diaperChanged }
+            if let event = diary.events.first(where: { $0.id == operation.eventID }) {
+                _ = try operation.applying(to: [event])
+            } else if let entry = diary.statisticsWindow?.entries.first(where: { $0.id == operation.eventID }) {
+                _ = try operation.applying(to: [entry.event(babyID: diary.id)])
+            } else {
+                // The Watch snapshot is not a complete diary. Only the phone can
+                // distinguish an omitted row from a deleted one.
+                try operation.validateStoolDetailsCommand()
+            }
+        } else {
+            _ = try operation.applying(to: diary.events)
+        }
         pending.append(operation)
         acknowledgeRejection()
     }

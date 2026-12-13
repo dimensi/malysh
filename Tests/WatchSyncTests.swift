@@ -124,6 +124,110 @@ final class WatchSyncTests: XCTestCase {
         XCTAssertTrue(reopened.events.isEmpty)
     }
 
+    // SO/AW: a second durable operation updates the same diaper, even after it
+    // leaves the latest slot; replay and conflicts must never write a second row.
+    func testOfflineStoolDetailsReplayForTheOriginalDiaper() async throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let persistence = Persistence(directory: directory)
+        defer { closeStores(persistence) }
+        let store = AppStore(persistence: persistence)
+        await store.load(checkCloudAccount: false)
+        try store.createFirstDiary(name: "Малыш", birthDate: nil)
+        let babyID = try XCTUnwrap(store.selectedID)
+        let receipts = directory.appending(path: "receipts")
+        let sync = WatchPhoneSync(store: store, directory: receipts)
+        let stateURL = directory.appending(path: "WatchDiary.json")
+        let diaper = WatchOperation(babyID: babyID, action: .diaper(.mixed))
+        let details = StoolDetails(color: .mustard, containsBlood: false)
+        let supplement = WatchOperation(babyID: babyID, eventID: diaper.id,
+                                        action: .stoolDetails(details, expectedType: .mixed, start: diaper.date))
+
+        var state = WatchLocalState()
+        let legacy = try JSONEncoder().encode(snapshot(1, babyID: babyID))
+        XCTAssertNil(try JSONDecoder().decode(WatchSnapshot.self, from: legacy).diaries.first?.supportsStoolDetails)
+        try state.receive(sync.snapshot())
+        XCTAssertEqual(state.selectedDiary?.supportsStoolDetails, true)
+        try state.enqueue(diaper)
+        var editing = state
+        try state.enqueue(supplement)
+        try state.write(to: stateURL)
+        state = try WatchLocalState.read(from: stateURL)
+        XCTAssertEqual(state.pending, [diaper, supplement])
+        XCTAssertEqual(state.selectedDiary?.latestDiaper?.stoolDetails, details)
+        XCTAssertEqual(state.selectedDiary?.statistics(at: diaper.date)?.wetDiapers, 1)
+        XCTAssertEqual(state.selectedDiary?.statistics(at: diaper.date)?.dirtyDiapers, 1)
+
+        let created = try sync.receive(diaper)
+        XCTAssertNil(created.rejection)
+        let original = try XCTUnwrap(persistence.event(id: diaper.id, babyID: babyID))
+        var withNote = original
+        withNote.note = "Private note"
+        withNote.createdBy = EventAuthor(id: "original-parent")
+        try persistence.saveEvent(withNote, replacing: original)
+        let other = WatchOperation(babyID: babyID, action: .diaper(.wet))
+        let newerSnapshot = try sync.receive(other).snapshot
+        state.receive(newerSnapshot)
+        XCTAssertEqual(state.selectedDiary?.latestDiaper?.id, other.id)
+        state.receive(created)
+        try state.write(to: stateURL)
+        state = try WatchLocalState.read(from: stateURL)
+        state.receive(created)
+        XCTAssertEqual(state.pending, [supplement])
+        XCTAssertFalse(state.selectedDiary?.events.contains { $0.id == diaper.id } ?? true)
+        XCTAssertEqual(state.selectedDiary?.statistics(at: other.date)?.dirtyDiapers, 1)
+
+        // The form may still be open when the original moves into the statistics window.
+        editing.receive(created)
+        var withStatistics = editing
+        withStatistics.receive(newerSnapshot)
+        try withStatistics.enqueue(supplement)
+        XCTAssertEqual(withStatistics.pending, [supplement])
+        XCTAssertEqual(withStatistics.selectedDiary?.statistics(at: other.date)?.dirtyDiapers, 1)
+
+        // Midnight or the statistics budget can omit A altogether without proving deletion.
+        var compactDiary = try XCTUnwrap(newerSnapshot.diaries.first)
+        compactDiary.statisticsWindow = nil
+        let compact = WatchSnapshot(streamID: newerSnapshot.streamID, revision: newerSnapshot.revision,
+                                    generatedAt: newerSnapshot.generatedAt, selectedID: babyID, diaries: [compactDiary])
+        editing.receive(compact)
+        let empty = WatchOperation(babyID: babyID, eventID: diaper.id,
+                                   action: .stoolDetails(.init(), expectedType: .mixed, start: diaper.date))
+        XCTAssertThrowsError(try editing.enqueue(empty))
+        try editing.enqueue(supplement)
+        try editing.write(to: stateURL)
+        editing = try WatchLocalState.read(from: stateURL)
+        XCTAssertEqual(editing.pending, [supplement])
+        XCTAssertEqual(editing.selectedDiary?.events.map(\.id), [other.id])
+        XCTAssertNil(editing.selectedDiary?.statistics(at: other.date))
+
+        let recorded = try sync.receive(supplement)
+        editing.receive(recorded)
+        XCTAssertNil(recorded.rejection)
+        XCTAssertTrue(editing.pending.isEmpty)
+        let updated = try XCTUnwrap(persistence.event(id: diaper.id, babyID: babyID))
+        XCTAssertEqual(updated.stoolDetails, details)
+        XCTAssertEqual(updated.note, withNote.note)
+        XCTAssertEqual(updated.createdAt, original.createdAt)
+        XCTAssertEqual(updated.createdBy, withNote.createdBy)
+        XCTAssertEqual(try persistence.events(babyID: babyID).count, 2)
+        let wire = try XCTUnwrap(String(bytes: JSONEncoder().encode(recorded), encoding: .utf8))
+        XCTAssertFalse(wire.contains("\"stoolDetails\""))
+        XCTAssertFalse(wire.contains("Private note"))
+
+        let competing = WatchOperation(babyID: babyID, eventID: diaper.id,
+                                       action: .stoolDetails(.init(containsBlood: true),
+                                                             expectedType: .mixed, start: diaper.date))
+        XCTAssertEqual(try sync.receive(competing).rejection, .diaperChanged)
+        XCTAssertEqual(try persistence.event(id: diaper.id, babyID: babyID), updated)
+        try store.delete(updated)
+        let deleted = WatchOperation(babyID: babyID, eventID: diaper.id, action: supplement.action)
+        XCTAssertEqual(try sync.receive(deleted).rejection, .diaperChanged)
+        try FileManager.default.removeItem(at: receipts.appending(path: supplement.id.uuidString))
+        XCTAssertNil(try sync.receive(supplement).rejection)
+        XCTAssertEqual(try persistence.events(babyID: babyID).map(\.id), [other.id])
+    }
+
     func testPhoneRejectsLateTimerEditsAndValidatesBottleVolume() async throws {
         let directory = try temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -166,13 +270,26 @@ final class WatchSyncTests: XCTestCase {
                                     end: sleepEnd)
         try store.save(sleep)
         try store.save(overlapping)
+
+        // SO: only the type of the latest diaper is needed on Watch, not its stool details.
+        let olderDiaper = CareEvent(babyID: baby.id, kind: .diaper, start: start, end: start)
+        let stoolDetails = StoolDetails(color: .mustard, consistency: .loose, containsBlood: true, containsMucus: false)
+        let latestDiaper = CareEvent(babyID: baby.id, kind: .diaper, start: sleepEnd, end: sleepEnd,
+                                     diaperType: .mixed, stoolDetails: stoolDetails)
+        try store.save(olderDiaper)
+        try store.save(latestDiaper)
+        XCTAssertEqual(store.events.first { $0.id == latestDiaper.id }?.stoolDetails, stoolDetails)
+
         let snapshot = try sync.snapshot()
         XCTAssertEqual(snapshot.diaries.first?.latestCompletedSleep?.id, overlapping.id)
+        XCTAssertEqual(snapshot.diaries.first?.latestDiaper?.id, latestDiaper.id)
+        XCTAssertEqual(snapshot.diaries.first?.latestDiaper?.diaperType, .mixed)
         XCTAssertEqual(snapshot.diaries.first?.nextFeedingAt, finish.date.addingTimeInterval(180 * 60))
         XCTAssertEqual(snapshot.diaries.first?.statistics(at: snapshot.generatedAt),
                        DailyStatistics(events: store.events, day: snapshot.generatedAt, now: snapshot.generatedAt))
         let wire = try XCTUnwrap(String(bytes: JSONEncoder().encode(snapshot), encoding: .utf8))
         XCTAssertFalse(wire.contains("Private"))
+        XCTAssertFalse(wire.contains("\"stoolDetails\""))
 
         var local = WatchLocalState()
         local.receive(snapshot)

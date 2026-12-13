@@ -59,10 +59,25 @@ struct ContentView: View {
         let message: String
         let color: Color
         let accessibilityIdentifier: String
+        let stoolEventID: UUID?
     }
 
     private enum FeedingDialogSource {
         case tile, reminder
+    }
+
+    private enum EventPresentationMode {
+        case standard, newDiaper, storedDiaper, pendingDiaper
+    }
+
+    private struct EventPresentation: Identifiable {
+        let event: CareEvent
+        var mode: EventPresentationMode = .standard
+        var opensStoolDetails = false
+
+        var id: UUID {
+            event.id
+        }
     }
 
     @Bindable var store: AppStore
@@ -88,7 +103,7 @@ struct ContentView: View {
     @State private var photoPresentationBusy = false
     @State private var profilePhotoAddBusy = false
     @State private var albumPresentationBusy = false
-    @State private var editing: CareEvent?
+    @State private var editing: EventPresentation?
     @State private var pendingWidgetRoute: WidgetRoute?
     @State private var activityRouteTask: Task<Void, Never>?
     @State private var widgetRouteInbox = WidgetRouteInbox.shared
@@ -139,25 +154,44 @@ struct ContentView: View {
                 familyConnectionStatus
             }
         }
-        .sheet(item: $editing, onDismiss: resumeWidgetRouteAfterSheet) { event in
-            if store.isPendingPartnerEvent(event.id) {
-                pendingEventDetail(event)
-            } else {
-                let isStored = store.selectedEvent(id: event.id) != nil
+        .sheet(item: $editing, onDismiss: resumeWidgetRouteAfterSheet) { presentation in
+            let event = presentation.event
+            if presentation.mode == .pendingDiaper {
+                let pending = store.isPendingPartnerEvent(event.id) ? store.selectedEvent(id: event.id) : nil
+                ZStack {
+                    if let pending {
+                        pendingEventDetail(pending)
+                    }
+                }
+                // Reopen from history after import rather than editing the push snapshot.
+                .onChange(of: pending == nil, initial: true) { _, unavailable in
+                    if unavailable {
+                        editing = nil
+                    }
+                }
+            } else if event.babyID == store.selectedID, store.isPendingPartnerEvent(event.id) {
+                pendingEventDetail(store.selectedEvent(id: event.id) ?? event)
+            } else if event.babyID == store.selectedID {
+                let isStored = presentation.mode == .storedDiaper ||
+                    (presentation.mode == .standard && store.selectedEvent(id: event.id) != nil)
+                let original = presentation.mode == .storedDiaper ? event : nil
                 EventEditor(event: event,
                             isNew: !isStored,
+                            opensStoolDetails: presentation.opensStoolDetails,
+                            store: store,
                             creatorLabel: store.authorLabel(for: event.createdBy, babyID: event.babyID),
                             lastEditorLabel: event.lastEditedBy.map { store.authorLabel(
                                 for: $0,
                                 babyID: event.babyID
                             ) },
                             onSave: { saved in
-                                try store.save(saved)
+                                try store.save(saved, replacing: original)
                                 if !isStored {
                                     showSavedConfirmation(for: saved)
                                 }
                             },
                             onDelete: isStored ? { try store.delete(event) } : nil)
+                    .id(event.id)
             }
         }
         .sheet(item: $editingMeasurement, onDismiss: resumeWidgetRouteAfterSheet) { presentation in
@@ -175,12 +209,17 @@ struct ContentView: View {
             }
             .presentationSizing(.page)
         }
-        .task(id: savedConfirmation?.id) {
-            guard savedConfirmation != nil else { return }
+        .task(id: savedConfirmationTimeoutID) {
+            guard savedConfirmationTimeoutID != nil else { return }
             try? await Task.sleep(for: .seconds(5))
             guard !Task.isCancelled else { return }
             withAnimation(AppDesign.Motion.state) {
                 savedConfirmation = nil
+            }
+        }
+        .onChange(of: tab) {
+            if tab != 0 {
+                clearStoolConfirmation()
             }
         }
         .onChange(of: showFeed) { _, isPresented in
@@ -199,6 +238,7 @@ struct ContentView: View {
             todayEventID = nil
             todayObservationPath.removeAll()
             childPath = NavigationPath()
+            editing = nil
             editingMeasurement = nil
             showPhotos = false
             photoPresentationBusy = false
@@ -307,61 +347,73 @@ struct ContentView: View {
                             symbol: "heart.fill",
                             color: AppDesign.Palette.feeding,
                             id: "action.feed"
-                        ) { showFeed = true }
-                            .id("widget.breast")
-                            .onScrollVisibilityChange(threshold: 0.8) { updateWidgetActionVisibility(
-                                "breast",
-                                visible: $0
-                            ) }
-                            .revealEffect(hasRevealedToday, delay: 0.16)
-                            .confirmationDialog("Кормление", isPresented: $showFeed, titleVisibility: .visible) {
-                                feedingOptions(from: .tile)
-                            }
-                            .disabled(hasActiveBreastTimer)
+                        ) {
+                            clearStoolConfirmation()
+                            showFeed = true
+                        }
+                        .id("widget.breast")
+                        .onScrollVisibilityChange(threshold: 0.8) { updateWidgetActionVisibility(
+                            "breast",
+                            visible: $0
+                        ) }
+                        .revealEffect(hasRevealedToday, delay: 0.16)
+                        .confirmationDialog("Кормление", isPresented: $showFeed, titleVisibility: .visible) {
+                            feedingOptions(from: .tile)
+                        }
+                        .disabled(hasActiveBreastTimer)
                         ActionTile(
                             title: "Подгузник",
                             subtitle: "Записать смену",
                             symbol: "drop.fill",
                             color: AppDesign.Palette.diaper,
                             id: "action.diaper"
-                        ) { showDiaper = true }
-                            .id("widget.diaper")
-                            .onScrollVisibilityChange(threshold: 0.8) { updateWidgetActionVisibility(
-                                "diaper",
-                                visible: $0
-                            ) }
-                            .revealEffect(hasRevealedToday, delay: 0.20)
-                            .confirmationDialog("Подгузник", isPresented: $showDiaper, titleVisibility: .visible) {
-                                ForEach(DiaperType.allCases, id: \.self) { type in
-                                    Button(type.label) {
-                                        if let event = store.diaper(type) {
-                                            showSavedConfirmation(for: event)
-                                        }
+                        ) {
+                            clearStoolConfirmation()
+                            showDiaper = true
+                        }
+                        .id("widget.diaper")
+                        .onScrollVisibilityChange(threshold: 0.8) { updateWidgetActionVisibility(
+                            "diaper",
+                            visible: $0
+                        ) }
+                        .revealEffect(hasRevealedToday, delay: 0.20)
+                        .confirmationDialog("Подгузник", isPresented: $showDiaper, titleVisibility: .visible) {
+                            ForEach(DiaperType.allCases, id: \.self) { type in
+                                Button(type.label) {
+                                    if let event = store.diaper(type) {
+                                        showSavedConfirmation(for: event, offersStoolDetails: type != .wet)
                                     }
-                                    .accessibilityIdentifier("diaper.\(type.rawValue)")
                                 }
+                                .accessibilityIdentifier("diaper.\(type.rawValue)")
                             }
+                            Button("Указать подробности") { addManual(.diaper, diaperType: .dirty) }
+                                .accessibilityIdentifier("diaper.details")
+                        }
+                        .tint(AppDesign.Palette.primaryText)
                         ActionTile(
                             title: "Сон",
                             subtitle: hasActiveSleepTimer ? "Таймер уже идёт" : "Начать таймер",
                             symbol: "moon.zzz.fill",
                             color: AppDesign.Palette.sleep,
                             id: "action.sleep"
-                        ) { Task { await store.start(.sleep) } }
-                            .id("widget.sleep")
-                            .onScrollVisibilityChange(threshold: 0.8) { updateWidgetActionVisibility(
-                                "sleep",
-                                visible: $0
-                            ) }
-                            .revealEffect(hasRevealedToday, delay: 0.24)
-                            .confirmationDialog("Сон", isPresented: $showWidgetSleep, titleVisibility: .visible) {
-                                if !hasActiveSleepTimer {
-                                    Button("Начать сон") { Task { await store.start(.sleep) } }
-                                        .accessibilityIdentifier("widget.sleep.start")
-                                }
-                                Button("Отмена", role: .cancel) {}
+                        ) {
+                            clearStoolConfirmation()
+                            Task { await store.start(.sleep) }
+                        }
+                        .id("widget.sleep")
+                        .onScrollVisibilityChange(threshold: 0.8) { updateWidgetActionVisibility(
+                            "sleep",
+                            visible: $0
+                        ) }
+                        .revealEffect(hasRevealedToday, delay: 0.24)
+                        .confirmationDialog("Сон", isPresented: $showWidgetSleep, titleVisibility: .visible) {
+                            if !hasActiveSleepTimer {
+                                Button("Начать сон") { Task { await store.start(.sleep) } }
+                                    .accessibilityIdentifier("widget.sleep.start")
                             }
-                            .disabled(hasActiveSleepTimer)
+                            Button("Отмена", role: .cancel) {}
+                        }
+                        .disabled(hasActiveSleepTimer)
                         ActionTile(
                             title: "Сводка",
                             subtitle: "Как прошёл день",
@@ -469,15 +521,65 @@ struct ContentView: View {
         reduceMotion ? .linear(duration: 0.15) : AppDesign.Motion.state
     }
 
+    private var savedConfirmationTimeoutID: UUID? {
+        stoolEventForConfirmation == nil ? savedConfirmation?.id : nil
+    }
+
+    private var stoolEventForConfirmation: CareEvent? {
+        guard let id = savedConfirmation?.stoolEventID,
+              !store.isPendingPartnerEvent(id),
+              let event = store.selectedEvent(id: id),
+              event.kind == .diaper, event.diaperType != .wet, event.stoolDetails == nil
+        else { return nil }
+
+        return event
+    }
+
+    private func clearStoolConfirmation() {
+        if savedConfirmation?.stoolEventID != nil {
+            savedConfirmation = nil
+        }
+    }
+
     private var todayStatus: some View {
         VStack(alignment: .leading, spacing: AppDesign.Spacing.section) {
             if let savedConfirmation {
-                Label(savedConfirmation.message, systemImage: "checkmark.circle")
-                    .font(.subheadline)
-                    .foregroundStyle(AppDesign.Palette.primaryText)
-                    .diaryCard(color: savedConfirmation.color)
-                    .accessibilityIdentifier(savedConfirmation.accessibilityIdentifier)
-                    .transition(savedConfirmationTransition)
+                VStack(alignment: .leading, spacing: AppDesign.Spacing.group) {
+                    Label(savedConfirmation.message, systemImage: "checkmark.circle")
+                        .accessibilityIdentifier(savedConfirmation.accessibilityIdentifier)
+                    if stoolEventForConfirmation != nil {
+                        let layout = dynamicTypeSize.isAccessibilitySize
+                            ? AnyLayout(VStackLayout(alignment: .leading, spacing: AppDesign.Spacing.related))
+                            : AnyLayout(HStackLayout(spacing: AppDesign.Spacing.group))
+
+                        layout {
+                            Button {
+                                guard let event = stoolEventForConfirmation else { return }
+                                clearStoolConfirmation()
+                                editing = EventPresentation(event: event, mode: .storedDiaper, opensStoolDetails: true)
+                            } label: {
+                                Text("Указать подробности")
+                                    .frame(minWidth: AppDesign.Metrics.minimumTouch,
+                                           minHeight: AppDesign.Metrics.minimumTouch)
+                            }
+                            .buttonStyle(.bordered)
+                            .accessibilityIdentifier("today.stool.details")
+
+                            Button(action: clearStoolConfirmation) {
+                                Label("Закрыть", systemImage: "xmark")
+                                    .labelStyle(.iconOnly)
+                                    .frame(minWidth: AppDesign.Metrics.minimumTouch,
+                                           minHeight: AppDesign.Metrics.minimumTouch)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+                .font(.subheadline)
+                .foregroundStyle(AppDesign.Palette.primaryText)
+                .diaryCard(color: savedConfirmation.color)
+                .transition(savedConfirmationTransition)
             }
             currentCareSummary
         }
@@ -781,7 +883,10 @@ struct ContentView: View {
                     .font(.title2.bold())
                 Text("После кормления прошло \(elapsed)")
                     .foregroundStyle(todaySummaryMetadataColor)
-                Button { showReminderFeed = true } label: {
+                Button {
+                    clearStoolConfirmation()
+                    showReminderFeed = true
+                } label: {
                     Text("Записать кормление")
                         .frame(maxWidth: dynamicTypeSize.isAccessibilitySize ? .infinity : nil)
                 }
@@ -821,6 +926,7 @@ struct ContentView: View {
     }
 
     private func finishTimer(_ event: CareEvent) {
+        clearStoolConfirmation()
         if store.isPendingPartnerEvent(event.id) {
             finishPendingTimer(event)
             return
@@ -852,7 +958,7 @@ struct ContentView: View {
         }
     }
 
-    private func showSavedConfirmation(for event: CareEvent) {
+    private func showSavedConfirmation(for event: CareEvent, offersStoolDetails: Bool = false) {
         guard event.babyID == store.selectedID else { return }
         let message: String
         let identifier: String
@@ -873,7 +979,8 @@ struct ContentView: View {
         let confirmation = SavedConfirmation(
             message: message,
             color: event.kind.tint,
-            accessibilityIdentifier: identifier
+            accessibilityIdentifier: identifier,
+            stoolEventID: offersStoolDetails ? event.id : nil
         )
         withAnimation(AppDesign.Motion.state) {
             savedConfirmation = confirmation
@@ -975,9 +1082,14 @@ struct ContentView: View {
         showWidgetSleep = false
         tab = route.destination == .history ? 1 : 0
         switch route.destination {
-        case .breast: showFeed = true
-        case .diaper: showDiaper = true
+        case .breast:
+            clearStoolConfirmation()
+            showFeed = true
+        case .diaper:
+            clearStoolConfirmation()
+            showDiaper = true
         case .sleep:
+            clearStoolConfirmation()
             showWidgetSleep = !store.active.contains(where: { $0.kind == .sleep })
         case .today, .history, .activity: break
         }
@@ -1074,28 +1186,32 @@ struct ContentView: View {
         openPendingWidgetRoute()
     }
 
-    private func addManual(_ kind: EventKind, bottleType: BottleType = .formula) {
+    private func addManual(_ kind: EventKind, bottleType: BottleType = .formula, diaperType: DiaperType = .wet) {
         guard let baby = store.baby else { return }
+        clearStoolConfirmation()
         let now = Date()
         let start = (kind == .sleep || kind == .breast) ? now.addingTimeInterval(-600) : now
-        editing = CareEvent(babyID: baby.id, kind: kind, start: start, end: now,
-                            leftSeconds: kind == .breast ? 600 : 0,
-                            bottleType: bottleType)
+        let event = CareEvent(babyID: baby.id, kind: kind, start: start, end: now,
+                              leftSeconds: kind == .breast ? 600 : 0,
+                              bottleType: bottleType,
+                              diaperType: diaperType)
+        editing = EventPresentation(event: event, mode: kind == .diaper ? .newDiaper : .standard)
     }
 
     private func edit(_ event: CareEvent) {
+        clearStoolConfirmation()
         // A pending overlay has no local row: editing would fabricate one, so the
         // sheet routes it to the read-only pending detail instead. An active
         // pending timer also lands there, never on the activity card route.
         if store.isPendingPartnerEvent(event.id) {
-            editing = event
+            editing = EventPresentation(event: event, mode: event.kind == .diaper ? .pendingDiaper : .standard)
             return
         }
         if event.isActive {
             showActivity(event)
             return
         }
-        editing = event
+        editing = EventPresentation(event: event, mode: event.kind == .diaper ? .storedDiaper : .standard)
     }
 
     /// The sheet content for a pending event: a read-only detail instead of the
@@ -1105,7 +1221,7 @@ struct ContentView: View {
         NavigationStack {
             DiaryEventDetail(
                 store: store,
-                event: store.selectedEvent(id: event.id) ?? event,
+                event: event,
                 edit: { _ in },
                 isPending: true
             )

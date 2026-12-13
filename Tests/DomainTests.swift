@@ -37,6 +37,18 @@ final class DomainTests: XCTestCase {
         let midday = yesterday.addingTimeInterval(-43200)
         let earlier = StatisticsDaySelection(day: past, now: midday, calendar: calendar)
         XCTAssertEqual(earlier.day(at: midday, calendar: east), past.addingTimeInterval(-3600))
+        let withBlood = CareEvent(
+            babyID: babyID, kind: .diaper, start: midnight.addingTimeInterval(1200),
+            diaperType: .dirty, stoolDetails: .init(color: .brown, consistency: .soft, containsBlood: true)
+        )
+        let withoutBlood = CareEvent(
+            babyID: babyID, kind: .diaper, start: midnight.addingTimeInterval(900),
+            diaperType: .dirty, stoolDetails: .init(containsBlood: false)
+        )
+        let withMucus = CareEvent(
+            babyID: babyID, kind: .diaper, start: midnight.addingTimeInterval(600),
+            diaperType: .dirty, stoolDetails: .init(color: .brown, containsMucus: true)
+        )
         let events = [
             CareEvent(
                 babyID: babyID,
@@ -59,7 +71,11 @@ final class DomainTests: XCTestCase {
             ),
             CareEvent(babyID: babyID, kind: .bottle, start: yesterday, volumeML: 120),
             CareEvent(babyID: babyID, kind: .diaper, start: midnight, diaperType: .mixed),
+            CareEvent(babyID: babyID, kind: .diaper, start: midnight),
+            CareEvent(babyID: babyID, kind: .diaper, start: yesterday, diaperType: .dirty),
             CareEvent(babyID: babyID, kind: .bottle, start: now.addingTimeInterval(1)),
+            CareEvent(babyID: babyID, kind: .diaper, start: now.addingTimeInterval(1), diaperType: .dirty),
+            withBlood, withoutBlood, withMucus,
         ]
         let stats = DailyStatistics(events: events, day: today.day(at: now, calendar: calendar), calendar: calendar,
                                     now: now)
@@ -67,8 +83,21 @@ final class DomainTests: XCTestCase {
         XCTAssertEqual(stats.feeds, 3)
         XCTAssertEqual(stats.bottleML, 230)
         XCTAssertEqual(stats.latestBottleML, 80)
-        XCTAssertEqual(stats.wetDiapers, 1)
-        XCTAssertEqual(stats.dirtyDiapers, 1)
+        XCTAssertEqual(stats.wetDiapers, 2)
+        XCTAssertEqual(stats.dirtyDiapers, 4)
+
+        // SO: day boundaries and missing details must not hide or invent observations.
+        let interval = try XCTUnwrap(calendar.dateInterval(of: .day, for: now))
+        let dayEvents = events.compactMap { RhythmEvent(event: $0, day: interval, now: now) }
+            .sorted { $0.start < $1.start }
+        let stool = StoolDaySummary(dayEvents: dayEvents)
+        XCTAssertEqual(stool.total, stats.dirtyDiapers)
+        XCTAssertEqual(stool.characterized, 3)
+        XCTAssertEqual(stool.withConsistency, 1)
+        XCTAssertEqual(stool.colors.map(\.color), [.brown])
+        XCTAssertEqual(stool.colors.map(\.count), [2])
+        XCTAssertEqual(stool.observations.map(\.id), [withMucus.id, withBlood.id])
+        XCTAssertEqual(stool.observations.first?.facts, [StoolColor.brown.label, "Заметна слизь"])
     }
 
     func testSleepDisplayMatchesTimesShownWithoutSeconds() throws {

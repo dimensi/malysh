@@ -54,7 +54,11 @@ final class AppStore {
     var redundantBabies: [Baby] = []
     var family: FamilySnapshot?
     var selectedID: UUID?
-    var events: [CareEvent] = []
+    var events: [CareEvent] = [] {
+        didSet { eventsRevision &+= 1 }
+    }
+
+    private(set) var eventsRevision = 0
     var measurements: [ChildMeasurement] = []
     private(set) var eventsByID: [UUID: CareEvent] = [:]
     private(set) var activeEvents: [UUID: CareEvent] = [:]
@@ -1976,7 +1980,7 @@ final class AppStore {
         publishOutputsNow()
     }
 
-    func save(_ event: CareEvent, transactionAuthor: String? = nil) throws {
+    func save(_ event: CareEvent, transactionAuthor: String? = nil, replacing original: CareEvent? = nil) throws {
         try requireWritableProjection(babyID: event.babyID)
         var normalized = event
         if normalized.kind == .bottle || normalized.kind == .diaper {
@@ -1984,6 +1988,9 @@ final class AppStore {
         }
         try normalized.validate()
         let existing = try persistence.event(id: normalized.id, babyID: normalized.babyID)
+        var expected = original
+        // The displayed copy can have a recovered creator absent from the payload.
+        expected?.createdBy = existing?.createdBy
         let author = try? persistence.currentEventAuthor(babyID: normalized.babyID)
         if normalized.kind == .sleep || normalized.kind == .breast {
             normalized.endedBy = normalized.end != nil && existing?.end == nil ? author : existing?.endedBy
@@ -2008,7 +2015,7 @@ final class AppStore {
         normalized.modifiedAt = now
         let mutation = PartnerPushMutation(event: normalized, previous: existing, date: now, actorRole: author?.role)
         try commitPartnerMutation(mutation, babyID: normalized.babyID, originalAuthor: transactionAuthor) {
-            try persistence.saveEvent(normalized, transactionAuthor: $0)
+            try persistence.saveEvent(normalized, transactionAuthor: $0, replacing: expected)
         }
         commitProjection([.event(normalized, origin: eventOrigins[normalized.id])])
     }
