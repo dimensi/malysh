@@ -293,7 +293,7 @@ final class WatchSyncTests: XCTestCase {
 
         var local = WatchLocalState()
         local.receive(snapshot)
-        let bottle = WatchOperation(babyID: baby.id, action: .bottle(.formula, 80))
+        let bottle = WatchOperation(babyID: baby.id, action: .bottle(.expressed, 80))
         let diaper = WatchOperation(babyID: baby.id, action: .diaper(.mixed))
         try local.enqueue(bottle)
         try local.enqueue(diaper)
@@ -301,6 +301,16 @@ final class WatchSyncTests: XCTestCase {
         XCTAssertEqual(local.selectedDiary?.latestDiaper?.id, diaper.id)
         XCTAssertEqual(local.selectedDiary?.statistics(at: .now)?.bottleML, 80)
         XCTAssertEqual(local.selectedDiary?.statistics(at: .now)?.latestBottleML, 80)
+
+        // AW: the queued Watch bottle and the accepted iPhone record keep the chosen milk type and volume.
+        let queued = try XCTUnwrap(local.selectedDiary?.latestFeeding)
+        XCTAssertEqual(queued.bottleType, .expressed)
+        XCTAssertEqual(queued.volumeML, 80)
+        let accepted = try sync.receive(bottle)
+        XCTAssertNil(accepted.rejection)
+        let saved = try XCTUnwrap(store.events.first { $0.id == bottle.id })
+        XCTAssertEqual(saved.bottleType, .expressed)
+        XCTAssertEqual(saved.volumeML, 80)
     }
 
     // PR: a partner timer known only from a card or alert marker rejects the same-kind start.

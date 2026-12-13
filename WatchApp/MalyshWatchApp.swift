@@ -22,7 +22,7 @@ struct MalyshWatchApp: App {
 
 private struct WatchDiaryView: View {
     private enum Page: Hashable {
-        case bottle(UUID)
+        case bottle(diaryID: UUID, type: BottleType)
         case timer(diaryID: UUID, eventID: UUID)
         case today(UUID)
         case stoolDetails(WatchStoolTarget)
@@ -351,7 +351,12 @@ private struct WatchDiaryView: View {
             ForEach(BreastSide.allCases, id: \.self) { side in
                 Button("\(side.label) грудь") { startBreast(side, diaryID: diaryID) }
             }
-            Button("Бутылочка") { path = [.bottle(diaryID)] }
+            ForEach(BottleType.allCases, id: \.self) { type in
+                Button(type.watchLabel) {
+                    path = [.bottle(diaryID: diaryID, type: type)]
+                }
+                .accessibilityLabel(type.label)
+            }
             Button("Отмена", role: .cancel) {}
         }
     }
@@ -497,9 +502,9 @@ private struct WatchDiaryView: View {
     @ViewBuilder
     private func destination(_ page: Page) -> some View {
         switch page {
-        case let .bottle(diaryID):
+        case let .bottle(diaryID, type):
             if let diary = store.selectedDiary, diary.id == diaryID, diary.canWrite {
-                WatchBottleView(store: store, diaryID: diaryID)
+                WatchBottleView(type: type, store: store, diaryID: diaryID)
             } else {
                 unavailable("Запись в дневник недоступна")
             }
@@ -983,13 +988,19 @@ private func watchEventTime(_ date: Date) -> String {
     return date.formatted(.dateTime.day().month(.abbreviated).hour().minute())
 }
 
+private extension BottleType {
+    /// Short visible label on the Watch; VoiceOver still speaks `label`.
+    var watchLabel: String {
+        self == .formula ? "Смесь" : "Молоко"
+    }
+}
+
 private struct WatchBottleView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.isLuminanceReduced) private var isLuminanceReduced
     @FocusState private var volumeFocused: Bool
-    @State private var type: BottleType = .formula
-    @State private var showTypes = false
+    @State var type: BottleType
     @State private var volume = 60.0
     @State private var eventID = UUID()
     @State private var didSave = false
@@ -998,33 +1009,20 @@ private struct WatchBottleView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: AppDesign.Spacing.group) {
-                Button {
-                    showTypes = true
-                } label: {
-                    Label(type.label, systemImage: "chevron.down")
-                        .frame(maxWidth: .infinity, minHeight: AppDesign.Metrics.minimumTouch, alignment: .leading)
+            VStack(alignment: .leading, spacing: rowSpacing) {
+                typeLayout {
+                    typeButton(.formula)
+                    typeButton(.expressed)
                 }
-                .buttonStyle(.bordered)
-                .accessibilityLabel("Тип молока")
-                .accessibilityValue(type.label)
-                .accessibilityIdentifier("watch.bottle.type")
-                .confirmationDialog("Тип молока", isPresented: $showTypes, titleVisibility: .visible) {
-                    ForEach(BottleType.allCases, id: \.self) { option in
-                        Button(option.label) {
-                            type = option
-                            volumeFocused = true
-                        }
-                    }
-                    Button("Отмена", role: .cancel) {}
-                }
+                .disabled(isLuminanceReduced)
 
                 if dynamicTypeSize.isAccessibilitySize {
                     volumeValue
-                    HStack(spacing: AppDesign.Spacing.related) {
+                    HStack(spacing: AppDesign.Spacing.row) {
                         volumeButton(increment: false)
                         volumeButton(increment: true)
                     }
+                    .frame(maxWidth: .infinity)
                 } else {
                     HStack(spacing: AppDesign.Spacing.related) {
                         volumeButton(increment: false)
@@ -1035,17 +1033,18 @@ private struct WatchBottleView: View {
 
                 Button {
                     guard !didSave, store.selectedID == diaryID else { return }
-                    didSave = store.record(.bottle(type, Int(volume.rounded())), eventID: eventID)
+                    didSave = store.record(.bottle(type, volumeML), eventID: eventID)
                     if didSave {
                         dismiss()
                     }
                 } label: {
                     Text("Сохранить")
+                        .fontWeight(.semibold)
                         .frame(maxWidth: .infinity, minHeight: AppDesign.Metrics.minimumTouch)
+                        .background(AppDesign.Palette.accent, in: Capsule())
+                        .foregroundStyle(AppDesign.Palette.onAccent)
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(AppDesign.Palette.accent)
-                .foregroundStyle(AppDesign.Palette.onAccent)
+                .buttonStyle(.plain)
                 .disabled(isLuminanceReduced)
                 .accessibilityIdentifier("watch.bottle.save")
 
@@ -1059,9 +1058,23 @@ private struct WatchBottleView: View {
         .onAppear { volumeFocused = true }
     }
 
+    private var typeLayout: AnyLayout {
+        dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(spacing: AppDesign.Spacing.related))
+            : AnyLayout(HStackLayout(spacing: AppDesign.Spacing.related))
+    }
+
+    private var rowSpacing: CGFloat {
+        WKInterfaceDevice.current().screenBounds.width >= 190 ? AppDesign.Spacing.group : AppDesign.Spacing.related
+    }
+
+    private var volumeML: Int {
+        Int(volume.rounded())
+    }
+
     private var volumeValue: some View {
         VStack(spacing: AppDesign.Spacing.related) {
-            Text(Int(volume.rounded()), format: .number.grouping(.never))
+            Text(volumeML, format: .number.grouping(.never))
                 .font(.title3.bold())
                 .monospacedDigit()
             Text("мл")
@@ -1073,14 +1086,14 @@ private struct WatchBottleView: View {
         .onTapGesture { volumeFocused = true }
         .focusable()
         .focused($volumeFocused)
-        .digitalCrownRotation(detent: $volume, from: 1, through: 2000, by: 1, sensitivity: .high)
+        .digitalCrownRotation(detent: $volume, from: 5, through: 2000, by: 5, sensitivity: .medium)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Объём")
-        .accessibilityValue("\(Int(volume.rounded())) миллилитров")
+        .accessibilityValue("\(volumeML) миллилитров")
         .accessibilityAdjustableAction { direction in
             switch direction {
-            case .increment: adjustVolume(by: 1)
-            case .decrement: adjustVolume(by: -1)
+            case .increment: adjustVolume(by: 5)
+            case .decrement: adjustVolume(by: -5)
             @unknown default: break
             }
         }
@@ -1093,17 +1106,36 @@ private struct WatchBottleView: View {
             volumeFocused = true
         } label: {
             Image(systemName: increment ? "plus" : "minus")
+                .foregroundStyle(.primary)
                 .frame(width: AppDesign.Metrics.minimumTouch, height: AppDesign.Metrics.minimumTouch)
+                .background(.white.opacity(0.12), in: Circle())
         }
-        .buttonStyle(.bordered)
-        .buttonBorderShape(.circle)
-        .disabled(isLuminanceReduced || (increment ? volume >= 2000 : volume <= 1))
+        .buttonStyle(.plain)
+        .disabled(isLuminanceReduced || (increment ? volumeML >= 2000 : volumeML <= 5))
         .accessibilityLabel(increment ? "Прибавить 10 миллилитров" : "Убавить 10 миллилитров")
         .accessibilityIdentifier(increment ? "watch.bottle.volume.plus" : "watch.bottle.volume.minus")
     }
 
+    private func typeButton(_ option: BottleType) -> some View {
+        let selected = type == option
+
+        return Button {
+            type = option
+            volumeFocused = true
+        } label: {
+            Text(option.watchLabel)
+                .frame(maxWidth: .infinity, minHeight: AppDesign.Metrics.minimumTouch)
+                .background(selected ? AppDesign.Palette.accent : .white.opacity(0.12), in: Capsule())
+                .foregroundStyle(selected ? AppDesign.Palette.onAccent : Color.primary)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(option.label)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityIdentifier(option == .formula ? "watch.bottle.type" : "watch.bottle.type.expressed")
+    }
+
     private func adjustVolume(by step: Double) {
-        volume = min(2000, max(1, volume + step))
+        volume = min(2000, max(5, volume + step))
     }
 }
 
