@@ -16,6 +16,7 @@ struct DashboardCareWidget: View {
     @Environment(\.widgetFamily) private var family
     @Environment(\.widgetRenderingMode) private var renderingMode
     @ScaledMetric(relativeTo: .title3) private var titleSize = 21.0
+    @ScaledMetric(relativeTo: .largeTitle) private var clockSize = 21.0
     @ScaledMetric(relativeTo: .subheadline) private var labelSize = 15.0
 
     private var fullColor: Bool {
@@ -298,41 +299,69 @@ struct DashboardCareWidget: View {
         let feeding = event.kind == .breast
         let title = feeding ? (event.side == .left ? "Левая" : "Правая") : "Спит"
         let spokenTitle = feeding ? (event.side == .left ? "Кормление, левая грудь" : "Кормление, правая грудь") : "Спит"
-        let timerSize = min(titleSize, 32)
+        let clock = WidgetSceneTimer(start: event.start, size: clockSize, label: spokenTitle)
         return HStack(spacing: 8) {
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 8) {
-                    HStack(spacing: 6) {
-                        if showIcon {
-                            SceneArt(feeding ? "SceneHeart" : "SceneMoonMini", symbol: feeding ? "heart" : "moon.stars",
-                                     size: 28)
+            Group {
+                if typeSize.isAccessibilitySize {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 8) {
+                            activeMark(feeding: feeding, side: event.side)
+                            clock
                         }
-                        Text(verbatim: title)
-                            .font(.system(size: labelSize, weight: .semibold))
+                        VStack(alignment: .leading, spacing: 2) {
+                            activeMark(feeding: feeding, side: event.side)
+                            clock
+                        }
                     }
-                    .lineLimit(1)
-                    .fixedSize()
-                    .frame(minWidth: showIcon ? 94 : 0, alignment: .leading)
-                    .accessibilityHidden(true)
-                    WidgetSceneTimer(start: event.start, size: timerSize, label: spokenTitle)
+                } else {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 8) {
+                            HStack(spacing: 6) {
+                                if showIcon {
+                                    SceneArt(feeding ? "SceneHeart" : "SceneMoonMini",
+                                             symbol: feeding ? "heart" : "moon.stars", size: 28)
+                                }
+                                Text(verbatim: title)
+                                    .font(.system(size: labelSize, weight: .semibold))
+                            }
+                            .lineLimit(1)
+                            .fixedSize()
+                            .frame(minWidth: showIcon ? 94 : 0, alignment: .leading)
+                            .accessibilityHidden(true)
+                            clock
+                        }
+                        VStack(alignment: .leading, spacing: 0) {
+                            Text(verbatim: title)
+                                .font(.subheadline.weight(.semibold))
+                                .accessibilityHidden(true)
+                            clock
+                        }
+                        .lineLimit(1)
+                    }
                 }
-                VStack(alignment: .leading, spacing: 0) {
-                    Text(verbatim: title)
-                        .font(.subheadline.weight(.semibold))
-                        .accessibilityHidden(true)
-                    WidgetSceneTimer(start: event.start, size: timerSize, label: spokenTitle)
-                }
-                .lineLimit(1)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .invalidatableContent()
 
             if feeding {
-                SceneCircle(.switchSide, scene: scene, diameter: 36)
+                SceneCircle(.switchSide, scene: scene)
             }
-            SceneCircle(feeding ? .finishFeed : .sleep, scene: scene, diameter: 36)
+            SceneCircle(feeding ? .finishFeed : .sleep, scene: scene)
         }
         .frame(minHeight: height)
+    }
+
+    /// At accessibility sizes the side word gives way to its icon and letter so the clock keeps the width.
+    private func activeMark(feeding: Bool, side: BreastSide) -> some View {
+        HStack(spacing: 4) {
+            Image(systemName: feeding ? "heart" : "moon.stars")
+            if feeding {
+                Text(verbatim: side == .left ? "Л" : "П")
+            }
+        }
+        .font(.system(size: 19, weight: .semibold))
+        .fixedSize()
+        .accessibilityHidden(true)
     }
 
     private func quickActions(availableWidth: CGFloat) -> some View {

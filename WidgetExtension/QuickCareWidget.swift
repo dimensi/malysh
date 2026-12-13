@@ -8,6 +8,9 @@ struct QuickCareWidget: View {
     @Environment(\.widgetRenderingMode) private var renderingMode
     @ScaledMetric(relativeTo: .callout) private var valueSize = 16.0
     @ScaledMetric(relativeTo: .subheadline) private var sideSize = 15.0
+    // Both live clocks share one ramp in columns and condensed; the breast clock keeps a slightly larger base.
+    @ScaledMetric(relativeTo: .largeTitle) private var breastTimerSize = 18.0
+    @ScaledMetric(relativeTo: .largeTitle) private var sleepTimerSize = 16.0
 
     var body: some View {
         GeometryReader { geometry in
@@ -34,7 +37,6 @@ struct QuickCareWidget: View {
         let sleepWidth = hasBreast ? 78 + (width - 321) * 4 / 17 : inner / 4
         let diaperWidth = (inner - breastWidth - sleepWidth) / 2
         let artSize: CGFloat = compact ? 42 : 46
-        let diameter: CGFloat = hasBreast ? 40 : 30
 
         return HStack(spacing: 0) {
             Group {
@@ -43,19 +45,13 @@ struct QuickCareWidget: View {
                         breastHeading(breast)
                             .frame(height: artSize, alignment: .bottom)
                             .accessibilityHidden(true)
-                        columnTimer(
-                            start: breast.start,
-                            size: valueSize + 10,
-                            compactSize: 20,
-                            label: breastLabel(breast)
-                        )
-                        .frame(height: 28)
-                        breastControls(diameter: diameter)
+                        WidgetSceneTimer(start: breast.start, size: breastTimerSize,
+                                         label: breastLabel(breast), alignment: .center)
+                            .frame(minHeight: 28)
+                        breastControls()
                     }
                 } else {
-                    column(("SceneBottleMini", "waterbottle"), action: .feed, artSize: artSize,
-                           diameter: diameter)
-                    {
+                    column(("SceneBottleMini", "waterbottle"), action: .feed, artSize: artSize) {
                         lastTime(scene.summary.lastFeeding?.end, label: "Последнее кормление")
                     }
                 }
@@ -63,23 +59,22 @@ struct QuickCareWidget: View {
             .frame(width: breastWidth)
             .overlay(alignment: .trailing) { divider }
 
-            column(("SceneDiaper", "drop"), action: .wet, artSize: artSize, diameter: diameter) {
+            column(("SceneDiaper", "drop"), action: .wet, artSize: artSize) {
                 lastTime(scene.summary.lastWetDiaper?.start, label: "Последний мокрый подгузник")
             }
             .frame(width: diaperWidth)
             .overlay(alignment: .trailing) { divider }
 
-            column(("SceneStool", "circle.hexagongrid"), action: .stool, artSize: artSize, diameter: diameter) {
+            column(("SceneStool", "circle.hexagongrid"), action: .stool, artSize: artSize) {
                 lastTime(scene.summary.lastStool?.start, label: "Последний стул")
             }
             .frame(width: diaperWidth)
             .overlay(alignment: .trailing) { divider }
 
-            column(("SceneMoonMini", "moon.stars"), action: .sleep, artSize: artSize,
-                   diameter: scene.sleep == nil ? diameter : 40)
-            {
+            column(("SceneMoonMini", "moon.stars"), action: .sleep, artSize: artSize) {
                 if let sleep = scene.sleep {
-                    columnTimer(start: sleep.start, size: valueSize, compactSize: 14, label: "Спит")
+                    WidgetSceneTimer(start: sleep.start, size: sleepTimerSize, label: "Спит",
+                                     alignment: .center, fontWidth: .condensed)
                 } else {
                     lastTime(scene.summary.lastSleep?.end, label: "Последний сон закончился")
                 }
@@ -90,22 +85,15 @@ struct QuickCareWidget: View {
     }
 
     private func column(
-        _ art: (name: String, symbol: String), action: SceneAction, artSize: CGFloat, diameter: CGFloat,
+        _ art: (name: String, symbol: String), action: SceneAction, artSize: CGFloat,
         @ViewBuilder value: () -> some View
     ) -> some View {
         VStack(spacing: 5) {
             SceneArt(art.name, symbol: art.symbol, size: artSize)
                 .accessibilityHidden(true)
             value()
-                .frame(height: 28)
-            SceneCircle(action, scene: scene, diameter: diameter)
-        }
-    }
-
-    private func columnTimer(start: Date, size: CGFloat, compactSize: CGFloat, label: String) -> some View {
-        ViewThatFits(in: .horizontal) {
-            WidgetSceneTimer(start: start, size: size, label: label, alignment: .center)
-            WidgetSceneTimer(start: start, size: compactSize, label: label, alignment: .center)
+                .frame(minHeight: 28)
+            SceneCircle(action, scene: scene)
         }
     }
 
@@ -116,10 +104,10 @@ struct QuickCareWidget: View {
                     VStack(alignment: .leading, spacing: 2) {
                         breastHeading(breast)
                             .accessibilityHidden(true)
-                        WidgetSceneTimer(start: breast.start, size: min(valueSize, 28), label: breastLabel(breast))
+                        WidgetSceneTimer(start: breast.start, size: breastTimerSize, label: breastLabel(breast))
                     }
                     Spacer(minLength: 0)
-                    breastControls(diameter: 40)
+                    breastControls()
                 }
                 HStack(spacing: 8) {
                     compactWet
@@ -142,10 +130,10 @@ struct QuickCareWidget: View {
     @ViewBuilder private var compactSleep: some View {
         if let sleep = scene.sleep {
             HStack(spacing: 4) {
-                WidgetSceneTimer(start: sleep.start, size: min(valueSize, 24), label: "Спит", alignment: .center)
-                SceneCircle(.sleep, scene: scene, diameter: 40)
+                WidgetSceneTimer(start: sleep.start, size: sleepTimerSize, label: "Спит",
+                                 alignment: .center, fontWidth: .condensed)
+                SceneCircle(.sleep, scene: scene)
             }
-            .fixedSize(horizontal: true, vertical: false)
             .layoutPriority(1)
         } else {
             compactAction(.sleep, symbol: "moon.stars")
@@ -167,7 +155,7 @@ struct QuickCareWidget: View {
             ViewThatFits(in: .horizontal) {
                 if let title {
                     Text(title)
-                        .font(.system(size: min(sideSize, 24), weight: .semibold))
+                        .font(.system(size: sideSize, weight: .semibold))
                         .fixedSize()
                         .padding(.horizontal, 8)
                 }
@@ -195,16 +183,16 @@ struct QuickCareWidget: View {
                     .accessibilityHidden(true)
             }
             Text(event.side == .left ? "Левая" : "Правая")
-                .font(.system(size: min(sideSize, 24), weight: .semibold))
+                .font(.system(size: sideSize, weight: .semibold))
                 .lineLimit(1)
         }
         .invalidatableContent()
     }
 
-    private func breastControls(diameter: CGFloat) -> some View {
+    private func breastControls() -> some View {
         HStack(spacing: 8) {
-            SceneCircle(.switchSide, scene: scene, diameter: diameter)
-            SceneCircle(.finishFeed, scene: scene, diameter: diameter)
+            SceneCircle(.switchSide, scene: scene)
+            SceneCircle(.finishFeed, scene: scene)
         }
     }
 
@@ -325,6 +313,7 @@ struct WidgetSceneTimer: View {
     let size: CGFloat
     let label: String
     var alignment: TextAlignment = .leading
+    var fontWidth: Font.Width = .standard
 
     var body: some View {
         Text(verbatim: "88:88:88")
@@ -337,9 +326,16 @@ struct WidgetSceneTimer: View {
                     .accessibilityValue(Text(start, style: .timer))
                     .invalidatableContent()
             }
-            .font(.system(size: size, weight: .bold, design: .rounded))
+            .font(font)
             .monospacedDigit()
             .lineLimit(1)
             .fixedSize(horizontal: true, vertical: false)
+    }
+
+    /// Rounded has no narrower widths, so a condensed clock uses SF Pro, as in the other widgets.
+    private var font: Font {
+        let base = Font.system(size: size, weight: .bold,
+                               design: fontWidth == .standard ? .rounded : .default)
+        return fontWidth == .standard ? base : base.width(fontWidth)
     }
 }
