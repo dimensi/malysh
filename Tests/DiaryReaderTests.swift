@@ -17,9 +17,13 @@ final class DiaryReaderTests: XCTestCase {
         let reader = try XCTUnwrap(persistence.diaryReader)
         _ = try await reader.bootstrap()
 
-        // An old client imports a payload-only row (no scalars), the backfill then
+        // A payload-only row (no scalars) is imported, the backfill then
         // indexes it, and both transactions land in the same drain.
-        let imported = CareEvent(babyID: baby.id, kind: .bottle, createdBy: .init(id: "user-other"))
+        let imported = CareEvent(
+            babyID: baby.id, kind: .diaper, diaperType: .mixed,
+            stoolDetails: .init(color: .mustard, consistency: .loose, containsBlood: true),
+            createdBy: .init(id: "user-other")
+        )
         let importContext = persistence.container.newBackgroundContext()
         importContext.transactionAuthor = "NSCloudKitMirroringDelegate.import"
         try await importContext.perform {
@@ -36,7 +40,7 @@ final class DiaryReaderTests: XCTestCase {
             try row.setValue(JSONEncoder().encode(imported), forKey: "payload")
             try importContext.save()
         }
-        let local = CareEvent(babyID: baby.id, kind: .diaper)
+        let local = CareEvent(babyID: baby.id, kind: .bottle)
         try persistence.saveEvent(local, transactionAuthor: "Malysh")
         try await persistence.backfillEventScalars()
         let delta = try await reader.drain()

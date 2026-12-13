@@ -78,6 +78,24 @@ struct EventRow: View {
     @ViewBuilder
     private var eventDetails: some View {
         Text(event.detail).font(AppDesign.Typography.detail).foregroundStyle(.secondary)
+        if let details = event.stoolDetails {
+            HStack(alignment: .firstTextBaseline, spacing: AppDesign.Spacing.related) {
+                if let color = details.color {
+                    StoolSwatch(color: color)
+                        .frame(width: 16, height: 10)
+                        .accessibilityHidden(true)
+                }
+                Text(details.recordedLabels.joined(separator: " · "))
+            }
+            .font(AppDesign.Typography.note)
+            .foregroundStyle(.secondary)
+
+            if StoolObservationEngine.needsAttention(details) {
+                Label("Обратите внимание", systemImage: "exclamationmark.triangle")
+                    .font(AppDesign.Typography.note)
+                    .foregroundStyle(.secondary)
+            }
+        }
         if !event.note.isEmpty {
             Text(event.note).font(AppDesign.Typography.note).foregroundStyle(.secondary)
         }

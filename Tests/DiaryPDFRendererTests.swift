@@ -6,7 +6,15 @@ final class DiaryPDFRendererTests: XCTestCase {
     func testWeeklySummaryFitsA4AndDetailedAppendixAddsNotesOnlyWhenRequested() throws {
         let name = "Андрей Александр Константинович Воронцов-Дашков"
         let fixture = try Fixture(name: name)
-        let report = try fixture.report(start: fixture.first, end: fixture.today)
+        let diapers = [
+            CareEvent(babyID: fixture.baby.id, kind: .diaper, start: fixture.first.addingTimeInterval(11 * 3600),
+                      diaperType: .dirty, stoolDetails: StoolDetails(
+                          color: .darkGreen, consistency: .mushy, containsBlood: true, containsMucus: false
+                      ), note: "Секретная заметка к подгузнику"),
+            CareEvent(babyID: fixture.baby.id, kind: .diaper, start: fixture.first.addingTimeInterval(12 * 3600),
+                      diaperType: .mixed, stoolDetails: StoolDetails(containsBlood: false)),
+        ]
+        let report = try fixture.report(start: fixture.first, end: fixture.today, additionalEvents: diapers)
         let brief = try render(report, detailed: false, notes: true)
         let detailed = try render(report, detailed: true, notes: false)
         let annotated = try render(report, detailed: true, notes: true)
@@ -38,8 +46,16 @@ final class DiaryPDFRendererTests: XCTestCase {
         XCTAssertFalse(text.contains("Секретная"))
         XCTAssertFalse(summary.contains("Секретная"))
         let annotatedText = try XCTUnwrap(annotated.string)
+        for phrase in ["Тёмно-зелёный", "Кашицеобразный", "Заметна кровь", "Кровь не замечена", "Слизь не замечена"] {
+            XCTAssertTrue(text.contains(phrase), "Missing diaper detail: \(phrase)")
+            XCTAssertTrue(annotatedText.contains(phrase))
+            XCTAssertFalse(summary.contains(phrase))
+        }
+        XCTAssertEqual(text.lowercased().components(separatedBy: "слизь").count - 1, 1,
+                       "An unspecified observation must not be reported as present or absent.")
         XCTAssertTrue(annotatedText.contains("Секретная заметка о кормлении"))
         XCTAssertTrue(annotatedText.contains("Секретная заметка к измерению"))
+        XCTAssertTrue(annotatedText.contains("Секретная заметка к подгузнику"))
         XCTAssertFalse(annotatedText.contains("Внутренняя личность"))
     }
 

@@ -4,6 +4,8 @@ struct EventEditor: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var draft: CareEvent
+    @State private var showsStoolDetails: Bool
+    @State private var stoolHistoryResult: StoolObservationHint.HistoryResult?
     @State private var confirmsDelete = false
     @State private var errorMessage: String?
     @State private var volumeText: String
@@ -12,22 +14,31 @@ struct EventEditor: View {
     @FocusState private var volumeInputFocused: Bool
 
     private let isNew: Bool
+    private let store: AppStore
     private let creatorLabel: String?
     private let lastEditorLabel: String?
     private let onSave: (CareEvent) throws -> Void
     private let onDelete: (() throws -> Void)?
 
+    private var usesDiaperToolbarIcons: Bool {
+        draft.kind == .diaper && (!isNew || dynamicTypeSize.isAccessibilitySize)
+    }
+
     init(
         event: CareEvent,
         isNew: Bool = false,
+        opensStoolDetails: Bool = false,
+        store: AppStore,
         creatorLabel: String? = nil,
         lastEditorLabel: String? = nil,
         onSave: @escaping (CareEvent) throws -> Void,
         onDelete: (() throws -> Void)? = nil
     ) {
         _draft = State(initialValue: event)
+        _showsStoolDetails = State(initialValue: opensStoolDetails || isNew || event.stoolDetails != nil)
         _volumeText = State(initialValue: isNew ? "" : String(event.volumeML))
         self.isNew = isNew
+        self.store = store
         self.creatorLabel = creatorLabel
         self.lastEditorLabel = lastEditorLabel
         self.onSave = onSave
@@ -104,6 +115,17 @@ struct EventEditor: View {
                                 Text(type.label).tag(type)
                             }
                         }
+                        .accessibilityIdentifier("editor.diaper.type")
+                    }
+                    if draft.diaperType != .wet {
+                        if showsStoolDetails {
+                            StoolDetailsSections(event: $draft, store: store, historyResult: $stoolHistoryResult)
+                        } else {
+                            Section {
+                                Button("Указать подробности") { showsStoolDetails = true }
+                                    .accessibilityIdentifier("editor.stool.details")
+                            }
+                        }
                     }
                 case .sleep:
                     Section {
@@ -146,12 +168,23 @@ struct EventEditor: View {
             } message: {
                 Text("Запись будет удалена без возможности восстановления.")
             }
+            .modifier(StoolHistoryLoader(
+                event: showsStoolDetails ? draft : nil,
+                store: store,
+                result: $stoolHistoryResult
+            ))
             .navigationTitle(draft.kind.label)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Отмена") { dismiss() }
-                        .accessibilityIdentifier("editor.cancel")
+                    if usesDiaperToolbarIcons {
+                        Button("Отмена", systemImage: "xmark") { dismiss() }
+                            .labelStyle(.iconOnly)
+                            .accessibilityIdentifier("editor.cancel")
+                    } else {
+                        Button("Отмена") { dismiss() }
+                            .accessibilityIdentifier("editor.cancel")
+                    }
                 }
                 if onDelete != nil {
                     ToolbarItem(placement: .topBarTrailing) {
@@ -162,9 +195,16 @@ struct EventEditor: View {
                     }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Сохранить", action: save)
-                        .fontWeight(.semibold)
-                        .accessibilityIdentifier("editor.save")
+                    if usesDiaperToolbarIcons {
+                        Button("Сохранить", systemImage: "checkmark", action: save)
+                            .labelStyle(.iconOnly)
+                            .fontWeight(.semibold)
+                            .accessibilityIdentifier("editor.save")
+                    } else {
+                        Button("Сохранить", action: save)
+                            .fontWeight(.semibold)
+                            .accessibilityIdentifier("editor.save")
+                    }
                 }
             }
             .onChange(of: draft.start) { _, newStart in

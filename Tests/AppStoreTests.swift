@@ -4,6 +4,57 @@ import XCTest
 
 @MainActor
 final class AppStoreTests: XCTestCase {
+    // SO: an open editor must not overwrite imported stool details or recreate a deleted diaper.
+    func testDiaperEditRejectsImportedChangesAndDeletion() async throws {
+        let persistence = Persistence(inMemory: true)
+        let store = AppStore(persistence: persistence)
+        await store.load()
+        try store.createFirstDiary(name: "Малыш", birthDate: nil)
+        let baby = try XCTUnwrap(store.baby)
+        let partner = EventAuthor(id: "user-other")
+        let event = try XCTUnwrap(store.diaper(.dirty))
+        var original = try XCTUnwrap(store.selectedEvent(id: event.id))
+        let canonicalCreator = original.createdBy
+        original.createdBy = partner // Simulate the creator recovered for display from CloudKit metadata.
+        var draft = original
+        draft.note = "Заметка"
+        try store.save(draft, replacing: original)
+
+        original = try XCTUnwrap(store.selectedEvent(id: event.id))
+        XCTAssertEqual(original.note, draft.note)
+        XCTAssertEqual(original.createdBy, canonicalCreator)
+
+        var imported = original
+        imported.stoolDetails = StoolDetails(containsBlood: true)
+        imported.lastEditedBy = partner
+        try persistence.saveEvent(imported)
+        try await store.refresh()
+        draft = original
+        draft.note = "Устаревшая правка"
+        XCTAssertThrowsError(try persistence.saveEvent(draft, replacing: original)) {
+            XCTAssertEqual($0 as? ChildProfileError, .conflict)
+        }
+        XCTAssertThrowsError(try store.save(draft, replacing: original)) {
+            XCTAssertEqual($0 as? ChildProfileError, .conflict)
+        }
+        XCTAssertEqual(try persistence.event(id: event.id, babyID: baby.id), imported)
+
+        original = try XCTUnwrap(store.selectedEvent(id: event.id))
+        XCTAssertEqual(original.stoolDetails?.containsBlood, true)
+        draft = original
+        draft.note = "Правка удалённой записи"
+        try persistence.deleteEvent(id: event.id)
+        try await store.refresh()
+        XCTAssertNil(store.selectedEvent(id: event.id))
+        XCTAssertThrowsError(try persistence.saveEvent(draft, replacing: original)) {
+            XCTAssertEqual($0 as? ChildProfileError, .conflict)
+        }
+        XCTAssertThrowsError(try store.save(draft, replacing: original)) {
+            XCTAssertEqual($0 as? ChildProfileError, .conflict)
+        }
+        XCTAssertNil(try persistence.event(id: event.id, babyID: baby.id))
+    }
+
     func testTimerCompletionAuthorSurvivesLaterEdit() async throws {
         let persistence = Persistence(inMemory: true)
         let store = AppStore(persistence: persistence)

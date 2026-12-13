@@ -260,13 +260,15 @@ final class PartnerPushTests: XCTestCase {
         XCTAssertEqual(decodedBottle.bottleType, .expressed)
         XCTAssertEqual(decodedBottle.volumeML, 120)
 
-        let diaper = CareEvent(babyID: babyID, kind: .diaper, start: date, diaperType: .mixed)
+        let diaper = CareEvent(babyID: babyID, kind: .diaper, start: date, diaperType: .mixed,
+                               stoolDetails: StoolDetails(containsBlood: true))
         let diaperMutation = try XCTUnwrap(PartnerPushMutation(event: diaper, previous: nil, date: date))
         XCTAssertEqual(diaperMutation.diaperType, .mixed)
         XCTAssertNil(diaperMutation.bottleType)
         XCTAssertNil(diaperMutation.volumeML)
         let diaperJSON = try XCTUnwrap(String(data: JSONEncoder().encode(diaperMutation), encoding: .utf8))
         XCTAssertTrue(diaperJSON.contains("\"diaperType\":\"mixed\""))
+        XCTAssertFalse(diaperJSON.contains("\"stoolDetails\""))
         XCTAssertFalse(diaperJSON.contains("bottleType"))
         XCTAssertFalse(diaperJSON.contains("volumeML"))
 

@@ -5,6 +5,7 @@ struct DiaryEventDetail: View {
     @Environment(\.locale) private var locale
     @Environment(\.timeZone) private var timeZone
     @State private var confirmsDelete = false
+    @State private var stoolHistoryResult: StoolObservationHint.HistoryResult?
     let store: AppStore
     let event: CareEvent
     let edit: (CareEvent) -> Void
@@ -29,10 +30,15 @@ struct DiaryEventDetail: View {
                 } else {
                     information(now: .now)
                 }
+
+                if event.kind == .diaper, event.diaperType != .wet {
+                    StoolObservationHint(event: event, store: store, historyResult: $stoolHistoryResult)
+                }
             }
             .padding(AppDesign.Spacing.contentInset)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .modifier(StoolHistoryLoader(event: event, store: store, result: $stoolHistoryResult))
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 if !event.isActive, !isPending {
@@ -113,6 +119,9 @@ struct DiaryEventDetail: View {
                 field("Объём", value: "\(event.volumeML) мл")
             case .diaper:
                 field("Тип", value: event.diaperType.label)
+                if let details = event.stoolDetails {
+                    field("Подробности стула", value: details.recordedLabels.joined(separator: "\n"))
+                }
             }
 
             if let author = store.eventAuthorLabel(for: event) {

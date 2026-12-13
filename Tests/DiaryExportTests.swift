@@ -31,13 +31,15 @@ final class DiaryExportTests: XCTestCase {
             BabyPhoto(id: photoID, babyID: baby.id, capturedAt: date, addedBy: cloudID, pixelWidth: 1, pixelHeight: 1),
             imageData: Data([1]), thumbnailData: Data([2])
         )
+        let stoolDetails = StoolDetails(color: .mustard, consistency: .loose, containsBlood: true, containsMucus: false)
         for (index, kind) in EventKind.allCases.enumerated() {
             let start = date.addingTimeInterval(Double(index))
             let end = kind == .breast ? nil : start.addingTimeInterval(30)
             let author = kind == .breast ? EventAuthor(id: cloudID, nameSnapshot: "Имя в момент записи") : nil
             try persistence.saveEvent(CareEvent(
                 babyID: baby.id, kind: kind, start: start, end: end, side: .right,
-                volumeML: 90, bottleType: .expressed, diaperType: .mixed, note: "Заметка", createdBy: author
+                volumeML: 90, bottleType: .expressed, diaperType: .mixed,
+                stoolDetails: kind == .diaper ? stoolDetails : nil, note: "Заметка", createdBy: author
             ))
         }
         for type in MeasurementType.allCases {
@@ -83,6 +85,10 @@ final class DiaryExportTests: XCTestCase {
         XCTAssertEqual(events[1]["volumeML"] as? Int, 90)
         XCTAssertEqual(events[1]["bottleType"] as? String, "expressed")
         XCTAssertEqual(events[2]["diaperType"] as? String, "mixed")
+        let exportedStool = try XCTUnwrap(events[2]["stoolDetails"])
+        let stoolJSON = try JSONSerialization.data(withJSONObject: exportedStool)
+        XCTAssertEqual(try JSONDecoder().decode(StoolDetails.self, from: stoolJSON), stoolDetails)
+        XCTAssertNil(events[1]["stoolDetails"])
         XCTAssertNil(events[3]["createdBy"])
         XCTAssertNotNil(events[3]["end"])
 

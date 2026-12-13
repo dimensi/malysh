@@ -74,6 +74,7 @@ private struct DiaryExport: Encodable {
         let volumeML: Int?
         let bottleType: BottleType?
         let diaperType: DiaperType?
+        let stoolDetails: StoolDetails?
         let note: String
 
         init(_ event: CareEvent) {
@@ -92,6 +93,7 @@ private struct DiaryExport: Encodable {
             volumeML = event.kind == .bottle ? event.volumeML : nil
             bottleType = event.kind == .bottle ? event.bottleType : nil
             diaperType = event.kind == .diaper ? event.diaperType : nil
+            stoolDetails = event.kind == .diaper ? event.stoolDetails : nil
             note = event.note
         }
     }

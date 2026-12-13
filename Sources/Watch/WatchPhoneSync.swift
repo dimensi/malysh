@@ -97,6 +97,7 @@ final class WatchPhoneSync {
                 event.lastEditedBy = nil
                 event.endedBy = nil
                 event.note = ""
+                event.stoolDetails = nil
                 return event
             }
             let pendingIDs = Set(diary.events.filter { store.isPendingPartnerEvent($0.id) }.map(\.id))

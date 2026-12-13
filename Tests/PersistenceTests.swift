@@ -302,7 +302,10 @@ final class PersistenceTests: XCTestCase {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let baby = Baby(name: "Тест")
-        let original = CareEvent(babyID: baby.id, kind: .bottle, volumeML: 80)
+        let original = CareEvent(
+            babyID: baby.id, kind: .diaper, diaperType: .mixed,
+            stoolDetails: .init(color: .mustard, consistency: .loose, containsBlood: true)
+        )
         do {
             let persistence = Persistence(directory: directory)
             try await persistence.load()
@@ -319,14 +322,69 @@ final class PersistenceTests: XCTestCase {
         let reloaded = Persistence(directory: directory)
         try await reloaded.load()
         XCTAssertEqual(try reloaded.babies(), [baby])
-        XCTAssertEqual(try reloaded.events(babyID: baby.id), [original])
+        let stored = try reloaded.events(babyID: baby.id)
+        XCTAssertEqual(stored, [original])
+        let mixed = DailyStatistics(events: stored, day: original.start)
+        XCTAssertEqual(mixed.wetDiapers, 1)
+        XCTAssertEqual(mixed.dirtyDiapers, 1)
+
         var changed = original
-        changed.volumeML = 110
+        changed.diaperType = .wet
+        XCTAssertNil(changed.stoolDetails)
         try reloaded.saveEvent(changed)
-        XCTAssertEqual(try reloaded.events(babyID: baby.id), [changed])
+        let updated = try reloaded.events(babyID: baby.id)
+        XCTAssertEqual(updated, [changed])
+        let wet = DailyStatistics(events: updated, day: original.start)
+        XCTAssertEqual(wet.wetDiapers, 1)
+        XCTAssertEqual(wet.dirtyDiapers, 0)
         try reloaded.deleteEvent(id: changed.id)
         XCTAssertTrue(try reloaded.events(babyID: baby.id).isEmpty)
         XCTAssertEqual(try reloaded.babies(), [baby])
+    }
+
+    // SO: A newer value must not break payload decoding; an older writer has no
+    // way to retain a field its Codable model does not know about.
+    func testStoolDetailsPayloadCompatibilityAcrossClientVersions() throws {
+        struct LegacyDiaperPayload: Codable {
+            let id: UUID
+            let babyID: UUID
+            let start: Date
+            let createdAt: Date
+            let modifiedAt: Date
+            let kind: EventKind
+            let side: BreastSide
+            let leftSeconds: TimeInterval
+            let rightSeconds: TimeInterval
+            let volumeML: Int
+            let bottleType: BottleType
+            let diaperType: DiaperType
+            let note: String
+        }
+
+        let date = Date(timeIntervalSince1970: 1_704_067_200)
+        let legacy = LegacyDiaperPayload(
+            id: UUID(), babyID: UUID(), start: date, createdAt: date, modifiedAt: date,
+            kind: .diaper, side: .left, leftSeconds: 0, rightSeconds: 0,
+            volumeML: 60, bottleType: .formula, diaperType: .mixed, note: "Заметка"
+        )
+        let encoder = JSONEncoder()
+        let decoder = JSONDecoder()
+        let oldJSON = try encoder.encode(legacy)
+        let oldEvent = try decoder.decode(CareEvent.self, from: oldJSON)
+        XCTAssertNil(oldEvent.stoolDetails)
+
+        var payload = try XCTUnwrap(JSONSerialization.jsonObject(with: oldJSON) as? [String: Any])
+        payload["stoolDetails"] = ["color": "future-color", "consistency": "future-consistency", "containsBlood": false]
+        let futureJSON = try JSONSerialization.data(withJSONObject: payload)
+        let futureEvent = try decoder.decode(CareEvent.self, from: futureJSON)
+        XCTAssertEqual(futureEvent.stoolDetails, .init(
+            color: .unknown("future-color"), consistency: .unknown("future-consistency"), containsBlood: false
+        ))
+        XCTAssertEqual(try decoder.decode(CareEvent.self, from: encoder.encode(futureEvent)), futureEvent)
+
+        let readByOldClient = try decoder.decode(LegacyDiaperPayload.self, from: futureJSON)
+        let rewrittenByOldClient = try encoder.encode(readByOldClient)
+        XCTAssertEqual(try decoder.decode(CareEvent.self, from: rewrittenByOldClient), oldEvent)
     }
 
     func testEncodingFailureRollsBackInsertedAndUpdatedObjects() async throws {

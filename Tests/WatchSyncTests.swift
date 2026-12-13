@@ -166,13 +166,26 @@ final class WatchSyncTests: XCTestCase {
                                     end: sleepEnd)
         try store.save(sleep)
         try store.save(overlapping)
+
+        // SO: only the type of the latest diaper is needed on Watch, not its stool details.
+        let olderDiaper = CareEvent(babyID: baby.id, kind: .diaper, start: start, end: start)
+        let stoolDetails = StoolDetails(color: .mustard, consistency: .loose, containsBlood: true, containsMucus: false)
+        let latestDiaper = CareEvent(babyID: baby.id, kind: .diaper, start: sleepEnd, end: sleepEnd,
+                                     diaperType: .mixed, stoolDetails: stoolDetails)
+        try store.save(olderDiaper)
+        try store.save(latestDiaper)
+        XCTAssertEqual(store.events.first { $0.id == latestDiaper.id }?.stoolDetails, stoolDetails)
+
         let snapshot = try sync.snapshot()
         XCTAssertEqual(snapshot.diaries.first?.latestCompletedSleep?.id, overlapping.id)
+        XCTAssertEqual(snapshot.diaries.first?.latestDiaper?.id, latestDiaper.id)
+        XCTAssertEqual(snapshot.diaries.first?.latestDiaper?.diaperType, .mixed)
         XCTAssertEqual(snapshot.diaries.first?.nextFeedingAt, finish.date.addingTimeInterval(180 * 60))
         XCTAssertEqual(snapshot.diaries.first?.statistics(at: snapshot.generatedAt),
                        DailyStatistics(events: store.events, day: snapshot.generatedAt, now: snapshot.generatedAt))
         let wire = try XCTUnwrap(String(bytes: JSONEncoder().encode(snapshot), encoding: .utf8))
         XCTAssertFalse(wire.contains("Private"))
+        XCTAssertFalse(wire.contains("\"stoolDetails\""))
 
         var local = WatchLocalState()
         local.receive(snapshot)

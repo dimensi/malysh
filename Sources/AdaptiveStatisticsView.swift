@@ -126,6 +126,7 @@ struct AdaptiveStatisticsView: View {
         let summary = DailyStatistics(events: store.events, day: day, calendar: calendar, now: now)
         let dayEvents = store.events.compactMap { RhythmEvent(event: $0, day: dayInterval, now: now) }
             .sorted { $0.event.start < $1.event.start }
+        let stool = StoolDaySummary(dayEvents: dayEvents)
         let selection = Binding(get: { day }, set: { date in
             guard !calendar.isDate(date, inSameDayAs: day) else { return }
             selectedDay = StatisticsDaySelection(day: date, now: Date(), calendar: calendar)
@@ -174,6 +175,12 @@ struct AdaptiveStatisticsView: View {
                         metric("Стул", value: "\(summary.dirtyDiapers)", symbol: "checkmark.circle.fill")
                         metric("Сон", value: durationText(summary.sleepSeconds), symbol: "moon.zzz.fill")
                     }
+                    if stool.total > 0 {
+                        StatisticsStool(summary: stool) { id in
+                            viewedEvent = ViewedEvent(id: id)
+                        }
+                        .id(StoolSectionIdentity(day: dayInterval, diaryID: store.selectedID))
+                    }
                     if !isExpanded {
                         rhythm
                     }
@@ -203,7 +210,7 @@ struct AdaptiveStatisticsView: View {
     }
 }
 
-private struct RhythmEvent: Identifiable {
+struct RhythmEvent: Identifiable {
     let event: CareEvent
     let start: Date
     let end: Date
@@ -232,6 +239,121 @@ private struct RhythmEvent: Identifiable {
             end = event.start
         }
         self.event = event
+    }
+}
+
+struct StoolDaySummary {
+    struct ColorCount: Identifiable {
+        let color: StoolColor
+        var count = 0
+
+        var id: String {
+            color.label
+        }
+    }
+
+    struct Observation: Identifiable {
+        let id: UUID
+        let time: Date
+        let facts: [String]
+    }
+
+    private(set) var total = 0
+    private(set) var characterized = 0
+    private(set) var withConsistency = 0
+    private(set) var colors: [ColorCount] = []
+    private(set) var observations: [Observation] = []
+
+    /// `dayEvents` already belongs to the selected local day and is in chronological order.
+    init(dayEvents: [RhythmEvent]) {
+        var colorCounts: [String: ColorCount] = [:]
+        for item in dayEvents where item.event.kind == .diaper && item.event.diaperType != .wet {
+            total += 1
+            guard let details = item.event.stoolDetails else { continue }
+
+            characterized += 1
+            if details.consistency != nil {
+                withConsistency += 1
+            }
+            if let color = details.color {
+                colorCounts[color.label, default: ColorCount(color: color)].count += 1
+            }
+            if StoolObservationEngine.needsAttention(details) {
+                observations.append(Observation(id: item.id, time: item.start, facts: details.recordedLabels))
+            }
+        }
+        colors = colorCounts.values.sorted { $0.id < $1.id }
+    }
+}
+
+private struct StoolSectionIdentity: Hashable {
+    let day: DateInterval
+    let diaryID: UUID?
+}
+
+private struct StatisticsStool: View {
+    let summary: StoolDaySummary
+    let openEvent: (UUID) -> Void
+
+    var body: some View {
+        Section {
+            if summary.colors.isEmpty, summary.observations.isEmpty {
+                totals
+            } else {
+                DisclosureGroup {
+                    if !summary.colors.isEmpty {
+                        Text("Указанные цвета")
+                            .font(AppDesign.Typography.itemTitle)
+                            .accessibilityAddTraits(.isHeader)
+                    }
+                    ForEach(summary.colors) { item in
+                        HStack(alignment: .firstTextBaseline, spacing: AppDesign.Spacing.group) {
+                            StoolSwatch(color: item.color)
+                                .frame(width: 14, height: 14)
+                                .accessibilityHidden(true)
+                            Text("\(item.color.label): \(item.count)")
+                        }
+                    }
+                    ForEach(summary.observations) { observation in
+                        Button {
+                            openEvent(observation.id)
+                        } label: {
+                            VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
+                                Text(observation.time, style: .time)
+                                    .monospacedDigit()
+                                Text(observation.facts.joined(separator: " · "))
+                                    .foregroundStyle(.secondary)
+                            }
+                            .font(AppDesign.Typography.detail)
+                            .frame(maxWidth: .infinity, minHeight: AppDesign.Metrics.minimumTouch, alignment: .leading)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityElement(children: .combine)
+                        .accessibilityHint("Открывает запись дневника")
+                        .accessibilityIdentifier("statistics.stool.event.\(observation.id.uuidString)")
+                    }
+                } label: {
+                    totals
+                }
+            }
+        } header: {
+            Text("Стул")
+                .accessibilityIdentifier("statistics.stool")
+        }
+    }
+
+    private var totals: some View {
+        VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
+            Text("С характеристиками: \(summary.characterized) из \(summary.total)")
+            Text("С указанной консистенцией: \(summary.withConsistency)")
+            if !summary.observations.isEmpty {
+                Text("Необычные наблюдения: \(summary.observations.count)")
+            }
+        }
+        .font(AppDesign.Typography.detail)
+        .frame(minHeight: AppDesign.Metrics.minimumTouch)
+        .accessibilityElement(children: .combine)
     }
 }
 
