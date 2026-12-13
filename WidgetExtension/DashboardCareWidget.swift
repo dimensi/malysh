@@ -16,7 +16,7 @@ struct DashboardCareWidget: View {
     @Environment(\.widgetFamily) private var family
     @Environment(\.widgetRenderingMode) private var renderingMode
     @ScaledMetric(relativeTo: .title3) private var titleSize = 21.0
-    @ScaledMetric(relativeTo: .largeTitle) private var clockSize = 21.0
+    @ScaledMetric(relativeTo: .largeTitle) private var clockSize = 22.0
     @ScaledMetric(relativeTo: .subheadline) private var labelSize = 15.0
     @ScaledMetric(relativeTo: .largeTitle) private var headerNameSize = 20.0
     @ScaledMetric(relativeTo: .largeTitle) private var headerDetailSize = 14.0
@@ -52,10 +52,11 @@ struct DashboardCareWidget: View {
     private var largeBoard: some View {
         GeometryReader { geometry in
             let compact = geometry.size.height < 354
-            let inset: CGFloat = compact ? 11 : 16
+            let inset = compact ? 11 : AppDesign.Spacing.actionInset
             let showIcons = !typeSize.isAccessibilitySize && geometry.size.width >= 321
+            let activeGap = fullColor && activeCount == 2 ? AppDesign.Spacing.related : 0
             VStack(spacing: 0) {
-                header(size: compact ? 38 : 40)
+                header(size: activeCount == 0 ? 50 : (compact ? 42 : AppDesign.Metrics.minimumTouch))
                 if geometry.size.height >= 324, typeSize < .xxxLarge {
                     Link(destination: today) {
                         DayDialView(scene: scene)
@@ -66,7 +67,7 @@ struct DashboardCareWidget: View {
                     .accessibilityHint("Открыть дневник")
                     .invalidatableContent()
                     .padding(.top, compact ? 0 : 2)
-                    .padding(.bottom, compact ? 6 : 8)
+                    .padding(.bottom, (compact ? 6 : AppDesign.Spacing.group) - activeGap)
                 } else {
                     Spacer(minLength: 4)
                 }
@@ -74,16 +75,17 @@ struct DashboardCareWidget: View {
                 if let breast = scene.breast {
                     activeRow(breast, height: compact ? 44 : 48, showIcon: showIcons)
                         .overlay(alignment: .bottom) {
-                            if scene.sleep != nil {
+                            if !fullColor, scene.sleep != nil {
                                 divider
                             }
                         }
+                        .padding(.bottom, activeGap)
                 }
                 if let sleep = scene.sleep {
                     activeRow(sleep, height: compact ? 44 : 48, showIcon: showIcons)
                 }
                 if activeCount == 2 {
-                    diaperActions.padding(.top, 4)
+                    diaperActions.padding(.top, AppDesign.Spacing.related)
                 } else {
                     quickActions(availableWidth: geometry.size.width - inset * 2)
                         .padding(.top, activeCount == 1 && !compact ? 4 : 0)
@@ -322,32 +324,59 @@ struct DashboardCareWidget: View {
     }
 
     private func header(size: CGFloat) -> some View {
-        Link(destination: today) {
-            HStack(spacing: 10) {
+        let idle = activeCount == 0
+        let inlineAge = idle && !typeSize.isAccessibilitySize ? scene.age : nil
+        let name = Text(scene.snapshot.babyName ?? "Малыш")
+            .font(.system(size: titleSize, weight: .bold, design: .rounded))
+            .accessibilityAddTraits(.isHeader)
+
+        return Link(destination: today) {
+            HStack(spacing: AppDesign.Spacing.cardContent) {
                 if !typeSize.isAccessibilitySize {
                     avatar(size: size)
                         .accessibilityHidden(true)
                 }
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(scene.snapshot.babyName ?? "Малыш")
-                        .font(.system(size: titleSize, weight: .bold, design: .rounded))
-                        .accessibilityAddTraits(.isHeader)
-                    if let age = scene.age, !typeSize.isAccessibilitySize {
-                        Text(verbatim: age)
-                            .font(.footnote.weight(.medium))
-                            .foregroundStyle(fullColor ? SceneColor.secondary : .secondary)
+                Group {
+                    if let inlineAge {
+                        ViewThatFits(in: .horizontal) {
+                            HStack(alignment: .firstTextBaseline, spacing: AppDesign.Spacing.group) {
+                                name.fixedSize()
+                                Spacer(minLength: 0)
+                                headerAge(inlineAge).fixedSize()
+                            }
+                            VStack(alignment: .leading, spacing: 1) {
+                                name
+                                headerAge(inlineAge)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    } else {
+                        VStack(alignment: .leading, spacing: 1) {
+                            name
+                            if let age = scene.age, idle || !typeSize.isAccessibilitySize {
+                                headerAge(age)
+                            }
+                        }
                     }
                 }
                 .lineLimit(1)
                 .accessibilityElement(children: .combine)
-                Spacer(minLength: 0)
+                if inlineAge == nil {
+                    Spacer(minLength: 0)
+                }
             }
-            .padding(.vertical, (44 - size) / 2)
-            .frame(minHeight: 44)
+            .padding(.vertical, max(0, (AppDesign.Metrics.minimumTouch - size) / 2))
+            .frame(minHeight: AppDesign.Metrics.minimumTouch)
             .contentShape(Rectangle())
         }
         .accessibilityHint("Открыть дневник")
         .privacySensitive()
+    }
+
+    private func headerAge(_ age: String) -> some View {
+        Text(verbatim: age)
+            .font(.footnote.weight(.medium))
+            .foregroundStyle(fullColor ? SceneColor.secondary : .secondary)
     }
 
     private func avatar(size: CGFloat) -> some View {
@@ -368,6 +397,11 @@ struct DashboardCareWidget: View {
         }
         .frame(width: size, height: size)
         .clipShape(.circle)
+        .overlay {
+            if fullColor {
+                Circle().strokeBorder(SceneColor.tick, lineWidth: 1)
+            }
+        }
     }
 
     private func activeRow(_ event: WidgetActiveEvent, height: CGFloat, showIcon: Bool) -> some View {
@@ -375,7 +409,7 @@ struct DashboardCareWidget: View {
         let title = feeding ? (event.side == .left ? "Левая" : "Правая") : "Спит"
         let spokenTitle = feeding ? (event.side == .left ? "Кормление, левая грудь" : "Кормление, правая грудь") : "Спит"
         let clock = WidgetSceneTimer(start: event.start, size: clockSize, label: spokenTitle)
-        return HStack(spacing: 8) {
+        return HStack(spacing: AppDesign.Spacing.related) {
             Group {
                 if typeSize.isAccessibilitySize {
                     ViewThatFits(in: .horizontal) {
@@ -390,8 +424,8 @@ struct DashboardCareWidget: View {
                     }
                 } else {
                     ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 8) {
-                            HStack(spacing: 6) {
+                        HStack(spacing: AppDesign.Spacing.related) {
+                            HStack(spacing: AppDesign.Spacing.related) {
                                 if showIcon {
                                     SceneArt(feeding ? "SceneHeart" : "SceneMoonMini",
                                              symbol: feeding ? "heart" : "moon.stars", size: 28)
@@ -401,7 +435,7 @@ struct DashboardCareWidget: View {
                             }
                             .lineLimit(1)
                             .fixedSize()
-                            .frame(minWidth: showIcon ? 94 : 0, alignment: .leading)
+                            .frame(minWidth: showIcon ? 86 : 0, alignment: .leading)
                             .accessibilityHidden(true)
                             clock
                         }
@@ -418,12 +452,24 @@ struct DashboardCareWidget: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .invalidatableContent()
 
-            if feeding {
-                SceneCircle(.switchSide, scene: scene)
+            // The visible circles already leave 8 pt between marks on adjacent 44 pt targets.
+            HStack(spacing: 0) {
+                if feeding {
+                    SceneCircle(.switchSide, scene: scene, diameter: 36)
+                }
+                SceneCircle(feeding ? .finishFeed : .sleep, scene: scene, diameter: 36)
             }
-            SceneCircle(feeding ? .finishFeed : .sleep, scene: scene)
         }
+        .padding(.horizontal, fullColor && !typeSize.isAccessibilitySize ? 2 : 0)
         .frame(minHeight: height)
+        .background {
+            if fullColor {
+                Color.clear.sceneControlSurface(
+                    fill: (feeding ? SceneColor.feeding : SceneColor.sleep).opacity(0.10),
+                    shape: RoundedRectangle(cornerRadius: AppDesign.Radius.card)
+                )
+            }
+        }
     }
 
     /// At accessibility sizes the side word gives way to its icon and letter so the clock keeps the width.
@@ -481,7 +527,7 @@ struct DashboardCareWidget: View {
     }
 
     private var diaperActions: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: AppDesign.Spacing.group) {
             diaperAction(.wet, title: "Мокрый", symbol: "drop", fill: SceneColor.wetFill, ink: SceneColor.wet)
             diaperAction(.stool, title: "Стул", symbol: "circle.hexagongrid",
                          fill: SceneColor.stoolFill, ink: SceneColor.stool)
@@ -505,10 +551,11 @@ struct DashboardCareWidget: View {
                 }
             }
             .font(.subheadline.weight(.semibold))
-            .frame(minWidth: 44, maxWidth: .infinity, minHeight: 44)
+            .frame(minWidth: AppDesign.Metrics.minimumTouch, maxWidth: .infinity,
+                   minHeight: AppDesign.Metrics.minimumTouch)
             .background {
                 if fullColor {
-                    Capsule().fill(fill)
+                    Color.clear.sceneControlSurface(fill: fill, shape: Capsule())
                 } else {
                     Capsule().strokeBorder(.primary.opacity(0.45))
                 }

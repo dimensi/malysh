@@ -25,7 +25,6 @@ struct WidgetScene {
 struct SceneBackground: View {
     let surface: DiaryWidgetSurface
     let activeFeed: Bool
-    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         GeometryReader { geometry in
@@ -35,14 +34,17 @@ struct SceneBackground: View {
                                startPoint: .topTrailing, endPoint: .bottomLeading)
                 switch surface {
                 case .feeding:
-                    glow(SceneColor.amber, x: activeFeed ? 0.80 : 0.73, y: activeFeed ? 0.20 : 0.23,
-                         radius: height * (activeFeed ? 0.60 : 0.76))
-                        .opacity(colorScheme == .dark ? 0.6 : 1)
+                    glow(SceneColor.amber, x: activeFeed ? 0.80 : 0.73, y: activeFeed ? 0.20 : 0.30,
+                         radius: height * (activeFeed ? 0.58 : 0.68))
+                case .feedingScene:
+                    glow(SceneColor.amber, x: 0.65, y: 0.34, radius: height * 0.84)
                 case .sleep:
-                    glow(SceneColor.violet, x: 0.78, y: 0.25, radius: height * 0.63)
+                    glow(SceneColor.violet, x: 0.78, y: 0.27, radius: height * 0.62)
+                case .sleepScene:
+                    glow(SceneColor.violet, x: 0.57, y: 0.31, radius: height * 0.62)
                 case .now:
-                    glow(SceneColor.amber, x: 0.24, y: 0.82, radius: height * 0.76)
-                    glow(SceneColor.violet, x: 0.77, y: 0.70, radius: height * 0.73)
+                    glow(SceneColor.amber, x: 0.24, y: 0.77, radius: height * 0.70)
+                    glow(SceneColor.violet, x: 0.77, y: 0.70, radius: height * 0.66)
                 default:
                     EmptyView()
                 }
@@ -51,8 +53,14 @@ struct SceneBackground: View {
     }
 
     private func glow(_ color: Color, x: CGFloat, y: CGFloat, radius: CGFloat) -> some View {
-        RadialGradient(colors: [color, color.opacity(0)], center: UnitPoint(x: x, y: y),
-                       startRadius: 0, endRadius: radius)
+        RadialGradient(
+            stops: [
+                .init(color: color, location: 0),
+                .init(color: color.opacity(0.42), location: 0.48),
+                .init(color: color.opacity(0), location: 1),
+            ],
+            center: UnitPoint(x: x, y: y), startRadius: 0, endRadius: radius
+        )
     }
 }
 

@@ -41,7 +41,7 @@ struct DiaryWidgetProvider: TimelineProvider {
             }
         }
         let extraLarge = [.systemExtraLarge, .systemExtraLargePortrait].contains(context.family)
-        let showsRing = surface == .feeding || surface == .now || (surface == .dashboard && extraLarge)
+        let showsRing = [.feeding, .feedingScene, .now].contains(surface) || (surface == .dashboard && extraLarge)
         let ringDeadline = showsRing && first.summary?.feedingProgress != nil ? snapshot?.nextFeedingAt : nil
         if let ringDeadline, ringDeadline > now {
             dates.append(ringDeadline)
@@ -61,14 +61,20 @@ struct DiaryWidgetProvider: TimelineProvider {
 }
 
 enum DiaryWidgetSurface: String, CaseIterable {
-    case feeding, diaper, sleep, quickActions, summary, dashboard, now
+    case feeding, feedingScene, diaper, sleep, sleepScene, quickActions, summary, dashboard, now
     case lastFeeding, wetDiapers, sleepStatus, age
+
+    var isReadOnlyScene: Bool {
+        self == .feedingScene || self == .sleepScene
+    }
 
     var title: String {
         switch self {
         case .feeding: "Кормление"
+        case .feedingScene: "Кормление с бутылочкой"
         case .diaper: "Подгузник"
         case .sleep: "Сон"
+        case .sleepScene: "Сон на облаках"
         case .quickActions: "Быстрые действия"
         case .summary: "Сегодня"
         case .dashboard: "Дневник и действия"
@@ -82,7 +88,7 @@ enum DiaryWidgetSurface: String, CaseIterable {
 
     var families: [WidgetFamily] {
         switch self {
-        case .feeding, .diaper, .sleep: [.systemSmall]
+        case .feeding, .feedingScene, .diaper, .sleep, .sleepScene: [.systemSmall]
         case .quickActions, .summary, .now: [.systemMedium]
         case .dashboard: [.systemLarge, .systemExtraLarge, .systemExtraLargePortrait]
         case .lastFeeding, .sleepStatus: [.accessoryRectangular, .accessoryInline]
@@ -92,9 +98,9 @@ enum DiaryWidgetSurface: String, CaseIterable {
 
     var symbol: String {
         switch self {
-        case .feeding, .lastFeeding: "heart.fill"
+        case .feeding, .feedingScene, .lastFeeding: "heart.fill"
         case .diaper, .wetDiapers: "drop.fill"
-        case .sleep, .sleepStatus: "moon.zzz.fill"
+        case .sleep, .sleepScene, .sleepStatus: "moon.zzz.fill"
         case .age: "birthday.cake.fill"
         default: "book.closed.fill"
         }
@@ -127,8 +133,10 @@ struct CareDiaryWidget: Widget {
     private var description: String {
         switch surface {
         case .feeding: "Начните кормление с нужной стороны, смените грудь или завершите таймер."
+        case .feedingScene: "Время с последнего кормления, кольцо напоминания и текущий таймер."
         case .diaper: "Запишите мокрый подгузник или стул одним нажатием."
         case .sleep: "Начните или завершите сон, не открывая дневник."
+        case .sleepScene: "Текущий сон или время с последнего пробуждения."
         case .quickActions: "Кормление, подгузник и сон одним нажатием."
         case .summary: "Кормления, мокрые подгузники и длительность сна за сегодня, включая текущий сон."
         case .dashboard: "Дневные итоги, таймеры, быстрые действия и последние события."
@@ -309,13 +317,16 @@ private struct HomeDiaryWidget: View {
         Group {
             if let scene {
                 switch surface {
-                case .feeding, .diaper, .sleep: SmallCareWidget(scene: scene)
+                case .feeding, .feedingScene, .diaper, .sleep, .sleepScene: SmallCareWidget(scene: scene)
                 case .summary: DailyCareWidget(scene: scene)
                 case .dashboard: DashboardCareWidget(scene: scene)
                 case .now: CurrentCareWidget(scene: scene)
                 case .quickActions: QuickCareWidget(scene: scene)
                 case .lastFeeding, .wetDiapers, .sleepStatus, .age: EmptyView()
                 }
+            } else if surface.isReadOnlyScene {
+                Label("Открыть дневник", systemImage: "book.closed").font(.headline)
+                    .padding(16)
             } else {
                 Link(destination: WidgetRoute(.today).url) {
                     Label("Открыть дневник", systemImage: "book.closed").font(.headline)
@@ -342,7 +353,7 @@ private enum DiaryWidgetPreview {
         sample(activeFeed: false)
     }
 
-    static func sample(activeFeed: Bool) -> DiaryWidgetEntry {
+    static func sample(activeFeed: Bool, activeSleep: Bool = true) -> DiaryWidgetEntry {
         let now = Date()
         let baby = Baby(name: "Андрей", birthDate: now.addingTimeInterval(-8 * 86400), birthDateConfirmed: true)
         let midnight = Calendar.current.startOfDay(for: now)
@@ -363,9 +374,15 @@ private enum DiaryWidgetPreview {
             CareEvent(babyID: baby.id, kind: .bottle, start: feeding, volumeML: 90),
             CareEvent(babyID: baby.id, kind: .diaper, start: midnight.addingTimeInterval(elapsed * 0.82),
                       diaperType: .dirty),
-            CareEvent(babyID: baby.id, kind: .sleep, start: midnight, end: midnight.addingTimeInterval(elapsed * 0.25)),
-            CareEvent(babyID: baby.id, kind: .sleep, start: now.addingTimeInterval(-3590)),
         ]
+        if activeSleep {
+            events.append(CareEvent(babyID: baby.id, kind: .sleep, start: midnight,
+                                    end: midnight.addingTimeInterval(elapsed * 0.25)))
+            events.append(CareEvent(babyID: baby.id, kind: .sleep, start: now.addingTimeInterval(-3590)))
+        } else {
+            events.append(CareEvent(babyID: baby.id, kind: .sleep, start: now.addingTimeInterval(-9300),
+                                    end: now.addingTimeInterval(-5040)))
+        }
         if activeFeed {
             events.append(CareEvent(babyID: baby.id, kind: .breast, start: now.addingTimeInterval(-754)))
         }
@@ -375,8 +392,22 @@ private enum DiaryWidgetPreview {
 }
 
 #Preview("Кормление", as: .systemSmall) { CareDiaryWidget(surface: .feeding) } timeline: { DiaryWidgetPreview.entry }
+#Preview("Кормление с бутылочкой", as: .systemSmall) { CareDiaryWidget(surface: .feedingScene) } timeline: {
+    DiaryWidgetPreview.entry
+    DiaryWidgetPreview.sample(activeFeed: true)
+}
+
 #Preview("Подгузник", as: .systemSmall) { CareDiaryWidget(surface: .diaper) } timeline: { DiaryWidgetPreview.entry }
 #Preview("Сон", as: .systemSmall) { CareDiaryWidget(surface: .sleep) } timeline: { DiaryWidgetPreview.entry }
+#Preview("Сон · бодрствует", as: .systemSmall) { CareDiaryWidget(surface: .sleep) } timeline: {
+    DiaryWidgetPreview.sample(activeFeed: false, activeSleep: false)
+}
+
+#Preview("Сон на облаках", as: .systemSmall) { CareDiaryWidget(surface: .sleepScene) } timeline: {
+    DiaryWidgetPreview.entry
+    DiaryWidgetPreview.sample(activeFeed: false, activeSleep: false)
+}
+
 #Preview("Быстрые действия", as: .systemMedium) { CareDiaryWidget(surface: .quickActions) } timeline: {
     DiaryWidgetPreview.entry
 }

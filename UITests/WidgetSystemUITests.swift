@@ -156,11 +156,16 @@ final class WidgetSystemUITests: XCTestCase {
 
     private func visibleWidget(_ widget: HomeWidget, in springboard: XCUIApplication) -> XCUIElement? {
         let homeIcons = springboard.otherElements["Home screen icons"].firstMatch
+        // Duo and the Home animation can briefly leave the icons container absent;
+        // nil lets findWidget press Home and retry instead of reading a missing frame.
+        guard homeIcons.exists else { return nil }
         let screen = homeIcons.frame
         return homeIcons.icons.matching(identifier: "Малыш").allElementsBoundByIndex.first { host in
             let frame = host.frame
             // The icon frame includes the caption. Adjacent Home pages also appear in the tree.
-            guard !frame.isEmpty, screen.contains(frame), host.isHittable else { return false }
+            // Hittability is asserted on the interactive control in tapWidget; querying the outer
+            // SpringBoard icon throws "Activation point invalid" for off-screen widgets (iOS 27.2, Duo).
+            guard !frame.isEmpty, screen.contains(frame) else { return false }
             switch widget {
             case .smallSleep:
                 guard frame.width < screen.width / 2, frame.height < frame.width * 1.25 else { return false }
