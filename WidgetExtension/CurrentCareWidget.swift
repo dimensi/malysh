@@ -8,8 +8,8 @@ struct CurrentCareWidget: View {
     @Environment(\.widgetRenderingMode) private var renderingMode
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var typeSize
-    @ScaledMetric(relativeTo: .title2) private var valueSize = 26.0
-    @ScaledMetric(relativeTo: .title2) private var dashboardValueSize = 28.0
+    @ScaledMetric(relativeTo: .largeTitle) private var valueSize = 26.0
+    @ScaledMetric(relativeTo: .largeTitle) private var dashboardValueSize = 28.0
 
     private var showsArt: Bool {
         typeSize < .xLarge
@@ -128,6 +128,15 @@ struct CurrentCareWidget: View {
                     CareClock(value: status.value, font: valueFont(status))
                         .foregroundStyle(renderingMode == .fullColor ? tint : .primary)
                         .layoutPriority(1)
+                } else if typeSize.isAccessibilitySize {
+                    // A single-line rounded value, narrowed only when the row is too tight.
+                    ViewThatFits(in: .horizontal) {
+                        status.value.font(valueFont(status))
+                            .lineLimit(1)
+                        status.value.font(condensedValueFont(status))
+                            .lineLimit(1)
+                    }
+                    .foregroundStyle(renderingMode == .fullColor ? tint : .primary)
                 } else {
                     status.value.font(valueFont(status))
                         .foregroundStyle(renderingMode == .fullColor ? tint : .primary)
@@ -140,6 +149,7 @@ struct CurrentCareWidget: View {
                         }
                     }
                     .font(.system(size: 19, weight: .semibold))
+                    .fixedSize()
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel(detail)
                 } else if let detail = status.detail {
@@ -150,7 +160,7 @@ struct CurrentCareWidget: View {
             }
             .padding(.leading, typeSize.isAccessibilitySize ? 11 : 14)
             .padding(.trailing, 6)
-            .padding(.vertical, typeSize.isAccessibilitySize ? 4 : 12)
+            .padding(.vertical, typeSize.isAccessibilitySize ? 2 : 12)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: showsArt ? .topLeading : .leading)
             .contentShape(Rectangle())
             .accessibilityElement(children: .combine)
@@ -165,10 +175,10 @@ struct CurrentCareWidget: View {
         Link(destination: linkURL(active, destination: destination)) {
             VStack(spacing: 2) {
                 if status.isTimer {
-                    CareClock(value: status.value, font: dashboardFont(status), alignment: .center)
+                    CareClock(value: status.value, font: valueFont(status), alignment: .center)
                 } else {
                     status.value
-                        .font(dashboardFont(status))
+                        .font(valueFont(status))
                         .lineLimit(2)
                 }
                 if let detail = status.detail {
@@ -199,20 +209,22 @@ struct CurrentCareWidget: View {
     }
 
     private func valueFont(_ status: Status) -> Font {
-        if typeSize >= .accessibility3 {
-            return .system(.caption2, design: .rounded, weight: .bold)
-        }
-        if typeSize.isAccessibilitySize {
-            return .system(status.isTimer ? .body : .callout, design: .rounded, weight: .bold)
-        }
-
-        let size = isActive(status) ? valueSize : valueSize * 22 / 26
-        return .system(size: size, weight: .bold, design: .rounded)
+        .system(size: valuePointSize(status), weight: .bold, design: .rounded)
     }
 
-    private func dashboardFont(_ status: Status) -> Font {
-        let size = isActive(status) ? dashboardValueSize : dashboardValueSize * 24 / 28
-        return .system(size: size, weight: .bold, design: .rounded)
+    /// Rounded has no narrower widths, so the fallback keeps the size but narrows the glyphs.
+    private func condensedValueFont(_ status: Status) -> Font {
+        .system(size: valuePointSize(status), weight: .bold, design: .default)
+            .width(.condensed)
+    }
+
+    /// One continuous scaling curve per widget type; the XL base stays 28 pt in accessibility sizes.
+    private func valuePointSize(_ status: Status) -> CGFloat {
+        if dashboard {
+            return isActive(status) ? dashboardValueSize : dashboardValueSize * 24 / 28
+        }
+
+        return isActive(status) ? valueSize : valueSize * 22 / 26
     }
 
     private func landscape(_ size: CGSize) -> some View {
