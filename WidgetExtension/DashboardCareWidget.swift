@@ -18,6 +18,8 @@ struct DashboardCareWidget: View {
     @ScaledMetric(relativeTo: .title3) private var titleSize = 21.0
     @ScaledMetric(relativeTo: .largeTitle) private var clockSize = 21.0
     @ScaledMetric(relativeTo: .subheadline) private var labelSize = 15.0
+    @ScaledMetric(relativeTo: .largeTitle) private var headerNameSize = 20.0
+    @ScaledMetric(relativeTo: .largeTitle) private var headerDetailSize = 14.0
 
     private var fullColor: Bool {
         renderingMode == .fullColor
@@ -98,14 +100,21 @@ struct DashboardCareWidget: View {
     private var extraLargeBoard: some View {
         GeometryReader { geometry in
             let horizontal: CGFloat = 18
-            let vertical: CGFloat = 6
+            // Five points keep both history rows inside a 334 × 550 widget with the 44 pt header.
+            let vertical: CGFloat = 5
             let portrait = typeSize.isAccessibilitySize || geometry.size.height > geometry.size.width
             let shortAccessibility = typeSize.isAccessibilitySize && geometry.size.width > geometry.size.height
             let size = CGSize(width: geometry.size.width - horizontal * 2,
                               height: geometry.size.height - vertical * 2)
             Group {
                 if shortAccessibility {
-                    extraLargeAccessibilityLandscape(inset: horizontal)
+                    extraLargeAccessibilityContent(inset: horizontal)
+                } else if typeSize.isAccessibilitySize {
+                    VStack(spacing: AppDesign.Spacing.related) {
+                        extraLargeHeader
+                            .padding(.horizontal, horizontal)
+                        extraLargeAccessibilityContent(inset: horizontal)
+                    }
                 } else if portrait {
                     extraLargeStack(size: size, inset: horizontal)
                 } else {
@@ -120,34 +129,99 @@ struct DashboardCareWidget: View {
 
     private var extraLargeHeader: some View {
         Link(destination: today) {
-            HStack(alignment: .firstTextBaseline, spacing: AppDesign.Spacing.group) {
-                Text(scene.snapshot.babyName ?? "Малыш")
-                    .font(.system(size: 20, weight: .bold, design: .rounded))
-                    .accessibilityAddTraits(.isHeader)
-                if let age = scene.age {
-                    Text(verbatim: age)
-                        .font(.system(size: 14, weight: .medium))
-                        .foregroundStyle(fullColor ? SceneColor.secondary : .secondary)
+            Group {
+                if typeSize.isAccessibilitySize {
+                    VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
+                        extraLargeHeaderName
+                        extraLargeHeaderSecondary
+                    }
+                } else {
+                    ViewThatFits(in: .horizontal) {
+                        extraLargeHeaderRow(includeAge: true)
+                        extraLargeHeaderRow(includeAge: false)
+                    }
                 }
-                Spacer(minLength: AppDesign.Spacing.group)
-                Text(scene.entry.date, format: .dateTime.day().month())
-                    .font(.system(size: 14, weight: .medium))
-                    .foregroundStyle(fullColor ? SceneColor.secondary : .secondary)
-                    .monospacedDigit()
             }
             .lineLimit(1)
-            .frame(minHeight: 42)
+            .frame(maxWidth: .infinity, minHeight: AppDesign.Metrics.minimumTouch, alignment: .leading)
             .contentShape(Rectangle())
             .accessibilityElement(children: .combine)
         }
+        .accessibilityLabel(extraLargeHeaderAccessibilityLabel)
+        .accessibilityAddTraits(.isHeader)
         .accessibilityHint("Открыть дневник")
         .privacySensitive()
+    }
+
+    private var extraLargeHeaderName: some View {
+        Text(scene.snapshot.babyName ?? "Малыш")
+            .font(.system(size: headerNameSize, weight: .bold, design: .rounded))
+    }
+
+    private func extraLargeHeaderAge(_ age: String) -> some View {
+        Text(verbatim: age)
+            .font(.system(size: headerDetailSize, weight: .medium))
+            .foregroundStyle(fullColor ? SceneColor.secondary : .secondary)
+    }
+
+    private func extraLargeHeaderDate(shorter: Bool = false) -> some View {
+        Group {
+            if shorter {
+                Text(scene.entry.date, format: .dateTime.day())
+            } else {
+                Text(scene.entry.date, format: .dateTime.day().month())
+            }
+        }
+        .font(.system(size: headerDetailSize, weight: .medium))
+        .foregroundStyle(fullColor ? SceneColor.secondary : .secondary)
+        .monospacedDigit()
+    }
+
+    /// The single row gives the name priority: a long name drops the age before the fixed date.
+    private func extraLargeHeaderRow(includeAge: Bool) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: AppDesign.Spacing.group) {
+            extraLargeHeaderName
+            if includeAge, let age = scene.age {
+                extraLargeHeaderAge(age)
+            }
+            Spacer(minLength: AppDesign.Spacing.group)
+            extraLargeHeaderDate()
+                .fixedSize()
+        }
+    }
+
+    private var extraLargeHeaderSecondary: some View {
+        ViewThatFits(in: .horizontal) {
+            extraLargeHeaderSecondaryRow(shorterDate: false)
+            extraLargeHeaderSecondaryRow(shorterDate: true)
+        }
+    }
+
+    private func extraLargeHeaderSecondaryRow(shorterDate: Bool) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: AppDesign.Spacing.group) {
+            if let age = scene.age {
+                extraLargeHeaderAge(age)
+            }
+            Spacer(minLength: AppDesign.Spacing.group)
+            extraLargeHeaderDate(shorter: shorterDate)
+                .fixedSize()
+        }
+    }
+
+    /// The spoken label always keeps the age and the full date, even when the layout hides the age.
+    private var extraLargeHeaderAccessibilityLabel: Text {
+        let name = scene.snapshot.babyName ?? "Малыш"
+        let date = Text(scene.entry.date, format: .dateTime.day().month())
+        if let age = scene.age {
+            return Text("\(name), \(age), \(date)")
+        }
+        return Text("\(name), \(date)")
     }
 
     /// The «Сейчас» block keeps the full widget width, so its clouds reach the edges.
     private func extraLargeStack(size: CGSize, inset: CGFloat) -> some View {
         let gap = AppDesign.Spacing.related
-        let headerHeight: CGFloat = 42
+        let headerHeight = AppDesign.Metrics.minimumTouch
         let actionsHeight: CGFloat = 110
         let base = size.height - headerHeight - actionsHeight - gap * 3
         let rows = extraLargeHistoryRows(space: base - 300 - gap, maximum: 2)
@@ -177,9 +251,10 @@ struct DashboardCareWidget: View {
         }
     }
 
-    /// A short accessibility extra-large widget keeps one column without the header
-    /// and history: the status takes two fifths of the space above the actions.
-    private func extraLargeAccessibilityLandscape(inset: CGFloat) -> some View {
+    /// An accessibility extra-large widget keeps one column without history: the
+    /// status takes two fifths of the space above the actions. The short wide layout
+    /// omits the header; the tall layout places it above this content.
+    private func extraLargeAccessibilityContent(inset: CGFloat) -> some View {
         let gap = AppDesign.Spacing.related
 
         return VStack(spacing: gap) {
@@ -205,7 +280,7 @@ struct DashboardCareWidget: View {
     private func extraLargeColumns(size: CGSize) -> some View {
         let gap = AppDesign.Spacing.group
         let actionsHeight: CGFloat = 110
-        let baseHeight = size.height - 42 - gap
+        let baseHeight = size.height - AppDesign.Metrics.minimumTouch - gap
         let rows = extraLargeHistoryRows(space: baseHeight - 160 - gap, maximum: 2)
         let statusHeight = max(0, min(190, baseHeight - actionsHeight - gap))
 

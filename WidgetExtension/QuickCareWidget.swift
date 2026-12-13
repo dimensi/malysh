@@ -236,13 +236,15 @@ struct DashboardActions: View {
 
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.widgetRenderingMode) private var renderingMode
+    @ScaledMetric(relativeTo: .largeTitle) private var captionSize = 12.5
 
     var body: some View {
         Group {
             if typeSize.isAccessibilitySize {
                 columns(captions: false)
             } else {
-                ViewThatFits(in: .vertical) {
+                // Captions never truncate: when the row can't keep its words, it drops them as a whole.
+                ViewThatFits(in: [.horizontal, .vertical]) {
                     columns(captions: true)
                     columns(captions: false)
                 }
@@ -296,8 +298,9 @@ struct DashboardActions: View {
             SceneArt(art, symbol: symbol, size: Self.artSize)
             if captions {
                 Text(verbatim: caption)
-                    .font(.system(size: 12.5, weight: .semibold))
+                    .font(.system(size: captionSize, weight: .semibold))
                     .lineLimit(1)
+                    .fixedSize()
                     .accessibilityHidden(true)
             }
             HStack(spacing: Self.gap) {
