@@ -299,7 +299,8 @@ func TestAuthorizationRosterAndPrivacy(t *testing.T) {
 	aps := payload["aps"].(map[string]any)
 	alert := aps["alert"].(map[string]string)
 	if push.pushType != "alert" || alert["body"] != "Новая запись в общем дневнике" ||
-		aps["mutable-content"] != 1 || payload["partnerDiaryID"] != guestDiary ||
+		aps["mutable-content"] != 1 || aps["content-available"] != nil ||
+		payload["partnerDiaryID"] != guestDiary ||
 		payload["partnerEventID"] != eventID || payload["partnerEventKind"] != "sleep" || push.expiration != 0 {
 		t.Fatalf("private alert payload: %v", payload)
 	}
@@ -954,7 +955,8 @@ func TestActivityReportRevisionsFenceRotationAndTerminal(t *testing.T) {
 	ended := f.event("sleep", "ended", endID, 0)
 	ended.End = &ended.OccurredAt
 	post(t, f.server, "/v1/events", ended, 1, 204)
-	if len(f.push.messages) != before+1 || f.push.messages[before].pushType != "alert" {
-		t.Fatal("terminal activity was resurrected by a late token")
+	if len(f.push.messages) != before+1 || f.push.messages[before].pushType != "alert" ||
+		f.push.messages[before].payload["aps"].(map[string]any)["content-available"] != 1 {
+		t.Fatal("terminal activity was resurrected by a late token or lost its background wake")
 	}
 }

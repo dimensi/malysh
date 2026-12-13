@@ -39,6 +39,11 @@ final class PartnerPushClient {
         for activity in Activity<CareActivityAttributes>.activities {
             observe(activity)
         }
+        // A card that already exists at launch must load the diary and report its
+        // token too; activityUpdates only fires for cards started after observing.
+        if Activity<CareActivityAttributes>.activities.contains(where: { $0.attributes.partnerPush == true }) {
+            activityChanged()
+        }
         startObservers = [
             Task {
                 for await token in Activity<CareActivityAttributes>.pushToStartTokenUpdates {

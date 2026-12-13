@@ -97,12 +97,18 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
             Task { await PartnerPushIdentity.revokeIfRelayDisabled() }
             PartnerPushClient.shared?.startObserving(
                 activityChanged: { [weak runtime] in
-                    guard let store = runtime?.store, store.ready else { return }
-                    // A relay-started card is mirrored into the pending cache by
-                    // the coordinator run of the first publish. Flushing lets the
-                    // mirror land before the overlay read, so the second publish
-                    // includes the pending timer.
+                    // A relay-started card can wake the app before the diary is
+                    // ready; loading it lets the client report the ActivityKit
+                    // token, which the relay needs to end the card later.
                     Task {
+                        if runtime?.store.ready != true {
+                            await runtime?.ensureReady(checkCloudAccount: false)
+                        }
+                        guard let store = runtime?.store, store.ready else { return }
+                        // A relay-started card is mirrored into the pending cache by
+                        // the coordinator run of the first publish. Flushing lets the
+                        // mirror land before the overlay read, so the second publish
+                        // includes the pending timer.
                         store.publishOutputsNow()
                         await runtime?.flushActivities()
                         await store.refreshPendingPartnerEvents()
@@ -121,6 +127,41 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
             watchBridge?.activate()
         }
         return true
+    }
+
+    /// A partner alert can wake the app when the relay has no ActivityKit token
+    /// for the card (it started while the app was not running). Applying the
+    /// pushed state lets the output coordinator end the card without user action.
+    func application(
+        _: UIApplication,
+        didReceiveRemoteNotification userInfo: [AnyHashable: Any],
+        fetchCompletionHandler completionHandler: @escaping (UIBackgroundFetchResult) -> Void
+    ) {
+        guard let payload = PartnerPushDelivery.payload(userInfo) else {
+            completionHandler(.noData)
+            return
+        }
+        // The service extension may not have run yet: cache the pushed revision
+        // here as well so the overlay is not empty when the store becomes ready.
+        if let pending = PartnerPendingEvent.fromPush(userInfo) {
+            if pending.deleted == true {
+                PartnerPendingEventStore.confirmDeleted(eventID: pending.eventID)
+            } else {
+                PartnerPendingEventStore.upsert(pending)
+            }
+        }
+        if payload.transition == "ended" {
+            PartnerPushDelivery.forgetPartnerTimer(eventID: payload.eventID)
+        }
+        let runtime = CareActivityRuntime.shared
+        Task {
+            await runtime.ensureReady(checkCloudAccount: false)
+            let store = runtime.store
+            await store.refreshPendingPartnerEvents()
+            store.publishOutputsNow()
+            await runtime.flushActivities()
+            completionHandler(store.ready ? .newData : .failed)
+        }
     }
 
     func clearWatchFallbackHints() {

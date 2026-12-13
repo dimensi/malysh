@@ -159,6 +159,16 @@ func alertNotification(d registration, e eventInput) notification {
 	if d.ShowDetails {
 		body = detailedBody(e, e.ActorRole)
 	}
+	aps := map[string]any{
+		"alert":           map[string]string{"title": "Малыш", "body": body},
+		"sound":           "default",
+		"mutable-content": 1,
+	}
+	// A recipient without an activity token cannot end its card remotely; the
+	// background wake lets the app apply the pushed end and close the card.
+	if e.Transition == "ended" {
+		aps["content-available"] = 1
+	}
 	return notification{
 		token:    d.DeviceToken,
 		pushType: "alert",
@@ -169,11 +179,7 @@ func alertNotification(d registration, e eventInput) notification {
 			"partnerDiaryID":    d.DiaryID,
 			"partnerTransition": e.Transition,
 			"partnerEvent":      partnerEventPayload(d, e),
-			"aps": map[string]any{
-				"alert":           map[string]string{"title": "Малыш", "body": body},
-				"sound":           "default",
-				"mutable-content": 1,
-			},
+			"aps":               aps,
 		},
 	}
 }
