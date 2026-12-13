@@ -53,6 +53,15 @@ final class CareActivityCoordinatorTests: XCTestCase {
             }
         }
 
+        func updatePartnerName(id: String, name: String) async {
+            activities = activities.map {
+                guard $0.id == id else { return $0 }
+                var content = $0.content
+                content.babyName = name
+                return .init(id: id, attributes: $0.attributes, content: content, status: $0.status)
+            }
+        }
+
         func end(id: String) async {
             endings.append(id)
             activities.removeAll { $0.id == id }
@@ -82,6 +91,7 @@ final class CareActivityCoordinatorTests: XCTestCase {
     func testRemoteCardSurvivesPreImportAndThenFollowsCommittedRecord() async throws {
         let backend = Backend()
         let baby = Baby(name: "Личное имя")
+        let decoy = Baby(name: "Другой ребёнок")
         var event = CareEvent(babyID: baby.id, kind: .breast)
         let remoteEdit = event.modifiedAt.addingTimeInterval(5)
         let attributes = CareActivityAttributes(eventID: event.id, babyID: baby.id, partnerPush: true)
@@ -93,29 +103,59 @@ final class CareActivityCoordinatorTests: XCTestCase {
         backend.activities = [remote]
         let coordinator = CareActivityCoordinator(backend: backend)
 
-        coordinator.reconcile(events: [], babies: [baby], allowStart: false)
+        coordinator.reconcile(events: [], babies: [decoy, baby], allowStart: false)
+        await coordinator.flush()
+        coordinator.refreshPartnerDiaryNames(.init(names: [
+            baby.id.uuidString: baby.name,
+            decoy.id.uuidString: decoy.name,
+        ]))
         await coordinator.flush()
         XCTAssertEqual(backend.activities.map(\.id), ["remote"])
         XCTAssertEqual(backend.activities.first?.content.pending, true)
+        var expected = remote.content
+        expected.babyName = baby.name
+        XCTAssertEqual(backend.activities.first?.content, expected)
 
         backend.insert(event, baby: baby, id: "local")
-        coordinator.reconcile(events: [event], babies: [baby], allowStart: true)
+        coordinator.reconcile(events: [event], babies: [decoy, baby], allowStart: true)
         await coordinator.flush()
         XCTAssertEqual(backend.activities.map(\.id), ["remote"])
-        XCTAssertEqual(backend.activities.first?.content.side, .right)
+        XCTAssertEqual(backend.activities.first?.content, expected)
+
+        // Rename while the relay's timer is still ahead of Core Data.
+        let newName = "Новое имя"
+        coordinator.refreshPartnerDiaryNames(.init(names: [baby.id.uuidString: newName]))
+        await coordinator.flush()
+        expected.babyName = newName
+        XCTAssertEqual(backend.activities.first?.content, expected)
 
         backend.activities[0] = .init(id: remote.id, attributes: remote.attributes,
                                       content: remote.content, status: .stale)
         event.side = .left
-        coordinator.reconcile(events: [event], babies: [baby], allowStart: true)
+        event.leftSeconds = 15
+        event.rightSeconds = 40
+        event.sideStartedAt = event.start.addingTimeInterval(55)
+        coordinator.reconcile(events: [event], babies: [decoy, baby], allowStart: true)
         await coordinator.flush()
         let kept = try XCTUnwrap(backend.activities.first)
         XCTAssertEqual(backend.activities.map(\.id), ["remote"])
         XCTAssertEqual(kept.status, .active)
         XCTAssertEqual(kept.content.side, .left)
-        XCTAssertEqual(kept.content.babyName, "Общий дневник")
+        XCTAssertEqual(kept.content.leftSeconds, event.leftSeconds)
+        XCTAssertEqual(kept.content.rightSeconds, event.rightSeconds)
+        XCTAssertEqual(kept.content.sideStartedAt, event.sideStartedAt)
         XCTAssertEqual(kept.content.pending, false)
+        // The card shows the name of the diary with the same ID, never the relay placeholder
+        // or another diary's name.
+        XCTAssertEqual(kept.content.babyName, newName)
+        XCTAssertNotEqual(kept.content.babyName, "Общий дневник")
         XCTAssertEqual(backend.requests, 0)
+
+        coordinator.refreshPartnerDiaryNames(.init(names: [decoy.id.uuidString: decoy.name]))
+        await coordinator.flush()
+        var cleared = kept.content
+        cleared.babyName = ""
+        XCTAssertEqual(backend.activities.first?.content, cleared)
 
         let restarted = CareActivityCoordinator(backend: backend)
         restarted.reconcile(events: [], babies: [baby], allowStart: false)
@@ -160,12 +200,14 @@ final class CareActivityCoordinatorTests: XCTestCase {
 
         // The pending overlay keeps the card pending: the switch-side control
         // waits for the canonical row.
+        coordinator.refreshPartnerDiaryNames(.init(names: [baby.id.uuidString: baby.name]))
         coordinator.setPendingPartnerEvents([event.id])
         coordinator.reconcile(events: [event], babies: [baby], allowStart: true)
         await coordinator.flush()
         XCTAssertEqual(backend.requests, 0)
         XCTAssertEqual(backend.activities.map(\.id), ["remote"])
         XCTAssertEqual(backend.activities.first?.content.pending, true)
+        XCTAssertEqual(backend.activities.first?.content.babyName, baby.name)
 
         // The canonical import supersedes the overlay and clears the pending flag.
         coordinator.setPendingPartnerEvents([])
@@ -174,6 +216,7 @@ final class CareActivityCoordinatorTests: XCTestCase {
         XCTAssertEqual(backend.requests, 0)
         XCTAssertEqual(backend.activities.map(\.id), ["remote"])
         XCTAssertEqual(backend.activities.first?.content.pending, false)
+        XCTAssertEqual(backend.activities.first?.content.babyName, baby.name)
 
         // The end arrives as a pending overlay: the card is finished for the
         // usual 30 seconds from the confirmed stop instead of being dismissed
@@ -190,6 +233,7 @@ final class CareActivityCoordinatorTests: XCTestCase {
         XCTAssertLessThanOrEqual(dismissalDate, Date().addingTimeInterval(31))
         XCTAssertEqual(backend.activities.first?.content.end, event.end)
         XCTAssertEqual(backend.activities.first?.content.pending, true)
+        XCTAssertEqual(backend.activities.first?.content.babyName, baby.name)
 
         // The summary survives later reconciliations while the import is pending.
         coordinator.reconcile(events: [event], babies: [baby], allowStart: true)

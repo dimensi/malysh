@@ -120,6 +120,40 @@ enum WatchRejection: String, Codable, Equatable, LocalizedError, Sendable {
 }
 
 struct WatchDiary: Codable, Equatable, Identifiable, Sendable {
+    struct FeedingInterval: Codable, Equatable, Sendable {
+        let minutes: Int
+        let confirmedFeedID: UUID?
+        let confirmedDueAt: Date?
+    }
+
+    struct StatisticsEntry: Codable, Equatable, Sendable {
+        let id: UUID
+        let kind: EventKind
+        let start: Date
+        let sleepEnd: Date?
+        let bottleML: Int?
+        let diaperType: DiaperType?
+
+        init(_ event: CareEvent) {
+            id = event.id
+            kind = event.kind
+            start = event.start
+            sleepEnd = event.kind == .sleep ? event.end : nil
+            bottleML = event.kind == .bottle ? event.volumeML : nil
+            diaperType = event.kind == .diaper ? event.diaperType : nil
+        }
+
+        func event(babyID: UUID) -> CareEvent {
+            CareEvent(id: id, babyID: babyID, kind: kind, start: start, end: sleepEnd, createdAt: start,
+                      volumeML: bottleML ?? 0, diaperType: diaperType ?? .wet)
+        }
+    }
+
+    struct StatisticsWindow: Codable, Equatable, Sendable {
+        let start: Date
+        let entries: [StatisticsEntry]
+    }
+
     let id: UUID
     let name: String
     let canWrite: Bool
@@ -127,13 +161,19 @@ struct WatchDiary: Codable, Equatable, Identifiable, Sendable {
     /// Partner events delivered by push before their CloudKit import: their
     /// timers run read-only on the Watch. Older snapshots decode nil.
     var pendingEventIDs: Set<UUID>?
+    var feedingInterval: FeedingInterval?
+    var statisticsWindow: StatisticsWindow?
 
-    init(id: UUID, name: String, canWrite: Bool, events: [CareEvent], pendingEventIDs: Set<UUID>? = nil) {
+    init(id: UUID, name: String, canWrite: Bool, events: [CareEvent], pendingEventIDs: Set<UUID>? = nil,
+         feedingInterval: FeedingInterval? = nil, statisticsWindow: StatisticsWindow? = nil)
+    {
         self.id = id
         self.name = name
         self.canWrite = canWrite
         self.events = events
         self.pendingEventIDs = pendingEventIDs
+        self.feedingInterval = feedingInterval
+        self.statisticsWindow = statisticsWindow
     }
 
     /// True for an event whose row still waits for the CloudKit import.
@@ -146,7 +186,47 @@ struct WatchDiary: Codable, Equatable, Identifiable, Sendable {
     }
 
     var latestCompletedFeeding: CareEvent? {
-        events.filter { $0.kind == .bottle || ($0.kind == .breast && $0.end != nil) }.max(by: Self.earlierFeeding)
+        latestCompletedFeeding(at: .now)
+    }
+
+    func latestCompletedFeeding(at date: Date) -> CareEvent? {
+        events.lazy.filter {
+            ($0.kind == .bottle || ($0.kind == .breast && $0.end != nil)) && $0.feedingReferenceDate <= date
+        }.max {
+            if $0.feedingReferenceDate == $1.feedingReferenceDate {
+                return $0.id.uuidString < $1.id.uuidString
+            }
+            return $0.feedingReferenceDate < $1.feedingReferenceDate
+        }
+    }
+
+    var nextFeedingAt: Date? {
+        guard let feedingInterval, active(.breast) == nil, let feed = latestCompletedFeeding else { return nil }
+        if feed.id == feedingInterval.confirmedFeedID, let due = feedingInterval.confirmedDueAt {
+            return due
+        }
+        return feed.feedingReferenceDate.addingTimeInterval(TimeInterval(feedingInterval.minutes * 60))
+    }
+
+    var latestCompletedSleep: CareEvent? {
+        events.filter { $0.kind == .sleep && $0.end != nil }.max {
+            if $0.end != $1.end {
+                return ($0.end ?? $0.start) < ($1.end ?? $1.start)
+            }
+            return Self.earlier($0, $1)
+        }
+    }
+
+    var latestDiaper: CareEvent? {
+        events.filter { $0.kind == .diaper }.max(by: Self.earlier)
+    }
+
+    func statistics(at date: Date) -> DailyStatistics? {
+        let calendar = Calendar.current
+        guard let statisticsWindow, calendar.startOfDay(for: date) >= statisticsWindow.start else { return nil }
+        let projectedIDs = Set(events.map(\.id))
+        let remaining = statisticsWindow.entries.filter { !projectedIDs.contains($0.id) }.map { $0.event(babyID: id) }
+        return DailyStatistics(events: events + remaining, day: date, calendar: calendar, now: date)
     }
 
     func active(_ kind: EventKind) -> CareEvent? {

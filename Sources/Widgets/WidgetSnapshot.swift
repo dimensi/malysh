@@ -11,7 +11,11 @@ struct WidgetSnapshot: Codable, Equatable, Sendable {
     let events: [WidgetSnapshotEvent]
     let birthDate: Date?
     let birthDay: CivilDay?
+    let nextFeedingAt: Date?
+    let avatarJPEG: Data?
+    let avatarPhotoID: UUID?
     private let activeEventValues: [WidgetActiveEvent]?
+    private let earliestAdditionalActiveSleepStart: Date?
     private let actionToken: UUID?
     var activeEvents: [WidgetActiveEvent] {
         activeEventValues ?? []
@@ -24,7 +28,10 @@ struct WidgetSnapshot: Codable, Equatable, Sendable {
         return UUID(uuid: bytes)
     }
 
-    init(baby: Baby?, events: [CareEvent], generatedAt: Date = Date(), makeActionToken: Bool = true) {
+    init(baby: Baby?, events: [CareEvent], generatedAt: Date = Date(), makeActionToken: Bool = true,
+         nextFeedingAt: Date? = nil, avatarJPEG: Data? = nil, avatarPhotoID: UUID? = nil,
+         pendingPartnerEventIDs: Set<UUID> = [])
+    {
         version = Self.currentVersion
         self.generatedAt = generatedAt
         babyID = baby?.id
@@ -37,8 +44,17 @@ struct WidgetSnapshot: Codable, Equatable, Sendable {
                 ($0.kind == .breast || $0.kind == .sleep)
         }.sorted { $0.start == $1.start ? $0.id.uuidString < $1.id.uuidString : $0.start > $1.start }
         activeEventValues = [EventKind.breast, .sleep].compactMap { kind in
-            active.first { $0.kind == kind }.map(WidgetActiveEvent.init)
+            active.first { $0.kind == kind }.map {
+                WidgetActiveEvent($0, pending: pendingPartnerEventIDs.contains($0.id))
+            }
         }
+        let latestSleepStart = active.first { $0.kind == .sleep }?.start
+        let earliestSleepStart = active.last { $0.kind == .sleep }?.start
+        // All running sleeps end at the projection date, so the earliest start covers their union.
+        earliestAdditionalActiveSleepStart = earliestSleepStart != latestSleepStart ? earliestSleepStart : nil
+        self.nextFeedingAt = baby != nil && !active.contains { $0.kind == .breast } ? nextFeedingAt : nil
+        self.avatarJPEG = baby != nil ? avatarJPEG : nil
+        self.avatarPhotoID = self.avatarJPEG != nil ? avatarPhotoID : nil
         // Retain a week for offline day/time-zone projection and the latest category
         // events in quiet diaries. Never serialize notes or authors.
         let normalizedEvents: [CareEvent] = events.map { event in
@@ -56,10 +72,12 @@ struct WidgetSnapshot: Codable, Equatable, Sendable {
         }.sorted { $0.start == $1.start ? $0.id.uuidString < $1.id.uuidString : $0.start > $1.start }
         let cutoff = generatedAt.addingTimeInterval(-8 * 86400)
         let anchors = Array(completed.prefix(3)) + [
-            completed.first { $0.kind == .breast || $0.kind == .bottle },
-            completed.first { $0.kind == .sleep },
+            Self.latestFeeding(in: completed, at: generatedAt),
+            completed.lazy.filter { $0.kind == .sleep }.max {
+                Self.earlier($0.end!, $0.id, than: $1.end!, $1.id)
+            },
             completed.first { $0.kind == .diaper && $0.diaperType != .dirty },
-            completed.first { $0.kind == .diaper && $0.diaperType == .dirty },
+            completed.first { $0.kind == .diaper && $0.diaperType != .wet },
         ].compactMap(\.self)
         // Reserve distinct anchors before filling recent history so a full cache
         // cannot evict one anchor while making room for another.
@@ -77,41 +95,74 @@ struct WidgetSnapshot: Codable, Equatable, Sendable {
         self.events = retained.map(WidgetSnapshotEvent.init)
     }
 
-    private init(content: Self) {
+    private init(content: Self, actionToken: UUID?) {
         version = content.version
         generatedAt = content.generatedAt
         babyID = content.babyID
         babyName = content.babyName
         birthDate = content.birthDate
         birthDay = content.birthDay
+        nextFeedingAt = content.nextFeedingAt
+        avatarJPEG = content.avatarJPEG
+        avatarPhotoID = content.avatarPhotoID
         events = content.events
         activeEventValues = content.activeEventValues
-        actionToken = UUID()
+        earliestAdditionalActiveSleepStart = content.earliestAdditionalActiveSleepStart
+        self.actionToken = actionToken
     }
 
-    func forPublication() -> Self {
-        Self(content: self)
+    func forPublication(keepingCommandsFrom previous: Self? = nil) -> Self {
+        if let previous, hasSameContent(as: previous, includingAvatar: false) {
+            return Self(content: self, actionToken: previous.actionToken)
+        }
+        return Self(content: self, actionToken: UUID())
     }
 
-    func hasSameContent(as other: Self) -> Bool {
+    func hasSameContent(as other: Self, includingAvatar: Bool = true) -> Bool {
         babyID == other.babyID && babyName == other.babyName && birthDate == other.birthDate &&
-            birthDay == other.birthDay && events == other.events && activeEvents == other.activeEvents
+            birthDay == other.birthDay && events == other.events && activeEvents == other.activeEvents &&
+            earliestAdditionalActiveSleepStart == other.earliestAdditionalActiveSleepStart &&
+            nextFeedingAt == other.nextFeedingAt &&
+            (!includingAvatar || (avatarJPEG == other.avatarJPEG && avatarPhotoID == other.avatarPhotoID))
+    }
+
+    static func latestFeeding(in events: [CareEvent], at date: Date) -> CareEvent? {
+        events.lazy.filter {
+            ($0.kind == .bottle || ($0.kind == .breast && $0.end != nil)) && $0.feedingReferenceDate <= date
+        }.max {
+            earlier($0.feedingReferenceDate, $0.id, than: $1.feedingReferenceDate, $1.id)
+        }
+    }
+
+    private static func earlier(_ lhs: Date, _ lhsID: UUID, than rhs: Date, _ rhsID: UUID) -> Bool {
+        lhs == rhs ? lhsID.uuidString < rhsID.uuidString : lhs < rhs
     }
 
     func summary(at date: Date = Date(), calendar: Calendar = .current) -> WidgetSummary {
         let completed = events.filter { $0.end <= date && $0.start <= date }
             .sorted { $0.start == $1.start ? $0.id.uuidString < $1.id.uuidString : $0.start > $1.start }
-        let domainEvents = completed.map { event in
-            CareEvent(id: event.id, babyID: babyID ?? UUID(), kind: event.kind,
-                      start: event.start, end: event.end, volumeML: event.volumeML,
-                      diaperType: event.diaperType)
+        let lastFeeding = completed.lazy.filter { $0.kind == .breast || $0.kind == .bottle }.max {
+            Self.earlier($0.end, $0.id, than: $1.end, $1.id)
         }
-        let statistics = DailyStatistics(events: domainEvents, day: date, calendar: calendar, now: date)
-        return WidgetSummary(babyID: babyID, babyName: babyName, feeds: statistics.feeds,
-                             wetDiapers: statistics.wetDiapers, sleepSeconds: statistics.sleepSeconds,
-                             lastFeeding: completed.first { $0.kind == .breast || $0.kind == .bottle },
-                             lastSleep: completed.first { $0.kind == .sleep },
+        let activeSleepStart = earliestAdditionalActiveSleepStart ?? activeEvents.first { $0.kind == .sleep }?.start
+        let day = WidgetDayProjection(completed: completed, activeSleepStart: activeSleepStart,
+                                      date: date, calendar: calendar)
+        let feedingProgress: Double? = if let nextFeedingAt, let lastFeeding, nextFeedingAt > lastFeeding.end,
+                                          !activeEvents.contains(where: { $0.kind == .breast })
+        {
+            min(1, max(0, date.timeIntervalSince(lastFeeding.end) /
+                    nextFeedingAt.timeIntervalSince(lastFeeding.end)))
+        } else {
+            nil
+        }
+
+        return WidgetSummary(babyID: babyID, babyName: babyName, day: day, lastFeeding: lastFeeding,
+                             lastSleep: completed.lazy.filter { $0.kind == .sleep }.max {
+                                 Self.earlier($0.end, $0.id, than: $1.end, $1.id)
+                             },
                              lastWetDiaper: completed.first { $0.kind == .diaper && $0.diaperType != .dirty },
+                             lastStool: completed.first { $0.kind == .diaper && $0.diaperType != .wet },
+                             feedingProgress: feedingProgress,
                              recentEvents: Array(completed.prefix(3)), generatedAt: generatedAt, birthDate: birthDate,
                              birthDay: birthDay, activeEvents: activeEvents)
     }
@@ -140,17 +191,112 @@ struct WidgetSnapshotEvent: Codable, Equatable, Identifiable, Sendable {
 struct WidgetSummary: Equatable, Sendable {
     let babyID: UUID?
     let babyName: String?
-    let feeds: Int
-    let wetDiapers: Int
-    let sleepSeconds: TimeInterval
+    let day: WidgetDayProjection
     let lastFeeding: WidgetSnapshotEvent?
     let lastSleep: WidgetSnapshotEvent?
     let lastWetDiaper: WidgetSnapshotEvent?
+    let lastStool: WidgetSnapshotEvent?
+    let feedingProgress: Double?
     let recentEvents: [WidgetSnapshotEvent]
     let generatedAt: Date
     let birthDate: Date?
     let birthDay: CivilDay?
     let activeEvents: [WidgetActiveEvent]
+
+    var feeds: Int {
+        day.feedingHours.count
+    }
+
+    var wetDiapers: Int {
+        day.wetHours.count
+    }
+
+    var sleepSeconds: TimeInterval {
+        day.completedSleepSeconds
+    }
+}
+
+/// Shared by both Home Screen plots. Hours are local clock positions, not fractions of elapsed day length.
+struct WidgetDayProjection: Equatable, Sendable {
+    private(set) var feedingHours: [Double] = []
+    private(set) var wetHours: [Double] = []
+    private(set) var sleepHours: [Range<Double>] = []
+    private(set) var sleepSeconds: TimeInterval = 0
+    private(set) var completedSleepSeconds: TimeInterval = 0
+
+    init(completed: [WidgetSnapshotEvent], activeSleepStart: Date?, date: Date, calendar: Calendar) {
+        guard let day = calendar.dateInterval(of: .day, for: date) else { return }
+        var completedSleeps: [Range<Date>] = []
+        for event in completed {
+            switch event.kind {
+            case .sleep:
+                if let span = Self.clippedSleep(from: event.start, to: event.end, day: day) {
+                    completedSleeps.append(span)
+                }
+            case .breast, .bottle, .diaper:
+                guard event.start >= day.start, event.start < day.end else { continue }
+                let hour = Self.wallHour(event.start, calendar: calendar)
+                if event.kind != .diaper {
+                    feedingHours.append(hour)
+                } else if event.diaperType != .dirty {
+                    wetHours.append(hour)
+                }
+            }
+        }
+
+        let mergedCompleted = Self.merged(completedSleeps)
+        completedSleepSeconds = Self.duration(mergedCompleted)
+        let activeSleep = activeSleepStart.flatMap { Self.clippedSleep(from: $0, to: date, day: day) }
+        let merged = activeSleep.map { Self.merged(mergedCompleted + [$0]) } ?? mergedCompleted
+        sleepSeconds = Self.duration(merged)
+        sleepHours = Self.merged(merged.flatMap { Self.wallHours($0, calendar: calendar) })
+    }
+
+    private static func clippedSleep(from start: Date, to end: Date, day: DateInterval) -> Range<Date>? {
+        let lower = max(start, day.start)
+        let upper = min(end, day.end)
+        return lower < upper ? lower ..< upper : nil
+    }
+
+    private static func duration(_ spans: [Range<Date>]) -> TimeInterval {
+        spans.reduce(0) { $0 + $1.upperBound.timeIntervalSince($1.lowerBound) }
+    }
+
+    private static func wallHour(_ date: Date, calendar: Calendar) -> Double {
+        let parts = calendar.dateComponents([.hour, .minute, .second, .nanosecond], from: date)
+        return Double(parts.hour ?? 0) + Double(parts.minute ?? 0) / 60 + Double(parts.second ?? 0) / 3600 +
+            Double(parts.nanosecond ?? 0) / 3_600_000_000_000
+    }
+
+    private static func wallHours(_ span: Range<Date>, calendar: Calendar) -> [Range<Double>] {
+        var hours: [Range<Double>] = []
+        var start = span.lowerBound
+        while start < span.upperBound {
+            let transition = calendar.timeZone.nextDaylightSavingTimeTransition(after: start) ?? span.upperBound
+            let end = min(transition, span.upperBound)
+            let lower = wallHour(start, calendar: calendar)
+            // Within a single offset, elapsed time gives the endpoint on the old side of a clock change
+            // (and gives 24 rather than 00 when the span ends at midnight).
+            let upper = min(24, lower + end.timeIntervalSince(start) / 3600)
+            hours.append(lower ..< upper)
+            start = end
+        }
+
+        return hours
+    }
+
+    private static func merged<Bound: Comparable>(_ ranges: [Range<Bound>]) -> [Range<Bound>] {
+        var merged: [Range<Bound>] = []
+        for range in ranges.sorted(by: { $0.lowerBound < $1.lowerBound }) {
+            if let previous = merged.last, range.lowerBound <= previous.upperBound {
+                merged[merged.count - 1] = previous.lowerBound ..< max(previous.upperBound, range.upperBound)
+            } else {
+                merged.append(range)
+            }
+        }
+
+        return merged
+    }
 }
 
 /// Only timer display data; notes and identities never enter the shared cache.
@@ -162,8 +308,9 @@ struct WidgetActiveEvent: Codable, Equatable, Identifiable, Sendable {
     let sideStartedAt: Date?
     let leftSeconds: TimeInterval
     let rightSeconds: TimeInterval
+    let pending: Bool?
 
-    init(_ event: CareEvent) {
+    init(_ event: CareEvent, pending: Bool) {
         id = event.id
         kind = event.kind
         start = event.start
@@ -171,5 +318,6 @@ struct WidgetActiveEvent: Codable, Equatable, Identifiable, Sendable {
         sideStartedAt = event.sideStartedAt
         leftSeconds = event.leftSeconds
         rightSeconds = event.rightSeconds
+        self.pending = pending ? true : nil
     }
 }

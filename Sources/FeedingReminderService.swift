@@ -220,6 +220,12 @@ final class FeedingReminderService {
         var delivered = false
     }
 
+    private struct Snooze: Codable {
+        let feeding: Feeding
+        let interval: Int
+        let due: Date
+    }
+
     enum Target: Equatable {
         case inactive(FeedingReminderStatus)
         case feeding(Feeding)
@@ -227,8 +233,10 @@ final class FeedingReminderService {
 
     private enum Key {
         static let enabled = "feedingReminder.enabled"
+        static let showsInterval = "feedingReminder.showsInterval"
         static let interval = "feedingReminder.intervalMinutes"
         static let plan = "feedingReminder.plan"
+        static let snooze = "feedingReminder.displaySnooze"
     }
 
     static let presets = [120, 150, 180, 240]
@@ -236,6 +244,7 @@ final class FeedingReminderService {
     static let customStep = 5
 
     private(set) var enabled: Bool
+    private(set) var showsInterval: Bool
     private(set) var intervalMinutes: Int
     private(set) var authorization: FeedingReminderAuthorization = .notDetermined
     private(set) var status: FeedingReminderStatus = .off
@@ -249,6 +258,11 @@ final class FeedingReminderService {
     @ObservationIgnored private var babyName: String?
     @ObservationIgnored private var events: [CareEvent] = []
     @ObservationIgnored private var hasSnapshot = false
+    @ObservationIgnored var displayScheduleDidChange: (() -> Void)?
+    private var displaySnooze: Snooze? {
+        didSet { defaults.set(displaySnooze.flatMap { try? JSONEncoder().encode($0) }, forKey: Key.snooze) }
+    }
+
     private var plan: Plan? {
         didSet { defaults.set(plan.flatMap { try? JSONEncoder().encode($0) }, forKey: Key.plan) }
     }
@@ -264,27 +278,50 @@ final class FeedingReminderService {
         self.defaults = defaults
         self.scheduler = scheduler
         self.now = now
-        enabled = defaults.bool(forKey: Key.enabled)
+        let savedEnabled = defaults.bool(forKey: Key.enabled)
+        enabled = savedEnabled
+        showsInterval = savedEnabled || defaults.bool(forKey: Key.showsInterval)
+        if savedEnabled {
+            defaults.set(true, forKey: Key.showsInterval)
+        }
         let savedInterval = defaults.integer(forKey: Key.interval)
         intervalMinutes = Self.validInterval(savedInterval) ? savedInterval : 180
         plan = defaults.data(forKey: Key.plan).flatMap { try? JSONDecoder().decode(Plan.self, from: $0) }
+        displaySnooze = defaults.data(forKey: Key.snooze).flatMap { try? JSONDecoder().decode(Snooze.self, from: $0) }
+        if displaySnooze == nil, let plan,
+           plan.due != plan.feeding.completedAt.addingTimeInterval(TimeInterval(plan.interval * 60))
+        {
+            displaySnooze = Snooze(feeding: plan.feeding, interval: plan.interval, due: plan.due)
+        }
     }
 
     func setEnabled(_ enabled: Bool) {
         guard enabled != self.enabled else { return }
         self.enabled = enabled
         defaults.set(enabled, forKey: Key.enabled)
+        if enabled {
+            setShowsInterval(true)
+        }
         shouldRequestAuthorization = enabled
         invalidateObsoletePlan()
         enqueueReconciliation()
+    }
+
+    func setShowsInterval(_ value: Bool) {
+        guard value != showsInterval, value || !enabled else { return }
+        showsInterval = value
+        defaults.set(value, forKey: Key.showsInterval)
+        displayScheduleDidChange?()
     }
 
     func setIntervalMinutes(_ minutes: Int) {
         guard Self.validInterval(minutes), minutes != intervalMinutes else { return }
         intervalMinutes = minutes
         defaults.set(minutes, forKey: Key.interval)
+        displaySnooze = nil
         invalidateObsoletePlan()
         enqueueReconciliation()
+        displayScheduleDidChange?()
     }
 
     func update(babyID: UUID?, events: [CareEvent], babyName: String? = nil) {
@@ -292,6 +329,16 @@ final class FeedingReminderService {
         self.babyName = babyName
         self.events = events
         hasSnapshot = true
+        if let displaySnooze, displaySnooze.feeding.babyID == babyID {
+            switch Self.target(babyID: babyID, events: events, at: now()) {
+            case .inactive(.feedingActive):
+                break
+            case let .feeding(feeding) where feeding == displaySnooze.feeding:
+                break
+            default:
+                self.displaySnooze = nil
+            }
+        }
         invalidateObsoletePlan()
         enqueueReconciliation()
     }
@@ -315,6 +362,9 @@ final class FeedingReminderService {
             plan.delivered = true
             self.plan = plan
             enqueueReconciliation()
+            if plan.due > now() {
+                displayScheduleDidChange?()
+            }
         }
         return true
     }
@@ -326,13 +376,21 @@ final class FeedingReminderService {
     }
 
     func inAppReminderDueAt(babyID: UUID?) -> Date? {
+        let date = now()
         guard enabled, hasSnapshot, babyID == self.babyID,
-              case let .feeding(feeding) = Self.target(babyID: babyID, events: events, at: now())
+              case let .feeding(feeding) = Self.target(babyID: babyID, events: events, at: date)
         else { return nil }
-        if let plan, plan.feeding == feeding, plan.interval == intervalMinutes {
-            return plan.delivered ? min(plan.due, now()) : plan.due
-        }
-        return deadline(for: feeding)
+        return displayDeadline(for: feeding, at: date)
+    }
+
+    func displayDueAt(for event: CareEvent) -> Date? {
+        let date = now()
+        guard showsInterval, event.kind == .bottle || (event.kind == .breast && event.end != nil),
+              event.feedingReferenceDate <= date
+        else { return nil }
+        let feeding = Feeding(babyID: event.babyID, eventID: event.id, kind: event.kind,
+                              completedAt: event.feedingReferenceDate, modifiedAt: event.modifiedAt)
+        return displayDeadline(for: feeding, at: date)
     }
 
     func snooze(token: String) async {
@@ -340,9 +398,11 @@ final class FeedingReminderService {
         guard let plan,
               canOpen(token: token, babyID: plan.feeding.babyID)
         else { return }
-        self.plan = Plan(feeding: plan.feeding, interval: plan.interval, token: UUID().uuidString,
-                         due: now().addingTimeInterval(15 * 60))
+        let due = now().addingTimeInterval(15 * 60)
+        displaySnooze = Snooze(feeding: plan.feeding, interval: plan.interval, due: due)
+        self.plan = Plan(feeding: plan.feeding, interval: plan.interval, token: UUID().uuidString, due: due)
         enqueueReconciliation()
+        displayScheduleDidChange?()
         await flush()
     }
 
@@ -401,7 +461,17 @@ final class FeedingReminderService {
     }
 
     private func deadline(for feeding: Feeding) -> Date {
-        feeding.completedAt.addingTimeInterval(TimeInterval(intervalMinutes * 60))
+        if let displaySnooze, displaySnooze.feeding == feeding, displaySnooze.interval == intervalMinutes {
+            return displaySnooze.due
+        }
+        return feeding.completedAt.addingTimeInterval(TimeInterval(intervalMinutes * 60))
+    }
+
+    private func displayDeadline(for feeding: Feeding, at date: Date) -> Date {
+        if let plan, plan.feeding == feeding, plan.interval == intervalMinutes {
+            return plan.delivered ? min(plan.due, date) : plan.due
+        }
+        return deadline(for: feeding)
     }
 
     private func isCurrent(_ plan: Plan) -> Bool {
@@ -533,7 +603,11 @@ final class FeedingReminderService {
         if current.installed, !pendingNotification, pending == nil {
             current.delivered = true
         }
+        let deadlineChanged = plan?.delivered != true && current.delivered && current.due > now()
         plan = current
+        if deadlineChanged {
+            displayScheduleDidChange?()
+        }
         status = .overdue
         deliveryChannel = current.channel
         // Keep an already shown activity, or a scheduled activity in its transition to active.

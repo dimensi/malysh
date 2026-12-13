@@ -47,7 +47,6 @@ public enum MalyshAsset: Sendable {
     public static let widgetDiaperArt = MalyshImages(name: "WidgetDiaperArt")
     public static let widgetFeedingArt = MalyshImages(name: "WidgetFeedingArt")
     public static let widgetSleepArt = MalyshImages(name: "WidgetSleepArt")
-    public static let widgetStoolArt = MalyshImages(name: "WidgetStoolArt")
   }
   public enum HoldingGuide {
   public static let holdingGuideChestToChestBentLegs = MalyshImages(name: "HoldingGuide-chest-to-chest-bent-legs")

@@ -148,21 +148,29 @@ final class WatchStore: NSObject, WCSessionDelegate {
             try updated.write(to: fileURL)
             let previous = state.selectedDiary
             let next = updated.selectedDiary
-            let now = Date()
-            let wasStale = state.snapshot.map { $0.staleAt <= now }
-            let isStale = updated.snapshot.map { $0.staleAt <= now }
-            let active = next?.active(.breast) ?? next?.active(.sleep)
-            let timerWasLocal = state.pending.contains { $0.action.createsEvent && $0.eventID == active?.id }
-            let timerIsLocal = updated.pending.contains { $0.action.createsEvent && $0.eventID == active?.id }
+            let timersChanged = [EventKind.breast, .sleep].contains { kind in
+                let before = previous?.active(kind)
+                let after = next?.active(kind)
+                if before != after {
+                    return true
+                }
+                guard let id = after?.id else { return false }
+                let timerWasLocal = state.pending.contains { $0.action.createsEvent && $0.eventID == id }
+                let timerIsLocal = updated.pending.contains { $0.action.createsEvent && $0.eventID == id }
+                return timerWasLocal != timerIsLocal
+            }
+            // Complications schedule an entry at this deadline, even while both snapshots are fresh.
+            let freshnessChanged = state.snapshot?.staleAt != updated.snapshot?.staleAt
             state = updated
             storageMessage = nil
-            if wasStale != isStale || timerWasLocal != timerIsLocal
+            if freshnessChanged || timersChanged
                 || previous?.id != next?.id || previous?.name != next?.name
-                || previous?.latestCompletedFeeding != next?.latestCompletedFeeding
-                || previous?.active(.breast) != next?.active(.breast)
-                || previous?.active(.sleep) != next?.active(.sleep)
+                || previous?.latestCompletedFeeding?.feedingReferenceDate
+                != next?.latestCompletedFeeding?.feedingReferenceDate
+                || previous?.nextFeedingAt != next?.nextFeedingAt
+                || previous?.latestCompletedSleep?.end != next?.latestCompletedSleep?.end
             {
-                WidgetCenter.shared.reloadTimelines(ofKind: "WatchDiaryWidget")
+                WidgetCenter.shared.reloadAllTimelines()
             }
             return true
         } catch {

@@ -1,5 +1,7 @@
 import SwiftUI
 
+private let todaySummaryMetadataColor = AppDesign.Palette.primaryText.opacity(0.76)
+
 extension EventKind {
     var symbol: String {
         switch self {
@@ -471,28 +473,6 @@ struct ContentView: View {
 
     private var todayStatus: some View {
         VStack(alignment: .leading, spacing: AppDesign.Spacing.section) {
-            ForEach(store.active) { event in
-                TimerCard(
-                    event: event,
-                    isPending: store.isPendingPartnerEvent(event.id),
-                    finish: { finishTimer(event) },
-                    switchSide: { store.switchSide(event) }
-                )
-                .activeCardAppearance(enabled: hasRevealedToday, backdrop: event.kind.tint)
-                .cardDrawingReveal(progress: statusReveal)
-                .transition(.asymmetric(
-                    insertion: .identity,
-                    removal: activeCardRemoval
-                ))
-                .id("activity.\(event.id.uuidString)")
-                .onScrollVisibilityChange(threshold: 0.9) { visible in
-                    if visible {
-                        visibleActiveIDs.insert(event.id)
-                    } else {
-                        visibleActiveIDs.remove(event.id)
-                    }
-                }
-            }
             if let savedConfirmation {
                 Label(savedConfirmation.message, systemImage: "checkmark.circle")
                     .font(.subheadline)
@@ -501,9 +481,7 @@ struct ContentView: View {
                     .accessibilityIdentifier(savedConfirmation.accessibilityIdentifier)
                     .transition(savedConfirmationTransition)
             }
-            if !store.active.contains(where: { $0.kind == .breast }) {
-                currentCareSummary
-            }
+            currentCareSummary
         }
         .animation(activeAnimation, value: activeIDs)
         .animation(savedConfirmationAnimation, value: savedConfirmation?.id)
@@ -636,70 +614,208 @@ struct ContentView: View {
     }
 
     private var currentCareSummary: some View {
-        let feedTimes = store.events
-            .filter { $0.kind == .bottle || ($0.kind == .breast && $0.end != nil) }
-            .map(\.feedingReferenceDate)
+        let completedFeeds = store.events.filter { event in
+            event.kind == .bottle || (event.kind == .breast && event.end != nil)
+        }
         let wakeTimes = store.events.filter { $0.kind == .sleep }.compactMap(\.end)
-        let activeSleep = store.active.contains { $0.kind == .sleep }
-
-        let reminderDueAt = store.feedingReminders.inAppReminderDueAt(babyID: store.selectedID)
+        let active = store.active
+        let sleep = active.filter { $0.kind == .sleep }
+        let breast = active.filter { $0.kind == .breast }
 
         return TimelineView(.everyMinute) { _ in
             let now = Date()
-            let lastFeed = feedTimes.filter { $0 <= now }.max()
-            let wakeTime = wakeTimes.filter { $0 <= now }.max()
-            let reminderDue = reminderDueAt.map { $0 <= now } ?? false
-            if reminderDue || !activeSleep {
-                VStack(alignment: .leading, spacing: AppDesign.Spacing.cardContent) {
-                    if reminderDue {
-                        Label("Напоминание о кормлении", systemImage: "bell.fill")
-                            .font(.headline)
-                        if let lastFeed {
-                            Text("После кормления прошло \(durationText(now.timeIntervalSince(lastFeed)))")
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
-                        }
-                        if !activeSleep, let wakeTime {
-                            Text("После пробуждения прошло \(durationText(now.timeIntervalSince(wakeTime)))")
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
-                        }
-                        Button("Записать кормление") { showReminderFeed = true }
-                            .buttonStyle(.bordered)
-                            .controlSize(.large)
-                            .accessibilityIdentifier("today.reminder.feed")
-                            .confirmationDialog(
-                                "Кормление", isPresented: $showReminderFeed, titleVisibility: .visible
-                            ) {
-                                feedingOptions(from: .reminder)
+            let latestFeed = completedFeeds.lazy.filter { $0.feedingReferenceDate <= now }.max {
+                let lhs = $0.feedingReferenceDate
+                let rhs = $1.feedingReferenceDate
+                return lhs == rhs ? $0.id.uuidString < $1.id.uuidString : lhs < rhs
+            }
+            let lastFeed = latestFeed?.feedingReferenceDate
+            let wakeTime = wakeTimes.lazy.filter { $0 <= now }.max()
+            let dueAt = breast.isEmpty
+                ? latestFeed.flatMap { store.feedingReminders.displayDueAt(for: $0) } : nil
+            let remaining = dueAt?.timeIntervalSince(now)
+            let balanced = remaining.map { $0 >= 30 * 60 && $0 <= 90 * 60 } ?? false
+            let hasSleep = !sleep.isEmpty || wakeTime != nil
+            let hasFeeding = !breast.isEmpty || lastFeed != nil
+            let split = balanced && hasSleep && sleep.count <= 1
+            let feedingPrimary = !breast.isEmpty || (remaining.map { $0 < 30 * 60 } ?? false)
+            let columns = split && actionGridFitsTwoColumns && dynamicTypeSize <= .large
+            let separateFields = split || (feedingPrimary && hasSleep)
+            let fieldInset = separateFields ? AppDesign.Spacing.row : 0
+            let layout = columns
+                ? AnyLayout(HStackLayout(alignment: .top, spacing: AppDesign.Spacing.group))
+                : AnyLayout(VStackLayout(alignment: .leading, spacing: AppDesign.Spacing.group))
+
+            VStack(alignment: .leading, spacing: AppDesign.Spacing.row) {
+                layout {
+                    if hasSleep {
+                        VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
+                            if split, let event = sleep.first {
+                                TimerCard(
+                                    event: event,
+                                    isPending: store.isPendingPartnerEvent(event.id),
+                                    showsControls: false,
+                                    finish: { finishTimer(event) },
+                                    switchSide: {}
+                                )
+                                .activeCardAppearance(enabled: hasRevealedToday, backdrop: .clear)
+                            } else if !sleep.isEmpty {
+                                ForEach(sleep) { event in
+                                    activeTimer(event, compact: feedingPrimary)
+                                }
+                            } else if let wakeTime {
+                                Label(split ? "Бодрствует" : "После пробуждения", systemImage: "sun.max")
+                                    .font(.headline)
+                                Text(durationText(now.timeIntervalSince(wakeTime)))
+                                    .font(split || feedingPrimary ? .subheadline.bold() : .title.bold())
+                                    .monospacedDigit()
+                                if split {
+                                    Text("с \(wakeTime.formatted(date: .omitted, time: .shortened))")
+                                        .font(.subheadline)
+                                        .foregroundStyle(todaySummaryMetadataColor)
+                                }
                             }
-                    } else if let wakeTime {
-                        Label("После пробуждения", systemImage: "sun.max")
-                            .font(.headline)
-                        Text(durationText(now.timeIntervalSince(wakeTime)))
-                            .font(.title.bold()).monospacedDigit()
-                        if let lastFeed {
-                            Text("Последнее кормление \(durationText(now.timeIntervalSince(lastFeed))) назад")
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
                         }
-                    } else if let lastFeed {
-                        Label("Последнее кормление", systemImage: "heart.fill")
-                            .font(.headline)
-                        Text("\(durationText(now.timeIntervalSince(lastFeed))) назад")
-                            .font(.title.bold()).monospacedDigit()
-                    } else {
+                        .diaryCard(
+                            color: separateFields && !columns ? AppDesign.Palette.sleep : .clear,
+                            inset: fieldInset
+                        )
+                    }
+
+                    if hasFeeding {
+                        VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
+                            if !breast.isEmpty {
+                                ForEach(breast) { event in
+                                    activeTimer(event)
+                                }
+                            } else if let lastFeed {
+                                feedingSummary(
+                                    lastFeed: lastFeed,
+                                    dueAt: dueAt,
+                                    now: now,
+                                    balanced: split,
+                                    emphasized: feedingPrimary || !hasSleep
+                                )
+                                .transition(summaryTransition)
+                            }
+                        }
+                        .diaryCard(
+                            color: separateFields && !columns ? AppDesign.Palette.feeding : .clear,
+                            inset: fieldInset
+                        )
+                    }
+
+                    if !hasSleep, !hasFeeding {
                         Label("Пока нет записей о сне и кормлении", systemImage: "heart.fill")
                             .font(.headline)
                     }
                 }
-                .foregroundStyle(AppDesign.Palette.primaryText)
-                .diaryCard(color: reminderDue || wakeTime == nil ? AppDesign.Palette.feeding : AppDesign.Palette.sleep)
-                .transition(summaryTransition)
+                .background {
+                    if columns {
+                        HStack(spacing: AppDesign.Spacing.group) {
+                            RoundedRectangle(cornerRadius: AppDesign.Radius.card).fill(AppDesign.Palette.sleep)
+                            RoundedRectangle(cornerRadius: AppDesign.Radius.card).fill(AppDesign.Palette.feeding)
+                        }
+                        .accessibilityHidden(true)
+                    }
+                }
+
+                if split, let event = sleep.first {
+                    activityTarget(event) {
+                        TimerFinishButton(event: event, compact: false, fullWidth: true) { finishTimer(event) }
+                    }
+                }
+                if split, let lastFeed {
+                    Text("Последнее кормление \(durationText(now.timeIntervalSince(lastFeed))) назад")
+                        .font(.subheadline)
+                        .foregroundStyle(todaySummaryMetadataColor)
+                        .padding(.horizontal, fieldInset)
+                }
             }
+            .diaryCard(
+                color: separateFields || (!hasSleep && !hasFeeding) ? AppDesign.Palette.cardBackground
+                    : feedingPrimary || !hasSleep ? AppDesign.Palette.feeding : AppDesign.Palette.sleep,
+                inset: separateFields ? AppDesign.Spacing.group : AppDesign.Spacing.contentInset
+            )
         }
         .cardDrawingReveal(progress: statusReveal)
         .transition(.opacity)
+    }
+
+    private func activeTimer(_ event: CareEvent, compact: Bool = false) -> some View {
+        activityTarget(event) {
+            TimerCard(
+                event: event,
+                isPending: store.isPendingPartnerEvent(event.id),
+                compact: compact,
+                finish: { finishTimer(event) },
+                switchSide: { store.switchSide(event) }
+            )
+            .activeCardAppearance(enabled: hasRevealedToday, backdrop: .clear)
+        }
+        .transition(.asymmetric(insertion: .identity, removal: activeCardRemoval))
+    }
+
+    private func activityTarget(_ event: CareEvent, @ViewBuilder content: () -> some View) -> some View {
+        content()
+            .id("activity.\(event.id.uuidString)")
+            .onScrollVisibilityChange(threshold: 0.9) { visible in
+                if visible {
+                    visibleActiveIDs.insert(event.id)
+                } else {
+                    visibleActiveIDs.remove(event.id)
+                }
+            }
+    }
+
+    private func feedingSummary(
+        lastFeed: Date, dueAt: Date?, now: Date, balanced: Bool, emphasized: Bool
+    ) -> some View {
+        let elapsed = durationText(now.timeIntervalSince(lastFeed))
+
+        return VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
+            if let dueAt, dueAt <= now {
+                Label("Время кормления", systemImage: "bell.fill")
+                    .font(.title2.bold())
+                Text("После кормления прошло \(elapsed)")
+                    .foregroundStyle(todaySummaryMetadataColor)
+                Button { showReminderFeed = true } label: {
+                    Text("Записать кормление")
+                        .frame(maxWidth: dynamicTypeSize.isAccessibilitySize ? .infinity : nil)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.large)
+                .accessibilityIdentifier("today.reminder.feed")
+                .confirmationDialog("Кормление", isPresented: $showReminderFeed, titleVisibility: .visible) {
+                    feedingOptions(from: .reminder)
+                }
+            } else if let dueAt {
+                let countdown = durationText(ceil(dueAt.timeIntervalSince(now) / 60) * 60)
+                if balanced {
+                    Label("Кормление", systemImage: "heart.fill").font(.headline)
+                }
+                Text(balanced ? "через \(countdown)" : "Кормление через \(countdown)")
+                    .font(emphasized ? .title2.bold() : .subheadline.bold())
+                    .monospacedDigit()
+                    .accessibilityIdentifier("today.feeding.countdown")
+                Text("в \(dueAt.formatted(date: .omitted, time: .shortened))")
+                    .foregroundStyle(todaySummaryMetadataColor)
+                if !balanced {
+                    Text("Последнее кормление \(elapsed) назад")
+                        .foregroundStyle(todaySummaryMetadataColor)
+                }
+            } else if emphasized {
+                Label("Последнее кормление", systemImage: "heart.fill")
+                    .font(.headline)
+                    .accessibilityIdentifier("today.feeding.last")
+                Text("\(elapsed) назад").font(.title.bold()).monospacedDigit()
+            } else {
+                Text("Последнее кормление \(elapsed) назад")
+                    .foregroundStyle(todaySummaryMetadataColor)
+                    .accessibilityIdentifier("today.feeding.last")
+            }
+        }
+        .font(.subheadline)
     }
 
     private func finishTimer(_ event: CareEvent) {
@@ -1004,21 +1120,15 @@ private struct TimerCard: View {
     let event: CareEvent
     /// A pending partner timer is read-only except Stop, so switching sides
     /// stays disabled while the finish button keeps working.
-    var isPending = false
+    let isPending: Bool
+    var compact = false
+    var showsControls = true
     let finish: () -> Void
     let switchSide: () -> Void
 
-    private var finishSymbol: String {
-        event.kind == .sleep ? "sun.max.fill" : "checkmark.circle.fill"
-    }
-
-    private var finishLabel: String {
-        event.kind == .sleep ? "Завершить сон" : "Завершить кормление"
-    }
-
     var body: some View {
         TimelineView(.periodic(from: .now, by: 1)) { context in
-            VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: showsControls ? 14 : AppDesign.Spacing.related) {
                 Label(
                     event.kind == .sleep ? "Малыш спит" : "Кормление · \(event.side.label.lowercased()) грудь",
                     systemImage: event.kind.symbol
@@ -1029,26 +1139,32 @@ private struct TimerCard: View {
                         .font(AppDesign.Typography.note)
                         .foregroundStyle(AppDesign.Palette.secondaryText)
                 }
-                Text(event.start, style: .timer).font(.largeTitle.bold()).monospacedDigit()
+                Text(event.start, style: .timer)
+                    .font(!showsControls ? .subheadline.bold() : compact ? .title3.bold() : .largeTitle.bold())
+                    .monospacedDigit()
                     .accessibilityLabel("Прошло \(durationText(event.elapsed(now: context.date)))")
-                if event.kind == .breast {
+                if !showsControls {
+                    Text("с \(event.start.formatted(date: .omitted, time: .shortened))")
+                        .font(.subheadline)
+                        .foregroundStyle(todaySummaryMetadataColor)
+                } else if event.kind == .breast {
                     let sides = event.breastDurations(now: context.date)
                     Text("Левая: \(durationText(sides.left)) · Правая: \(durationText(sides.right))").font(.subheadline)
                     ViewThatFits(in: .horizontal) {
                         HStack(spacing: AppDesign.Spacing.row) {
                             switchSideButton(compact: true)
-                            finishButton(compact: true)
+                            TimerFinishButton(event: event, compact: true, finish: finish)
                         }
                         VStack(alignment: .leading, spacing: AppDesign.Spacing.row) {
                             switchSideButton(compact: false)
-                            finishButton(compact: false)
+                            TimerFinishButton(event: event, compact: false, finish: finish)
                         }
                     }
                 } else {
-                    finishButton(compact: false)
+                    TimerFinishButton(event: event, compact: compact, finish: finish)
                 }
             }
-            .diaryCard(color: event.kind.tint)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
@@ -1063,10 +1179,26 @@ private struct TimerCard: View {
         .accessibilityLabel("Сменить грудь")
         .accessibilityIdentifier("timer.switch.\(event.id.uuidString)")
     }
+}
 
-    private func finishButton(compact: Bool) -> some View {
+private struct TimerFinishButton: View {
+    let event: CareEvent
+    let compact: Bool
+    var fullWidth = false
+    let finish: () -> Void
+
+    private var finishSymbol: String {
+        event.kind == .sleep ? "sun.max.fill" : "checkmark.circle.fill"
+    }
+
+    private var finishLabel: String {
+        event.kind == .sleep ? "Завершить сон" : "Завершить кормление"
+    }
+
+    var body: some View {
         Button(action: finish) {
             Label(compact ? "Завершить" : finishLabel, systemImage: finishSymbol)
+                .frame(maxWidth: fullWidth ? .infinity : nil)
         }
         .buttonStyle(.borderedProminent)
         .controlSize(.large)

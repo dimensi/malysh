@@ -2,7 +2,7 @@ import Foundation
 
 struct WidgetSnapshotStore: Sendable {
     static let appGroupIdentifier = AppConfiguration.appGroup
-    static let widgetKind = "MalyshDiary"
+    private static let maximumBytes = 2_000_000
     private let directory: URL?
     private var fileURL: URL? {
         directory?.appendingPathComponent("diary-widget-v1.json")
@@ -26,7 +26,7 @@ struct WidgetSnapshotStore: Sendable {
         guard let fileURL, FileManager.default.fileExists(atPath: fileURL.path) else { return nil }
         let data = try Data(contentsOf: fileURL)
         // This is a bounded cache, never a general-purpose diary import.
-        guard data.count <= 2_000_000 else { return nil }
+        guard data.count <= Self.maximumBytes else { return nil }
         let snapshot = try JSONDecoder().decode(WidgetSnapshot.self, from: data)
         guard snapshot.version == WidgetSnapshot.currentVersion,
               snapshot.events.count <= WidgetSnapshot.historyLimit else { return nil }
@@ -36,8 +36,9 @@ struct WidgetSnapshotStore: Sendable {
     @discardableResult
     func write(_ snapshot: WidgetSnapshot) throws -> Bool {
         guard let directory, let fileURL else { return false }
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let data = try JSONEncoder().encode(snapshot)
+        guard data.count <= Self.maximumBytes else { return false }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         // Available to Lock Screen widgets after first unlock; protected during boot.
         try data.write(to: fileURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
         var excluded = fileURL
@@ -49,21 +50,57 @@ struct WidgetSnapshotStore: Sendable {
     }
 }
 
+struct WidgetAvatarKey: Equatable, Sendable {
+    let generation: UUID
+    let revision: Int
+    let babyID: UUID
+    let photoID: UUID
+}
+
+struct WidgetAvatarInput: Sendable {
+    let key: WidgetAvatarKey
+    let jpeg: Data?
+    let awaitsLoad: Bool
+}
+
 actor WidgetSnapshotWriter {
     private let store: WidgetSnapshotStore
     private var lastPublished: WidgetSnapshot?
+    private var lastAvatarKey: WidgetAvatarKey?
+    private var didReadBaseline = false
 
     init(store: WidgetSnapshotStore) {
         self.store = store
     }
 
-    func publish(baby: Baby?, events: [CareEvent]) -> Bool {
-        let candidate = WidgetSnapshot(baby: baby, events: events, makeActionToken: false)
-        guard lastPublished?.hasSameContent(as: candidate) != true else { return false }
-        let snapshot = candidate.forPublication()
+    func publish(baby: Baby?, events: [CareEvent], nextFeedingAt: Date?,
+                 avatar: WidgetAvatarInput?, pendingPartnerEventIDs: Set<UUID>) -> Bool
+    {
+        let coldStart = !didReadBaseline
+        if coldStart {
+            didReadBaseline = true
+            if avatar?.awaitsLoad == true {
+                lastPublished = try? store.read()
+            }
+        }
+        // The prior process can carry forward pixels only after verifying the selected photo ID.
+        // Within this process an invalidated generation/revision must complete a fresh read.
+        let carryAvatar = avatar?.awaitsLoad == true && (coldStart || lastAvatarKey == avatar?.key) &&
+            lastPublished?.babyID == avatar?.key.babyID && lastPublished?.avatarPhotoID == avatar?.key.photoID
+        let candidate = WidgetSnapshot(baby: baby, events: events, makeActionToken: false,
+                                       nextFeedingAt: nextFeedingAt,
+                                       avatarJPEG: carryAvatar ? lastPublished?.avatarJPEG : avatar?.jpeg,
+                                       avatarPhotoID: avatar?.key.photoID,
+                                       pendingPartnerEventIDs: pendingPartnerEventIDs)
+        if lastPublished?.hasSameContent(as: candidate) == true {
+            lastAvatarKey = avatar?.key
+            return false
+        }
+        let snapshot = candidate.forPublication(keepingCommandsFrom: lastPublished)
         // A failed cache write must never fail a successful diary save.
         guard (try? store.write(snapshot)) == true else { return false }
         lastPublished = snapshot
+        lastAvatarKey = avatar?.key
         return true
     }
 }

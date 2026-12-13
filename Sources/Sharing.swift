@@ -200,6 +200,28 @@ private enum SharingThumbnail {
 }
 
 extension Persistence {
+    /// Used after an Apple ID switch: the old access projection alone cannot
+    /// establish access for the new account.
+    func partnerDiaryIDs(_ ids: Set<UUID>, verifiedAccount: String) throws -> Set<UUID> {
+        let records = try ids.compactMap { id in
+            try babyObject(id: id).map { ($0.objectID, id) }
+        }
+        guard !records.isEmpty else { return [] }
+        let shares = try container.fetchShares(matching: records.map(\.0))
+        return Set(records.compactMap { objectID, id in
+            guard let share = shares[objectID] else { return nil }
+            let isOwner = objectID.persistentStore == privateStore
+            let participant = isOwner ? share.owner : share.participants.first {
+                FamilyMember.stableRecordName($0.userIdentity.userRecordID?.recordName) == verifiedAccount
+            }
+            guard let participant, participant.acceptanceStatus == .accepted,
+                  participant.permission == .readOnly || participant.permission == .readWrite else { return nil }
+            let account = FamilyMember.stableRecordName(participant.userIdentity.userRecordID?.recordName)
+                ?? (isOwner ? FamilyMember.stableRecordName(share.recordID.zoneID.ownerName) : nil)
+            return account == verifiedAccount ? id : nil
+        })
+    }
+
     /// Only unwrap Core Data's local share metadata on the app side. The relay
     /// independently verifies current membership using a fresh CloudKit token;
     /// for the owner it additionally receives the locally accepted roster.

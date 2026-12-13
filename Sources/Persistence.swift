@@ -52,6 +52,7 @@ final class Persistence {
     private(set) var authorBackfillAccountToken = UUID()
     private var currentUserIdentityGeneration = UUID()
     private var currentUserIdentityTask: (token: UUID, task: Task<String?, Never>)?
+    var cloudAccountDidChange: (() -> Void)?
     private var accountChangeObserver: AnyCancellable?
     private(set) var isLoaded = false
     private(set) var generation = UUID()
@@ -106,6 +107,7 @@ final class Persistence {
             .sink { [weak self] _ in
                 try? self?.clearEventAuthorCache()
                 self?.clearCurrentUserIdentity()
+                self?.cloudAccountDidChange?()
             }
     }
 
@@ -375,8 +377,8 @@ final class Persistence {
     }
 
     /// Resolves the current user's CloudKit record name. With `force` the cached
-    /// identity is re-verified against CloudKit; a failed check keeps the last
-    /// confirmed value instead of erasing it. Concurrent callers share one fetch.
+    /// identity is re-verified against CloudKit; a failed forced check returns nil
+    /// without erasing the cached value. Concurrent callers share one fetch.
     @discardableResult
     func resolveCurrentUserRecordName(force: Bool = false) async -> String? {
         if let currentUserRecordName, !force {
@@ -398,7 +400,7 @@ final class Persistence {
             currentUserIdentityTask = nil
         }
 
-        return value
+        return force ? value : value ?? currentUserRecordName
     }
 
     private func fetchCurrentUserRecordName() async -> String? {
@@ -408,7 +410,7 @@ final class Persistence {
             guard !Task.isCancelled, generation == currentUserIdentityGeneration,
                   let stable = FamilyMember.stableRecordName(recordID.recordName)
             else {
-                return currentUserRecordName
+                return nil
             }
             if stable != currentUserRecordName {
                 rememberCurrentUserRecordName(stable)
@@ -417,7 +419,7 @@ final class Persistence {
             return stable
         } catch {
             // Offline or signed out: keep the last confirmed identity.
-            return currentUserRecordName
+            return nil
         }
     }
 

@@ -6,12 +6,12 @@ import WidgetKit
 @main
 struct MalyshWidgetBundle: WidgetBundle {
     var body: some Widget {
-        DiaryWidget()
         CareDiaryWidget(surface: .feeding)
         CareDiaryWidget(surface: .diaper)
         CareDiaryWidget(surface: .sleep)
         CareDiaryWidget(surface: .quickActions)
         CareDiaryWidget(surface: .summary)
+        CareDiaryWidget(surface: .now)
         CareDiaryWidget(surface: .dashboard)
         CareDiaryWidget(surface: .lastFeeding)
         CareDiaryWidget(surface: .wetDiapers)
@@ -82,48 +82,12 @@ private struct CareActivityContent: View {
     let state: CareActivityAttributes.ContentState
 
     @Environment(\.activityFamily) private var family
-    @Environment(\.isLuminanceReduced) private var isLuminanceReduced
-    @ScaledMetric(relativeTo: .headline) private var sleepArtworkSize = 24.0
 
     var body: some View {
         if state.removed == true {
             EmptyView()
         } else if family == .small {
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Label {
-                        Text(state.title)
-                    } icon: {
-                        if state.kind == .sleep {
-                            Image("WidgetSleepArt")
-                                .renderingMode(.original)
-                                .resizable()
-                                .scaledToFit()
-                                .frame(width: sleepArtworkSize, height: sleepArtworkSize)
-                                .accessibilityHidden(true)
-                        } else {
-                            Image(systemName: state.appearance.symbol)
-                        }
-                    }
-                    .font(.headline)
-                    .lineLimit(1)
-                    Text(state.babyName)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-                Spacer(minLength: 4)
-                if isLuminanceReduced, state.end == nil {
-                    Text(state.start, style: .relative)
-                        .font(.subheadline.weight(.semibold))
-                        .lineLimit(1)
-                } else {
-                    CareActivityTimer(start: state.start, end: state.end, alignment: .trailing)
-                        .font(.subheadline.weight(.semibold))
-                }
-            }
-            .padding(.horizontal, 12)
-            .privacySensitive()
+            CareActivitySmallCard(attributes: attributes, state: state)
         } else {
             let isFeeding = state.kind == .breast
             CareActivityLockScreen(attributes: attributes, state: state)

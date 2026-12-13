@@ -46,7 +46,6 @@ public enum MalyshWatchWidgetsAsset: Sendable {
   public static let widgetDiaperArt = MalyshWatchWidgetsImages(name: "WidgetDiaperArt")
   public static let widgetFeedingArt = MalyshWatchWidgetsImages(name: "WidgetFeedingArt")
   public static let widgetSleepArt = MalyshWatchWidgetsImages(name: "WidgetSleepArt")
-  public static let widgetStoolArt = MalyshWatchWidgetsImages(name: "WidgetStoolArt")
 }
 
 // MARK: - Implementation Details

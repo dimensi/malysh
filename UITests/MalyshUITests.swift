@@ -251,7 +251,8 @@ final class MalyshUITests: XCTestCase {
         XCTAssertTrue(finishBreast.waitUntilExists(timeout: 5))
         reveal(finishBreast, in: app)
         finishBreast.tap()
-        XCTAssertTrue(app.staticTexts["Последнее кормление"].waitUntilExists(timeout: 5))
+        let lastFeed = app.descendants(matching: .any).matching(identifier: "today.feeding.last").firstMatch
+        XCTAssertTrue(lastFeed.waitUntilExists(timeout: 5))
 
         // U: manual breast entry edits whole minutes directly: fields prefill 10/0,
         // the typed value saves without touching the date picker.
@@ -275,6 +276,8 @@ final class MalyshUITests: XCTestCase {
 
         tap(app, id: "action.sleep")
         XCTAssertTrue(button(app, prefix: "timer.finish.").waitUntilExists(timeout: 5))
+        // U: starting sleep must not hide elapsed feeding time with the interval off.
+        XCTAssertTrue(lastFeed.exists)
         XCTAssertFalse(app.buttons["action.sleep"].isEnabled)
         app.terminate()
         app.launchArguments = ["--ui-testing"]
@@ -296,8 +299,7 @@ final class MalyshUITests: XCTestCase {
         let savedSleep = app.descendants(matching: .any).matching(identifier: "today.sleep.saved").firstMatch
         XCTAssertTrue(savedSleep.waitUntilExists(timeout: 3))
         XCTAssertTrue(app.staticTexts["После пробуждения"].waitUntilExists(timeout: 5))
-        let lastFeed = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Последнее кормление "))
-        XCTAssertTrue(lastFeed.firstMatch.exists)
+        XCTAssertTrue(lastFeed.exists)
         capture(app, name: "Сегодня после завершения сна")
         openTab(app, "История")
         XCTAssertTrue(sleepRow.waitUntilExists(timeout: 5))
@@ -466,25 +468,18 @@ final class MalyshUITests: XCTestCase {
         let app = launch(appearance: fixture)
         tap(app, id: "settings.open")
 
-        let toggle = app.switches["feeding-reminder.enabled"]
-        revealReminderRow(toggle, in: app)
-        XCTAssertTrue(toggle.waitUntilExists(timeout: 5))
-        XCTAssertEqual(toggle.value as? String, "0")
-        let control = toggle.switches.firstMatch
+        // FR: a separately enabled interval can be edited and survives relaunch without enabling notifications.
+        let showsInterval = app.switches["feeding-reminder.shows-interval"]
+        revealReminderRow(showsInterval, in: app)
+        XCTAssertTrue(showsInterval.waitUntilExists(timeout: 5))
+        XCTAssertEqual(showsInterval.value as? String, "0")
+        let control = showsInterval.switches.firstMatch
         if control.exists {
             control.tap()
         } else {
-            toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
+            showsInterval.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
         }
-        XCTAssertEqual(toggle.value as? String, "1")
-        let status = app.staticTexts["feeding-reminder.status"]
-        revealReminderRow(status, in: app)
-        XCTAssertTrue(status.waitUntilExists(timeout: 5))
-        let firstFeeding = XCTNSPredicateExpectation(
-            predicate: NSPredicate(format: "label == %@", "Напоминание появится после первого кормления."),
-            object: status
-        )
-        XCTAssertEqual(XCTWaiter.wait(for: [firstFeeding], timeout: 5), .completed)
+        XCTAssertEqual(showsInterval.value as? String, "1")
 
         let interval = app.descendants(matching: .any).matching(identifier: "feeding-reminder.interval").firstMatch
         XCTAssertTrue(interval.waitUntilExists(timeout: 5))
@@ -534,10 +529,13 @@ final class MalyshUITests: XCTestCase {
         let savedBottle = button(restored, prefix: "event.")
         XCTAssertTrue(savedBottle.waitUntilExists(timeout: 5))
         XCTAssertTrue(savedBottle.label.contains("30 мл"))
+        let countdown = restored.descendants(matching: .any).matching(identifier: "today.feeding.countdown").firstMatch
+        if !countdown.exists {
+            restored.swipeDown()
+        }
+        XCTAssertTrue(countdown.waitUntilExists(timeout: 5))
         tap(restored, id: "settings.open")
-        revealReminderRow(toggle, in: restored)
 
-        XCTAssertEqual(toggle.value as? String, "1")
         revealReminderRow(interval, in: restored)
         XCTAssertTrue(interval.waitUntilExists(timeout: 5))
         XCTAssertEqual(interval.value as? String, "2 часа 45 минут")
@@ -559,6 +557,16 @@ final class MalyshUITests: XCTestCase {
         preset.tap()
         XCTAssertEqual(interval.value as? String, "4 часа")
         XCTAssertFalse(minutes.exists)
+        let toggle = restored.switches["feeding-reminder.enabled"]
+        revealReminderRow(toggle, in: restored)
+        XCTAssertEqual(toggle.value as? String, "0")
+        let notificationControl = toggle.switches.firstMatch
+        if notificationControl.exists {
+            notificationControl.tap()
+        } else {
+            toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
+        }
+        let status = restored.staticTexts["feeding-reminder.status"]
         revealReminderRow(status, in: restored)
         let scheduled = XCTNSPredicateExpectation(
             predicate: NSPredicate(format: "label BEGINSWITH %@", "Следующее напоминание"),
@@ -601,6 +609,10 @@ final class MalyshUITests: XCTestCase {
         tap(app, id: "editor.save")
 
         openTab(app, "Сегодня")
+        tap(app, id: "action.sleep")
+        let finishSleep = button(app, prefix: "timer.finish.")
+        XCTAssertTrue(finishSleep.waitUntilExists(timeout: 5))
+        let sleepTimerID = finishSleep.identifier
         let reminder = app.buttons["today.reminder.feed"]
         XCTAssertTrue(reminder.waitUntilExists(timeout: 5))
         reveal(reminder, in: app)
@@ -608,6 +620,7 @@ final class MalyshUITests: XCTestCase {
         reminder.tap()
         tap(app, id: "feed.left", label: "Левая грудь")
         XCTAssertTrue(button(app, prefix: "timer.switch.").waitUntilExists(timeout: 5))
+        XCTAssertTrue(app.buttons[sleepTimerID].exists)
         XCTAssertFalse(reminder.exists)
     }
 
