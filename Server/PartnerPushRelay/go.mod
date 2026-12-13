@@ -2,11 +2,13 @@ module github.com/dimensi/malysh/partner-push-relay
 
 go 1.23.0
 
-require github.com/ydb-platform/ydb-go-sdk/v3 v3.115.0
+require (
+	github.com/google/uuid v1.6.0
+	github.com/ydb-platform/ydb-go-sdk/v3 v3.115.0
+)
 
 require (
 	github.com/golang-jwt/jwt/v4 v4.5.2 // indirect
-	github.com/google/uuid v1.6.0 // indirect
 	github.com/jonboulle/clockwork v0.5.0 // indirect
 	github.com/ydb-platform/ydb-go-genproto v0.0.0-20241112172322-ea1f63298f77 // indirect
 	golang.org/x/net v0.43.0 // indirect

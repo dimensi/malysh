@@ -12,6 +12,8 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
             contentHandler(request.content)
             return
         }
+        let acknowledgement = payload.acknowledgement(.nse)
+        let scope = acknowledgement.flatMap { _ in PartnerPushAckQueue.shared.scope() }
         // The event may still be unimported: cache the pushed state in the app group
         // so the app can show it before CloudKit writes the row.
         var pendingAccepted = false
@@ -34,6 +36,9 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
         }
         let content = redactedContent(request.content)
         lock.withLock { pending = { contentHandler(content) } }
+        if let acknowledgement, let scope {
+            PartnerPushAckQueue.shared.enqueue(acknowledgement, in: scope)
+        }
         PartnerPushDelivery.record(PartnerPushDelivery.identifier(eventID: payload.eventID,
                                                                   transition: payload.transition))
         { [self] in

@@ -56,7 +56,7 @@ final class CareActivityCoordinatorTests: XCTestCase {
         func updatePartnerName(id: String, name: String) async {
             activities = activities.map {
                 guard $0.id == id else { return $0 }
-                var content = $0.content
+                var content = $0.content.withoutRelayDelivery
                 content.babyName = name
                 return .init(id: id, attributes: $0.attributes, content: content, status: $0.status)
             }
@@ -150,6 +150,16 @@ final class CareActivityCoordinatorTests: XCTestCase {
         XCTAssertEqual(kept.content.babyName, newName)
         XCTAssertNotEqual(kept.content.babyName, "Общий дневник")
         XCTAssertEqual(backend.requests, 0)
+
+        // A later relay push can carry identical display values with a new
+        // attempt ID. Reconcile must not replace that content with a local update.
+        var delivered = kept.content
+        delivered.relayDeliveryID = UUID().uuidString.lowercased()
+        delivered.relayTransition = "updated"
+        backend.activities = [.init(id: kept.id, attributes: kept.attributes, content: delivered, status: .active)]
+        coordinator.reconcile(events: [event], babies: [decoy, baby], allowStart: true)
+        await coordinator.flush()
+        XCTAssertEqual(backend.activities.first?.content, delivered)
 
         coordinator.refreshPartnerDiaryNames(.init(names: [decoy.id.uuidString: decoy.name]))
         await coordinator.flush()

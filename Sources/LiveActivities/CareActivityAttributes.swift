@@ -19,6 +19,15 @@ struct CareActivityAttributes: ActivityAttributes, Sendable {
         var leftSeconds: Double?
         var rightSeconds: Double?
         var sideStartedAt: Date?
+        var relayDeliveryID: String?
+        var relayTransition: String?
+
+        var withoutRelayDelivery: Self {
+            var content = self
+            content.relayDeliveryID = nil
+            content.relayTransition = nil
+            return content
+        }
     }
 
     let eventID: UUID

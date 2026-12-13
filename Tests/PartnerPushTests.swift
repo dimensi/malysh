@@ -5,6 +5,106 @@ import XCTest
 
 @MainActor
 final class PartnerPushTests: XCTestCase {
+    func testAckQueuePersistsFirstObservationAndIsolatesRetryByDiaryAndInstallation() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let queue = PartnerPushAckQueue(directory: directory)
+        let writer = PartnerPushAckQueue(directory: directory)
+        let scope = try XCTUnwrap(queue.bind(key: "first installation"))
+        let firstDiary = UUID()
+        let secondDiary = UUID()
+        let eventID = UUID()
+        let deliveryID = UUID()
+        let original = try XCTUnwrap(PartnerPushAck(eventID: eventID, diaryID: firstDiary, stage: .nse,
+                                                    transition: .created, observedAt: Date().addingTimeInterval(-10),
+                                                    deliveryID: deliveryID))
+        let replay = try XCTUnwrap(PartnerPushAck(eventID: eventID, diaryID: firstDiary, stage: .nse,
+                                                  transition: .created, deliveryID: deliveryID))
+        writer.enqueue(original, in: scope)
+        queue.enqueue(replay, in: scope)
+        for index in 0 ..< 17 {
+            let ack = try XCTUnwrap(PartnerPushAck(eventID: UUID(), diaryID: index < 16 ? firstDiary : secondDiary,
+                                                   stage: .nse, transition: .created, deliveryID: UUID()))
+            writer.enqueue(ack, in: scope)
+        }
+        let reopened = PartnerPushAckQueue(directory: directory)
+        let entries = reopened.pending(in: scope)
+        XCTAssertEqual(entries.count, 18)
+        XCTAssertEqual(entries.first?.1.ack, original)
+        XCTAssertEqual(try directory.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup, true)
+
+        var sizes: [Int] = []
+        await PartnerPushAcknowledgements.sendBatches(entries, queue: reopened) { batch in
+            XCTAssertEqual(Set(batch.map(\.diaryID)).count, 1)
+            sizes.append(batch.count)
+            if batch.first?.diaryID == secondDiary.uuidString.lowercased() {
+                throw PartnerPushError.rejected(503)
+            }
+        }
+        XCTAssertEqual(sizes.sorted(), [1, 1, 16])
+        writer.enqueue(replay, in: scope)
+        let retry = queue.pending(in: scope)
+        XCTAssertEqual(retry.map(\.1.ack.diaryID), [secondDiary.uuidString.lowercased()])
+        let replacement = try XCTUnwrap(queue.bind(key: "new environment"))
+        queue.enqueue(replay, in: replacement)
+        XCTAssertTrue(queue.pending(in: replacement).isEmpty)
+        XCTAssertNotEqual(queue.bind(key: scope.key)?.generation, scope.generation)
+
+        await PartnerPushAcknowledgements.sendBatches(retry, queue: queue) { _ in
+            throw PartnerPushError.rejected(404)
+        }
+        XCTAssertTrue(reopened.pending(in: scope).isEmpty)
+        _ = queue.pending(in: replacement, now: Date().addingTimeInterval(86400))
+        XCTAssertFalse(try FileManager.default.contentsOfDirectory(atPath: directory.path)
+            .contains { $0.hasSuffix(".ack") })
+    }
+
+    func testAckPOSTUsesInstallationAuthorizationAndSafeMetadataOnly() throws {
+        let diaryID = UUID()
+        let eventID = UUID()
+        let deliveryID = UUID()
+        var info = [
+            "partnerEventID": eventID.uuidString, "partnerDiaryID": diaryID.uuidString,
+            "partnerTransition": "ended", "partnerEventKind": "sleep", "title": "private",
+        ]
+        XCTAssertNil(PartnerPushDelivery.payload(info)?.acknowledgement(.appForeground))
+        info["partnerDeliveryID"] = deliveryID.uuidString
+        let date = Date()
+        let alert = try XCTUnwrap(PartnerPushDelivery.payload(info)?.acknowledgement(.appForeground, at: date))
+        let ended = try XCTUnwrap(PartnerPushAck(eventID: eventID, diaryID: diaryID, stage: .activityEnded,
+                                                 transition: .ended, observedAt: date, activityID: "system-activity"))
+        let version = try XCTUnwrap(PartnerPushTransport.appVersion)
+        for invalid in ["", "1.", "1.2.3.4", "1.2 beta", "１.2", "12345678901"] {
+            XCTAssertNil(PartnerPushTransport.safeVersion(invalid))
+        }
+        let endpoint = try XCTUnwrap(URL(string: "https://relay.example"))
+        let transport = PartnerPushTransport(configuration: .init(endpoint: endpoint, environment: "sandbox"),
+                                             container: CKContainer.default())
+        let identity = PartnerPushIdentity(account: "private-account", id: UUID().uuidString.lowercased(),
+                                           secret: "installation-secret")
+        let acks = try JSONSerialization.jsonObject(with: JSONEncoder().encode([alert, ended]))
+        let request = try transport.postRequest(
+            "/v1/acks",
+            identity: identity,
+            body: ["appVersion": version, "acks": acks]
+        )
+        XCTAssertEqual(request.httpMethod, "POST")
+        XCTAssertEqual(request.url?.query(), "route=/v1/acks")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "X-Malysh-Authorization"), "Bearer installation-secret")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "X-Malysh-App-Version"), version)
+
+        let body = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(request.httpBody)) as? [String: Any])
+        XCTAssertEqual(Set(body.keys), ["appVersion", "acks", "environment", "installationID"])
+        let rows = try XCTUnwrap(body["acks"] as? [[String: Any]])
+        XCTAssertEqual(rows[0]["observedAt"] as? Int64, PartnerPushAck.milliseconds(date))
+        XCTAssertEqual(rows[0]["eventID"] as? String, eventID.uuidString.lowercased())
+        XCTAssertEqual(rows[0]["diaryID"] as? String, diaryID.uuidString.lowercased())
+        XCTAssertEqual(rows[0]["deliveryID"] as? String, deliveryID.uuidString.lowercased())
+        XCTAssertNil(rows[0]["activityID"])
+        XCTAssertEqual(rows[1]["stage"] as? String, "activity_ended")
+        XCTAssertNil(rows[1]["deliveryID"])
+    }
+
     func testOutboxPersistsOneMutationIdentityWithoutSavingDiaryContent() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }

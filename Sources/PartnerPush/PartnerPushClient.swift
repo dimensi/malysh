@@ -16,6 +16,8 @@ final class PartnerPushClient {
     private var dismissActivity: ((String) -> Void)?
     private var observations: [String: Task<Void, Never>] = [:]
     private var stateObservations: [String: Task<Void, Never>] = [:]
+    private var contentObservations: [String: Task<Void, Never>] = [:]
+    private var observedActivities: [String: Activity<CareActivityAttributes>] = [:]
     private var startObservers: [Task<Void, Never>] = []
     private var reportedTokens: [String: ReportedToken] = [:]
     private var allowedDiaries: Set<UUID>?
@@ -55,6 +57,9 @@ final class PartnerPushClient {
                 for await activity in Activity<CareActivityAttributes>.activityUpdates {
                     observe(activity)
                     activityChanged()
+                    if activity.attributes.partnerPush == true, activity.content.state.relayDeliveryID == nil {
+                        PartnerPushAcknowledgements.submit()
+                    }
                 }
             },
             Task {
@@ -118,11 +123,16 @@ final class PartnerPushClient {
     }
 
     func accountDidChange() {
+        Task {
+            await PartnerPushAcknowledgements.shared?.accountDidChange()
+            PartnerPushAcknowledgements.submit()
+        }
         cachedMemberships.removeAll()
         snapshot?.memberships.removeAll()
         removePendingFallbacks(excluding: [])
         for activity in Activity<CareActivityAttributes>.activities where activity.attributes.partnerPush == true {
-            dismiss(activity)
+            stopObserving(activity)
+            dismissActivity?(activity.id)
         }
         publish()
         accessDidChange()
@@ -236,8 +246,36 @@ final class PartnerPushClient {
     private func observe(_ activity: Activity<CareActivityAttributes>) {
         guard activity.attributes.partnerPush == true else { return }
         let state = activity.activityState
-        guard state != .dismissed, state != .ended, observations[activity.id] == nil else { return }
+        guard stateObservations[activity.id] == nil else { return }
+        recordAcknowledgements(for: activity, content: activity.content.state, state: state)
+        guard state != .dismissed else { return }
+        observedActivities[activity.id] = activity
 
+        if state != .ended {
+            observeToken(for: activity)
+        }
+        contentObservations[activity.id] = Task {
+            for await content in activity.contentUpdates {
+                guard !Task.isCancelled else { return }
+                recordAcknowledgements(for: activity, content: content.state)
+            }
+        }
+        stateObservations[activity.id] = Task {
+            for await state in activity.activityStateUpdates {
+                guard !Task.isCancelled else { return }
+                activityStateChanged(state, for: activity)
+                if state == .dismissed {
+                    return
+                }
+            }
+            if !Task.isCancelled {
+                recordAcknowledgements(for: activity, content: activity.content.state, state: activity.activityState)
+                stopObserving(activity)
+            }
+        }
+    }
+
+    private func observeToken(for activity: Activity<CareActivityAttributes>) {
         if let token = activity.pushToken {
             report(activity, token: Self.hex(token))
         }
@@ -246,21 +284,74 @@ final class PartnerPushClient {
                 report(activity, token: Self.hex(token))
             }
         }
-        stateObservations[activity.id] = Task {
-            for await state in activity.activityStateUpdates {
-                if state == .ended || state == .dismissed {
-                    stopObserving(activity)
-                    activityChanged?()
-                    return
-                }
-                if state == .stale {
-                    activityChanged?()
-                }
+    }
+
+    private func activityStateChanged(_ state: ActivityState, for activity: Activity<CareActivityAttributes>) {
+        recordAcknowledgements(for: activity, content: activity.content.state, state: state)
+        switch state {
+        case .dismissed:
+            stopObserving(activity)
+            activityChanged?()
+        case .ended:
+            observations.removeValue(forKey: activity.id)?.cancel()
+            report(activity, token: "")
+            activityChanged?()
+        case .stale:
+            activityChanged?()
+        default:
+            break
+        }
+    }
+
+    func refreshActivityAcknowledgements() {
+        let activities = Activity<CareActivityAttributes>.activities
+        let liveIDs = Set(activities.map(\.id))
+        for activity in observedActivities.values where !liveIDs.contains(activity.id) {
+            recordAcknowledgements(for: activity, content: activity.content.state, state: activity.activityState)
+            stopObserving(activity)
+        }
+        for activity in activities where activity.attributes.partnerPush == true {
+            if observedActivities[activity.id] != nil {
+                recordAcknowledgements(for: activity, content: activity.content.state, state: activity.activityState)
+            } else {
+                observe(activity)
             }
         }
     }
 
+    private func recordAcknowledgements(for activity: Activity<CareActivityAttributes>,
+                                        content: CareActivityAttributes.ContentState, state: ActivityState? = nil)
+    {
+        let attributes = activity.attributes
+        let date = Date()
+        var acks: [PartnerPushAck] = []
+        if let delivery = content.relayDeliveryID.flatMap(UUID.init(uuidString:)),
+           let transition = content.relayTransition.flatMap(PartnerPushAck.Transition.init(rawValue:)),
+           let ack = PartnerPushAck(eventID: attributes.eventID, diaryID: attributes.babyID,
+                                    stage: .activityContent, transition: transition, observedAt: date,
+                                    deliveryID: delivery, activityID: activity.id)
+        {
+            acks.append(ack)
+        }
+        let terminal: (PartnerPushAck.Stage, PartnerPushAck.Transition)? = switch state {
+        case .ended: (.activityEnded, .ended)
+        case .dismissed: (.activityDismissed, .ended)
+        case .stale: (.activityStale, .updated)
+        default: nil
+        }
+        if let (stage, transition) = terminal,
+           let ack = PartnerPushAck(eventID: attributes.eventID, diaryID: attributes.babyID,
+                                    stage: stage, transition: transition, observedAt: date, activityID: activity.id)
+        {
+            acks.append(ack)
+        }
+        if !acks.isEmpty {
+            PartnerPushAcknowledgements.submit(acks)
+        }
+    }
+
     private func dismiss(_ activity: Activity<CareActivityAttributes>) {
+        recordAcknowledgements(for: activity, content: activity.content.state, state: activity.activityState)
         stopObserving(activity)
         dismissActivity?(activity.id)
     }
@@ -268,6 +359,8 @@ final class PartnerPushClient {
     private func stopObserving(_ activity: Activity<CareActivityAttributes>) {
         observations.removeValue(forKey: activity.id)?.cancel()
         stateObservations.removeValue(forKey: activity.id)?.cancel()
+        contentObservations.removeValue(forKey: activity.id)?.cancel()
+        observedActivities.removeValue(forKey: activity.id)
         report(activity, token: "")
     }
 

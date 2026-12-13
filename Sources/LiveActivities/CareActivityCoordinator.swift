@@ -273,6 +273,7 @@ final class CareActivityCoordinator: CareActivityCoordinating {
               instance.content.end == nil, canApply(target, to: instance)
         else { return false }
         return instance.status == .stale || displayContent(target, for: instance) != instance.content
+            .withoutRelayDelivery
     }
 
     private func shouldStart(_ eventID: UUID, active: Set<UUID>, attempted: Set<UUID>) -> Bool {
@@ -561,7 +562,7 @@ final class SystemCareActivityBackend: CareActivityBackend {
         guard let activity = observedActivities[id] else { return }
         // Read ActivityKit's current content, not the possibly older imported event.
         let current = activity.content
-        var state = current.state
+        var state = current.state.withoutRelayDelivery
         state.babyName = name
         await activity.update(ActivityContent(state: state, staleDate: current.staleDate,
                                               relevanceScore: current.relevanceScore))

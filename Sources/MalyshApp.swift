@@ -35,6 +35,8 @@ struct MalyshApp: App {
                 .onChange(of: scenePhase) { _, phase in
                     if phase == .active {
                         delegate.clearWatchFallbackHints()
+                        PartnerPushClient.shared?.refreshActivityAcknowledgements()
+                        PartnerPushAcknowledgements.submit(scanFallbacks: true)
                         Task {
                             // The pending cache may have been written while the scene
                             // was inactive; the overlay must land before outputs are
@@ -95,6 +97,8 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         if !arguments.contains("--ui-testing"), !arguments.contains("--initialize-cloudkit-schema") {
             let runtime = CareActivityRuntime.shared
             Task { await PartnerPushIdentity.revokeIfRelayDisabled() }
+            Task.detached(priority: .utility) { PartnerPushAcknowledgements.cleanUpIfRelayDisabled() }
+            PartnerPushAcknowledgements.submit(scanFallbacks: true)
             PartnerPushClient.shared?.startObserving(
                 activityChanged: { [weak runtime] in
                     // A relay-started card can wake the app before the diary is
@@ -133,14 +137,23 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
     /// for the card (it started while the app was not running). Applying the
     /// pushed state lets the output coordinator end the card without user action.
     func application(
-        _: UIApplication,
+        _ application: UIApplication,
         didReceiveRemoteNotification userInfo: [AnyHashable: Any],
         fetchCompletionHandler completionHandler: @escaping (UIBackgroundFetchResult) -> Void
     ) {
         guard let payload = PartnerPushDelivery.payload(userInfo) else {
+            PartnerPushAcknowledgements.submit()
             completionHandler(.noData)
             return
         }
+        let stage: PartnerPushAck.Stage? = switch application.applicationState {
+        case .active: .appForeground
+        case .background: .appBackground
+        case .inactive: nil
+        @unknown default: nil
+        }
+        let acknowledgement = stage.flatMap { payload.acknowledgement($0) }
+        PartnerPushAcknowledgements.submit(acknowledgement.map { [$0] } ?? [])
         // The service extension may not have run yet: cache the pushed revision
         // here as well so the overlay is not empty when the store becomes ready.
         if let pending = PartnerPendingEvent.fromPush(userInfo) {
@@ -193,10 +206,12 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
     ) {
         let request = notification.request
         if let payload = PartnerPushDelivery.payload(request.content.userInfo) {
+            let acknowledgement = payload.acknowledgement(.appForeground)
             let identifier = PartnerPushDelivery.identifier(eventID: payload.eventID, transition: payload.transition)
             PartnerPushDelivery.record(identifier)
             let kind = payload.kind.flatMap(EventKind.init(rawValue:))
             Task { @MainActor in
+                PartnerPushAcknowledgements.submit(acknowledgement.map { [$0] } ?? [])
                 let notifier = CareActivityRuntime.shared.store.partnerEventNotifier
                 let duplicate = await PartnerPushDelivery.alreadyPresentedLocally(identifier)
                 let allowsKind = kind.map { notifier.kinds.contains($0) } ?? true
@@ -232,10 +247,17 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         let payload = Self.reminderPayload(response.notification.request)
         let partnerRoute = PartnerEventNotification.route(from: response.notification.request)
         let action = response.actionIdentifier
+        let fallback = PartnerEventNotification.fallback(
+            from: response.notification.request,
+            at: response.notification.date
+        )
         Task { @MainActor in
             // iOS can update scene restoration as part of this completion.
             defer { completionHandler() }
             if let partnerRoute, action == UNNotificationDefaultActionIdentifier {
+                if let fallback {
+                    PartnerPushAcknowledgements.submit(fallback.acks, fallbackGeneration: fallback.generation)
+                }
                 // The route needs the pending overlay before it can open the event.
                 await CareActivityRuntime.shared.store.refreshPendingPartnerEvents()
                 await CareActivityRuntime.shared.openPartnerEvent(partnerRoute)

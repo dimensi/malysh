@@ -492,6 +492,19 @@ struct PartnerPushTransport {
         return URLSession(configuration: configuration, delegate: PartnerPushRedirectPolicy(), delegateQueue: nil)
     }()
 
+    static let appVersion = safeVersion(Bundle.main
+        .object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String)
+
+    static func safeVersion(_ value: String?) -> String? {
+        guard let value else { return nil }
+        let components = value.split(separator: ".", omittingEmptySubsequences: false)
+        guard (1 ... 3).contains(components.count),
+              components
+                  .allSatisfy({ (1 ... 10).contains($0.utf8.count) && $0.utf8.allSatisfy { (48 ... 57).contains($0) } })
+        else { return nil }
+        return value
+    }
+
     func apiToken() async throws -> String {
         let (data, response) = try await Self.session.data(from: configuration.url(for: "/v1/config"))
         guard (response as? HTTPURLResponse)?.statusCode == 200,
@@ -511,6 +524,15 @@ struct PartnerPushTransport {
     }
 
     func send(_ route: String, identity: PartnerPushIdentity, body requestBody: [String: Any]) async throws {
+        let request = try postRequest(route, identity: identity, body: requestBody)
+        let (_, response) = try await Self.session.data(for: request)
+        guard let status = (response as? HTTPURLResponse)?.statusCode else { throw PartnerPushError.unavailable }
+        guard status == 204 else { throw PartnerPushError.rejected(status) }
+    }
+
+    func postRequest(_ route: String, identity: PartnerPushIdentity,
+                     body requestBody: [String: Any]) throws -> URLRequest
+    {
         var body = requestBody
         body["environment"] = configuration.environment
         body["installationID"] = identity.id
@@ -518,10 +540,9 @@ struct PartnerPushTransport {
         request.httpMethod = "POST"
         request.setValue("Bearer \(identity.secret)", forHTTPHeaderField: "X-Malysh-Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue(Self.appVersion, forHTTPHeaderField: "X-Malysh-App-Version")
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
-        let (_, response) = try await Self.session.data(for: request)
-        guard let status = (response as? HTTPURLResponse)?.statusCode else { throw PartnerPushError.unavailable }
-        guard status == 204 else { throw PartnerPushError.rejected(status) }
+        return request
     }
 
     func send(

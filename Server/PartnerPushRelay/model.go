@@ -360,6 +360,7 @@ type registration struct {
 	ShowDetails        bool
 	SuppressActivities bool
 	Inactive           bool
+	AppVersion         string `json:",omitempty"`
 }
 
 func (d registration) accepts(kind string) bool { return slices.Contains(d.Kinds, kind) }

@@ -17,21 +17,24 @@ type relay struct {
 	ck    shareVerifier
 	// identity resolves a caller's user record name through CloudKit's public
 	// database; used to authenticate roster owners and roster members.
-	identity func(context.Context, string, string) (string, error)
-	apns     pushSender
-	config   map[string]string
-	now      func() time.Time
+	identity    func(context.Context, string, string) (string, error)
+	apns        pushSender
+	config      map[string]string
+	now         func() time.Time
+	deliveryLog deliveryWriter
 }
 
 type credentials struct {
-	hash    string
-	source  string
-	started time.Time
+	hash       string
+	source     string
+	started    time.Time
+	appVersion string
 }
 
 const anonymousOperationLimit = 120
 
-func (r *relay) authorize(ctx context.Context, input installationRequest, auth credentials, registering bool) error {
+func (r *relay) authorize(ctx context.Context, input installationRequest, auth credentials, registering bool) (err error) {
+	defer func() { r.observeAuth(ctx, "installation", err) }()
 	now := r.now()
 	return r.store.transact(ctx, func(tx rows) error {
 		var install installation
@@ -61,15 +64,28 @@ func chargeAnonymous(tx rows, now time.Time, operation, source string) error {
 }
 
 func charge(tx rows, now time.Time, bucket string, limit int) error {
-	key := "rate/" + digest(bucket, now.Format("200601021504"))
+	return chargeUnits(tx, now, bucket, limit, 1)
+}
+
+func chargeUnits(tx rows, now time.Time, bucket string, limit, units int) error {
+	return chargeWindow(tx, now, bucket, time.Minute, limit, units)
+}
+
+func chargeWindow(tx rows, now time.Time, bucket string, window time.Duration, limit, units int) error {
+	format := "200601021504"
+	if window == time.Second {
+		format = "20060102150405"
+	}
+	start := now.Truncate(window)
+	key := "rate/" + digest(bucket, start.Format(format))
 	var count int
 	if _, err := tx.load(key, now, &count); err != nil {
 		return err
 	}
-	if count >= limit {
+	if count+units > limit {
 		return errThrottled
 	}
-	return tx.save(key, now.Truncate(time.Minute).Add(2*time.Minute), count+1)
+	return tx.save(key, start.Add(2*window), count+units)
 }
 
 // A short-lived, secret-scoped fence also works before an installation exists.
@@ -259,19 +275,27 @@ func (r *relay) register(ctx context.Context, req devicesRequest, auth credentia
 		var stored storedRoster
 		stored, err = r.storeRoster(ctx, req)
 		if err != nil {
+			r.observeAuth(ctx, "membership", err)
 			return err
 		}
 		// storeRoster confirmed the caller is the diary owner.
 		access, err = stored.access(req.Environment, req.Diary.OwnerRecordName, req.Diary)
+		r.observeAuth(ctx, "membership", err)
 		if err != nil {
 			return err
 		}
-	} else if access, err = r.membership(ctx, req.signedRequest); err != nil {
-		return err
+	} else {
+		access, err = r.membership(ctx, req.signedRequest)
+		r.observeAuth(ctx, "membership", err)
+		if err != nil {
+			return err
+		}
 	}
 	now := r.now()
 	expiry := now.Add(deviceTTL)
+	registered := false
 	err = r.store.transact(ctx, func(tx rows) error {
+		registered = false
 		var install installation
 		ok, err := tx.load(req.key(), now, &install)
 		if err != nil {
@@ -340,6 +364,9 @@ func (r *relay) register(ctx context.Context, req devicesRequest, auth credentia
 			member = previous
 		}
 		member.Inactive = false
+		if r.deliveryLog != nil && auth.appVersion != "" {
+			member.AppVersion = auth.appVersion
+		}
 
 		members := make(map[string]time.Time)
 		if _, err := tx.load(familyKey(access.Family), now, &members); err != nil {
@@ -364,10 +391,20 @@ func (r *relay) register(ctx context.Context, req devicesRequest, auth credentia
 		if err := tx.save(key, expiry, member); err != nil {
 			return err
 		}
+		registered = true
 		return tx.save(req.key(), expiry, install)
 	})
 	if err != nil {
+		r.observeResult(ctx, "registered", err)
 		return err
+	}
+	verifyObservation(ctx)
+	if b := observation(ctx); b != nil {
+		if registered {
+			b.requestStage("registered", "ok", "", r.now())
+		} else {
+			b.requestStage("registered", "ignored", "stale_revision", r.now())
+		}
 	}
 	return r.cleanupFamily(ctx, req.Environment, access, req.InstallationID)
 }
@@ -437,7 +474,8 @@ func (r *relay) unregister(ctx context.Context, req unregisterRequest, auth cred
 		if req.DiaryID != "" && req.DiaryID != diary {
 			continue
 		}
-		if err := r.cleanupDevice(ctx, req.Environment, shareAccess{Family: family}, req.InstallationID); err != nil {
+		verifyObservation(ctx)
+		if err := r.cleanupDevice(ctx, req.Environment, shareAccess{Family: family}, req.InstallationID, diary); err != nil {
 			failures = errors.Join(failures, err)
 			continue
 		}
@@ -523,23 +561,32 @@ func (r *relay) event(ctx context.Context, req eventRequest, auth credentials) e
 		return err
 	}
 	access, err := r.membership(ctx, req.signedRequest)
+	if err == nil && !access.CanWrite {
+		err = errForbidden
+	}
+	r.observeAuth(ctx, "membership", err)
 	if err != nil {
 		return err
-	}
-	if !access.CanWrite {
-		return errForbidden
 	}
 	event := req.eventInput
 	now := r.now()
 	// Ignore requests already older than the server's state retention window.
 	if now.Sub(time.UnixMilli(event.OccurredAt)) > eventTTL {
+		if b := observation(ctx); b != nil {
+			b.requestStage("skip", "skipped", "expired_event", now)
+		}
 		return nil
 	}
 	var members map[string]time.Time
+	var registrationErr error
+	var registered bool
 	err = r.store.transact(ctx, func(tx rows) error {
-		if err := checkRegistration(tx, req.signedRequest, access, auth, now); err != nil {
-			return err
+		registered = false
+		registrationErr = checkRegistration(tx, req.signedRequest, access, auth, now)
+		if registrationErr != nil {
+			return registrationErr
 		}
+		registered = true
 		if err := applyEvent(tx, access, event, now); err != nil {
 			return err
 		}
@@ -547,19 +594,29 @@ func (r *relay) event(ctx context.Context, req eventRequest, auth credentials) e
 		_, err := tx.load(familyKey(access.Family), now, &members)
 		return err
 	})
+	if registered {
+		verifyObservation(ctx)
+		r.observeResult(ctx, "registered", nil)
+	}
 	if err != nil {
+		if registrationErr != nil {
+			r.observeResult(ctx, "registered", registrationErr)
+		} else {
+			r.observeResult(ctx, "event", err)
+		}
 		return err
 	}
 	var group sync.WaitGroup
 	failures := make(chan error, len(members))
 	for id, expires := range members {
 		if !expires.After(now) {
+			r.observeRecipientSkip(ctx, id, "missing_registration")
 			continue
 		}
 		group.Add(1)
 		go func() {
 			defer group.Done()
-			if err := r.deliver(ctx, req.Environment, access, id, event.EventID, &event, false); err != nil {
+			if err := r.deliver(ctx, req.Environment, access, id, event.EventID, &event, false, ""); err != nil {
 				failures <- err
 			}
 		}()
@@ -613,16 +670,24 @@ func (r *relay) activity(ctx context.Context, req activitiesRequest, auth creden
 		return err
 	}
 	access, err := r.membership(ctx, req.signedRequest)
+	r.observeAuth(ctx, "membership", err)
 	if err != nil {
 		return err
 	}
 	now := r.now()
-	var deliver bool
+	var deliver, registered bool
+	var registrationErr error
+	var outcome, reason, transition, kind string
 	err = r.store.transact(ctx, func(tx rows) error {
 		deliver = false
-		if err := checkRegistration(tx, req.signedRequest, access, auth, now); err != nil {
-			return err
+		registered = false
+		outcome, reason, transition = "ignored", "unmatched_start", ""
+		kind = ""
+		registrationErr = checkRegistration(tx, req.signedRequest, access, auth, now)
+		if registrationErr != nil {
+			return registrationErr
 		}
+		registered = true
 		key := queueKey(access.Family, req.EventID, req.InstallationID)
 		var q deviceQueue
 		if _, err := tx.load(key, now, &q); err != nil {
@@ -634,21 +699,27 @@ func (r *relay) activity(ctx context.Context, req activitiesRequest, auth creden
 		}
 		var state eventState
 		found, err := tx.load(eventKey(access.Family, req.EventID), now, &state)
+		reason = "missing_event"
 		if err != nil || !found {
 			return err
 		}
+		transition = state.Current.Transition
+		kind = state.Current.Kind
 		if !state.Current.isTimer() {
+			reason = "kind"
 			return nil
 		}
 		token := strings.ToLower(req.PushToken)
 		fingerprint := digest(token)
 		if req.Revision < previous.ReportRevision {
+			reason = "stale_revision"
 			return nil
 		}
 		if req.Revision == previous.ReportRevision && fingerprint != previous.Fingerprint {
 			return errInvalid
 		}
 		if previous.Terminal {
+			reason = "already_terminal"
 			return nil
 		}
 		// A matching start can report its first token after privacy changed.
@@ -666,13 +737,34 @@ func (r *relay) activity(ctx context.Context, req activitiesRequest, auth creden
 		target.ReportRevision = req.Revision
 		q.Activities[req.ActivityID] = target
 		deliver = target.Token != ""
+		outcome, reason = "accepted", ""
+		if !deliver {
+			outcome = "terminal"
+		}
 		if err := indexActivity(tx, access.Family, req.InstallationID, req.EventID, q, now); err != nil {
 			return err
 		}
 		return tx.save(key, now.Add(queueTTL), q)
 	})
+	if registered {
+		verifyObservation(ctx)
+		if b := observation(ctx); b != nil {
+			b.base.transition = transition
+			b.base.kind = kind
+			r.observeResult(ctx, "registered", nil)
+		}
+	} else if registrationErr != nil {
+		r.observeResult(ctx, "registered", registrationErr)
+	}
+	if err == nil {
+		if b := observation(ctx); b != nil {
+			b.requestStage("activity_token", outcome, reason, r.now())
+		}
+	} else if registered {
+		r.observeResult(ctx, "activity_token", err)
+	}
 	if err != nil || !deliver {
 		return err
 	}
-	return r.deliver(ctx, req.Environment, access, req.InstallationID, req.EventID, nil, false)
+	return r.deliver(ctx, req.Environment, access, req.InstallationID, req.EventID, nil, false, "")
 }

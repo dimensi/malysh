@@ -13,6 +13,14 @@ if ! command -v go >/dev/null 2>&1; then
 fi
 
 env_vars=("YDB_CONNECTION_STRING=$YDB_CONNECTION_STRING")
+case "${PUSH_DELIVERY_OBSERVABILITY:-0}" in
+  0) ;;
+  1) env_vars+=("PUSH_DELIVERY_OBSERVABILITY=1") ;;
+  *)
+    echo "PUSH_DELIVERY_OBSERVABILITY must be 0 or 1" >&2
+    exit 1
+    ;;
+esac
 secret_refs=()
 expected=()
 for environment in PRODUCTION SANDBOX; do

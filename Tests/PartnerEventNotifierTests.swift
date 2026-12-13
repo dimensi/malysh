@@ -12,6 +12,34 @@ final class PartnerEventNotifierTests: XCTestCase {
     private let start = Date()
     private let origin = DiaryRecord.EventOrigin(creator: "record-owner", zoneOwner: "record-owner")
 
+    func testDeliveredRelayFallbackSummaryObservesItsOwnEventsOnly() throws {
+        let first = UUID()
+        let second = UUID()
+        let firstID = PartnerPushDelivery.identifier(eventID: first, transition: "created")
+        let secondID = PartnerPushDelivery.identifier(eventID: second, transition: "ended")
+        let generation = UUID()
+        let content = UNMutableNotificationContent()
+        content.userInfo = [
+            PartnerEventNotification.routeKey: WidgetRoute(.today, babyID: babyID).url.absoluteString,
+            PartnerEventNotification.fallbackGenerationKey: generation.uuidString,
+            PartnerPushDelivery.kindsKey: [firstID: "sleep", secondID: "breast"],
+            PartnerPushDelivery.summaryIdentifiersKey: [firstID, secondID, "partner.\(UUID().uuidString).created"],
+        ]
+        let trigger = UNTimeIntervalNotificationTrigger(timeInterval: 60, repeats: false)
+        let identifier = "\(firstID).summary"
+        let request = UNNotificationRequest(identifier: identifier, content: content, trigger: trigger)
+        let fallback = try XCTUnwrap(PartnerEventNotification.fallback(from: request, at: start))
+        XCTAssertEqual(fallback.generation, generation)
+        XCTAssertEqual(fallback.acks.map(\.eventID), [first, second].map { $0.uuidString.lowercased() })
+        XCTAssertEqual(fallback.acks.map(\.transition), [.created, .ended])
+        XCTAssertTrue(fallback.acks.allSatisfy { ack in
+            ack.stage == .fallbackDelivered && ack.deliveryID == nil && ack.activityID == nil
+                && ack.diaryID == babyID.uuidString.lowercased() && ack.observedAt == PartnerPushAck.milliseconds(start)
+        })
+        let immediate = UNNotificationRequest(identifier: identifier, content: content, trigger: nil)
+        XCTAssertNil(PartnerEventNotification.fallback(from: immediate, at: start))
+    }
+
     func testRemotePartnerTransitionsAndRoutes() throws {
         for kind in EventKind.allCases {
             var event = CareEvent(babyID: babyID, kind: kind, start: start)

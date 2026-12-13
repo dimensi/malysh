@@ -52,6 +52,62 @@ Cloud Functions назначает `$latest` новой версии автом�
 
 Для отката переместите `live` на ранее проверенную версию через `yc serverless function version set-tag <version-id> --tag live`. Для немедленного выключения релея выполните `yc serverless function deny-unauthenticated-invoke --id "$YC_FUNCTION_ID"` и убедитесь, что клиент применяет CloudKit fallback.
 
+## Наблюдаемость доставки
+
+Ручной порядок для согласованной выкладки, не отчёт о её выполнении. См. [контракт наблюдаемости и точечное расследование](PushDeliveryObservability.md).
+
+1. До флага примените [schema.sql](../Server/PartnerPushRelay/schema.sql) командой DDL выше. Проверьте таблицу `partner_push_delivery`, ключ `(event_hash, installation_hash, row_id)` и TTL по `expires`; 48 часов отсчитываются от серверного наблюдения, отчёт исключает истёкшие строки до их физического удаления.
+2. До включения обновите [App Privacy](PartnerPushRelay.md#app-privacy-для-версии-с-relay) в App Store Connect. Убедитесь, что сохранение логов функции выключено. TTL не стирает записи из системных ежедневных резервных копий YDB (7 дней, расписание не отключается); согласуйте это хранение и не создавайте отдельных копий или выгрузок сырых строк. Проверьте запас общей БД на фоне обычной доставки: 100 RU/s и 1 ГиБ, включая основную таблицу.
+3. Зафиксируйте ID текущего `live`. В GitHub → Settings → Environments → `push-relay-production` добавьте переменную `PUSH_DELIVERY_OBSERVABILITY=1`. Соберите `candidate` без `promote_version`, проверьте health/config и выключенное логирование. Только после отдельного согласования проверьте на двух физических iPhone с разными Apple ID в одном тестовом дневнике: alert и `start → update → end`, соответствие APNs `200` с `accepted` и клиентских receipt, отсутствие receipt для локального изменения состояния, fallback. Для `?tag=candidate` используйте согласованные тестовые сборки, отдельные установки Sandbox и тестовый дневник; не переключайте `live` и не переводите существующие рабочие установки между тегами: при смене URL `PartnerPushWorker.installation` отзывает установку на прежнем endpoint, а БД у тегов общая. Раздельно записывайте ответ APNs, receipt и видимый результат на устройстве.
+4. Только после успешной проверки и согласования переведите `live` через `promote_version=<ID кандидата>`. Для отката наблюдаемости верните `live` на ранее проверенную версию без флага командой `set-tag` выше; уберите переменную (или задайте `0`) для следующих кандидатов. Изменение переменной не меняет уже созданную версию. Не удаляйте таблицу при откате; строки истекут по TTL.
+
+### Отчёт и ручная отправка агрегатов в Monium
+
+[Monitoring закрыт с 01.12.2026](https://yandex.cloud/ru/docs/monitoring/pricing). Для Monium используйте [запись custom metrics](https://yandex.cloud/ru/docs/monium/operations/metric/add) и отдельную учётную запись с ролью [`monium.metrics.writer`](https://yandex.cloud/ru/docs/monium/security) только в каталоге метрик. Чтение YDB делегируйте отдельно, только для диагностического отчёта. Для [DataLens → YDB](https://yandex.cloud/ru/docs/datalens/operations/connection/create-ydb) выдавайте доступ только к отдельному набору агрегатов; не подключайте DataLens к основной таблице `partner_push_relay` с секретами или к сырым строкам доставки.
+
+[observability.sql](../Server/PartnerPushRelay/observability.sql) возвращает одну строку JSON с числовыми агрегатами для выбранной среды. `eligible` — попытки с APNs `200`, исходом `accepted`, непустой версией получателя и возрастом 15–75 минут, кроме `cleanup`. `missing_pct` — доля без сопоставленного receipt (**unknown**, не потеря); `ack_p95_ms` — от ответа APNs до первого серверного receipt, включая задержку выгрузки ack. Остальные метрики используют окно 60 минут; `suspect_cards` учитывает только `end` по тем же правилам принятия, версии и `cleanup` и даёт 15 минут на наблюдение завершения. См. [окна и интерпретацию](PushDeliveryObservability.md#агрегированный-отчёт).
+
+Пример только для ручного выполнения после согласования, ничего не отправлено. Нужны YDB CLI, `jq`, `curl`, `YDB_CONNECTION_STRING`, `MONIUM_FOLDER_ID` и защищённые файлы с короткоживущими токенами (`YDB_TOKEN_FILE`, `MONIUM_TOKEN_FILE`, права `0600`). Не включайте трассировку shell. Сначала выполните только YQL и проверьте нагрузку; отправку рассматривайте отдельно.
+
+```bash
+(
+  set -euo pipefail
+  environment=sandbox
+  report="$(ydb --endpoint "${YDB_CONNECTION_STRING%%'/?database='*}" \
+    --database "${YDB_CONNECTION_STRING#*'/?database='}" \
+    --token-file "$YDB_TOKEN_FILE" sql \
+    -f Server/PartnerPushRelay/observability.sql \
+    -p "\$environment=\"$environment\"" --format json-unicode)"
+
+  payload="$(jq -ces --arg environment "$environment" '
+    if length != 1 then error("expected one report row") else .[0] end
+    | . as $report
+    | {metrics: [
+        ["apns_410","apns_429","apns_5xx","eligible","missing_pct","ack_p95_ms",
+         "end_without_token","suspect_cards","fallback_delivered"][] as $name
+        | $report[$name] as $value
+        | if ($value | type) != "number" then error("not numeric: " + $name)
+          else {name: ("partner_push_" + $name), labels: {environment: $environment}, value: $value}
+          end
+      ]}
+  ' <<< "$report")"
+
+  printf 'header = "Authorization: Bearer %s"\n' "$(cat "$MONIUM_TOKEN_FILE")" |
+    curl --config - --fail-with-body --silent --show-error \
+      --header 'Content-Type: application/json' --data-binary "$payload" \
+      "https://monitoring.api.cloud.yandex.net/monitoring/v2/data/write?folderId=${MONIUM_FOLDER_ID}&service=custom" |
+    jq -e 'if (.writtenMetricsCount | tonumber) == 9 then . else error("expected writtenMetricsCount = 9") end'
+)
+```
+
+Для production поменяйте `environment=sandbox` на `environment=production`: переменная задаёт и фильтр YQL, и метку Monium. Другие поля отчёта не отправляются. После согласованной отправки проверьте в ответе Monium `writtenMetricsCount = 9`; успешного HTTP-статуса недостаточно. Перед регулярным использованием сравните пики [`api.units.consumed_per_second` и `resources.storage.used_bytes`](https://yandex.cloud/ru/docs/ydb/metrics) до/во время отчёта и проверьте RU самого запроса. Не запускать чаще раза в 15 минут на среду и только при небольшой БД и подтверждённом запасе; при росте RU/троттлинге не продолжать регулярные чтения. Этот пример не создаёт расписание.
+
+### Дашборд и алерты
+
+1. В Monium откройте каталог метрик → «Дашборды» → «Создать», добавьте графики с `service=custom`, префиксом `partner_push_` и фильтром `environment`. Разделите sandbox/production. Покажите `eligible` рядом с `missing_pct`, отдельно `ack_p95_ms`, коды APNs, `end_without_token`, `suspect_cards` и `fallback_delivered`. Рядом добавьте графики RU/s и занятого места YDB. Не суммируйте точки соседних часовых окон: они перекрываются. При `eligible=0` долю и p95 не интерпретируйте; при 100% unknown выборки receipt для p95 нет.
+2. Через [Алерты → Создать алерт](https://yandex.cloud/ru/docs/monium/operations/alert/create-alert) выберите production и канал уведомлений ответственных. Стартовые пороги: `apns_410 >= 5` (проверить регистрации и инвалидирование токенов), `apns_429 >= 3` или `apns_5xx >= 5` за окно отчёта; `missing_pct > 30` при `eligible >= 20`; `ack_p95_ms > 120000` при `eligible >= 20` и `missing_pct < 100`; `end_without_token >= 3` или `suspect_cards >= 3` — сигнал на разбор, не доказательство сбоя. Для сигналов отчёта требуйте две последовательные точки. Fallback сначала наблюдайте на графике. Для YDB предупредите при `>80 RU/s` за 5 минут или `>80%` от 1 ГиБ занятого места.
+3. Пока публикация ручная, **no-data** означает отсутствие отчёта, не нулевую метрику и не потерю доставки; не отправляйте по нему боевые уведомления о push. Если позднее будет согласована регулярная публикация раз в 15 минут, заведите отдельный сигнал «отчёт отсутствует >30 минут». Проверьте правила, единицы и канал уведомлений до включения оповещений.
+
 ## Поэтапный выпуск в Production
 
 Порядок ниже обязателен. Production-функция и подпись расширения проверяются до включения URL в клиенте; публичный invoke открывается только для проверенной версии с тегом `live`.
