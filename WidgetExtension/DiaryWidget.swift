@@ -190,11 +190,11 @@ struct DiaryWidgetView: View {
             Label(metric.inline, systemImage: surface.symbol)
                 .accessibilityLabel(Text(spoken))
         case .accessoryCircular:
-            metric.circle(symbol: surface.symbol)
+            LockMetricView(metric: metric, symbol: surface.symbol, circular: true)
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(Text(spoken))
         default:
-            metric.rectangle(symbol: surface.symbol)
+            LockMetricView(metric: metric, symbol: surface.symbol, circular: false)
                 .padding(margins)
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(Text(spoken))
@@ -221,13 +221,12 @@ struct DiaryWidgetView: View {
                 "За сегодня"
             }
             let value = "\(count) \(unit)"
-            return LockMetric(value, detail, compact: "\(count)", number: "\(count)", inline: value,
+            return LockMetric(value, detail, compact: "\(count)", number: "\(count)",
                               spoken: "Мокрых подгузников сегодня: \(count). \(detail)")
         case .sleepStatus:
             let value = lockDuration(summary.sleepSeconds)
-            let compact = value.replacingOccurrences(of: " ч ", with: "ч ").replacingOccurrences(of: " мин", with: "м")
-            return LockMetric(value, "Сон за сегодня", compact: compact, inline: value,
-                              spoken: "Завершённый сон сегодня: \(lockDuration(summary.sleepSeconds, spoken: true))")
+            return LockMetric(value, "Сон за сегодня", compact: lockDuration(summary.sleepSeconds, style: .compact),
+                              spoken: "Завершённый сон сегодня: \(lockDuration(summary.sleepSeconds, style: .spoken))")
         default:
             return feedingMetric(summary.lastFeeding)
         }
@@ -240,7 +239,10 @@ struct DiaryWidgetView: View {
             return LockMetric("—", "Нет даты рождения", spoken: "Возраст малыша. Укажите дату рождения")
         }
         let today = calendar.startOfDay(for: entry.date)
-        let start = min(calendar.startOfDay(for: birth), today)
+        let start = calendar.startOfDay(for: birth)
+        guard start <= today else {
+            return LockMetric("—", "Дата рождения в будущем", spoken: "Возраст малыша. Дата рождения в будущем")
+        }
         let days = calendar.dateComponents([.day], from: start, to: today).day ?? 0
         let parts = calendar.dateComponents([.year, .month, .day], from: start, to: today)
         let years = parts.year ?? 0
@@ -249,7 +251,7 @@ struct DiaryWidgetView: View {
         let dayText = "\(days) \(plural(days, "день", "дня", "дней"))"
         let week = "\(days / 7 + 1)-я неделя жизни"
         guard years > 0 || months > 0 else {
-            return LockMetric(dayText, week, compact: "\(days) дн", number: "\(days)", inline: dayText,
+            return LockMetric(dayText, week, compact: "\(days) дн", number: "\(days)",
                               spoken: "Возраст малыша: \(dayText). \(week)")
         }
 
@@ -259,11 +261,14 @@ struct DiaryWidgetView: View {
         let remainder = years > 0
             ? (months > 0 ? monthText : nil)
             : (remainingDays > 0 ? "\(remainingDays) \(plural(remainingDays, "день", "дня", "дней"))" : nil)
-        let detail = remainder.map { "+ \($0)" } ?? "Д. р. \(birth.formatted(.dateTime.day().month(.abbreviated)))"
-        let inline = years > 0 && months > 0 ? "\(compact) \(months) мес" : compact
+        let compactRemainder = years > 0
+            ? (months > 0 ? " \(months) мес" : "")
+            : (remainingDays > 0 ? " \(remainingDays) дн" : "")
+        let full = compact + compactRemainder
         let spoken = remainder.map { "\(value) \($0)" } ?? value
 
-        return LockMetric(value, detail, compact: compact, number: "\(days)", inline: inline,
+        return LockMetric(remainder == nil ? value : full, "Всего \(dayText)", compact: compact, number: "\(days)",
+                          inline: full,
                           spoken: "Возраст малыша: \(spoken). Всего \(dayText)")
     }
 
@@ -272,6 +277,7 @@ struct DiaryWidgetView: View {
             return LockMetric("—", "Нет кормлений", spoken: "Кормлений ещё нет")
         }
         let time = feed.start.formatted(date: .omitted, time: .shortened)
+            .replacingOccurrences(of: " ", with: "\u{00A0}")
         let kind = feed.kind.label
         let amount: String?
         let spokenAmount: String?
@@ -282,7 +288,7 @@ struct DiaryWidgetView: View {
         } else {
             let duration = feed.end.timeIntervalSince(feed.start)
             amount = duration > 0 ? lockDuration(duration) : nil
-            spokenAmount = duration > 0 ? lockDuration(duration, spoken: true) : nil
+            spokenAmount = duration > 0 ? lockDuration(duration, style: .spoken) : nil
         }
         let detail = amount.map { "\(kind) · \($0)" } ?? kind
         let spokenDetail = spokenAmount.map { "\(kind), \($0)" } ?? kind
@@ -295,27 +301,36 @@ struct DiaryWidgetView: View {
         let compactStyle = Date.FormatStyle.dateTime.day().month(.twoDigits)
         let date = feed.start.formatted(previousYear ? dateStyle.year() : dateStyle)
         let compactDate = feed.start.formatted(previousYear ? compactStyle.year(.twoDigits) : compactStyle)
-        return LockMetric(time, detail, compact: "\(compactDate) \(time)", inline: "\(compactDate) \(time)",
-                          context: compactDate, spoken: "Последнее кормление \(date) в \(time). \(spokenDetail)")
+        return LockMetric(time, detail, context: compactDate,
+                          spoken: "Последнее кормление \(date) в \(time). \(spokenDetail)")
     }
 
-    private func lockDuration(_ seconds: TimeInterval, spoken: Bool = false) -> String {
+    private enum LockDurationStyle {
+        case standard, compact, spoken
+    }
+
+    private func lockDuration(_ seconds: TimeInterval, style: LockDurationStyle = .standard) -> String {
         if seconds > 0, seconds < 60 {
-            return spoken ? "меньше минуты" : "<1 мин"
+            return style == .spoken ? "меньше минуты" : style == .compact ? "<1м" : "<1 мин"
         }
         let minutes = Int(seconds / 60)
         let hours = minutes / 60
         let remainder = minutes % 60
-        let minuteText = spoken ? plural(remainder, "минута", "минуты", "минут") : "мин"
-        let hourText = spoken ? plural(hours, "час", "часа", "часов") : "ч"
-        if hours == 0 {
-            return "\(remainder) \(minuteText)"
+        let minuteText = switch style {
+        case .standard: "\(remainder) мин"
+        case .compact: "\(remainder)м"
+        case .spoken: "\(remainder) \(plural(remainder, "минута", "минуты", "минут"))"
         }
-        if remainder == 0 {
-            return "\(hours) \(hourText)"
+        if hours == 0 {
+            return minuteText
+        }
+        let hourText = switch style {
+        case .standard: "\(hours) ч"
+        case .compact: "\(hours)ч"
+        case .spoken: "\(hours) \(plural(hours, "час", "часа", "часов"))"
         }
 
-        return "\(hours) \(hourText) \(remainder) \(minuteText)"
+        return remainder == 0 ? hourText : "\(hourText) \(minuteText)"
     }
 
     private func plural(_ count: Int, _ one: String, _ few: String, _ many: String) -> String {
@@ -356,15 +371,21 @@ struct DiaryWidgetView: View {
     }
 }
 
-@MainActor
 private struct LockMetric {
     let value: String
     let detail: String
     let compact: String
     let number: String
-    let inline: String
+    private let inlineValue: String?
     let context: String?
     let spoken: String
+
+    var inline: String {
+        if let context {
+            return "\(context) \(value)"
+        }
+        return inlineValue ?? (value == "—" ? detail : value)
+    }
 
     init(_ value: String, _ detail: String, compact: String? = nil, number: String? = nil,
          inline: String? = nil, context: String? = nil, spoken: String)
@@ -373,80 +394,117 @@ private struct LockMetric {
         self.detail = detail
         self.compact = compact ?? value
         self.number = number ?? value
-        self.inline = inline ?? value
+        inlineValue = inline
         self.context = context
         self.spoken = spoken
     }
+}
 
-    func rectangle(symbol: String) -> some View {
-        ViewThatFits {
-            reading(symbol, detail, date: context)
+private struct LockMetricView: View {
+    let metric: LockMetric
+    let symbol: String
+    let circular: Bool
+    @ScaledMetric(relativeTo: .title2) private var valueSize = 22.0
+    @ScaledMetric(relativeTo: .body) private var symbolSize = 17.0
+    @ScaledMetric(relativeTo: .caption) private var detailSize = 13.0
+    @ScaledMetric(relativeTo: .largeTitle) private var compactValueSize = 12.0
+    @ScaledMetric(relativeTo: .largeTitle) private var compactNumberSize = 14.0
+
+    var body: some View {
+        if circular {
+            circle
+        } else {
+            rectangle
+        }
+    }
+
+    private var rectangle: some View {
+        let (value, compact, context) = (metric.value, metric.compact, metric.context)
+
+        return ViewThatFits {
+            reading(metric.detail, date: context)
             if let context {
-                reading(symbol, context)
+                reading(context)
+                headline(metric.inline, compact: true)
+                VStack(alignment: .leading, spacing: 1) {
+                    compactText(value)
+                    compactText(context)
+                }
+                .fixedSize()
             } else {
-                headline(symbol, value)
-                headline(nil, value)
+                headline(value)
+                if compact != value {
+                    headline(compact)
+                }
+                headline(compact, compact: true)
+                headline(value, showsSymbol: false)
+                if compact != value {
+                    headline(compact, showsSymbol: false)
+                }
+                compactText(compact).fixedSize(horizontal: false, vertical: true)
             }
-            if compact != value {
-                headline(symbol, compact)
-                headline(nil, compact)
-            }
-            if let context {
-                Text(context).font(.caption.weight(.medium)).fixedSize()
-            }
-            icon(symbol)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
     }
 
-    private func reading(_ symbol: String, _ subtitle: String, date: String? = nil) -> some View {
+    private func reading(_ subtitle: String, date: String? = nil) -> some View {
         VStack(alignment: .leading, spacing: 1) {
             HStack(spacing: AppDesign.Spacing.related) {
-                headline(symbol, value)
+                headline(metric.value)
                 if let date {
-                    Text(date).font(.caption.weight(.medium)).monospacedDigit()
+                    detailText(date)
                 }
             }
-            Text(subtitle).font(AppDesign.Typography.note.weight(.medium)).foregroundStyle(.secondary)
-                .monospacedDigit()
+            detailText(subtitle)
         }.fixedSize()
     }
 
-    private func headline(_ symbol: String?, _ text: String) -> some View {
+    private func headline(_ text: String, compact: Bool = false, showsSymbol: Bool = true) -> some View {
         HStack(spacing: AppDesign.Spacing.related) {
-            if let symbol {
-                icon(symbol)
+            if showsSymbol {
+                icon(size: compact ? compactValueSize : symbolSize)
             }
-            Text(text).font(.system(.title2, design: .rounded, weight: .bold)).monospacedDigit()
+            if compact {
+                compactText(text)
+            } else {
+                metricText(text, size: valueSize)
+            }
         }.fixedSize()
     }
 
-    private func icon(_ symbol: String) -> some View {
-        Image(systemName: symbol).font(.body.weight(.semibold)).widgetAccentable()
+    private func metricText(_ text: String, size: CGFloat) -> some View {
+        Text(text).font(.system(size: size, weight: .bold, design: .rounded)).monospacedDigit()
     }
 
-    func circle(symbol: String) -> some View {
-        AccessoryWidgetBackground().overlay {
-            GeometryReader { geometry in
-                let diameter = min(geometry.size.width, geometry.size.height)
-                let value = Text(number).font(.system(.title3, design: .rounded, weight: .bold))
-                    .monospacedDigit().fixedSize()
-                let mark = Image(systemName: symbol).font(.caption.weight(.semibold)).widgetAccentable()
-                // Both fit boxes are inscribed in the circle. A single centered row can be wider.
-                ViewThatFits {
-                    VStack(spacing: 0) {
-                        mark
-                        value
-                    }
-                    .fixedSize()
-                    .padding(diameter * 0.15)
-                    value
-                        .padding(.horizontal, diameter * 0.05)
-                        .padding(.vertical, diameter * 0.28)
-                    mark
+    private func compactText(_ text: String) -> some View {
+        metricText(text, size: compactValueSize).fontWidth(.condensed)
+    }
+
+    private func detailText(_ text: String) -> some View {
+        Text(text).font(.system(size: detailSize, weight: .medium)).foregroundStyle(.primary).monospacedDigit()
+    }
+
+    private func icon(size: CGFloat) -> some View {
+        Image(systemName: symbol).font(.system(size: size, weight: .semibold)).widgetAccentable()
+    }
+
+    private var circle: some View {
+        let number = metricText(metric.number, size: valueSize).fixedSize()
+
+        return ZStack {
+            AccessoryWidgetBackground()
+            ViewThatFits {
+                VStack(spacing: 1) {
+                    icon(size: detailSize)
+                    number
                 }
-                .frame(width: diameter, height: diameter)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .fixedSize()
+                // The lower row has less width than a number centered on the diameter.
+                .padding(.horizontal, 8)
+                number.padding(.horizontal, 3)
+                metricText(metric.number, size: compactNumberSize).fontWidth(.condensed).fixedSize()
+                    .padding(.horizontal, 3)
+                compactText(metric.number).fixedSize()
             }
         }
     }
