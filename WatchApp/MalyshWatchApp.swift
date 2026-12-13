@@ -868,14 +868,21 @@ private struct WatchTodayView: View {
     }
 
     private func bottleRow(_ title: String, _ volumeML: Int) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: AppDesign.Spacing.related) {
-            Text(title)
-                .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 0)
-            Text("\(volumeML)\u{00A0}мл")
-                .fontWeight(.semibold)
-                .monospacedDigit()
-                .fixedSize()
+        let volume = Text("\(volumeML)\u{00A0}мл")
+            .fontWeight(.semibold)
+            .monospacedDigit()
+
+        return ViewThatFits(in: .horizontal) {
+            HStack(alignment: .firstTextBaseline, spacing: AppDesign.Spacing.related) {
+                Text(title).fixedSize()
+                Spacer(minLength: 0)
+                volume.fixedSize()
+            }
+            VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
+                Text(title)
+                volume
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Из бутылочки, \(title)")
