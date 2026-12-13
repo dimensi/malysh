@@ -18,7 +18,9 @@ final class LiveActivityUITests: XCTestCase {
         let finish = cover.buttons["Завершить сон"]
         capture("Сон — системные кнопки")
         finish.tap()
-        let completedCard = assertSystemActivityFinished(button: "Завершить сон", status: "Сон завершён", app: app)
+        let completedCard = assertSystemActivityFinished(
+            cover: cover, button: "Завершить сон", status: "Сон завершён", app: app
+        )
         XCTAssertNotEqual(app.state, .runningForeground)
         completedCard.staticTexts["Сон завершён"].tap()
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: 10))
@@ -61,7 +63,9 @@ final class LiveActivityUITests: XCTestCase {
         XCTAssertEqual(switchSide.frame.midY, finish.frame.midY, accuracy: 2)
 
         finish.tap()
-        let completedCard = assertSystemActivityFinished(button: finishLabel, status: "Кормление завершено", app: app)
+        let completedCard = assertSystemActivityFinished(
+            cover: activeCard, button: finishLabel, status: "Кормление завершено", app: app
+        )
         XCTAssertTrue(completedCard.staticTexts[title].exists)
         waitForSystemDismissal(completedCard.buttons[switchLabel])
         app.activate()
@@ -128,17 +132,25 @@ final class LiveActivityUITests: XCTestCase {
     }
 
     @discardableResult
-    private func assertSystemActivityFinished(button: String, status: String, app: XCUIApplication) -> XCUIElement {
+    private func assertSystemActivityFinished(
+        cover: XCUIElement, button: String, status: String, app: XCUIApplication
+    ) -> XCUIElement {
         XCTAssertNotEqual(app.state, .runningForeground)
-        // Refresh iOS 26's stale AX snapshot before querying the removed card.
-        XCUIDevice.shared.press(.home)
-        let cover = openNotificationCenter(XCUIApplication(bundleIdentifier: "com.apple.springboard"))
-        waitForSystemDismissal(cover.buttons[button])
-        XCTAssertTrue(cover.staticTexts[status].waitUntilExists(timeout: 15))
+        // The system intent updates the open card in place; dismissing the cover first aborted
+        // the still-pending command in CI. The first cold intent took 19 seconds to dispatch.
+        var completed = cover
+        if !cover.staticTexts[status].waitUntilExists(timeout: 20) {
+            // Only a stale iOS 26 AX node of the in-place update warrants refreshing the cover.
+            XCTAssertNotEqual(app.state, .runningForeground)
+            XCUIDevice.shared.press(.home)
+            completed = openNotificationCenter(XCUIApplication(bundleIdentifier: "com.apple.springboard"))
+            XCTAssertTrue(completed.staticTexts[status].waitUntilExists(timeout: 10))
+        }
+        waitForSystemDismissal(completed.buttons[button])
         capture("\(status) — итог")
-        XCTAssertTrue(cover.isHittable)
+        XCTAssertTrue(completed.isHittable)
         XCTAssertNotEqual(app.state, .runningForeground)
-        return cover
+        return completed
     }
 
     private func allowActivityIfNeeded(_ springboard: XCUIApplication) {
@@ -157,7 +169,6 @@ final class LiveActivityUITests: XCTestCase {
 
     private func waitForSystemDismissal(_ element: XCUIElement) {
         // iOS 26 can retain an AX node after its system card has disappeared.
-        // The first cold system intent took 19 seconds to dispatch in CI before ending successfully.
         let dismissed = XCTNSPredicateExpectation(
             predicate: NSPredicate(format: "exists == false OR hittable == false"), object: element
         )

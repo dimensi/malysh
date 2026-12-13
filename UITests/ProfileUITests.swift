@@ -201,9 +201,14 @@ final class ProfileUITests: XCTestCase {
         XCTAssertTrue(parent.label.contains("Папа"))
         // Requesting iCloud replaces the profile row with the full family section.
         enableCloudSync(app)
+        // The Form instantiates rows lazily, so scroll back up to the section
+        // that appears above the toggle.
+        let familyStatus = app.descendants(matching: .any).matching(identifier: "family.status").firstMatch
+        for _ in 0 ..< 6 where !familyStatus.exists {
+            app.swipeDown()
+        }
+        XCTAssertTrue(familyStatus.waitUntilExists(timeout: 5))
         XCTAssertTrue(app.buttons["invite-family"].waitUntilExists(timeout: 5))
-        XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "family.status").firstMatch
-            .waitUntilExists(timeout: 5))
         app.terminate()
         app.launchArguments = ["--ui-testing"]
         app.launch()
@@ -225,6 +230,8 @@ final class ProfileUITests: XCTestCase {
         } else {
             toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
         }
+        reveal(toggle, in: app)
+        XCTAssertEqual(toggle.value as? String, "1")
     }
 
     func testBirthMeasurementRequiresBirthdayAndCanBeEditedInHistory() {
