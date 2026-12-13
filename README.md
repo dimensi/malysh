@@ -8,6 +8,8 @@
 
 Команды выполняются из этой папки. `Project.swift` описывает проект; Tuist создаёт `Malysh.xcworkspace` со схемой `Malysh`.
 
+[Установка «Малыш Dev» на iPhone дома и удалённо](Documentation/DevInstall.md).
+
 ```sh
 tuist generate --no-open
 xcodebuild -workspace Malysh.xcworkspace -scheme Malysh -destination 'platform=iOS Simulator,name=iPhone 16 Pro' CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- -derivedDataPath DerivedData -resultBundlePath Artifacts/Tests.xcresult test
