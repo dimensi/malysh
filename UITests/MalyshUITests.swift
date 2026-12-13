@@ -517,7 +517,7 @@ final class MalyshUITests: XCTestCase {
             appearance: ["--feeding-reminders-authorized", "--dark-mode", "--large-text"]
         )
         tap(restored, id: "action.feed")
-        tap(restored, id: "feed.bottle", label: "Бутылочка")
+        tap(restored, id: "feed.bottle.expressed", label: "Бутылочка: молоко")
         // FR: a new bottle requires an explicitly entered volume: the empty field is focused
         // with the number pad already up, and only the typed value saves (no default 60).
         let volume = restored.textFields["editor.volume"]
@@ -528,6 +528,7 @@ final class MalyshUITests: XCTestCase {
         tap(restored, id: "editor.save")
         let savedBottle = button(restored, prefix: "event.")
         XCTAssertTrue(savedBottle.waitUntilExists(timeout: 5))
+        XCTAssertTrue(savedBottle.label.contains("Сцеженное молоко"))
         XCTAssertTrue(savedBottle.label.contains("30 мл"))
         let countdown = restored.descendants(matching: .any).matching(identifier: "today.feeding.countdown").firstMatch
         if !countdown.exists {
@@ -627,7 +628,12 @@ final class MalyshUITests: XCTestCase {
     func testFeedingReminderSettingsOfferSystemSettingsWhenDenied() {
         let app = launch(appearance: ["--feeding-reminders-denied", "--light-mode"])
         tap(app, id: "action.feed")
-        tap(app, id: "feed.bottle", label: "Бутылочка")
+        captureScreen(name: "Кормление — бутылочка: смесь или молоко")
+        tap(app, id: "feed.bottle", label: "Бутылочка: смесь")
+        // FR: the menu choice preselects the type before any volume is typed.
+        let formula = app.buttons["Смесь"].firstMatch
+        XCTAssertTrue(formula.waitUntilExists(timeout: 5))
+        XCTAssertTrue(formula.isSelected)
         // FR: an empty volume blocks saving with a visible alert, and the draft survives it.
         let volume = app.textFields["editor.volume"]
         XCTAssertTrue(volume.waitUntilExists(timeout: 5))
@@ -643,9 +649,16 @@ final class MalyshUITests: XCTestCase {
         alert.buttons["Понятно"].tap()
         volume.tap()
         volume.typeText("30")
+        // FR: a type chosen while the volume is being edited survives saving.
+        let expressed = app.buttons["Сцеженное молоко"].firstMatch
+        XCTAssertTrue(expressed.waitUntilExists(timeout: 5))
+        expressed.tap()
         captureScreen(name: "Бутылочка — ввод объёма, светлая тема")
         tap(app, id: "editor.save")
-        XCTAssertTrue(button(app, prefix: "event.").waitUntilExists(timeout: 5))
+        let savedBottle = button(app, prefix: "event.")
+        XCTAssertTrue(savedBottle.waitUntilExists(timeout: 5))
+        XCTAssertTrue(savedBottle.label.contains("Сцеженное молоко"))
+        XCTAssertTrue(savedBottle.label.contains("30 мл"))
         tap(app, id: "settings.open")
 
         let toggle = app.switches["feeding-reminder.enabled"]
