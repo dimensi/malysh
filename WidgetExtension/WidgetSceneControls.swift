@@ -92,7 +92,6 @@ struct SceneCircle: View {
     let scene: WidgetScene
     let diameter: CGFloat
     @Environment(\.widgetRenderingMode) private var renderingMode
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     init(_ action: SceneAction, scene: WidgetScene, diameter: CGFloat = 44) {
         self.action = action
@@ -102,12 +101,20 @@ struct SceneCircle: View {
 
     var body: some View {
         SceneButton(action, scene: scene) {
-            let style = colors
-            mark
+            let label = mark
                 .font(.system(size: markSize, weight: .semibold))
-                .foregroundStyle(renderingMode == .fullColor ? style.ink : Color.primary)
                 .frame(width: diameter, height: diameter)
-                .background(renderingMode == .fullColor ? style.fill : Color.primary.opacity(0.16), in: Circle())
+
+            if renderingMode == .fullColor {
+                let style = colors
+                label
+                    .foregroundStyle(style.ink)
+                    .sceneControlSurface(fill: style.fill, shape: Circle())
+            } else {
+                label
+                    .foregroundStyle(Color.primary)
+                    .background(Color.primary.opacity(0.16), in: Circle())
+            }
         }
     }
 
@@ -128,11 +135,48 @@ struct SceneCircle: View {
 
     private var colors: (fill: Color, ink: Color) {
         switch action {
-        case .switchSide:
-            (reduceTransparency ? AppDesign.Palette.cardBackground : SceneColor.switchFill, SceneColor.switchInk)
+        case .switchSide: (SceneColor.switchFill, SceneColor.switchInk)
         case .finishFeed: (SceneColor.feedStop, SceneColor.feedStopInk)
         case .sleep where scene.sleep != nil: (SceneColor.sleepStop, SceneColor.sleepStopInk)
-        default: (SceneColor.plusFill, SceneColor.plusInk)
+        default:
+            if scene.breast != nil || scene.sleep != nil {
+                (SceneColor.activePlusFill, SceneColor.activePlusInk)
+            } else {
+                (SceneColor.plusFill, SceneColor.plusInk)
+            }
+        }
+    }
+}
+
+extension View {
+    /// Apply to the visible control frame in full-color widgets, before expanding its hit target.
+    func sceneControlSurface(fill: Color, shape: some Shape) -> some View {
+        modifier(SceneControlSurface(fill: fill, shape: shape))
+    }
+}
+
+private struct SceneControlSurface<Outline: Shape>: ViewModifier {
+    let fill: Color
+    let shape: Outline
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    func body(content: Content) -> some View {
+        content.background {
+            if reduceTransparency {
+                shape.fill(fill)
+            } else {
+                shape.fill(fill.opacity(0.92))
+                    .overlay {
+                        shape.fill(.linearGradient(colors: [SceneColor.controlHighlight, SceneColor.controlShade],
+                                                   startPoint: .top, endPoint: .bottom))
+                    }
+                    .overlay {
+                        shape.stroke(.linearGradient(colors: [SceneColor.controlEdge,
+                                                              SceneColor.controlEdge.opacity(0.35)],
+                                                     startPoint: .top, endPoint: .bottom), lineWidth: 1)
+                            .clipShape(shape)
+                    }
+            }
         }
     }
 }

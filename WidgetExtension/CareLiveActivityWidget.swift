@@ -7,8 +7,10 @@ import WidgetKit
 struct MalyshWidgetBundle: WidgetBundle {
     var body: some Widget {
         CareDiaryWidget(surface: .feeding)
+        CareDiaryWidget(surface: .feedingScene)
         CareDiaryWidget(surface: .diaper)
         CareDiaryWidget(surface: .sleep)
+        CareDiaryWidget(surface: .sleepScene)
         CareDiaryWidget(surface: .quickActions)
         CareDiaryWidget(surface: .summary)
         CareDiaryWidget(surface: .now)
