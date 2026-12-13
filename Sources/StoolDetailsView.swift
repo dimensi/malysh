@@ -1,40 +1,33 @@
 import SwiftUI
 
 struct StoolDetailsSections: View {
+    @Environment(\.calendar) private var calendar
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @ScaledMetric(relativeTo: .caption) private var colorColumnWidth: CGFloat = 90
     @ScaledMetric(relativeTo: .caption) private var consistencyColumnWidth: CGFloat = 128
-    @State private var lastEditedGroup: EditedGroup?
     @Binding var event: CareEvent
     let store: AppStore
-    @Binding var historyResult: StoolObservationHint.HistoryResult?
-
-    private enum EditedGroup {
-        case color, consistency, observations
-    }
+    let observationContext: StoolObservationContext
 
     var body: some View {
-        Section {
-            VStack(alignment: .leading, spacing: AppDesign.Spacing.group) {
-                hint(after: nil)
+        let observations = observationContext.observations(for: event, store: store, calendar: calendar)
 
-                LazyVGrid(columns: columns(minimum: colorColumnWidth), spacing: AppDesign.Spacing.related) {
-                    ForEach(colors, id: \.self) { color in
-                        choice(
-                            color == .pale ? "Белёсый" : color.label,
-                            accessibilityTitle: color.label,
-                            selected: event.stoolDetails?.color == color,
-                            id: "stool.color.\(color.isUnknown ? "unknown" : color.code)"
-                        ) {
-                            toggle(color, at: \.color, in: .color)
-                        } illustration: {
-                            StoolSwatch(color: color).frame(width: 44, height: 44)
-                        }
+        Section {
+            LazyVGrid(columns: columns(minimum: colorColumnWidth), spacing: AppDesign.Spacing.related) {
+                ForEach(colors, id: \.self) { color in
+                    choice(
+                        color == .pale ? "Белёсый" : color.label,
+                        accessibilityTitle: color.label,
+                        selected: event.stoolDetails?.color == color,
+                        id: "stool.color.\(color.isUnknown ? "unknown" : color.code)"
+                    ) {
+                        toggle(color, at: \.color)
+                    } illustration: {
+                        StoolSwatch(color: color).frame(width: 44, height: 44)
                     }
                 }
-
-                hint(after: .color)
             }
+            hint(for: .color, in: observations)
         } header: {
             Text("Цвет стула")
         } footer: {
@@ -43,30 +36,28 @@ struct StoolDetailsSections: View {
         }
 
         Section("Консистенция") {
-            VStack(alignment: .leading, spacing: AppDesign.Spacing.group) {
-                LazyVGrid(columns: columns(minimum: consistencyColumnWidth), spacing: AppDesign.Spacing.related) {
-                    ForEach(consistencies, id: \.self) { consistency in
-                        choice(
-                            consistency.label,
-                            selected: event.stoolDetails?.consistency == consistency,
-                            id: "stool.consistency.\(consistency.isUnknown ? "unknown" : consistency.code)"
-                        ) {
-                            toggle(consistency, at: \.consistency, in: .consistency)
-                        } illustration: {
-                            StoolConsistencySample(consistency: consistency).frame(width: 64, height: 32)
-                        }
+            LazyVGrid(columns: columns(minimum: consistencyColumnWidth), spacing: AppDesign.Spacing.related) {
+                ForEach(consistencies, id: \.self) { consistency in
+                    choice(
+                        consistency == .mushy ? "Кашице\u{00AD}образный" : consistency.label,
+                        accessibilityTitle: consistency.label,
+                        selected: event.stoolDetails?.consistency == consistency,
+                        id: "stool.consistency.\(consistency.isUnknown ? "unknown" : consistency.code)"
+                    ) {
+                        toggle(consistency, at: \.consistency)
+                    } illustration: {
+                        StoolConsistencySample(consistency: consistency).frame(width: 64, height: 32)
                     }
                 }
-                hint(after: .consistency)
             }
+            hint(for: .consistency, in: observations)
         }
 
         Section {
             observation("Заметна кровь", at: \.containsBlood, id: "stool.blood")
-            VStack(alignment: .leading, spacing: AppDesign.Spacing.group) {
-                observation("Заметна слизь", at: \.containsMucus, id: "stool.mucus")
-                hint(after: .observations)
-            }
+            hint(for: .blood, in: observations)
+            observation("Заметна слизь", at: \.containsMucus, id: "stool.mucus")
+            hint(for: .mucus, in: observations)
         } header: {
             Text("Наблюдения")
         } footer: {
@@ -75,9 +66,9 @@ struct StoolDetailsSections: View {
     }
 
     @ViewBuilder
-    private func hint(after group: EditedGroup?) -> some View {
-        if lastEditedGroup == group {
-            StoolObservationHint(event: event, store: store, historyResult: $historyResult)
+    private func hint(for field: StoolObservation.Field, in observations: [StoolObservation]) -> some View {
+        if let observation = observations.first(where: { $0.field == field }) {
+            StoolObservationHint(observation: observation)
         }
     }
 
@@ -150,7 +141,7 @@ struct StoolDetailsSections: View {
         let value = event.stoolDetails?[keyPath: key]
 
         return Button {
-            toggle(true, at: key, in: .observations)
+            toggle(true, at: key)
         } label: {
             HStack(spacing: AppDesign.Spacing.row) {
                 VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
@@ -179,13 +170,10 @@ struct StoolDetailsSections: View {
         .accessibilityIdentifier(id)
     }
 
-    private func toggle<Value: Equatable>(
-        _ value: Value, at key: WritableKeyPath<StoolDetails, Value?>, in group: EditedGroup
-    ) {
+    private func toggle<Value: Equatable>(_ value: Value, at key: WritableKeyPath<StoolDetails, Value?>) {
         var details = event.stoolDetails ?? StoolDetails()
         details[keyPath: key] = details[keyPath: key] == value ? nil : value
         event.stoolDetails = details.isEmpty ? nil : details
-        lastEditedGroup = group
     }
 }
 
@@ -213,47 +201,11 @@ private struct StoolConsistencySample: View {
     let consistency: StoolConsistency
 
     var body: some View {
-        Canvas { context, size in
-            // These ellipses use a 64 × 32 drawing space, independent of the surrounding label.
-            func oval(_ x: CGFloat, _ y: CGFloat, _ width: CGFloat, _ height: CGFloat, opacity: Double = 1) {
-                let rect = CGRect(
-                    x: x * size.width / 64, y: y * size.height / 32,
-                    width: width * size.width / 64, height: height * size.height / 32
-                )
-                context.fill(Path(ellipseIn: rect), with: .color(.brown.opacity(opacity)))
-            }
-
-            switch consistency {
-            case .watery:
-                oval(4, 17, 56, 10, opacity: 0.35)
-                oval(12, 12, 8, 4, opacity: 0.55)
-                oval(46, 9, 6, 4, opacity: 0.55)
-            case .loose:
-                oval(6, 16, 52, 12, opacity: 0.65)
-                oval(13, 11, 31, 13, opacity: 0.65)
-                oval(47, 9, 7, 5)
-            case .mushy:
-                oval(8, 17, 48, 11, opacity: 0.65)
-                oval(13, 12, 17, 14, opacity: 0.8)
-                oval(23, 6, 20, 21, opacity: 0.8)
-                oval(36, 12, 15, 14, opacity: 0.8)
-            case .soft:
-                oval(10, 13, 43, 15)
-                oval(19, 6, 35, 17)
-            case .firm:
-                let capsule = Capsule().path(in: CGRect(
-                    x: size.width * 0.14, y: size.height * 0.24,
-                    width: size.width * 0.72, height: size.height * 0.52
-                ))
-                context.fill(capsule, with: .color(.brown))
-            case .hardDry:
-                oval(8, 15, 13, 13)
-                oval(25, 4, 14, 14)
-                oval(28, 21, 9, 9)
-                oval(43, 11, 13, 13)
-            case .unknown:
-                context.draw(Text("?").foregroundColor(.secondary), at: CGPoint(x: size.width / 2, y: size.height / 2))
-            }
+        if consistency.isUnknown {
+            Text("?").foregroundStyle(.secondary)
+        } else {
+            Image("StoolConsistency-\(consistency.code)")
+                .renderingMode(.original)
         }
     }
 }

@@ -1,154 +1,154 @@
 import SwiftUI
 
 struct StoolObservationHint: View {
-    @Environment(\.calendar) private var calendar
-    @Environment(\.scenePhase) private var scenePhase
-    @State private var now = Date()
-    @State private var showsSources = false
-
-    let event: CareEvent
-    let store: AppStore
-    @Binding var historyResult: HistoryResult?
+    let observation: StoolObservation
 
     var body: some View {
-        let key = HistoryKey(event: event, store: store, calendar: calendar)
-        let observation = observation(for: key)
-
-        if let observation {
-            VStack(alignment: .leading, spacing: 0) {
-                hint(observation)
-                    .id("stool.hint")
-            }
-            .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in
-                now = Date()
-            }
-            .onChange(of: scenePhase, initial: true) { _, phase in
-                if phase == .active {
-                    now = Date()
-                }
-            }
-        }
-    }
-
-    private func observation(for key: HistoryKey?) -> StoolObservation? {
-        let baby = store.baby
-        guard let key else {
-            return StoolObservationEngine.evaluate(event: event, baby: baby, now: now, calendar: calendar)
-        }
-        if let historyResult, historyResult.key == key {
-            return StoolObservationEngine.evaluate(
-                event: event,
-                baby: baby,
-                history: historyResult.history,
-                now: now,
-                calendar: calendar
-            )
-        }
-
-        var provisionalEvent = event
-        if StoolObservationEngine.needsColorHistory(for: event, baby: baby, calendar: calendar),
-           var details = event.stoolDetails
-        {
-            details.color = nil
-            if details.consistency == .loose, details.containsMucus != true, details.containsBlood != true {
-                details.consistency = nil
-            }
-            provisionalEvent.stoolDetails = details
-        }
-
-        return StoolObservationEngine.evaluate(event: provisionalEvent, baby: baby, now: now, calendar: calendar)
-    }
-
-    private func hint(_ observation: StoolObservation) -> some View {
-        let (title, symbol) = presentation(for: observation)
-        let showsSafety = observation.level != .information || event.stoolDetails?.consistency == .watery
-
-        return VStack(alignment: .leading, spacing: AppDesign.Spacing.group) {
-            VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
-                Label {
-                    Text(title)
-                        .fontWeight(.semibold)
-                } icon: {
-                    Image(systemName: symbol)
-                        .accessibilityHidden(true)
-                }
+        VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
+            Label(observation.hintTitle, systemImage: symbol)
+                .font(AppDesign.Typography.itemTitle)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(observation.hintTitle)
                 .accessibilityAddTraits(.isHeader)
-                .accessibilityIdentifier("stool.hint")
+                .accessibilityIdentifier("stool.hint.\(observation.field.rawValue)")
 
-                Text(observation.message)
-            }
-            .font(AppDesign.Typography.detail)
-
-            if showsSafety {
-                Text(StoolObservationEngine.safetyMessage)
-                    .font(AppDesign.Typography.detail)
-                    .foregroundStyle(AppDesign.Palette.primaryText)
+            if observation.isHistorical {
+                Text("К прошлой записи")
+                    .font(AppDesign.Typography.note)
+                    .foregroundStyle(AppDesign.Palette.secondaryText)
             }
 
-            Button {
-                showsSources.toggle()
-            } label: {
-                HStack(spacing: AppDesign.Spacing.group) {
-                    Text("Об источниках")
-                    Spacer(minLength: 0)
-                    Image(systemName: showsSources ? "chevron.down" : "chevron.right")
-                        .accessibilityHidden(true)
-                }
-                .frame(minHeight: AppDesign.Metrics.minimumTouch)
-                .contentShape(Rectangle())
-                .foregroundStyle(AppDesign.Palette.primaryText)
-            }
-            .buttonStyle(.borderless)
-            .font(AppDesign.Typography.note)
-            .accessibilityValue(showsSources ? "Развёрнуто" : "Свёрнуто")
-            .accessibilityIdentifier("stool.sources")
-
-            if showsSources {
-                VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
-                    Text(
-                        "Подсказки основаны на общедоступных педиатрических рекомендациях. "
-                            + "Они помогают ориентироваться в наблюдениях, но не заменяют медицинский осмотр"
-                    )
-                    .foregroundStyle(AppDesign.Palette.primaryText)
-
-                    ForEach(sources(for: observation), id: \.self) { source in
-                        Link(destination: source.url) {
-                            HStack(spacing: AppDesign.Spacing.group) {
-                                Text(source.title)
-                                    .underline()
-                                Spacer(minLength: 0)
-                                Image(systemName: "arrow.up.right")
-                                    .accessibilityHidden(true)
-                            }
-                            .frame(maxWidth: .infinity, minHeight: AppDesign.Metrics.minimumTouch)
-                            .contentShape(Rectangle())
-                            .foregroundStyle(AppDesign.Palette.primaryText)
-                        }
-                    }
-                }
-                .font(AppDesign.Typography.note)
-            }
+            Text(observation.message)
+                .font(AppDesign.Typography.detail)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(.vertical, AppDesign.Spacing.related)
+
+        NavigationLink {
+            StoolObservationDetails(observation: observation)
+        } label: {
+            Text("Подробнее и источники")
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .accessibilityLabel("Подробнее и источники: \(observation.hintTitle)")
+        .accessibilityIdentifier("stool.sources.\(observation.field.rawValue)")
     }
 
-    private func presentation(for observation: StoolObservation) -> (title: String, symbol: String) {
-        if observation.isHistorical {
-            return ("Подсказка к прошлой записи", "clock")
+    private var symbol: String {
+        if observation.rule == .black {
+            return "exclamationmark.circle"
         }
 
         switch observation.level {
-        case .information: return ("Подсказка", "info.circle")
-        case .contact: return ("Свяжитесь с педиатром", "exclamationmark.circle")
-        case .urgent: return ("Нужна срочная помощь", "exclamationmark.triangle")
+        case .information: return "info.circle"
+        case .contact: return "exclamationmark.circle"
+        case .urgent: return "exclamationmark.triangle"
         }
     }
+}
 
-    private func sources(for observation: StoolObservation) -> [StoolSource] {
-        let sources = observation.sources + StoolObservationEngine.safetySources
-        var seen: Set<StoolSource> = []
+private struct StoolObservationDetails: View {
+    let observation: StoolObservation
 
-        return sources.filter { seen.insert($0).inserted }
+    var body: some View {
+        List {
+            Section("Рекомендация") {
+                if observation.isHistorical {
+                    Text("К прошлой записи")
+                        .foregroundStyle(AppDesign.Palette.secondaryText)
+                }
+                Text(observation.message)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            Section("Пояснение") {
+                Text(observation.explanation)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            if showsSafety {
+                Section("Когда нужна помощь") {
+                    ForEach(StoolObservationEngine.safetyMessage.components(separatedBy: "\n\n"),
+                            id: \.self)
+                    { paragraph in
+                        Text(paragraph)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+
+            Section {
+                ForEach(sources, id: \.url) { source in
+                    Link(destination: source.url) {
+                        Text(source.title)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .accessibilityIdentifier("stool.source.\(source.url.absoluteString)")
+                }
+            } header: {
+                Text("Источники")
+            } footer: {
+                Text("Подсказки не заменяют консультацию врача.")
+            }
+        }
+        .navigationTitle(observation.hintTitle)
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private var showsSafety: Bool {
+        observation.level != .information || observation.rule == .wateryStool
+    }
+
+    private var sources: [StoolSource] {
+        let sources = observation.sources + (showsSafety ? StoolObservationEngine.safetySources : [])
+        var seen: Set<URL> = []
+
+        return sources.filter { seen.insert($0.url).inserted }
+    }
+}
+
+private extension StoolObservation {
+    var hintTitle: String {
+        switch rule {
+        case .blood: field == .color ? "Красный стул" : "Кровь в стуле"
+        case .pale: "Белёсый или серый стул"
+        case .black: "Чёрный стул"
+        case .possibleMeconium: "Меконий"
+        case .recurrentMucus: "Слизь появилась снова"
+        case .mucusWithLooseStool, .mucus: "Слизь в стуле"
+        case .looseStool: "Жидкий стул"
+        case .firmStool: "Плотный стул"
+        case .usualColor: "Цвет стула"
+        case .wateryStool, .repeatedWateryStoolUnderOneMonth: "Водянистый стул"
+        }
+    }
+}
+
+struct StoolObservationContext {
+    fileprivate var now = Date()
+    fileprivate var historyResult: HistoryResult?
+
+    @MainActor
+    func observations(for event: CareEvent, store: AppStore, calendar: Calendar) -> [StoolObservation] {
+        let baby = store.baby
+        let key = HistoryKey(event: event, store: store, calendar: calendar)
+        let history = historyResult.flatMap { $0.key == key ? $0.history : nil }
+        let observations = StoolObservationEngine.evaluate(
+            event: event,
+            baby: baby,
+            history: history ?? .init(),
+            now: now,
+            calendar: calendar
+        )
+        if key != nil, history == nil, StoolObservationEngine.needsColorHistory(
+            for: event,
+            baby: baby,
+            calendar: calendar
+        ) {
+            return observations.filter { $0.field != .color }
+        }
+
+        return observations
     }
 
     fileprivate struct HistoryKey: Equatable {
@@ -171,37 +171,47 @@ struct StoolObservationHint: View {
         }
     }
 
-    struct HistoryResult {
-        fileprivate let key: HistoryKey
-        fileprivate let history: StoolHistory
+    fileprivate struct HistoryResult {
+        let key: HistoryKey
+        let history: StoolHistory
     }
 }
 
 struct StoolHistoryLoader: ViewModifier {
     @Environment(\.calendar) private var calendar
+    @Environment(\.scenePhase) private var scenePhase
 
     let event: CareEvent?
     let store: AppStore
-    @Binding var result: StoolObservationHint.HistoryResult?
+    @Binding var context: StoolObservationContext
 
     func body(content: Content) -> some View {
-        let key = event.flatMap { StoolObservationHint.HistoryKey(event: $0, store: store, calendar: calendar) }
+        let key = event.flatMap { StoolObservationContext.HistoryKey(event: $0, store: store, calendar: calendar) }
 
-        return content.task(id: key) {
-            guard let event, let key, !Task.isCancelled, result?.key != key else { return }
-
-            let snapshot = store.events
-            let worker = Task.detached(priority: .userInitiated) {
-                StoolObservationEngine.history(for: event, events: snapshot)
+        return content
+            .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in
+                context.now = Date()
             }
-            let history = await withTaskCancellationHandler {
-                await worker.value
-            } onCancel: {
-                worker.cancel()
+            .onChange(of: scenePhase, initial: true) { _, phase in
+                if phase == .active {
+                    context.now = Date()
+                }
             }
-            guard !Task.isCancelled else { return }
+            .task(id: key) {
+                guard let event, let key, !Task.isCancelled, context.historyResult?.key != key else { return }
 
-            result = .init(key: key, history: history)
-        }
+                let snapshot = store.events
+                let worker = Task.detached(priority: .userInitiated) {
+                    StoolObservationEngine.history(for: event, events: snapshot)
+                }
+                let history = await withTaskCancellationHandler {
+                    await worker.value
+                } onCancel: {
+                    worker.cancel()
+                }
+                guard !Task.isCancelled else { return }
+
+                context.historyResult = .init(key: key, history: history)
+            }
     }
 }

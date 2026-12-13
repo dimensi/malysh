@@ -58,19 +58,23 @@ final class StoolObservationTests: XCTestCase {
         ]
         for item in cases {
             let result = evaluate(event(item.details))
-            XCTAssertEqual(result?.rule, item.rule, "\(item.details)")
-            XCTAssertEqual(result?.level, item.level, "\(item.details)")
+            XCTAssertEqual(result.first?.rule, item.rule, "\(item.details)")
+            XCTAssertEqual(result.first?.level, item.level, "\(item.details)")
+            XCTAssertEqual(result.isEmpty, item.rule == nil, "\(item.details)")
             XCTAssertEqual(StoolObservationEngine.needsAttention(item.details), item.marker, "\(item.details)")
             if item.details.consistency == .watery || item.details.consistency == .loose {
-                XCTAssertEqual(result?.message.components(separatedBy: "3 месяца или меньше").count, 2)
+                XCTAssertEqual(
+                    result.flatMap { $0.message.components(separatedBy: "3 месяца или меньше").dropFirst() }.count,
+                    1
+                )
             }
         }
 
         var edited = event(.init(containsBlood: true))
         edited.diaperType = .mixed
-        XCTAssertEqual(evaluate(edited)?.rule, .blood)
+        XCTAssertEqual(evaluate(edited).first?.rule, .blood)
         edited.diaperType = .wet
-        XCTAssertNil(evaluate(edited))
+        XCTAssertTrue(evaluate(edited).isEmpty)
     }
 
     // SO: Meconium wording depends on confirmed age at observation, not on today's age.
@@ -85,7 +89,7 @@ final class StoolObservationTests: XCTestCase {
                 black,
                 baby: baby,
                 now: origin.addingTimeInterval(86400)
-            ))
+            ).first)
             XCTAssertEqual(observation.rule, rule)
             XCTAssertTrue(observation.isHistorical)
             XCTAssertEqual(
@@ -95,44 +99,69 @@ final class StoolObservationTests: XCTestCase {
         }
 
         baby.birthDay = nil
-        XCTAssertEqual(evaluate(event(.init(color: .black)), baby: baby)?.rule, .black)
+        let unknownAge = try XCTUnwrap(evaluate(event(.init(color: .black)), baby: baby).first)
+        XCTAssertEqual(unknownAge.rule, .black)
+        XCTAssertEqual(unknownAge.level, .urgent)
+        XCTAssertTrue(unknownAge.message.contains("может быть меконием"))
+        XCTAssertTrue(unknownAge.message.contains("меконий уже отошёл"))
+        XCTAssertTrue(unknownAge.message.contains("срочно"))
         baby.birthDay = CivilDay(date: origin, timeZone: .gmt)
-        XCTAssertEqual(evaluate(event(.init(color: .pale)), baby: baby)?.level, .contact)
+        XCTAssertEqual(evaluate(event(.init(color: .pale)), baby: baby).first?.level, .contact)
         baby.birthDateConfirmed = false
-        XCTAssertEqual(evaluate(event(.init(color: .black)), baby: baby)?.rule, .black)
+        XCTAssertEqual(evaluate(event(.init(color: .black)), baby: baby).first?.rule, .black)
         baby.birthDateConfirmed = true
         baby.id = UUID()
-        XCTAssertEqual(evaluate(event(.init(color: .black)), baby: baby)?.rule, .black)
+        XCTAssertEqual(evaluate(event(.init(color: .black)), baby: baby).first?.rule, .black)
 
         let pale = event(.init(color: .pale))
-        XCTAssertTrue(evaluate(pale)?.message.contains("сегодня") == true)
-        XCTAssertFalse(try XCTUnwrap(evaluate(pale, now: origin.addingTimeInterval(86400))).message.contains("сегодня"))
+        XCTAssertTrue(evaluate(pale).first?.message.contains("сегодня") == true)
+        XCTAssertFalse(try XCTUnwrap(evaluate(pale, now: origin.addingTimeInterval(86400)).first).message
+            .contains("сегодня"))
         for color: StoolColor in [.red, .black] {
-            let past = try XCTUnwrap(evaluate(event(.init(color: color)), now: origin.addingTimeInterval(86400)))
+            let past = try XCTUnwrap(evaluate(event(.init(color: color)), now: origin.addingTimeInterval(86400)).first)
             XCTAssertEqual(past.level, .urgent)
             XCTAssertTrue(past.message.contains("не дожидаясь повтора"))
             XCTAssertFalse(past.message.contains("Прошлая запись"))
         }
     }
 
-    // SO: Highest urgency wins without dropping a second clinically relevant finding.
+    // SO: Prioritization must not hide independent fields, duplicate red/blood or mix their sources.
     func testCombinedFindingsRetainAdviceAndSources() throws {
-        let bloodAndPale = try XCTUnwrap(evaluate(event(.init(color: .pale, containsBlood: true))))
-        XCTAssertEqual(bloodAndPale.rule, .blood)
-        XCTAssertEqual(bloodAndPale.level, .urgent)
-        let pale = try XCTUnwrap(evaluate(event(.init(color: .pale))))
-        XCTAssertTrue(bloodAndPale.message.contains(pale.message))
-        XCTAssertTrue(bloodAndPale.sources.contains { $0.url.host == "doi.org" })
-        XCTAssertEqual(Set(bloodAndPale.sources).count, bloodAndPale.sources.count)
+        let bloodAndPale = evaluate(event(.init(color: .pale, containsBlood: true)))
+        XCTAssertEqual(bloodAndPale.map(\.field), [.blood, .color])
+        XCTAssertEqual(bloodAndPale.map(\.rule), [.blood, .pale])
+        XCTAssertEqual(bloodAndPale.map(\.level), [.urgent, .contact])
+        let blood = try XCTUnwrap(bloodAndPale.first)
+        let pale = try XCTUnwrap(bloodAndPale.last)
+        XCTAssertEqual(evaluate(event(.init(color: .pale))), [pale])
+        XCTAssertTrue(pale.sources.contains { $0.url.host == "doi.org" })
+        XCTAssertTrue(Set(blood.sources).isDisjoint(with: pale.sources))
 
-        let blackAndMucus = try XCTUnwrap(evaluate(event(.init(
+        let blackAndMucus = evaluate(event(.init(
             color: .black,
             consistency: .loose,
             containsMucus: true
-        ))))
-        XCTAssertEqual(blackAndMucus.rule, .black)
-        XCTAssertTrue(blackAndMucus.message.contains("слизи"))
-        XCTAssertFalse(blackAndMucus.message.contains("грудном вскармливании"))
+        )))
+        XCTAssertEqual(blackAndMucus.map(\.field), [.color, .mucus, .consistency])
+        XCTAssertEqual(blackAndMucus.map(\.rule), [.black, .mucusWithLooseStool, .looseStool])
+        XCTAssertTrue(blackAndMucus.first { $0.field == .mucus }?.message.contains("слизи") == true)
+        XCTAssertFalse(blackAndMucus.contains { $0.message.contains("грудном вскармливании") })
+        XCTAssertEqual(blackAndMucus.filter { $0.message.contains("3 месяца или меньше") }.map(\.field), [.consistency])
+        XCTAssertTrue(blackAndMucus.first?.sources.contains { $0.url.path.contains("stools---blood-in") } == true)
+
+        let redAndFirm = evaluate(event(.init(color: .red, consistency: .hardDry, containsBlood: true)))
+        XCTAssertEqual(redAndFirm.map(\.field), [.color, .consistency])
+        XCTAssertEqual(redAndFirm.map(\.rule), [.blood, .firmStool])
+        let usualAndBlood = evaluate(event(.init(color: .yellow, containsBlood: true)))
+        XCTAssertEqual(usualAndBlood.map(\.rule), [.blood, .usualColor])
+
+        for observation in bloodAndPale + blackAndMucus + redAndFirm + usualAndBlood {
+            XCTAssertEqual(Set(observation.sources).count, observation.sources.count)
+            XCTAssertFalse(observation.message.contains("\n\n"))
+            XCTAssertFalse(observation.explanation.isEmpty)
+            XCTAssertNotEqual(observation.message, observation.explanation)
+            XCTAssertFalse(observation.sources.contains { $0.url.path.contains("fever-in-children") })
+        }
     }
 
     // SO: Editing and incomplete, unsorted history must not manufacture recurrence or progression.
@@ -163,29 +192,30 @@ final class StoolObservationTests: XCTestCase {
         baby.birthDay = CivilDay(date: origin, timeZone: .gmt)
         let history = StoolObservationEngine.history(for: current, events: events)
         XCTAssertTrue(history.hasColorTransition)
-        XCTAssertEqual(evaluate(current, baby: baby, history: history)?.rule, .black)
-        XCTAssertTrue(evaluate(current, baby: baby, history: history)?.message.contains("Повторное") == true)
+        let observations = evaluate(current, baby: baby, history: history)
+        XCTAssertEqual(observations.map(\.rule), [.black, .recurrentMucus])
+        XCTAssertTrue(observations.first { $0.field == .mucus }?.message.contains("Повторное") == true)
 
         for color: StoolColor in [.yellow, .mustard, .brown, .green] {
             let clearlyDifferent = event(.init(color: color), offset: -3600)
             let withoutTransition = StoolObservationEngine.history(for: current, events: [clearlyDifferent])
             XCTAssertFalse(withoutTransition.hasColorTransition)
-            XCTAssertEqual(evaluate(current, baby: baby, history: withoutTransition)?.rule, .black)
+            XCTAssertEqual(evaluate(current, baby: baby, history: withoutTransition).first?.rule, .black)
         }
 
         let green = event(.init(color: .darkGreen), offset: -3600)
         let greenTransition = StoolObservationEngine.history(for: current, events: [green, black])
         XCTAssertTrue(greenTransition.hasColorTransition)
-        XCTAssertEqual(evaluate(current, baby: baby, history: greenTransition)?.rule, .black)
+        XCTAssertEqual(evaluate(current, baby: baby, history: greenTransition).first?.rule, .black)
 
         let reverseTime = [green, event(.init(color: .black), offset: -1800)]
         let withoutTransition = StoolObservationEngine.history(for: current, events: reverseTime)
         XCTAssertFalse(withoutTransition.hasColorTransition)
-        XCTAssertEqual(evaluate(current, baby: baby, history: withoutTransition)?.rule, .possibleMeconium)
+        XCTAssertEqual(evaluate(current, baby: baby, history: withoutTransition).first?.rule, .possibleMeconium)
 
         let backdated = event(mucus, offset: -5400, id: current.id)
         let earlierHistory = StoolObservationEngine.history(for: backdated, events: events)
-        XCTAssertEqual(evaluate(backdated, history: earlierHistory)?.rule, .mucus)
+        XCTAssertEqual(evaluate(backdated, history: earlierHistory).map(\.rule), [.mucus])
         XCTAssertTrue(StoolObservationEngine.needsHistory(for: current, baby: nil, calendar: calendar))
         XCTAssertFalse(StoolObservationEngine.needsColorHistory(for: current, baby: nil, calendar: calendar))
     }
@@ -204,17 +234,15 @@ final class StoolObservationTests: XCTestCase {
         let history = StoolObservationEngine.history(for: current, events: excluded + [
             event(.init(consistency: .watery), offset: -86400),
         ])
-        XCTAssertEqual(evaluate(current, baby: baby, history: noRepeat)?.rule, .wateryStool)
-        XCTAssertEqual(evaluate(current, history: history)?.rule, .wateryStool)
-        XCTAssertEqual(evaluate(current, baby: baby, history: history)?.rule, .repeatedWateryStoolUnderOneMonth)
+        XCTAssertEqual(evaluate(current, baby: baby, history: noRepeat).map(\.rule), [.wateryStool])
+        XCTAssertEqual(evaluate(current, history: history).map(\.rule), [.wateryStool])
+        XCTAssertEqual(evaluate(current, baby: baby, history: history).map(\.rule), [.repeatedWateryStoolUnderOneMonth])
         XCTAssertTrue(StoolObservationEngine.needsHistory(for: current, baby: baby, calendar: calendar))
-        XCTAssertEqual(
-            evaluate(current, baby: baby, history: history)?.message.components(separatedBy: "3 месяца или меньше")
-                .count,
-            2
-        )
+        let advice = evaluate(current, baby: baby, history: history).first?.message
+        XCTAssertTrue(advice?.contains("уже отмечали водянистый стул") == true)
+        XCTAssertTrue(advice?.contains("сразу обратитесь к врачу") == true)
         baby.birthDay = CivilDay(date: origin.addingTimeInterval(-32 * 86400), timeZone: .gmt)
-        XCTAssertEqual(evaluate(current, baby: baby, history: history)?.rule, .wateryStool)
+        XCTAssertEqual(evaluate(current, baby: baby, history: history).map(\.rule), [.wateryStool])
         XCTAssertFalse(StoolObservationEngine.needsHistory(for: current, baby: baby, calendar: calendar))
     }
 
@@ -228,7 +256,7 @@ final class StoolObservationTests: XCTestCase {
 
     private func evaluate(
         _ event: CareEvent, baby: Baby? = nil, history: StoolHistory = .init(), now: Date? = nil
-    ) -> StoolObservation? {
+    ) -> [StoolObservation] {
         StoolObservationEngine.evaluate(
             event: event,
             baby: baby,

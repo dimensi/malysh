@@ -165,15 +165,27 @@ final class MalyshUITests: XCTestCase {
         confirmDelete.tap()
         XCTAssertTrue(button(app, prefix: "event.").waitUntilGone(timeout: 5))
 
-        // SO: optional details are saved and shown in history, and changing the
-        // entry to wet must not leave the old observations on the saved row.
+        // SO: opening sources must not discard the selected color; changing
+        // the saved entry to wet must clear the old observations.
         tap(app, id: "action.diaper")
         tap(app, id: "diaper.details", label: "Указать подробности")
         let type = app.buttons["editor.diaper.type"]
         XCTAssertTrue(type.waitUntilExists(timeout: 5))
         XCTAssertTrue(type.label.contains("Стул") || (type.value as? String) == "Стул")
 
-        let stoolOptionIDs = ["stool.color.mustard", "stool.consistency.loose", "stool.blood"]
+        let mustard = app.buttons["stool.color.mustard"]
+        reveal(mustard, in: app)
+        mustard.tap()
+
+        let colorSources = app.descendants(matching: .any).matching(identifier: "stool.sources.color").firstMatch
+        reveal(colorSources, in: app)
+        colorSources.tap()
+        let source = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier BEGINSWITH %@", "stool.source.")).firstMatch
+        XCTAssertTrue(source.waitUntilExists(timeout: 5))
+        goBack(in: app)
+
+        let stoolOptionIDs = ["stool.consistency.loose", "stool.blood"]
         for id in stoolOptionIDs {
             let option = app.buttons[id]
             reveal(option, in: app)

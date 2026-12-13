@@ -18,6 +18,10 @@ struct StoolHistory: Equatable, Sendable {
 }
 
 struct StoolObservation: Equatable, Sendable {
+    enum Field: String, Hashable, Sendable {
+        case color, consistency, blood, mucus
+    }
+
     enum Level: Int, Sendable {
         case information, contact, urgent
     }
@@ -28,33 +32,29 @@ struct StoolObservation: Equatable, Sendable {
         case wateryStool, repeatedWateryStoolUnderOneMonth
     }
 
-    let level: Level
+    let field: Field
     let rule: Rule
+    let level: Level
     let message: String
+    let explanation: String
     let sources: [StoolSource]
     let isHistorical: Bool
+
+    fileprivate init(
+        _ field: Field, _ rule: Rule, _ level: Level, _ message: String,
+        explanation: String, sources: [StoolSource], historical: Bool
+    ) {
+        self.field = field
+        self.rule = rule
+        self.level = level
+        self.message = message
+        self.explanation = explanation
+        self.sources = sources
+        isHistorical = historical
+    }
 }
 
 enum StoolObservationEngine {
-    private struct Finding {
-        let rule: StoolObservation.Rule
-        let level: StoolObservation.Level
-        let message: String
-        let sources: [StoolSource]
-
-        init(
-            _ rule: StoolObservation.Rule,
-            _ level: StoolObservation.Level,
-            _ message: String,
-            _ sources: [StoolSource]
-        ) {
-            self.rule = rule
-            self.level = level
-            self.message = message
-            self.sources = sources
-        }
-    }
-
     private static let colors = StoolSource(
         "AAP: цвета стула",
         "https://www.healthychildren.org/English/ages-stages/baby/Pages/The-Many-Colors-of-Poop.aspx"
@@ -82,8 +82,8 @@ enum StoolObservationEngine {
         "Seattle Children’s: кровь в стуле", "https://www.seattlechildrens.org/conditions/a-z/stools---blood-in/"
     )
     private static let fever = StoolSource(
-        "NICE: температура у детей до пяти лет",
-        "https://www.nice.org.uk/guidance/ng143/chapter/Recommendations"
+        "NHS: температура у детей",
+        "https://www.nhs.uk/symptoms/fever-in-children/"
     )
     private static let urgentHelp = StoolSource(
         "NHS: когда нужна срочная помощь",
@@ -173,165 +173,173 @@ enum StoolObservationEngine {
     static func evaluate(
         event: CareEvent, baby: Baby?, history: StoolHistory = .init(), now: Date = Date(),
         calendar: Calendar = .current
-    ) -> StoolObservation? {
-        guard let details = event.stoolDetails else { return nil }
+    ) -> [StoolObservation] {
+        guard let details = event.stoolDetails else { return [] }
         let historical = event.start < calendar.startOfDay(for: now)
         let age = age(at: event, baby: baby, calendar: calendar)
-        var findings = colorFindings(details, age: age?.days, history: history, historical: historical)
-        if let mucus = mucusFinding(details, history: history) {
-            findings.append(mucus)
-        }
-        let repeatedUnderOneMonth = history.hasRecentWateryStool && age?.underOneMonth == true
-        if details.consistency != .loose || findings.isEmpty,
-           let consistency = consistencyFinding(details.consistency, repeatedUnderOneMonth: repeatedUnderOneMonth)
-        {
-            findings.append(consistency)
-        }
+        let blood = details.containsBlood == true && details.color != .red
+            ? bleedingObservation(field: .blood, historical: historical) : nil
+        let color = colorObservation(details, age: age?.days, history: history, historical: historical)
+        let mucus = mucusObservation(details, history: history, historical: historical)
+        let consistency = consistencyObservation(
+            details.consistency,
+            repeatedUnderOneMonth: history.hasRecentWateryStool && age?.underOneMonth == true,
+            hasOtherConcern: blood != nil || mucus != nil || (color != nil && color?.rule != .usualColor),
+            historical: historical
+        )
 
-        if findings.isEmpty {
-            switch details.color {
-            case .darkGreen, .green, .yellow, .mustard, .brown:
-                findings.append(Finding(
-                    .usualColor, .information,
-                    "Жёлтые, горчичные, коричневые и зелёные оттенки стула обычны и зависят от питания.",
-                    [colors, nappies]
-                ))
-            default:
-                return nil
-            }
+        // Stable sort preserves precedence for equal levels.
+        return [blood, color, mucus, consistency].compactMap(\.self).sorted {
+            $0.level.rawValue > $1.level.rawValue
         }
+    }
 
-        // Order by urgency, retaining the first rule for ties and all observed findings.
-        let ordered = findings.enumerated().sorted {
-            if $0.element.level == $1.element.level {
-                return $0.offset < $1.offset
-            }
-            return $0.element.level.rawValue > $1.element.level.rawValue
-        }.map(\.element)
-        guard let primary = ordered.first else { return nil }
-        var messages = ordered.map(\.message)
-        var sources = ordered.flatMap(\.sources)
-        if details.consistency == .watery || details.consistency == .loose {
-            messages
-                .append(
-                    "При внезапном учащении или усилении водянистости стула свяжитесь с врачом, а если ребёнку 3 месяца или меньше — сразу."
-                )
-            sources.append(diarrhea)
-        }
-        var seenSources = Set<StoolSource>()
+    private static func bleedingObservation(field: StoolObservation.Field, historical: Bool) -> StoolObservation {
+        let red = field == .color
+        let sign = red ? "красного стула" : "крови в стуле"
+        let message = historical
+            ? "Если недавний эпизод \(sign) врач ещё не оценивал, обратитесь срочно, не дожидаясь повтора."
+            : "Из-за \(sign) срочно обратитесь к врачу."
 
         return StoolObservation(
-            level: primary.level, rule: primary.rule,
-            message: messages.joined(separator: "\n\n"),
-            sources: sources.filter { seenSources.insert($0).inserted }, isHistorical: historical
+            field, .blood, .urgent, message,
+            explanation: red
+                ? "Пища и лекарства иногда окрашивают стул в красный, но по одному оттенку нельзя надёжно исключить кровь."
+                :
+                "Даже небольшие прожилки крови стоит описать врачу: важно, были ли они на поверхности или смешаны со стулом.",
+            sources: red ? [bleeding, colors] : [bleeding, rectalBleeding], historical: historical
         )
     }
 
-    private static func colorFindings(_ details: StoolDetails, age: Int?, history: StoolHistory,
-                                      historical: Bool) -> [Finding]
+    private static func colorObservation(_ details: StoolDetails, age: Int?, history: StoolHistory,
+                                         historical: Bool) -> StoolObservation?
     {
-        var findings: [Finding] = []
-        if details.containsBlood == true || details.color == .red {
-            let message = historical
-                ? "Если недавний эпизод крови или красного цвета стула ещё не оценивал врач, срочно обратитесь к нему, не дожидаясь повтора."
-                : "Кровь или красный цвет стула — повод срочно обратиться к врачу."
-            findings.append(Finding(.blood, .urgent, message, [bleeding, rectalBleeding, colors]))
-        }
         switch details.color {
+        case .red:
+            return bleedingObservation(field: .color, historical: historical)
         case .pale, .gray:
             let message = historical
-                ? "Если белёсый или серый стул ещё не оценивал врач, свяжитесь с ним как можно скорее, не ждите повторения или желтухи."
-                : "При белёсом или сером стуле свяжитесь с врачом сразу, чтобы ребёнка осмотрели сегодня. " +
-                "Не ждите повтора или желтухи, даже в первые дни жизни."
-            findings.append(Finding(.pale, .contact, message, [paleStool, jaundice, colors]))
+                ? "Если белёсый или серый стул врач ещё не оценивал, свяжитесь с ним как можно скорее."
+                : "При белёсом или сером стуле свяжитесь с врачом сразу, чтобы ребёнка осмотрели сегодня."
+            return StoolObservation(
+                .color, .pale, .contact, message,
+                explanation: "Такой оттенок может означать, что в стул поступает мало жёлчи. Даже в первые дни жизни не ждите повтора или желтухи.",
+                sources: [paleStool, jaundice, colors], historical: historical
+            )
         case .black:
             if age.map({ (0 ..< 3).contains($0) }) == true, !history.hasColorTransition,
                !history.hasPriorClearlyDifferentColor
             {
-                let message = historical
-                    ?
-                    "В первые дни чёрный стул может быть меконием. Если эпизод недавний, при сомнении или почернении после смены цвета " +
-                    "срочно обратитесь к врачу, не дожидаясь повтора."
-                    : "В первые дни чёрный стул может быть меконием. " +
-                    "При сомнении или если стул снова почернел после смены цвета, срочно обратитесь к врачу."
-                findings.append(Finding(.possibleMeconium, .information, message, [newborn, colors]))
-            } else {
-                let message = historical
-                    ? "Если недавний эпизод чёрного стула ещё не оценивал врач, срочно обратитесь к нему, не дожидаясь повтора."
-                    : "Из-за чёрного стула, особенно дегтеобразного, срочно обратитесь к врачу."
-                findings.append(Finding(.black, .urgent, message, [colors, newborn]))
+                let advice = historical
+                    ? "Если цвет уже менялся или вы сомневаетесь, обратитесь к врачу срочно, не дожидаясь повтора."
+                    : "Если цвет уже менялся или вы сомневаетесь, срочно обратитесь к врачу."
+                return StoolObservation(
+                    .color, .possibleMeconium, .information,
+                    "В первые дни чёрный стул может быть меконием — первым стулом малыша. " + advice,
+                    explanation: "Меконий обычно густой и липкий. В первые дни его сменяет более светлый стул.",
+                    sources: [newborn, colors, bleeding], historical: historical
+                )
             }
+            let message: String
+            if age == nil {
+                let advice = historical
+                    ? "Если врач ещё не оценивал недавний эпизод, обратитесь срочно, не дожидаясь повтора."
+                    : "Если меконий уже отошёл или вы не уверены, срочно обратитесь к врачу."
+                message = "В первые дни чёрный стул может быть меконием. " + advice
+            } else if historical {
+                message = "Если недавний эпизод чёрного стула врач ещё не оценивал, обратитесь срочно, не дожидаясь повтора."
+            } else if let age, age < 3 {
+                message = history.hasColorTransition
+                    ? "Стул снова стал чёрным после смены цвета. Срочно обратитесь к врачу."
+                    : "Стул стал чёрным после смены цвета. Срочно обратитесь к врачу."
+            } else {
+                message = "Срочно обратитесь к врачу. После первых дней жизни чёрный стул может быть признаком кровотечения."
+            }
+            return StoolObservation(
+                .color, .black, .urgent, message,
+                explanation: "Расскажите врачу, был ли стул липким и похожим на дёготь и какой цвет был до этого.",
+                sources: [bleeding, colors, newborn], historical: historical
+            )
+        case .darkGreen, .green, .yellow, .mustard, .brown:
+            return StoolObservation(
+                .color, .usualColor, .information, "Отмеченный оттенок стула — один из обычных.",
+                explanation: "Жёлтые, горчичные, коричневые и зелёные оттенки могут меняться в зависимости от питания.",
+                sources: [colors, nappies], historical: historical
+            )
         default:
-            break
+            return nil
         }
-
-        return findings
     }
 
-    private static func consistencyFinding(_ consistency: StoolConsistency?, repeatedUnderOneMonth: Bool) -> Finding? {
+    private static func consistencyObservation(
+        _ consistency: StoolConsistency?, repeatedUnderOneMonth: Bool, hasOtherConcern: Bool, historical: Bool
+    ) -> StoolObservation? {
+        let changeAdvice = "Если стул резко участился или стал более водянистым, свяжитесь с врачом. " +
+            "Если ребёнку 3 месяца или меньше — сразу."
         switch consistency {
         case .watery where repeatedUnderOneMonth:
-            Finding(
-                .repeatedWateryStoolUnderOneMonth, .contact,
-                "В дневнике за предыдущие сутки уже есть запись о водянистом стуле. " +
-                    "Если это необычная перемена для ребёнка младше месяца, обратитесь срочно.",
-                [diarrhea, diarrheaSigns]
+            return StoolObservation(
+                .consistency, .repeatedWateryStoolUnderOneMonth, .contact,
+                "За сутки до этой записи вы уже отмечали водянистый стул. " +
+                    "Если стул стал чаще или водянистее обычного, сразу обратитесь к врачу.",
+                explanation: "У малышей младше месяца важно следить, не стало ли меньше мокрых подгузников: это может быть признаком обезвоживания.",
+                sources: [diarrhea, diarrheaSigns], historical: historical
             )
         case .watery:
-            Finding(
-                .wateryStool, .information,
-                "Если ребёнку меньше месяца и необычно водянистый стул повторяется, обратитесь срочно.",
-                [diarrhea, diarrheaSigns]
+            return StoolObservation(
+                .consistency, .wateryStool, .information,
+                "Если необычно водянистый стул повторяется у ребёнка младше месяца, обратитесь срочно. " + changeAdvice,
+                explanation: "При водянистом стуле полезно отмечать, как часто он бывает и не стало ли меньше мокрых подгузников.",
+                sources: [diarrhea, diarrheaSigns], historical: historical
             )
         case .loose:
-            Finding(
-                .looseStool, .information,
-                "При грудном вскармливании привычный жидкий стул может быть обычным.", [
-                    newborn,
-                    diarrhea,
-                    diarrheaSigns,
-                ]
+            let message = hasOtherConcern
+                ? changeAdvice
+                : "При грудном вскармливании жидкий стул бывает нормой. " + changeAdvice
+            return StoolObservation(
+                .consistency, .looseStool, .information, message,
+                explanation: "Одна запись о жидком стуле не показывает, изменилась ли его частота или консистенция по сравнению с привычной.",
+                sources: hasOtherConcern ? [diarrhea, diarrheaSigns] : [newborn, diarrhea, diarrheaSigns],
+                historical: historical
             )
         case .firm, .hardDry:
-            Finding(
-                .firmStool, .information,
-                "Плотный или сухой стул может быть признаком запора. Одна лишь частота стула не определяет запор.", [
-                    newborn,
-                    nappies,
-                ]
+            return StoolObservation(
+                .consistency, .firmStool, .information, "Плотный или сухой стул может быть признаком запора.",
+                explanation: "Редкий стул сам по себе не означает запора. Важно, остаётся ли стул мягким и легко ли он отходит.",
+                sources: [newborn, nappies], historical: historical
             )
         default:
-            nil
+            return nil
         }
     }
 
-    private static func mucusFinding(_ details: StoolDetails, history: StoolHistory) -> Finding? {
+    private static func mucusObservation(
+        _ details: StoolDetails, history: StoolHistory, historical: Bool
+    ) -> StoolObservation? {
         guard details.containsMucus == true else { return nil }
         let advice = "Если слизи много или она появилась на фоне диареи, обратитесь срочно."
         if details.consistency == .watery || details.consistency == .loose {
             let stool = details.consistency == .watery ? "водянистый" : "жидкий"
-            return Finding(
-                .mucusWithLooseStool, .contact, "Слизь и \(stool) стул стоит обсудить с педиатром. \(advice)", [
-                    newborn,
-                    diarrheaSigns,
-                ]
+            return StoolObservation(
+                .mucus, .mucusWithLooseStool, .contact, "Слизь и \(stool) стул стоит обсудить с педиатром. \(advice)",
+                explanation: "Врачу полезно знать, сколько было слизи и изменились ли частота стула и его консистенция.",
+                sources: [newborn, diarrheaSigns], historical: historical
             )
         }
         if history.hasRecentMucus {
-            return Finding(
-                .recurrentMucus,
-                .contact,
+            return StoolObservation(
+                .mucus, .recurrentMucus, .contact,
                 "Повторное появление слизи стоит обсудить с педиатром. \(advice)",
-                [newborn, diarrheaSigns]
+                explanation: "Слизь была отмечена и в другой записи за 24 часа до этого эпизода.",
+                sources: [newborn, diarrheaSigns], historical: historical
             )
         }
 
-        return Finding(
-            .mucus, .information,
-            "Если слизь уже появлялась раньше или сохраняется, свяжитесь с педиатром. \(advice)", [
-                newborn,
-                diarrheaSigns,
-            ]
+        return StoolObservation(
+            .mucus, .mucus, .information,
+            "Если слизь уже появлялась раньше или сохраняется, свяжитесь с педиатром. \(advice)",
+            explanation: "Отметка в дневнике показывает наличие слизи, но не её объём и не причину.",
+            sources: [newborn, diarrheaSigns], historical: historical
         )
     }
 

@@ -5,7 +5,7 @@ struct DiaryEventDetail: View {
     @Environment(\.locale) private var locale
     @Environment(\.timeZone) private var timeZone
     @State private var confirmsDelete = false
-    @State private var stoolHistoryResult: StoolObservationHint.HistoryResult?
+    @State private var stoolObservationContext = StoolObservationContext()
     let store: AppStore
     let event: CareEvent
     let edit: (CareEvent) -> Void
@@ -32,13 +32,23 @@ struct DiaryEventDetail: View {
                 }
 
                 if event.kind == .diaper, event.diaperType != .wet {
-                    StoolObservationHint(event: event, store: store, historyResult: $stoolHistoryResult)
+                    let observations = stoolObservationContext.observations(
+                        for: event,
+                        store: store,
+                        calendar: calendar
+                    )
+                    ForEach(observations, id: \.field) { observation in
+                        VStack(alignment: .leading, spacing: AppDesign.Spacing.group) {
+                            StoolObservationHint(observation: observation)
+                        }
+                        .diaryCard(color: AppDesign.Palette.cardBackground)
+                    }
                 }
             }
             .padding(AppDesign.Spacing.contentInset)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .modifier(StoolHistoryLoader(event: event, store: store, result: $stoolHistoryResult))
+        .modifier(StoolHistoryLoader(event: event, store: store, context: $stoolObservationContext))
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 if !event.isActive, !isPending {

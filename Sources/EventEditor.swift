@@ -5,7 +5,7 @@ struct EventEditor: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var draft: CareEvent
     @State private var showsStoolDetails: Bool
-    @State private var stoolHistoryResult: StoolObservationHint.HistoryResult?
+    @State private var stoolObservationContext = StoolObservationContext()
     @State private var confirmsDelete = false
     @State private var errorMessage: String?
     @State private var volumeText: String
@@ -119,7 +119,11 @@ struct EventEditor: View {
                     }
                     if draft.diaperType != .wet {
                         if showsStoolDetails {
-                            StoolDetailsSections(event: $draft, store: store, historyResult: $stoolHistoryResult)
+                            StoolDetailsSections(
+                                event: $draft,
+                                store: store,
+                                observationContext: stoolObservationContext
+                            )
                         } else {
                             Section {
                                 Button("Указать подробности") { showsStoolDetails = true }
@@ -171,7 +175,7 @@ struct EventEditor: View {
             .modifier(StoolHistoryLoader(
                 event: showsStoolDetails ? draft : nil,
                 store: store,
-                result: $stoolHistoryResult
+                context: $stoolObservationContext
             ))
             .navigationTitle(draft.kind.label)
             .navigationBarTitleDisplayMode(.inline)
