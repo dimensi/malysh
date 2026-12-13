@@ -798,8 +798,14 @@ private struct WatchTodayView: View {
                                 .accessibilityAddTraits(.isHeader)
                             WatchFeedingContext(diary: diary, now: now)
                             VStack(alignment: .leading, spacing: AppDesign.Spacing.group) {
-                                if stats.bottleML > 0 {
-                                    Text("Из бутылочки: \(stats.bottleML) мл")
+                                if let latestBottleML = stats.latestBottleML {
+                                    VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
+                                        Text("Из бутылочки")
+                                            .font(AppDesign.Typography.note)
+                                            .accessibilityHidden(true)
+                                        bottleRow("Последний раз", latestBottleML)
+                                        bottleRow("Всего за день", stats.bottleML)
+                                    }
                                 }
                                 if let latestSleep {
                                     Text(activeSleep == nil ? "Проснулся в \(latestSleep)" : "Спит с \(latestSleep)")
@@ -859,6 +865,21 @@ private struct WatchTodayView: View {
         .accessibilityLabel(spokenLabel ?? title)
         .accessibilityValue(spokenValue ?? total)
         .accessibilityHidden(isLuminanceReduced)
+    }
+
+    private func bottleRow(_ title: String, _ volumeML: Int) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: AppDesign.Spacing.related) {
+            Text(title)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+            Text("\(volumeML)\u{00A0}мл")
+                .fontWeight(.semibold)
+                .monospacedDigit()
+                .fixedSize()
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Из бутылочки, \(title)")
+        .accessibilityValue("\(volumeML) мл")
     }
 
     private func todayTime(_ date: Date?, at now: Date) -> String? {
