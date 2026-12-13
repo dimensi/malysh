@@ -55,6 +55,9 @@ func Handler(ctx context.Context, call invocation) (response, error) {
 	if len(call.MultiQuery["route"]) > 1 || !knownRoute(path) {
 		return response{Status: http.StatusNotFound}, nil
 	}
+	if path == "/v1/acks" && os.Getenv("PUSH_DELIVERY_OBSERVABILITY") != "1" {
+		return response{Status: http.StatusNotFound}, nil
+	}
 	if len(call.Body) > base64.StdEncoding.EncodedLen(bodyLimit) {
 		return response{Status: http.StatusBadRequest}, nil
 	}
@@ -73,17 +76,19 @@ func Handler(ctx context.Context, call invocation) (response, error) {
 	if err != nil || call.Method == "" {
 		return response{Status: http.StatusBadRequest}, nil
 	}
-	for name, values := range call.MultiHeaders {
-		if strings.EqualFold(name, installationAuthorizationHeader) {
-			for _, value := range values {
-				req.Header.Add(installationAuthorizationHeader, value)
+	for _, header := range []string{installationAuthorizationHeader, appVersionHeader} {
+		for name, values := range call.MultiHeaders {
+			if strings.EqualFold(name, header) {
+				for _, value := range values {
+					req.Header.Add(header, value)
+				}
 			}
 		}
-	}
-	if len(req.Header.Values(installationAuthorizationHeader)) == 0 {
-		for name, value := range call.Headers {
-			if strings.EqualFold(name, installationAuthorizationHeader) {
-				req.Header.Add(installationAuthorizationHeader, value)
+		if len(req.Header.Values(header)) == 0 {
+			for name, value := range call.Headers {
+				if strings.EqualFold(name, header) {
+					req.Header.Add(header, value)
+				}
 			}
 		}
 	}
@@ -148,12 +153,15 @@ func configuredRelay(ctx context.Context) (*relay, error) {
 		apns:     apns{client: externalClient(3 * time.Second), providers: providers},
 		now:      func() time.Time { return time.Now().UTC() },
 	}
+	if os.Getenv("PUSH_DELIVERY_OBSERVABILITY") == "1" {
+		singleton.relay.deliveryLog = ydbStore{db}
+	}
 	return singleton.relay, nil
 }
 
 func knownRoute(path string) bool {
 	switch path {
-	case "/health", "/v1/config", "/v1/devices", "/v1/devices/unregister", "/v1/events", "/v1/activities":
+	case "/health", "/v1/config", "/v1/devices", "/v1/devices/unregister", "/v1/events", "/v1/activities", "/v1/acks":
 		return true
 	default:
 		return false
@@ -162,7 +170,7 @@ func knownRoute(path string) bool {
 
 func (r *relay) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	path := req.URL.Path
-	if !knownRoute(path) {
+	if !knownRoute(path) || (path == "/v1/acks" && r.deliveryLog == nil) {
 		w.WriteHeader(http.StatusNotFound)
 		return
 	}
@@ -197,11 +205,17 @@ func (r *relay) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	headers := req.Header.Values(installationAuthorizationHeader)
-	if len(headers) != 1 || secretHash(headers[0]) == "" {
+	auth := credentials{source: sourceBucket(req.RemoteAddr), started: r.now()}
+	if len(headers) == 1 {
+		auth.hash = secretHash(headers[0])
+	}
+	if auth.hash == "" {
 		w.WriteHeader(http.StatusUnauthorized)
 		return
 	}
-	auth := credentials{hash: secretHash(headers[0]), source: sourceBucket(req.RemoteAddr), started: r.now()}
+	if versions := req.Header.Values(appVersionHeader); r.deliveryLog != nil && len(versions) == 1 && versionPattern.MatchString(versions[0]) {
+		auth.appVersion = versions[0]
+	}
 	req.Body = http.MaxBytesReader(w, req.Body, bodyLimit)
 	defer req.Body.Close()
 	err := r.process(req, path, auth)
@@ -232,12 +246,20 @@ func (r *relay) process(req *http.Request, path string, auth credentials) error 
 		if !singleJSON(decoder, &input) || !input.valid() {
 			return errInvalid
 		}
-		return r.register(ctx, input, auth)
+		return r.observeRequest(ctx, path, auth, input.signedRequest, "", "", "", "", "", func(ctx context.Context) error {
+			return r.register(ctx, input, auth)
+		})
 	case "/v1/devices/unregister":
 		var input unregisterRequest
 		if !singleJSON(decoder, &input) || !input.installationRequest.valid() ||
 			(input.DiaryID != "" && !validUUID(input.DiaryID)) {
 			return errInvalid
+		}
+		if r.deliveryLog != nil {
+			b := &deliveryBatch{base: deliveryRow{senderVersion: auth.appVersion}}
+			err := r.unregister(context.WithValue(ctx, deliveryBatchKey{}, b), input, auth)
+			r.flushDelivery(ctx, b)
+			return err
 		}
 		return r.unregister(ctx, input, auth)
 	case "/v1/events":
@@ -245,13 +267,23 @@ func (r *relay) process(req *http.Request, path string, auth credentials) error 
 		if !singleJSON(decoder, &input) || !input.signedRequest.valid() || !input.eventInput.valid(auth.started) {
 			return errInvalid
 		}
-		return r.event(ctx, input, auth)
+		return r.observeRequest(ctx, path, auth, input.signedRequest, input.EventID, input.MutationID, input.Transition, "", input.Kind, func(ctx context.Context) error {
+			return r.event(ctx, input, auth)
+		})
 	case "/v1/activities":
 		var input activitiesRequest
 		if !singleJSON(decoder, &input) || !input.valid() {
 			return errInvalid
 		}
-		return r.activity(ctx, input, auth)
+		return r.observeRequest(ctx, path, auth, input.signedRequest, input.EventID, "", "", input.ActivityID, "", func(ctx context.Context) error {
+			return r.activity(ctx, input, auth)
+		})
+	case "/v1/acks":
+		var input ackRequest
+		if !singleJSON(decoder, &input) || !input.valid(auth.started) {
+			return errInvalid
+		}
+		return r.ack(ctx, input, auth)
 	default:
 		return errInvalid
 	}

@@ -80,6 +80,7 @@ struct PartnerEventChange {
 
 enum PartnerEventNotification {
     static let routeKey = "partnerEventRoute"
+    static let fallbackGenerationKey = "partnerFallbackGeneration"
 
     nonisolated static func route(from request: UNNotificationRequest) -> WidgetRoute? {
         if let payload = PartnerPushDelivery.payload(request.content.userInfo) {
@@ -89,6 +90,26 @@ enum PartnerEventNotification {
               let value = request.content.userInfo[routeKey] as? String,
               let url = URL(string: value) else { return nil }
         return WidgetRoute(url: url)
+    }
+
+    nonisolated static func fallback(from request: UNNotificationRequest, at date: Date)
+        -> (generation: UUID, acks: [PartnerPushAck])?
+    {
+        let info = request.content.userInfo
+        guard request.trigger is UNTimeIntervalNotificationTrigger,
+              let generation = (info[fallbackGenerationKey] as? String).flatMap(UUID.init(uuidString:)),
+              let diaryID = route(from: request)?.babyID,
+              let kinds = info[PartnerPushDelivery.kindsKey] as? [String: String] else { return nil }
+        let identifiers = info[PartnerPushDelivery.summaryIdentifiersKey] as? [String] ?? [request.identifier]
+        let acks = identifiers.compactMap { identifier -> PartnerPushAck? in
+            let parts = identifier.split(separator: ".")
+            guard kinds[identifier] != nil, parts.count == 3, parts[0] == "partner",
+                  let eventID = UUID(uuidString: String(parts[1])),
+                  let transition = PartnerPushAck.Transition(rawValue: String(parts[2])) else { return nil }
+            return PartnerPushAck(eventID: eventID, diaryID: diaryID, stage: .fallbackDelivered,
+                                  transition: transition, observedAt: date)
+        }
+        return (generation, acks)
     }
 }
 
@@ -323,6 +344,7 @@ final class PartnerEventNotifier {
                           using scheduler: any PartnerNotificationScheduling) async
     {
         let waitsForRelay = PartnerPushConfiguration.current != nil
+        let generation = waitsForRelay ? await PartnerPushAcknowledgements.shared?.fallbackGeneration() : nil
         let changes = changes.filter {
             kinds.contains($0.event.kind) && (!waitsForRelay || !PartnerPushDelivery.received($0.identifier))
         }
@@ -347,6 +369,9 @@ final class PartnerEventNotifier {
         if waitsForRelay {
             content.userInfo[PartnerPushDelivery.kindsKey] = Dictionary(uniqueKeysWithValues:
                 changes.map { ($0.identifier, $0.event.kind.rawValue) })
+            if let generation {
+                content.userInfo[PartnerEventNotification.fallbackGenerationKey] = generation.uuidString
+            }
             if changes.count > 1 {
                 content.userInfo[PartnerPushDelivery.summaryIdentifiersKey] = identifiers
             }

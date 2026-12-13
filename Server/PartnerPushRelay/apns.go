@@ -36,6 +36,8 @@ type notification struct {
 	collapse   string
 	expiration int64
 	payload    map[string]any
+	deliveryID string
+	observe    func(outcome pushOutcome, status int, reason string, latency time.Duration)
 }
 
 type pushSender interface {
@@ -93,22 +95,32 @@ func (p *providerToken) jwt(now time.Time) (string, error) {
 }
 
 func (a apns) send(ctx context.Context, envName string, push notification) pushOutcome {
+	var start time.Time
+	if push.observe != nil {
+		start = time.Now()
+	}
+	record := func(outcome pushOutcome, status int, reason string) pushOutcome {
+		if push.observe != nil {
+			push.observe(outcome, status, reason, time.Since(start))
+		}
+		return outcome
+	}
 	env := environments[envName]
 	provider := a.providers[envName]
 	if provider == nil {
-		return pushRetry
+		return record(pushRetry, 0, "provider_unavailable")
 	}
 	jwt, err := provider.jwt(time.Now())
 	if err != nil {
-		return pushRetry
+		return record(pushRetry, 0, "provider_jwt")
 	}
 	payload, err := json.Marshal(push.payload)
 	if err != nil {
-		return pushRejected
+		return record(pushRejected, 0, "invalid_payload")
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, env.apns+"/3/device/"+push.token, bytes.NewReader(payload))
 	if err != nil {
-		return pushRejected
+		return record(pushRejected, 0, "invalid_request")
 	}
 	req.GetBody = nil
 	topic := env.topic
@@ -124,17 +136,24 @@ func (a apns) send(ctx context.Context, envName string, push notification) pushO
 	if push.collapse != "" {
 		req.Header.Set("apns-collapse-id", push.collapse)
 	}
+	if push.deliveryID != "" {
+		req.Header.Set("apns-id", push.deliveryID)
+	}
 	res, err := a.client.Do(req)
 	if err != nil {
-		return pushUnknown
+		return record(pushUnknown, 0, "unknown")
 	}
 	defer res.Body.Close()
 	if res.ProtoMajor != 2 {
-		return pushUnknown
+		return record(pushUnknown, res.StatusCode, "invalid")
 	}
 	var rejection struct{ Reason string }
-	_ = json.NewDecoder(io.LimitReader(res.Body, 4096)).Decode(&rejection)
-	return apnsOutcome(res.StatusCode, rejection.Reason)
+	decodeErr := json.NewDecoder(io.LimitReader(res.Body, 4096)).Decode(&rejection)
+	outcome := apnsOutcome(res.StatusCode, rejection.Reason)
+	if push.observe != nil && outcome != pushAccepted {
+		return record(outcome, res.StatusCode, safeAPNsReason(rejection.Reason, decodeErr))
+	}
+	return record(outcome, res.StatusCode, "")
 }
 
 func apnsOutcome(status int, reason string) pushOutcome {

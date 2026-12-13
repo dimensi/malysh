@@ -18,26 +18,26 @@ import (
 func main() {
 	input, err := io.ReadAll(os.Stdin)
 	if err != nil {
-		fatal("read stdin", err)
+		fatal("read stdin")
 	}
 	var call invocation
 	if err := json.Unmarshal(input, &call); err != nil {
-		fatal("parse invocation", err)
+		fatal("parse invocation")
 	}
 	result, err := Handler(context.Background(), call)
 	if err != nil {
-		fatal("handler", err)
+		fatal("handler")
 	}
 	output, err := json.Marshal(result)
 	if err != nil {
-		fatal("encode response", err)
+		fatal("encode response")
 	}
 	if _, err := os.Stdout.Write(output); err != nil {
-		fatal("write response", err)
+		fatal("write response")
 	}
 }
 
-func fatal(stage string, err error) {
-	fmt.Fprintf(os.Stderr, "relay %s: %v\n", stage, err)
+func fatal(stage string) {
+	fmt.Fprintf(os.Stderr, "relay %s failed\n", stage)
 	os.Exit(1)
 }

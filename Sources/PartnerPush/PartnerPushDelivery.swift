@@ -20,11 +20,18 @@ enum PartnerPushDelivery {
         "partner.\(eventID.uuidString).\(transition)"
     }
 
-    struct Payload {
+    struct Payload: Sendable {
         let eventID: UUID
         let diaryID: UUID
         let transition: String
         let kind: String?
+        let deliveryID: UUID?
+
+        func acknowledgement(_ stage: PartnerPushAck.Stage, at date: Date = Date()) -> PartnerPushAck? {
+            guard let transition = PartnerPushAck.Transition(rawValue: transition) else { return nil }
+            return PartnerPushAck(eventID: eventID, diaryID: diaryID, stage: stage, transition: transition,
+                                  observedAt: date, deliveryID: deliveryID)
+        }
     }
 
     static func payload(_ userInfo: [AnyHashable: Any]) -> Payload? {
@@ -33,7 +40,8 @@ enum PartnerPushDelivery {
               let transition = userInfo["partnerTransition"] as? String,
               transition == "created" || transition == "ended" else { return nil }
         return Payload(eventID: eventID, diaryID: diaryID, transition: transition,
-                       kind: userInfo["partnerEventKind"] as? String)
+                       kind: userInfo["partnerEventKind"] as? String,
+                       deliveryID: (userInfo["partnerDeliveryID"] as? String).flatMap(UUID.init(uuidString:)))
     }
 
     /// A partner timer recorded before its CloudKit import, so a local start of the

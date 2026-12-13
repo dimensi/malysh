@@ -259,6 +259,7 @@ actor PartnerPushWorker {
                     // destination without guessing the old one.
                     let updated = existing.with(configuration: transport.configuration)
                     try updated.save()
+                    refreshAcknowledgementBinding()
                     return updated
                 }
                 if existing.endpoint != transport.configuration.endpoint ||
@@ -275,6 +276,7 @@ actor PartnerPushWorker {
                         updated.pendingRevokeEnvironment = existing.environment
                     }
                     try updated.save()
+                    refreshAcknowledgementBinding()
                     return updated
                 }
                 return existing
@@ -291,7 +293,13 @@ actor PartnerPushWorker {
             activities = activities.filter { $0.value.account == account }
         }
         guard let account, hasMemberships else { return nil }
-        return try PartnerPushIdentity.create(account: account, configuration: transport.configuration)
+        let identity = try PartnerPushIdentity.create(account: account, configuration: transport.configuration)
+        refreshAcknowledgementBinding()
+        return identity
+    }
+
+    private func refreshAcknowledgementBinding() {
+        Task { @MainActor in PartnerPushAcknowledgements.submit() }
     }
 
     /// Used only by the disabled-relay cleanup path, which has no worker.

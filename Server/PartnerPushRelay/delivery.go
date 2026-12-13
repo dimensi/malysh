@@ -11,27 +11,53 @@ import (
 )
 
 type delivery struct {
-	lease          string
-	channel        string
-	activityID     string
-	revision       uint64
-	reportRevision uint64
-	final          bool
-	message        notification
+	lease                                      string
+	channel                                    string
+	activityID                                 string
+	revision                                   uint64
+	reportRevision                             uint64
+	final                                      bool
+	message                                    notification
+	diary, transition, mutation, version, skip string
+	kind                                       string
+	endWithoutToken                            bool
 }
 
-func (r *relay) deliver(ctx context.Context, env string, access shareAccess, installID, eventID string, event *eventInput, cleanupOnly bool) error {
+func (r *relay) deliver(ctx context.Context, env string, access shareAccess, installID, eventID string, event *eventInput, cleanupOnly bool, cleanupDiary string) error {
 	// Attempt each channel once per invocation. A transient failure on one
 	// channel leaves it pending while the other channels can still deliver.
 	attempted := make(map[string]bool)
 	var pending error
+	batch := observation(ctx)
 	for range 6 {
 		claim, err := r.claim(ctx, access, installID, eventID, event, cleanupOnly, attempted)
+		if batch != nil && claim.diary == "" {
+			claim.diary = cleanupDiary
+		}
 		if err != nil {
+			if batch != nil && !cleanupOnly {
+				reason := "unavailable"
+				if errors.Is(err, errUnavailable) {
+					reason = "in_flight"
+				}
+				r.observeClaim(batch, env, installID, eventID, claim, event, reason)
+			}
 			return err
 		}
 		if claim.channel == "" {
+			if batch != nil && !cleanupOnly && len(attempted) == 0 {
+				r.observeClaim(batch, env, installID, eventID, claim, event, claim.skip)
+			}
 			break
+		}
+		if batch != nil {
+			if claim.endWithoutToken && len(attempted) == 0 {
+				r.observeClaim(batch, env, installID, eventID, claim, nil, "end_without_activity_token")
+			}
+			if claim.skip != "" && claim.channel == "dismiss" && !cleanupOnly {
+				r.observeClaim(batch, env, installID, eventID, claim, event, claim.skip)
+			}
+			r.prepareObservedPush(batch, env, installID, eventID, &claim, cleanupOnly)
 		}
 		attempted[claim.channel+":"+claim.activityID] = true
 		outcome := r.apns.send(ctx, env, claim.message)
@@ -53,6 +79,8 @@ func (r *relay) claim(ctx context.Context, access shareAccess, installID, eventI
 	}
 	lease := hex.EncodeToString(random[:])
 	now := r.now()
+	observed := observation(ctx) != nil
+	incoming := event
 	err := r.store.transact(ctx, func(tx rows) error {
 		claimed = delivery{}
 		var device registration
@@ -63,6 +91,9 @@ func (r *relay) claim(ctx context.Context, access shareAccess, installID, eventI
 		var state eventState
 		ok, err := tx.load(eventKey(access.Family, eventID), now, &state)
 		if err != nil || !ok {
+			if observed {
+				claimed.diary, claimed.skip = device.DiaryID, "missing_event"
+			}
 			return err
 		}
 		qKey := queueKey(access.Family, eventID, installID)
@@ -71,6 +102,45 @@ func (r *relay) claim(ctx context.Context, access shareAccess, installID, eventI
 			return err
 		}
 		accepted := registered && access.Accepted[device.Participant]
+		if observed {
+			defer func() {
+				actual := state.Current
+				if claimed.channel == "created" || claimed.channel == "ended" {
+					actual = *event
+				}
+				claimed.diary, claimed.version = device.DiaryID, device.AppVersion
+				claimed.transition, claimed.mutation = actual.Transition, actual.MutationID
+				claimed.kind = actual.Kind
+				claimed.endWithoutToken = accepted && device.accepts(actual.Kind) && !cleanupOnly &&
+					claimed.channel != "dismiss" && actual.isTimer() && actual.Transition == "ended" &&
+					(incoming == nil || incoming.Transition == "ended") && !q.hasLiveActivity() &&
+					(device.Participant != access.Current || q.StartID != "" || len(q.Activities) != 0)
+				switch {
+				case !registered:
+					claimed.skip = "missing_registration"
+				case !accepted:
+					claimed.skip = "revoked"
+				case !device.accepts(actual.Kind):
+					claimed.skip = "kind"
+				case claimed.channel != "":
+				case claimed.endWithoutToken:
+					claimed.skip = "end_without_activity_token"
+				case incoming != nil && !incoming.fresh(now):
+					claimed.skip = "stale_event"
+				case device.Participant == access.Current && incoming != nil && q.StartID == "":
+					claimed.skip = "sender"
+				case !q.hasLiveActivity() && (incoming == nil || incoming.Transition == "updated"):
+					claimed.skip = "missing_activity_token"
+				case q.Suppressed || !device.acceptsActivity(actual.Kind) && incoming != nil && incoming.Transition == "updated":
+					claimed.skip = "activity_disabled"
+				case incoming != nil && incoming.Transition == "created" && !q.CreatedSent && device.DeviceToken == "" &&
+					(!actual.isTimer() || !device.acceptsActivity(actual.Kind) || device.PushToStartToken == "" || q.StartFailed):
+					claimed.skip = "missing_token"
+				default:
+					claimed.skip = "duplicate_or_superseded"
+				}
+			}()
+		}
 		if !accepted || !device.acceptsActivity(state.Current.Kind) || q.Suppressed {
 			for id, target := range q.Activities {
 				if target.Token != "" && !attempted["dismiss:"+id] {
@@ -328,7 +398,7 @@ func (r *relay) cleanupFamily(ctx context.Context, env string, access shareAcces
 		group.Add(1)
 		go func() {
 			defer group.Done()
-			failures <- r.cleanupDevice(ctx, env, access, id)
+			failures <- r.cleanupDevice(ctx, env, access, id, "")
 		}()
 	}
 	group.Wait()
@@ -341,7 +411,7 @@ func (r *relay) cleanupFamily(ctx context.Context, env string, access shareAcces
 	return nil
 }
 
-func (r *relay) cleanupDevice(ctx context.Context, env string, access shareAccess, id string) error {
+func (r *relay) cleanupDevice(ctx context.Context, env string, access shareAccess, id, diary string) error {
 	now := r.now()
 	index := make(map[string]time.Time)
 	err := r.store.transact(ctx, func(tx rows) error {
@@ -360,7 +430,7 @@ func (r *relay) cleanupDevice(ctx context.Context, env string, access shareAcces
 	var pending error
 	for eventID, expiry := range index {
 		if expiry.After(now) {
-			pending = errors.Join(pending, r.deliver(ctx, env, access, id, eventID, nil, true))
+			pending = errors.Join(pending, r.deliver(ctx, env, access, id, eventID, nil, true, diary))
 		}
 	}
 	return pending

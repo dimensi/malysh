@@ -250,6 +250,8 @@ func TestTimerDeliveryOrdersAndCatchup(t *testing.T) {
 	}
 
 	f.now = f.now.Add(2 * time.Minute) // Delayed token arrives after the alert freshness window.
+	log := &recordedDelivery{}
+	f.server.deliveryLog = log
 	wrong := late
 	wrong.StartID = strings.Repeat("0", 32)
 	post(t, f.server, "/v1/activities", wrong, 2, 204)
@@ -276,6 +278,15 @@ func TestTimerDeliveryOrdersAndCatchup(t *testing.T) {
 	final := f.push.messages[len(f.push.messages)-1]
 	if final.token != late.PushToken || final.payload["aps"].(map[string]any)["event"] != "end" {
 		t.Fatal("post-end update resurrected the timer or rotated token missed catchup")
+	}
+	state := final.payload["aps"].(map[string]any)["content-state"].(map[string]any)
+	claim := log.find("claimed", final.deliveryID)
+	if !validUUID(final.deliveryID) || final.deliveryID == end.deliveryID ||
+		state["relayDeliveryID"] != final.deliveryID || state["relayTransition"] != "ended" ||
+		claim.route != "/v1/activities" || claim.action != "end" || claim.eventHash != digest("sandbox", eventID) ||
+		claim.installationHash != digest("sandbox", guestID) || claim.diaryHash != digest("sandbox", guestDiary) ||
+		claim.mutationHash != digest("sandbox", endID) || claim.activityHash != digest("sandbox", late.ActivityID) || claim.kind != "breast" {
+		t.Fatalf("catch-up not attributed to the final state and recipient: %+v", claim)
 	}
 }
 
@@ -640,6 +651,8 @@ func TestAccessChangesDismissExistingCardsWithoutSendingDiaryData(t *testing.T) 
 			token := f.activityReport()
 			post(t, f.server, "/v1/activities", token, 2, 204)
 			before := len(f.push.messages)
+			log := &recordedDelivery{}
+			f.server.deliveryLog = log
 			f.push.outcomes = []pushOutcome{pushRetry, pushAccepted}
 			for _, status := range []int{503, 204, 204} {
 				switch change {
@@ -660,6 +673,7 @@ func TestAccessChangesDismissExistingCardsWithoutSendingDiaryData(t *testing.T) 
 			if len(f.push.messages) != before+2 {
 				t.Fatalf("expected just two redacted end attempts, got %d", len(f.push.messages)-before)
 			}
+			firstID := ""
 			for _, message := range f.push.messages[before:] {
 				aps := message.payload["aps"].(map[string]any)
 				state := aps["content-state"].(map[string]any)
@@ -669,6 +683,14 @@ func TestAccessChangesDismissExistingCardsWithoutSendingDiaryData(t *testing.T) 
 					state["removed"] != true {
 					t.Fatalf("dismissal disclosed state or targeted the wrong activity: %v", message.payload)
 				}
+				claim := log.find("claimed", message.deliveryID)
+				if !validUUID(message.deliveryID) || message.deliveryID == firstID ||
+					claim.route != "cleanup" || claim.mutationHash != "" || claim.kind != "" || claim.transition != "ended" ||
+					claim.eventHash != digest("sandbox", eventID) || claim.diaryHash != digest("sandbox", guestDiary) ||
+					state["relayDeliveryID"] != message.deliveryID || state["relayTransition"] != "ended" {
+					t.Fatalf("cleanup was not attributed to the dismissed card independently of its original event mutation: %+v", claim)
+				}
+				firstID = message.deliveryID
 			}
 		})
 	}
