@@ -223,6 +223,10 @@ private struct DayTimeline: View {
             let plot = CGRect(x: 7, y: 0, width: geometry.size.width - 14,
                               height: geometry.size.height - Self.axisHeight)
             let row = plot.height / 3
+            let sleepY = 3 * row - 11
+            let sleepSpans = day.sleepHours.map { span in
+                (start: position(span.lowerBound, in: plot), end: position(span.upperBound, in: plot))
+            }
             ZStack(alignment: .topLeading) {
                 Path { path in
                     for hour in stride(from: 0, through: 24, by: 6) {
@@ -265,13 +269,23 @@ private struct DayTimeline: View {
                 .widgetAccentable()
 
                 Path { path in
-                    let y = 3 * row - 11
-                    for span in day.sleepHours {
-                        path.move(to: CGPoint(x: position(span.lowerBound, in: plot), y: y))
-                        path.addLine(to: CGPoint(x: position(span.upperBound, in: plot), y: y))
+                    for span in sleepSpans where span.end - span.start >= 1 {
+                        path.move(to: CGPoint(x: span.start, y: sleepY))
+                        path.addLine(to: CGPoint(x: span.end, y: sleepY))
                     }
                 }
-                .stroke(markColor(SceneColor.sleepMark), style: StrokeStyle(lineWidth: 7, lineCap: .round))
+                .stroke(markColor(SceneColor.sleepMark), style: StrokeStyle(lineWidth: 7, lineCap: .butt))
+                .widgetAccentable()
+
+                Path { path in
+                    // Flat caps would erase a subpixel span; it stays visible
+                    // as a 1 pt sliver at its actual start time.
+                    for span in sleepSpans where span.end - span.start < 1 {
+                        path.move(to: CGPoint(x: span.start, y: sleepY - 3.5))
+                        path.addLine(to: CGPoint(x: span.start, y: sleepY + 3.5))
+                    }
+                }
+                .stroke(markColor(SceneColor.sleepMark), style: StrokeStyle(lineWidth: 1, lineCap: .butt))
                 .widgetAccentable()
 
                 ForEach(0 ..< 4) { index in
@@ -300,8 +314,7 @@ private struct DayTimeline: View {
 }
 
 private struct DayDial: View {
-    private static let sleepLineWidth: CGFloat = 7
-    private static let sleepRadiusInset: CGFloat = 21.5
+    private static let sleepLineWidth: CGFloat = 6
     private static let avatarScale: CGFloat = 1.25
 
     let day: WidgetDayProjection
@@ -322,9 +335,11 @@ private struct DayDial: View {
             let horizontalLabelRadius = dashboard
                 ? radius + 10
                 : min(radius + horizontalLabelOffset, center.x - hourLabelInset)
-            let feedingRadius = radius - (idle ? 1 : 6.5)
-            let wetRadius = radius - (idle ? 10 : 14.25)
-            let sleepRadius = radius - (idle ? 17 : Self.sleepRadiusInset)
+            // Data lanes run from the tick ring inward — sleep, feeding marks, wet dots —
+            // with 1.5 pt between bands so pauses between sleep spans stay readable.
+            let sleepRadius = radius - 8.5
+            let feedingRadius = radius - 14.75
+            let wetRadius = radius - 23.25
             ZStack(alignment: .topLeading) {
                 if idle {
                     idleTicks(radius: radius, center: center)
@@ -439,17 +454,20 @@ private struct DayDial: View {
                 .position(center)
                 .widgetAccentable()
         } else if CGFloat(hours / 24) * .pi * diameter < 1 {
-            // A subpixel span would be hidden inside a stroke cap anywhere on the arc,
-            // so it is drawn as a cap-sized dot on its start hour.
-            Circle()
-                .fill(ink)
-                .frame(width: Self.sleepLineWidth, height: Self.sleepLineWidth)
-                .position(point(span.lowerBound, radius: radius, center: center))
-                .widgetAccentable()
+            // A subpixel span would vanish under a flat cap, so it stays visible
+            // as a 1 pt radial sliver at its actual start time.
+            Path { path in
+                path.move(to: point(span.lowerBound, radius: radius - Self.sleepLineWidth / 2, center: center))
+                path.addLine(to: point(span.lowerBound, radius: radius + Self.sleepLineWidth / 2, center: center))
+            }
+            .stroke(ink, style: StrokeStyle(lineWidth: 1, lineCap: .butt))
+            .widgetAccentable()
         } else {
+            // trim sweeps clockwise from 3 o'clock; the −90° rotation puts 00 at the top
+            // and 06 on the right, with flat ends exactly at the span boundaries.
             Circle()
                 .trim(from: CGFloat(span.lowerBound / 24), to: CGFloat(span.upperBound / 24))
-                .stroke(ink, style: StrokeStyle(lineWidth: Self.sleepLineWidth, lineCap: .round))
+                .stroke(ink, style: StrokeStyle(lineWidth: Self.sleepLineWidth, lineCap: .butt))
                 .frame(width: diameter, height: diameter)
                 .rotationEffect(.degrees(-90))
                 .position(center)

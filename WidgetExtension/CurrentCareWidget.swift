@@ -370,11 +370,13 @@ struct CurrentCareWidget: View {
 struct CareFeedingRing: View {
     let progress: Double
     let diameter: CGFloat
+    /// Reference diameter for the stroke width; nil keeps the stroke proportional to the ring.
+    var strokeDiameter: CGFloat?
 
     @Environment(\.widgetRenderingMode) private var renderingMode
 
     var body: some View {
-        let style = StrokeStyle(lineWidth: diameter * 0.042, lineCap: .round)
+        let style = StrokeStyle(lineWidth: (strokeDiameter ?? diameter) * 0.042, lineCap: .round)
         let ink: Color = renderingMode == .fullColor ? SceneColor.ring : .primary
 
         ZStack {

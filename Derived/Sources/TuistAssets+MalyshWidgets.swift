@@ -54,15 +54,12 @@ public enum MalyshWidgetsAsset: Sendable {
     public static let sceneCloudBack = MalyshWidgetsImages(name: "SceneCloudBack")
     public static let sceneCloudFront = MalyshWidgetsImages(name: "SceneCloudFront")
     public static let sceneDiaper = MalyshWidgetsImages(name: "SceneDiaper")
-    public static let sceneDiaperSmall = MalyshWidgetsImages(name: "SceneDiaperSmall")
     public static let sceneDrop = MalyshWidgetsImages(name: "SceneDrop")
-    public static let sceneDropSmall = MalyshWidgetsImages(name: "SceneDropSmall")
     public static let sceneHeart = MalyshWidgetsImages(name: "SceneHeart")
     public static let sceneMoon = MalyshWidgetsImages(name: "SceneMoon")
     public static let sceneMoonMini = MalyshWidgetsImages(name: "SceneMoonMini")
     public static let sceneStars = MalyshWidgetsImages(name: "SceneStars")
     public static let sceneStool = MalyshWidgetsImages(name: "SceneStool")
-    public static let sceneStoolSmall = MalyshWidgetsImages(name: "SceneStoolSmall")
     public static let sceneSun = MalyshWidgetsImages(name: "SceneSun")
   }
 }

@@ -40,7 +40,8 @@ struct SmallCareWidget: View {
             status(
                 artSize: min(36, size.height * 0.22),
                 sleepArtSize: min(46, size.height * 0.30),
-                diaperArtSize: size.width >= 158 ? 45 : 42
+                diaperArtSize: size.width >= 158 ? 45 : 42,
+                bottleArtSize: size.width >= 158 ? 49.5 : 45
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
             .padding(.horizontal, inset)
@@ -165,7 +166,9 @@ struct SmallCareWidget: View {
             .foregroundStyle(renderingMode == .fullColor ? SceneColor.text : .primary)
     }
 
-    private func status(artSize: CGFloat, sleepArtSize: CGFloat, diaperArtSize: CGFloat) -> some View {
+    private func status(artSize: CGFloat, sleepArtSize: CGFloat, diaperArtSize: CGFloat, bottleArtSize: CGFloat)
+        -> some View
+    {
         VStack(alignment: .leading, spacing: 2) {
             switch scene.surface {
             case .sleep:
@@ -173,13 +176,13 @@ struct SmallCareWidget: View {
             case .diaper:
                 diaperStatus(artSize: diaperArtSize)
             default:
-                feedingStatus(artSize: artSize)
+                feedingStatus(artSize: artSize, bottleArtSize: bottleArtSize)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    @ViewBuilder private func feedingStatus(artSize: CGFloat) -> some View {
+    @ViewBuilder private func feedingStatus(artSize: CGFloat, bottleArtSize: CGFloat) -> some View {
         if let breast = scene.breast {
             HStack(spacing: 4) {
                 if typeSize.isAccessibilitySize {
@@ -213,15 +216,16 @@ struct SmallCareWidget: View {
                     }
                     .accessibilityHidden(true)
                     Spacer(minLength: 0)
-                    if showsArt {
-                        bottle(size: artSize)
+                    if typeSize <= .large {
+                        bottle(artSize: artSize, ringDiameter: bottleArtSize)
                     }
                 }
             }
             elapsedClock(last.end, tint: SceneColor.feeding)
                 .accessibilityLabel(Text("После кормления: \(careElapsedTimer(last.end)), \(recordedTime(last.end))"))
         } else {
-            emptyStatus("Нет кормлений", symbol: "waterbottle", art: "SceneBottle", size: artSize)
+            emptyStatus("Нет кормлений", symbol: "waterbottle", art: "SceneBottle", size: artSize,
+                        enlargedArtSize: bottleArtSize * 0.87)
         }
     }
 
@@ -248,7 +252,10 @@ struct SmallCareWidget: View {
                 }
                 if typeSize <= .large, count < 10 {
                     Spacer(minLength: 0)
-                    SceneArt("SceneDiaperSmall", symbol: "drop", size: renderingMode == .fullColor ? artSize : 28)
+                    // The Shared artwork carries wide transparent margins: scale the full-color
+                    // image so the drawn object keeps the extracted-Small visual footprint.
+                    SceneArt("SceneDiaper", symbol: "drop", size: renderingMode == .fullColor ? artSize : 28)
+                        .scaleEffect(renderingMode == .fullColor ? 1.28 : 1)
                         .alignmentGuide(.firstTextBaseline) { $0[.bottom] - 5 }
                         .padding(.trailing, -3)
                 }
@@ -285,10 +292,10 @@ struct SmallCareWidget: View {
         case .diaper:
             let discDiameter: CGFloat = diameter == 48 ? 54 : 48
             HStack(spacing: 8) {
-                diaperButton(.wet, name: "SceneDropSmall", symbol: "drop",
+                diaperButton(.wet, name: "SceneDrop", symbol: "drop",
                              fill: SceneColor.smallWetFill, diameter: discDiameter)
                     .frame(maxWidth: .infinity)
-                diaperButton(.stool, name: "SceneStoolSmall", symbol: "circle.hexagongrid",
+                diaperButton(.stool, name: "SceneStool", symbol: "circle.hexagongrid",
                              fill: SceneColor.smallStoolFill, diameter: discDiameter)
                     .frame(maxWidth: .infinity)
             }
@@ -329,9 +336,14 @@ struct SmallCareWidget: View {
     private func diaperButton(_ action: SceneAction, name: String, symbol: String, fill: Color, diameter: CGFloat)
         -> some View
     {
-        SceneButton(action, scene: scene) {
+        let artScale: CGFloat = action == .wet ? 1.32 : 1.2
+
+        return SceneButton(action, scene: scene) {
             ZStack {
+                // The Shared drop and stool carry transparent margins around the drawn object;
+                // only the full-color image scales up to the visible footprint of the button art.
                 SceneArt(name, symbol: symbol, size: 26)
+                    .scaleEffect(renderingMode == .fullColor ? artScale : 1)
                     .position(x: diameter * 0.43, y: diameter * 0.51)
                 Image(systemName: "plus")
                     .font(.system(size: 11, weight: .bold))
@@ -344,14 +356,20 @@ struct SmallCareWidget: View {
         }
     }
 
-    private func bottle(size: CGFloat) -> some View {
-        ZStack {
-            SceneArt("SceneBottle", symbol: "waterbottle", size: size * 0.87)
-            if let progress = scene.summary.feedingProgress {
-                CareFeedingRing(progress: progress, diameter: size)
+    /// Bottle with the reminder ring; the enlarged ring bleeds into the trailing inset and keeps
+    /// the stroke width of the caption slot.
+    private func bottle(artSize: CGFloat, ringDiameter: CGFloat) -> some View {
+        Color.clear
+            .frame(width: artSize, height: artSize)
+            .overlay(alignment: .trailing) {
+                ZStack {
+                    SceneArt("SceneBottle", symbol: "waterbottle", size: ringDiameter * 0.87)
+                    if let progress = scene.summary.feedingProgress {
+                        CareFeedingRing(progress: progress, diameter: ringDiameter, strokeDiameter: artSize)
+                    }
+                }
+                .offset(x: 5)
             }
-        }
-        .frame(width: size, height: size)
     }
 
     private func sleepHeading(_ title: LocalizedStringKey, awake: Bool, artSize: CGFloat) -> some View {
@@ -393,21 +411,28 @@ struct SmallCareWidget: View {
             .frame(width: width, height: height)
             .overlay {
                 if renderingMode == .fullColor {
-                    let cloudWidth = diameter * (scenic ? 4.5 : 4)
                     ZStack {
                         // The visible bounds of the sun and moon occupy roughly 74% and 85% of their PNG widths.
                         SceneArt(name, symbol: symbol, size: diameter / (awake ? 0.74 : 0.85))
+                            .mask {
+                                if awake {
+                                    // The three lower rays fade out below .61 of the PNG, so the disk sinks
+                                    // into the cloud bank instead of showing yellow dots behind it.
+                                    LinearGradient(stops: [.init(color: .white, location: 0),
+                                                           .init(color: .white, location: 0.61),
+                                                           .init(color: .clear, location: 0.64)],
+                                                   startPoint: .top, endPoint: .bottom)
+                                } else {
+                                    // The crescent keeps its full original silhouette.
+                                    Color.white
+                                }
+                            }
                             .position(x: objectX, y: diameter * 0.5)
                         if scenic, !awake {
                             SceneArt("SceneStars", symbol: "sparkles", size: diameter * 0.45)
                                 .position(x: width * 0.73, y: diameter * 0.24)
                         }
-                        sleepCloud(
-                            width: cloudWidth,
-                            crest: CGPoint(x: objectX - diameter * (awake ? 0.02 : 0.13),
-                                           y: diameter * (awake ? 0.60 : 0.70)),
-                            scenic: scenic
-                        )
+                        sleepCloud(awake: awake, diameter: diameter, centerX: width * (scenic ? 0.49 : 0.52))
                     }
                 } else {
                     SceneArt(name, symbol: symbol, size: scenic ? diameter * 0.68 : diameter * 0.64)
@@ -418,38 +443,41 @@ struct SmallCareWidget: View {
             .allowsHitTesting(false)
     }
 
-    private func sleepCloud(width: CGFloat, crest: CGPoint, scenic: Bool) -> some View {
-        let horizontalFeather = LinearGradient(stops: [
-            .init(color: .clear, location: 0),
-            .init(color: .white, location: 0.08),
-            .init(color: .white, location: 0.94),
-            .init(color: .clear, location: 1),
-        ], startPoint: .leading, endPoint: .trailing)
-        let bottomFeather = LinearGradient(stops: [
-            .init(color: .white, location: 0.86),
-            .init(color: .clear, location: 1),
-        ], startPoint: .top, endPoint: .bottom)
-
-        return CareCloud(name: "SceneCloudFront", width: width)
-            // Feather the texture edges first, then fade the crop inside the composition.
-            .mask { horizontalFeather }
+    /// Bank under the sun or moon: two feathered crests of the front texture's cool end, at
+    /// different heights so the middle stays filled and the crescent tip stays clear.
+    private func sleepCloud(awake: Bool, diameter: CGFloat, centerX: CGFloat) -> some View {
+        let textureWidth = diameter * (awake ? 3.6 : 2.75)
+        let boxHeight = textureWidth * 3 / 8
+        // The crest tip sits at x .10 and y .67 of the box; the mirrored copy puts it at .90.
+        let crest = CareCloud(name: "SceneCloudFront", width: textureWidth)
+            .scaleEffect(x: -1)
             .mask {
-                LinearGradient(stops: [.init(color: .white, location: 0.93), .init(color: .clear, location: 1)],
+                LinearGradient(stops: [.init(color: .clear, location: 0.02),
+                                       .init(color: .white, location: 0.09),
+                                       .init(color: .white, location: 0.21),
+                                       .init(color: .clear, location: 0.33)],
+                               startPoint: .leading, endPoint: .trailing)
+            }
+            .mask {
+                LinearGradient(stops: [.init(color: .white, location: 0.87),
+                                       .init(color: .clear, location: 1)],
                                startPoint: .top, endPoint: .bottom)
             }
-            .position(x: crest.x - width * 0.40, y: crest.y - width * 0.06)
-            .mask {
-                LinearGradient(stops: [
-                    .init(color: .clear, location: 0),
-                    .init(color: .white, location: scenic ? 0.13 : 0.23),
-                    .init(color: .white, location: 0.87),
-                    .init(color: .clear, location: 1),
-                ], startPoint: .leading, endPoint: .trailing)
-                    .mask { bottomFeather }
-            }
+
+        return ZStack {
+            crest
+                .position(x: centerX - diameter * 0.15 + textureWidth * 0.4,
+                          y: diameter * (awake ? 0.56 : 0.79) - boxHeight * 0.17)
+            crest
+                .scaleEffect(x: -1)
+                .position(x: centerX + diameter * 0.23 - textureWidth * 0.4,
+                          y: diameter * (awake ? 0.62 : 0.84) - boxHeight * 0.17)
+        }
     }
 
-    private func emptyStatus(_ title: LocalizedStringKey, symbol: String, art: String, size: CGFloat) -> some View {
+    private func emptyStatus(_ title: LocalizedStringKey, symbol: String, art: String, size: CGFloat,
+                             enlargedArtSize: CGFloat? = nil) -> some View
+    {
         HStack(spacing: 4) {
             if typeSize.isAccessibilitySize {
                 statusSymbol(symbol, label: title)
@@ -458,7 +486,14 @@ struct SmallCareWidget: View {
                 heading(title)
                 if showsArt {
                     Spacer(minLength: 0)
-                    SceneArt(art, symbol: symbol, size: size)
+                    if let enlargedArtSize, typeSize <= .large {
+                        // Bleed the enlarged art past the caption slot instead of squeezing the heading.
+                        Color.clear
+                            .frame(width: size, height: size)
+                            .overlay { SceneArt(art, symbol: symbol, size: enlargedArtSize) }
+                    } else {
+                        SceneArt(art, symbol: symbol, size: size)
+                    }
                 }
             }
         }
