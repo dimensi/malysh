@@ -178,7 +178,10 @@ struct SettingsView: View {
                     ShareSheet(
                         share: share,
                         container: CKContainer(identifier: Persistence.containerIdentifier),
-                        onStopSharing: { share in store.revokePartnerRoster(share: share) }
+                        onStopSharing: { share in
+                            store.clearStoppedSharingFromSettings()
+                            store.revokePartnerRoster(share: share)
+                        }
                     ) { error in
                         store.errorMessage = CloudFailure.message(for: error)
                     }
@@ -204,25 +207,29 @@ struct SettingsView: View {
 
     @ViewBuilder
     private var familySection: some View {
+        let cachedMembers = store.cachedSettingsFamilyMembers
+        let isShared = cachedMembers != nil || store.isSharedDiary
         // Without iCloud, a shared diary or a family snapshot the invite UI is
         // meaningless; only the owner's own profile row stays reachable.
-        if cloudEnabled || store.isSharedDiary || store.family != nil {
+        if cloudEnabled || isShared {
             Section {
                 VStack(alignment: .leading, spacing: 8) {
                     Label(
-                        store.isSharedDiary ? "Общий дневник" : "Дневник на этом iPhone",
-                        systemImage: store.isSharedDiary ? "person.2.fill" : "iphone"
+                        isShared ? "Общий дневник" : "Дневник на этом iPhone",
+                        systemImage: isShared ? "person.2.fill" : "iphone"
                     )
                     .font(.headline)
                     .accessibilityIdentifier("family.status")
-                    Text(store.isSharedDiary
+                    Text(isShared
                         ? "Записи этого малыша доступны участникам семьи и синхронизируются через iCloud."
                         : "Пригласите второго родителя, чтобы вместе вести дневник малыша.")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                if let baby = store.baby, let members = store.family?.members ?? store.localParent.map({ [$0] }) {
+                if let baby = store.baby,
+                   let members = cachedMembers ?? store.family?.members ?? store.localParent.map({ [$0] })
+                {
                     ForEach(members) { member in
                         if member.canEdit {
                             NavigationLink {
@@ -236,7 +243,7 @@ struct SettingsView: View {
                                 .accessibilityIdentifier("family.member.\(member.id)")
                         }
                     }
-                } else if store.isSharedDiary {
+                } else if isShared {
                     Label("Синхронизируем список участников", systemImage: "arrow.triangle.2.circlepath")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
@@ -248,8 +255,8 @@ struct SettingsView: View {
                 } label: {
                     HStack {
                         Label(
-                            store.family != nil ? "Управлять доступом" : "Пригласить второго родителя",
-                            systemImage: store.family != nil ? "person.2.badge.gearshape" : "person.badge.plus"
+                            isShared ? "Управлять доступом" : "Пригласить второго родителя",
+                            systemImage: isShared ? "person.2.badge.gearshape" : "person.badge.plus"
                         )
                         .fixedSize(horizontal: false, vertical: true)
                         Spacer(minLength: 8)
@@ -260,6 +267,7 @@ struct SettingsView: View {
                     .frame(minHeight: AppDesign.Metrics.minimumTouch)
                 }
                 .disabled(!store.cloudSharingReady || !cloudEnabled || !store.canChangeCloudMode || store.baby == nil)
+                .disabled(isShared && store.family == nil)
                 .accessibilityIdentifier("invite-family")
                 if !store.redundantBabies.isEmpty {
                     Button("Удалить лишний «Малыш»", role: .destructive) {

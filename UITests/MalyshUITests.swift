@@ -466,7 +466,12 @@ final class MalyshUITests: XCTestCase {
     }
 
     func testRedundantProfileCleanupRequiresConfirmationAndPreservesFamily() {
-        let app = launch(appearance: ["--family-fixture", "--redundant-fixture", "--light-mode"])
+        let app = launch(appearance: [
+            "--family-fixture",
+            "--cached-family-fixture",
+            "--redundant-fixture",
+            "--light-mode",
+        ])
         let familyEvents = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "event."))
             .allElementsBoundByIndex.map(\.label)
         XCTAssertTrue(familyEvents.contains { $0.contains("Семейная запись") })
@@ -475,10 +480,11 @@ final class MalyshUITests: XCTestCase {
         tap(app, id: "settings.open")
         XCTAssertTrue(familyStatus.waitUntilExists(timeout: 5))
         XCTAssertTrue(sharedDiaryLabel.waitUntilExists(timeout: 5))
+        capture(app, name: "Семья — светлая тема")
         XCTAssertFalse(app.descendants(matching: .any).matching(identifier: "diary-picker").firstMatch.exists)
         let cleanup = app.buttons["family.cleanup"]
-        XCTAssertTrue(cleanup.waitUntilExists(timeout: 5))
         reveal(cleanup, in: app)
+        XCTAssertTrue(cleanup.waitUntilExists(timeout: 5))
         cleanup.tap()
         let dialog = app.alerts["Удалить лишний «Малыш»?"].firstMatch
         XCTAssertTrue(dialog.waitUntilExists(timeout: 5))
@@ -498,10 +504,13 @@ final class MalyshUITests: XCTestCase {
         XCTAssertTrue(confirm.waitUntilExists(timeout: 5))
         confirm.tap()
         XCTAssertTrue(cleanup.waitUntilGone(timeout: 5))
+        for _ in 0 ..< 4 where !familyStatus.isHittable {
+            app.swipeDown()
+        }
         XCTAssertTrue(familyStatus.waitUntilExists(timeout: 5))
         XCTAssertTrue(sharedDiaryLabel.waitUntilExists(timeout: 5))
         app.terminate()
-        app.launchArguments = ["--ui-testing", "--family-fixture", "--light-mode"]
+        app.launchArguments = ["--ui-testing", "--cached-family-fixture", "--dark-mode", "--large-text"]
         app.launch()
         XCTAssertTrue(app.buttons["settings.open"].waitUntilExists(timeout: 10))
         let restoredEvents = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "event."))
@@ -510,9 +519,21 @@ final class MalyshUITests: XCTestCase {
         tap(app, id: "settings.open")
         XCTAssertTrue(familyStatus.waitUntilExists(timeout: 5))
         XCTAssertTrue(sharedDiaryLabel.waitUntilExists(timeout: 5))
+        let cachedPartner = app.descendants(matching: .any).matching(identifier: "family.member.cached-1").firstMatch
+        reveal(cachedPartner, in: app)
+        XCTAssertTrue(cachedPartner.waitUntilExists(timeout: 5))
+        XCTAssertTrue(cachedPartner.label.contains("Анна"))
+        XCTAssertFalse(app.buttons["family.member.cached-1"].exists)
+        capture(app, name: "Семья из кэша — тёмная тема")
+        let manage = app.buttons["invite-family"]
+        for _ in 0 ..< 4 where !manage.exists {
+            app.swipeUp()
+        }
+        XCTAssertTrue(manage.waitUntilExists(timeout: 5))
+        XCTAssertTrue(manage.label.contains("Управлять доступом"))
+        XCTAssertFalse(manage.isEnabled)
         XCTAssertFalse(app.buttons["family.cleanup"].exists)
         XCTAssertFalse(app.descendants(matching: .any).matching(identifier: "diary-picker").firstMatch.exists)
-        capture(app, name: "Семья после удаления лишнего профиля")
     }
 
     func testDiaryResetRequiresConfirmationAndStaysEmptyAfterRelaunch() {
