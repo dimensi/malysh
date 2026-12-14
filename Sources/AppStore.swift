@@ -2012,6 +2012,7 @@ final class AppStore {
                 await client.revokeAllPartnerRosters()
             }
             try await persistence.resetDiaries()
+            familyRosterCache?.replace(with: nil)
             careObservationPreferencesByBaby.removeAll()
             saveCareObservationPreferences()
             cancelInvitation()
