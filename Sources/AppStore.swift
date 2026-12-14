@@ -153,6 +153,7 @@ final class AppStore {
     private var cloudAccountCheckID: UUID?
     @ObservationIgnored private var cloudSwitchTask: Task<Void, Never>?
     private(set) var cloudSwitchInProgress = false
+    private(set) var autoExportAccessRevision = UUID()
     private(set) var cloudSwitchFailure: String?
     private var failedCloudTarget: Bool?
     private var cloudAccountFailure: String?
@@ -700,7 +701,9 @@ final class AppStore {
             }
         #endif
         do {
-            try await persistence.load()
+            try await photoGallery.withExclusiveAccess {
+                try await persistence.load()
+            }
             #if DEBUG
                 try prepareLaunchFixtures()
             #endif
@@ -869,17 +872,36 @@ final class AppStore {
         try await task.value
     }
 
-    func refreshAccess(reproject: Bool = false) throws {
-        guard persistence.isLoaded else { throw Persistence.Failure.missingStore }
-        let previousSelection = selectedID
-        let previousFamily = family
+    private func updateResolvedRevocations() {
         for (id, revoked) in persistence.resolvedRevocations(sharedDiaryIDs) {
             if revoked {
-                revokedDiaryIDs.insert(id)
+                if revokedDiaryIDs.insert(id).inserted {
+                    invalidateAutoExport(for: id)
+                }
             } else {
                 revokedDiaryIDs.remove(id)
             }
         }
+    }
+
+    private func invalidateAutoExport(for id: UUID? = nil) {
+        guard storesPreferences else { return }
+        let service = DiaryAutoExportRuntime.shared.service
+        service.invalidateDeliveryStart(for: id)
+        Task {
+            if let id {
+                await service.invalidateInFlight(for: id)
+            } else {
+                await service.invalidateInFlight()
+            }
+        }
+    }
+
+    func refreshAccess(reproject: Bool = false) throws {
+        guard persistence.isLoaded else { throw Persistence.Failure.missingStore }
+        let previousSelection = selectedID
+        let previousFamily = family
+        updateResolvedRevocations()
         try updateVisibleBabiesAndSelection()
         let joinedID = try importedDiaryForInvitation()
         if let joinedID {
@@ -957,6 +979,7 @@ final class AppStore {
         claimPartnerDiaries(in: result)
         let partnerCandidates = partnerEventCandidates(in: result)
         if result.replacesProjection {
+            invalidateAutoExportForDroppedRoots(replacingWith: upserts)
             widgetAvatarRevision += 1
             pendingPartnerNotifications.removeAll()
             babies = []
@@ -1002,6 +1025,14 @@ final class AppStore {
         finishApplying(changedEntities, replacing: result.replacesProjection, bulk: bulk)
         Self.diaryLog.debug("Applied diary revision \(result.revision), rows \(upserts.count + result.removals.count)")
         scheduleEventScalarBackfillAfterApply(result)
+    }
+
+    private func invalidateAutoExportForDroppedRoots(replacingWith upserts: [DiaryRecord]) {
+        guard storesPreferences else { return }
+        let replacementKeys = Set(upserts.map(\.key))
+        for baby in babies where !replacementKeys.contains(DiaryRecord.Key(entity: "BabyRecord", id: baby.id)) {
+            invalidateAutoExport(for: baby.id)
+        }
     }
 
     /// A projection replacement, a CloudKit import or a mixed-version scalar
@@ -1124,6 +1155,9 @@ final class AppStore {
             guard babies.contains(where: { $0.id == key.id }) else { return false }
             babies.removeAll { $0.id == key.id }
             sharedDiaryIDs.remove(key.id)
+            if !replacing {
+                invalidateAutoExport(for: key.id)
+            }
             return true
         case "MeasurementRecord": return measurementsByID.removeValue(forKey: key.id) != nil
         case "PhotoRecord":
@@ -1582,6 +1616,13 @@ final class AppStore {
     }
 
     func handleCloudAccountChange() {
+        if storesPreferences {
+            autoExportAccessRevision = UUID()
+            if !persistence.cloudEnabled {
+                DiaryAutoExportRuntime.invalidateLocalBindings()
+            }
+            invalidateAutoExport()
+        }
         familyRosterAccount = nil
         familyRosterImportCutover = Date()
         familyRosterImportedStores.removeAll()
@@ -1672,6 +1713,11 @@ final class AppStore {
         cloudSwitchFailure = nil
         failedCloudTarget = nil
         cloudSwitchInProgress = true
+        if storesPreferences {
+            autoExportAccessRevision = UUID()
+            DiaryAutoExportRuntime.invalidateLocalBindings()
+            invalidateAutoExport()
+        }
         cloudSwitchTask = Task {
             await photoGallery.withExclusiveAccess {
                 // Onboarding can choose local mode while a photo operation is finishing.
@@ -1956,6 +2002,21 @@ final class AppStore {
         guard !ids.isEmpty else { return }
         try persistence.deleteBabyAndEvents(ids: ids)
         commitRemovedDiaries(ids)
+        await cleanUpAutoExportProfiles(for: ids)
+    }
+
+    private func cleanUpAutoExportProfiles(for ids: Set<UUID>? = nil) async {
+        guard storesPreferences else { return }
+        do {
+            let service = DiaryAutoExportRuntime.shared.service
+            if let ids {
+                try await service.removeProfiles(for: ids)
+            } else {
+                try await service.removeAllProfiles()
+            }
+        } catch {
+            Self.diaryLog.error("Auto-export profile cleanup failed")
+        }
     }
 
     private func commitRemovedDiaries(_ ids: Set<UUID>) {
@@ -2007,6 +2068,17 @@ final class AppStore {
                 scheduleCloudSwitch()
             }
         }
+        if storesPreferences {
+            let service = DiaryAutoExportRuntime.shared.service
+            switch removal {
+            case let .one(id, _):
+                service.invalidateDeliveryStart(for: id)
+                await service.invalidateInFlight(for: id)
+            case .all:
+                service.invalidateDeliveryStart()
+                await service.invalidateInFlight()
+            }
+        }
         switch removal {
         case let .one(id, invited):
             // The owned diary's roster must be revoked before its share and
@@ -2020,6 +2092,7 @@ final class AppStore {
                 }
             }
             try await persistence.removeDiary(id: id, invited: invited)
+            await cleanUpAutoExportProfiles(for: [id])
             diaryRemovalInProgress = false
             commitRemovedDiaries([id])
         case .all:
@@ -2029,13 +2102,39 @@ final class AppStore {
             if let client = PartnerPushClient.shared {
                 await client.revokeAllPartnerRosters()
             }
-            try await persistence.resetDiaries()
+            try await resetDiariesWithAutoExportCleanup()
+            await cleanUpAutoExportProfiles()
             familyRosterCache?.replace(with: nil)
             careObservationPreferencesByBaby.removeAll()
             saveCareObservationPreferences()
             cancelInvitation()
             diaryRemovalInProgress = false
             commitRemovedDiaries(Set(babies.map(\.id)))
+        }
+    }
+
+    private func resetDiariesWithAutoExportCleanup() async throws {
+        let candidateIDs = storesPreferences ? Set(babies.map(\.id)) : []
+        let generation = persistence.generation
+        let accountToken = persistence.authorBackfillAccountToken
+        let accessRevision = autoExportAccessRevision
+        do {
+            try await persistence.resetDiaries()
+        } catch {
+            if persistence.generation == generation, persistence.authorBackfillAccountToken == accountToken,
+               autoExportAccessRevision == accessRevision
+            {
+                let removed = candidateIDs.filter { id in
+                    if case .success(nil) = Result(catching: { try persistence.babyObject(id: id) }) {
+                        return true
+                    }
+                    return false
+                }
+                if !removed.isEmpty {
+                    await cleanUpAutoExportProfiles(for: removed)
+                }
+            }
+            throw error
         }
     }
 

@@ -14,6 +14,19 @@ struct MalyshApp: App {
 
     init() {
         _ = HoldingGuideCatalogLoader.bundled
+        if Self.shouldBootstrapPro {
+            _ = MalyshPro.shared
+        }
+    }
+
+    private static var shouldBootstrapPro: Bool {
+        let process = ProcessInfo.processInfo
+        #if DEBUG
+            if process.environment["MALYSH_STOREKIT_TESTS"] == "1" {
+                return false
+            }
+        #endif
+        return !process.arguments.contains("--initialize-cloudkit-schema")
     }
 
     var body: some Scene {
@@ -37,6 +50,9 @@ struct MalyshApp: App {
                         delegate.clearWatchFallbackHints()
                         PartnerPushClient.shared?.refreshActivityAcknowledgements()
                         PartnerPushAcknowledgements.submit(scanFallbacks: true)
+                        if Self.shouldBootstrapPro {
+                            Task { _ = await MalyshPro.shared.refreshAccess() }
+                        }
                         Task {
                             // The pending cache may have been written while the scene
                             // was inactive; the overlay must land before outputs are
@@ -123,9 +139,9 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
             )
             if runtime.store.cloudRequested {
                 registerForCloudNotifications()
-                // A background wake may never create a scene to verify the account.
-                // The runtime shares this check with foreground callers after local readiness.
-                Task { await runtime.ensureReady() }
+                // A background launch can be a Shortcut, with no scene to load.
+                // CloudKit still needs its persistent stores for mirroring.
+                Task { try? await runtime.ensureStoresOpen() }
             }
             watchBridge = WatchPhoneBridge(runtime: runtime)
             watchBridge?.activate()
@@ -143,6 +159,15 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
     ) {
         guard let payload = PartnerPushDelivery.payload(userInfo) else {
             PartnerPushAcknowledgements.submit()
+            let runtime = CareActivityRuntime.shared
+            if runtime.store.cloudRequested,
+               let notification = CKNotification(fromRemoteNotificationDictionary: userInfo),
+               notification.containerIdentifier == nil || notification.containerIdentifier == Persistence
+                   .containerIdentifier
+            {
+                Task { await runtime.ensureReady() }
+            }
+            // CloudKit owns the import; its completion event publishes changes.
             completionHandler(.noData)
             return
         }

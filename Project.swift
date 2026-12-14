@@ -201,6 +201,7 @@ let project = Project(name: "Malysh", settings: settings, targets: [
     .target(name: "MalyshTests", destinations: [.iPhone], product: .unitTests,
             bundleId: "dev.dimensi.malysh.tests", deploymentTargets: .iOS(minimumIOS),
             infoPlist: .default, sources: ["Tests/**"],
+            resources: ["Resources/Malysh.storekit"],
             dependencies: [.target(name: "Malysh")]),
     .target(name: "MalyshUITests", destinations: [.iPhone], product: .uiTests,
             bundleId: "dev.dimensi.malysh.uitests", deploymentTargets: .iOS(minimumIOS),
@@ -209,4 +210,15 @@ let project = Project(name: "Malysh", settings: settings, targets: [
                      testAction: .targets(["MalyshTests", "MalyshUITests"], configuration: .debug),
                      runAction: .runAction(configuration: "Dev")),
              .scheme(name: "MalyshWatch", shared: true, buildAction: .buildAction(targets: ["MalyshWatch"]),
-                     runAction: .runAction(configuration: "Dev"))])
+                     runAction: .runAction(configuration: "Dev")),
+             .scheme(name: "MalyshStoreKit", shared: true, buildAction: .buildAction(targets: ["Malysh"]),
+                     testAction: .targets(
+                         [.testableTarget(target: "MalyshTests", parallelization: .disabled)],
+                         arguments: .arguments(environmentVariables: ["MALYSH_STOREKIT_TESTS": "1"]),
+                         configuration: .debug
+                     ),
+                     runAction: .runAction(
+                         configuration: .debug,
+                         executable: .executable("Malysh"),
+                         options: .options(storeKitConfigurationPath: "Resources/Malysh.storekit")
+                     ))])

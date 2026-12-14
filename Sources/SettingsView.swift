@@ -15,12 +15,26 @@ struct SettingsView: View {
     @State private var confirmsCleanup = false
     @State private var redundantEventCount = 0
     @State private var cleanupError: String?
+    @State private var archiveTarget: ArchiveTarget?
     @State private var exportDocument: DiaryExportDocument?
     @State private var preparingExport = false
     @State private var presentsExport = false
     @State private var exportError: String?
 
+    private struct ArchiveTarget: Equatable {
+        let id: UUID
+        let generation: UUID
+        let accessRevision: UUID
+    }
+
+    private var canContinueArchive: Bool {
+        guard let target = archiveTarget else { return false }
+        return store.selectedID == target.id && target.accessRevision == store.autoExportAccessRevision
+            && store.canExportDiary(target.id, generation: target.generation)
+    }
+
     var body: some View {
+        let target = archiveTarget
         NavigationStack {
             Form {
                 Section("Дневники") {
@@ -33,7 +47,9 @@ struct SettingsView: View {
                                 }
                             })
                         ) {
-                            ForEach(store.visibleBabies) { baby in Text(baby.name).tag(Optional(baby.id)) }
+                            ForEach(store.visibleBabies) { baby in
+                                Text(store.diaryExportDisplayName(for: baby.id)).tag(Optional(baby.id))
+                            }
                         }
                         .accessibilityIdentifier("diary-picker")
                     }
@@ -41,19 +57,50 @@ struct SettingsView: View {
                         DiaryManagementView(store: store)
                     }
                     .accessibilityIdentifier("diary.manage")
+                }
+                Section("Экспорт дневника") {
+                    if let diaryID = store.selectedID {
+                        NavigationLink {
+                            DiaryPeriodExportView(
+                                store: store,
+                                diaryID: diaryID,
+                                generation: store.persistence.generation
+                            )
+                        } label: {
+                            Label("Экспорт за период", systemImage: "calendar")
+                        }
+                        .disabled(store.cloudSwitchInProgress || store.diaryRemovalInProgress)
+                        .accessibilityIdentifier("diary.export.periods")
+                        NavigationLink {
+                            DiaryAutoExportView(
+                                store: store,
+                                diaryID: diaryID,
+                                generation: store.persistence.generation
+                            )
+                        } label: {
+                            Label("Автоэкспорт · Про", systemImage: "arrow.up.circle")
+                        }
+                        .disabled(store.cloudSwitchInProgress || store.diaryRemovalInProgress)
+                        .accessibilityIdentifier("diary.export.auto")
+                    }
                     Button {
                         guard let diaryID = store.baby?.id else { return }
-                        exportDiary(id: diaryID)
+                        preparingExport = true
+                        archiveTarget = ArchiveTarget(
+                            id: diaryID, generation: store.persistence.generation,
+                            accessRevision: store.autoExportAccessRevision
+                        )
                     } label: {
                         HStack {
-                            Label("Экспортировать дневник", systemImage: "square.and.arrow.up")
+                            Label("Полный архив JSON", systemImage: "square.and.arrow.up")
                             Spacer()
                             if preparingExport {
                                 ProgressView()
                             }
                         }
                     }
-                    .disabled(store.baby == nil || preparingExport || presentsExport || store.cloudSwitchInProgress)
+                    .disabled(store.baby == nil || preparingExport || presentsExport
+                        || store.cloudSwitchInProgress || store.diaryRemovalInProgress)
                     .accessibilityIdentifier("diary.export")
                 }
                 familySection
@@ -111,7 +158,7 @@ struct SettingsView: View {
                 contentTypes: [.json],
                 defaultFilename: "Дневник Малыша.json"
             ) { result in
-                exportDocument = nil
+                clearArchive()
                 if case let .failure(error) = result {
                     let underlyingError = error as NSError
                     if underlyingError.domain != NSCocoaErrorDomain || underlyingError.code != NSUserCancelledError {
@@ -119,7 +166,17 @@ struct SettingsView: View {
                     }
                 }
             } onCancellation: {
-                exportDocument = nil
+                clearArchive()
+            }
+            .task(id: target) {
+                if let target {
+                    await exportDiary(target)
+                }
+            }
+            .onChange(of: canContinueArchive) {
+                if !canContinueArchive {
+                    clearArchive()
+                }
             }
             .alert("Не удалось экспортировать дневник", isPresented: Binding(
                 get: { exportError != nil },
@@ -190,19 +247,38 @@ struct SettingsView: View {
         }
     }
 
-    private func exportDiary(id: UUID) {
-        preparingExport = true
-        Task {
-            defer { preparingExport = false }
-            do {
-                exportDocument = try await store.photoGallery.withExclusiveAccess {
-                    try await store.persistence.exportDiary(id: id)
-                }
-                presentsExport = true
-            } catch {
-                exportError = "Не удалось прочитать дневник. Проверьте, что он доступен, и попробуйте снова."
+    private func exportDiary(_ target: ArchiveTarget) async {
+        defer {
+            if archiveTarget == target {
+                preparingExport = false
             }
         }
+        do {
+            try checkArchiveAccess(target)
+            let document = try await store.photoGallery.withExclusiveAccess {
+                try checkArchiveAccess(target)
+                return try await store.persistence.exportDiary(id: target.id)
+            }
+            try checkArchiveAccess(target)
+            exportDocument = document
+            presentsExport = true
+        } catch {
+            guard (try? checkArchiveAccess(target)) != nil else { return }
+            clearArchive()
+            exportError = "Не удалось прочитать дневник. Проверьте, что он доступен, и попробуйте снова."
+        }
+    }
+
+    private func clearArchive() {
+        archiveTarget = nil
+        preparingExport = false
+        presentsExport = false
+        exportDocument = nil
+    }
+
+    private func checkArchiveAccess(_ target: ArchiveTarget) throws {
+        try Task.checkCancellation()
+        guard archiveTarget == target, canContinueArchive else { throw CancellationError() }
     }
 
     @ViewBuilder

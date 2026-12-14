@@ -1,0 +1,32 @@
+{
+  "identifier" : "58074459",
+  "nonRenewingSubscriptions" : [],
+  "products" : [
+    {
+      "displayPrice" : "0.99",
+      "familyShareable" : true,
+      "internalID" : "89586304",
+      "localizations" : [
+        {
+          "description" : "Automate diary exports to your server",
+          "displayName" : "Malysh Pro",
+          "locale" : "en_US"
+        },
+        {
+          "description" : "Автоэкспорт дневника на ваш сервер",
+          "displayName" : "Малыш Про",
+          "locale" : "ru"
+        }
+      ],
+      "productID" : "dev.dimensi.malysh.pro",
+      "referenceName" : "Malysh Pro",
+      "type" : "NonConsumable"
+    }
+  ],
+  "settings" : {
+    "_locale" : "en_US",
+    "_storefront" : "USA"
+  },
+  "subscriptionGroups" : [],
+  "version" : { "major" : 3, "minor" : 0 }
+}

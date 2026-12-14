@@ -1,0 +1,520 @@
+import Foundation
+@testable import Malysh
+import Synchronization
+import XCTest
+
+@MainActor
+final class DiaryAutoExportTests: XCTestCase {
+    func testConsentAndRetryUseFreshCompactPayloadForOriginalRange() async throws {
+        let receiver = try DiaryAutoExportStub.Receiver()
+        let fixture = makeFixture()
+        let clock = Mutex(Date(timeIntervalSince1970: 1_800_000_000))
+        let volume = Mutex(120)
+        let exports = Mutex<[Data]>([])
+        let exporter = fixture.exporter(now: { clock.withLock { $0 } }, read: { binding, range, cutoff in
+            let bottle = CareEvent(
+                babyID: binding.diaryID,
+                kind: .bottle,
+                start: range.start,
+                volumeML: volume.withLock { $0 }
+            )
+            let event = try XCTUnwrap(CompactDiaryBody.Event(bottle, range: range, asOf: cutoff))
+            let payload = try CompactDiaryBody(range: range, asOf: cutoff, events: [event], measurements: []).encoded()
+            exports.withLock { $0.append(payload.data) }
+
+            return payload
+        })
+        let profile = try await exporter.save(
+            for: fixture.binding,
+            url: receiver.url.absoluteString,
+            token: .replace("secret"),
+            period: .today
+        )
+        await expect(.testRequired) { _ = try await exporter.setEnabled(
+            true,
+            for: fixture.binding,
+            revision: profile.revision
+        ) }
+
+        let test = try await exporter.testConnection(for: fixture.binding, revision: profile.revision)
+        XCTAssertNil(test.failure)
+        XCTAssertTrue(exports.withLock { $0.isEmpty })
+        let sample = try XCTUnwrap(receiver.requests.first)
+        XCTAssertEqual(sample.request.value(forHTTPHeaderField: "X-Malysh-Delivery"), "test")
+        XCTAssertNil(sample.request.value(forHTTPHeaderField: "X-Malysh-Diary"))
+        let sampleBody = try XCTUnwrap(JSONSerialization.jsonObject(with: sample.body) as? [String: Any])
+        XCTAssertEqual(sampleBody["asOf"] as? String, "2024-01-01T12:00:00.000Z")
+        XCTAssertEqual(sampleBody["generatedAt"] as? String, sampleBody["asOf"] as? String)
+        XCTAssertEqual(sampleBody["timeZone"] as? String, TimeZone.gmt.identifier)
+        let afterTest = try await exporter.profile(for: fixture.binding)
+        XCTAssertEqual(afterTest?.hasSuccessfulTest, true)
+        XCTAssertEqual(afterTest?.isEnabled, false)
+        await expect(.notEnabled) { _ = try await exporter.send(
+            for: fixture.binding,
+            profileID: profile.id,
+            source: .manual
+        ) }
+        let enabled = try await exporter.setEnabled(true, for: fixture.binding, revision: profile.revision)
+
+        receiver.reply(.status(503))
+        let failure = try await exporter.send(for: fixture.binding, profileID: enabled.id, source: .manual)
+        XCTAssertEqual(failure.httpStatus, 503)
+        XCTAssertEqual(failure.failure, .serverError)
+        clock.withLock { $0 = $0.addingTimeInterval(86400) }
+        volume.withLock { $0 = 140 }
+        receiver.reply(.status(202))
+        let retry = try await exporter.retry(failure.id, for: fixture.binding, revision: enabled.revision)
+        XCTAssertNil(retry.failure)
+        XCTAssertEqual(retry.range, failure.range)
+        XCTAssertNotEqual(retry.id, failure.id)
+        XCTAssertGreaterThan(retry.attemptedAt, failure.attemptedAt)
+
+        let actual = Array(receiver.requests.dropFirst())
+        XCTAssertEqual(actual.map(\.body), exports.withLock { $0 })
+        XCTAssertNotEqual(actual.first?.body, actual.last?.body)
+        XCTAssertEqual(
+            actual.map { $0.request.value(forHTTPHeaderField: "Idempotency-Key") },
+            [failure.id.uuidString, retry.id.uuidString]
+        )
+        for attempt in actual {
+            XCTAssertEqual(attempt.request.httpMethod, "POST")
+            XCTAssertEqual(attempt.request.value(forHTTPHeaderField: "Content-Type"), "application/json")
+            XCTAssertEqual(attempt.request.value(forHTTPHeaderField: "X-Malysh-Delivery"), "diary")
+            XCTAssertEqual(attempt.request.value(forHTTPHeaderField: "X-Malysh-Diary"), enabled.id.uuidString)
+            XCTAssertEqual(attempt.request.value(forHTTPHeaderField: "Authorization"), "Bearer secret")
+        }
+        let journal = try await fixture.exporter().history(for: fixture.binding)
+        XCTAssertEqual(journal.map(\.id), [retry.id, failure.id, test.id])
+        let journalText = try XCTUnwrap(String(data: JSONEncoder().encode(journal), encoding: .utf8))
+        for forbidden in ["secret", "volumeML", DiaryAutoExportStub.responseBody] {
+            XCTAssertFalse(journalText.contains(forbidden))
+        }
+
+        let edited = try await exporter.save(
+            for: fixture.binding,
+            url: receiver.url.absoluteString,
+            token: .keep,
+            period: .last3Days
+        )
+        XCTAssertEqual(edited.id, enabled.id)
+        XCTAssertFalse(edited.isEnabled)
+        XCTAssertFalse(edited.hasSuccessfulTest)
+        let changedURL = receiver.url.appendingPathComponent("new")
+        let moved = try await exporter.save(
+            for: fixture.binding,
+            url: changedURL.absoluteString,
+            token: .keep,
+            period: .last3Days
+        )
+        XCTAssertNotEqual(moved.id, edited.id)
+        XCTAssertFalse(moved.hasToken)
+        let oldReceiverJournal = try await exporter.history(for: fixture.binding)
+        XCTAssertTrue(oldReceiverJournal.isEmpty)
+
+        let replaced = try await exporter.save(
+            for: fixture.binding, url: receiver.url.absoluteString, token: .replace("new-secret"), period: .last3Days
+        )
+        XCTAssertNotEqual(replaced.id, moved.id)
+        XCTAssertTrue(replaced.hasToken)
+        XCTAssertFalse(replaced.hasSuccessfulTest)
+        XCTAssertFalse(replaced.isEnabled)
+        _ = try await exporter.testConnection(for: fixture.binding, revision: replaced.revision)
+        XCTAssertEqual(receiver.requests.last?.request.value(forHTTPHeaderField: "Authorization"), "Bearer new-secret")
+    }
+
+    func testRefusesInsecureURLsAndRedirectWithoutForwardingCredentials() async throws {
+        let receiver = try DiaryAutoExportStub.Receiver()
+        let other = try DiaryAutoExportStub.Receiver()
+        let fixture = makeFixture()
+        let exporter = fixture.exporter()
+        for address in [
+            "http://receiver.invalid", "https://user@receiver.invalid", "https://:@receiver.invalid",
+            "https://receiver.invalid/#fragment", "https://receiver.invalid:0", "https://receiver.invalid:65536",
+        ] {
+            await expect(.invalidURL) {
+                _ = try await exporter.save(for: fixture.binding, url: address, token: .keep, period: .today)
+            }
+        }
+        await expect(.invalidToken) {
+            _ = try await exporter.save(
+                for: fixture.binding, url: receiver.url.absoluteString, token: .replace("secret\r\nX-Injection: true"),
+                period: .today
+            )
+        }
+
+        let profile = try await exporter.save(
+            for: fixture.binding,
+            url: receiver.url.absoluteString,
+            token: .replace("secret"),
+            period: .today
+        )
+        receiver.reply(.status(307, ["Location": other.url.absoluteString]))
+        let redirect = try await exporter.testConnection(for: fixture.binding, revision: profile.revision)
+        XCTAssertEqual(redirect.httpStatus, 307)
+        XCTAssertEqual(redirect.failure, .redirect)
+        XCTAssertEqual(receiver.requests.count, 1)
+        XCTAssertTrue(other.requests.isEmpty)
+        // URLProtocol delivers a response, not a CFNetwork redirect. Exercise the delegate decision explicitly.
+        let (_, stream) = AsyncStream<DiaryAutoExportTransport.Result>.makeStream()
+        let delegate = DiaryAutoExportTransport(response: stream)
+        let task = URLSession.shared.dataTask(with: receiver.url)
+        defer { task.cancel() }
+        let response = try XCTUnwrap(HTTPURLResponse(
+            url: receiver.url,
+            statusCode: 307,
+            httpVersion: nil,
+            headerFields: nil
+        ))
+        let replacement: URLRequest? = await withCheckedContinuation { continuation in
+            delegate.urlSession(
+                URLSession.shared,
+                task: task,
+                willPerformHTTPRedirection: response,
+                newRequest: URLRequest(url: other.url)
+            ) {
+                continuation.resume(returning: $0)
+            }
+        }
+        XCTAssertNil(replacement)
+
+        receiver.reply(.error(.timedOut))
+        let failure = try await exporter.testConnection(for: fixture.binding, revision: profile.revision)
+        XCTAssertEqual(failure.failure, .timedOut)
+        XCTAssertNil(failure.httpStatus)
+        XCTAssertEqual(receiver.requests.count, 2)
+        await expect(.testRequired) { _ = try await exporter.setEnabled(
+            true,
+            for: fixture.binding,
+            revision: profile.revision
+        ) }
+    }
+
+    func testRechecksAccessAfterReadingAndCancelsAnActiveRequest() async throws {
+        let receiver = try DiaryAutoExportStub.Receiver()
+        let fixture = makeFixture()
+        let entitlement = Mutex(true)
+        let access = Mutex(true)
+        let pauseValidation = Mutex(false)
+        let validationStarted = AsyncStream<Void>.makeStream()
+        let validationRelease = AsyncStream<Void>.makeStream()
+        let readStarted = AsyncStream<Void>.makeStream()
+        let readRelease = AsyncStream<Void>.makeStream()
+        let exporter = fixture.exporter(
+            authorize: { entitlement.withLock { $0 } },
+            revalidate: { _ in
+                if !access.withLock({ $0 }) {
+                    throw DiaryAutoExportError.diaryUnavailable
+                }
+                if pauseValidation.withLock({ $0 }) {
+                    validationStarted.continuation.yield()
+                    for await _ in validationRelease.stream {
+                        break
+                    }
+                }
+            },
+            read: { _, range, cutoff in
+                readStarted.continuation.yield()
+                for await _ in readRelease.stream {
+                    break
+                }
+                return try CompactDiaryExport.sample(range: range, asOf: cutoff)
+            }
+        )
+        defer {
+            validationStarted.continuation.finish()
+            validationRelease.continuation.finish()
+            readRelease.continuation.finish()
+            readStarted.continuation.finish()
+        }
+        let profile = try await exporter.save(
+            for: fixture.binding,
+            url: receiver.url.absoluteString,
+            token: .keep,
+            period: .today
+        )
+        _ = try await exporter.testConnection(for: fixture.binding, revision: profile.revision)
+        let enabled = try await exporter.setEnabled(true, for: fixture.binding, revision: profile.revision)
+
+        pauseValidation.withLock { $0 = true }
+        let duringValidation = Task {
+            try await exporter.testConnection(for: fixture.binding, revision: enabled.revision)
+        }
+        var validations = validationStarted.stream.makeAsyncIterator()
+        _ = await validations.next()
+        entitlement.withLock { $0 = false }
+        validationRelease.continuation.yield()
+        await expect(.notEntitled) { _ = try await duringValidation.value }
+        XCTAssertEqual(receiver.requests.count, 1)
+        entitlement.withLock { $0 = true }
+        let duringStartInvalidation = Task {
+            try await exporter.testConnection(for: fixture.binding, revision: enabled.revision)
+        }
+        _ = await validations.next()
+        let activeDeliveries = await exporter.activeDeliveries()
+        let delivery = try XCTUnwrap(activeDeliveries[fixture.binding.diaryID])
+        XCTAssertEqual(delivery.expectedRecordURI, fixture.binding.expectedRecordURI)
+        exporter.invalidateDeliveryStart(for: fixture.binding.diaryID, ifDeliveryIs: delivery.id)
+        pauseValidation.withLock { $0 = false }
+        validationRelease.continuation.yield()
+        await expect(.cancelled) { _ = try await duringStartInvalidation.value }
+        XCTAssertEqual(receiver.requests.count, 1)
+
+        var reads = readStarted.stream.makeAsyncIterator()
+        let duringEntitlementChange = Task { try await exporter.send(
+            for: fixture.binding,
+            profileID: enabled.id,
+            source: .manual
+        ) }
+        _ = await reads.next()
+        entitlement.withLock { $0 = false }
+        readRelease.continuation.yield()
+        await expect(.notEntitled) { _ = try await duringEntitlementChange.value }
+        XCTAssertEqual(receiver.requests.count, 1)
+
+        entitlement.withLock { $0 = true }
+        let duringAccessChange = Task { try await exporter.send(
+            for: fixture.binding,
+            profileID: enabled.id,
+            source: .manual
+        ) }
+        _ = await reads.next()
+        access.withLock { $0 = false }
+        readRelease.continuation.yield()
+        await expect(.diaryUnavailable) { _ = try await duringAccessChange.value }
+        XCTAssertEqual(receiver.requests.count, 1)
+        await expect(.diaryUnavailable) {
+            _ = try await exporter.send(for: fixture.binding, profileID: enabled.id, source: .shortcut)
+        }
+        let deniedJournal = try await exporter.history(for: fixture.binding)
+        XCTAssertEqual(
+            deniedJournal.compactMap(\.failure),
+            [.diaryUnavailable, .diaryUnavailable, .notEntitled, .notEntitled]
+        )
+        XCTAssertEqual(deniedJournal.first?.source, .shortcut)
+        XCTAssertNotNil(deniedJournal.first?.range)
+        XCTAssertNil(deniedJournal.first?.eventCount)
+        XCTAssertNotNil(deniedJournal.dropFirst().first?.eventCount)
+
+        access.withLock { $0 = true }
+        let duringEdit = Task { try await exporter.send(for: fixture.binding, profileID: enabled.id, source: .manual) }
+        _ = await reads.next()
+        let edited = try await exporter.save(
+            for: fixture.binding,
+            url: receiver.url.absoluteString,
+            token: .keep,
+            period: .yesterday
+        )
+        readRelease.continuation.yield()
+        await expect(.cancelled) { _ = try await duringEdit.value }
+        XCTAssertEqual(receiver.requests.count, 1)
+
+        let started = AsyncStream<Void>.makeStream()
+        let stopped = AsyncStream<Void>.makeStream()
+        receiver.reply(.hold(started.continuation, stopped.continuation))
+        defer {
+            started.continuation.finish()
+            stopped.continuation.finish()
+        }
+        let duringTest = Task { try await exporter.testConnection(for: fixture.binding, revision: edited.revision) }
+        var starts = started.stream.makeAsyncIterator()
+        _ = await starts.next()
+        await exporter.invalidateInFlight(for: UUID())
+        await expect(.alreadySending) {
+            _ = try await exporter.testConnection(for: fixture.binding, revision: edited.revision)
+        }
+        await exporter.invalidateInFlight(for: fixture.binding.diaryID)
+        await expect(.cancelled) { _ = try await duringTest.value }
+        var stops = stopped.stream.makeAsyncIterator()
+        _ = await stops.next()
+        let latest = try await exporter.profile(for: fixture.binding)
+        XCTAssertEqual(latest?.hasSuccessfulTest, false)
+        let afterCancellation = try await exporter.history(for: fixture.binding)
+        XCTAssertEqual(afterCancellation.map(\.id), deniedJournal.map(\.id))
+        await expect(.testRequired) { _ = try await exporter.setEnabled(
+            true,
+            for: fixture.binding,
+            revision: edited.revision
+        ) }
+    }
+
+    func testOfflineConsentRevocationAndConfirmedCleanupOnlyAffectLocalProfiles() async throws {
+        let receiver = try DiaryAutoExportStub.Receiver()
+        let fixture = makeFixture()
+        let otherService = makeFixture()
+        let otherExporter = otherService.exporter()
+        let access = Mutex(true)
+        let exporter = fixture.exporter(revalidate: { _ in
+            if !access.withLock({ $0 }) {
+                throw DiaryAutoExportError.diaryUnavailable
+            }
+        })
+        let profile = try await exporter.save(
+            for: fixture.binding, url: receiver.url.absoluteString, token: .replace("secret"), period: .today
+        )
+        _ = try await exporter.testConnection(for: fixture.binding, revision: profile.revision)
+        let enabled = try await exporter.setEnabled(true, for: fixture.binding, revision: profile.revision)
+        access.withLock { $0 = false }
+
+        try await exporter.revokeLocalConsent(diaryID: fixture.binding.diaryID)
+        try await exporter.revokeLocalConsent(diaryID: fixture.binding.diaryID)
+        let revoked = try await exporter.profile(for: fixture.binding)
+        XCTAssertEqual(revoked?.isEnabled, false)
+        XCTAssertNotEqual(revoked?.revision, enabled.revision)
+        let shortcuts = try await exporter.shortcutProfiles()
+        XCTAssertTrue(shortcuts.isEmpty)
+
+        try await exporter.removeProfiles(for: [fixture.binding.diaryID])
+        try await exporter.removeLocalProfile(diaryID: fixture.binding.diaryID)
+        let removed = try await exporter.profile(for: fixture.binding)
+        XCTAssertNil(removed)
+
+        _ = try await otherExporter.save(
+            for: otherService.binding, url: receiver.url.absoluteString, token: .keep, period: .today
+        )
+        _ = try await exporter.save(
+            for: fixture.binding, url: receiver.url.absoluteString, token: .keep, period: .today
+        )
+        try await exporter.removeAllProfiles()
+        let reset = try await exporter.profile(for: fixture.binding)
+        let unrelated = try await otherExporter.profile(for: otherService.binding)
+        XCTAssertNil(reset)
+        XCTAssertNotNil(unrelated)
+    }
+
+    private func expect(_ failure: DiaryAutoExportError, _ action: () async throws -> Void) async {
+        do {
+            try await action()
+            XCTFail("Expected \(failure)")
+        } catch {
+            XCTAssertEqual(error as? DiaryAutoExportError, failure)
+        }
+    }
+
+    private func makeFixture() -> Fixture {
+        let fixture = Fixture()
+        addTeardownBlock { try DiaryAutoExportKeychain(service: fixture.service).remove(for: fixture.binding.diaryID) }
+
+        return fixture
+    }
+
+    private struct Fixture: Sendable {
+        let service = UUID().uuidString
+        let binding = DiaryAutoExportBinding(
+            diaryID: UUID(), scope: "Local test authority",
+            expectedRecordURI: URL(string: "x-coredata://test/BabyRecord/p1")
+        )
+
+        func exporter(
+            now: @escaping @Sendable () -> Date = { Date() },
+            authorize: @escaping @Sendable () async -> Bool = { true },
+            revalidate: @escaping @Sendable (DiaryAutoExportBinding) async throws -> Void = { _ in },
+            read: @escaping @Sendable (DiaryAutoExportBinding, DiaryExportRange, Date) async throws
+                -> CompactDiaryExport = { _, _, _ in
+                    throw DiaryAutoExportError.diaryUnavailable
+                }
+        ) -> DiaryAutoExport {
+            DiaryAutoExport(
+                authorize: authorize, revalidate: revalidate, read: read, keychainService: service,
+                protocolClasses: [DiaryAutoExportStub.self], now: now
+            )
+        }
+    }
+}
+
+private final class DiaryAutoExportStub: URLProtocol, @unchecked Sendable {
+    static let responseBody = "private server response"
+    private static let receivers = Mutex<[String: ReceiverState]>([:])
+
+    enum Reply: Sendable {
+        case status(Int, [String: String] = [:])
+        case error(URLError.Code)
+        case hold(AsyncStream<Void>.Continuation, AsyncStream<Void>.Continuation)
+    }
+
+    struct Request: Sendable {
+        let request: URLRequest
+        let body: Data
+    }
+
+    final class ReceiverState: Sendable {
+        let reply = Mutex<Reply>(.status(204))
+        let requests = Mutex<[Request]>([])
+    }
+
+    final class Receiver {
+        let url: URL
+        private let host = "\(UUID().uuidString.lowercased()).invalid"
+        private let state = ReceiverState()
+
+        init() throws {
+            url = try XCTUnwrap(URL(string: "https://\(host):8443/export?key=opaque"))
+            receivers.withLock { $0[host] = state }
+        }
+
+        deinit { receivers.withLock { $0[host] = nil } }
+
+        var requests: [Request] {
+            state.requests.withLock { $0 }
+        }
+
+        func reply(_ reply: Reply) {
+            state.reply.withLock { $0 = reply }
+        }
+    }
+
+    override static func canInit(with request: URLRequest) -> Bool {
+        request.url?.host()?.hasSuffix(".invalid") == true
+    }
+
+    override static func canonicalRequest(for request: URLRequest) -> URLRequest {
+        request
+    }
+
+    override func startLoading() {
+        guard let url = request.url, let state, let client else { return }
+        state.requests.withLock { $0.append(Request(request: request, body: request.httpBody ?? streamedBody())) }
+        switch state.reply.withLock({ $0 }) {
+        case let .status(code, headers):
+            guard let response = HTTPURLResponse(url: url, statusCode: code, httpVersion: nil, headerFields: headers)
+            else { return }
+            client.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            if code != 204 {
+                client.urlProtocol(self, didLoad: Data(Self.responseBody.utf8))
+            }
+            client.urlProtocolDidFinishLoading(self)
+        case let .error(code):
+            client.urlProtocol(self, didFailWithError: URLError(code))
+        case let .hold(started, _):
+            started.yield()
+        }
+    }
+
+    override func stopLoading() {
+        if let state, case let .hold(_, stopped) = state.reply.withLock({ $0 }) {
+            stopped.yield()
+        }
+    }
+
+    private var state: ReceiverState? {
+        guard let host = request.url?.host() else { return nil }
+
+        return Self.receivers.withLock { $0[host] }
+    }
+
+    private func streamedBody() -> Data {
+        guard let stream = request.httpBodyStream else { return Data() }
+        stream.open()
+        defer { stream.close() }
+        var data = Data()
+        var buffer = [UInt8](repeating: 0, count: 4096)
+        while true {
+            let count = stream.read(&buffer, maxLength: buffer.count)
+            if count <= 0 {
+                break
+            }
+            data.append(contentsOf: buffer.prefix(count))
+        }
+
+        return data
+    }
+}
