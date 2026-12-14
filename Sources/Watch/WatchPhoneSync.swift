@@ -72,7 +72,8 @@ final class WatchPhoneSync {
             }
             let events = freshEvents ?? store.projectedEvents(babyID: baby.id)
             var diary = WatchDiary(id: baby.id, name: baby.name, canWrite: canWrite, events: events,
-                                   supportsStoolDetails: true, birthDay: baby.watchBirthDay)
+                                   supportsStoolDetails: true, birthDay: baby.watchBirthDay,
+                                   includesBreastfeeding: store.feedingReminders.includesBreastfeeding)
             let completedFeed = diary.latestCompletedFeeding(at: now)
             if store.feedingReminders.showsInterval {
                 diary.feedingInterval = .init(

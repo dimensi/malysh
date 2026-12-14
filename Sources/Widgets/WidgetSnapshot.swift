@@ -12,6 +12,7 @@ struct WidgetSnapshot: Codable, Equatable, Sendable {
     let birthDate: Date?
     let birthDay: CivilDay?
     let nextFeedingAt: Date?
+    private let countsBreastfeeding: Bool?
     let avatarJPEG: Data?
     let avatarPhotoID: UUID?
     private let activeEventValues: [WidgetActiveEvent]?
@@ -19,6 +20,10 @@ struct WidgetSnapshot: Codable, Equatable, Sendable {
     private let actionToken: UUID?
     var activeEvents: [WidgetActiveEvent] {
         activeEventValues ?? []
+    }
+
+    var includesBreastfeeding: Bool {
+        countsBreastfeeding ?? true
     }
 
     /// Stable for a rendered snapshot; a refreshed snapshot permits the next point event.
@@ -30,7 +35,7 @@ struct WidgetSnapshot: Codable, Equatable, Sendable {
 
     init(baby: Baby?, events: [CareEvent], generatedAt: Date = Date(), makeActionToken: Bool = true,
          nextFeedingAt: Date? = nil, avatarJPEG: Data? = nil, avatarPhotoID: UUID? = nil,
-         pendingPartnerEventIDs: Set<UUID> = [])
+         pendingPartnerEventIDs: Set<UUID> = [], includesBreastfeeding: Bool = true)
     {
         version = Self.currentVersion
         self.generatedAt = generatedAt
@@ -52,7 +57,9 @@ struct WidgetSnapshot: Codable, Equatable, Sendable {
         let earliestSleepStart = active.last { $0.kind == .sleep }?.start
         // All running sleeps end at the projection date, so the earliest start covers their union.
         earliestAdditionalActiveSleepStart = earliestSleepStart != latestSleepStart ? earliestSleepStart : nil
-        self.nextFeedingAt = baby != nil && !active.contains { $0.kind == .breast } ? nextFeedingAt : nil
+        countsBreastfeeding = includesBreastfeeding ? nil : false
+        let blocksFeedingInterval = includesBreastfeeding && active.contains { $0.kind == .breast }
+        self.nextFeedingAt = baby != nil && !blocksFeedingInterval ? nextFeedingAt : nil
         self.avatarJPEG = baby != nil ? avatarJPEG : nil
         self.avatarPhotoID = self.avatarJPEG != nil ? avatarPhotoID : nil
         // Retain a week for offline day/time-zone projection and the latest category
@@ -72,7 +79,9 @@ struct WidgetSnapshot: Codable, Equatable, Sendable {
         }.sorted { $0.start == $1.start ? $0.id.uuidString < $1.id.uuidString : $0.start > $1.start }
         let cutoff = generatedAt.addingTimeInterval(-8 * 86400)
         let anchors = Array(completed.prefix(3)) + [
-            Self.latestFeeding(in: completed, at: generatedAt),
+            CareEvent.latestFeedingAnchor(in: completed, at: generatedAt, includesBreastfeeding: true),
+            includesBreastfeeding ? nil : CareEvent.latestFeedingAnchor(in: completed, at: generatedAt,
+                                                                        includesBreastfeeding: false),
             completed.lazy.filter { $0.kind == .sleep }.max {
                 Self.earlier($0.end!, $0.id, than: $1.end!, $1.id)
             },
@@ -103,6 +112,7 @@ struct WidgetSnapshot: Codable, Equatable, Sendable {
         birthDate = content.birthDate
         birthDay = content.birthDay
         nextFeedingAt = content.nextFeedingAt
+        countsBreastfeeding = content.countsBreastfeeding
         avatarJPEG = content.avatarJPEG
         avatarPhotoID = content.avatarPhotoID
         events = content.events
@@ -122,16 +132,8 @@ struct WidgetSnapshot: Codable, Equatable, Sendable {
         babyID == other.babyID && babyName == other.babyName && birthDate == other.birthDate &&
             birthDay == other.birthDay && events == other.events && activeEvents == other.activeEvents &&
             earliestAdditionalActiveSleepStart == other.earliestAdditionalActiveSleepStart &&
-            nextFeedingAt == other.nextFeedingAt &&
+            nextFeedingAt == other.nextFeedingAt && includesBreastfeeding == other.includesBreastfeeding &&
             (!includingAvatar || (avatarJPEG == other.avatarJPEG && avatarPhotoID == other.avatarPhotoID))
-    }
-
-    static func latestFeeding(in events: [CareEvent], at date: Date) -> CareEvent? {
-        events.lazy.filter {
-            ($0.kind == .bottle || ($0.kind == .breast && $0.end != nil)) && $0.feedingReferenceDate <= date
-        }.max {
-            earlier($0.feedingReferenceDate, $0.id, than: $1.feedingReferenceDate, $1.id)
-        }
     }
 
     private static func earlier(_ lhs: Date, _ lhsID: UUID, than rhs: Date, _ rhsID: UUID) -> Bool {
@@ -141,9 +143,10 @@ struct WidgetSnapshot: Codable, Equatable, Sendable {
     func summary(at date: Date = Date(), calendar: Calendar = .current) -> WidgetSummary {
         let completed = events.filter { $0.end <= date && $0.start <= date }
             .sorted { $0.start == $1.start ? $0.id.uuidString < $1.id.uuidString : $0.start > $1.start }
-        let lastFeeding = completed.lazy.filter { $0.kind == .breast || $0.kind == .bottle }.max {
-            Self.earlier($0.end, $0.id, than: $1.end, $1.id)
-        }
+        let lastFeeding = completed.lazy.filter { $0.kind == .bottle || (includesBreastfeeding && $0.kind == .breast) }
+            .max {
+                Self.earlier($0.end, $0.id, than: $1.end, $1.id)
+            }
         let activeSleepStart = earliestAdditionalActiveSleepStart ?? activeEvents.first { $0.kind == .sleep }?.start
         let day = WidgetDayProjection(completed: completed, activeSleepStart: activeSleepStart,
                                       date: date, calendar: calendar)

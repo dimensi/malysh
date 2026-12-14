@@ -446,6 +446,21 @@ public struct CareEvent: Identifiable, Codable, Sendable, Equatable {
         kind == .breast ? end ?? start : start
     }
 
+    func isFeedingAnchor(at date: Date, includesBreastfeeding: Bool) -> Bool {
+        (kind == .bottle || (includesBreastfeeding && kind == .breast && end != nil))
+            && feedingReferenceDate <= date
+    }
+
+    static func latestFeedingAnchor(in events: [CareEvent], at date: Date,
+                                    includesBreastfeeding: Bool) -> CareEvent?
+    {
+        events.lazy.filter { $0.isFeedingAnchor(at: date, includesBreastfeeding: includesBreastfeeding) }.max {
+            let lhs = $0.feedingReferenceDate
+            let rhs = $1.feedingReferenceDate
+            return lhs == rhs ? $0.id.uuidString < $1.id.uuidString : lhs < rhs
+        }
+    }
+
     public func elapsed(now: Date = Date()) -> TimeInterval {
         max(0, min(end ?? now, now).timeIntervalSince(start))
     }

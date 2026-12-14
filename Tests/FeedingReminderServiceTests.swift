@@ -149,6 +149,25 @@ final class FeedingReminderServiceTests: XCTestCase {
         await service.flush()
         XCTAssertEqual(service.status, .scheduled(fixture.now.addingTimeInterval(170 * 60)))
 
+        service.setIncludesBreastfeeding(false)
+        await service.flush()
+        let bottleReminder = try XCTUnwrap(fixture.scheduler.pending)
+        XCTAssertEqual(bottleReminder.due, fixture.now.addingTimeInterval(160 * 60))
+        var bottleOnlyNursing = fixture.event(.breast, startMinutes: -5)
+        service.update(babyID: fixture.babyID, events: feeds + [bottleOnlyNursing])
+        await service.flush()
+        XCTAssertEqual(fixture.scheduler.pending, bottleReminder)
+        XCTAssertEqual(service.inAppReminderDueAt(babyID: fixture.babyID), bottleReminder.due)
+        bottleOnlyNursing.finish(at: fixture.now)
+        service.update(babyID: fixture.babyID, events: feeds + [bottleOnlyNursing])
+        await service.flush()
+        XCTAssertEqual(fixture.scheduler.pending, bottleReminder)
+        XCTAssertNil(service.displayDueAt(for: bottleOnlyNursing))
+        service.update(babyID: fixture.babyID, events: [bottleOnlyNursing])
+        await service.flush()
+        XCTAssertEqual(service.status, .noFeeding)
+        XCTAssertNil(fixture.scheduler.pending)
+
         var editedBottle = bottle
         editedBottle.start = fixture.now.addingTimeInterval(-180 * 60)
         service.update(babyID: fixture.babyID, events: [editedBottle])
@@ -172,6 +191,7 @@ final class FeedingReminderServiceTests: XCTestCase {
         XCTAssertEqual(scheduler.permissionRequests, 0)
         XCTAssertEqual(service.intervalMinutes, 180)
         XCTAssertFalse(service.showsInterval)
+        XCTAssertTrue(service.includesBreastfeeding)
         let lastFeed = try XCTUnwrap(feeds.first)
         XCTAssertNil(service.displayDueAt(for: lastFeed))
         service.setShowsInterval(true)
@@ -180,6 +200,7 @@ final class FeedingReminderServiceTests: XCTestCase {
         XCTAssertFalse(service.enabled)
         XCTAssertEqual(scheduler.permissionRequests, 0)
         service.setShowsInterval(false)
+        service.setIncludesBreastfeeding(false)
 
         service.setEnabled(true)
         service.setIntervalMinutes(135)
@@ -194,6 +215,7 @@ final class FeedingReminderServiceTests: XCTestCase {
         let restored = fixture.service()
         XCTAssertTrue(restored.enabled)
         XCTAssertTrue(restored.showsInterval)
+        XCTAssertFalse(restored.includesBreastfeeding)
         XCTAssertEqual(restored.intervalMinutes, 135)
         restored.update(babyID: fixture.babyID, events: feeds)
         await restored.flush()
@@ -286,6 +308,10 @@ final class FeedingReminderServiceTests: XCTestCase {
         XCTAssertEqual(restored.inAppReminderDueAt(babyID: fixture.babyID), snoozed.due)
         XCTAssertNil(fixture.scheduler.delivered)
         await restored.snooze(token: first.token)
+        XCTAssertEqual(fixture.scheduler.pending, snoozed)
+
+        restored.setIncludesBreastfeeding(false)
+        await restored.flush()
         XCTAssertEqual(fixture.scheduler.pending, snoozed)
 
         fixture.now = snoozed.due
@@ -390,5 +416,15 @@ final class FeedingReminderServiceTests: XCTestCase {
         otherFeed.id = UUID()
         XCTAssertEqual(displayOnly.displayDueAt(for: otherFeed), first.due)
         XCTAssertTrue(scheduler.activities.isEmpty)
+
+        // FR: changing the anchor retires the old snooze even if the user switches back.
+        let breast = fixture.event(.breast, startMinutes: -10, endMinutes: -1)
+        displayOnly.setIncludesBreastfeeding(false)
+        displayOnly.update(babyID: fixture.babyID, events: [feed, breast])
+        XCTAssertEqual(displayOnly.displayDueAt(for: feed), replacement.due)
+        displayOnly.setIncludesBreastfeeding(true)
+        displayOnly.setIncludesBreastfeeding(false)
+        XCTAssertEqual(displayOnly.displayDueAt(for: feed), first.due)
+        await displayOnly.flush()
     }
 }

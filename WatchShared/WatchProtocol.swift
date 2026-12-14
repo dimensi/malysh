@@ -187,10 +187,15 @@ struct WatchDiary: Codable, Equatable, Identifiable, Sendable {
     var statisticsWindow: StatisticsWindow?
     var supportsStoolDetails: Bool?
     let birthDay: CivilDay?
+    private let countsBreastfeeding: Bool?
+
+    var includesBreastfeeding: Bool {
+        countsBreastfeeding ?? true
+    }
 
     init(id: UUID, name: String, canWrite: Bool, events: [CareEvent], pendingEventIDs: Set<UUID>? = nil,
          feedingInterval: FeedingInterval? = nil, statisticsWindow: StatisticsWindow? = nil,
-         supportsStoolDetails: Bool? = nil, birthDay: CivilDay? = nil)
+         supportsStoolDetails: Bool? = nil, birthDay: CivilDay? = nil, includesBreastfeeding: Bool = true)
     {
         self.id = id
         self.name = name
@@ -201,6 +206,7 @@ struct WatchDiary: Codable, Equatable, Identifiable, Sendable {
         self.statisticsWindow = statisticsWindow
         self.supportsStoolDetails = supportsStoolDetails
         self.birthDay = birthDay
+        countsBreastfeeding = includesBreastfeeding ? nil : false
     }
 
     /// True for an event whose row still waits for the CloudKit import.
@@ -217,18 +223,12 @@ struct WatchDiary: Codable, Equatable, Identifiable, Sendable {
     }
 
     func latestCompletedFeeding(at date: Date) -> CareEvent? {
-        events.lazy.filter {
-            ($0.kind == .bottle || ($0.kind == .breast && $0.end != nil)) && $0.feedingReferenceDate <= date
-        }.max {
-            if $0.feedingReferenceDate == $1.feedingReferenceDate {
-                return $0.id.uuidString < $1.id.uuidString
-            }
-            return $0.feedingReferenceDate < $1.feedingReferenceDate
-        }
+        CareEvent.latestFeedingAnchor(in: events, at: date, includesBreastfeeding: includesBreastfeeding)
     }
 
     var nextFeedingAt: Date? {
-        guard let feedingInterval, active(.breast) == nil, let feed = latestCompletedFeeding else { return nil }
+        guard let feedingInterval, !includesBreastfeeding || active(.breast) == nil,
+              let feed = latestCompletedFeeding else { return nil }
         if feed.id == feedingInterval.confirmedFeedID, let due = feedingInterval.confirmedDueAt {
             return due
         }
