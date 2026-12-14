@@ -25,6 +25,7 @@ final class HealthNavigationTests: XCTestCase {
         XCTAssertTrue(nextHealthStep.waitUntilExists())
         capture(app, name: "02 — Заполненный раздел «Здоровье»")
         verifyAgeCalendarSettings(in: app)
+        verifyExamCompletion(in: app)
 
         tabs["Сегодня"].tap()
         app.buttons["settings.open"].tap()
@@ -86,6 +87,7 @@ final class HealthNavigationTests: XCTestCase {
         }
         XCTAssertTrue(calendarCopy.waitUntilHittable())
         capture(app, name: "05 — Календарь в деталях визита")
+        verifyClinicSelection(in: app, visitScreen: visitScreen)
 
         app.terminate()
         try app.open(XCTUnwrap(URL(string: visitURL + unavailableDiary)))
@@ -113,6 +115,19 @@ final class HealthNavigationTests: XCTestCase {
         app.launch()
         openHealthFromProfile(in: app)
 
+        scrollToAndTap(app.buttons["health.home.vaccine"], in: app)
+        let vaccinations = app.navigationBars["Прививки"]
+        XCTAssertTrue(vaccinations.waitUntilExists())
+        let upcomingVaccination = app.collectionViews.buttons.matching(
+            NSPredicate(format: "label BEGINSWITH %@", "Вакцинация против пневмококковой инфекции")
+        ).firstMatch
+        for _ in 0 ..< 8 where !upcomingVaccination.isHittable {
+            app.swipeUp()
+        }
+        XCTAssertTrue(upcomingVaccination.isHittable)
+        capture(app, name: "HE-N — Таймлайн прививок")
+        vaccinations.buttons.firstMatch.tap()
+
         let add = app.navigationBars["Здоровье"].buttons["Добавить"]
         XCTAssertTrue(add.waitUntilHittable())
         add.tap()
@@ -120,13 +135,13 @@ final class HealthNavigationTests: XCTestCase {
         XCTAssertTrue(vaccination.waitUntilHittable())
         vaccination.tap()
 
-        let title = "UI Test Vaccination"
-        let form = app.navigationBars["Добавить факт"]
-        let name = app.textFields["Название"]
-        XCTAssertTrue(name.waitUntilHittable())
+        let title = "UI Test Infection"
+        let form = app.navigationBars["Новая прививка"]
+        let infections = app.textFields["Инфекции через запятую"]
+        XCTAssertTrue(infections.waitUntilHittable())
         capture(app, name: "HE-V — Форма добавления прививки")
-        name.tap()
-        name.typeText(title)
+        infections.tap()
+        infections.typeText(title)
         let save = form.buttons["Сохранить"]
         XCTAssertTrue(save.waitUntilEnabled())
         save.tap()
@@ -137,12 +152,7 @@ final class HealthNavigationTests: XCTestCase {
         app.launch()
         openHealthFromProfile(in: app)
 
-        let historyLink = app.collectionViews.buttons["История"].firstMatch
-        for _ in 0 ..< 4 where !historyLink.isHittable {
-            app.swipeUp()
-        }
-        XCTAssertTrue(historyLink.isHittable)
-        historyLink.tap()
+        scrollToAndTap(app.buttons["health.home.history"], in: app)
         let row = app.collectionViews.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", title)).firstMatch
         XCTAssertTrue(row.waitUntilHittable())
         capture(app, name: "HE-V — Прививка в истории после перезапуска")
@@ -159,24 +169,62 @@ final class HealthNavigationTests: XCTestCase {
         XCTAssertTrue(row.waitUntilGone())
     }
 
+    private func verifyClinicSelection(in app: XCUIApplication, visitScreen: XCUIElement) {
+        // HE-V: a clinic added from a visit must become selectable again, not just fill the current draft.
+        let clinic = "UI Test Clinic"
+        visitScreen.buttons["Изменить"].tap()
+        let visitEditor = app.navigationBars["Изменить визит"]
+        XCTAssertTrue(visitEditor.waitUntilExists())
+        let clinicField = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Клиника")).firstMatch
+        let selectedClinic = app.buttons.matching(
+            NSPredicate(format: "label BEGINSWITH %@ AND (label CONTAINS %@ OR value == %@)", "Клиника", clinic, clinic)
+        ).firstMatch
+        let picker = app.navigationBars["Выбрать клинику"]
+        scrollToAndTap(clinicField, in: app)
+        XCTAssertTrue(picker.waitUntilExists())
+        capture(app, name: "HE-V — Выбор клиники из визита")
+        scrollToAndTap(app.buttons["Добавить клинику"], in: app)
+        let clinicEditor = app.navigationBars["Новая клиника"]
+        let name = app.textFields["health.facility.name"]
+        XCTAssertTrue(clinicEditor.waitUntilExists())
+        XCTAssertTrue(name.waitUntilHittable())
+        capture(app, name: "HE-V — Новая клиника")
+        name.tap()
+        name.typeText(clinic)
+        clinicEditor.buttons["Сохранить"].tap()
+        XCTAssertTrue(picker.waitUntilGone())
+        XCTAssertTrue(selectedClinic.waitUntilHittable())
+
+        clinicField.tap()
+        XCTAssertTrue(picker.waitUntilExists())
+        app.buttons["Без клиники"].tap()
+        XCTAssertTrue(picker.waitUntilGone())
+        XCTAssertTrue(selectedClinic.waitUntilGone())
+        clinicField.tap()
+        XCTAssertTrue(picker.waitUntilExists())
+        scrollToAndTap(app.buttons[clinic], in: app)
+        XCTAssertTrue(picker.waitUntilGone())
+        XCTAssertTrue(selectedClinic.waitUntilHittable())
+        visitEditor.buttons["Сохранить"].tap()
+        XCTAssertTrue(visitEditor.waitUntilGone())
+        XCTAssertTrue(visitScreen.waitUntilExists())
+    }
+
     private func verifyAgeCalendarSettings(in app: XCUIApplication) {
         let homeBar = app.navigationBars["Здоровье"]
-        let checklistLink = app.collectionViews.buttons.matching(
-            NSPredicate(format: "label IN %@", ["Профилактические осмотры", "Осмотры по возрасту"])
-        ).firstMatch
-        let checklistBar = app.navigationBars["Осмотры по возрасту"]
+        let doctors = app.buttons["health.home.doctor"]
+        let checklistBar = app.navigationBars["Врачи"]
         let stages = app.collectionViews.descendants(matching: .any)
         let lastDefaultAge = stages.matching(NSPredicate(format: "label == %@ OR label BEGINSWITH %@",
                                                          "3 года", "3 года,")).firstMatch
         let olderAge = stages.matching(NSPredicate(format: "label == %@ OR label BEGINSWITH %@",
                                                    "4 года", "4 года,")).firstMatch
-        let sourcesLink = app.collectionViews.buttons["Возрастной календарь и источники"].firstMatch
         let sourcesBar = app.navigationBars["Календарь и источники"]
         let allAges = app.switches["Показывать все возрасты"]
         let nestedSwitch = allAges.switches.firstMatch
 
         func openSources() {
-            scrollToAndTap(sourcesLink, in: app)
+            openMorePage("Возрастной календарь и источники", in: app)
             XCTAssertTrue(sourcesBar.waitUntilExists())
             for _ in 0 ..< 4 where !allAges.exists {
                 app.swipeUp()
@@ -185,8 +233,9 @@ final class HealthNavigationTests: XCTestCase {
         }
 
         // HE-N: opening the checklist must reflect the setting, not just the switch state.
-        scrollToAndTap(checklistLink, in: app)
+        scrollToAndTap(doctors, in: app)
         XCTAssertTrue(checklistBar.waitUntilExists())
+        capture(app, name: "HE-N — Чеклист врачей")
         for _ in 0 ..< 15 where !lastDefaultAge.isHittable {
             app.swipeUp()
         }
@@ -206,15 +255,7 @@ final class HealthNavigationTests: XCTestCase {
         sourcesBar.buttons.firstMatch.tap()
         XCTAssertTrue(homeBar.waitUntilExists())
 
-        openSources()
-        XCTAssertEqual(allAges.value as? String, "1")
-        sourcesBar.buttons.firstMatch.tap()
-        XCTAssertTrue(homeBar.waitUntilExists())
-
-        for _ in 0 ..< 8 where !checklistLink.isHittable {
-            app.swipeDown()
-        }
-        scrollToAndTap(checklistLink, in: app)
+        scrollToAndTap(doctors, in: app)
         XCTAssertTrue(checklistBar.waitUntilExists())
         for _ in 0 ..< 15 where !olderAge.isHittable {
             app.swipeUp()
@@ -224,6 +265,7 @@ final class HealthNavigationTests: XCTestCase {
         XCTAssertTrue(homeBar.waitUntilExists())
 
         openSources()
+        XCTAssertEqual(allAges.value as? String, "1")
         scrollToAndTap(nestedSwitch.exists ? nestedSwitch : allAges, in: app)
         let switchedOff = XCTNSPredicateExpectation(
             predicate: NSPredicate(format: "value == %@ AND enabled == YES", "0"), object: allAges
@@ -231,6 +273,49 @@ final class HealthNavigationTests: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [switchedOff], timeout: 5), .completed)
         sourcesBar.buttons.firstMatch.tap()
         XCTAssertTrue(homeBar.waitUntilExists())
+    }
+
+    private func verifyExamCompletion(in app: XCUIApplication) {
+        scrollToAndTap(app.buttons["health.home.exam"], in: app)
+        let exams = app.navigationBars["Обследования"]
+        XCTAssertTrue(exams.waitUntilExists())
+
+        // HE-N / HE-V: the fixture opens the current one-month stage with an incomplete ultrasound exam.
+        let title = "Комплексное УЗИ органов брюшной полости"
+        let mark = app.buttons["Отметить выполнение: \(title)"]
+        for _ in 0 ..< 8 where !mark.isHittable {
+            app.swipeUp()
+        }
+        XCTAssertTrue(mark.isHittable)
+        capture(app, name: "HE-N — Чеклист обследований")
+        mark.tap()
+
+        let confirmation = app.navigationBars["Отметить выполнение"]
+        XCTAssertTrue(confirmation.waitUntilExists())
+        XCTAssertTrue(app.staticTexts[title].waitUntilExists())
+        let date = app.descendants(matching: .any).matching(
+            NSPredicate(format: "label == %@", "Дата выполнения")
+        ).firstMatch
+        XCTAssertTrue(date.waitUntilExists())
+        confirmation.buttons["Сохранить"].tap()
+        XCTAssertTrue(confirmation.waitUntilGone())
+        XCTAssertTrue(mark.waitUntilGone())
+        let completed = app.collectionViews.buttons.matching(
+            NSPredicate(format: "label BEGINSWITH %@ AND label CONTAINS %@", title, "Выполнено")
+        ).firstMatch
+        XCTAssertTrue(completed.waitUntilExists())
+
+        exams.buttons.firstMatch.tap()
+        XCTAssertTrue(app.navigationBars["Здоровье"].waitUntilExists())
+    }
+
+    private func openMorePage(_ title: String, in app: XCUIApplication) {
+        let more = app.navigationBars["Здоровье"].buttons["health.home.more"]
+        XCTAssertTrue(more.waitUntilHittable())
+        more.tap()
+        let item = app.buttons[title]
+        XCTAssertTrue(item.waitUntilHittable())
+        item.tap()
     }
 
     private func scrollToAndTap(_ element: XCUIElement, in app: XCUIApplication) {

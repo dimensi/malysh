@@ -4,6 +4,7 @@ struct HealthHomeView: View {
     let store: HealthStore
     let baby: Baby
     let sync: HealthSyncController
+    @Binding var path: NavigationPath
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var editor: HealthHomeEditor?
@@ -19,20 +20,7 @@ struct HealthHomeView: View {
     private func homeList(_ projection: HealthProjection?) -> some View {
         List {
             if store.babyID == baby.id {
-                if sync.connected {
-                    Section("Семейная синхронизация") {
-                        if sync.hasConflict {
-                            NavigationLink {
-                                HealthSyncView(sync: sync)
-                            } label: {
-                                Label("Разрешить конфликт синхронизации", systemImage: "exclamationmark.triangle")
-                            }
-                        } else {
-                            Text(sync.status)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                }
+                profile
                 if let error = store.error {
                     Section {
                         Label(error, systemImage: "exclamationmark.circle")
@@ -46,14 +34,41 @@ struct HealthHomeView: View {
                 } else if store.isReady || store.error == nil {
                     ProgressView("Загрузка записей")
                 }
+                if sync.connected {
+                    Section("Семейная синхронизация") {
+                        if sync.hasConflict {
+                            NavigationLink(value: HealthHomeRoute.sync) {
+                                Label("Разрешить конфликт синхронизации", systemImage: "exclamationmark.triangle")
+                            }
+                        } else {
+                            Text(sync.status)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
             } else {
                 Text("Записи здоровья недоступны для этого дневника.")
                     .foregroundStyle(.secondary)
             }
         }
+        .listSectionSpacing(.compact)
         .navigationDestination(for: HealthHomeRoute.self, destination: destination)
         .toolbar {
             if store.isReady, store.babyID == baby.id {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Menu {
+                        menuPage(.page(.visits), "Визиты", symbol: "calendar.badge.clock")
+                        menuPage(.page(.calendar), "Календарь здоровья", symbol: "calendar")
+                        menuPage(.page(.checklists), "Осмотры по возрасту", symbol: "checklist")
+                        menuPage(.facilities, "Клиники", symbol: "cross.case")
+                        menuPage(.sources, "Возрастной календарь и источники", symbol: "doc.text")
+                        menuPage(.sync, "Семейная синхронизация", symbol: "arrow.triangle.2.circlepath")
+                    } label: {
+                        Label("Ещё", systemImage: "ellipsis.circle")
+                            .labelStyle(.iconOnly)
+                    }
+                    .accessibilityIdentifier("health.home.more")
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
                         Button("Визит", systemImage: "calendar.badge.plus") { editor = .visit }
@@ -64,28 +79,118 @@ struct HealthHomeView: View {
                         }
                     } label: {
                         Label("Добавить", systemImage: "plus")
+                            .labelStyle(.iconOnly)
                     }
+                    .accessibilityLabel("Добавить")
                 }
             }
         }
         .navigationTitle("Здоровье")
+        .navigationBarTitleDisplayMode(.inline)
         .accessibilityIdentifier("health.home")
         .sheet(item: $editor) { editor in
             HealthHomeEditorSheet(store: store, baby: baby, editor: editor)
         }
     }
 
+    private var profile: some View {
+        VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
+            Text(baby.name)
+                .font(.title2.bold())
+                .accessibilityAddTraits(.isHeader)
+            TimelineView(.everyMinute) { context in
+                if let age = baby.ageLabel(now: context.date) {
+                    Text(age)
+                        .font(AppDesign.Typography.detail)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .listRowBackground(Color.clear)
+        .listRowSeparator(.hidden)
+    }
+
     @ViewBuilder
     private func content(_ projection: HealthProjection) -> some View {
         let actions = homeActions(projection.attention)
+        nextStep(actions.first)
+
+        Section {
+            let column = GridItem(.flexible(), spacing: AppDesign.Spacing.row, alignment: .top)
+            LazyVGrid(columns: Array(repeating: column, count: dynamicTypeSize.isAccessibilitySize ? 1 : 2),
+                      spacing: AppDesign.Spacing.row)
+            {
+                tile(
+                    .kind(.vaccine),
+                    subtitle: vaccinationSubtitle(projection.attention),
+                    symbol: "syringe",
+                    color: .mint,
+                    id: "health.home.vaccine"
+                )
+                tile(.kind(.doctor), subtitle: "Осмотры и приёмы", symbol: "stethoscope",
+                     color: AppDesign.Palette.diaperInk, id: "health.home.doctor")
+                tile(.kind(.exam), subtitle: "УЗИ и анализы", symbol: "list.clipboard",
+                     color: AppDesign.Palette.sleepInk, id: "health.home.exam")
+                tile(.history, subtitle: "Визиты и результаты", symbol: "clock.arrow.circlepath",
+                     color: AppDesign.Palette.feedingInk, id: "health.home.history")
+            }
+            .listRowInsets(EdgeInsets())
+            .listRowBackground(Color.clear)
+            .listRowSeparator(.hidden)
+        }
+
+        let attention = actions.dropFirst().sorted { $0.date < $1.date }
+        Section {
+            if !attention.isEmpty {
+                ForEach(attention.prefix(showsAllAttention ? attention.count : 3)) { action in
+                    actionLink(action)
+                }
+                if attention.count > 3 {
+                    Button(showsAllAttention ? "Свернуть" : "Ещё \(attention.count - 3)") {
+                        showsAllAttention.toggle()
+                    }
+                    .frame(minHeight: AppDesign.Metrics.minimumTouch)
+                }
+            }
+            NavigationLink(value: HealthHomeRoute.page(.visits)) {
+                Label("Все визиты", systemImage: "calendar.badge.clock")
+            }
+            if projection.conflict {
+                NavigationLink(value: HealthHomeRoute.page(.visits)) {
+                    HealthHomeRow(title: "Проверить конфликты",
+                                  detail: "Совпадение времени визитов или разные версии записи",
+                                  symbol: "exclamationmark.triangle")
+                }
+            }
+        } header: {
+            Text("Ближайшие события")
+        } footer: {
+            if projection.calendarMode != .off, !baby.healthHomeHasBirthDay {
+                Text("Подтвердите дату рождения в профиле малыша для рекомендаций по возрасту.")
+            }
+        }
+    }
+
+    private func vaccinationSubtitle(_ attention: [HealthProjection.Attention]) -> LocalizedStringKey {
+        let date = attention.compactMap { action -> Date? in
+            guard case let .booking(item) = action, item.kind == .vaccine else { return nil }
+            return item.recommended?.healthDate
+        }.min()
+        if let date {
+            return "\(healthHomeDayLabel(date))"
+        }
+        return "По возрасту"
+    }
+
+    private func nextStep(_ action: HealthHomeAction?) -> some View {
         Section {
             VStack(alignment: .leading, spacing: AppDesign.Spacing.group) {
-                Text(actions.first?.isPlan == true ? "Из плана" : "Следующий шаг")
+                Text("Следующий шаг")
                     .font(AppDesign.Typography.note)
                     .foregroundStyle(.secondary)
                     .accessibilityAddTraits(.isHeader)
 
-                if let action = actions.first {
+                if let action {
                     actionLink(action)
                 } else {
                     Text("Нет ближайших действий")
@@ -96,73 +201,42 @@ struct HealthHomeView: View {
                         Label("Запланировать визит", systemImage: "calendar.badge.plus")
                             .frame(minHeight: AppDesign.Metrics.minimumTouch)
                     }
+                    .buttonStyle(.borderless)
                 }
             }
             .diaryCard(color: AppDesign.Palette.cardBackground)
             .listRowInsets(EdgeInsets())
             .listRowBackground(Color.clear)
+            .listRowSeparator(.hidden)
         }
+    }
 
-        let attention = actions.dropFirst().filter {
-            if case .action(.upcoming) = $0 {
-                return false
+    private func tile(_ page: HealthHomePage, subtitle: LocalizedStringKey, symbol: String, color: Color,
+                      id: String) -> some View
+    {
+        Button {
+            path.append(HealthHomeRoute.page(page))
+        } label: {
+            VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
+                Image(systemName: symbol)
+                    .font(.title3)
+                    .foregroundStyle(color)
+                    .accessibilityHidden(true)
+                Text(page.title)
+                    .font(AppDesign.Typography.itemTitle)
+                Text(subtitle)
+                    .font(AppDesign.Typography.note)
+                    .foregroundStyle(.secondary)
             }
-            return true
+            .frame(minHeight: dynamicTypeSize.isAccessibilitySize ? AppDesign.Metrics.minimumTouch : 78,
+                   alignment: .topLeading)
+            .diaryCard(color: AppDesign.Palette.cardBackground, inset: AppDesign.Spacing.actionInset)
+            .contentShape(.interaction, RoundedRectangle(cornerRadius: AppDesign.Radius.card))
         }
-        if projection.conflict || !attention.isEmpty {
-            let limit = projection.conflict ? 1 : 2
-            Section("Ближайшие дела") {
-                if projection.conflict {
-                    NavigationLink(value: HealthHomeRoute.page(.visits)) {
-                        HealthHomeRow(title: "Проверить конфликты",
-                                      detail: "Совпадение времени визитов или разные версии записи",
-                                      symbol: "exclamationmark.triangle")
-                    }
-                }
-                ForEach(attention.prefix(showsAllAttention ? attention.count : limit)) { action in
-                    actionLink(action)
-                }
-                if attention.count > limit {
-                    Button {
-                        showsAllAttention.toggle()
-                    } label: {
-                        Text(showsAllAttention ? "Свернуть" : "Ещё \(attention.count - limit)")
-                            .frame(minHeight: AppDesign.Metrics.minimumTouch)
-                    }
-                }
-            }
-        }
-
-        Section("Дневник здоровья") {
-            page(.calendar, "Календарь здоровья", symbol: "calendar")
-            page(.history, "История", symbol: "clock.arrow.circlepath")
-            page(.visits, "Визиты", symbol: "calendar.badge.clock")
-            page(.kind(.vaccine), "Вакцинация", symbol: "syringe")
-            page(.checklists, dynamicTypeSize.isAccessibilitySize ? "Осмотры по возрасту" : "Профилактические осмотры",
-                 symbol: "checklist")
-            page(.kind(.doctor), "Врачи", symbol: "stethoscope")
-            page(.kind(.exam), "Обследования", symbol: "list.clipboard")
-            NavigationLink(value: HealthHomeRoute.facilities) {
-                Label("Клиники", systemImage: "cross.case")
-            }
-        }
-
-        Section {
-            NavigationLink(value: HealthHomeRoute.sources) {
-                Label("Возрастной календарь и источники", systemImage: "doc.text")
-            }
-        } footer: {
-            VStack(alignment: .leading, spacing: AppDesign.Spacing.group) {
-                if projection.calendarMode != .off, !baby.healthHomeHasBirthDay {
-                    Text("Подтвердите дату рождения в профиле малыша для рекомендаций по возрасту.")
-                }
-                if !sync.connected {
-                    Text(
-                        "Записи здоровья доступны на этом устройстве без интернета. iCloud не синхронизирует их с семейным дневником."
-                    )
-                }
-            }
-        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text(page.title))
+        .accessibilityHint(Text(subtitle))
+        .accessibilityIdentifier(id)
     }
 
     private func homeActions(_ actions: [HealthProjection.Attention]) -> [HealthHomeAction] {
@@ -193,13 +267,11 @@ struct HealthHomeView: View {
         }
     }
 
-    private func page(_ page: HealthHomePage, _ title: LocalizedStringKey, symbol: String) -> some View {
-        NavigationLink(value: HealthHomeRoute.page(page)) {
-            if dynamicTypeSize.isAccessibilitySize {
-                Text(title)
-            } else {
-                Label(title, systemImage: symbol)
-            }
+    private func menuPage(_ route: HealthHomeRoute, _ title: LocalizedStringKey, symbol: String) -> some View {
+        Button {
+            path.append(route)
+        } label: {
+            Label(title, systemImage: symbol)
         }
     }
 
@@ -212,13 +284,15 @@ struct HealthHomeView: View {
             HealthFacilitiesView(store: store)
         case .sources:
             HealthHomeSourcesView(store: store, baby: baby)
+        case .sync:
+            HealthSyncView(sync: sync)
         }
     }
 }
 
 private enum HealthHomeRoute: Hashable {
     case page(HealthHomePage)
-    case facilities, sources
+    case facilities, sources, sync
 }
 
 private enum HealthHomeAction: Identifiable {
@@ -227,20 +301,28 @@ private enum HealthHomeAction: Identifiable {
 
     enum Key: Hashable {
         case route(HealthRoute)
-        case checklist(String, Date?)
+        case checklist(String)
     }
 
     var id: Key {
         switch self {
         case let .action(action): .route(action.route)
-        case let .checklist(age, date): .checklist(age, date)
+        case let .checklist(age, _): .checklist(age)
         }
     }
 
-    var isPlan: Bool {
+    var date: Date {
         switch self {
-        case .checklist, .action(.booking): true
-        default: false
+        case let .checklist(_, date):
+            date ?? .distantFuture
+        case let .action(.booking(item)):
+            item.recommended?.healthDate ?? .distantFuture
+        case let .action(.postVisit(record)), let .action(.imminent(record)), let .action(.upcoming(record)):
+            if case let .visit(visit) = record.body {
+                visit.start
+            } else {
+                .distantFuture
+            }
         }
     }
 }

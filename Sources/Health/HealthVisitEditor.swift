@@ -13,6 +13,8 @@ struct HealthVisitEditor: View {
     @State private var visit: MedicalVisit
     @State private var duration: String
     @State private var choosingFacility = false
+    @State private var showsDetails = false
+    @State private var showsPlan = false
     @State private var operation: Task<Void, Never>?
     @State private var error: String?
 
@@ -49,22 +51,14 @@ struct HealthVisitEditor: View {
     }
 
     var body: some View {
+        let choices = choices
         Form {
             Section("Запись") {
                 TextField("Название", text: $visit.title)
                 DatePicker("Дата и время", selection: $visit.start)
                     .environment(\.timeZone, timeZone)
-                LabeledContent("Часовой пояс", value: timeZone.identifier)
                 if timeZone != .current {
-                    Button("Использовать текущий часовой пояс") {
-                        visit.timeZoneID = TimeZone.current.identifier
-                    }
-                }
-                TextField("Длительность, мин", text: $duration)
-                    .keyboardType(.numberPad)
-                if durationMinutes == nil {
-                    Text("Введите длительность от 1 до 1440 минут.")
-                        .foregroundStyle(.secondary)
+                    LabeledContent("Часовой пояс", value: timeZone.identifier)
                 }
                 Picker("Напоминание", selection: $visit.reminderMinutes) {
                     Text("Нет").tag(nil as Int?)
@@ -75,7 +69,7 @@ struct HealthVisitEditor: View {
                 }
             }
 
-            Section("Место и врач") {
+            Section {
                 Button {
                     choosingFacility = true
                 } label: {
@@ -88,24 +82,53 @@ struct HealthVisitEditor: View {
                         )
                     }
                 }
-                TextField("Врач", text: $visit.doctor.healthField)
-                TextField("Кабинет", text: $visit.room.healthField)
-                TextField("Заметка", text: $visit.note.healthField, axis: .vertical)
+            } footer: {
+                Text("Клинику можно не указывать.")
             }
 
             if !choices.isEmpty {
-                Section("Пункты плана") {
-                    ForEach(choices) { item in
-                        Toggle(item.title, isOn: Binding {
-                            visit.items.contains { $0.key == item.key }
-                        } set: { selected in
-                            if selected {
-                                visit.items.append(item)
-                            } else {
-                                visit.items.removeAll { $0.key == item.key }
-                            }
-                        })
+                Section {
+                    DisclosureGroup("Пункты плана", isExpanded: $showsPlan) {
+                        ForEach(choices) { item in
+                            Toggle(item.title, isOn: Binding {
+                                visit.items.contains { $0.key == item.key }
+                            } set: { selected in
+                                if selected {
+                                    visit.items.append(item)
+                                } else {
+                                    visit.items.removeAll { $0.key == item.key }
+                                }
+                            })
+                        }
                     }
+                    if !showsPlan, !visit.items.isEmpty {
+                        ForEach(visit.items) { item in
+                            Text(item.title)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
+
+            Section {
+                DisclosureGroup("Дополнительные сведения", isExpanded: $showsDetails) {
+                    if timeZone != .current {
+                        Button("Использовать текущий часовой пояс") {
+                            visit.timeZoneID = TimeZone.current.identifier
+                        }
+                    }
+                    LabeledContent("Длительность, мин") {
+                        TextField("Длительность, мин", text: $duration)
+                            .keyboardType(.numberPad)
+                            .multilineTextAlignment(.trailing)
+                    }
+                    TextField("Врач", text: $visit.doctor.healthField)
+                    TextField("Кабинет", text: $visit.room.healthField)
+                    TextField("Заметка", text: $visit.note.healthField, axis: .vertical)
+                }
+            } footer: {
+                if durationMinutes == nil {
+                    Text("Введите длительность от 1 до 1440 минут.")
                 }
             }
         }
@@ -152,7 +175,9 @@ struct HealthVisitEditor: View {
     }
 
     private var durationMinutes: Int? {
-        guard let minutes = Int(duration), (1 ... 1440).contains(minutes) else { return nil }
+        guard let minutes = Int(duration), minutes > 0 else { return nil }
+        // Keep an unchanged duration imported from Calendar, even if it exceeds a day.
+        guard minutes <= 1440 || (record != nil && minutes == visit.durationMinutes) else { return nil }
 
         return minutes
     }
@@ -165,10 +190,13 @@ struct HealthVisitEditor: View {
         value.doctor = value.doctor?.healthFieldValue
         value.room = value.room?.healthFieldValue
         value.note = value.note?.healthFieldValue
-        if record == nil || rescheduling || (
-            value.start != originalStart && (value.status.hasScheduledTime || value.status == .awaiting)
-        ) {
-            if value.end <= Date() {
+        let now = Date()
+        let movedScheduledVisit = value.start != originalStart
+            && (value.status.hasScheduledTime || value.status == .awaiting)
+        let extendedAwaitingVisit = value.status == .awaiting
+            && durationMinutes != visit.durationMinutes && value.end > now
+        if record == nil || rescheduling || movedScheduledVisit || extendedAwaitingVisit {
+            if value.end <= now {
                 value.status = .awaiting
             } else {
                 value.status = record == nil ? .planned : .rescheduled

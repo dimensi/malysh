@@ -12,6 +12,8 @@ struct HealthFacilityEditor: View {
     @State private var epoch: UUID
     @State private var previousDraftPresented: Bool?
     @State private var facility: MedicalFacility
+    @State private var showsLocation = false
+    @State private var showsContacts = false
     @State private var camera: MapCameraPosition
     @State private var visibleCenter: CLLocationCoordinate2D?
     @State private var isPlacingPin = false
@@ -52,79 +54,29 @@ struct HealthFacilityEditor: View {
         Form {
             Section("Клиника") {
                 TextField("Название", text: $facility.name)
-                TextField("Адрес", text: manualAddress, axis: .vertical)
-                TextField("Телефон", text: optionalText($facility.phone))
-                    .keyboardType(.phonePad)
-                TextField("Сайт", text: optionalText($facility.website))
-                    .keyboardType(.URL)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                TextField("Заметка", text: optionalText($facility.note), axis: .vertical)
+                    .accessibilityIdentifier("health.facility.name")
             }
 
-            Section("Поиск на карте") {
-                TextField("Название или адрес", text: $query)
-                    .onSubmit(startSearch)
-                    .submitLabel(.search)
-
-                if search != nil {
-                    ProgressView("Поиск…")
-                    Button("Отменить поиск", action: cancelSearch)
-                } else {
-                    Button("Найти на карте", action: startSearch)
-                        .disabled(query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            Section {
+                DisclosureGroup("Адрес и карта", isExpanded: $showsLocation) {
+                    TextField("Адрес", text: manualAddress, axis: .vertical)
+                    locationFields
                 }
-
-                if let searchMessage {
-                    Text(searchMessage)
-                        .foregroundStyle(.secondary)
-                }
-
-                ForEach(results.indices, id: \.self) { index in
-                    let item = results[index]
-                    Button {
-                        selectResult(item)
-                    } label: {
-                        VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
-                            Text(item.name ?? "Клиника")
-                            if let address = item.address?.fullAddress {
-                                Text(address)
-                                    .font(AppDesign.Typography.detail)
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
+                .onChange(of: showsLocation) { _, expanded in
+                    if !expanded {
+                        cancelSearch()
+                        isPlacingPin = false
                     }
                 }
-            }
 
-            Section("Точка на карте") {
-                map
-
-                if pinClearedAfterAddressEdit {
-                    Text("Адрес изменён, поэтому прежняя точка снята. Можно указать новую точку вручную.")
-                        .foregroundStyle(.secondary)
-                }
-
-                Button(isPlacingPin ? "Отменить выбор точки" : "Указать точку вручную") {
-                    isPlacingPin.toggle()
-                }
-
-                if isPlacingPin {
-                    Text("Коснитесь нужного места на карте или поставьте точку в её центре.")
-                        .foregroundStyle(.secondary)
-                    Button("Поставить точку в центре карты") {
-                        if let coordinate = visibleCenter ?? camera.region?.center {
-                            setPin(coordinate)
-                        }
-                    }
-                    .disabled(visibleCenter == nil && camera.region == nil)
-                }
-
-                if facility.mapCoordinate != nil {
-                    Button("Убрать точку", role: .destructive) {
-                        facility.latitude = nil
-                        facility.longitude = nil
-                    }
+                DisclosureGroup("Контакты и заметка", isExpanded: $showsContacts) {
+                    TextField("Телефон", text: optionalText($facility.phone))
+                        .keyboardType(.phonePad)
+                    TextField("Сайт", text: optionalText($facility.website))
+                        .keyboardType(.URL)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    TextField("Заметка", text: optionalText($facility.note), axis: .vertical)
                 }
             }
 
@@ -196,6 +148,70 @@ struct HealthFacilityEditor: View {
         }
     }
 
+    @ViewBuilder
+    private var locationFields: some View {
+        TextField("Название или адрес", text: $query)
+            .onSubmit(startSearch)
+            .submitLabel(.search)
+
+        if search != nil {
+            ProgressView("Поиск…")
+            Button("Отменить поиск", action: cancelSearch)
+        } else {
+            Button("Найти на карте", action: startSearch)
+                .disabled(query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        }
+
+        if let searchMessage {
+            Text(searchMessage)
+                .foregroundStyle(.secondary)
+        }
+
+        ForEach(results.indices, id: \.self) { index in
+            let item = results[index]
+            Button {
+                selectResult(item)
+            } label: {
+                VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
+                    Text(item.name ?? "Клиника")
+                    if let address = item.address?.fullAddress {
+                        Text(address)
+                            .font(AppDesign.Typography.detail)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+        }
+        map
+
+        if pinClearedAfterAddressEdit {
+            Text("Адрес изменён, поэтому прежняя точка снята. Можно указать новую точку вручную.")
+                .foregroundStyle(.secondary)
+        }
+
+        Button(isPlacingPin ? "Отменить выбор точки" : "Указать точку вручную") {
+            isPlacingPin.toggle()
+        }
+
+        if isPlacingPin {
+            Text("Коснитесь нужного места на карте или поставьте точку в её центре.")
+                .foregroundStyle(.secondary)
+            Button("Поставить точку в центре карты") {
+                if let coordinate = visibleCenter ?? camera.region?.center {
+                    setPin(coordinate)
+                }
+            }
+            .disabled(visibleCenter == nil && camera.region == nil)
+        }
+
+        if facility.mapCoordinate != nil {
+            Button("Убрать точку", role: .destructive) {
+                facility.latitude = nil
+                facility.longitude = nil
+            }
+        }
+    }
+
     private var map: some View {
         MapReader { proxy in
             Map(position: $camera) {
@@ -255,8 +271,8 @@ struct HealthFacilityEditor: View {
     private func selectResult(_ item: MKMapItem) {
         facility.name = item.name ?? facility.name
         facility.address = item.address?.fullAddress
-        facility.phone = item.phoneNumber
-        facility.website = item.url?.absoluteString
+        facility.phone = item.phoneNumber ?? facility.phone
+        facility.website = item.url?.absoluteString ?? facility.website
         let coordinate = item.location.coordinate
         setPin(coordinate)
         camera = Self.cameraPosition(coordinate)

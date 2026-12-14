@@ -63,11 +63,11 @@ struct HealthFacilityPicker: View {
             case let .visit(visit):
                 guard let facility = visit.facility, visit.status != .cancelled else { return nil }
 
-                return (facility.id, record.createdAt)
+                return (facility.id, visit.actualDay?.healthDate ?? record.createdAt)
             case let .fact(fact):
                 guard let facility = fact.facility else { return nil }
 
-                return (facility.id, record.createdAt)
+                return (facility.id, fact.day.healthDate ?? record.createdAt)
             default:
                 return nil
             }
@@ -89,8 +89,18 @@ struct HealthFacilityPicker: View {
                 Button("Без клиники") {
                     choose(nil)
                 }
+            }
 
-                if let babyID = store.babyID {
+            if !recent.isEmpty {
+                Section("Недавние") {
+                    ForEach(recent) { record in
+                        facilityButton(record)
+                    }
+                }
+            }
+
+            if let babyID = store.babyID {
+                Section {
                     Button {
                         isAdding = true
                     } label: {
@@ -102,14 +112,6 @@ struct HealthFacilityPicker: View {
                                 addedFacility = (record, store.epoch)
                             }
                         }
-                    }
-                }
-            }
-
-            if !recent.isEmpty {
-                Section("Недавние") {
-                    ForEach(recent) { record in
-                        facilityButton(record)
                     }
                 }
             }

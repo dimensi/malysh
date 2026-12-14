@@ -51,7 +51,7 @@ public struct HealthProjection: Sendable {
         calendarMode = mode
         let ruSchedule = mode == .off ? nil : schedule
         scheduleSources = ruSchedule?.sources ?? []
-        let virtual = ruSchedule?.plan(for: baby, today: today, maxAgeMonths: mode == .russian ? 36 : nil) ?? []
+        let virtual = ruSchedule?.plan(for: baby, today: today, allAges: mode == .russianAllAges) ?? []
         let overrides = plan.compactMap { record -> HealthPlanItem? in
             guard case let .plan(item) = record.body else { return nil }
             return item
@@ -110,7 +110,7 @@ public struct HealthProjection: Sendable {
         // Compare overrides with the unfiltered default so changing age ranges cannot create a new deferral.
         let baseline = deferredOverrides.isEmpty || mode == .russianAllAges
             ? virtual
-            : schedule?.plan(for: baby, today: today, maxAgeMonths: nil) ?? []
+            : schedule?.plan(for: baby, today: today, allAges: true) ?? []
         let virtualDates = baseline.reduce(into: [String: CivilDay]()) { $0[$1.key] = $1.recommended }
         let deferred = Set(deferredOverrides.filter {
             $0.recommended != virtualDates[$0.key]

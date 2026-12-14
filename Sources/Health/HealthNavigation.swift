@@ -54,6 +54,12 @@ enum HealthProfileDestination: Hashable {
     case home
 }
 
+enum HealthTodayEditor {
+    case book(HealthPlanItem)
+    case reschedule(HealthRecord)
+    case outcome(HealthRecord, MedicalVisit)
+}
+
 extension EnvironmentValues {
     /// Health editors keep this true until their draft is saved or dismissed.
     @Entry var healthDraftPresented: Binding<Bool> = .constant(false)

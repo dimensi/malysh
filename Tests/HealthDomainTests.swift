@@ -5,7 +5,7 @@ import XCTest
 final class HealthDomainTests: XCTestCase {
     private let utc = TimeZone(secondsFromGMT: 0)!
 
-    // HE-D: calendar boundaries and a device zone change must not shift recommended civil dates.
+    // HE-D: catch premature or late inclusion of the next age stage and shifts in recommended civil dates.
     func testRussianCalendarUsesConfirmedCivilBirthDay() throws {
         let birth = baby(2024, 1, 31)
         let now = date(2024, 7, 1)
@@ -29,8 +29,31 @@ final class HealthDomainTests: XCTestCase {
         XCTAssertTrue(full.planItems.contains { $0.key == "doctor-pediatrician-48m" })
         XCTAssertTrue(full.planItems.contains { $0.key == "doctor-pediatrician-204m" })
 
-        let leapPlan = schedule.plan(for: baby(2024, 2, 29), today: day(2025, 3, 1))
+        let leapChild = baby(2024, 2, 29)
+        let leapPlan = schedule.plan(for: leapChild, today: day(2025, 3, 1))
         XCTAssertEqual(leapPlan.first { $0.key == "doctor-pediatrician-12m" }?.recommended, day(2025, 2, 28))
+        let beforeBirthday = HealthProjection(
+            baby: leapChild, records: [], now: date(2027, 2, 27), timeZone: utc, schedule: schedule
+        )
+        XCTAssertFalse(beforeBirthday.planItems.contains { $0.key == "doctor-pediatrician-48m" })
+        let birthday = HealthProjection(
+            baby: leapChild, records: [], now: date(2027, 2, 28), timeZone: utc, schedule: schedule
+        )
+        XCTAssertEqual(birthday.planItems.first { $0.key == "doctor-pediatrician-48m" }?.recommended, day(2028, 2, 29))
+        XCTAssertFalse(birthday.planItems.contains { $0.key == "doctor-pediatrician-60m" })
+
+        let pastCatalog = date(2042, 3, 1)
+        let limitedOlder = HealthProjection(
+            baby: birth,
+            records: [],
+            now: pastCatalog,
+            timeZone: utc,
+            schedule: schedule
+        )
+        let fullOlder = HealthProjection(
+            baby: birth, records: [fullSetting], now: pastCatalog, timeZone: utc, schedule: schedule
+        )
+        XCTAssertEqual(limitedOlder.planItems, fullOlder.planItems)
 
         var unconfirmed = birth
         unconfirmed.birthDateConfirmed = false

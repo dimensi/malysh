@@ -104,6 +104,7 @@ struct ContentView: View {
     @State private var healthPath = NavigationPath()
     @State private var profileHealthParentPath: NavigationPath?
     @State private var healthDraftPresented = false
+    @State private var todayHealthEditor: TodayHealthPresentation?
     @State private var editingMeasurement: MeasurementPresentation?
     @State private var showPhotos = false
     @State private var photoPresentationBusy = false
@@ -146,7 +147,9 @@ struct ContentView: View {
                     onAlbumDismiss: resumeWidgetRouteAfterSheet,
                     showsHealth: !healthTabVisible
                 )
-                .navigationDestination(for: HealthProfileDestination.self) { _ in healthHome }
+                .navigationDestination(for: HealthProfileDestination.self) { _ in
+                    healthHome(path: childNavigationPath)
+                }
                 .navigationDestination(for: HealthRoute.self, destination: healthDestination)
             }
             .tabItem {
@@ -158,7 +161,7 @@ struct ContentView: View {
             }.tag(3)
             if healthTabVisible {
                 NavigationStack(path: $healthPath) {
-                    healthHome
+                    healthHome(path: $healthPath)
                         .navigationDestination(for: HealthRoute.self, destination: healthDestination)
                 }
                 .tabItem {
@@ -168,6 +171,7 @@ struct ContentView: View {
                 .tag(4)
             }
         }
+        .sheet(item: $todayHealthEditor, onDismiss: resumeWidgetRouteAfterSheet, content: todayHealthSheet)
         .environment(\.healthDraftPresented, $healthDraftPresented)
         .environment(\.healthVisitMeasurement, $editingMeasurement)
         .tint(AppDesign.Palette.accent)
@@ -263,6 +267,7 @@ struct ContentView: View {
             profileHealthParentPath = nil
             healthPath = NavigationPath()
             healthDraftPresented = false
+            todayHealthEditor = nil
             editing = nil
             editingMeasurement = nil
             showPhotos = false
@@ -291,6 +296,7 @@ struct ContentView: View {
             updateHealthTab()
             openPendingHealthLink()
         }
+        .onChange(of: store.health.epoch) { todayHealthEditor = nil }
         .onChange(of: widgetRouteInbox.pendingHealth, initial: true) { openPendingHealthLink() }
         .onChange(of: canHandleHealthLink) { openPendingHealthLink() }
         .alert(
@@ -1084,16 +1090,48 @@ struct ContentView: View {
         tab = 3
     }
 
-    @ViewBuilder private var healthHome: some View {
+    @ViewBuilder private func healthHome(path: Binding<NavigationPath>) -> some View {
         if let baby = store.baby {
-            HealthHomeView(store: store.health, baby: baby, sync: store.healthSync)
+            HealthHomeView(store: store.health, baby: baby, sync: store.healthSync, path: path)
                 .id(baby.id)
         }
     }
 
     @ViewBuilder private func healthTodayCard(_ attention: HealthProjection.Attention?) -> some View {
-        if let attention {
-            HealthTodayContextCard(attention: attention, open: openHealth)
+        if let attention, let baby = store.baby {
+            let epoch = store.health.epoch
+            HealthTodayContextCard(attention: attention, openVisit: { openHealth(.visit($0)) }) { editor in
+                guard !healthDraftPresented, todayHealthEditor == nil, store.selectedID == baby.id,
+                      store.health.babyID == baby.id, store.health.epoch == epoch else { return }
+                todayHealthEditor = TodayHealthPresentation(baby: baby, epoch: epoch, editor: editor)
+            }
+        }
+    }
+
+    private struct TodayHealthPresentation: Identifiable {
+        let id = UUID()
+        let baby: Baby
+        let epoch: UUID
+        let editor: HealthTodayEditor
+    }
+
+    @ViewBuilder private func todayHealthSheet(_ presentation: TodayHealthPresentation) -> some View {
+        let baby = presentation.baby
+        let health = store.health
+        if store.selectedID == baby.id, health.epoch == presentation.epoch {
+            NavigationStack {
+                switch presentation.editor {
+                case let .book(item):
+                    HealthVisitEditor(store: health, baby: baby, items: [item])
+                case let .reschedule(record):
+                    HealthVisitEditor(
+                        store: health, baby: baby, items: record.healthLinkedVisit?.items ?? [],
+                        record: record, rescheduling: true
+                    )
+                case let .outcome(record, visit):
+                    HealthVisitOutcomeEditor(store: health, baby: baby, record: record, visit: visit)
+                }
+            }
         }
     }
 
@@ -1150,7 +1188,7 @@ struct ContentView: View {
     }
 
     private var canHandleHealthLink: Bool {
-        guard store.ready, !healthDraftPresented, editing == nil, editingMeasurement == nil,
+        guard store.ready, !healthDraftPresented, todayHealthEditor == nil, editing == nil, editingMeasurement == nil,
               !showSettings, !showPhotos, !photoPresentationBusy, !profilePhotoAddBusy,
               !albumPresentationBusy, !showFeed, !showReminderFeed, !showDiaper,
               !showWidgetSleep, !widgetRouteAwaitsSheetDismissal else { return false }
@@ -1186,7 +1224,8 @@ struct ContentView: View {
     }
 
     private func openPendingWidgetRoute() {
-        guard store.ready, !widgetRouteAwaitsSheetDismissal, let route = pendingWidgetRoute else { return }
+        guard store.ready, todayHealthEditor == nil, !widgetRouteAwaitsSheetDismissal,
+              let route = pendingWidgetRoute else { return }
         guard route.destination == .activity || route.babyID == nil || route.babyID == store.baby?.id else {
             pendingWidgetRoute = nil
             return

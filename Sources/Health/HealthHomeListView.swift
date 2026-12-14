@@ -9,7 +9,7 @@ enum HealthHomePage: Hashable {
         case .history: "История"
         case .visits: "Визиты"
         case .checklists: "Осмотры по возрасту"
-        case .kind(.vaccine): "Вакцинация"
+        case .kind(.vaccine): "Прививки"
         case .kind(.doctor): "Врачи"
         case .kind(.exam): "Обследования"
         }
@@ -23,6 +23,7 @@ struct HealthHomeListView: View {
     let title: LocalizedStringKey
 
     @State private var editor: HealthHomeEditor?
+    @State private var completingItem: HealthPlanItem?
 
     var body: some View {
         List {
@@ -35,10 +36,19 @@ struct HealthHomeListView: View {
                     timeline(projection, history: true)
                 case .visits:
                     visits(projection)
-                case .checklists:
-                    HealthChecklistSections(projection: projection, baby: baby)
-                case let .kind(kind):
-                    category(kind, projection: projection)
+                case .checklists, .kind(.doctor), .kind(.exam):
+                    let firstKind: HealthKind = page == .kind(.exam) ? .exam : .doctor
+                    categoryActions(firstKind)
+                    HealthChecklistSections(projection: projection, baby: baby, firstKind: firstKind) {
+                        completingItem = $0
+                    }
+                    categoryFacts(projection, kinds: [.doctor, .exam])
+                case .kind(.vaccine):
+                    categoryActions(.vaccine)
+                    HealthChecklistSections(projection: projection, baby: baby, firstKind: .vaccine) {
+                        completingItem = $0
+                    }
+                    categoryFacts(projection, kinds: [.vaccine])
                 }
             } else {
                 Text("Записи здоровья недоступны для этого дневника.")
@@ -48,6 +58,23 @@ struct HealthHomeListView: View {
         .navigationTitle(title)
         .sheet(item: $editor) { editor in
             HealthHomeEditorSheet(store: store, baby: baby, editor: editor)
+        }
+        .sheet(item: $completingItem) { item in
+            let visits = HealthProjection(baby: baby, records: store.records).visits.filter {
+                $0.healthLinkedVisit?.items.contains { $0.key == item.key } == true
+            }
+            let occurred = visits.filter { record in
+                guard let visit = record.healthLinkedVisit else { return false }
+                return visit.actualDay != nil || visit.status == .completed || visit.status == .partial
+            }
+            NavigationStack {
+                if visits.isEmpty {
+                    HealthChecklistCompletion(store: store, babyID: baby.id, item: item)
+                } else {
+                    HealthFactEditor(store: store, baby: baby, kind: item.kind, items: [item],
+                                     visitID: occurred.count == 1 ? occurred.first?.id : nil)
+                }
+            }
         }
     }
 
@@ -106,8 +133,10 @@ struct HealthHomeListView: View {
         if history {
             return visits + projection.facts.compactMap { record in
                 guard case let .fact(fact) = record.body, let day = fact.day.healthDate else { return nil }
+                let clinic = fact.facility?.facility.name
                 return TimelineEntry(id: .fact(record.id), day: day, title: fact.title,
-                                     detail: "Выполнено", symbol: fact.kind.healthHomeSymbol)
+                                     detail: ["Выполнено", clinic].compactMap(\.self).joined(separator: " · "),
+                                     symbol: fact.kind.healthHomeSymbol)
             }
         }
 
@@ -207,16 +236,7 @@ struct HealthHomeListView: View {
         return parts.joined(separator: " · ")
     }
 
-    @ViewBuilder
-    private func category(_ kind: HealthKind, projection: HealthProjection) -> some View {
-        let items = projection.planItems.filter { $0.kind == kind }
-        let facts = projection.facts.filter {
-            if case let .fact(fact) = $0.body {
-                return fact.kind == kind
-            }
-            return false
-        }
-
+    private func categoryActions(_ kind: HealthKind) -> some View {
         Section {
             Button {
                 editor = .fact(kind)
@@ -229,27 +249,27 @@ struct HealthHomeListView: View {
                 Label("Добавить в план", systemImage: "calendar.badge.plus")
             }
         }
-        Section("Выполнено") {
-            if facts.isEmpty {
-                Text("Пока нет записей.")
-                    .foregroundStyle(.secondary)
+    }
+
+    @ViewBuilder
+    private func categoryFacts(_ projection: HealthProjection, kinds: Set<HealthKind>) -> some View {
+        let facts = projection.facts.filter {
+            if case let .fact(fact) = $0.body {
+                return kinds.contains(fact.kind)
             }
-            ForEach(facts) { record in
-                if case let .fact(fact) = record.body {
-                    NavigationLink(value: HealthRoute.fact(record.id)) {
-                        HealthHomeRow(title: fact.title, detail: fact.day.healthDate.map(healthHomeDayLabel),
-                                      symbol: kind.healthHomeSymbol)
+            return false
+        }
+        if !facts.isEmpty {
+            Section("Выполнено") {
+                ForEach(facts) { record in
+                    if case let .fact(fact) = record.body {
+                        NavigationLink(value: HealthRoute.fact(record.id)) {
+                            let clinic = fact.facility?.facility.name
+                            let detail = [fact.day.healthDayLabel, clinic].compactMap(\.self).joined(separator: " · ")
+                            HealthHomeRow(title: fact.title, detail: detail, symbol: fact.kind.healthHomeSymbol)
+                        }
                     }
                 }
-            }
-        }
-        Section("План и рекомендации") {
-            if items.isEmpty {
-                Text("Пока нет пунктов плана.")
-                    .foregroundStyle(.secondary)
-            }
-            ForEach(items) { item in
-                HealthChecklistPlanLink(item: item, completed: projection.completedKeys.contains(item.key))
             }
         }
     }

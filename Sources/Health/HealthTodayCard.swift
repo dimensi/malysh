@@ -1,10 +1,10 @@
 import SwiftUI
 import UIKit
 
-/// The same contextual block can be used with an already computed projection on Health home.
 struct HealthTodayContextCard: View {
     let attention: HealthProjection.Attention
-    let open: (HealthRoute?) -> Void
+    let openVisit: (UUID) -> Void
+    let openEditor: (HealthTodayEditor) -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: AppDesign.Spacing.group) {
@@ -13,13 +13,21 @@ struct HealthTodayContextCard: View {
 
             switch attention {
             case let .postVisit(record):
-                visitDetails(record, heading: "Как прошёл визит?", action: "Указать результат", showDirections: false)
+                if case let .visit(visit) = record.body {
+                    Text("Сходили на визит?")
+                        .font(AppDesign.Typography.itemTitle)
+                    visitSummary(visit)
+                    actionButton("Перенести") { openEditor(.reschedule(record)) }
+                    actionButton("Да, сходили") { openEditor(.outcome(record, visit)) }
+                }
             case let .imminent(record), let .upcoming(record):
-                visitDetails(record, heading: "Ближайший визит", action: "Открыть визит", showDirections: true)
+                upcomingVisit(record)
             case let .booking(item):
+                Text("Пора записаться")
+                    .font(AppDesign.Typography.itemTitle)
                 Text(item.title)
                     .font(AppDesign.Typography.detail)
-                actionButton("Запланировать визит", route: .plan(item.key))
+                actionButton("Запланировать визит") { openEditor(.book(item)) }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -27,32 +35,39 @@ struct HealthTodayContextCard: View {
     }
 
     @ViewBuilder
-    private func visitDetails(_ record: HealthRecord, heading: String, action: String, showDirections: Bool)
-        -> some View
-    {
+    private func upcomingVisit(_ record: HealthRecord) -> some View {
         if case let .visit(visit) = record.body {
-            Text(heading).font(AppDesign.Typography.itemTitle)
-            Text(visit.title).font(AppDesign.Typography.detail)
+            Text("Ближайший визит").font(AppDesign.Typography.itemTitle)
+            visitSummary(visit)
 
-            let zone = TimeZone(identifier: visit.timeZoneID) ?? .current
-            Text(visit.start.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened, timeZone: zone)))
-                .font(AppDesign.Typography.note)
-                .foregroundStyle(.secondary)
-
-            if showDirections, let facility = visit.facility?.facility {
-                Text(facility.name)
-                    .font(AppDesign.Typography.detail)
+            if let facility = visit.facility?.facility {
                 HealthFacilityRouteButton(facility: facility)
             }
 
-            actionButton(action, route: .visit(record.id))
+            actionButton("Открыть визит") { openVisit(record.id) }
         }
     }
 
-    private func actionButton(_ title: String, route: HealthRoute) -> some View {
-        Button {
-            open(route)
-        } label: {
+    @ViewBuilder
+    private func visitSummary(_ visit: MedicalVisit) -> some View {
+        Text(visit.title).font(AppDesign.Typography.detail)
+
+        let zone = TimeZone(identifier: visit.timeZoneID) ?? .current
+        Text(visit.start.formatted(
+            Date.FormatStyle(date: .abbreviated, time: .shortened, timeZone: zone)
+                .timeZone(.specificName(.short))
+        ))
+        .font(AppDesign.Typography.note)
+        .foregroundStyle(.secondary)
+
+        if let facility = visit.facility?.facility {
+            Text(facility.name)
+                .font(AppDesign.Typography.detail)
+        }
+    }
+
+    private func actionButton(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
             Text(title)
                 .frame(minHeight: AppDesign.Metrics.minimumTouch)
         }
