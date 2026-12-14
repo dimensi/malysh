@@ -88,6 +88,7 @@ final class HealthBackupTests: XCTestCase {
             .fact(HealthFact(title: "Прививка", kind: .vaccine, day: invalidDay)),
             .facility(MedicalFacility(name: "Клиника", latitude: 91, longitude: 0)),
             .facility(MedicalFacility(name: "Клиника", latitude: 0, longitude: -181)),
+            .calendar("unknown"),
         ]
         for body in invalidBodies {
             let record = HealthRecord(babyID: babyID, body: body)
@@ -104,6 +105,12 @@ final class HealthBackupTests: XCTestCase {
                 records: [first],
                 existing: [second]
             )
+        }
+        for value in ["RU", "RU-all", "off"] {
+            let record = HealthRecord(babyID: babyID, body: .calendar(value))
+            let url = try writeFile(replacingRecords(in: export, with: [record]))
+            let preview = try await backup.preview(url: url, key: export.key, babyID: babyID, existing: [])
+            XCTAssertEqual(preview.additions, [record])
         }
     }
 

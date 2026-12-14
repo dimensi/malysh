@@ -11,6 +11,7 @@ public struct HealthProjection: Sendable {
     public let plan: [HealthRecord]
     public let planItems: [HealthPlanItem]
     public let calendar: String?
+    let calendarMode: HealthCalendarMode
     public let scheduleSources: [HealthSchedule.Source]
     public let visits: [HealthRecord]
     public let facts: [HealthRecord]
@@ -46,9 +47,11 @@ public struct HealthProjection: Sendable {
         }.first
 
         let today = CivilDay(date: now, timeZone: timeZone)
-        let ruSchedule = (calendar ?? "RU") == "RU" ? schedule : nil
+        let mode = calendar.map { HealthCalendarMode(rawValue: $0) ?? .off } ?? .russian
+        calendarMode = mode
+        let ruSchedule = mode == .off ? nil : schedule
         scheduleSources = ruSchedule?.sources ?? []
-        let virtual = ruSchedule?.plan(for: baby, today: today) ?? []
+        let virtual = ruSchedule?.plan(for: baby, today: today, maxAgeMonths: mode == .russian ? 36 : nil) ?? []
         let overrides = plan.compactMap { record -> HealthPlanItem? in
             guard case let .plan(item) = record.body else { return nil }
             return item
@@ -102,11 +105,15 @@ public struct HealthProjection: Sendable {
         }.map { Attention.postVisit($0.record) }
 
         let day = today.healthDate ?? now
-        let bookingHorizon = day.addingTimeInterval(30 * 86400)
-        let virtualDates = virtual.reduce(into: [String: CivilDay]()) { $0[$1.key] = $1.recommended }
-        let deferred = Set(planItems.filter {
-            $0.disposition == .deferred && planKeys.contains($0.key) && $0.recommended != nil
-                && $0.recommended != virtualDates[$0.key]
+        let bookingHorizon = CivilDay.healthCalendar.date(byAdding: .day, value: 30, to: day) ?? day
+        let deferredOverrides = overrides.filter { $0.disposition == .deferred && $0.recommended != nil }
+        // Compare overrides with the unfiltered default so changing age ranges cannot create a new deferral.
+        let baseline = deferredOverrides.isEmpty || mode == .russianAllAges
+            ? virtual
+            : schedule?.plan(for: baby, today: today, maxAgeMonths: nil) ?? []
+        let virtualDates = baseline.reduce(into: [String: CivilDay]()) { $0[$1.key] = $1.recommended }
+        let deferred = Set(deferredOverrides.filter {
+            $0.recommended != virtualDates[$0.key]
         }.map(\.key))
         explicitlyDeferredKeys = deferred
         let booking = planItems.filter {
@@ -117,7 +124,7 @@ public struct HealthProjection: Sendable {
             else { return false }
 
             if $0.yearWindow == true, !explicitlyDeferred {
-                return reference.year == today.year
+                return reference.year == today.year && referenceDate <= bookingHorizon
             }
             let end = explicitlyDeferred ? referenceDate : ($0.recommendedUntil?.healthDate ?? referenceDate)
             return referenceDate <= bookingHorizon && end >= day
@@ -125,7 +132,10 @@ public struct HealthProjection: Sendable {
 
         let imminentUntil = now.addingTimeInterval(24 * 60 * 60)
         let imminent = active.filter { $0.visit.start <= imminentUntil }.map { Attention.imminent($0.record) }
-        let upcoming = active.filter { $0.visit.start > imminentUntil }.map { Attention.upcoming($0.record) }
+        let upcoming = active.filter {
+            $0.visit.start > imminentUntil
+                && (CivilDay(date: $0.visit.start, timeZone: timeZone).healthDate ?? .distantFuture) <= bookingHorizon
+        }.map { Attention.upcoming($0.record) }
         attention = postVisit + imminent + booking + upcoming
 
         var conflicting = Set<UUID>(Dictionary(grouping: ordered, by: \.id).compactMap { id, variants in
@@ -134,6 +144,26 @@ public struct HealthProjection: Sendable {
         conflicting.formUnion(factIDsByKey.values.filter { $0.count > 1 }.joined())
         conflicting.formUnion(Self.overlappingVisitIDs(active))
         conflicts = conflicting
+    }
+
+    func planItem(for key: String) -> HealthPlanItem? {
+        if let item = planItems.first(where: { $0.key == key }) {
+            return item
+        }
+
+        // Snapshots remain navigable without reintroducing them into the automatic plan.
+        for record in visits + facts {
+            let items: [HealthPlanItem] = switch record.body {
+            case let .visit(visit): visit.items
+            case let .fact(fact): fact.items
+            default: []
+            }
+            if let item = items.first(where: { $0.key == key }) {
+                return item
+            }
+        }
+
+        return nil
     }
 
     private static func projectedVisits(

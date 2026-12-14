@@ -13,7 +13,7 @@ enum HealthBackupValidation {
         case let .fact(fact):
             return isValid(fact.day) && fact.items.allSatisfy(isValid) && isValid(fact.facility?.facility)
         case let .facility(facility): return isValid(facility)
-        case .calendar: return true
+        case let .calendar(value): return HealthCalendarMode(rawValue: value) != nil
         }
     }
 

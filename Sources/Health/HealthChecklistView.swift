@@ -12,7 +12,7 @@ struct HealthChecklistSections: View {
 
         if items.isEmpty {
             Section {
-                if projection.calendar == "off" {
+                if projection.calendarMode == .off {
                     Text("Возрастной календарь выключен.")
                 } else if !baby.healthHomeHasBirthDay {
                     Text("Подтвердите дату рождения в профиле малыша, чтобы увидеть осмотры по возрастам.")

@@ -5,7 +5,7 @@ struct HealthHomeSourcesView: View {
     let baby: Baby
 
     @State private var epoch: UUID
-    @State private var requestedCalendar: String?
+    @State private var requestedCalendar: HealthCalendarMode?
     @State private var saveError: String?
 
     init(store: HealthStore, baby: Baby) {
@@ -23,32 +23,46 @@ struct HealthHomeSourcesView: View {
         }
     }
 
-    private var calendar: String {
+    private var calendar: HealthCalendarMode {
         if let settingsRecord, case let .calendar(value) = settingsRecord.body {
-            return value
+            return HealthCalendarMode(rawValue: value) ?? .off
         }
-        return "RU"
+        return .russian
     }
 
     var body: some View {
+        let mode = requestedCalendar ?? calendar
         Form {
             Section {
-                Picker("Календарь", selection: Binding(get: { requestedCalendar ?? calendar }, set: selectCalendar)) {
-                    Text("Россия").tag("RU")
-                    Text("Выключен").tag("off")
+                Group {
+                    Picker("Календарь", selection: Binding(
+                        get: { mode == .off ? HealthCalendarMode.off : .russian },
+                        set: { selectCalendar($0 == .off || mode == .off ? $0 : mode) }
+                    )) {
+                        Text("Россия").tag(HealthCalendarMode.russian)
+                        Text("Выключен").tag(HealthCalendarMode.off)
+                    }
+                    if mode != .off {
+                        Toggle("Показывать все возрасты", isOn: Binding(
+                            get: { mode == .russianAllAges },
+                            set: { selectCalendar($0 ? .russianAllAges : .russian) }
+                        ))
+                    }
                 }
                 .disabled(requestedCalendar != nil || !store.isReady || store.babyID != baby.id || store.epoch != epoch)
 
                 if store.epoch != epoch {
                     Text("Дневник изменился. Откройте настройки календаря заново.")
                         .foregroundStyle(.secondary)
-                } else if !baby.healthHomeHasBirthDay {
+                } else if mode != .off, !baby.healthHomeHasBirthDay {
                     Text("Подтвердите дату рождения в профиле малыша для рекомендаций по возрасту.")
                         .foregroundStyle(.secondary)
                 }
             } footer: {
                 Text(
                     """
+                    По умолчанию показаны этапы с началом до 3 лет включительно. \
+                    Все возрасты — этапы до 17 лет включительно. \
                     Выключение скрывает автоматические рекомендации. Ручные записи и сохранённые изменения остаются. \
                     Индивидуальный график определяет врач.
                     """
@@ -90,11 +104,11 @@ struct HealthHomeSourcesView: View {
             guard requestedCalendar != calendar else { return }
             do {
                 if var existing = settingsRecord {
-                    existing.body = .calendar(requestedCalendar)
+                    existing.body = .calendar(requestedCalendar.rawValue)
                     try await store.save([existing], epoch: epoch)
                 } else {
-                    try await store.create([HealthRecord(babyID: baby.id, body: .calendar(requestedCalendar))],
-                                           epoch: epoch)
+                    let record = HealthRecord(babyID: baby.id, body: .calendar(requestedCalendar.rawValue))
+                    try await store.create([record], epoch: epoch)
                 }
             } catch is CancellationError {
                 // The settings screen was dismissed before the write completed.
@@ -111,7 +125,7 @@ struct HealthHomeSourcesView: View {
         }
     }
 
-    private func selectCalendar(_ value: String) {
+    private func selectCalendar(_ value: HealthCalendarMode) {
         guard value != calendar, requestedCalendar == nil else { return }
         requestedCalendar = value
     }

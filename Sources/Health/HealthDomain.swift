@@ -31,6 +31,12 @@ public enum HealthBody: Codable, Equatable, Sendable {
     case calendar(String)
 }
 
+enum HealthCalendarMode: String, Sendable {
+    case russian = "RU"
+    case russianAllAges = "RU-all"
+    case off
+}
+
 public enum HealthKind: String, Codable, CaseIterable, Sendable {
     case vaccine, doctor, exam
 }

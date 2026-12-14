@@ -18,7 +18,7 @@ struct HealthPlanDetailView: View {
     var body: some View {
         let projection = HealthProjection(baby: baby, records: store.records)
         Group {
-            if let item = projection.planItems.first(where: { $0.key == key }) {
+            if let item = projection.planItem(for: key) {
                 let record = projection.plan.first {
                     if case let .plan(item) = $0.body {
                         return item.key == key

@@ -137,7 +137,7 @@ struct HealthHomeView: View {
             }
         } footer: {
             VStack(alignment: .leading, spacing: AppDesign.Spacing.group) {
-                if (projection.calendar ?? "RU") == "RU", !baby.healthHomeHasBirthDay {
+                if projection.calendarMode != .off, !baby.healthHomeHasBirthDay {
                     Text("Подтвердите дату рождения в профиле малыша для рекомендаций по возрасту.")
                 }
                 Text(

@@ -21,6 +21,14 @@ final class HealthDomainTests: XCTestCase {
         XCTAssertEqual(estimated.recommended, day(2024, 6, 15))
         XCTAssertEqual(estimated.approximate, true)
 
+        let fullSetting = HealthRecord(babyID: birth.id, body: .calendar("RU-all"))
+        let full = HealthProjection(baby: birth, records: [fullSetting], now: now, timeZone: west, schedule: schedule)
+        XCTAssertEqual(first.scheduleSources, full.scheduleSources)
+        XCTAssertTrue(first.planItems.contains { $0.key == "doctor-pediatrician-36m" })
+        XCTAssertFalse(first.planItems.contains { $0.key == "doctor-pediatrician-48m" })
+        XCTAssertTrue(full.planItems.contains { $0.key == "doctor-pediatrician-48m" })
+        XCTAssertTrue(full.planItems.contains { $0.key == "doctor-pediatrician-204m" })
+
         let leapPlan = schedule.plan(for: baby(2024, 2, 29), today: day(2025, 3, 1))
         XCTAssertEqual(leapPlan.first { $0.key == "doctor-pediatrician-12m" }?.recommended, day(2025, 2, 28))
 
@@ -34,28 +42,38 @@ final class HealthDomainTests: XCTestCase {
 
     // HE-D: a catalog update must not discard a parent's override or their individual plan.
     func testScheduleUpdateKeepsOverrideByKeyAndIndividualPlan() throws {
-        let original = try fixtureSchedule(version: "v1", routineMonths: 1)
-        let updated = try fixtureSchedule(version: "v2", routineMonths: 2)
+        let original = try fixtureSchedule(version: "v1", routineMonths: 36)
+        let updated = try fixtureSchedule(version: "v2", routineMonths: 37)
         let child = baby(2024, 1, 31)
         let now = date(2024, 4, 1)
         let before = HealthProjection(baby: child, records: [], now: now, timeZone: utc, schedule: original)
         var override = try XCTUnwrap(before.planItems.first { $0.key == "routine" })
-        XCTAssertEqual(override.recommended, day(2024, 2, 29))
+        XCTAssertEqual(override.recommended, day(2027, 1, 31))
+        XCTAssertEqual(override.recommendedUntil, day(2027, 3, 31))
         override.disposition = .deferred
         override.recommended = day(2024, 4, 12)
         let individual = HealthPlanItem(key: "individual", title: "Личный план", kind: .exam)
         let records = [override, individual].map { HealthRecord(babyID: child.id, body: .plan($0)) }
 
         let newDefaults = HealthProjection(baby: child, records: [], now: now, timeZone: utc, schedule: updated)
-        XCTAssertEqual(newDefaults.planItems.first { $0.key == "routine" }?.recommended, day(2024, 3, 31))
+        XCTAssertFalse(newDefaults.planItems.contains { $0.key == "routine" })
         let merged = HealthProjection(baby: child, records: records, now: now, timeZone: utc, schedule: updated)
         XCTAssertEqual(merged.scheduleSources.map(\.version), ["v2"])
         XCTAssertEqual(merged.planItems.filter { $0.key == "routine" }, [override])
         XCTAssertTrue(merged.planItems.contains(individual))
 
-        let noRU = HealthRecord(babyID: child.id, body: .calendar("other"))
+        let noRU = HealthRecord(babyID: child.id, body: .calendar("off"))
         let individualOnly = HealthProjection(baby: child, records: records + [noRU], now: now, schedule: updated)
         XCTAssertEqual(Set(individualOnly.planItems.map(\.key)), ["routine", "individual"])
+
+        let fullSetting = HealthRecord(babyID: child.id, body: .calendar("RU-all"))
+        let full = HealthProjection(baby: child, records: [fullSetting], now: now, timeZone: utc, schedule: updated)
+        let older = try XCTUnwrap(full.planItem(for: "routine"))
+        XCTAssertEqual(older.recommended, day(2027, 2, 28))
+        let visit = HealthRecord(babyID: child.id, body: .visit(.init(title: "Осмотр", start: now, items: [older])))
+        let limited = HealthProjection(baby: child, records: [visit], now: now, timeZone: utc, schedule: updated)
+        XCTAssertEqual(limited.planItem(for: older.key), older)
+        XCTAssertFalse(limited.planItems.contains(older))
     }
 
     // HE-D: an older child gets no infant backlog, and conditional or estimated entries stay reference-only.
@@ -80,8 +98,8 @@ final class HealthDomainTests: XCTestCase {
         XCTAssertNil(older.today)
     }
 
-    // HE-D: a birthday is an orientation date; booking opens January 1 of the age milestone year.
-    func testCheckupIsBookableThroughoutTheAgeMilestoneYear() throws {
+    /// HE-D / HE-T: a year-wide checkup stays in the plan but appears in Today only near its reference date.
+    func testYearlyCheckupKeepsCalendarWindowButLimitsAttention() throws {
         let schedule = try recurringSchedule()
         let child = baby(2024, 7, 16)
         let birthday = HealthProjection(
@@ -101,7 +119,12 @@ final class HealthDomainTests: XCTestCase {
         let january = HealthProjection(
             baby: child, records: [], now: date(2026, 1, 1), timeZone: utc, schedule: schedule
         )
-        XCTAssertEqual(january.today, .booking(item))
+        XCTAssertTrue(january.planItems.contains(item))
+        XCTAssertNil(january.today)
+        let nearBirthday = HealthProjection(
+            baby: child, records: [], now: date(2026, 6, 16), timeZone: utc, schedule: schedule
+        )
+        XCTAssertEqual(nearBirthday.today, .booking(item))
         let afterBirthday = HealthProjection(
             baby: child, records: [], now: date(2026, 12, 31), timeZone: utc, schedule: schedule
         )
@@ -261,13 +284,15 @@ final class HealthDomainTests: XCTestCase {
             title: "Заполнить результат", start: now.addingTimeInterval(-3600),
             snoozeUntil: now.addingTimeInterval(1800)
         ))
-        let upcoming = visit("Позже", offset: 48 * 3600)
+        let upcoming = visit("Позже", offset: 30 * 86400 + 23 * 3600)
+        let beyondHorizon = visit("Дальше 30 дней", offset: 31 * 86400)
         let item = HealthPlanItem(key: "book", title: "Записаться", kind: .doctor, recommended: day(2024, 5, 30))
         let booking = HealthRecord(babyID: child.id, body: .plan(item))
-        let common = [cancelled, partial, booking, upcoming, move]
+        let common = [cancelled, partial, booking, upcoming, beyondHorizon, move]
         let projected = HealthProjection(baby: child, records: common + [due], now: now, timeZone: utc, schedule: nil)
         XCTAssertEqual(projected.attention, [.postVisit(due), .imminent(move), .booking(item), .upcoming(upcoming)])
         XCTAssertEqual(projected.today, .postVisit(due))
+        XCTAssertTrue(projected.visits.contains(beyondHorizon))
 
         let postponed = HealthProjection(
             baby: child,
@@ -326,7 +351,8 @@ final class HealthDomainTests: XCTestCase {
                 {"id":"test","version":"\(version)","checked":"2024-01-01","url":"https://example.com","title":"Test"}
             ],
             "items": [
-                {"key":"routine","title":"Routine","kind":"doctor","source":"test","age":"Routine","months":\(routineMonths)},
+                {"key":"routine","title":"Routine","kind":"doctor","source":"test","age":"Routine",
+                    "months":\(routineMonths),"endMonths":\(routineMonths == 36 ? "38" : "null")},
                 {"key":"estimate","title":"Estimate","kind":"vaccine","source":"test","age":"4.5","months":4,
                     "days":15,"approximate":true},
                 {"key":"conditional","title":"Conditional","kind":"exam","source":"test","age":"4",

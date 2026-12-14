@@ -44,13 +44,16 @@ public struct HealthSchedule: Decodable, Sendable {
         return try? JSONDecoder().decode(HealthSchedule.self, from: data)
     }()
 
-    public func plan(for baby: Baby, today: CivilDay) -> [HealthPlanItem] {
+    public func plan(for baby: Baby, today: CivilDay, maxAgeMonths: Int? = 36) -> [HealthPlanItem] {
         guard schemaVersion == 1, country == "RU",
               baby.birthDateConfirmed, let birthDay = baby.birthDay,
               let birth = birthDay.healthDate, let todayDate = today.healthDate, birth <= todayDate
         else { return [] }
 
         return items.compactMap { item in
+            if let maxAgeMonths, item.months > maxAgeMonths {
+                return nil
+            }
             let reference = Self.offset(birth, months: item.months, days: item.days ?? 0)
             let isAnnual = item.annual == true
             if isAnnual {

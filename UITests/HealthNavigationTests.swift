@@ -24,6 +24,7 @@ final class HealthNavigationTests: XCTestCase {
         XCTAssertTrue(tabs["Малыш"].isSelected)
         XCTAssertTrue(nextHealthStep.waitUntilExists())
         capture(app, name: "02 — Заполненный раздел «Здоровье»")
+        verifyAgeCalendarSettings(in: app)
 
         tabs["Сегодня"].tap()
         app.buttons["settings.open"].tap()
@@ -156,6 +157,88 @@ final class HealthNavigationTests: XCTestCase {
         confirmation.buttons["Удалить"].tap()
         XCTAssertTrue(app.navigationBars["История"].waitUntilExists())
         XCTAssertTrue(row.waitUntilGone())
+    }
+
+    private func verifyAgeCalendarSettings(in app: XCUIApplication) {
+        let homeBar = app.navigationBars["Здоровье"]
+        let checklistLink = app.collectionViews.buttons.matching(
+            NSPredicate(format: "label IN %@", ["Профилактические осмотры", "Осмотры по возрасту"])
+        ).firstMatch
+        let checklistBar = app.navigationBars["Осмотры по возрасту"]
+        let stages = app.collectionViews.descendants(matching: .any)
+        let lastDefaultAge = stages.matching(NSPredicate(format: "label == %@ OR label BEGINSWITH %@",
+                                                         "3 года", "3 года,")).firstMatch
+        let olderAge = stages.matching(NSPredicate(format: "label == %@ OR label BEGINSWITH %@",
+                                                   "4 года", "4 года,")).firstMatch
+        let sourcesLink = app.collectionViews.buttons["Возрастной календарь и источники"].firstMatch
+        let sourcesBar = app.navigationBars["Календарь и источники"]
+        let allAges = app.switches["Показывать все возрасты"]
+        let nestedSwitch = allAges.switches.firstMatch
+
+        func openSources() {
+            scrollToAndTap(sourcesLink, in: app)
+            XCTAssertTrue(sourcesBar.waitUntilExists())
+            for _ in 0 ..< 4 where !allAges.exists {
+                app.swipeUp()
+            }
+            XCTAssertTrue(allAges.waitUntilEnabled())
+        }
+
+        // HE-N: opening the checklist must reflect the setting, not just the switch state.
+        scrollToAndTap(checklistLink, in: app)
+        XCTAssertTrue(checklistBar.waitUntilExists())
+        for _ in 0 ..< 15 where !lastDefaultAge.isHittable {
+            app.swipeUp()
+        }
+        XCTAssertTrue(lastDefaultAge.isHittable)
+        app.swipeUp()
+        XCTAssertFalse(olderAge.exists)
+        checklistBar.buttons.firstMatch.tap()
+        XCTAssertTrue(homeBar.waitUntilExists())
+
+        openSources()
+        XCTAssertEqual(allAges.value as? String, "0")
+        scrollToAndTap(nestedSwitch.exists ? nestedSwitch : allAges, in: app)
+        let switchedOn = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "value == %@ AND enabled == YES", "1"), object: allAges
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [switchedOn], timeout: 5), .completed)
+        sourcesBar.buttons.firstMatch.tap()
+        XCTAssertTrue(homeBar.waitUntilExists())
+
+        openSources()
+        XCTAssertEqual(allAges.value as? String, "1")
+        sourcesBar.buttons.firstMatch.tap()
+        XCTAssertTrue(homeBar.waitUntilExists())
+
+        for _ in 0 ..< 8 where !checklistLink.isHittable {
+            app.swipeDown()
+        }
+        scrollToAndTap(checklistLink, in: app)
+        XCTAssertTrue(checklistBar.waitUntilExists())
+        for _ in 0 ..< 15 where !olderAge.isHittable {
+            app.swipeUp()
+        }
+        XCTAssertTrue(olderAge.isHittable)
+        checklistBar.buttons.firstMatch.tap()
+        XCTAssertTrue(homeBar.waitUntilExists())
+
+        openSources()
+        scrollToAndTap(nestedSwitch.exists ? nestedSwitch : allAges, in: app)
+        let switchedOff = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "value == %@ AND enabled == YES", "0"), object: allAges
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [switchedOff], timeout: 5), .completed)
+        sourcesBar.buttons.firstMatch.tap()
+        XCTAssertTrue(homeBar.waitUntilExists())
+    }
+
+    private func scrollToAndTap(_ element: XCUIElement, in app: XCUIApplication) {
+        for _ in 0 ..< 8 where !element.isHittable {
+            app.swipeUp()
+        }
+        XCTAssertTrue(element.isHittable)
+        element.tap()
     }
 
     private func openHealthFromProfile(in app: XCUIApplication) {
