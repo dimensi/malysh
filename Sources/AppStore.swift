@@ -53,6 +53,16 @@ final class AppStore {
     var visibleBabies: [Baby] = []
     var redundantBabies: [Baby] = []
     var family: FamilySnapshot?
+    private var familyRosterCache: FamilyRosterCache?
+    private var familyRosterAccount: String?
+    @ObservationIgnored private var familyRosterImportCutover: Date?
+    @ObservationIgnored private var familyRosterImportedStores: Set<String> = []
+
+    var cachedSettingsFamilyMembers: [FamilyMember]? {
+        guard persistence.cloudEnabled, !cloudSwitchInProgress else { return nil }
+        return familyRosterCache?.fallback(account: familyRosterAccount, diaryID: selectedID, live: family)
+    }
+
     var selectedID: UUID?
     var events: [CareEvent] = [] {
         didSet { eventsRevision &+= 1 }
@@ -158,7 +168,7 @@ final class AppStore {
     @ObservationIgnored private var authorBackfillAccountToken: UUID?
     var pendingShare: CKShare?
     #if DEBUG
-        private var testingFamily: FamilySnapshot?
+        var testingFamily: FamilySnapshot?
     #endif
     var baby: Baby? {
         babies.first { $0.id == selectedID }
@@ -300,15 +310,16 @@ final class AppStore {
     func handleCloudEvent(_ event: NSPersistentCloudKitContainer.Event) {
         guard persistence.cloudEnabled else { return }
         if event.type == .setup {
-            cloudSetup.record(event)
-            updateCloudStatus()
-            if cloudSharingReady, invitation != nil {
-                Task { await resumeInvitation() }
-            }
+            handleCloudSetup(event)
             return
         }
         if event.type == .import {
             cloudImport.record(event)
+            if event.succeeded, event.endDate != nil,
+               familyRosterImportCutover.map({ event.startDate >= $0 }) ?? true
+            {
+                familyRosterImportedStores.insert(event.storeIdentifier)
+            }
         }
         if let error = event.error, cloudSwitchFailure == nil {
             syncStatus = CloudFailure.message(for: error)
@@ -329,6 +340,19 @@ final class AppStore {
             if ready, event.type == .import {
                 scheduleRefresh(storeID: event.storeIdentifier, refreshImportAccess: true)
             }
+        }
+    }
+
+    private func handleCloudSetup(_ event: NSPersistentCloudKitContainer.Event) {
+        cloudSetup.record(event)
+        updateCloudStatus()
+        if event.endDate != nil, event.succeeded {
+            // Bootstrap can already be reading when setup completes. Keep the
+            // access refresh dirty until the scheduled pass can run.
+            scheduleRefresh(storeID: event.storeIdentifier, refreshImportAccess: true)
+        }
+        if cloudSharingReady, invitation != nil {
+            Task { await resumeInvitation() }
         }
     }
 
@@ -402,14 +426,16 @@ final class AppStore {
             }
         }
         let savedInvitation = testing ? nil : Self.savedInvitation()
-        let requested = !testing &&
-            (UserDefaults.standard.bool(forKey: "cloudEnabled") || (try? savedInvitation?.get()) != nil)
+        let cachedFamilyFixture = testing && arguments.contains("--cached-family-fixture")
+        let requested = cachedFamilyFixture || (!testing &&
+            (UserDefaults.standard.bool(forKey: "cloudEnabled") || (try? savedInvitation?.get()) != nil))
         persistence = Persistence(
             directory: directory,
             cloudEnabled: requested,
             configureStoreDescription: testing ? { $0.cloudKitContainerOptions = nil } : nil
         )
         cloudRequested = requested
+        configureFamilyRosterCache(testDirectory: cachedFamilyFixture ? directory : nil)
         if storesPreferences, let data = UserDefaults.standard.data(forKey: Self.partnerCatalogueKey),
            let catalogue = try? JSONDecoder().decode(PartnerDiaryCatalogue.self, from: data)
         {
@@ -424,6 +450,16 @@ final class AppStore {
         observeCalendarChanges()
         observeFeedingIntervalChanges()
         partnerEventNotifier.registrationChanged = { [weak self] in self?.publishPartnerPushRegistration() }
+    }
+
+    private func configureFamilyRosterCache(testDirectory: URL?) {
+        guard storesPreferences || testDirectory != nil else { return }
+        let support = testDirectory ?? FileManager.default
+            .urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        familyRosterCache = FamilyRosterCache(directory: support.appendingPathComponent("FamilyRoster"))
+        if !cloudRequested {
+            familyRosterCache?.replace(with: nil)
+        }
     }
 
     private static func makeFeedingReminders(usesAppPreferences: Bool, testing: Bool,
@@ -666,6 +702,9 @@ final class AppStore {
             selectedID = saved
             try apply(snapshot)
             ready = true
+            #if DEBUG
+                prepareFamilyRosterFixture()
+            #endif
             if storesPreferences {
                 PartnerPushClient.shared?.recover(using: reader)
             }
@@ -690,6 +729,17 @@ final class AppStore {
     }
 
     #if DEBUG
+        private func prepareFamilyRosterFixture() {
+            guard ProcessInfo.processInfo.arguments.contains("--cached-family-fixture"), familyRosterCache != nil else {
+                return
+            }
+            familyRosterAccount = "fixture-account"
+            if testingFamily != nil, let identifier = persistence.sharedStore?.identifier {
+                familyRosterImportedStores.insert(identifier)
+                reconcileSettingsFamily(.success(family))
+            }
+        }
+
         private func prepareLaunchFixtures() throws {
             let arguments = ProcessInfo.processInfo.arguments
             guard arguments.contains("--ui-testing"), !arguments.contains("--test-onboarding") else { return }
@@ -826,7 +876,8 @@ final class AppStore {
         if let joinedID {
             selectedID = joinedID
         }
-        let loadedFamily = selectedID.flatMap { try? persistence.familySnapshot(babyID: $0) }
+        var familyRead = Result { try selectedID.flatMap { try persistence.familySnapshot(babyID: $0) } }
+        let loadedFamily = try? familyRead.get()
         family = loadedFamily
         if loadedFamily != nil {
             Task { await partnerEventNotifier.requestAuthorizationIfNeeded() }
@@ -840,8 +891,10 @@ final class AppStore {
                                         isCurrentUser: member.isCurrentUser, isOwner: member.isOwner,
                                         canEdit: member.canEdit)
                 })
+                familyRead = .success(family)
             }
         #endif
+        reconcileSettingsFamily(familyRead)
         if reproject || previousSelection != selectedID || previousFamily != family {
             projectSelectedEvents()
         }
@@ -858,6 +911,23 @@ final class AppStore {
         }
         refreshSwitchedPartnerAccess()
         scheduleEventScalarBackfillAfterAccessRefresh()
+    }
+
+    private func reconcileSettingsFamily(_ read: Result<FamilySnapshot?, Error>) {
+        guard familyRosterCache != nil, persistence.cloudEnabled else { return }
+        if let entry = familyRosterCache?.entry {
+            let store = entry.sharedStore ? persistence.sharedStore : persistence.privateStore
+            let imported = store.map { familyRosterImportedStores.contains($0.identifier) } ?? false
+            if revokedDiaryIDs.contains(entry.diaryID) || (imported && !babies.contains { $0.id == entry.diaryID }) {
+                familyRosterCache?.replace(with: nil)
+            }
+        }
+        guard let account = familyRosterAccount, let selectedID, !revokedDiaryIDs.contains(selectedID) else { return }
+        let shared = sharedDiaryIDs.contains(selectedID)
+        let store = shared ? persistence.sharedStore : persistence.privateStore
+        let imported = store.map { familyRosterImportedStores.contains($0.identifier) } ?? false
+        familyRosterCache?.reconcile(account: account, diaryID: selectedID, sharedStore: shared,
+                                     read: read, imported: imported)
     }
 
     func publishOutputsNow(forceReminder: Bool = false) {
@@ -1494,6 +1564,9 @@ final class AppStore {
     }
 
     func handleCloudAccountChange() {
+        familyRosterAccount = nil
+        familyRosterImportCutover = Date()
+        familyRosterImportedStores.removeAll()
         cloudAccountCheckID = nil
         cloudAccountAvailable = false
         updateCloudStatus()
@@ -1625,6 +1698,8 @@ final class AppStore {
             cloudImport = CloudSetupState()
             cloudAccountCheckID = nil
             clearPartnerDiaryNames()
+            familyRosterAccount = nil
+            familyRosterImportedStores.removeAll()
             cloudAccountAvailable = false
             cloudAccountFailure = nil
             didRecoverAuthors = false
@@ -1650,6 +1725,8 @@ final class AppStore {
     private func saveCloudPreference() {
         if !cloudRequested {
             cancelInvitation()
+            familyRosterAccount = nil
+            familyRosterCache?.replace(with: nil)
         }
         if storesPreferences {
             UserDefaults.standard.set(cloudRequested, forKey: "cloudEnabled")
@@ -1864,6 +1941,9 @@ final class AppStore {
     }
 
     private func commitRemovedDiaries(_ ids: Set<UUID>) {
+        if let cachedID = familyRosterCache?.entry?.diaryID, ids.contains(cachedID) {
+            familyRosterCache?.replace(with: nil)
+        }
         for id in ids {
             careObservationPreferencesByBaby.removeValue(forKey: id)
         }
@@ -2334,6 +2414,11 @@ final class AppStore {
     }
 
     func checkAccount() async {
+        #if DEBUG
+            if ProcessInfo.processInfo.arguments.contains("--cached-family-fixture"), familyRosterCache != nil {
+                return
+            }
+        #endif
         guard ready, persistence.isLoaded, persistence.cloudEnabled, !cloudSwitchInProgress,
               cloudAccountCheckID == nil else { return }
         let id = UUID()
@@ -2376,6 +2461,10 @@ final class AppStore {
             cloudAccountFailure = cloudAccountAvailable ? nil : "Войдите в iCloud в настройках iPhone."
             if status == .noAccount || status == .restricted {
                 clearPartnerDiaryNames()
+                familyRosterAccount = nil
+                familyRosterCache?.replace(with: nil)
+                familyRosterImportCutover = Date()
+                familyRosterImportedStores.removeAll()
             }
         case let .failure(error):
             cloudAccountAvailable = false
@@ -2384,15 +2473,26 @@ final class AppStore {
         updateCloudStatus()
     }
 
-    private func applyVerifiedPartnerAccount(_ account: String, previous: String?) {
+    func applyVerifiedPartnerAccount(_ account: String, previous: String?) {
+        let discardedRoster = familyRosterCache?.discardForAccountChange(to: account) == true
+        if discardedRoster || (previous != nil && previous != account) {
+            familyRosterImportCutover = Date()
+            familyRosterImportedStores.removeAll()
+        }
+        familyRosterAccount = account
         partnerCatalogue.verify(account, existingIDs: Set(babies.map(\.id)))
         persistPartnerCatalogue()
         verifiedPartnerAccount = account
         if ready, !diaryRemovalInProgress, !cloudSwitchInProgress {
-            if previous != account {
-                try? refreshAccess(reproject: true)
-            } else {
-                refreshSwitchedPartnerAccess()
+            let previousSelection = selectedID
+            let previousFamily = family
+            let previousVisibleBabies = visibleBabies
+            try? refreshAccess(reproject: previous != account)
+            if previous != account || previousSelection != selectedID || previousFamily != family
+                || previousVisibleBabies != visibleBabies
+            {
+                publishOutputsNow()
+                return
             }
         }
         refreshPartnerDiaryNames()
@@ -2570,6 +2670,16 @@ final class AppStore {
         else { return }
         let sourceModifiedAt = share.modificationDate.map { Int64($0.timeIntervalSince1970 * 1000) }
         Task { await client.revokePartnerRoster(diary: diary, sourceModifiedAt: sourceModifiedAt) }
+    }
+
+    func clearStoppedSharingFromSettings() {
+        if let entry = familyRosterCache?.entry, entry.diaryID == selectedID {
+            familyRosterCache?.replace(with: nil)
+            let store = entry.sharedStore ? persistence.sharedStore : persistence.privateStore
+            if let store {
+                familyRosterImportedStores.remove(store.identifier)
+            }
+        }
     }
 
     private static let invalidInvitationMessage = "Не удалось открыть приглашение. Попросите другого родителя отправить его ещё раз."

@@ -4,6 +4,94 @@ import XCTest
 
 @MainActor
 final class AppStoreTests: XCTestCase {
+    // H: a cold bootstrap can read the share before its participants are available.
+    func testSameAccountVerificationRefreshesFamilyAfterBootstrap() async throws {
+        let persistence = Persistence(inMemory: true)
+        try await persistence.load()
+        let baby = Baby(name: "Семейный малыш")
+        try persistence.saveBaby(baby)
+        let account = "dad"
+        persistence.rememberCurrentUserRecordName(account)
+        let store = AppStore(persistence: persistence)
+        let owner = FamilyMember(id: "owner", name: "Алексей", role: "Папа",
+                                 status: "В семье", isCurrentUser: true, isOwner: true)
+        let ownerOnly = FamilySnapshot(isOwner: true, members: [owner])
+        store.testingFamily = ownerOnly
+        await store.load(checkCloudAccount: false)
+        XCTAssertTrue(store.ready)
+        XCTAssertEqual(store.selectedID, baby.id)
+        XCTAssertEqual(store.family, ownerOnly)
+
+        let participant = FamilyMember(id: "participant-1", name: "Анна", role: "Мама",
+                                       status: "В семье", isCurrentUser: false)
+        let completeFamily = FamilySnapshot(isOwner: true, members: [owner, participant])
+        store.testingFamily = completeFamily
+        var publishedFamily: FamilySnapshot?
+        store.watchSnapshotDidChange = { [weak store] in publishedFamily = store?.family }
+
+        store.applyVerifiedPartnerAccount(account, previous: account)
+
+        XCTAssertEqual(store.family, completeFamily)
+        XCTAssertEqual(publishedFamily, completeFamily)
+
+        store.testingFamily = ownerOnly
+        publishedFamily = nil
+        store.applyVerifiedPartnerAccount(account, previous: account)
+
+        XCTAssertEqual(store.family, ownerOnly)
+        XCTAssertEqual(publishedFamily, ownerOnly)
+    }
+
+    // H: a persisted presentation must survive incomplete reads but not a confirmed loss of access.
+    func testSettingsFamilyRosterAcrossRelaunchAndRevalidation() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let diary = UUID()
+        let owner = FamilyMember(id: "owner", name: "Алексей", role: "Папа", status: "В семье", isCurrentUser: true)
+        let partner = FamilyMember(id: "record-name-not-for-disk", name: "Анна", role: "Мама",
+                                   status: "В семье", isCurrentUser: false)
+        let full = FamilySnapshot(isOwner: true, members: [owner, partner])
+        let partial = FamilySnapshot(isOwner: true, members: [owner])
+        var cache = FamilyRosterCache(directory: directory)
+        cache.reconcile(account: "dad", diaryID: diary, sharedStore: false, read: .success(full), imported: true)
+        let json = try String(contentsOf: directory.appendingPathComponent("roster.json"), encoding: .utf8)
+        XCTAssertFalse(json.contains(partner.id))
+        XCTAssertEqual(try directory.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup, true)
+
+        cache = FamilyRosterCache(directory: directory)
+        XCTAssertNil(cache.fallback(account: nil, diaryID: diary, live: nil))
+        XCTAssertNil(cache.fallback(account: "other-account", diaryID: diary, live: nil))
+        XCTAssertNil(cache.fallback(account: "dad", diaryID: UUID(), live: nil))
+        cache.reconcile(account: "dad", diaryID: diary, sharedStore: false, read: .success(partial), imported: false)
+        cache.reconcile(account: "dad", diaryID: diary, sharedStore: false,
+                        read: .failure(CocoaError(.fileReadUnknown)), imported: true)
+        let saved = try XCTUnwrap(cache.fallback(account: "dad", diaryID: diary, live: partial))
+        XCTAssertEqual(saved.map(\.name), ["Алексей", "Анна"])
+        XCTAssertFalse(saved.contains(where: \.canEdit))
+
+        let renamedOwner = FamilyMember(id: owner.id, name: "Саша", role: owner.role,
+                                        status: owner.status, isCurrentUser: true)
+        let renamed = FamilySnapshot(isOwner: true, members: [renamedOwner, partner])
+        let pendingPartner = FamilyMember(id: "pending-1", name: "", role: "Родитель",
+                                          status: "Приглашение отправлено", isCurrentUser: false)
+        let pending = FamilySnapshot(isOwner: true, members: [owner, pendingPartner])
+        XCTAssertNil(cache.fallback(account: "dad", diaryID: diary, live: renamed))
+        XCTAssertEqual(cache.fallback(account: "dad", diaryID: diary, live: pending)?.last?.name, "Анна")
+        cache.reconcile(account: "dad", diaryID: diary, sharedStore: false, read: .success(pending), imported: true)
+        XCTAssertNil(cache.fallback(account: "dad", diaryID: diary, live: full))
+
+        cache.reconcile(account: "dad", diaryID: diary, sharedStore: false, read: .success(partial), imported: true)
+        XCTAssertNil(cache.fallback(account: "dad", diaryID: diary, live: partial))
+        XCTAssertNil(cache.fallback(account: "dad", diaryID: diary, live: full))
+        XCTAssertEqual(cache.entry?.rows.map(\.name), ["Алексей"])
+        cache.reconcile(account: "dad", diaryID: diary, sharedStore: false, read: .success(nil), imported: true)
+        XCTAssertNil(FamilyRosterCache(directory: directory).entry)
+
+        cache.reconcile(account: "dad", diaryID: diary, sharedStore: false, read: .success(full), imported: true)
+        XCTAssertTrue(cache.discardForAccountChange(to: "other-account"))
+        XCTAssertNil(FamilyRosterCache(directory: directory).entry)
+    }
+
     // SO: an open editor must not overwrite imported stool details or recreate a deleted diaper.
     func testDiaperEditRejectsImportedChangesAndDeletion() async throws {
         let persistence = Persistence(inMemory: true)

@@ -38,6 +38,8 @@ struct PendingFamilyInvitation {
 
 /// Presentation-only identities; never persist this snapshot or display its internal IDs.
 struct FamilyMember: Identifiable, Equatable {
+    static let acceptedStatus = "В семье"
+
     let id: String
     let name: String
     let role: String
@@ -69,7 +71,7 @@ struct FamilyMember: Identifiable, Equatable {
     ) -> FamilyMember {
         let formattedName = displayName(nameComponents) ?? ""
         let status = switch acceptanceStatus {
-        case .accepted: "В семье"
+        case .accepted: acceptedStatus
         case .pending: "Приглашение отправлено"
         case .removed: "Доступ прекращён"
         case .unknown: "Статус пока неизвестен"
