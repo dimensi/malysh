@@ -11,6 +11,8 @@ struct SettingsView: View {
     }
 
     var inviteOnOpen = false
+    @AppStorage("health.separateTab") private var healthSeparateTab = false
+    @AppStorage("health.showToday") private var healthShowToday = true
     @State private var invitedOnOpen = false
     @State private var confirmsCleanup = false
     @State private var redundantEventCount = 0
@@ -93,8 +95,18 @@ struct SettingsView: View {
                         }
                     }
                 } header: { Text("iCloud") } footer: {
-                    Text("Дневник хранится на этом iPhone. iCloud синхронизирует его между устройствами.")
+                    Text("iCloud синхронизирует дневник между устройствами. Данные «Здоровья» остаются на этом iPhone.")
                 }
+                Section("Здоровье") {
+                    NavigationLink("Резервная копия здоровья") {
+                        HealthBackupView(store: store.health)
+                    }
+                    .disabled(store.baby == nil)
+                    Toggle("Отдельная вкладка «Здоровье»", isOn: $healthSeparateTab)
+                        .accessibilityIdentifier("health.separateTab")
+                    Toggle("Показывать здоровье на экране «Сегодня»", isOn: $healthShowToday)
+                }
+                HealthReminderSettingsView()
                 Section("О приложении") {
                     if let supportURL = URL(string: "https://malysh.dimensi.dev/support"),
                        let privacyURL = URL(string: "https://malysh.dimensi.dev/privacy")

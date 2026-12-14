@@ -848,6 +848,90 @@ final class AppStoreTests: XCTestCase {
     }
 
     #if DEBUG
+        // HE-T: changing the Today visit in a large history must not reload the care diary,
+        // and starting another timer must preserve its existing active timer and history.
+        func testHealthVisitEditAndTimerStartDoNotRereadLargeDiary() async throws {
+            let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: directory) }
+            let persistence = Persistence(directory: directory)
+            let store = AppStore(persistence: persistence)
+            await store.load(checkCloudAccount: false)
+            try store.createFirstDiary(name: "Малыш", birthDate: nil)
+            let baby = try XCTUnwrap(store.baby)
+            let now = Date()
+            let context = persistence.container.viewContext
+            let babyRow = try XCTUnwrap(persistence.babyObject(id: baby.id))
+            let privateStore = try XCTUnwrap(persistence.privateStore)
+            let encoder = JSONEncoder()
+            let historyCount = 10000
+            for index in 0 ..< historyCount {
+                let start = now.addingTimeInterval(Double(-60 * (index + 1)))
+                let event = CareEvent(babyID: baby.id, kind: .diaper, start: start, end: start)
+                let row = NSEntityDescription.insertNewObject(forEntityName: "EventRecord", into: context)
+                context.assign(row, to: privateStore)
+                row.setValue(1, forKey: "schemaVersion")
+                row.setValue(event.id, forKey: "id")
+                row.setValue(event.babyID, forKey: "babyID")
+                row.setValue(event.start, forKey: "start")
+                row.setValue(event.modifiedAt, forKey: "modifiedAt")
+                row.setValue(event.scalarFields.kind, forKey: "kind")
+                row.setValue(event.scalarFields.endAt, forKey: "endAt")
+                try row.setValue(encoder.encode(event), forKey: "payload")
+                row.setValue(babyRow, forKey: "baby")
+            }
+            try context.save()
+            try await store.refresh()
+            let sleep = CareEvent(babyID: baby.id, kind: .sleep, start: now)
+            try store.save(sleep)
+            try await store.refresh()
+
+            let health = store.health
+            await health.waitForLoad()
+            let pastVisits = (1 ... 1000).map { index in
+                let start = now.addingTimeInterval(Double(-3600 * index))
+                return HealthRecord(babyID: baby.id, body: .visit(MedicalVisit(
+                    title: "Прошлый визит", start: start, status: .completed
+                )))
+            }
+            var visit = MedicalVisit(title: "Запланированный визит", start: now.addingTimeInterval(3600))
+            let planned = HealthRecord(babyID: baby.id, body: .visit(visit))
+            try await health.create(pastVisits + [planned], epoch: health.epoch)
+            var edited = try XCTUnwrap(health.records.first { $0.id == planned.id })
+            func today() -> HealthProjection.Attention? {
+                HealthProjection(baby: baby, records: health.records, now: now, schedule: nil).today
+            }
+
+            XCTAssertEqual(today(), .imminent(edited))
+            let originalEvents = store.events
+            XCTAssertEqual(originalEvents.count, historyCount + 1)
+            let reader = try XCTUnwrap(persistence.diaryReader)
+            let before = await reader.decodedRows()
+            visit.status = .cancelled
+            edited.body = .visit(visit)
+            try await health.save([edited])
+
+            XCTAssertNil(today())
+            XCTAssertEqual(health.records.count, pastVisits.count + 1)
+            XCTAssertEqual(store.active.map(\.id), [sleep.id])
+            XCTAssertEqual(store.events, originalEvents)
+            let afterEdit = await reader.decodedRows()
+            XCTAssertEqual(afterEdit, before)
+
+            await store.start(.breast)
+            XCTAssertNil(store.errorMessage)
+            XCTAssertNil(store.readFailure)
+            let breast = try XCTUnwrap(store.active.first { $0.kind == .breast })
+            try await store.refresh()
+            let afterStart = await reader.decodedRows()
+            // A history drain and in-flight write reconciliation can both decode
+            // addressed rows. Keep a fixed budget independent of the diary size.
+            XCTAssertLessThanOrEqual(afterStart - afterEdit, 32)
+            XCTAssertEqual(Set(store.active.map(\.id)), [sleep.id, breast.id])
+            XCTAssertEqual(store.events.filter { $0.id != breast.id }, originalEvents)
+            XCTAssertEqual(health.records.count, pastVisits.count + 1)
+            XCTAssertNil(today())
+        }
+
         // H: The read already captured a remote edit when a newer local edit
         // commits; applying that result must not undo the local write.
         func testLocalWriteSurvivesInFlightRefresh() async throws {

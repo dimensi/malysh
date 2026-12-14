@@ -15,6 +15,8 @@ struct ChildProfileView: View {
     @Binding var photoAddPresentationBusy: Bool
     @Binding var albumPresentationBusy: Bool
     let onAlbumDismiss: () -> Void
+    let showsHealth: Bool
+    let openHealth: () -> Void
 
     var body: some View {
         overview
@@ -103,6 +105,19 @@ struct ChildProfileView: View {
                 if let baby = store.baby {
                     VStack(alignment: .leading, spacing: AppDesign.Spacing.section) {
                         header(baby)
+                        if showsHealth {
+                            Button(action: openHealth) {
+                                HStack {
+                                    Label("Здоровье", systemImage: "cross.case")
+                                    Spacer(minLength: 0)
+                                    Image(systemName: "chevron.right").font(.footnote).foregroundStyle(.secondary)
+                                        .accessibilityHidden(true)
+                                }
+                                .frame(minHeight: AppDesign.Metrics.minimumTouch)
+                                .contentShape(Rectangle())
+                            }
+                            .accessibilityIdentifier("health.profile")
+                        }
                         Divider()
                         // Change the arrangement without remounting the photo import button.
                         layout {

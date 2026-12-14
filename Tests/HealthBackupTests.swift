@@ -1,0 +1,219 @@
+import CryptoKit
+@testable import Malysh
+import XCTest
+
+@MainActor
+final class HealthBackupTests: XCTestCase {
+    // HE-S: a same-diary transfer retains the full medical payload and is safe to repeat.
+    func testRoundTripPreservesCombinedVaccineAndFacilitySnapshot() async throws {
+        let babyID = UUID()
+        let day = CivilDay(date: Date(timeIntervalSince1970: 1_704_067_200), timeZone: .gmt)
+        let snapshot = HealthFacilitySnapshot(
+            id: UUID(), facility: MedicalFacility(
+                name: "Детская клиника", address: "Снимок адреса", website: "clinic:8443/appointments"
+            )
+        )
+        let record = HealthRecord(babyID: babyID, body: .fact(HealthFact(
+            title: "КПК", kind: .vaccine, day: day,
+            items: [
+                HealthPlanItem(key: "measles", title: "Корь", kind: .vaccine),
+                HealthPlanItem(key: "mumps", title: "Паротит", kind: .vaccine),
+                HealthPlanItem(key: "rubella", title: "Краснуха", kind: .vaccine),
+            ],
+            facility: snapshot, infections: ["Корь", "Паротит", "Краснуха"], vaccine: "КПК", lot: "A123"
+        )))
+        let backup = HealthBackup()
+        let export = try await backup.makeExport(babyID: babyID, records: [record])
+        let url = try writeFile(export.data)
+        let destination = try await openStore(babyID: babyID)
+
+        let preview = try await backup.preview(url: url, key: export.key, babyID: babyID, existing: destination.records)
+        XCTAssertEqual(preview.additions, [record])
+        XCTAssertTrue(destination.records.isEmpty)
+        try await destination.restore(preview.additions, epoch: destination.epoch)
+
+        let reopened = try await openStore(babyID: babyID, cleanUp: false)
+        let restored = try XCTUnwrap(reopened.records.first)
+        var expected = record
+        expected.revision = restored.revision
+        XCTAssertEqual(reopened.records, [expected])
+
+        let repeated = try await backup.preview(url: url, key: export.key, babyID: babyID, existing: reopened.records)
+        XCTAssertTrue(repeated.additions.isEmpty)
+        XCTAssertEqual(repeated.unchangedCount, 1)
+    }
+
+    // HE-S: untrusted or wrong-diary files cannot reach confirmation, even with a valid encryption key.
+    func testPreviewRejectsWrongKeyTamperingForeignDiaryAndDuplicateIDs() async throws {
+        let babyID = UUID()
+        let record = HealthRecord(babyID: babyID, body: .facility(MedicalFacility(name: "Клиника")))
+        let backup = HealthBackup()
+        let export = try await backup.makeExport(babyID: babyID, records: [record])
+        let otherKey = try await backup.makeExport(babyID: babyID, records: [record]).key
+        let original = try writeFile(export.data)
+        var tampered = export.data
+        tampered[tampered.count - 1] ^= 1
+        let changed = try writeFile(tampered)
+        let duplicate = try writeFile(replacingRecords(in: export, with: [record, record]))
+
+        for (name, url, key, selectedBaby) in [
+            ("wrong key", original, otherKey, babyID),
+            ("modified authentication tag", changed, export.key, babyID),
+            ("different diary", original, export.key, UUID()),
+            ("authenticated duplicate record", duplicate, export.key, babyID),
+        ] {
+            do {
+                _ = try await backup.preview(url: url, key: key, babyID: selectedBaby, existing: [])
+                XCTFail("Preview accepted \(name)")
+            } catch {
+                // No preview means there is no batch to confirm.
+            }
+        }
+    }
+
+    // HE-S: authenticating a file must not make unsafe values or semantic duplicates importable.
+    func testPreviewRejectsUnsafeValuesAndSemanticCollisions() async throws {
+        let babyID = UUID()
+        let backup = HealthBackup()
+        let plan = HealthBody.plan(HealthPlanItem(key: "stable-key", title: "План", kind: .vaccine))
+        let calendar = HealthBody.calendar("RU")
+        let start = Date(timeIntervalSince1970: 1_704_067_200)
+        let export = try await backup.makeExport(babyID: babyID, records: [])
+        var invalidDay = CivilDay(date: start, timeZone: .gmt)
+        invalidDay.year = Int.max
+        let invalidBodies: [HealthBody] = [
+            .visit(MedicalVisit(title: "Приём", start: start, reminderMinutes: Int.max)),
+            .visit(MedicalVisit(title: "Приём", start: start, durationMinutes: Int.max)),
+            .visit(MedicalVisit(title: "Приём", start: start, snoozeUntil: Date(timeIntervalSince1970: 1e20))),
+            .fact(HealthFact(title: "Прививка", kind: .vaccine, day: invalidDay)),
+            .facility(MedicalFacility(name: "Клиника", latitude: 91, longitude: 0)),
+            .facility(MedicalFacility(name: "Клиника", latitude: 0, longitude: -181)),
+        ]
+        for body in invalidBodies {
+            let record = HealthRecord(babyID: babyID, body: body)
+            try await assertPreviewRejected(backup, export: export, babyID: babyID, records: [record])
+        }
+        for body in [plan, calendar] {
+            let first = HealthRecord(babyID: babyID, body: body)
+            let second = HealthRecord(babyID: babyID, body: body)
+            try await assertPreviewRejected(backup, export: export, babyID: babyID, records: [first, second])
+            try await assertPreviewRejected(
+                backup,
+                export: export,
+                babyID: babyID,
+                records: [first],
+                existing: [second]
+            )
+        }
+    }
+
+    // HE-S: restoring legacy website text must neither block the archive nor make that text openable.
+    func testClinicWebsiteOpeningAndLegacyBackup() async throws {
+        for (address, expected) in [
+            ("clinic:8443", "https://clinic:8443"),
+            ("example.org:8443/appointments", "https://example.org:8443/appointments"),
+            ("http://clinic:8080/path", "http://clinic:8080/path"),
+        ] {
+            XCTAssertEqual(HealthFacilityWebsite.url(for: address)?.absoluteString, expected)
+        }
+        let babyID = UUID()
+        let invalidAddresses = ["javascript:123", "file:///private/data", "https://user@clinic", "clinic:65536"]
+        let records = invalidAddresses.map { website in
+            XCTAssertNil(HealthFacilityWebsite.url(for: website))
+            return HealthRecord(babyID: babyID, body: .facility(MedicalFacility(name: "Клиника", website: website)))
+        }
+        let backup = HealthBackup()
+        let export = try await backup.makeExport(babyID: babyID, records: records)
+        let url = try writeFile(export.data)
+        let preview = try await backup.preview(url: url, key: export.key, babyID: babyID, existing: [])
+        XCTAssertEqual(preview.additions, records)
+    }
+
+    // HE-S: a local edit after preview must not be overwritten or leave the earlier insert on disk.
+    func testConflictAfterPreviewDoesNotPartiallyRestoreBatch() async throws {
+        let babyID = UUID()
+        let addition = HealthRecord(babyID: babyID, body: .facility(MedicalFacility(name: "Новая клиника")))
+        let conflicting = HealthRecord(babyID: babyID, body: .facility(MedicalFacility(name: "Старое название")))
+        let backup = HealthBackup()
+        let export = try await backup.makeExport(babyID: babyID, records: [addition, conflicting])
+        let url = try writeFile(export.data)
+        let destination = try await openStore(babyID: babyID)
+        let epoch = destination.epoch
+        let preview = try await backup.preview(url: url, key: export.key, babyID: babyID, existing: destination.records)
+        XCTAssertEqual(preview.additions, [addition, conflicting])
+
+        var local = conflicting
+        local.body = .facility(MedicalFacility(name: "Локальная правка"))
+        try await destination.create([local], epoch: epoch)
+        let before = destination.records
+
+        do {
+            _ = try await backup.preview(url: url, key: export.key, babyID: babyID, existing: before)
+            XCTFail("Preview accepted a conflicting record")
+        } catch {
+            // An already visible conflict is rejected before confirmation.
+        }
+        do {
+            try await destination.restore(preview.additions, epoch: epoch)
+            XCTFail("Restore accepted a conflict created after preview")
+        } catch HealthStorageError.conflict {
+            // CAS must reject the entire batch even though the new record comes first.
+        }
+
+        XCTAssertEqual(destination.records, before)
+        let reopened = try await openStore(babyID: babyID, cleanUp: false)
+        XCTAssertEqual(reopened.records, before)
+    }
+
+    private func openStore(babyID: UUID, cleanUp: Bool = true) async throws -> HealthStore {
+        let store = HealthStore(testing: true)
+        let scope = "backup-test-\(babyID.uuidString)"
+        if cleanUp {
+            addTeardownBlock { try await store.purge([babyID], scopes: [scope]) }
+        }
+        store.bind(babyID: babyID, scope: scope)
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !store.isReady, store.error == nil, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        guard store.isReady, store.error == nil else {
+            XCTFail(store.error ?? "HealthStore did not finish loading")
+            throw HealthStorageError.unavailable
+        }
+
+        return store
+    }
+
+    private func writeFile(_ data: Data) throws -> URL {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try data.write(to: url)
+        addTeardownBlock { try FileManager.default.removeItem(at: url) }
+
+        return url
+    }
+
+    private func assertPreviewRejected(
+        _ backup: HealthBackup, export: HealthBackup.Export, babyID: UUID,
+        records: [HealthRecord], existing: [HealthRecord] = []
+    ) async throws {
+        let url = try writeFile(replacingRecords(in: export, with: records))
+        do {
+            _ = try await backup.preview(url: url, key: export.key, babyID: babyID, existing: existing)
+            XCTFail("Preview accepted unsafe or conflicting records: \(records)")
+        } catch {
+            // Rejected before confirmation.
+        }
+    }
+
+    private func replacingRecords(in export: HealthBackup.Export, with records: [HealthRecord]) throws -> Data {
+        let key = try SymmetricKey(data: XCTUnwrap(Data(base64Encoded: export.key)))
+        let context = Data("dev.dimensi.malysh.health-backup".utf8)
+        let box = try AES.GCM.SealedBox(combined: export.data)
+        let data = try AES.GCM.open(box, using: key, authenticating: context)
+        var payload = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        payload["records"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(records))
+        let modified = try JSONSerialization.data(withJSONObject: payload)
+
+        return try XCTUnwrap(AES.GCM.seal(modified, using: key, authenticating: context).combined)
+    }
+}

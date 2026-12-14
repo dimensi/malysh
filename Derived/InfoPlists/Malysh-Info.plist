@@ -47,6 +47,8 @@
 	<string>$(MALYSH_PARTNER_RELAY_URL)</string>
 	<key>MalyshWidgetURLScheme</key>
 	<string>$(MALYSH_WIDGET_URL_SCHEME)</string>
+	<key>NSCalendarsFullAccessUsageDescription</key>
+	<string>Выбрать существующее событие календаря для связи с визитом в разделе «Здоровье».</string>
 	<key>NSCameraUsageDescription</key>
 	<string>Сфотографировать малыша и добавить снимок в семейный дневник.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>

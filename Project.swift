@@ -43,6 +43,7 @@ let project = Project(name: "Malysh", settings: settings, targets: [
             bundleId: "dev.dimensi.malysh", deploymentTargets: .iOS(minimumIOS),
             infoPlist: .extendingDefault(with: [
                 "NSCameraUsageDescription": "Сфотографировать малыша и добавить снимок в семейный дневник.",
+                "NSCalendarsFullAccessUsageDescription": "Выбрать существующее событие календаря для связи с визитом в разделе «Здоровье».",
                 "NSPhotoLibraryAddUsageDescription": "Сохранить оригинал снимка в Фото на этом iPhone.",
                 "CFBundleDisplayName": "$(INFOPLIST_KEY_CFBundleDisplayName)", "CFBundleDevelopmentRegion": "ru",
                 "CFBundleShortVersionString": "$(MARKETING_VERSION)",
@@ -64,6 +65,7 @@ let project = Project(name: "Malysh", settings: settings, targets: [
                 "Resources/Assets.xcassets",
                 "Resources/HoldingGuide.xcassets",
                 "Resources/HoldingGuide/poses.json",
+                "Resources/Health/*.json",
                 "Resources/PrivacyInfo.xcprivacy",
             ],
             entitlements: .file(path: "Resources/Malysh.entitlements"),

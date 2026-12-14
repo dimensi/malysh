@@ -1,0 +1,327 @@
+import SwiftUI
+
+enum HealthHomePage: Hashable {
+    case calendar, history, visits, checklists, kind(HealthKind)
+
+    var title: LocalizedStringKey {
+        switch self {
+        case .calendar: "Календарь здоровья"
+        case .history: "История"
+        case .visits: "Визиты"
+        case .checklists: "Осмотры по возрасту"
+        case .kind(.vaccine): "Вакцинация"
+        case .kind(.doctor): "Врачи"
+        case .kind(.exam): "Обследования"
+        }
+    }
+}
+
+struct HealthHomeListView: View {
+    let store: HealthStore
+    let baby: Baby
+    let page: HealthHomePage
+    let title: LocalizedStringKey
+
+    @State private var editor: HealthHomeEditor?
+
+    var body: some View {
+        List {
+            if store.isReady, store.babyID == baby.id {
+                let projection = HealthProjection(baby: baby, records: store.records)
+                switch page {
+                case .calendar:
+                    timeline(projection, history: false)
+                case .history:
+                    timeline(projection, history: true)
+                case .visits:
+                    visits(projection)
+                case .checklists:
+                    HealthChecklistSections(projection: projection, baby: baby)
+                case let .kind(kind):
+                    category(kind, projection: projection)
+                }
+            } else {
+                Text("Записи здоровья недоступны для этого дневника.")
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .navigationTitle(title)
+        .sheet(item: $editor) { editor in
+            HealthHomeEditorSheet(store: store, baby: baby, editor: editor)
+        }
+    }
+
+    @ViewBuilder
+    private func timeline(_ projection: HealthProjection, history: Bool) -> some View {
+        let now = Date()
+        let entries = timelineEntries(projection, history: history, now: now)
+        let groups = Dictionary(grouping: entries, by: \.day)
+        let days = groups.keys.sorted {
+            history ? $0 > $1 : $0 < $1
+        }
+
+        if days.isEmpty {
+            Text(history ? "Пока нет записей в истории." : "Нет ближайших визитов и рекомендаций.")
+                .foregroundStyle(.secondary)
+        }
+
+        ForEach(days, id: \.self) { day in
+            Section(healthHomeDayLabel(day)) {
+                ForEach(groups[day, default: []]) { entry in
+                    NavigationLink(value: entry.id) {
+                        HealthHomeRow(title: entry.title, detail: entry.detail, symbol: entry.symbol)
+                    }
+                }
+            }
+        }
+
+        if !history {
+            Section {
+                addVisit
+            } footer: {
+                Text("Возрастные рекомендации — ориентир, а не назначение врача или запись на приём.")
+            }
+        }
+    }
+
+    private func timelineEntries(_ projection: HealthProjection, history: Bool, now: Date) -> [TimelineEntry] {
+        let visits = projection.visits.compactMap { record -> TimelineEntry? in
+            guard case let .visit(visit) = record.body, history != visit.healthHomeIsUpcoming(at: now) else {
+                return nil
+            }
+            let zone = TimeZone(identifier: visit.timeZoneID) ?? .current
+            let day = history ? visit.actualDay ?? CivilDay(date: visit.start, timeZone: zone)
+                : CivilDay(date: visit.start, timeZone: zone)
+            guard let date = day.healthDate else { return nil }
+
+            return TimelineEntry(id: .visit(record.id), day: date, title: visit.title,
+                                 detail: visitSummary(
+                                     visit,
+                                     conflict: projection.conflicts.contains(record.id),
+                                     now: now
+                                 ),
+                                 symbol: "calendar")
+        }
+
+        if history {
+            return visits + projection.facts.compactMap { record in
+                guard case let .fact(fact) = record.body, let day = fact.day.healthDate else { return nil }
+                return TimelineEntry(id: .fact(record.id), day: day, title: fact.title,
+                                     detail: "Выполнено", symbol: fact.kind.healthHomeSymbol)
+            }
+        }
+
+        let booked = Set(projection.visits.flatMap { record -> [String] in
+            guard case let .visit(visit) = record.body,
+                  visit.status.hasScheduledTime || visit.status == .awaiting else { return [] }
+            return visit.items.map(\.key)
+        })
+        let today = CivilDay(date: now, timeZone: .current).healthDate ?? now
+        let plans = projection.planItems.compactMap { item -> TimelineEntry? in
+            guard let start = item.recommended?.healthDate,
+                  item.disposition == .normal || item.disposition == .deferred,
+                  !projection.completedKeys.contains(item.key), !booked.contains(item.key) else { return nil }
+            let end = item.recommendedUntil?.healthDate ?? start
+            guard end >= today else { return nil }
+
+            let detail = if item.disposition == .deferred {
+                "Отложено"
+            } else {
+                item.condition ?? (item.approximate == true ? "Примерный срок" : "Рекомендация")
+            }
+            return TimelineEntry(id: .plan(item.key), day: start, title: item.title,
+                                 detail: detail, symbol: item.kind.healthHomeSymbol)
+        }
+        return visits + plans
+    }
+
+    private struct TimelineEntry: Identifiable {
+        let id: HealthRoute
+        let day: Date
+        let title: String
+        let detail: String
+        let symbol: String
+    }
+
+    @ViewBuilder
+    private func visits(_ projection: HealthProjection) -> some View {
+        let now = Date()
+        let upcoming = projection.visits.filter {
+            if case let .visit(visit) = $0.body {
+                return visit.healthHomeIsUpcoming(at: now)
+            }
+            return false
+        }
+        let upcomingIDs = Set(upcoming.map(\.id))
+        let other = projection.visits.filter { !upcomingIDs.contains($0.id) }
+
+        Section {
+            addVisit
+        }
+        Section("Предстоящие") {
+            if upcoming.isEmpty {
+                Text("Нет запланированных визитов.")
+                    .foregroundStyle(.secondary)
+            }
+            visitLinks(upcoming, projection: projection, now: now)
+        }
+        if !other.isEmpty {
+            Section("Остальные визиты") {
+                visitLinks(Array(other.reversed()), projection: projection, now: now)
+            }
+        }
+    }
+
+    private var addVisit: some View {
+        Button {
+            editor = .visit
+        } label: {
+            Label("Запланировать визит", systemImage: "calendar.badge.plus")
+        }
+    }
+
+    private func visitLinks(_ records: [HealthRecord], projection: HealthProjection, now: Date) -> some View {
+        ForEach(records) { record in
+            if case let .visit(visit) = record.body {
+                NavigationLink(value: HealthRoute.visit(record.id)) {
+                    HealthHomeRow(title: visit.title,
+                                  detail: visitSummary(
+                                      visit,
+                                      conflict: projection.conflicts.contains(record.id),
+                                      now: now
+                                  ),
+                                  symbol: "calendar")
+                }
+            }
+        }
+    }
+
+    private func visitSummary(_ visit: MedicalVisit, conflict: Bool, now: Date) -> String {
+        var parts = [healthHomeVisitDate(visit), visit.healthHomeStatus(at: now)]
+        if let clinic = visit.facility?.facility.name {
+            parts.append(clinic)
+        }
+        if conflict {
+            parts.append("Проверьте конфликт")
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    @ViewBuilder
+    private func category(_ kind: HealthKind, projection: HealthProjection) -> some View {
+        let items = projection.planItems.filter { $0.kind == kind }
+        let facts = projection.facts.filter {
+            if case let .fact(fact) = $0.body {
+                return fact.kind == kind
+            }
+            return false
+        }
+
+        Section {
+            Button {
+                editor = .fact(kind)
+            } label: {
+                Label(kind == .vaccine ? "Записать прививку" : "Отметить выполненное", systemImage: "plus")
+            }
+            Button {
+                editor = .plan(kind)
+            } label: {
+                Label("Добавить в план", systemImage: "calendar.badge.plus")
+            }
+        }
+        Section("Выполнено") {
+            if facts.isEmpty {
+                Text("Пока нет записей.")
+                    .foregroundStyle(.secondary)
+            }
+            ForEach(facts) { record in
+                if case let .fact(fact) = record.body {
+                    NavigationLink(value: HealthRoute.fact(record.id)) {
+                        HealthHomeRow(title: fact.title, detail: fact.day.healthDate.map(healthHomeDayLabel),
+                                      symbol: kind.healthHomeSymbol)
+                    }
+                }
+            }
+        }
+        Section("План и рекомендации") {
+            if items.isEmpty {
+                Text("Пока нет пунктов плана.")
+                    .foregroundStyle(.secondary)
+            }
+            ForEach(items) { item in
+                HealthChecklistPlanLink(item: item, completed: projection.completedKeys.contains(item.key))
+            }
+        }
+    }
+}
+
+struct HealthHomeRow: View {
+    let title: String
+    let detail: String?
+    let symbol: String
+    var prominentDetail = false
+
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    var body: some View {
+        HStack(alignment: .top, spacing: AppDesign.Spacing.row) {
+            if !dynamicTypeSize.isAccessibilitySize {
+                Image(systemName: symbol)
+                    .foregroundStyle(AppDesign.Palette.accent)
+                    .accessibilityHidden(true)
+            }
+            VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
+                Text(title)
+                    .font(AppDesign.Typography.itemTitle)
+                if let detail {
+                    Text(detail)
+                        .font(AppDesign.Typography.detail)
+                        .foregroundStyle(prominentDetail ? .primary : .secondary)
+                }
+            }
+        }
+        .frame(minHeight: AppDesign.Metrics.minimumTouch, alignment: .leading)
+    }
+}
+
+func healthHomeDayLabel(_ date: Date) -> String {
+    date.formatted(Date.FormatStyle(date: .abbreviated, time: .omitted, locale: Locale(identifier: "ru_RU"),
+                                    timeZone: CivilDay.healthCalendar.timeZone))
+}
+
+func healthHomeVisitDate(_ visit: MedicalVisit) -> String {
+    visit.start.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened, locale: Locale(identifier: "ru_RU"),
+                                           timeZone: TimeZone(identifier: visit.timeZoneID) ?? .current))
+}
+
+extension HealthKind {
+    var healthHomeSymbol: String {
+        switch self {
+        case .vaccine: "syringe"
+        case .doctor: "stethoscope"
+        case .exam: "list.clipboard"
+        }
+    }
+}
+
+private extension MedicalVisit {
+    func healthHomeIsUpcoming(at now: Date) -> Bool {
+        status.hasScheduledTime && end > now
+    }
+
+    func healthHomeStatus(at now: Date) -> String {
+        if status.hasScheduledTime, end <= now {
+            return "Ждёт итога"
+        }
+
+        return switch status {
+        case .planned: "Запланирован"
+        case .awaiting: "Ждёт итога"
+        case .completed: "Завершён"
+        case .partial: "Частично выполнен"
+        case .cancelled: "Отменён"
+        case .rescheduled: "Перенесён"
+        case .needsPlanning: "Нужно запланировать"
+        }
+    }
+}

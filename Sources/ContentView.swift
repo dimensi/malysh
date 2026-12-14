@@ -98,6 +98,12 @@ struct ContentView: View {
     @State private var inviteOnOpen = false
     @State private var todayObservationPath: [CareObservationRoute] = []
     @State private var childPath = NavigationPath()
+    @AppStorage("health.separateTab") private var healthSeparateTab = false
+    @AppStorage("health.showToday") private var healthShowToday = true
+    @State private var healthTabVisible = false
+    @State private var healthPath = NavigationPath()
+    @State private var profileHealthParentPath: NavigationPath?
+    @State private var healthDraftPresented = false
     @State private var editingMeasurement: MeasurementPresentation?
     @State private var showPhotos = false
     @State private var photoPresentationBusy = false
@@ -137,8 +143,12 @@ struct ContentView: View {
                     editingMeasurement: $editingMeasurement,
                     photoAddPresentationBusy: $profilePhotoAddBusy,
                     albumPresentationBusy: $albumPresentationBusy,
-                    onAlbumDismiss: resumeWidgetRouteAfterSheet
+                    onAlbumDismiss: resumeWidgetRouteAfterSheet,
+                    showsHealth: !healthTabVisible,
+                    openHealth: { openHealth(nil) }
                 )
+                .navigationDestination(for: HealthProfileDestination.self) { _ in healthHome }
+                .navigationDestination(for: HealthRoute.self, destination: healthDestination)
             }
             .tabItem {
                 Label {
@@ -147,7 +157,20 @@ struct ContentView: View {
                     Image("BabyBear").renderingMode(.template)
                 }
             }.tag(3)
+            if healthTabVisible {
+                NavigationStack(path: $healthPath) {
+                    healthHome
+                        .navigationDestination(for: HealthRoute.self, destination: healthDestination)
+                }
+                .tabItem {
+                    Label("Здоровье", systemImage: "cross.case")
+                        .accessibilityIdentifier("health.tab")
+                }
+                .tag(4)
+            }
         }
+        .environment(\.healthDraftPresented, $healthDraftPresented)
+        .environment(\.healthVisitMeasurement, $editingMeasurement)
         .tint(AppDesign.Palette.accent)
         .safeAreaInset(edge: .top, spacing: 0) {
             if store.invitation != nil {
@@ -238,6 +261,9 @@ struct ContentView: View {
             todayEventID = nil
             todayObservationPath.removeAll()
             childPath = NavigationPath()
+            profileHealthParentPath = nil
+            healthPath = NavigationPath()
+            healthDraftPresented = false
             editing = nil
             editingMeasurement = nil
             showPhotos = false
@@ -261,6 +287,18 @@ struct ContentView: View {
             activityRouteTask = nil
         }
         .onChange(of: widgetRouteInbox.pending) { receiveWidgetRoute() }
+        .onChange(of: healthSeparateTab, initial: true) { updateHealthTab() }
+        .onChange(of: childPath.count) {
+            if let parent = profileHealthParentPath, childPath.count <= parent.count {
+                profileHealthParentPath = nil
+            }
+        }
+        .onChange(of: healthDraftPresented) {
+            updateHealthTab()
+            openPendingHealthLink()
+        }
+        .onChange(of: widgetRouteInbox.pendingHealth, initial: true) { openPendingHealthLink() }
+        .onChange(of: canHandleHealthLink) { openPendingHealthLink() }
         .alert(
             "Не удалось выполнить действие",
             isPresented: Binding(get: { store.errorMessage != nil }, set: {
@@ -327,119 +365,122 @@ struct ContentView: View {
 
     private func todayActions(isExpanded: Bool) -> some View {
         ScrollViewReader { scrollProxy in
-            ScrollView {
-                VStack(alignment: .leading, spacing: AppDesign.Spacing.section) {
-                    todayHeader
-                        .revealEffect(hasRevealedToday)
-                    if let suggestionID = store.inviteSuggestionID, suggestionID == store.selectedID {
-                        inviteSuggestion
-                            .revealEffect(hasRevealedToday, delay: 0.04)
-                    }
-                    todayStatus
+            HealthTodayProjectionView(store: store.health, baby: healthShowToday ? store.baby : nil) { health in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: AppDesign.Spacing.section) {
+                        todayHeader
+                            .revealEffect(hasRevealedToday)
+                        if let suggestionID = store.inviteSuggestionID, suggestionID == store.selectedID {
+                            inviteSuggestion
+                                .revealEffect(hasRevealedToday, delay: 0.04)
+                        }
+                        todayStatus
 
-                    LazyVGrid(columns: dynamicTypeSize.isAccessibilitySize || !actionGridFitsTwoColumns
-                        ? [GridItem(.flexible())]
-                        : [GridItem(.flexible()), GridItem(.flexible())], spacing: AppDesign.Spacing.row)
-                    {
-                        ActionTile(
-                            title: "Кормление",
-                            subtitle: hasActiveBreastTimer ? "Таймер уже идёт" : "Грудь или бутылочка",
-                            symbol: "heart.fill",
-                            color: AppDesign.Palette.feeding,
-                            id: "action.feed"
-                        ) {
-                            clearStoolConfirmation()
-                            showFeed = true
-                        }
-                        .id("widget.breast")
-                        .onScrollVisibilityChange(threshold: 0.8) { updateWidgetActionVisibility(
-                            "breast",
-                            visible: $0
-                        ) }
-                        .revealEffect(hasRevealedToday, delay: 0.16)
-                        .confirmationDialog("Кормление", isPresented: $showFeed, titleVisibility: .visible) {
-                            feedingOptions(from: .tile)
-                        }
-                        .disabled(hasActiveBreastTimer)
-                        ActionTile(
-                            title: "Подгузник",
-                            subtitle: "Записать смену",
-                            symbol: "drop.fill",
-                            color: AppDesign.Palette.diaper,
-                            id: "action.diaper"
-                        ) {
-                            clearStoolConfirmation()
-                            showDiaper = true
-                        }
-                        .id("widget.diaper")
-                        .onScrollVisibilityChange(threshold: 0.8) { updateWidgetActionVisibility(
-                            "diaper",
-                            visible: $0
-                        ) }
-                        .revealEffect(hasRevealedToday, delay: 0.20)
-                        .confirmationDialog("Подгузник", isPresented: $showDiaper, titleVisibility: .visible) {
-                            ForEach(DiaperType.allCases, id: \.self) { type in
-                                Button(type.label) {
-                                    if let event = store.diaper(type) {
-                                        showSavedConfirmation(for: event, offersStoolDetails: type != .wet)
+                        LazyVGrid(columns: dynamicTypeSize.isAccessibilitySize || !actionGridFitsTwoColumns
+                            ? [GridItem(.flexible())]
+                            : [GridItem(.flexible()), GridItem(.flexible())], spacing: AppDesign.Spacing.row)
+                        {
+                            ActionTile(
+                                title: "Кормление",
+                                subtitle: hasActiveBreastTimer ? "Таймер уже идёт" : "Грудь или бутылочка",
+                                symbol: "heart.fill",
+                                color: AppDesign.Palette.feeding,
+                                id: "action.feed"
+                            ) {
+                                clearStoolConfirmation()
+                                showFeed = true
+                            }
+                            .id("widget.breast")
+                            .onScrollVisibilityChange(threshold: 0.8) { updateWidgetActionVisibility(
+                                "breast",
+                                visible: $0
+                            ) }
+                            .revealEffect(hasRevealedToday, delay: 0.16)
+                            .confirmationDialog("Кормление", isPresented: $showFeed, titleVisibility: .visible) {
+                                feedingOptions(from: .tile)
+                            }
+                            .disabled(hasActiveBreastTimer)
+                            ActionTile(
+                                title: "Подгузник",
+                                subtitle: "Записать смену",
+                                symbol: "drop.fill",
+                                color: AppDesign.Palette.diaper,
+                                id: "action.diaper"
+                            ) {
+                                clearStoolConfirmation()
+                                showDiaper = true
+                            }
+                            .id("widget.diaper")
+                            .onScrollVisibilityChange(threshold: 0.8) { updateWidgetActionVisibility(
+                                "diaper",
+                                visible: $0
+                            ) }
+                            .revealEffect(hasRevealedToday, delay: 0.20)
+                            .confirmationDialog("Подгузник", isPresented: $showDiaper, titleVisibility: .visible) {
+                                ForEach(DiaperType.allCases, id: \.self) { type in
+                                    Button(type.label) {
+                                        if let event = store.diaper(type) {
+                                            showSavedConfirmation(for: event, offersStoolDetails: type != .wet)
+                                        }
                                     }
+                                    .accessibilityIdentifier("diaper.\(type.rawValue)")
                                 }
-                                .accessibilityIdentifier("diaper.\(type.rawValue)")
+                                Button("Указать подробности") { addManual(.diaper, diaperType: .dirty) }
+                                    .accessibilityIdentifier("diaper.details")
                             }
-                            Button("Указать подробности") { addManual(.diaper, diaperType: .dirty) }
-                                .accessibilityIdentifier("diaper.details")
-                        }
-                        .tint(AppDesign.Palette.primaryText)
-                        ActionTile(
-                            title: "Сон",
-                            subtitle: hasActiveSleepTimer ? "Таймер уже идёт" : "Начать таймер",
-                            symbol: "moon.zzz.fill",
-                            color: AppDesign.Palette.sleep,
-                            id: "action.sleep"
-                        ) {
-                            clearStoolConfirmation()
-                            Task { await store.start(.sleep) }
-                        }
-                        .id("widget.sleep")
-                        .onScrollVisibilityChange(threshold: 0.8) { updateWidgetActionVisibility(
-                            "sleep",
-                            visible: $0
-                        ) }
-                        .revealEffect(hasRevealedToday, delay: 0.24)
-                        .confirmationDialog("Сон", isPresented: $showWidgetSleep, titleVisibility: .visible) {
-                            if !hasActiveSleepTimer {
-                                Button("Начать сон") { Task { await store.start(.sleep) } }
-                                    .accessibilityIdentifier("widget.sleep.start")
+                            .tint(AppDesign.Palette.primaryText)
+                            ActionTile(
+                                title: "Сон",
+                                subtitle: hasActiveSleepTimer ? "Таймер уже идёт" : "Начать таймер",
+                                symbol: "moon.zzz.fill",
+                                color: AppDesign.Palette.sleep,
+                                id: "action.sleep"
+                            ) {
+                                clearStoolConfirmation()
+                                Task { await store.start(.sleep) }
                             }
-                            Button("Отмена", role: .cancel) {}
+                            .id("widget.sleep")
+                            .onScrollVisibilityChange(threshold: 0.8) { updateWidgetActionVisibility(
+                                "sleep",
+                                visible: $0
+                            ) }
+                            .revealEffect(hasRevealedToday, delay: 0.24)
+                            .confirmationDialog("Сон", isPresented: $showWidgetSleep, titleVisibility: .visible) {
+                                if !hasActiveSleepTimer {
+                                    Button("Начать сон") { Task { await store.start(.sleep) } }
+                                        .accessibilityIdentifier("widget.sleep.start")
+                                }
+                                Button("Отмена", role: .cancel) {}
+                            }
+                            .disabled(hasActiveSleepTimer)
+                            ActionTile(
+                                title: "Сводка",
+                                subtitle: "Как прошёл день",
+                                symbol: "chart.bar.fill",
+                                color: AppDesign.Palette.cardBackground,
+                                id: "action.summary"
+                            ) { tab = 2 }
+                                .revealEffect(hasRevealedToday, delay: 0.28)
                         }
-                        .disabled(hasActiveSleepTimer)
-                        ActionTile(
-                            title: "Сводка",
-                            subtitle: "Как прошёл день",
-                            symbol: "chart.bar.fill",
-                            color: AppDesign.Palette.cardBackground,
-                            id: "action.summary"
-                        ) { tab = 2 }
-                            .revealEffect(hasRevealedToday, delay: 0.28)
+                        healthTodayCard(health?.today)
+                        if let observation = store.careObservationSnapshot.active.first {
+                            CareObservationHomeCard(observation: observation)
+                                .revealEffect(hasRevealedToday, delay: 0.32)
+                        }
+                        if !isExpanded {
+                            TodayRecentEvents(store: store, openHistory: { tab = 1 }, openEvent: edit)
+                                .revealEffect(hasRevealedToday, delay: 0.34)
+                        }
                     }
-                    if let observation = store.careObservationSnapshot.active.first {
-                        CareObservationHomeCard(observation: observation)
-                            .revealEffect(hasRevealedToday, delay: 0.32)
+                    .task { await revealTodayIfNeeded() }
+                    .animation(activeAnimation, value: activeIDs)
+                    .onGeometryChange(for: Bool.self) { geometry in
+                        geometry.size.width >= 2 * 140 + AppDesign.Spacing.row
+                    } action: { fits in
+                        actionGridFitsTwoColumns = fits
                     }
-                    if !isExpanded {
-                        TodayRecentEvents(store: store, openHistory: { tab = 1 }, openEvent: edit)
-                            .revealEffect(hasRevealedToday, delay: 0.34)
-                    }
+                    .padding(AppDesign.Spacing.contentInset)
                 }
-                .task { await revealTodayIfNeeded() }
-                .animation(activeAnimation, value: activeIDs)
-                .onGeometryChange(for: Bool.self) { geometry in
-                    geometry.size.width >= 2 * 140 + AppDesign.Spacing.row
-                } action: { fits in
-                    actionGridFitsTwoColumns = fits
-                }
-                .padding(AppDesign.Spacing.contentInset)
             }
             .background(AppDesign.Palette.groupedBackground)
             .onAppear {
@@ -1022,8 +1063,104 @@ struct ContentView: View {
     }
 
     private func openChildProfile() {
+        if healthDraftPresented, profileHealthParentPath != nil {
+            tab = 3
+            return
+        }
         childPath = NavigationPath()
+        profileHealthParentPath = nil
         tab = 3
+    }
+
+    @ViewBuilder private var healthHome: some View {
+        if let baby = store.baby {
+            HealthHomeView(store: store.health, baby: baby)
+                .id(baby.id)
+        }
+    }
+
+    @ViewBuilder private func healthTodayCard(_ attention: HealthProjection.Attention?) -> some View {
+        if let attention {
+            HealthTodayContextCard(attention: attention, open: openHealth)
+        }
+    }
+
+    @ViewBuilder private func healthDestination(_ route: HealthRoute) -> some View {
+        if let baby = store.baby, store.health.babyID == baby.id {
+            HealthDestinationView(store: store.health, baby: baby, route: route)
+                .id(baby.id)
+        }
+    }
+
+    private func updateHealthTab() {
+        guard !healthDraftPresented, healthTabVisible != healthSeparateTab else { return }
+
+        if let parent = profileHealthParentPath {
+            childPath = parent
+            profileHealthParentPath = nil
+        }
+        healthPath = NavigationPath()
+        if tab == 4 {
+            tab = 3
+        }
+        healthTabVisible = healthSeparateTab
+    }
+
+    private func openHealth(_ route: HealthRoute?) {
+        guard store.baby != nil else { return }
+        if healthDraftPresented {
+            tab = healthTabVisible ? 4 : 3
+            return
+        }
+
+        if healthTabVisible {
+            var path = NavigationPath()
+            if let route {
+                path.append(route)
+            }
+            if healthPath != path {
+                healthPath = path
+            }
+            tab = 4
+        } else {
+            let parent = profileHealthParentPath ?? childPath
+            var path = parent
+            path.append(HealthProfileDestination.home)
+            if let route {
+                path.append(route)
+            }
+            profileHealthParentPath = parent
+            if childPath != path {
+                childPath = path
+            }
+            tab = 3
+        }
+    }
+
+    private var canHandleHealthLink: Bool {
+        guard store.ready, !healthDraftPresented, editing == nil, editingMeasurement == nil,
+              !showSettings, !showPhotos, !photoPresentationBusy, !profilePhotoAddBusy,
+              !albumPresentationBusy, !showFeed, !showReminderFeed, !showDiaper,
+              !showWidgetSleep, !widgetRouteAwaitsSheetDismissal else { return false }
+        guard let link = widgetRouteInbox.pendingHealth, link.babyID == store.baby?.id else { return true }
+        guard !store.healthAccessPending else { return false }
+        guard store.health.babyID == link.babyID, link.route != nil else { return true }
+
+        return store.health.isReady || store.health.error != nil
+    }
+
+    private func openPendingHealthLink() {
+        guard let link = widgetRouteInbox.pendingHealth, canHandleHealthLink else { return }
+        widgetRouteInbox.clearHealth()
+        guard link.babyID == store.baby?.id,
+              link.babyID == store.health.babyID,
+              link.route == nil || (store.health.isReady && link.containsTarget(in: store.health.records))
+        else {
+            store.errorMessage = "Эта запись о здоровье недоступна в текущем дневнике."
+            return
+        }
+
+        openHealth(link.route)
     }
 
     private func receiveWidgetRoute() {
