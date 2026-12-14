@@ -137,15 +137,14 @@ struct ContentView: View {
             .tabItem { Label("История", systemImage: "clock.fill") }.tag(1)
             NavigationStack { AdaptiveStatisticsView(store: store, edit: edit) }
                 .tabItem { Label("Статистика", systemImage: "chart.bar.fill") }.tag(2)
-            NavigationStack(path: $childPath) {
+            NavigationStack(path: childNavigationPath) {
                 ChildProfileView(
                     store: store,
                     editingMeasurement: $editingMeasurement,
                     photoAddPresentationBusy: $profilePhotoAddBusy,
                     albumPresentationBusy: $albumPresentationBusy,
                     onAlbumDismiss: resumeWidgetRouteAfterSheet,
-                    showsHealth: !healthTabVisible,
-                    openHealth: { openHealth(nil) }
+                    showsHealth: !healthTabVisible
                 )
                 .navigationDestination(for: HealthProfileDestination.self) { _ in healthHome }
                 .navigationDestination(for: HealthRoute.self, destination: healthDestination)
@@ -288,11 +287,6 @@ struct ContentView: View {
         }
         .onChange(of: widgetRouteInbox.pending) { receiveWidgetRoute() }
         .onChange(of: healthSeparateTab, initial: true) { updateHealthTab() }
-        .onChange(of: childPath.count) {
-            if let parent = profileHealthParentPath, childPath.count <= parent.count {
-                profileHealthParentPath = nil
-            }
-        }
         .onChange(of: healthDraftPresented) {
             updateHealthTab()
             openPendingHealthLink()
@@ -1060,6 +1054,24 @@ struct ContentView: View {
         Button("Позже") { store.dismissInviteSuggestion() }
             .frame(minHeight: AppDesign.Metrics.minimumTouch)
             .accessibilityIdentifier("onboarding.invite.later")
+    }
+
+    private var childNavigationPath: Binding<NavigationPath> {
+        Binding(get: { childPath }, set: { path, transaction in
+            if let parent = profileHealthParentPath {
+                if path.count <= parent.count {
+                    profileHealthParentPath = nil
+                }
+            } else if path.count == childPath.count + 1 {
+                var healthPath = childPath
+                healthPath.append(HealthProfileDestination.home)
+                if path == healthPath {
+                    profileHealthParentPath = childPath
+                }
+            }
+
+            $childPath.transaction(transaction).wrappedValue = path
+        })
     }
 
     private func openChildProfile() {

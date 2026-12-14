@@ -16,7 +16,6 @@ struct ChildProfileView: View {
     @Binding var albumPresentationBusy: Bool
     let onAlbumDismiss: () -> Void
     let showsHealth: Bool
-    let openHealth: () -> Void
 
     var body: some View {
         overview
@@ -106,19 +105,19 @@ struct ChildProfileView: View {
                     VStack(alignment: .leading, spacing: AppDesign.Spacing.section) {
                         header(baby)
                         if showsHealth {
-                            Button(action: openHealth) {
-                                HStack {
-                                    Label("Здоровье", systemImage: "cross.case")
-                                    Spacer(minLength: 0)
-                                    Image(systemName: "chevron.right").font(.footnote).foregroundStyle(.secondary)
-                                        .accessibilityHidden(true)
-                                }
-                                .frame(minHeight: AppDesign.Metrics.minimumTouch)
-                                .contentShape(Rectangle())
+                            NavigationLink(value: HealthProfileDestination.home) {
+                                profileCardLabel(
+                                    "Здоровье",
+                                    subtitle: "Прививки, осмотры и визиты",
+                                    symbol: "cross.case",
+                                    showsChevron: false
+                                )
                             }
+                            .buttonStyle(.plain)
                             .accessibilityIdentifier("health.profile")
+                        } else {
+                            Divider()
                         }
-                        Divider()
                         // Change the arrangement without remounting the photo import button.
                         layout {
                             VStack(alignment: .leading, spacing: AppDesign.Spacing.section) {
@@ -150,28 +149,43 @@ struct ChildProfileView: View {
 
     private func reportLink(babyID: UUID) -> some View {
         NavigationLink(value: Destination.report(babyID, generation: store.persistence.generation)) {
-            HStack(spacing: AppDesign.Spacing.row) {
-                Image(systemName: "doc.text")
-                    .foregroundStyle(.secondary)
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
-                    Text("Отчёт для педиатра").font(AppDesign.Typography.itemTitle)
-                    Text("Кормления, подгузники, сон и измерения в PDF")
-                        .font(AppDesign.Typography.detail)
-                        .foregroundStyle(.secondary)
-                }
-                Spacer(minLength: 0)
-                Image(systemName: "chevron.right").font(.footnote).foregroundStyle(.secondary)
-                    .accessibilityHidden(true)
-            }
-            .frame(minHeight: AppDesign.Metrics.minimumTouch)
-            .foregroundStyle(AppDesign.Palette.primaryText)
-            .diaryCard(color: AppDesign.Palette.cardBackground, inset: AppDesign.Spacing.row)
-            .contentShape(RoundedRectangle(cornerRadius: AppDesign.Radius.card))
+            profileCardLabel(
+                "Отчёт для педиатра",
+                subtitle: "Кормления, подгузники, сон и измерения в PDF",
+                symbol: "doc.text"
+            )
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("child.profile.report")
         .disabled(store.cloudSwitchInProgress || store.diaryRemovalInProgress)
+    }
+
+    private func profileCardLabel(
+        _ title: LocalizedStringKey,
+        subtitle: LocalizedStringKey,
+        symbol: String,
+        showsChevron: Bool = true
+    ) -> some View {
+        HStack(spacing: AppDesign.Spacing.row) {
+            Image(systemName: symbol)
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
+                Text(title).font(AppDesign.Typography.itemTitle)
+                Text(subtitle)
+                    .font(AppDesign.Typography.detail)
+                    .foregroundStyle(.secondary)
+            }
+            if showsChevron {
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right").font(.footnote).foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+            }
+        }
+        .frame(minHeight: AppDesign.Metrics.minimumTouch)
+        .foregroundStyle(AppDesign.Palette.primaryText)
+        .diaryCard(color: AppDesign.Palette.cardBackground, inset: AppDesign.Spacing.row)
+        .contentShape(RoundedRectangle(cornerRadius: AppDesign.Radius.card))
     }
 
     @ViewBuilder
@@ -182,24 +196,7 @@ struct ChildProfileView: View {
                     .font(.title3.bold())
                     .accessibilityAddTraits(.isHeader)
                 NavigationLink(value: Destination.holdingGuide) {
-                    HStack(spacing: AppDesign.Spacing.row) {
-                        Image(systemName: "book.closed")
-                            .foregroundStyle(.secondary)
-                            .accessibilityHidden(true)
-                        VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
-                            Text("Как держать малыша").font(AppDesign.Typography.itemTitle)
-                            Text("Позы ношения на руках")
-                                .font(AppDesign.Typography.detail)
-                                .foregroundStyle(.secondary)
-                        }
-                        Spacer(minLength: 0)
-                        Image(systemName: "chevron.right").font(.footnote).foregroundStyle(.secondary)
-                            .accessibilityHidden(true)
-                    }
-                    .frame(minHeight: AppDesign.Metrics.minimumTouch)
-                    .foregroundStyle(AppDesign.Palette.primaryText)
-                    .diaryCard(color: AppDesign.Palette.cardBackground, inset: AppDesign.Spacing.row)
-                    .contentShape(RoundedRectangle(cornerRadius: AppDesign.Radius.card))
+                    profileCardLabel("Как держать малыша", subtitle: "Позы ношения на руках", symbol: "book.closed")
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("child.profile.holdingGuide")
