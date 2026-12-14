@@ -72,7 +72,7 @@ final class WatchPhoneSync {
             }
             let events = freshEvents ?? store.projectedEvents(babyID: baby.id)
             var diary = WatchDiary(id: baby.id, name: baby.name, canWrite: canWrite, events: events,
-                                   supportsStoolDetails: true)
+                                   supportsStoolDetails: true, birthDay: baby.watchBirthDay)
             let completedFeed = diary.latestCompletedFeeding(at: now)
             if store.feedingReminders.showsInterval {
                 diary.feedingInterval = .init(
@@ -351,4 +351,13 @@ final class WatchPhoneSync {
     }
 
     private enum Retry: Error { case storeUnavailable, clockSkew }
+}
+
+private extension Baby {
+    var watchBirthDay: CivilDay? {
+        guard birthDateConfirmed else { return nil }
+        let timeZone = birthTimeZoneIdentifier.flatMap(TimeZone.init(identifier:)) ?? .current
+
+        return birthDay ?? CivilDay(date: birthDate, timeZone: timeZone)
+    }
 }

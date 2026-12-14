@@ -233,34 +233,27 @@ struct DiaryWidgetView: View {
     }
 
     private var lockAgeMetric: LockMetric {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = .current
+        let calendar = WidgetCalendarAge.localCalendar
         guard let birth = entry.snapshot?.birthDay?.date(calendar: calendar) ?? summary?.birthDate else {
             return LockMetric("—", "Нет даты рождения", spoken: "Возраст малыша. Укажите дату рождения")
         }
-        let today = calendar.startOfDay(for: entry.date)
-        let start = calendar.startOfDay(for: birth)
-        guard start <= today else {
+        guard let age = WidgetCalendarAge(birth: birth, at: entry.date, calendar: calendar) else {
             return LockMetric("—", "Дата рождения в будущем", spoken: "Возраст малыша. Дата рождения в будущем")
         }
-        let days = calendar.dateComponents([.day], from: start, to: today).day ?? 0
-        let parts = calendar.dateComponents([.year, .month, .day], from: start, to: today)
-        let years = parts.year ?? 0
-        let months = parts.month ?? 0
-        let remainingDays = parts.day ?? 0
-        let dayText = "\(days) \(plural(days, "день", "дня", "дней"))"
-        let week = "\(days / 7 + 1)-я неделя жизни"
+        let (days, years, months, remainingDays) = (age.days, age.years, age.months, age.remainingDays)
+        let dayText = age.dayText
+        let week = age.weekText
         guard years > 0 || months > 0 else {
             return LockMetric(dayText, week, compact: "\(days) дн", number: "\(days)",
                               spoken: "Возраст малыша: \(dayText). \(week)")
         }
 
-        let monthText = "\(months) \(plural(months, "месяц", "месяца", "месяцев"))"
-        let value = years > 0 ? "\(years) \(plural(years, "год", "года", "лет"))" : monthText
+        let monthText = age.monthText
+        let value = years > 0 ? age.yearText : monthText
         let compact = years > 0 ? "\(years) г" : "\(months) мес"
         let remainder = years > 0
             ? (months > 0 ? monthText : nil)
-            : (remainingDays > 0 ? "\(remainingDays) \(plural(remainingDays, "день", "дня", "дней"))" : nil)
+            : (remainingDays > 0 ? WidgetCalendarAge.dayText(remainingDays) : nil)
         let compactRemainder = years > 0
             ? (months > 0 ? " \(months) мес" : "")
             : (remainingDays > 0 ? " \(remainingDays) дн" : "")

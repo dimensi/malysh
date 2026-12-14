@@ -1,0 +1,275 @@
+import Foundation
+import SwiftUI
+import WidgetKit
+
+struct WatchAgeWidget: Widget {
+    var body: some WidgetConfiguration {
+        StaticConfiguration(kind: "WatchAgeWidget", provider: WatchAgeTimeline()) { entry in
+            WatchAgeView(entry: entry)
+                .containerBackground(.fill.tertiary, for: .widget)
+        }
+        .configurationDisplayName("Возраст малыша")
+        .description("Календарный возраст малыша и сколько дней прошло с рождения.")
+        .supportedFamilies([.accessoryCircular, .accessoryCorner, .accessoryInline, .accessoryRectangular])
+    }
+}
+
+private struct WatchAgeEntry: TimelineEntry {
+    let date: Date
+    let diaryID: UUID?
+    let name: String?
+    let age: WidgetCalendarAge?
+    let unavailableMessage: String?
+
+    init(date: Date, diaryID: UUID?, name: String?, birth: Date?, calendar: Calendar) {
+        self.date = date
+        self.diaryID = diaryID
+        self.name = name
+        age = birth.flatMap { WidgetCalendarAge(birth: $0, at: date, calendar: calendar) }
+        unavailableMessage = if age != nil {
+            nil
+        } else if diaryID == nil {
+            "Откройте дневник"
+        } else if birth == nil {
+            "Нет даты рождения"
+        } else {
+            "Дата рождения в будущем"
+        }
+    }
+
+    static var preview: WatchAgeEntry {
+        let date = Date()
+        let calendar = WidgetCalendarAge.localCalendar
+        return WatchAgeEntry(date: date, diaryID: UUID(), name: "Малыш",
+                             birth: calendar.date(byAdding: DateComponents(month: -4, day: -12), to: date),
+                             calendar: calendar)
+    }
+}
+
+private struct WatchAgeTimeline: TimelineProvider {
+    func placeholder(in _: Context) -> WatchAgeEntry {
+        .preview
+    }
+
+    func getSnapshot(in context: Context, completion: @escaping (WatchAgeEntry) -> Void) {
+        guard !context.isPreview else {
+            completion(.preview)
+            return
+        }
+
+        let calendar = WidgetCalendarAge.localCalendar
+        completion(entry(at: .now, diary: localState()?.selectedDiary, calendar: calendar))
+    }
+
+    func getTimeline(in _: Context, completion: @escaping (Timeline<WatchAgeEntry>) -> Void) {
+        let now = Date()
+        let calendar = WidgetCalendarAge.localCalendar
+        guard let state = localState() else {
+            let retry = now.addingTimeInterval(30 * 60)
+            completion(Timeline(entries: [entry(at: now, diary: nil, calendar: calendar)], policy: .after(retry)))
+            return
+        }
+
+        let diary = state.selectedDiary
+        var dates = [now]
+        if diary?.birthDay != nil {
+            var date = now
+            for _ in 0 ..< 3 {
+                guard let midnight = calendar.dateInterval(of: .day, for: date)?.end else { break }
+                dates.append(midnight)
+                date = midnight
+            }
+        }
+
+        // Birth day comes from the cached profile, not the freshness of the care timers.
+        completion(Timeline(entries: dates.map { entry(at: $0, diary: diary, calendar: calendar) },
+                            policy: dates.count > 1 ? .atEnd : .never))
+    }
+
+    private func localState() -> WatchLocalState? {
+        WatchLocalState.fileURL.flatMap { try? WatchLocalState.read(from: $0) }
+    }
+
+    private func entry(at date: Date, diary: WatchDiary?, calendar: Calendar) -> WatchAgeEntry {
+        WatchAgeEntry(date: date, diaryID: diary?.id, name: diary?.name,
+                      birth: diary?.birthDay?.date(calendar: calendar), calendar: calendar)
+    }
+}
+
+private struct WatchAgeView: View {
+    private struct PrimaryAge {
+        let number: String
+        let unit: String?
+        let compactUnit: String
+    }
+
+    let entry: WatchAgeEntry
+
+    @Environment(\.widgetFamily) private var family
+    @Environment(\.redactionReasons) private var redactionReasons
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    private let title = "Возраст малыша"
+    private let symbol = "calendar"
+
+    var body: some View {
+        Group {
+            switch family {
+            case .accessoryCircular:
+                ZStack {
+                    AccessoryWidgetBackground()
+                    ViewThatFits {
+                        VStack(spacing: 0) {
+                            Text(primary.number)
+                                .font(.title2.bold())
+                            if let unit = primary.unit {
+                                Text(unit)
+                                    .font(.caption2.weight(.semibold))
+                            }
+                        }
+                        .fixedSize()
+                        compactPrimary
+                    }
+                    .monospacedDigit()
+                    .widgetAccentable()
+                }
+            case .accessoryCorner:
+                ViewThatFits {
+                    Text(primary.unit.map { "\(primary.number) \($0)" } ?? primary.number)
+                        .font(.caption2.bold())
+                        .fixedSize()
+                    compactPrimary
+                }
+                .monospacedDigit()
+                .widgetAccentable()
+                .widgetLabel(title)
+            case .accessoryInline:
+                if dynamicTypeSize.isAccessibilitySize {
+                    Text(shortAgeText)
+                } else {
+                    Label(ageText, systemImage: symbol)
+                }
+            default:
+                rectangular
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .lineLimit(1)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(redactionReasons.contains(.privacy) ? title : accessibilityText))
+        .privacySensitive()
+        .widgetURL(WidgetRoute(.today, babyID: entry.diaryID).url)
+    }
+
+    @ViewBuilder private var rectangular: some View {
+        if dynamicTypeSize.isAccessibilitySize {
+            shortRectangularAge
+        } else {
+            ViewThatFits(in: .vertical) {
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(entry.name ?? title)
+                        .font(.caption.weight(.semibold))
+                    Text(ageText)
+                        .font(.headline)
+                        .monospacedDigit()
+                        .widgetAccentable()
+                    if let age = entry.age {
+                        Text(detail(for: age))
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                if let age = entry.age {
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text(ageText)
+                            .font(.headline)
+                            .monospacedDigit()
+                            .widgetAccentable()
+                        HStack(spacing: 0) {
+                            if let name = entry.name {
+                                Text(name)
+                                    .truncationMode(.tail)
+                                Text(" · ")
+                            }
+                            Text("Всего \(age.dayText)")
+                                .layoutPriority(1)
+                        }
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
+                }
+                shortRectangularAge
+            }
+        }
+    }
+
+    private var shortRectangularAge: some View {
+        Text(shortAgeText)
+            .font(.headline)
+            .monospacedDigit()
+            .widgetAccentable()
+    }
+
+    private var compactPrimary: some View {
+        Text(primary.number + primary.compactUnit)
+            .font(.caption2.bold())
+    }
+
+    private var primary: PrimaryAge {
+        guard let age = entry.age else { return PrimaryAge(number: "—", unit: nil, compactUnit: "") }
+        if age.years > 0 {
+            return PrimaryAge(number: "\(age.years)", unit: age.yearUnit, compactUnit: "г")
+        }
+        if age.months > 0 {
+            return PrimaryAge(number: "\(age.months)", unit: "мес", compactUnit: "м")
+        }
+        return PrimaryAge(number: "\(age.days)", unit: "дн", compactUnit: "д")
+    }
+
+    private var ageText: String {
+        guard let age = entry.age else { return entry.unavailableMessage ?? title }
+        return ageParts(age, compact: true)
+    }
+
+    private var shortAgeText: String {
+        guard let age = entry.age, age.years > 0 else { return ageText }
+        return age.months > 0 ? "\(age.years) г \(age.months) мес" : "\(age.years) г"
+    }
+
+    private func detail(for age: WidgetCalendarAge) -> String {
+        age.years > 0 || age.months > 0 ? "Всего \(age.dayText)" : age.weekText
+    }
+
+    private var accessibilityText: String {
+        let heading = entry.name.map { "\(title), \($0)" } ?? title
+        guard let age = entry.age else {
+            return entry.unavailableMessage.map { "\(heading). \($0)" } ?? heading
+        }
+        return "\(heading): \(ageParts(age, compact: false)). \(detail(for: age))"
+    }
+
+    private func ageParts(_ age: WidgetCalendarAge, compact: Bool) -> String {
+        guard age.years > 0 || age.months > 0 else {
+            return compact ? "\(age.days) дн" : age.dayText
+        }
+
+        var parts: [String] = []
+        if age.years > 0 {
+            parts.append(compact ? "\(age.years) г" : age.yearText)
+        }
+        if age.months > 0 {
+            parts.append(compact ? "\(age.months) мес" : age.monthText)
+        }
+        if age.remainingDays > 0 {
+            parts.append(compact ? "\(age.remainingDays) дн" : WidgetCalendarAge.dayText(age.remainingDays))
+        }
+        return parts.joined(separator: " ")
+    }
+}
+
+#Preview("Возраст · круг", as: .accessoryCircular) { WatchAgeWidget() } timeline: { WatchAgeEntry.preview }
+#Preview("Возраст · угол", as: .accessoryCorner) { WatchAgeWidget() } timeline: { WatchAgeEntry.preview }
+#Preview("Возраст · строка", as: .accessoryInline) { WatchAgeWidget() } timeline: { WatchAgeEntry.preview }
+#Preview("Возраст · карточка", as: .accessoryRectangular) { WatchAgeWidget() } timeline: { WatchAgeEntry.preview }

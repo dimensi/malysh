@@ -126,6 +126,59 @@ final class WatchSyncTests: XCTestCase {
 
     // SO/AW: a second durable operation updates the same diaper, even after it
     // leaves the latest slot; replay and conflicts must never write a second row.
+    func testWatchSnapshotUpdatesConfirmedBirthDayAfterProfileEdit() async throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let persistence = Persistence(directory: directory)
+        defer { closeStores(persistence) }
+        let store = AppStore(persistence: persistence)
+        await store.load(checkCloudAccount: false)
+        try store.createFirstDiary(name: "Малыш", birthDate: nil)
+        let babyID = try XCTUnwrap(store.selectedID)
+        let sync = WatchPhoneSync(store: store, directory: directory.appending(path: "receipts"))
+        let legacy = try JSONEncoder().encode(snapshot(1, babyID: babyID))
+        let legacyDiary = try XCTUnwrap(JSONDecoder().decode(WatchSnapshot.self, from: legacy).diaries.first)
+        XCTAssertNil(legacyDiary.birthDay)
+        XCTAssertNil(try sync.snapshot().diaries.first?.birthDay)
+
+        var legacyProfile = try XCTUnwrap(store.baby)
+        let bornAt = Date(timeIntervalSince1970: 1_700_000_000)
+        var birthCalendar = Calendar(identifier: .gregorian)
+        birthCalendar.timeZone = try XCTUnwrap(TimeZone(identifier: "Asia/Tokyo"))
+        legacyProfile.birthDate = bornAt
+        legacyProfile.birthDateConfirmed = true
+        legacyProfile.birthDay = nil
+        legacyProfile.birthTime = CivilTime(date: bornAt, calendar: birthCalendar)
+        legacyProfile.birthTimeZoneIdentifier = birthCalendar.timeZone.identifier
+        try persistence.saveBaby(legacyProfile)
+        try await store.refresh()
+        let beforeEdit = try sync.snapshot()
+        XCTAssertEqual(beforeEdit.diaries.first?.birthDay, CivilDay(date: bornAt, timeZone: birthCalendar.timeZone))
+        let wire = try XCTUnwrap(String(bytes: JSONEncoder().encode(beforeEdit), encoding: .utf8))
+        for key in ["birthDate", "birthTime", "birthTimeZoneIdentifier"] {
+            XCTAssertFalse(wire.contains("\"\(key)\""))
+        }
+
+        let correctedDate = bornAt.addingTimeInterval(2 * 86400)
+        let expectedBirthDay = CivilDay(date: correctedDate)
+        var publishedProfileEdit = false
+        store.watchSnapshotDidChange = { publishedProfileEdit = true }
+        try store.updateChildProfile(babyID: babyID, name: legacyProfile.name, birthDate: correctedDate,
+                                     birthDateConfirmed: true, replacing: legacyProfile)
+        store.watchSnapshotDidChange = nil
+        XCTAssertTrue(publishedProfileEdit)
+        let afterEdit = try sync.snapshot()
+        XCTAssertGreaterThan(afterEdit.revision, beforeEdit.revision)
+        XCTAssertEqual(afterEdit.diaries.first?.birthDay, expectedBirthDay)
+        XCTAssertEqual(try sync.snapshot().revision, afterEdit.revision)
+
+        let stateURL = directory.appending(path: "WatchDiary.json")
+        var state = WatchLocalState()
+        state.receive(afterEdit)
+        try state.write(to: stateURL)
+        XCTAssertEqual(try WatchLocalState.read(from: stateURL).selectedDiary?.birthDay, expectedBirthDay)
+    }
+
     func testOfflineStoolDetailsReplayForTheOriginalDiaper() async throws {
         let directory = try temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
