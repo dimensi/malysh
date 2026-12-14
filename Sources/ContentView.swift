@@ -718,9 +718,7 @@ struct ContentView: View {
     }
 
     private var currentCareSummary: some View {
-        let completedFeeds = store.events.filter { event in
-            event.kind == .bottle || (event.kind == .breast && event.end != nil)
-        }
+        let includesBreastfeeding = store.feedingReminders.includesBreastfeeding
         let wakeTimes = store.events.filter { $0.kind == .sleep }.compactMap(\.end)
         let active = store.active
         let sleep = active.filter { $0.kind == .sleep }
@@ -728,11 +726,8 @@ struct ContentView: View {
 
         return TimelineView(.everyMinute) { _ in
             let now = Date()
-            let latestFeed = completedFeeds.lazy.filter { $0.feedingReferenceDate <= now }.max {
-                let lhs = $0.feedingReferenceDate
-                let rhs = $1.feedingReferenceDate
-                return lhs == rhs ? $0.id.uuidString < $1.id.uuidString : lhs < rhs
-            }
+            let latestFeed = CareEvent.latestFeedingAnchor(in: store.events, at: now,
+                                                           includesBreastfeeding: includesBreastfeeding)
             let lastFeed = latestFeed?.feedingReferenceDate
             let wakeTime = wakeTimes.lazy.filter { $0 <= now }.max()
             let dueAt = breast.isEmpty
@@ -810,8 +805,13 @@ struct ContentView: View {
                     }
 
                     if !hasSleep, !hasFeeding {
-                        Label("Пока нет записей о сне и кормлении", systemImage: "heart.fill")
-                            .font(.headline)
+                        Label(
+                            includesBreastfeeding
+                                ? "Пока нет записей о сне и кормлении"
+                                : "Пока нет записей о сне и кормлении из бутылочки",
+                            systemImage: "heart.fill"
+                        )
+                        .font(.headline)
                     }
                 }
                 .background {

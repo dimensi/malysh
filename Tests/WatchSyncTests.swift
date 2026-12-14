@@ -284,7 +284,13 @@ final class WatchSyncTests: XCTestCase {
     func testPhoneRejectsLateTimerEditsAndValidatesBottleVolume() async throws {
         let directory = try temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
-        let store = AppStore(persistence: Persistence(directory: directory))
+        let suite = "feeding-reminder-watch-tests." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let reminders = FeedingReminderService(defaults: defaults, scheduler: IsolatedFeedingReminderScheduler(
+            authorization: .unavailable, liveActivitiesEnabled: false
+        ))
+        let store = AppStore(persistence: Persistence(directory: directory), feedingReminders: reminders)
         defer { closeStores(store.persistence) }
         await store.load(checkCloudAccount: false)
         try store.createFirstDiary(name: "Малыш", birthDate: nil)
@@ -344,6 +350,14 @@ final class WatchSyncTests: XCTestCase {
         XCTAssertFalse(wire.contains("Private"))
         XCTAssertFalse(wire.contains("\"stoolDetails\""))
 
+        // AW: the compact snapshot keeps nursing for history/totals but has no interval anchor without a bottle.
+        store.feedingReminders.setIncludesBreastfeeding(false)
+        let withoutBottle = try XCTUnwrap(sync.snapshot().diaries.first)
+        XCTAssertFalse(withoutBottle.includesBreastfeeding)
+        XCTAssertEqual(withoutBottle.latestFeeding?.id, breast.id)
+        XCTAssertNil(withoutBottle.latestCompletedFeeding)
+        XCTAssertNil(withoutBottle.nextFeedingAt)
+
         var local = WatchLocalState()
         local.receive(snapshot)
         let bottle = WatchOperation(babyID: baby.id, action: .bottle(.expressed, 80))
@@ -364,6 +378,25 @@ final class WatchSyncTests: XCTestCase {
         let saved = try XCTUnwrap(store.events.first { $0.id == bottle.id })
         XCTAssertEqual(saved.bottleType, .expressed)
         XCTAssertEqual(saved.volumeML, 80)
+
+        let bottleOnlySnapshot = try JSONDecoder().decode(
+            WatchSnapshot.self,
+            from: JSONEncoder().encode(accepted.snapshot)
+        )
+        var bottleOnly = WatchLocalState()
+        bottleOnly.receive(bottleOnlySnapshot)
+        let due = bottle.date.addingTimeInterval(180 * 60)
+        XCTAssertEqual(bottleOnly.selectedDiary?.nextFeedingAt, due)
+        let offlineBreast = WatchOperation(babyID: baby.id, action: .startBreast(.left))
+        try bottleOnly.enqueue(offlineBreast)
+        let offlineTimer = try XCTUnwrap(bottleOnly.selectedDiary?.active(.breast))
+        XCTAssertEqual(bottleOnly.selectedDiary?.nextFeedingAt, due)
+        let offlineFinish = WatchOperation(babyID: baby.id, eventID: offlineBreast.id,
+                                           action: .finish(expected: WatchTimerVersion(offlineTimer)))
+        try bottleOnly.enqueue(offlineFinish)
+        XCTAssertEqual(bottleOnly.selectedDiary?.latestFeeding?.id, offlineBreast.id)
+        XCTAssertEqual(bottleOnly.selectedDiary?.latestCompletedFeeding?.id, bottle.id)
+        XCTAssertEqual(bottleOnly.selectedDiary?.nextFeedingAt, due)
     }
 
     // PR: a partner timer known only from a card or alert marker rejects the same-kind start.

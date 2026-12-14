@@ -571,20 +571,24 @@ final class MalyshUITests: XCTestCase {
         let app = launch(appearance: fixture)
         tap(app, id: "settings.open")
 
+        // FR: bottle-only elapsed time can be selected with the interval and notifications off.
+        let countsBreastfeeding = app.switches["feeding-reminder.includes-breastfeeding"]
+        revealReminderRow(countsBreastfeeding, in: app)
+        XCTAssertEqual(countsBreastfeeding.value as? String, "1")
+        tapReminderToggle(countsBreastfeeding)
+        XCTAssertEqual(countsBreastfeeding.value as? String, "0")
+        capture(app, name: "Интервал от бутылочки — светлая тема")
+
         // FR: a separately enabled interval can be edited and survives relaunch without enabling notifications.
         let showsInterval = app.switches["feeding-reminder.shows-interval"]
         revealReminderRow(showsInterval, in: app)
         XCTAssertTrue(showsInterval.waitUntilExists(timeout: 5))
         XCTAssertEqual(showsInterval.value as? String, "0")
-        let control = showsInterval.switches.firstMatch
-        if control.exists {
-            control.tap()
-        } else {
-            showsInterval.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
-        }
+        tapReminderToggle(showsInterval)
         XCTAssertEqual(showsInterval.value as? String, "1")
 
         let interval = app.descendants(matching: .any).matching(identifier: "feeding-reminder.interval").firstMatch
+        revealReminderRow(interval, in: app)
         XCTAssertTrue(interval.waitUntilExists(timeout: 5))
         interval.tap()
         let custom = app.buttons["Свой интервал"].firstMatch
@@ -593,7 +597,9 @@ final class MalyshUITests: XCTestCase {
         // FR: Wheel changes stay a draft until Done and reopen at the saved duration.
         let hours = app.pickerWheels["Часы"]
         let minutes = app.pickerWheels["Минуты"]
-        revealReminderRow(minutes, in: app)
+        let done = app.buttons["feeding-reminder.apply-interval"]
+        revealReminderRow(done, in: app)
+        XCTAssertTrue(done.isHittable)
         XCTAssertTrue(hours.waitUntilExists(timeout: 5))
         XCTAssertTrue(minutes.waitUntilExists(timeout: 5))
         XCTAssertEqual(hours.value as? String, "3 ч")
@@ -606,9 +612,6 @@ final class MalyshUITests: XCTestCase {
         minutes.adjust(toPickerWheelValue: "45 мин")
         XCTAssertEqual(interval.value as? String, "3 часа")
 
-        let done = app.buttons["feeding-reminder.apply-interval"]
-        revealReminderRow(done, in: app)
-        XCTAssertTrue(done.waitUntilExists(timeout: 5))
         capture(app, name: "Напоминания — колёса интервала")
         done.tap()
         XCTAssertEqual(interval.value as? String, "2 часа 45 минут")
@@ -640,6 +643,13 @@ final class MalyshUITests: XCTestCase {
         XCTAssertTrue(countdown.waitUntilExists(timeout: 5))
         tap(restored, id: "settings.open")
 
+        let restoredFeedingSource = restored.switches["feeding-reminder.includes-breastfeeding"]
+        revealReminderRow(restoredFeedingSource, in: restored)
+        XCTAssertEqual(restoredFeedingSource.value as? String, "0")
+        capture(restored, name: "Интервал от бутылочки — тёмная тема и крупный текст")
+        tapReminderToggle(restoredFeedingSource)
+        XCTAssertEqual(restoredFeedingSource.value as? String, "1")
+
         revealReminderRow(interval, in: restored)
         XCTAssertTrue(interval.waitUntilExists(timeout: 5))
         XCTAssertEqual(interval.value as? String, "2 часа 45 минут")
@@ -647,11 +657,10 @@ final class MalyshUITests: XCTestCase {
         interval.tap()
         XCTAssertTrue(custom.waitUntilExists(timeout: 5))
         custom.tap()
-        revealReminderRow(minutes, in: restored)
+        revealReminderRow(done, in: restored)
+        XCTAssertTrue(done.isHittable)
         XCTAssertEqual(hours.value as? String, "2 ч")
         XCTAssertEqual(minutes.value as? String, "45 мин")
-        revealReminderRow(done, in: restored)
-        XCTAssertTrue(done.waitUntilExists(timeout: 5))
         capture(restored, name: "Напоминания — колёса после перезапуска")
         done.tap()
 
@@ -664,12 +673,7 @@ final class MalyshUITests: XCTestCase {
         let toggle = restored.switches["feeding-reminder.enabled"]
         revealReminderRow(toggle, in: restored)
         XCTAssertEqual(toggle.value as? String, "0")
-        let notificationControl = toggle.switches.firstMatch
-        if notificationControl.exists {
-            notificationControl.tap()
-        } else {
-            toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
-        }
+        tapReminderToggle(toggle)
         let status = restored.staticTexts["feeding-reminder.status"]
         revealReminderRow(status, in: restored)
         let scheduled = XCTNSPredicateExpectation(
@@ -792,11 +796,26 @@ final class MalyshUITests: XCTestCase {
     }
 
     private func revealReminderRow(_ element: XCUIElement, in app: XCUIApplication) {
+        guard !element.isHittable else { return }
+        guard let form = app.collectionViews.allElementsBoundByIndex.first(where: { $0.isHittable }) else {
+            XCTFail("Не найдена прокручиваемая форма настроек")
+            return
+        }
+        // Drag in the form's gutter, outside the interval picker wheels.
         for _ in 0 ..< 6 where !element.isHittable {
-            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.82)).press(
+            form.coordinate(withNormalizedOffset: CGVector(dx: 0.04, dy: 0.82)).press(
                 forDuration: 0.05,
-                thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.56))
+                thenDragTo: form.coordinate(withNormalizedOffset: CGVector(dx: 0.04, dy: 0.56))
             )
+        }
+    }
+
+    private func tapReminderToggle(_ toggle: XCUIElement) {
+        let control = toggle.switches.firstMatch
+        if control.exists {
+            control.tap()
+        } else {
+            toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
         }
     }
 

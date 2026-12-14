@@ -392,6 +392,11 @@ private struct FeedingReminderSettings: View {
 
     var body: some View {
         Section {
+            Toggle("Учитывать кормления грудью", isOn: Binding(
+                get: { reminders.includesBreastfeeding },
+                set: { reminders.setIncludesBreastfeeding($0) }
+            ))
+            .accessibilityIdentifier("feeding-reminder.includes-breastfeeding")
             Toggle("Показывать интервал на «Сегодня»", isOn: Binding(
                 get: { reminders.showsInterval },
                 set: { showsInterval in
@@ -437,6 +442,7 @@ private struct FeedingReminderSettings: View {
                 Text(reminders.enabled
                     ? "При включённых напоминаниях интервал всегда виден на «Сегодня» и на Apple Watch."
                     : "Интервал можно показывать на «Сегодня» и на Apple Watch.")
+                Text("Без учёта груди отсчёт и напоминания идут от последней бутылочки.")
                 Text(statusText)
                     .accessibilityIdentifier("feeding-reminder.status")
                 if reminders.enabled {
@@ -484,7 +490,9 @@ private struct FeedingReminderSettings: View {
         case .noChild:
             return "Выберите дневник, чтобы получать напоминания."
         case .noFeeding:
-            return "Напоминание появится после первого кормления."
+            return reminders.includesBreastfeeding
+                ? "Напоминание появится после первого кормления."
+                : "Напоминание появится после первой бутылочки."
         case .feedingActive:
             return "Напоминание появится после завершения кормления."
         case .overdue:

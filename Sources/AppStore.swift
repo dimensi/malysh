@@ -122,6 +122,7 @@ final class AppStore {
     private static let partnerCatalogueKey = "partnerDiaryCatalogue"
     @ObservationIgnored private var partnerDiaryNameRevision = 0
     @ObservationIgnored private var reminderTarget: FeedingReminderService.Target?
+    @ObservationIgnored private var reminderIncludesBreastfeeding: Bool?
     @ObservationIgnored private var reminderName: String?
     @ObservationIgnored private var needsProjectionReplacement = false
     #if DEBUG
@@ -543,7 +544,11 @@ final class AppStore {
 
     private func observeFeedingIntervalChanges() {
         feedingReminders.displayScheduleDidChange = { [weak self] in
-            self?.scheduleOutputs()
+            guard let self else { return }
+            if reminderIncludesBreastfeeding != feedingReminders.includesBreastfeeding {
+                refreshFeedingReminder(force: true)
+            }
+            scheduleOutputs()
         }
     }
 
@@ -591,8 +596,9 @@ final class AppStore {
                 let avatar = avatarKey.map {
                     WidgetAvatarInput(key: $0, jpeg: cachedAvatar?.jpeg, awaitsLoad: cachedAvatar == nil)
                 }
-                guard await widgetSnapshotWriter.publish(baby: baby, events: events,
-                                                         nextFeedingAt: widgetFeedingDeadline(babyID: baby?.id),
+                let feeding = (dueAt: widgetFeedingDeadline(babyID: baby?.id),
+                               includesBreastfeeding: feedingReminders.includesBreastfeeding)
+                guard await widgetSnapshotWriter.publish(baby: baby, events: events, feeding: feeding,
                                                          avatar: avatar, pendingPartnerEventIDs: pendingPartnerEventIDs)
                 else { continue }
                 #if DEBUG
@@ -1507,14 +1513,19 @@ final class AppStore {
         activityCoordinator?.reconcile(events: Array(eventsByID.values), babies: visibleBabies,
                                        allowStart: allowsActivityStart())
         refreshPartnerDiaryNames()
+        refreshFeedingReminder(force: forceReminder)
+        refreshWidgetSnapshot()
+        watchSnapshotDidChange?()
+    }
+
+    private func refreshFeedingReminder(force: Bool) {
         let target = feedingReminders.target(babyID: selectedID, events: events)
-        if forceReminder || target != reminderTarget || baby?.name != reminderName {
+        if force || target != reminderTarget || baby?.name != reminderName {
             reminderTarget = target
+            reminderIncludesBreastfeeding = feedingReminders.includesBreastfeeding
             reminderName = baby?.name
             feedingReminders.update(babyID: selectedID, events: events, babyName: baby?.name)
         }
-        refreshWidgetSnapshot()
-        watchSnapshotDidChange?()
     }
 
     /// Replaces the permitted diary names used by partner Live Activity cards. Revoked diaries,
