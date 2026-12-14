@@ -40,7 +40,7 @@ module TestFlightDelivery
     "available"
   end
 
-  def self.wait(app_id, group, version, build_number, timeout: 720)
+  def self.wait(app_id, group, version, build_number, timeout: 30 * 60)
     deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + timeout
     last_status = nil
     loop do

@@ -346,7 +346,7 @@ jobs:
     needs: [source, schema, test]
     if: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') }}
     runs-on: xcode-27
-    timeout-minutes: 35
+    timeout-minutes: 55
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
       FASTLANE_SKIP_UPDATE_CHECK: '1'
