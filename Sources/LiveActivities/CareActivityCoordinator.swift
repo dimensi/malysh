@@ -46,6 +46,7 @@ protocol CareActivityBackend: AnyObject {
     func rememberRemoteEvent(_ eventID: UUID)
     func hasSeenRemoteEnd(_ eventID: UUID) -> Bool
     func rememberRemoteEnd(_ eventID: UUID)
+    func hasConfirmedDeletion(_ eventID: UUID) -> Bool
     func instances() -> [CareActivityInstance]
     func request(attributes: CareActivityAttributes, content: CareActivityAttributes.ContentState) async throws
     func update(id: String, content: CareActivityAttributes.ContentState) async
@@ -68,7 +69,7 @@ extension CareActivityBackend {
     func rememberRemoteEnd(_: UUID) {}
 }
 
-/// Reconciles only committed persistence snapshots. A single worker rechecks the latest snapshot
+/// Reconciles diary snapshots, including the pending overlay. A single worker rechecks the latest snapshot
 /// after every suspension, so an obsolete request/update is corrected before flush returns.
 @MainActor
 final class CareActivityCoordinator: CareActivityCoordinating {
@@ -82,6 +83,7 @@ final class CareActivityCoordinator: CareActivityCoordinating {
 
     private let backend: any CareActivityBackend
     private var desired: [UUID: Desired] = [:]
+    private var hasProjection = false
     private var visibleDiaryIDs: Set<UUID> = []
     private var knownRemoteEvents: Set<UUID> = []
     private var remoteFinishedEvents: Set<UUID> = []
@@ -122,9 +124,12 @@ final class CareActivityCoordinator: CareActivityCoordinating {
                 modifiedAt: event.modifiedAt
             )
         }
-        for (id, target) in previous where desired[id] == nil && visibleDiaryIDs.contains(target.attributes.babyID) {
+        for (id, target) in previous where target.content.pending != true && desired[id] == nil &&
+            visibleDiaryIDs.contains(target.attributes.babyID)
+        {
             backend.rememberRemoteEvent(id)
         }
+        hasProjection = true
         self.allowStart = allowStart
         schedule()
     }
@@ -283,9 +288,15 @@ final class CareActivityCoordinator: CareActivityCoordinating {
             // A pending partner event is delivered by its relay card or alert:
             // the app must not start a second local Live Activity for it.
             && !pendingPartnerEventIDs.contains(eventID)
+            && !backend.hasConfirmedDeletion(eventID)
     }
 
     private func obsoleteInstance(in instances: [CareActivityInstance]) -> CareActivityInstance? {
+        // An explicit dismissal can arrive before the first diary projection.
+        // It is not evidence that every other card lost access to its diary.
+        guard hasProjection else {
+            return instances.first { $0.attributes.partnerPush == true && remoteDismissals.contains($0.id) }
+        }
         var kept = Set<UUID>()
         // Prefer the relay card when both processes started this event. Before
         // the first import, an active remote card can exist without a local row.
@@ -301,6 +312,7 @@ final class CareActivityCoordinator: CareActivityCoordinating {
                   let end = target.content.end,
                   end.addingTimeInterval(Self.finishedCardLifetime) > Date(),
                   !backend.dismissedEventIDs.contains(eventID),
+                  !backend.hasConfirmedDeletion(eventID),
                   kept.insert(eventID).inserted
             else { return instance }
             if instance.content == target.content {
@@ -314,6 +326,7 @@ final class CareActivityCoordinator: CareActivityCoordinating {
             guard let target = desired[eventID],
                   target.attributes.babyID == instance.attributes.babyID,
                   target.content.end != nil || !hasRemoteEnd(eventID),
+                  !backend.hasConfirmedDeletion(eventID),
                   pendingFinalContent[instance.id].map({ $0 == target.content }) ?? true,
                   !backend.dismissedEventIDs.contains(eventID),
                   kept.insert(eventID).inserted
@@ -326,7 +339,7 @@ final class CareActivityCoordinator: CareActivityCoordinating {
         let eventID = instance.attributes.eventID
         guard visibleDiaryIDs.contains(instance.attributes.babyID),
               !remoteDismissals.contains(instance.id), !backend.dismissedEventIDs.contains(eventID),
-              instance.content.removed != true else { return false }
+              instance.content.removed != true, !backend.hasConfirmedDeletion(eventID) else { return false }
         if instance.content.end == nil, hasRemoteEnd(eventID), desired[eventID]?.content.end == nil {
             return false
         }
@@ -338,7 +351,7 @@ final class CareActivityCoordinator: CareActivityCoordinating {
             return instance.status == .active
         }
         guard target.attributes.babyID == instance.attributes.babyID else { return false }
-        if knownRemoteEvents.insert(eventID).inserted {
+        if target.content.pending != true, knownRemoteEvents.insert(eventID).inserted {
             backend.rememberRemoteEvent(eventID)
         }
         guard instance.status == .ended else { return true }
@@ -434,6 +447,10 @@ final class SystemCareActivityBackend: CareActivityBackend {
         remember(eventID, under: remoteEndsKey)
     }
 
+    func hasConfirmedDeletion(_ eventID: UUID) -> Bool {
+        PartnerPendingEventStore.isTombstoned(eventID)
+    }
+
     private func remember(_ eventID: UUID, under key: String) {
         var ids = defaults.stringArray(forKey: key) ?? []
         guard !ids.contains(eventID.uuidString) else { return }
@@ -481,6 +498,11 @@ final class SystemCareActivityBackend: CareActivityBackend {
         for instance in instances where instance.attributes.partnerPush == true {
             let eventID = instance.attributes.eventID
             let active = instance.content.end == nil && instance.content.deleted != true
+            // An expired card alone cannot re-create the pending data that
+            // would let reconciliation revive it.
+            if active, instance.status == .stale {
+                continue
+            }
             if partnerCardActive[eventID] != active {
                 partnerCardActive[eventID] = active
                 if !active {
@@ -555,7 +577,9 @@ final class SystemCareActivityBackend: CareActivityBackend {
     }
 
     func update(id: String, content: CareActivityAttributes.ContentState) async {
-        await observedActivities[id]?.update(ActivityContent(state: content, staleDate: nil))
+        guard let activity = observedActivities[id] else { return }
+        let staleDate = content.pending == true ? activity.content.staleDate : nil
+        await activity.update(ActivityContent(state: content, staleDate: staleDate))
     }
 
     func updatePartnerName(id: String, name: String) async {

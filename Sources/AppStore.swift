@@ -28,6 +28,7 @@ final class AppStore {
     let feedingReminders: FeedingReminderService
     let partnerEventNotifier: PartnerEventNotifier
     private let activityCoordinator: (any CareActivityCoordinating)?
+    private var activityProjectionReady = false
     private let widgetSnapshotWriter: WidgetSnapshotWriter
     private let projectsWidgetSnapshot: Bool
     private let partnerDiaryNameWriter: PartnerDiaryNameWriter
@@ -679,6 +680,7 @@ final class AppStore {
     func load(checkCloudAccount: Bool = true) async {
         guard !ready, !loading else { return }
         loading = true
+        activityProjectionReady = false
         defer { loading = false }
         if loadFailed {
             errorMessage = nil
@@ -718,6 +720,7 @@ final class AppStore {
                 Task { await partnerEventNotifier.refreshAuthorization() }
             }
             await refreshPendingPartnerEvents()
+            activityProjectionReady = true
             publishOutputsNow()
             scheduleEventScalarBackfill()
             scheduleRefresh()
@@ -1509,9 +1512,13 @@ final class AppStore {
         // A pending partner event is already delivered by its relay card or alert:
         // its desired state still updates and finishes a remote card, while the
         // suppressed local start keeps the app from requesting a second card.
-        activityCoordinator?.setPendingPartnerEvents(pendingPartnerEventIDs)
-        activityCoordinator?.reconcile(events: Array(eventsByID.values), babies: visibleBabies,
-                                       allowStart: allowsActivityStart())
+        // Bootstrap can schedule outputs while the initial overlay read is
+        // suspended. An empty overlay at that point is not a loaded snapshot.
+        if activityProjectionReady {
+            activityCoordinator?.setPendingPartnerEvents(pendingPartnerEventIDs)
+            activityCoordinator?.reconcile(events: Array(eventsByID.values), babies: visibleBabies,
+                                           allowStart: allowsActivityStart())
+        }
         refreshPartnerDiaryNames()
         refreshFeedingReminder(force: forceReminder)
         refreshWidgetSnapshot()
