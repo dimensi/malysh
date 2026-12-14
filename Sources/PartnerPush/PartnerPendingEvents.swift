@@ -340,7 +340,8 @@ enum PartnerPendingEventStore {
         return try? JSONDecoder().decode(PartnerPendingEvent.self, from: data)
     }
 
-    private static func isTombstoned(_ eventID: UUID, in directory: URL) -> Bool {
+    static func isTombstoned(_ eventID: UUID, in directory: URL? = appGroupDirectory) -> Bool {
+        guard let directory else { return false }
         let url = tombstoneURL(eventID: eventID, in: directory)
         guard let date = try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
         else { return false }
