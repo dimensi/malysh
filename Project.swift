@@ -183,7 +183,8 @@ let project = Project(name: "Malysh", settings: settings, targets: [
                 "NSExtension": ["NSExtensionPointIdentifier": "com.apple.widgetkit-extension"],
             ]) { _, value in value }),
             sources: ["WatchWidgets/**", "WatchShared/**", "Sources/AppConfiguration.swift",
-                      "Sources/Domain.swift", "Sources/DesignSystem.swift", "Sources/Widgets/WidgetRoute.swift"],
+                      "Sources/Domain.swift", "Sources/DesignSystem.swift", "Sources/Widgets/WidgetRoute.swift",
+                      "Sources/Widgets/WidgetCalendarAge.swift"],
             resources: watchResources, entitlements: .file(path: "Resources/MalyshWidgets.entitlements"),
             settings: .settings(base: [
                 "APPLICATION_EXTENSION_API_ONLY": "YES", "SKIP_INSTALL": "YES",

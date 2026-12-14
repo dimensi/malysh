@@ -7,6 +7,7 @@ struct WatchWidgetsBundle: WidgetBundle {
     var body: some Widget {
         WatchFeedingWidget()
         WatchSleepWidget()
+        WatchAgeWidget()
     }
 }
 

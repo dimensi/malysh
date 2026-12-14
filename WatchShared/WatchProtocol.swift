@@ -186,10 +186,11 @@ struct WatchDiary: Codable, Equatable, Identifiable, Sendable {
     var feedingInterval: FeedingInterval?
     var statisticsWindow: StatisticsWindow?
     var supportsStoolDetails: Bool?
+    let birthDay: CivilDay?
 
     init(id: UUID, name: String, canWrite: Bool, events: [CareEvent], pendingEventIDs: Set<UUID>? = nil,
          feedingInterval: FeedingInterval? = nil, statisticsWindow: StatisticsWindow? = nil,
-         supportsStoolDetails: Bool? = nil)
+         supportsStoolDetails: Bool? = nil, birthDay: CivilDay? = nil)
     {
         self.id = id
         self.name = name
@@ -199,6 +200,7 @@ struct WatchDiary: Codable, Equatable, Identifiable, Sendable {
         self.feedingInterval = feedingInterval
         self.statisticsWindow = statisticsWindow
         self.supportsStoolDetails = supportsStoolDetails
+        self.birthDay = birthDay
     }
 
     /// True for an event whose row still waits for the CloudKit import.
