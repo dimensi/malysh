@@ -39,6 +39,15 @@ struct MalyshApp: App {
                         healthOutputs.scheduleHealthReminders(input)
                     }
                 }
+                .onChange(of: store.health.isReady, initial: true) { _, _ in
+                    store.updateHealthSyncBinding()
+                }
+                .onChange(of: store.health.epoch) { _, _ in
+                    store.updateHealthSyncBinding()
+                }
+                .onChange(of: scenePhase, initial: true) { _, phase in
+                    store.healthSync.setActive(phase == .active)
+                }
                 .onReceive(NotificationCenter.default.publisher(for: .NSSystemTimeZoneDidChange)
                     .merge(with: NotificationCenter.default
                         .publisher(for: UIApplication.significantTimeChangeNotification))

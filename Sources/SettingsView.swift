@@ -95,9 +95,30 @@ struct SettingsView: View {
                         }
                     }
                 } header: { Text("iCloud") } footer: {
-                    Text("iCloud синхронизирует дневник между устройствами. Данные «Здоровья» остаются на этом iPhone.")
+                    if store.showsHealthSyncSettings {
+                        Text(
+                            "iCloud синхронизирует дневник между устройствами. Для «Здоровья» синхронизация настраивается отдельно."
+                        )
+                    } else {
+                        Text(
+                            "iCloud синхронизирует дневник между устройствами. Данные «Здоровья» остаются на этом iPhone."
+                        )
+                    }
                 }
                 Section("Здоровье") {
+                    if store.showsHealthSyncSettings {
+                        NavigationLink {
+                            HealthSyncView(sync: store.healthSync)
+                                .id(store.healthSyncRevision)
+                        } label: {
+                            VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
+                                Text("Семейная синхронизация")
+                                Text(store.healthSync.available ? store.healthSync.status : "Недоступна")
+                                    .font(AppDesign.Typography.detail)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
                     NavigationLink("Резервная копия здоровья") {
                         HealthBackupView(store: store.health)
                     }

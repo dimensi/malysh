@@ -73,8 +73,12 @@ type signedRequest struct {
 }
 
 func (s signedRequest) valid() bool {
+	return s.installationRequest.valid() && s.validCloudKitCredentials()
+}
+
+func (s signedRequest) validCloudKitCredentials() bool {
 	d := s.Diary
-	return s.installationRequest.valid() && validUUID(d.ID) && d.IsOwner != nil &&
+	return validUUID(d.ID) && d.IsOwner != nil &&
 		validString(d.ShareRecordName, 255) && validString(d.ZoneName, 255) &&
 		validString(d.OwnerRecordName, 255) && d.OwnerRecordName != "__defaultOwner__" &&
 		validString(s.WebAuthToken, 4096)

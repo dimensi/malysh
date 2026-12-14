@@ -1,0 +1,627 @@
+import Foundation
+import Network
+import Observation
+
+@MainActor @Observable
+final class HealthSyncController {
+    typealias Exchange = @Sendable (
+        HealthSyncContext, String, Int64, Data, [HealthRecord]?, Data?, [HealthRecord]
+    ) async throws -> HealthSyncReply
+
+    @MainActor struct Keys {
+        let load: (String) throws -> Data?
+        let save: (Data, String) throws -> Void
+        let remove: (String) throws -> Void
+        let generate: () -> Data
+
+        static let keychain = Self(
+            load: HealthSyncKeys.load, save: HealthSyncKeys.save, remove: HealthSyncKeys.remove,
+            generate: HealthSyncKeys.generate
+        )
+    }
+
+    private(set) var status = "Синхронизация недоступна"
+    private(set) var busy = false
+    var code: String? {
+        isOwner && !rotating ? key?.base64EncodedString() : nil
+    }
+
+    var connected: Bool {
+        key != nil
+    }
+
+    var hasConflict: Bool {
+        conflict != nil
+    }
+
+    var isOwner: Bool {
+        context?.membership.diary.isOwner == true
+    }
+
+    var available: Bool {
+        context != nil
+    }
+
+    private var context: HealthSyncContext?
+    private var key: Data?
+    private var rotating = false
+    private var conflict: Conflict?
+    @ObservationIgnored private let exchange: Exchange
+    @ObservationIgnored private let keys: Keys
+    @ObservationIgnored private weak var store: HealthStore?
+    @ObservationIgnored private var epoch: UUID?
+    @ObservationIgnored private var generation = UUID()
+    @ObservationIgnored private var active = false
+    @ObservationIgnored private var operation: Task<Void, Never>?
+    @ObservationIgnored private var polling: Task<Void, Never>?
+    @ObservationIgnored private var debounce: Task<Void, Never>?
+    @ObservationIgnored private var needsSync = false
+    @ObservationIgnored private var retryAt: ContinuousClock.Instant?
+    @ObservationIgnored private var failures = 0
+    @ObservationIgnored private var lastSync: ContinuousClock.Instant?
+    @ObservationIgnored private var monitor: NWPathMonitor?
+    @ObservationIgnored private var monitorID: UUID?
+    @ObservationIgnored private var wasOffline = false
+
+    private struct Session {
+        let context: HealthSyncContext
+        let store: HealthStore
+        let epoch: UUID
+        let generation: UUID
+        var channel: String {
+            context.channel
+        }
+
+        var rotationChannel: String {
+            channel + ".rotation"
+        }
+
+        var startChannel: String {
+            channel + ".start"
+        }
+    }
+
+    private struct Conflict: Equatable, Sendable {
+        let baselineVersion: Int64
+        let remoteVersion: Int64
+        let local: [HealthRecord]
+        let remote: [HealthRecord]
+    }
+
+    private struct MergeResult: Sendable {
+        let conflict: Conflict
+        let records: [HealthRecord]?
+        let changed: Bool
+    }
+
+    private struct Write {
+        let version: Int64
+        let key: Data
+        let records: [HealthRecord]
+        let base: [HealthRecord]
+        let action: String
+        var canFallBackToPush = true
+    }
+
+    convenience init() {
+        self.init(exchange: { context, action, version, key, records, newKey, base in
+            try await HealthSyncTransport(context: context).exchange(
+                action: action, version: version, key: key, records: records, newKey: newKey, base: base
+            )
+        }, keys: .keychain)
+    }
+
+    init(exchange: @escaping Exchange, keys: Keys) {
+        self.exchange = exchange
+        self.keys = keys
+    }
+
+    deinit {
+        operation?.cancel()
+        polling?.cancel()
+        debounce?.cancel()
+        monitor?.cancel()
+    }
+
+    func bind(store: HealthStore, context: HealthSyncContext?) {
+        guard self.store !== store || epoch != store.epoch || self.context?.channel != context?.channel ||
+            self.context?.membership != context?.membership ||
+            self.context?.configuration.endpoint != context?.configuration.endpoint
+        else { return }
+
+        invalidate()
+        self.store?.syncNow = nil
+        self.store = store
+        epoch = store.epoch
+        self.context = context
+        key = nil
+        rotating = false
+        status = context == nil ? "Синхронизация недоступна" : "Синхронизация выключена"
+        guard let context else { return }
+
+        store.syncNow = { [weak self] in self?.scheduleSync() }
+        do {
+            key = try keys.load(context.channel)
+            rotating = try keys.load(context.channel + ".rotation") != nil
+            updateMonitor()
+            synchronize(optimistic: false, automatic: true)
+        } catch {
+            report(error)
+        }
+    }
+
+    func setActive(_ active: Bool) {
+        guard self.active != active else { return }
+        self.active = active
+        polling?.cancel()
+        polling = nil
+        debounce?.cancel()
+        debounce = nil
+        updateMonitor()
+        guard active else { return }
+
+        synchronize(optimistic: needsSync, automatic: true)
+        polling = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(12))
+                guard !Task.isCancelled, let self else { return }
+                automaticSync()
+            }
+        }
+    }
+
+    func refreshIfNeeded() {
+        guard active, connected, !busy, operation == nil,
+              lastSync.map({ $0.duration(to: .now) >= .seconds(2) }) ?? true,
+              retryAt.map({ $0 <= .now }) ?? true
+        else { return }
+        synchronize(optimistic: false, automatic: true)
+    }
+
+    func disconnect() {
+        guard let context else { return }
+        invalidate()
+        do {
+            try removeKeys(channel: context.channel)
+            status = "Синхронизация выключена"
+        } catch {
+            report(error)
+        }
+    }
+
+    func retry() {
+        synchronize(optimistic: true)
+    }
+
+    func resolve(useLocal: Bool) {
+        guard let conflict else { return }
+        run { controller, session in
+            try await controller.sync(session, decision: (conflict, useLocal))
+        }
+    }
+
+    func start() {
+        guard isOwner, !connected else { return }
+        run { controller, session in
+            let key = try controller.keys.load(session.startChannel) ?? controller.keys.generate()
+            let reply = try await controller.request(session, "pull", version: 0, key: key)
+            if reply.missing {
+                let state = try await controller.read(session)
+                try controller.keys.save(key, session.startChannel)
+                let written = try await controller.write(session, state: state, draft: Write(
+                    version: reply.version, key: key, records: state.local, base: [],
+                    action: reply.version == 0 ? "push" : "compact", canFallBackToPush: false
+                ))
+                guard !written.missing else { throw HealthSyncError.stale }
+                try controller.adopt(key, session: session)
+                try await controller.apply(session, state: state, records: state.local, version: written.version)
+            } else {
+                try controller.adopt(key, session: session)
+                try await controller.sync(session)
+            }
+        }
+    }
+
+    func join(_ code: String) {
+        guard available, !busy else { return }
+        guard let key = Data(base64Encoded: code.trimmingCharacters(in: .whitespacesAndNewlines)),
+              key.count == 32
+        else {
+            status = "Неверный код подключения"
+            return
+        }
+        run { controller, session in
+            let reply = try await controller.request(session, "pull", version: 0, key: key)
+            guard !reply.missing else { throw HealthSyncError.denied }
+            let state = try await controller.read(session)
+            guard reply.version >= state.version else { throw HealthSyncError.stale }
+            guard reply.records != nil else { throw HealthSyncError.damaged }
+            try controller.adopt(key, session: session)
+            do {
+                try await controller.merge(session, state: state, reply: reply, key: key, decision: nil)
+            } catch HealthSyncError.stale {
+                try await controller.sync(session)
+            }
+        }
+    }
+
+    func rotate() {
+        guard isOwner, connected else { return }
+        run { controller, session in
+            guard let key = controller.key else { return }
+            if try controller.keys.load(session.rotationChannel) == nil {
+                try controller.keys.save(controller.keys.generate(), session.rotationChannel)
+            }
+            controller.rotating = true
+            try await controller.recoverRotation(session, key: key)
+            try await controller.sync(session)
+        }
+    }
+
+    func erase() {
+        guard isOwner, connected else { return }
+        run { controller, session in
+            guard let key = controller.key else { return }
+            try await controller.recoverRotation(session, key: key)
+            guard let key = controller.key else { return }
+            let remote = try await controller.request(session, "pull", version: 0, key: key)
+            if !remote.missing {
+                _ = try await controller.request(session, "erase", version: remote.version, key: key)
+            }
+            try controller.remoteErased(session)
+        }
+    }
+
+    private func synchronize(optimistic: Bool, automatic: Bool = false) {
+        run(automatic: automatic) { controller, session in
+            if !controller.connected {
+                guard let candidate = try controller.keys.load(session.startChannel) else { return }
+                let reply = try await controller.request(session, "pull", version: 0, key: candidate)
+                guard !reply.missing else { return }
+                try controller.adopt(candidate, session: session)
+                try await controller.sync(session)
+                return
+            }
+            try await controller.sync(session, optimistic: optimistic)
+        }
+    }
+
+    private func automaticSync() {
+        guard active, operation == nil, retryAt.map({ $0 <= .now }) ?? true else { return }
+        synchronize(optimistic: needsSync, automatic: true)
+    }
+
+    private func run(
+        automatic: Bool = false, _ work: @escaping @MainActor (HealthSyncController, Session) async throws -> Void
+    ) {
+        guard !busy, let context, let store, let epoch, epoch == store.epoch else { return }
+        if operation != nil {
+            guard !automatic else { return }
+            generation = UUID()
+            operation?.cancel()
+        }
+        let session = Session(context: context, store: store, epoch: epoch, generation: generation)
+        busy = !automatic
+        needsSync = false
+        operation = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                if generation == session.generation {
+                    lastSync = .now
+                    busy = false
+                    operation = nil
+                    if needsSync {
+                        scheduleSync()
+                    }
+                }
+            }
+            do {
+                try check(session)
+                try await work(self, session)
+                try check(session)
+                failures = 0
+                retryAt = nil
+            } catch {
+                guard !Task.isCancelled, generation == session.generation, epoch == store.epoch else { return }
+                if case HealthStorageError.conflict = error {
+                    // A local commit raced the storage CAS; pull before reusing the checkpoint.
+                    needsSync = true
+                } else {
+                    report(error)
+                    failures = min(failures + 1, 5)
+                    retryAt = .now.advanced(by: .seconds(3 << failures))
+                }
+            }
+        }
+    }
+
+    private func scheduleSync() {
+        guard connected else { return }
+        needsSync = true
+        guard active else { return }
+        debounce?.cancel()
+        debounce = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(250))
+            guard !Task.isCancelled, let self else { return }
+            debounce = nil
+            automaticSync()
+        }
+    }
+
+    private func invalidate() {
+        generation = UUID()
+        operation?.cancel()
+        operation = nil
+        debounce?.cancel()
+        debounce = nil
+        busy = false
+        needsSync = false
+        failures = 0
+        retryAt = nil
+        lastSync = nil
+        conflict = nil
+        stopMonitor()
+    }
+
+    private func updateMonitor() {
+        guard active, connected else {
+            stopMonitor()
+            return
+        }
+        guard monitor == nil else { return }
+        let monitor = NWPathMonitor()
+        let id = UUID()
+        monitorID = id
+        monitor.pathUpdateHandler = { [weak self] path in
+            let satisfied = path.status == .satisfied
+            Task { @MainActor [weak self] in
+                guard let self, monitorID == id else { return }
+                let recovered = wasOffline && satisfied
+                wasOffline = !satisfied
+                guard recovered else { return }
+                failures = 0
+                retryAt = nil
+                guard operation == nil else { return }
+                synchronize(optimistic: true, automatic: true)
+            }
+        }
+        self.monitor = monitor
+        monitor.start(queue: DispatchQueue(label: "HealthSync.network"))
+    }
+
+    private func stopMonitor() {
+        monitorID = nil
+        monitor?.cancel()
+        monitor = nil
+        wasOffline = false
+    }
+
+    private func check(_ session: Session) throws {
+        try Task.checkCancellation()
+        guard generation == session.generation, session.epoch == session.store.epoch else {
+            throw CancellationError()
+        }
+    }
+
+    private func request(
+        _ session: Session, _ action: String, version: Int64, key: Data, records: [HealthRecord]? = nil,
+        newKey: Data? = nil, base: [HealthRecord] = []
+    ) async throws -> HealthSyncReply {
+        try check(session)
+        let reply = try await exchange(session.context, action, version, key, records, newKey, base)
+        try check(session)
+
+        return reply
+    }
+
+    private func read(_ session: Session) async throws -> HealthSyncState {
+        try check(session)
+        await session.store.waitForLoad()
+        try check(session)
+        let state = try await session.store.syncState(channel: session.channel, epoch: session.epoch)
+        try check(session)
+
+        return state
+    }
+
+    private func write(
+        _ session: Session, state: HealthSyncState, draft: Write
+    ) async throws -> HealthSyncReply {
+        let (version, overflow) = draft.version.addingReportingOverflow(1)
+        guard !overflow else { throw HealthSyncError.damaged }
+        try check(session)
+        try await session.store.markSyncPending(
+            channel: session.channel, epoch: session.epoch, expected: state.local, records: draft.records,
+            version: version
+        )
+        do {
+            return try await request(
+                session, draft.action, version: draft.version, key: draft.key, records: draft.records, base: draft.base
+            )
+        } catch HealthSyncError.tooLarge where draft.action == "compact" && draft.canFallBackToPush {
+            return try await request(
+                session, "push", version: draft.version, key: draft.key, records: draft.records, base: draft.base
+            )
+        }
+    }
+
+    private func apply(
+        _ session: Session, state: HealthSyncState, records: [HealthRecord], version: Int64
+    ) async throws {
+        try check(session)
+        try await session.store.applySync(
+            channel: session.channel, epoch: session.epoch, expected: state.local, records: records, version: version
+        )
+        try check(session)
+        status = "Синхронизировано"
+    }
+
+    private func sync(
+        _ session: Session, optimistic: Bool = false, decision: (Conflict, Bool)? = nil
+    ) async throws {
+        guard let existing = key else { return }
+        let wasRotating = rotating
+        try await recoverRotation(session, key: existing)
+        guard let key else { return }
+
+        var canPushFirst = optimistic && !wasRotating && conflict == nil && decision == nil
+        for attempt in 0 ..< 2 {
+            let state = try await read(session)
+            do {
+                if canPushFirst, state.version > 0, state.pending == nil,
+                   await Self.differ(state.local, state.base)
+                {
+                    canPushFirst = false
+                    let written = try await write(session, state: state, draft: Write(
+                        version: state.version, key: key, records: state.local, base: state.base,
+                        action: pushAction(after: state.version)
+                    ))
+                    if written.missing {
+                        try remoteErased(session)
+                    } else {
+                        try await apply(session, state: state, records: state.local, version: written.version)
+                    }
+                    return
+                }
+
+                let reply = try await request(session, "pull", version: state.version, key: key, base: state.base)
+                guard !reply.missing else {
+                    try remoteErased(session)
+                    return
+                }
+                try await merge(session, state: state, reply: reply, key: key, decision: decision)
+                return
+            } catch HealthSyncError.stale where attempt == 0 {
+                canPushFirst = false
+            }
+        }
+    }
+
+    private func merge(
+        _ session: Session, state: HealthSyncState, reply: HealthSyncReply, key: Data, decision: (Conflict, Bool)?
+    ) async throws {
+        if reply.records == nil, state.version == reply.version, state.pending == nil,
+           await !Self.differ(state.local, state.base)
+        {
+            try check(session)
+            conflict = nil
+            status = "Синхронизировано"
+            return
+        }
+        let result = try await Self.prepare(state, reply: reply, decision: decision)
+        try check(session)
+        guard let merged = result.records else {
+            conflict = result.conflict
+            status = "Есть конфликт изменений"
+            return
+        }
+        conflict = nil
+        var version = reply.version
+        if result.changed {
+            let written = try await write(session, state: state, draft: Write(
+                version: version, key: key, records: merged, base: result.conflict.remote,
+                action: pushAction(after: version)
+            ))
+            guard !written.missing else {
+                try remoteErased(session)
+                return
+            }
+            version = written.version
+        }
+        try await apply(session, state: state, records: merged, version: version)
+    }
+
+    private nonisolated static func differ(_ lhs: [HealthRecord], _ rhs: [HealthRecord]) async -> Bool {
+        if lhs == rhs {
+            return false
+        }
+        guard lhs.count == rhs.count else { return true }
+        let indexed = Dictionary(uniqueKeysWithValues: rhs.map { ($0.id, $0) })
+
+        return lhs.contains { indexed[$0.id] != $0 }
+    }
+
+    private nonisolated static func prepare(
+        _ state: HealthSyncState, reply: HealthSyncReply, decision: (Conflict, Bool)?
+    ) async throws -> MergeResult {
+        let current = Conflict(
+            baselineVersion: state.version, remoteVersion: reply.version, local: HealthSyncMerge.ordered(state.local),
+            remote: HealthSyncMerge.ordered(reply.records ?? state.base)
+        )
+        let choice = decision.flatMap { $0.0 == current ? $0.1 : nil }
+        let pending = state.pending.flatMap { $0.version <= reply.version ? $0 : nil }
+        let merged = try HealthSyncMerge.records(
+            base: state.base, local: current.local, remote: current.remote, useLocal: choice,
+            pending: pending
+        )
+
+        return MergeResult(conflict: current, records: merged, changed: merged != current.remote)
+    }
+
+    private func pushAction(after version: Int64) -> String {
+        isOwner && version % 100 == 99 ? "compact" : "push"
+    }
+
+    private func recoverRotation(_ session: Session, key: Data) async throws {
+        guard let pending = try keys.load(session.rotationChannel) else { return }
+        do {
+            let remote = try await request(session, "pull", version: 0, key: pending)
+            guard !remote.missing else {
+                try remoteErased(session)
+                return
+            }
+        } catch HealthSyncError.denied {
+            let remote = try await request(session, "pull", version: 0, key: key)
+            guard !remote.missing else {
+                try remoteErased(session)
+                return
+            }
+            guard let records = remote.records else { throw HealthSyncError.damaged }
+            let written = try await request(
+                session, "push", version: remote.version, key: key, records: records, newKey: pending, base: records
+            )
+            guard !written.missing else {
+                try remoteErased(session)
+                return
+            }
+        }
+        try keys.save(pending, session.channel)
+        self.key = pending
+        try keys.remove(session.rotationChannel)
+        rotating = false
+    }
+
+    private func adopt(_ key: Data, session: Session) throws {
+        try keys.save(key, session.channel)
+        self.key = key
+        try keys.remove(session.startChannel)
+        try keys.remove(session.rotationChannel)
+        rotating = false
+        updateMonitor()
+    }
+
+    private func remoteErased(_ session: Session) throws {
+        try removeKeys(channel: session.channel)
+        conflict = nil
+        status = "Облачная копия удалена"
+    }
+
+    private func removeKeys(channel: String) throws {
+        try keys.remove(channel + ".start")
+        try keys.remove(channel + ".rotation")
+        try keys.remove(channel)
+        key = nil
+        rotating = false
+        updateMonitor()
+    }
+
+    private func report(_ error: Error) {
+        status = switch error {
+        case HealthSyncError.denied: "Нет доступа. Проверьте код подключения"
+        case HealthSyncError.stale: "Данные изменились. Повторите синхронизацию"
+        case HealthSyncError.damaged: "Не удалось прочитать данные синхронизации"
+        case HealthSyncError.tooLarge: "Облачная копия слишком большая"
+        default: "Не удалось синхронизировать. Повторите позже"
+        }
+    }
+}

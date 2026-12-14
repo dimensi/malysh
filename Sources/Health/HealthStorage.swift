@@ -1,6 +1,26 @@
 import CoreData
 import Foundation
 
+struct HealthSyncState: Sendable {
+    let version: Int64
+    let base: [HealthRecord]
+    let local: [HealthRecord]
+    let pending: HealthSyncPending?
+
+    init(version: Int64, base: [HealthRecord], local: [HealthRecord], pending: HealthSyncPending? = nil) {
+        self.version = version
+        self.base = base
+        self.local = local
+        self.pending = pending
+    }
+}
+
+struct HealthSyncPending: Codable, Sendable {
+    let version: Int64
+    let expected: [HealthRecord]
+    let records: [HealthRecord]
+}
+
 enum HealthStorageError: LocalizedError, Equatable {
     case unavailable, contextChanged, conflict, damagedRecords
 
@@ -81,6 +101,156 @@ actor HealthStorage {
         }
     }
 
+    func syncState(channel: String, access: HealthAccess) throws -> HealthSyncState {
+        try Task.checkCancellation()
+        try access.check()
+        return try transaction { context in
+            let scope = try Self.resolveScope(access, in: context)
+            let rows = try Self.fetchRows(babyID: access.babyID, scope: scope, in: context)
+            let local = try Self.syncRecords(rows, babyID: access.babyID)
+            let checkpoint = try Self.fetchBase(channel: channel, babyID: access.babyID, scope: scope, in: context)
+            let (version, base) = try Self.decodeBase(checkpoint, babyID: access.babyID)
+            let pending = try Self.decodePending(checkpoint, after: version, babyID: access.babyID)
+            try Self.save(context, access: access)
+
+            return HealthSyncState(version: version, base: base, local: local, pending: pending)
+        }
+    }
+
+    func markSyncPending(
+        channel: String, access: HealthAccess, expected: [HealthRecord], records: [HealthRecord], version: Int64
+    ) throws {
+        try Task.checkCancellation()
+        try access.check()
+        try transaction { context in
+            let scope = try Self.resolveScope(access, in: context)
+            let rows = try Self.fetchRows(babyID: access.babyID, scope: scope, in: context)
+            let local = try Self.syncRecords(rows, babyID: access.babyID)
+            try Self.checkExpected(expected, current: Dictionary(uniqueKeysWithValues: local.map { ($0.id, $0) }))
+            try Self.validateSyncRecords(records, babyID: access.babyID)
+            let checkpoint = try Self.fetchBase(channel: channel, babyID: access.babyID, scope: scope, in: context)
+            let (baseVersion, _) = try Self.decodeBase(checkpoint, babyID: access.babyID)
+            _ = try Self.decodePending(checkpoint, after: baseVersion, babyID: access.babyID)
+            guard version > baseVersion else { throw HealthStorageError.conflict }
+
+            let row = checkpoint ?? Self.insertBase(channel: channel, babyID: access.babyID, scope: scope, in: context)
+            let pending = HealthSyncPending(version: version, expected: expected, records: records)
+            try row.setValue(JSONEncoder().encode(pending), forKey: "pending")
+            try Self.save(context, access: access)
+        }
+    }
+
+    func applySync(
+        channel: String, access: HealthAccess, expected: [HealthRecord], records: [HealthRecord], version: Int64
+    ) throws -> Bool {
+        try Task.checkCancellation()
+        try access.check()
+        return try transaction { context in
+            let scope = try Self.resolveScope(access, in: context)
+            let rows = try Self.fetchRows(babyID: access.babyID, scope: scope, in: context)
+            let local = try Self.syncRecords(rows, babyID: access.babyID)
+            let current = Dictionary(uniqueKeysWithValues: local.map { ($0.id, $0) })
+            try Self.checkExpected(expected, current: current)
+            try Self.validateSyncRecords(records, babyID: access.babyID)
+            let checkpoint = try Self.fetchBase(channel: channel, babyID: access.babyID, scope: scope, in: context)
+            let (baseVersion, base) = try Self.decodeBase(checkpoint, babyID: access.babyID)
+            let next = Dictionary(uniqueKeysWithValues: records.map { ($0.id, $0) })
+            guard version >= baseVersion,
+                  version != baseVersion || base.allSatisfy({ next[$0.id] == $0 }) && base.count == next.count
+            else { throw HealthStorageError.conflict }
+
+            let encoder = JSONEncoder()
+            for (row, record) in zip(rows, local) {
+                if let replacement = next[record.id] {
+                    if replacement != record {
+                        try row.setValue(encoder.encode(replacement), forKey: "payload")
+                    }
+                } else {
+                    context.delete(row)
+                }
+            }
+            for record in records where current[record.id] == nil {
+                let request = Self.rows()
+                request.predicate = NSPredicate(format: "id == %@", record.id as NSUUID)
+                request.fetchLimit = 1
+                guard try context.fetch(request).isEmpty else { throw HealthStorageError.conflict }
+                let row = NSEntityDescription.insertNewObject(forEntityName: "HealthRow", into: context)
+                row.setValue(record.id, forKey: "id")
+                row.setValue(record.babyID, forKey: "babyID")
+                row.setValue(scope, forKey: "scope")
+                try row.setValue(encoder.encode(record), forKey: "payload")
+            }
+            if version != baseVersion {
+                let row = checkpoint ?? Self.insertBase(
+                    channel: channel,
+                    babyID: access.babyID,
+                    scope: scope,
+                    in: context
+                )
+                row.setValue(version, forKey: "version")
+                try row.setValue(encoder.encode(records), forKey: "payload")
+            }
+            if checkpoint?.value(forKey: "pending") != nil {
+                checkpoint?.setValue(nil, forKey: "pending")
+            }
+            try Self.save(context, access: access)
+
+            return next != current
+        }
+    }
+
+    private static func checkExpected(_ expected: [HealthRecord], current: [UUID: HealthRecord]) throws {
+        guard expected.count == current.count, Set(expected.map(\.id)).count == expected.count,
+              expected.allSatisfy({ current[$0.id] == $0 })
+        else { throw HealthStorageError.conflict }
+    }
+
+    private static func syncRecords(_ rows: [NSManagedObject], babyID: UUID) throws -> [HealthRecord] {
+        do {
+            let records = try rows.map(decode)
+            try validateSyncRecords(records, babyID: babyID)
+
+            return records
+        } catch {
+            throw HealthStorageError.damagedRecords
+        }
+    }
+
+    private static func decodeBase(_ row: NSManagedObject?, babyID: UUID) throws -> (Int64, [HealthRecord]) {
+        guard let row else { return (0, []) }
+        guard let version = row.value(forKey: "version") as? Int64, version >= 0,
+              let payload = row.value(forKey: "payload") as? Data,
+              let records = try? JSONDecoder().decode([HealthRecord].self, from: payload),
+              version != 0 || records.isEmpty,
+              (try? validateSyncRecords(records, babyID: babyID)) != nil
+        else { throw HealthStorageError.damagedRecords }
+
+        return (version, records)
+    }
+
+    private static func decodePending(
+        _ row: NSManagedObject?, after version: Int64, babyID: UUID
+    ) throws -> HealthSyncPending? {
+        guard let payload = row?.value(forKey: "pending") as? Data else { return nil }
+        guard let pending = try? JSONDecoder().decode(HealthSyncPending.self, from: payload),
+              pending.version > version,
+              (try? validateSyncRecords(pending.expected, babyID: babyID)) != nil,
+              (try? validateSyncRecords(pending.records, babyID: babyID)) != nil
+        else { throw HealthStorageError.damagedRecords }
+
+        return pending
+    }
+
+    private static func validateSyncRecords(_ records: [HealthRecord], babyID: UUID) throws {
+        var ids = Set<UUID>()
+        var keys = Set<String>()
+        for record in records {
+            guard record.babyID == babyID, ids.insert(record.id).inserted, HealthBackupValidation.isValid(record),
+                  singletonKey(record.body).map({ keys.insert($0).inserted }) != false
+            else { throw HealthStorageError.conflict }
+        }
+    }
+
     func write(_ write: Write, access: HealthAccess) throws -> [HealthRecord] {
         try Task.checkCancellation()
         try access.check()
@@ -152,10 +322,7 @@ actor HealthStorage {
         let all = try fetchRows(babyID: access.babyID, scope: nil, in: context)
         let scopes: Set<String> = ["local", access.scope]
         if all.allSatisfy({ row in (row.value(forKey: "scope") as? String).map(scopes.contains) == true }) {
-            try checkSingletons(all)
-            for row in all where row.value(forKey: "scope") as? String == "local" {
-                row.setValue(access.scope, forKey: "scope")
-            }
+            try moveRows(babyID: access.babyID, from: "local", to: access.scope, in: context)
         }
         let marker = NSEntityDescription.insertNewObject(forEntityName: "HealthAccountBinding", into: context)
         marker.setValue(access.babyID, forKey: "babyID")
@@ -165,12 +332,39 @@ actor HealthStorage {
         babyID: UUID, from source: String, to target: String, in context: NSManagedObjectContext
     ) throws {
         let rows = try fetchRows(babyID: babyID, scope: source, in: context)
-        guard !rows.isEmpty else { return }
-        let existing = try fetchRows(babyID: babyID, scope: target, in: context)
-        try checkSingletons(rows + existing)
-        for row in rows {
+        if !rows.isEmpty {
+            let existing = try fetchRows(babyID: babyID, scope: target, in: context)
+            try checkSingletons(rows + existing)
+        }
+        let bases = Self.bases()
+        bases.predicate = NSPredicate(format: "babyID == %@ AND scope == %@", babyID as NSUUID, source)
+        for row in try rows + context.fetch(bases) {
             row.setValue(target, forKey: "scope")
         }
+    }
+
+    private static func fetchBase(
+        channel: String, babyID: UUID, scope: String, in context: NSManagedObjectContext
+    ) throws -> NSManagedObject? {
+        let request = bases()
+        request.predicate = NSPredicate(format: "babyID == %@ AND scope == %@ AND channel == %@",
+                                        babyID as NSUUID, scope, channel)
+        request.fetchLimit = 1
+
+        return try context.fetch(request).first
+    }
+
+    private static func insertBase(
+        channel: String, babyID: UUID, scope: String, in context: NSManagedObjectContext
+    ) -> NSManagedObject {
+        let row = NSEntityDescription.insertNewObject(forEntityName: "HealthSyncBase", into: context)
+        row.setValue(babyID, forKey: "babyID")
+        row.setValue(scope, forKey: "scope")
+        row.setValue(channel, forKey: "channel")
+        row.setValue(Int64(0), forKey: "version")
+        row.setValue(Data("[]".utf8), forKey: "payload")
+
+        return row
     }
 
     private static func fetchRows(
@@ -291,6 +485,11 @@ actor HealthStorage {
                 }
                 context.delete(row)
             }
+            let bases = Self.bases()
+            bases.predicate = request.predicate
+            for row in try context.fetch(bases) {
+                context.delete(row)
+            }
             if context.hasChanges {
                 try context.save()
             }
@@ -312,7 +511,8 @@ actor HealthStorage {
         if let context {
             return context
         }
-        let container = NSPersistentContainer(name: "Health", managedObjectModel: Self.modelV1())
+        let model = Self.modelV2()
+        let container = NSPersistentContainer(name: "Health", managedObjectModel: model)
         let coordinator = container.persistentStoreCoordinator
         if inMemory {
             try coordinator.addPersistentStore(ofType: NSInMemoryStoreType, configurationName: nil, at: nil,
@@ -332,11 +532,12 @@ actor HealthStorage {
             var values = URLResourceValues()
             values.isExcludedFromBackup = true
             try directory.setResourceValues(values)
-            try coordinator.addPersistentStore(
-                ofType: NSSQLiteStoreType, configurationName: nil,
-                at: directory.appendingPathComponent("Health.sqlite"),
-                options: Self.sqliteOptions
-            )
+            let url = directory.appendingPathComponent("Health.sqlite")
+            if files.fileExists(atPath: url.path) {
+                try Self.migrateV1(at: url, to: model, coordinator: coordinator)
+            }
+            try coordinator.addPersistentStore(ofType: NSSQLiteStoreType, configurationName: nil, at: url,
+                                               options: Self.sqliteOptions)
         }
         let context = container.newBackgroundContext()
         self.container = container
@@ -353,8 +554,36 @@ actor HealthStorage {
         ]
     }
 
+    private static func migrateV1(
+        at url: URL, to model: NSManagedObjectModel, coordinator: NSPersistentStoreCoordinator
+    ) throws {
+        let metadata = try NSPersistentStoreCoordinator.metadataForPersistentStore(
+            ofType: NSSQLiteStoreType, at: url, options: sqliteOptions
+        )
+        guard !model.isConfiguration(withName: nil, compatibleWithStoreMetadata: metadata) else { return }
+        let source = modelV1()
+        guard source.isConfiguration(withName: nil, compatibleWithStoreMetadata: metadata) else {
+            throw HealthStorageError.unavailable
+        }
+        let mapping = try NSMappingModel.inferredMappingModel(forSourceModel: source, destinationModel: model)
+        let temporary = url.deletingLastPathComponent().appendingPathComponent(UUID().uuidString + ".sqlite")
+        defer { try? coordinator.destroyPersistentStore(at: temporary, ofType: NSSQLiteStoreType, options: nil) }
+        try NSMigrationManager(sourceModel: source, destinationModel: model).migrateStore(
+            from: url, sourceType: NSSQLiteStoreType, options: sqliteOptions,
+            with: mapping, toDestinationURL: temporary, destinationType: NSSQLiteStoreType,
+            destinationOptions: sqliteOptions
+        )
+        try coordinator.replacePersistentStore(at: url, destinationOptions: sqliteOptions,
+                                               withPersistentStoreFrom: temporary, sourceOptions: sqliteOptions,
+                                               ofType: NSSQLiteStoreType)
+    }
+
     private static func rows() -> NSFetchRequest<NSManagedObject> {
         NSFetchRequest(entityName: "HealthRow")
+    }
+
+    private static func bases() -> NSFetchRequest<NSManagedObject> {
+        NSFetchRequest(entityName: "HealthSyncBase")
     }
 
     private static func decode(_ row: NSManagedObject) throws -> HealthRecord {
@@ -395,6 +624,34 @@ actor HealthStorage {
         let model = NSManagedObjectModel()
         model.entities = [entity, binding]
         model.versionIdentifiers = ["HealthV1"]
+
+        return model
+    }
+
+    static func modelV2() -> NSManagedObjectModel {
+        let model = modelV1()
+        let base = NSEntityDescription()
+        base.name = "HealthSyncBase"
+        base.managedObjectClassName = NSStringFromClass(NSManagedObject.self)
+        let fields: [(String, NSAttributeType)] = [
+            ("babyID", .UUIDAttributeType), ("scope", .stringAttributeType), ("channel", .stringAttributeType),
+            ("version", .integer64AttributeType), ("payload", .binaryDataAttributeType),
+        ]
+        base.properties = fields.map { name, type in
+            let attribute = NSAttributeDescription()
+            attribute.name = name
+            attribute.attributeType = type
+            attribute.isOptional = false
+            return attribute
+        }
+        let pending = NSAttributeDescription()
+        pending.name = "pending"
+        pending.attributeType = .binaryDataAttributeType
+        pending.isOptional = true
+        base.properties += [pending]
+        base.uniquenessConstraints = [["babyID", "scope", "channel"]]
+        model.entities += [base]
+        model.versionIdentifiers = ["HealthV2"]
 
         return model
     }

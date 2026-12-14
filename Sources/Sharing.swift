@@ -224,11 +224,14 @@ extension Persistence {
         })
     }
 
-    /// Only unwrap Core Data's local share metadata on the app side. The relay
-    /// independently verifies current membership using a fresh CloudKit token;
-    /// for the owner it additionally receives the locally accepted roster.
     func partnerPushMemberships(_ ids: Set<UUID>) -> [UUID: PartnerPushMembership] {
-        guard cloudEnabled, isLoaded, PartnerPushConfiguration.current != nil else { return [:] }
+        guard PartnerPushConfiguration.current != nil else { return [:] }
+        return cloudShareMemberships(ids, includeOwnerRoster: true)
+    }
+
+    /// Unwraps Core Data's local share metadata; remote services independently verify access.
+    func cloudShareMemberships(_ ids: Set<UUID>, includeOwnerRoster: Bool) -> [UUID: PartnerPushMembership] {
+        guard cloudEnabled, isLoaded else { return [:] }
         let records = ids.compactMap { id in
             (try? babyObject(id: id)).map { ($0.objectID, id) }
         }
@@ -254,7 +257,7 @@ extension Persistence {
                                          ownerRecordName: names.owner, isOwner: isOwner)
             // Only the owner's device knows the full accepted participant list
             // and may publish it; guests are authorized by the stored roster.
-            let roster = isOwner
+            let roster = isOwner && includeOwnerRoster
                 ? PartnerPushRosterBuilder.build(diary: diary, ownerRecordName: names.owner,
                                                  participants: rosterParticipants(share, ownerRecordName: names.owner),
                                                  sourceModifiedAt: Self.shareModifiedAt(share))

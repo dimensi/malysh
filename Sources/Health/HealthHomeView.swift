@@ -3,6 +3,7 @@ import SwiftUI
 struct HealthHomeView: View {
     let store: HealthStore
     let baby: Baby
+    let sync: HealthSyncController
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var editor: HealthHomeEditor?
@@ -12,11 +13,26 @@ struct HealthHomeView: View {
         HealthTodayProjectionView(store: store, baby: baby) { projection in
             homeList(projection)
         }
+        .onAppear(perform: sync.refreshIfNeeded)
     }
 
     private func homeList(_ projection: HealthProjection?) -> some View {
         List {
             if store.babyID == baby.id {
+                if sync.connected {
+                    Section("Семейная синхронизация") {
+                        if sync.hasConflict {
+                            NavigationLink {
+                                HealthSyncView(sync: sync)
+                            } label: {
+                                Label("Разрешить конфликт синхронизации", systemImage: "exclamationmark.triangle")
+                            }
+                        } else {
+                            Text(sync.status)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
                 if let error = store.error {
                     Section {
                         Label(error, systemImage: "exclamationmark.circle")
@@ -140,9 +156,11 @@ struct HealthHomeView: View {
                 if projection.calendarMode != .off, !baby.healthHomeHasBirthDay {
                     Text("Подтвердите дату рождения в профиле малыша для рекомендаций по возрасту.")
                 }
-                Text(
-                    "Записи здоровья хранятся только на этом устройстве и доступны без интернета. Они не передаются в семейный дневник."
-                )
+                if !sync.connected {
+                    Text(
+                        "Записи здоровья доступны на этом устройстве без интернета. iCloud не синхронизирует их с семейным дневником."
+                    )
+                }
             }
         }
     }

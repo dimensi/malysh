@@ -26,6 +26,10 @@ final class AppStore {
 
     let persistence: Persistence
     let health: HealthStore
+    let healthSync = HealthSyncController()
+    @ObservationIgnored private var healthSyncAccount: String?
+    private(set) var healthSyncRevision = UUID()
+    @ObservationIgnored private var healthSyncMembership: PartnerPushMembership?
     @ObservationIgnored private var healthAccountBlocked = false
     @ObservationIgnored private var verifiedHealthAccount: String?
     @ObservationIgnored private var hadHealthAccount = false
@@ -1646,6 +1650,7 @@ final class AppStore {
     }
 
     func handleCloudAccountChange() {
+        healthSyncAccount = nil
         healthAccountBlocked = persistence.cloudEnabled
         verifiedHealthAccount = nil
         healthAccountResolutionFinished = false
@@ -1784,6 +1789,7 @@ final class AppStore {
                 : error.localizedDescription
         }
         if persistence.generation != previousGeneration || !persistence.isLoaded {
+            healthSyncAccount = nil
             if !persistence.cloudEnabled {
                 healthAccountBlocked = false
             }
@@ -1988,6 +1994,7 @@ final class AppStore {
     #endif
 
     private func bindHealth() {
+        defer { updateHealthSyncBinding() }
         guard ready, persistence.isLoaded, !cloudSwitchInProgress, !diaryRemovalInProgress,
               !healthAccountBlocked, let selectedID, !revokedDiaryIDs.contains(selectedID),
               !pendingHealthRevocations.contains(where: { $0.babyID == selectedID }),
@@ -2007,6 +2014,61 @@ final class AppStore {
             babyID: selectedID, scope: account.map { "account:\($0)" } ?? "local",
             promoteLocal: persistence.cloudEnabled && !shared, localMode: !requiresAccount
         )
+    }
+
+    private static let healthSyncConfiguration: PartnerPushConfiguration? = {
+        #if targetEnvironment(simulator)
+            return nil
+        #else
+            let bundle = Bundle.main
+            let arguments = ProcessInfo.processInfo.arguments
+            guard bundle.bundleIdentifier == "dev.dimensi.malysh.dev",
+                  !arguments.contains("--ui-testing"), !arguments.contains("--initialize-cloudkit-schema"),
+                  let environment = bundle.object(forInfoDictionaryKey: "MalyshPartnerRelayEnvironment") as? String,
+                  environment == "sandbox",
+                  let raw = bundle.object(forInfoDictionaryKey: "MalyshHealthSyncURL") as? String,
+                  let endpoint = URL(string: raw), endpoint.scheme == "https", endpoint.host != nil
+            else { return nil }
+
+            return PartnerPushConfiguration(endpoint: endpoint, environment: environment)
+        #endif
+    }()
+
+    var showsHealthSyncSettings: Bool {
+        #if DEBUG && targetEnvironment(simulator)
+            true
+        #else
+            Self.healthSyncConfiguration != nil
+        #endif
+    }
+
+    func updateHealthSyncBinding() {
+        guard storesPreferences, let configuration = Self.healthSyncConfiguration,
+              persistence.cloudEnabled, cloudAccountAvailable,
+              ready, persistence.isLoaded, !cloudSwitchInProgress, !diaryRemovalInProgress,
+              let account = confirmedHealthAccount, account == healthSyncAccount,
+              let selectedID, !revokedDiaryIDs.contains(selectedID),
+              !pendingHealthRevocations.contains(where: { $0.babyID == selectedID }),
+              visibleBabies.contains(where: { $0.id == selectedID }),
+              health.isReady, health.babyID == selectedID,
+              let membership = persistence.cloudShareMemberships([selectedID], includeOwnerRoster: false)[selectedID],
+              membership.account == account
+        else {
+            guard healthSyncMembership != nil else { return }
+            healthSyncMembership = nil
+            healthSyncRevision = UUID()
+            healthSync.bind(store: health, context: nil)
+            return
+        }
+        guard membership != healthSyncMembership else { return }
+        if healthSyncMembership?.diary != membership.diary || healthSyncMembership?.account != account {
+            healthSyncRevision = UUID()
+        }
+        healthSyncMembership = membership
+        healthSync.bind(store: health, context: HealthSyncContext(
+            membership: membership, configuration: configuration,
+            container: CKContainer(identifier: AppConfiguration.cloudKitContainer)
+        ))
     }
 
     private var confirmedHealthAccount: String? {
@@ -2724,6 +2786,9 @@ final class AppStore {
         guard cloudAccountCheckID == id else { return }
         if let account {
             applyVerifiedPartnerAccount(account, previous: previous)
+        } else {
+            healthSyncAccount = nil
+            updateHealthSyncBinding()
         }
         healthAccountResolutionFinished = true
         await recoverLegacyEventAuthors()
@@ -2794,9 +2859,14 @@ final class AppStore {
             cloudAccountFailure = CloudFailure.message(for: error)
         }
         updateCloudStatus()
+        if !cloudAccountAvailable {
+            healthSyncAccount = nil
+            updateHealthSyncBinding()
+        }
     }
 
     func applyVerifiedPartnerAccount(_ account: String, previous: String?) {
+        healthSyncAccount = account
         healthAccountBlocked = false
         verifiedHealthAccount = account
         rememberHealthAccount()
@@ -2939,7 +3009,9 @@ final class AppStore {
 
     /// Retry an unverified account on foreground entry, even if the UI has a cached identity.
     func resolveCurrentUserIdentityIfNeeded() {
-        guard persistence.cloudEnabled || storesPreferences, confirmedHealthAccount == nil,
+        let needsSyncVerification = persistence.cloudEnabled && Self.healthSyncConfiguration != nil
+            && healthSyncAccount == nil
+        guard persistence.cloudEnabled || storesPreferences, confirmedHealthAccount == nil || needsSyncVerification,
               !ProcessInfo.processInfo.arguments.contains("--ui-testing") else { return }
         Task { [weak self] in await self?.checkAccount() }
     }

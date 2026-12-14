@@ -51,6 +51,9 @@ var singleton struct {
 
 // Handler accepts the direct Yandex Cloud Functions HTTP invocation envelope.
 func Handler(ctx context.Context, call invocation) (response, error) {
+	if env := os.Getenv("HEALTH_SYNC_ENV"); env == "sandbox" || env == "production" {
+		return healthInvocation(ctx, call, env), nil
+	}
 	path := call.Query["route"]
 	if len(call.MultiQuery["route"]) > 1 || !knownRoute(path) {
 		return response{Status: http.StatusNotFound}, nil

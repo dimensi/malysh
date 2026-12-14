@@ -1074,7 +1074,7 @@ struct ContentView: View {
 
     @ViewBuilder private var healthHome: some View {
         if let baby = store.baby {
-            HealthHomeView(store: store.health, baby: baby)
+            HealthHomeView(store: store.health, baby: baby, sync: store.healthSync)
                 .id(baby.id)
         }
     }

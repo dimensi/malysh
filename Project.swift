@@ -24,11 +24,13 @@ let settings: Settings = .settings(base: [
     "MALYSH_WIDGET_URL_SCHEME": "malysh",
     "MALYSH_PARTNER_RELAY_URL": "",
     "MALYSH_PARTNER_RELAY_ENVIRONMENT": "",
+    "MALYSH_HEALTH_SYNC_URL": "",
 ], configurations: [
     .debug(name: "Debug", settings: ["CLOUDKIT_ENVIRONMENT": "Development"]),
     .debug(name: "Dev", settings: [
         "CLOUDKIT_ENVIRONMENT": "Development",
         "MALYSH_PARTNER_RELAY_ENVIRONMENT": "sandbox",
+        "MALYSH_HEALTH_SYNC_URL": "https://functions.yandexcloud.net/d4e4pesmaf6ma8kh1oct",
         "MALYSH_APP_GROUP": "group.dev.dimensi.malysh.dev",
         "MALYSH_CLOUDKIT_CONTAINER": "iCloud.dev.dimensi.malysh.dev",
         "MALYSH_WIDGET_URL_SCHEME": "malysh-dev",
@@ -53,6 +55,7 @@ let project = Project(name: "Malysh", settings: settings, targets: [
                 "NSSupportsLiveActivities": true,
                 "MalyshPartnerRelayURL": "$(MALYSH_PARTNER_RELAY_URL)",
                 "MalyshPartnerRelayEnvironment": "$(MALYSH_PARTNER_RELAY_ENVIRONMENT)",
+                "MalyshHealthSyncURL": "$(MALYSH_HEALTH_SYNC_URL)",
                 "MalyshAppGroup": "$(MALYSH_APP_GROUP)",
                 "MalyshCloudKitContainer": "$(MALYSH_CLOUDKIT_CONTAINER)",
                 "MalyshWidgetURLScheme": "$(MALYSH_WIDGET_URL_SCHEME)",

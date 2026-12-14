@@ -13,7 +13,9 @@ final class HealthStore {
     @ObservationIgnored private var access: HealthAccess?
     @ObservationIgnored private var loadTask: Task<Void, Never>?
     @ObservationIgnored private var writeTail: Task<Void, Never>?
+    @ObservationIgnored private var syncStates: [String: HealthSyncState] = [:]
     @ObservationIgnored var didWrite: (() -> Void)?
+    @ObservationIgnored var syncNow: (() -> Void)?
 
     init(inMemory: Bool = false, testing: Bool = ProcessInfo.processInfo.arguments.contains("--ui-testing"),
          directory: URL? = nil)
@@ -35,6 +37,7 @@ final class HealthStore {
         loadTask?.cancel()
         loadTask = nil
         epoch = UUID()
+        syncStates.removeAll()
         records = []
         self.babyID = nil
         isReady = false
@@ -92,6 +95,60 @@ final class HealthStore {
         try await mutate(.restore(records), epoch: epoch ?? self.epoch)
     }
 
+    func syncState(channel: String, epoch: UUID) async throws -> HealthSyncState {
+        let access = try readyAccess(epoch: epoch)
+        let state: HealthSyncState = try await enqueueWrite {
+            try access.check()
+            if let state = self.syncStates[channel] {
+                return state
+            }
+            let state = try await self.storage.syncState(channel: channel, access: access)
+            try Task.checkCancellation()
+            try access.check()
+            self.syncStates[channel] = state
+
+            return state
+        }
+        try Task.checkCancellation()
+        try access.check()
+
+        return state
+    }
+
+    func markSyncPending(
+        channel: String, epoch: UUID, expected: [HealthRecord], records: [HealthRecord], version: Int64
+    ) async throws {
+        let access = try readyAccess(epoch: epoch)
+        let storage = storage
+        try await enqueueWrite {
+            try await storage.markSyncPending(
+                channel: channel, access: access, expected: expected, records: records, version: version
+            )
+            try access.check()
+            self.syncStates.removeValue(forKey: channel)
+        }
+    }
+
+    func applySync(
+        channel: String, epoch: UUID, expected: [HealthRecord], records: [HealthRecord], version: Int64
+    ) async throws {
+        let access = try readyAccess(epoch: epoch)
+        let storage = storage
+        try await enqueueWrite { [weak self] in
+            let changed = try await storage.applySync(
+                channel: channel, access: access, expected: expected, records: records, version: version
+            )
+            guard let self, self.access === access else { throw HealthStorageError.contextChanged }
+            if changed {
+                syncStates.removeAll()
+            }
+            syncStates[channel] = HealthSyncState(version: version, base: records, local: records)
+            guard changed else { return }
+            self.records = records.sorted(by: Self.newestFirst)
+            didWrite?()
+        }
+    }
+
     func occupiedDiaries(_ ids: Set<UUID>) async throws -> Set<UUID> {
         try await storage.occupiedDiaries(ids)
     }
@@ -100,10 +157,16 @@ final class HealthStore {
     func purge(
         _ ids: Set<UUID>? = nil, scopes: Set<String>, unboundLocalDiaries: Set<UUID> = []
     ) async throws -> [UUID: Set<UUID>] {
+        syncStates.removeAll()
         if let babyID, ids?.contains(babyID) ?? true {
             bind(babyID: nil, scope: nil)
         }
-        return try await storage.purge(ids, scopes: scopes, unboundLocalDiaries: unboundLocalDiaries)
+        let storage = storage
+        let operation = queueOperation {
+            defer { self.syncStates.removeAll() }
+            return try await storage.purge(ids, scopes: scopes, unboundLocalDiaries: unboundLocalDiaries)
+        }
+        return try await operation.value
     }
 
     #if DEBUG
@@ -113,14 +176,9 @@ final class HealthStore {
     #endif
 
     private func mutate(_ write: HealthStorage.Write, epoch: UUID) async throws {
-        guard epoch == self.epoch else { throw HealthStorageError.contextChanged }
-        guard let access, isReady else { throw HealthStorageError.unavailable }
-        try Task.checkCancellation()
+        let access = try readyAccess(epoch: epoch)
         let storage = storage
-        let previous = writeTail
-        let operation = Task { [weak self] in
-            await previous?.value
-            try Task.checkCancellation()
+        try await enqueueWrite { [weak self] in
             let changed = try await storage.write(write, access: access)
             guard let self, self.access === access else { return }
             let affected: Set<UUID> = if case let .delete(record) = write {
@@ -129,16 +187,42 @@ final class HealthStore {
                 Set(changed.map(\.id))
             }
             guard !affected.isEmpty else { return }
+            syncStates.removeAll()
             records = (records.filter { !affected.contains($0.id) } + changed).sorted(by: Self.newestFirst)
             didWrite?()
+            syncNow?()
         }
-        let tail = Task { _ = await operation.result }
-        writeTail = tail
-        try await withTaskCancellationHandler {
+    }
+
+    private func readyAccess(epoch: UUID) throws -> HealthAccess {
+        guard epoch == self.epoch else { throw HealthStorageError.contextChanged }
+        guard let access, isReady else { throw HealthStorageError.unavailable }
+
+        return access
+    }
+
+    private func enqueueWrite<T: Sendable>(_ work: @escaping @MainActor () async throws -> T) async throws -> T {
+        try Task.checkCancellation()
+        let operation = queueOperation {
+            try Task.checkCancellation()
+            return try await work()
+        }
+        return try await withTaskCancellationHandler {
             try await operation.value
         } onCancel: {
             operation.cancel()
         }
+    }
+
+    private func queueOperation<T: Sendable>(_ work: @escaping @MainActor () async throws -> T) -> Task<T, Error> {
+        let previous = writeTail
+        let operation = Task {
+            await previous?.value
+            return try await work()
+        }
+        writeTail = Task { _ = await operation.result }
+
+        return operation
     }
 
     private nonisolated static func newestFirst(_ lhs: HealthRecord, _ rhs: HealthRecord) -> Bool {

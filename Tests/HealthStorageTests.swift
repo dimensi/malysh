@@ -5,8 +5,8 @@ import XCTest
 
 @MainActor
 final class HealthStorageTests: XCTestCase {
-    // HE-S: a stale visit change must not leave orphan facts, overwrite the
-    // winner, or insert it again after deletion.
+    // HE-S: a stale visit change or sync snapshot must not overwrite the
+    // winner, leave orphan facts, or advance the sync base.
     func testVisitOutcomeCommitRollsBackOnStaleRevision() async throws {
         let directory = temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -17,9 +17,16 @@ final class HealthStorageTests: XCTestCase {
         await store.waitForLoad()
         XCTAssertTrue(store.isReady)
 
+        var syncRequests = 0
+        var writes = 0
+        store.syncNow = { syncRequests += 1 }
+        store.didWrite = { writes += 1 }
         let date = Date()
         let visit = HealthRecord(babyID: babyID, body: .visit(MedicalVisit(title: "Visit", start: date)))
-        try await store.create([visit], epoch: store.epoch)
+        try await store.applySync(channel: "channel", epoch: store.epoch, expected: [], records: [visit], version: 1)
+        XCTAssertEqual(store.records, [visit])
+        XCTAssertEqual(writes, 1)
+        XCTAssertEqual(syncRequests, 0)
         var completed = try XCTUnwrap(store.records.first)
         let stale = completed
         completed.body = .visit(MedicalVisit(title: "Visit", start: date, status: .partial))
@@ -30,11 +37,23 @@ final class HealthStorageTests: XCTestCase {
         let saved = try XCTUnwrap(store.records.first { $0.id == visit.id })
         XCTAssertNotEqual(saved.revision, stale.revision)
         XCTAssertEqual(saved.body, completed.body)
+        XCTAssertEqual(syncRequests, 1)
 
         let orphan = HealthRecord(babyID: babyID, body: fact.body)
         await assertError(.conflict) {
             try await store.commit(creating: [orphan], updating: [stale], epoch: store.epoch)
         }
+        await assertError(.conflict) {
+            try await store.applySync(channel: "channel", epoch: store.epoch,
+                                      expected: [stale], records: [orphan], version: 2)
+        }
+        let currentSync = try await store.syncState(channel: "channel", epoch: store.epoch)
+        XCTAssertEqual(currentSync.version, 1)
+        XCTAssertEqual(currentSync.base, [visit])
+        try await store.applySync(channel: "channel", epoch: store.epoch, expected: currentSync.local,
+                                  records: Array(currentSync.local.reversed()), version: 2)
+        XCTAssertEqual(writes, 2)
+        XCTAssertEqual(syncRequests, 1)
         let reopened = HealthStorage(inMemory: false, testing: false, directory: directory)
         let persisted = try await reopened.read(access)
         XCTAssertEqual(Set(persisted.records.map(\.id)), [visit.id, fact.id])
@@ -81,6 +100,9 @@ final class HealthStorageTests: XCTestCase {
         await assertError(.contextChanged) {
             try await store.save([old], epoch: epoch)
         }
+        await assertError(.contextChanged) {
+            try await store.applySync(channel: "channel", epoch: epoch, expected: [old], records: [], version: 1)
+        }
 
         let revokedEpoch = store.epoch
         try await store.purge([first.babyID], scopes: [first.scope])
@@ -101,17 +123,39 @@ final class HealthStorageTests: XCTestCase {
         XCTAssertTrue(occupiedAfterReset.isEmpty)
     }
 
-    // HE-S: a malformed on-disk row cannot hide valid rows or be silently
-    // replaced by restore. Backup exclusion covers the whole SQLite directory.
+    // HE-S: migrating V1 preserves valid rows; malformed rows cannot be
+    // exported through sync or silently replaced by restore.
     func testDamagedPayloadIsIsolatedInProtectedSQLite() async throws {
         let directory = temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         let access = HealthAccess(babyID: UUID(), scope: "local")
         let good = HealthRecord(babyID: access.babyID, body: .calendar("RU"))
         let bad = HealthRecord(babyID: access.babyID, body: .calendar("RU"))
-        let storage = HealthStorage(inMemory: false, testing: false, directory: directory)
-        _ = try await storage.write(.restore([good]), access: access)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let url = directory.appendingPathComponent("Health.sqlite")
+        try insertRows([(good, JSONEncoder().encode(good)), (bad, Data([0xFF]))], scope: access.scope, at: url)
+        let beforeMigration = try NSPersistentStoreCoordinator.metadataForPersistentStore(
+            ofType: NSSQLiteStoreType, at: url, options: HealthStorage.sqliteOptions
+        )
+        XCTAssertTrue(HealthStorage.modelV1().isConfiguration(
+            withName: nil,
+            compatibleWithStoreMetadata: beforeMigration
+        ))
+        XCTAssertFalse(HealthStorage.modelV2().isConfiguration(
+            withName: nil,
+            compatibleWithStoreMetadata: beforeMigration
+        ))
+        let reopened = HealthStorage(inMemory: false, testing: false, directory: directory)
+        let snapshot = try await reopened.read(access)
+        XCTAssertTrue(snapshot.hasDamage)
+        XCTAssertEqual(snapshot.records, [good])
+        let afterMigration = try NSPersistentStoreCoordinator.metadataForPersistentStore(
+            ofType: NSSQLiteStoreType, at: url, options: HealthStorage.sqliteOptions
+        )
+        XCTAssertTrue(HealthStorage.modelV2().isConfiguration(
+            withName: nil,
+            compatibleWithStoreMetadata: afterMigration
+        ))
         let values = try directory.resourceValues(forKeys: [.isExcludedFromBackupKey])
         XCTAssertEqual(values.isExcludedFromBackup, true)
         // Check the option passed to Core Data, not whether the simulator
@@ -123,11 +167,9 @@ final class HealthStorageTests: XCTestCase {
             XCTAssertEqual(attributes[.protectionKey] as? String, FileProtectionType.complete.rawValue)
         #endif
 
-        try insertDamagedRow(bad, scope: access.scope, at: url)
-        let reopened = HealthStorage(inMemory: false, testing: false, directory: directory)
-        let snapshot = try await reopened.read(access)
-        XCTAssertTrue(snapshot.hasDamage)
-        XCTAssertEqual(snapshot.records.map(\.id), [good.id])
+        await assertError(.damagedRecords) {
+            _ = try await reopened.syncState(channel: "channel", access: access)
+        }
         await assertError(.conflict) {
             _ = try await reopened.write(.restore([bad]), access: access)
         }
@@ -185,8 +227,58 @@ final class HealthStorageTests: XCTestCase {
         XCTAssertEqual(unchangedTarget.records, target)
     }
 
-    // HE-S: switching iCloud off moves only the confirmed owner's private
-    // records. The offline scope still requires the same identity on reopen.
+    // HE-S: losing an upload ACK and reopening after a local deletion
+    // preserves the sent snapshot without restoring the deleted record.
+    func testPendingSnapshotSurvivesLocalDeletionAndReopen() async throws {
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let babyID = UUID()
+        let scope = "account:owner"
+        let channel = "channel"
+        let store = HealthStore(directory: directory)
+        store.bind(babyID: babyID, scope: scope)
+        await store.waitForLoad()
+
+        let record = HealthRecord(babyID: babyID, body: .calendar("RU"))
+        try await store.create([record], epoch: store.epoch)
+        let beforeMark = try await store.syncState(channel: channel, epoch: store.epoch)
+        XCTAssertNil(beforeMark.pending)
+        let sent = beforeMark.local
+        try await store.markSyncPending(channel: channel, epoch: store.epoch, expected: sent, records: sent, version: 1)
+        let afterMark = try await store.syncState(channel: channel, epoch: store.epoch)
+        XCTAssertEqual(afterMark.pending?.version, 1)
+        try await store.delete(XCTUnwrap(sent.first), epoch: store.epoch)
+        let afterDelete = try await store.syncState(channel: channel, epoch: store.epoch)
+        XCTAssertTrue(afterDelete.local.isEmpty)
+        await assertError(.conflict) {
+            try await store.markSyncPending(channel: channel, epoch: store.epoch,
+                                            expected: sent, records: sent, version: 2)
+        }
+        await assertError(.conflict) {
+            try await store.applySync(channel: channel, epoch: store.epoch, expected: sent, records: sent, version: 1)
+        }
+
+        let reopened = HealthStore(directory: directory)
+        reopened.bind(babyID: babyID, scope: scope)
+        await reopened.waitForLoad()
+        let recovered = try await reopened.syncState(channel: channel, epoch: reopened.epoch)
+        XCTAssertEqual(recovered.version, 0)
+        XCTAssertTrue(recovered.base.isEmpty)
+        XCTAssertTrue(recovered.local.isEmpty)
+        let pending = try XCTUnwrap(recovered.pending)
+        XCTAssertEqual(pending.version, 1)
+        XCTAssertEqual(pending.expected, sent)
+        XCTAssertEqual(pending.records, sent)
+
+        try await reopened.applySync(channel: channel, epoch: reopened.epoch, expected: [], records: [], version: 2)
+        let synced = try await reopened.syncState(channel: channel, epoch: reopened.epoch)
+        XCTAssertEqual(synced.version, 2)
+        XCTAssertTrue(synced.local.isEmpty)
+        XCTAssertNil(synced.pending)
+    }
+
+    // HE-S: switching iCloud off moves the owner's base with their records.
+    // A deletion remains pending after reopen; scoped purge drops the base.
     func testConfirmedOwnerRoundTripsThroughLocalModeAcrossReopen() async throws {
         let directory = temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -199,14 +291,23 @@ final class HealthStorageTests: XCTestCase {
         let original = HealthRecord(babyID: babyID, body: .calendar("RU"))
         let ownerRows = try await storage.write(.restore([original]), access: local)
         _ = try await storage.read(online)
+        let channel = "channel"
+        let initialSync = try await storage.syncState(channel: channel, access: online)
+        XCTAssertEqual(initialSync.version, 0)
+        XCTAssertTrue(initialSync.base.isEmpty)
+        XCTAssertEqual(initialSync.local, ownerRows)
+        _ = try await storage.applySync(channel: channel, access: online,
+                                        expected: ownerRows, records: ownerRows, version: 1)
         let guestRows = try await storage.write(.restore([
             HealthRecord(babyID: babyID, body: original.body),
         ]), access: guest)
         let movedOffline = try await storage.read(offline)
         XCTAssertEqual(movedOffline.records, ownerRows)
+        _ = try await storage.write(.delete(XCTUnwrap(ownerRows.first)), access: offline)
         let rawOnline = HealthAccess(babyID: babyID, scope: online.scope)
-        let afterMove = try await storage.read(rawOnline)
-        XCTAssertTrue(afterMove.records.isEmpty)
+        let afterMove = try await storage.syncState(channel: channel, access: rawOnline)
+        XCTAssertTrue(afterMove.local.isEmpty)
+        XCTAssertEqual(afterMove.version, 0)
 
         let reopened = HealthStorage(inMemory: false, testing: false, directory: directory)
         let unverified = HealthAccess(babyID: babyID, scope: "local", localMode: true)
@@ -214,12 +315,18 @@ final class HealthStorageTests: XCTestCase {
         let changedAccount = HealthAccess(babyID: babyID, scope: "account:other", localMode: true)
         let changedSnapshot = try await reopened.read(changedAccount)
         XCTAssertTrue(changedSnapshot.records.isEmpty)
-        let restoredOffline = try await reopened.read(offline)
-        XCTAssertEqual(restoredOffline.records, ownerRows)
-        let backOnline = try await reopened.read(online)
-        XCTAssertEqual(backOnline.records, ownerRows)
-        let guestSnapshot = try await reopened.read(guest)
-        XCTAssertEqual(guestSnapshot.records, guestRows)
+        let backOnline = try await reopened.syncState(channel: channel, access: online)
+        XCTAssertEqual(backOnline.version, 1)
+        XCTAssertEqual(backOnline.base, ownerRows)
+        XCTAssertTrue(backOnline.local.isEmpty)
+        let guestSnapshot = try await reopened.syncState(channel: channel, access: guest)
+        XCTAssertEqual(guestSnapshot.local, guestRows)
+        XCTAssertEqual(guestSnapshot.version, 0)
+
+        try await reopened.purge([babyID], scopes: [online.scope, "offline:" + online.scope])
+        let afterPurge = try await reopened.syncState(channel: channel, access: online)
+        XCTAssertEqual(afterPurge.version, 0)
+        XCTAssertTrue(afterPurge.base.isEmpty)
     }
 
     // HE-S: both addressed removal and "start over" apply to the account,
@@ -294,18 +401,20 @@ final class HealthStorageTests: XCTestCase {
         }
     }
 
-    private func insertDamagedRow(_ record: HealthRecord, scope: String, at url: URL) throws {
+    private func insertRows(_ records: [(HealthRecord, Data)], scope: String, at url: URL) throws {
         let coordinator = NSPersistentStoreCoordinator(managedObjectModel: HealthStorage.modelV1())
         let store = try coordinator.addPersistentStore(ofType: NSSQLiteStoreType, configurationName: nil, at: url,
                                                        options: HealthStorage.sqliteOptions)
         let context = NSManagedObjectContext(concurrencyType: .privateQueueConcurrencyType)
         context.persistentStoreCoordinator = coordinator
         try context.performAndWait {
-            let row = NSEntityDescription.insertNewObject(forEntityName: "HealthRow", into: context)
-            row.setValue(record.id, forKey: "id")
-            row.setValue(record.babyID, forKey: "babyID")
-            row.setValue(scope, forKey: "scope")
-            row.setValue(Data([0xFF]), forKey: "payload")
+            for (record, payload) in records {
+                let row = NSEntityDescription.insertNewObject(forEntityName: "HealthRow", into: context)
+                row.setValue(record.id, forKey: "id")
+                row.setValue(record.babyID, forKey: "babyID")
+                row.setValue(scope, forKey: "scope")
+                row.setValue(payload, forKey: "payload")
+            }
             try context.save()
         }
         try coordinator.remove(store)
