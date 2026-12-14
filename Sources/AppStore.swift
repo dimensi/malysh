@@ -2022,15 +2022,17 @@ final class AppStore {
         #else
             let bundle = Bundle.main
             let arguments = ProcessInfo.processInfo.arguments
-            guard bundle.bundleIdentifier == "dev.dimensi.malysh.dev",
-                  !arguments.contains("--ui-testing"), !arguments.contains("--initialize-cloudkit-schema"),
-                  let environment = bundle.object(forInfoDictionaryKey: "MalyshPartnerRelayEnvironment") as? String,
-                  environment == "sandbox",
-                  let raw = bundle.object(forInfoDictionaryKey: "MalyshHealthSyncURL") as? String,
-                  let endpoint = URL(string: raw), endpoint.scheme == "https", endpoint.host != nil
+            guard !arguments.contains("--ui-testing"), !arguments.contains("--initialize-cloudkit-schema")
             else { return nil }
 
-            return PartnerPushConfiguration(endpoint: endpoint, environment: environment)
+            return HealthSyncConfiguration.resolve(
+                bundleID: bundle.bundleIdentifier,
+                container: bundle.object(forInfoDictionaryKey: "MalyshCloudKitContainer") as? String,
+                appGroup: bundle.object(forInfoDictionaryKey: "MalyshAppGroup") as? String,
+                environment: bundle.object(forInfoDictionaryKey: "MalyshHealthSyncEnvironment") as? String,
+                endpoint: bundle.object(forInfoDictionaryKey: "MalyshHealthSyncURL") as? String,
+                relayEndpoint: bundle.object(forInfoDictionaryKey: "MalyshPartnerRelayURL") as? String
+            )
         #endif
     }()
 

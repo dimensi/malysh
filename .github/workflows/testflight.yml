@@ -387,6 +387,7 @@ jobs:
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
           MALYSH_PARTNER_RELAY_URL: ${{ vars.MALYSH_PARTNER_RELAY_URL }}
+          MALYSH_HEALTH_PRODUCTION_URL: ${{ vars.MALYSH_HEALTH_PRODUCTION_URL }}
         # Fastlane expects a tag ref. The tag and checked-out commit were verified above.
         run: GITHUB_REF_TYPE=tag bundle exec fastlane ios beta
 

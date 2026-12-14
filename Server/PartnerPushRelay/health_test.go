@@ -254,7 +254,6 @@ func TestHealthInvocationIsolation(t *testing.T) {
 		{http.MethodGet, "/v1/config", "", 200},
 		{http.MethodPost, "/v1/devices", "", 404},
 		{http.MethodGet, "/v1/health", "", 405},
-		{http.MethodPost, "/v1/health", `{"environment":"production"}`, 400},
 	} {
 		res, err := Handler(context.Background(), invocation{
 			Method: tc.method, Query: map[string]string{"route": tc.path}, Body: tc.body,
@@ -265,6 +264,41 @@ func TestHealthInvocationIsolation(t *testing.T) {
 		if tc.path == "/v1/config" && strings.TrimSpace(res.Body) != `{"sandbox":"sandbox-token"}` {
 			t.Fatalf("unexpected config: %q", res.Body)
 		}
+	}
+}
+
+func TestHealthRejectsCrossEnvironmentRequestsBeforeAccess(t *testing.T) {
+	for _, tc := range []struct{ service, request string }{
+		{"sandbox", "production"},
+		{"production", "sandbox"},
+	} {
+		t.Run(tc.request+"_to_"+tc.service, func(t *testing.T) {
+			handler := healthHandler{
+				environment: tc.service, apiToken: "health-stub-api-token",
+				ck: healthVerifierFunc(func(context.Context, signedRequest) (shareAccess, error) {
+					t.Fatal("mismatched request reached CloudKit verification")
+					return shareAccess{}, nil
+				}),
+				open: func(context.Context) (healthRepository, func(), error) {
+					t.Fatal("mismatched request reached the database opener")
+					return nil, nil, nil
+				},
+			}
+			owner, version := true, int64(0)
+			data, err := json.Marshal(healthRequest{
+				Environment: tc.request, Account: stubHealthOwner, WebAuthToken: "health-stub-owner-token",
+				Diary:  diaryRef{stubHealthDiaryID, stubHealthShare, stubHealthZone, stubHealthOwner, &owner},
+				Action: "pull", Version: &version, Capability: strings.Repeat("a", 64),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/v1/health", bytes.NewReader(data)))
+			if w.Code != http.StatusBadRequest {
+				t.Fatalf("expected 400, got %d", w.Code)
+			}
+		})
 	}
 }
 

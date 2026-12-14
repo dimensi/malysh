@@ -29,12 +29,29 @@ def release_version
   tag.delete_prefix("v")
 end
 
+def release_health_sync_url(relay_url)
+  value = ENV.fetch("MALYSH_HEALTH_PRODUCTION_URL", "")
+  return value if value.empty?
+
+  match = /\Ahttps:\/\/functions\.yandexcloud\.net\/([a-z0-9]{20})\?tag=live\z/.match(value)
+  UI.user_error!("MALYSH_HEALTH_PRODUCTION_URL must match https://functions.yandexcloud.net/<20 lowercase ASCII letters or digits>?tag=live") unless match
+
+  relay_id = URI::DEFAULT_PARSER.unescape(URI.parse(relay_url).path.to_s).split("/")[1]
+  if ["d4e4pesmaf6ma8kh1oct", "d4e0u3j5f753tl0i484t", relay_id].include?(match[1])
+    UI.user_error!("MALYSH_HEALTH_PRODUCTION_URL must use a separate production Health Sync function")
+  end
+
+  value
+end
+
 default_platform(:ios)
 
 platform :ios do
   desc "Deliver a signed version-tag release and confirm internal TestFlight availability"
   lane :beta do
     version = release_version
+    relay_url = release_relay_url
+    health_sync_url = release_health_sync_url(relay_url)
     api_key = app_store_connect_api_key(
       key_id: required_environment("ASC_KEY_ID"),
       issuer_id: required_environment("ASC_ISSUER_ID"),
@@ -49,7 +66,8 @@ platform :ios do
     if existing
       UI.message("Build #{version} (#{build_number}) is already registered with Apple. Checking availability.")
     else
-      upload_release(api_key: api_key, version: version, build_number: build_number)
+      upload_release(api_key: api_key, version: version, build_number: build_number,
+                     relay_url: relay_url, health_sync_url: health_sync_url)
     end
     TestFlightDelivery.wait(app.id, group, version, build_number) do |status|
       UI.message("TestFlight #{version} (#{build_number}): #{status}")
@@ -82,7 +100,8 @@ platform :ios do
       "CURRENT_PROJECT_VERSION" => build_number.to_s,
       "CLOUDKIT_ENVIRONMENT" => "Production",
       "APS_ENVIRONMENT" => "production",
-      "MALYSH_PARTNER_RELAY_URL" => release_relay_url,
+      "MALYSH_PARTNER_RELAY_URL" => options.fetch(:relay_url),
+      "MALYSH_HEALTH_SYNC_URL" => options.fetch(:health_sync_url),
       "OTHER_CODE_SIGN_FLAGS" => "--keychain #{Shellwords.escape(keychain)}"
     }
     ipa = build_app(
@@ -114,10 +133,15 @@ platform :ios do
       xcargs: settings.map { |key, value| "#{key}=#{Shellwords.escape(value)}" }.join(" ")
     )
     app_info = File.expand_path("../Artifacts/TestFlight/Malysh.xcarchive/Products/Applications/Malysh.app/Info.plist", FastlaneCore::FastlaneFolder.path)
-    { "CFBundleShortVersionString" => version, "CFBundleVersion" => build_number.to_s,
+    { "CFBundleIdentifier" => TestFlightDelivery::APP_IDENTIFIER,
+      "CFBundleShortVersionString" => version, "CFBundleVersion" => build_number.to_s,
       "MinimumOSVersion" => TestFlightDelivery::MINIMUM_IOS,
-      "ITSAppUsesNonExemptEncryption" => "false" }.each do |key, expected|
-      actual = sh("/usr/libexec/PlistBuddy", "-c", "Print :#{key}", app_info, log: false).strip
+      "ITSAppUsesNonExemptEncryption" => "false",
+      "MalyshHealthSyncEnvironment" => "production",
+      "MalyshHealthSyncURL" => options.fetch(:health_sync_url),
+      "MalyshCloudKitContainer" => "iCloud.dev.dimensi.malysh",
+      "MalyshAppGroup" => "group.dev.dimensi.malysh" }.each do |key, expected|
+      actual = sh("/usr/libexec/PlistBuddy", "-c", "Print :#{key}", app_info, log: false).chomp
       UI.user_error!("Archived #{key} does not match the intended release") unless actual == expected
     end
     {

@@ -1808,6 +1808,7 @@
 				IPHONEOS_DEPLOYMENT_TARGET = 27.0;
 				MALYSH_APP_GROUP = group.dev.dimensi.malysh;
 				MALYSH_CLOUDKIT_CONTAINER = iCloud.dev.dimensi.malysh;
+				MALYSH_HEALTH_SYNC_ENVIRONMENT = "";
 				MALYSH_HEALTH_SYNC_URL = "";
 				MALYSH_PARTNER_RELAY_ENVIRONMENT = "";
 				MALYSH_PARTNER_RELAY_URL = "";
@@ -2044,6 +2045,7 @@
 				IPHONEOS_DEPLOYMENT_TARGET = 27.0;
 				MALYSH_APP_GROUP = group.dev.dimensi.malysh;
 				MALYSH_CLOUDKIT_CONTAINER = iCloud.dev.dimensi.malysh;
+				MALYSH_HEALTH_SYNC_ENVIRONMENT = production;
 				MALYSH_HEALTH_SYNC_URL = "";
 				MALYSH_PARTNER_RELAY_ENVIRONMENT = production;
 				MALYSH_PARTNER_RELAY_URL = "";
@@ -2152,6 +2154,7 @@
 				IPHONEOS_DEPLOYMENT_TARGET = 27.0;
 				MALYSH_APP_GROUP = group.dev.dimensi.malysh.dev;
 				MALYSH_CLOUDKIT_CONTAINER = iCloud.dev.dimensi.malysh.dev;
+				MALYSH_HEALTH_SYNC_ENVIRONMENT = sandbox;
 				MALYSH_HEALTH_SYNC_URL = "https://functions.yandexcloud.net/d4e4pesmaf6ma8kh1oct";
 				MALYSH_PARTNER_RELAY_ENVIRONMENT = sandbox;
 				MALYSH_PARTNER_RELAY_URL = "";

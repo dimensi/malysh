@@ -30,11 +30,8 @@ struct HealthSyncView: View {
                         Text("На симуляторе синхронизация выключена.")
                             .foregroundStyle(.secondary)
                     #else
-                        Text("""
-                        Синхронизация доступна только в «Малыш Dev» для открытого семейного дневника iCloud \
-                        с подтверждённым аккаунтом.
-                        """)
-                        .foregroundStyle(.secondary)
+                        Text("Для синхронизации нужен открытый семейный дневник iCloud и подтверждённый аккаунт.")
+                            .foregroundStyle(.secondary)
                     #endif
                 }
             }

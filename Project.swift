@@ -24,12 +24,14 @@ let settings: Settings = .settings(base: [
     "MALYSH_WIDGET_URL_SCHEME": "malysh",
     "MALYSH_PARTNER_RELAY_URL": "",
     "MALYSH_PARTNER_RELAY_ENVIRONMENT": "",
+    "MALYSH_HEALTH_SYNC_ENVIRONMENT": "",
     "MALYSH_HEALTH_SYNC_URL": "",
 ], configurations: [
     .debug(name: "Debug", settings: ["CLOUDKIT_ENVIRONMENT": "Development"]),
     .debug(name: "Dev", settings: [
         "CLOUDKIT_ENVIRONMENT": "Development",
         "MALYSH_PARTNER_RELAY_ENVIRONMENT": "sandbox",
+        "MALYSH_HEALTH_SYNC_ENVIRONMENT": "sandbox",
         "MALYSH_HEALTH_SYNC_URL": "https://functions.yandexcloud.net/d4e4pesmaf6ma8kh1oct",
         "MALYSH_APP_GROUP": "group.dev.dimensi.malysh.dev",
         "MALYSH_CLOUDKIT_CONTAINER": "iCloud.dev.dimensi.malysh.dev",
@@ -38,6 +40,7 @@ let settings: Settings = .settings(base: [
     .release(name: "Release", settings: [
         "CLOUDKIT_ENVIRONMENT": "Production",
         "MALYSH_PARTNER_RELAY_ENVIRONMENT": "production",
+        "MALYSH_HEALTH_SYNC_ENVIRONMENT": "production",
     ]),
 ])
 let project = Project(name: "Malysh", settings: settings, targets: [
@@ -55,6 +58,7 @@ let project = Project(name: "Malysh", settings: settings, targets: [
                 "NSSupportsLiveActivities": true,
                 "MalyshPartnerRelayURL": "$(MALYSH_PARTNER_RELAY_URL)",
                 "MalyshPartnerRelayEnvironment": "$(MALYSH_PARTNER_RELAY_ENVIRONMENT)",
+                "MalyshHealthSyncEnvironment": "$(MALYSH_HEALTH_SYNC_ENVIRONMENT)",
                 "MalyshHealthSyncURL": "$(MALYSH_HEALTH_SYNC_URL)",
                 "MalyshAppGroup": "$(MALYSH_APP_GROUP)",
                 "MalyshCloudKitContainer": "$(MALYSH_CLOUDKIT_CONTAINER)",

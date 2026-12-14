@@ -1,6 +1,33 @@
 import CloudKit
 import Foundation
 
+enum HealthSyncConfiguration {
+    static func resolve(
+        bundleID: String?, container: String?, appGroup: String?, environment: String?, endpoint: String?,
+        relayEndpoint: String? = nil
+    ) -> PartnerPushConfiguration? {
+        guard let environment, let endpoint else { return nil }
+
+        let sandboxID = "d4e4pesmaf6ma8kh1oct"
+        let relayID = "d4e0u3j5f753tl0i484t"
+        switch (bundleID, container, appGroup, environment) {
+        case ("dev.dimensi.malysh.dev", "iCloud.dev.dimensi.malysh.dev", "group.dev.dimensi.malysh.dev", "sandbox"):
+            guard endpoint == "https://functions.yandexcloud.net/\(sandboxID)" else { return nil }
+        case ("dev.dimensi.malysh", "iCloud.dev.dimensi.malysh", "group.dev.dimensi.malysh", "production"):
+            let configuredRelayID = relayEndpoint.flatMap { URLComponents(string: $0)?.path }
+                .flatMap { $0.split(separator: "/", omittingEmptySubsequences: false).dropFirst().first }
+            guard let match = endpoint.wholeMatch(of: #/https://functions\.yandexcloud\.net/([a-z0-9]{20})\?tag=live/#),
+                  match.1 != sandboxID, match.1 != relayID, match.1 != configuredRelayID
+            else { return nil }
+        default:
+            return nil
+        }
+        guard let url = URL(string: endpoint) else { return nil }
+
+        return PartnerPushConfiguration(endpoint: url, environment: environment)
+    }
+}
+
 struct HealthSyncContext: Sendable {
     let membership: PartnerPushMembership
     let configuration: PartnerPushConfiguration

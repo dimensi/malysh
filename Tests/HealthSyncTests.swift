@@ -10,6 +10,78 @@ import XCTest
         private let key = Data(repeating: 1, count: 32)
         private let wrongKey = Data(repeating: 2, count: 32)
 
+        // HE-SYNC: only a matching build identity and explicitly approved endpoint can enable network sync.
+        func testConfigurationIsolatesDevAndReleaseEndpoints() {
+            struct ConfigurationCase {
+                let bundle: String
+                let container: String
+                let group: String
+                let environment: String
+                let endpoint: String
+                let allowed: Bool
+                let relayEndpoint: String?
+
+                init(_ bundle: String, _ container: String, _ group: String, _ environment: String,
+                     _ endpoint: String, allowed: Bool = false, relayEndpoint: String? = nil)
+                {
+                    self.bundle = bundle
+                    self.container = container
+                    self.group = group
+                    self.environment = environment
+                    self.endpoint = endpoint
+                    self.allowed = allowed
+                    self.relayEndpoint = relayEndpoint
+                }
+            }
+
+            let release = "dev.dimensi.malysh"
+            let dev = "\(release).dev"
+            let host = "https://functions.yandexcloud.net"
+            let sandbox = "\(host)/d4e4pesmaf6ma8kh1oct"
+            let relay = "\(host)/d4e0u3j5f753tl0i484t"
+            let production = "\(host)/abcdefghijklmnop1234?tag=live"
+            let cases: [ConfigurationCase] = [
+                .init(dev, dev, dev, "sandbox", sandbox, allowed: true),
+                .init(release, release, release, "production", production, allowed: true),
+                .init(release, release, release, "production", production, allowed: true, relayEndpoint: relay),
+                .init(release, release, release, "production", production, relayEndpoint: production),
+                .init(release, release, release, "production", production,
+                      relayEndpoint: "\(host)/abcdefghijklmnop1234?tag=stable"),
+                .init(release, release, release, "production", production,
+                      relayEndpoint: "\(host)/%61bcdefghijklmnop1234?tag=stable"),
+                .init(release, release, release, "production", ""),
+                .init(release, release, release, "", ""),
+                .init(release, release, release, "", production),
+                .init(dev, dev, dev, "production", production),
+                .init(release, release, release, "sandbox", sandbox),
+                .init(dev, release, dev, "sandbox", sandbox),
+                .init(dev, dev, release, "sandbox", sandbox),
+                .init(release, dev, release, "production", production),
+                .init(release, release, dev, "production", production),
+                .init(dev, dev, dev, "sandbox", production),
+                .init(dev, dev, dev, "sandbox", "\(sandbox)?tag=live"),
+                .init(release, release, release, "production", sandbox),
+                .init(release, release, release, "production", "\(sandbox)?tag=live"),
+                .init(release, release, release, "production", "\(relay)?tag=live"),
+                .init(release, release, release, "production", "\(relay)?tag=stable"),
+                .init(release, release, release, "production", "\(host)/abcdefghijklmnop1234"),
+                .init(release, release, release, "production", "\(host)/Abcdefghijklmnop1234?tag=live"),
+                .init(release, release, release, "production", "\(production)&tag=stable"),
+                .init(release, release, release, "production", "\(production)#fragment"),
+                .init(release, release, release, "production", "https://example.com/abcdefghijklmnop1234?tag=live"),
+            ]
+
+            for item in cases {
+                let configuration = HealthSyncConfiguration.resolve(
+                    bundleID: item.bundle, container: "iCloud.\(item.container)", appGroup: "group.\(item.group)",
+                    environment: item.environment, endpoint: item.endpoint, relayEndpoint: item.relayEndpoint
+                )
+                let context = String(describing: item)
+                XCTAssertEqual(configuration?.endpoint.absoluteString, item.allowed ? item.endpoint : nil, context)
+                XCTAssertEqual(configuration?.environment, item.allowed ? item.environment : nil, context)
+            }
+        }
+
         // HE-SYNC: a one-record edit and one delete must not upload the full diary.
         func testPatchSizeAndRecoveryAcrossConflictingWriters() async throws {
             let configuration = URLSessionConfiguration.ephemeral

@@ -14,9 +14,19 @@ mode="${1:-}"
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 relay="$root/Server/PartnerPushRelay"
 database_name=malysh-health-sync-sandbox
+database_id=etn38td731a72knhsdh3
 function_id=d4e4pesmaf6ma8kh1oct
 service_account_id=ajebqfb8lo17k2tc6jqv
 bucket=malysh-health-sandbox-d4e4pesmaf6ma8kh1oct
+
+database="$(yc ydb database get "$database_id" --format json)"
+if ! connection="$(jq -er --arg name "$database_name" --arg id "$database_id" '
+  select(.name == $name and .id == $id) | .endpoint | strings |
+  select(test("\\Agrpcs://ydb\\.serverless\\.yandexcloud\\.net:2135/\\?database=(/[a-z0-9-]+)+/" + $id + "\\z"))
+' <<<"$database")"; then
+  echo "Expected sandbox YDB $database_name ($database_id) with a matching serverless DSN" >&2
+  exit 1
+fi
 
 package_dir="$(mktemp -d)"
 schema_version=""
@@ -56,12 +66,6 @@ upload_package() {
   package_flags=(--package-bucket-name "$bucket" --package-object-name "$package_object"
     --package-sha256 "$package_sha256")
 }
-
-database="$(yc ydb database get "$database_name" --format json)"
-connection="$(jq -er --arg name "$database_name" '
-  select(.name == $name) | .id as $id | .endpoint |
-  select(startswith("grpcs://") and contains("?database=") and endswith("/" + $id))
-' <<<"$database")"
 
 apply_schema() {
   (cd "$relay" && go build -o "$package_dir/health-schema" ./cmd/health-schema)
