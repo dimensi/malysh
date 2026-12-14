@@ -516,12 +516,12 @@ def main():
     parser = argparse.ArgumentParser(
         prog="malysh-dev", add_help=False,
         description="Локальная сборка и установка «Малыш Dev». Запускайте из корня worktree.",
-        usage="malysh-dev {build,install,link} [--background]",
-        epilog="build — собрать и проверить; install — установить на iPhone; "
-               "link — выдать временную ссылку установки.",
+        usage="malysh-dev {install,link} [--background]",
+        epilog="install — собрать и установить на iPhone; "
+               "link — собрать и выдать временную ссылку установки.",
     )
     parser.add_argument("-h", "--help", action="help", help="показать эту справку")
-    parser.add_argument("command", choices=("build", "install", "link"), help="действие после сборки")
+    parser.add_argument("command", choices=("install", "link"), help="действие после сборки")
     parser.add_argument("--background", action="store_true", help="для link: вернуть ссылку и оставить раздачу в фоне")
     parser.add_argument("--_ready-fd", type=int, help=argparse.SUPPRESS)
     args = parser.parse_args()
@@ -542,8 +542,6 @@ def main():
             install(udid)
         elif args.command == "link":
             link(info, config["portlightSSHHost"], config["portlightDomain"], args._ready_fd)
-        else:
-            print(f"Проверено: {APP}")
     except (OSError, RuntimeError, subprocess.CalledProcessError, plistlib.InvalidFileException) as error:
         print(f"Ошибка: {error}", file=sys.stderr)
         return 1
