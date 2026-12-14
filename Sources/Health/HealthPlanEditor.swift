@@ -62,7 +62,7 @@ struct HealthPlanEditor: View {
                 }
                 TextField("Автор записи", text: $author)
             }
-            Section("Срок и статус") {
+            Section {
                 Picker("Статус", selection: $item.disposition) {
                     ForEach(HealthDisposition.allCases, id: \.self) { disposition in
                         Text(disposition.healthDispositionLabel).tag(disposition)
@@ -80,6 +80,14 @@ struct HealthPlanEditor: View {
                         Text("Конец периода не может быть раньше начала.")
                             .foregroundStyle(.secondary)
                     }
+                }
+            } header: {
+                Text("Срок и статус")
+            } footer: {
+                if item.disposition == .exempt {
+                    Text("Медотвод — освобождение от процедуры по медицинским показаниям. Укажите причину.")
+                } else if isIndividualCreation {
+                    Text("Назначение попадёт в план. Оно не создаёт запись на приём.")
                 }
             }
             .environment(\.calendar, CivilDay.healthCalendar)
@@ -111,7 +119,7 @@ struct HealthPlanEditor: View {
             }
         }
         .disabled(operation != nil)
-        .navigationTitle(isIndividualCreation ? "Индивидуальный пункт" : "Изменить план")
+        .navigationTitle(isIndividualCreation ? "Ручное назначение" : "Изменить план")
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
                 Button("Отмена") { dismiss() }.disabled(operation != nil)
@@ -178,5 +186,12 @@ struct HealthPlanEditor: View {
                 self.error = error.localizedDescription
             }
         }
+    }
+}
+
+extension HealthPlanItem {
+    var healthIsManualPlan: Bool {
+        // The manual editor creates UUID keys; the bundled schedule uses its own stable keys.
+        UUID(uuidString: key) != nil
     }
 }

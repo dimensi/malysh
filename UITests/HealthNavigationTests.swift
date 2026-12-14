@@ -31,6 +31,23 @@ final class HealthNavigationTests: XCTestCase {
         app.buttons["settings.open"].tap()
         let settings = app.navigationBars["Настройки"]
         XCTAssertTrue(settings.waitUntilExists())
+        #if targetEnvironment(simulator)
+            let sync = app.buttons.matching(
+                NSPredicate(format: "label BEGINSWITH %@", "Семейная синхронизация")
+            ).firstMatch
+            scrollToAndTap(sync, in: app)
+            let syncScreen = app.navigationBars["Семейная синхронизация"]
+            XCTAssertTrue(syncScreen.waitUntilExists())
+            let reason = app.staticTexts[
+                "Семейная синхронизация здоровья недоступна в симуляторе. Откройте приложение на iPhone."
+            ]
+            XCTAssertTrue(reason.waitUntilHittable())
+            XCTAssertFalse(app.buttons["Продолжить"].exists)
+            XCTAssertFalse(app.buttons["Включить синхронизацию"].exists)
+            capture(app, name: "HE-N — Семейная синхронизация недоступна")
+            syncScreen.buttons.firstMatch.tap()
+            XCTAssertTrue(settings.waitUntilExists())
+        #endif
         let separateTab = app.switches["health.separateTab"]
         let nestedControl = separateTab.switches.firstMatch
         for _ in 0 ..< 12 {
@@ -140,6 +157,28 @@ final class HealthNavigationTests: XCTestCase {
         let infections = app.textFields["Инфекции через запятую"]
         XCTAssertTrue(infections.waitUntilHittable())
         capture(app, name: "HE-V — Форма добавления прививки")
+        let plan = app.buttons["Связать с пунктами плана"]
+        let stages = app.collectionViews.descendants(matching: .any)
+        let oneMonth = ageStage("1 месяц", in: stages)
+        let twoMonths = ageStage("2 месяца", in: stages)
+        scrollToAndTap(plan, in: app)
+        XCTAssertTrue(oneMonth.waitUntilExists())
+        for _ in 0 ..< 4 where !twoMonths.isHittable {
+            app.swipeUp()
+        }
+        XCTAssertTrue(twoMonths.isHittable)
+        XCTAssertFalse(ageStage("12 месяцев", in: stages).exists)
+        capture(app, name: "HE-V — Возрастные группы в плане прививок")
+        for _ in 0 ..< 4 where !plan.isHittable {
+            app.swipeDown()
+        }
+        XCTAssertTrue(plan.isHittable)
+        plan.tap()
+        XCTAssertTrue(oneMonth.waitUntilGone())
+        for _ in 0 ..< 4 where !infections.isHittable {
+            app.swipeDown()
+        }
+        XCTAssertTrue(infections.isHittable)
         infections.tap()
         infections.typeText(title)
         let save = form.buttons["Сохранить"]
@@ -215,10 +254,10 @@ final class HealthNavigationTests: XCTestCase {
         let doctors = app.buttons["health.home.doctor"]
         let checklistBar = app.navigationBars["Врачи"]
         let stages = app.collectionViews.descendants(matching: .any)
-        let lastDefaultAge = stages.matching(NSPredicate(format: "label == %@ OR label BEGINSWITH %@",
-                                                         "3 года", "3 года,")).firstMatch
-        let olderAge = stages.matching(NSPredicate(format: "label == %@ OR label BEGINSWITH %@",
-                                                   "4 года", "4 года,")).firstMatch
+
+        let lastDefaultAge = ageStage("4 месяца", in: stages)
+        let nextAge = ageStage("5 месяцев", in: stages)
+        let oneYear = ageStage("12 месяцев", in: stages)
         let sourcesBar = app.navigationBars["Календарь и источники"]
         let allAges = app.switches["Показывать все возрасты"]
         let nestedSwitch = allAges.switches.firstMatch
@@ -241,7 +280,8 @@ final class HealthNavigationTests: XCTestCase {
         }
         XCTAssertTrue(lastDefaultAge.isHittable)
         app.swipeUp()
-        XCTAssertFalse(olderAge.exists)
+        XCTAssertFalse(nextAge.exists)
+        XCTAssertFalse(oneYear.exists)
         checklistBar.buttons.firstMatch.tap()
         XCTAssertTrue(homeBar.waitUntilExists())
 
@@ -257,10 +297,10 @@ final class HealthNavigationTests: XCTestCase {
 
         scrollToAndTap(doctors, in: app)
         XCTAssertTrue(checklistBar.waitUntilExists())
-        for _ in 0 ..< 15 where !olderAge.isHittable {
+        for _ in 0 ..< 15 where !oneYear.isHittable {
             app.swipeUp()
         }
-        XCTAssertTrue(olderAge.isHittable)
+        XCTAssertTrue(oneYear.isHittable)
         checklistBar.buttons.firstMatch.tap()
         XCTAssertTrue(homeBar.waitUntilExists())
 
@@ -273,6 +313,10 @@ final class HealthNavigationTests: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [switchedOff], timeout: 5), .completed)
         sourcesBar.buttons.firstMatch.tap()
         XCTAssertTrue(homeBar.waitUntilExists())
+    }
+
+    private func ageStage(_ age: String, in stages: XCUIElementQuery) -> XCUIElement {
+        stages.matching(NSPredicate(format: "label == %@ OR label BEGINSWITH %@", age, "\(age),")).firstMatch
     }
 
     private func verifyExamCompletion(in app: XCUIApplication) {
@@ -301,7 +345,7 @@ final class HealthNavigationTests: XCTestCase {
         XCTAssertTrue(confirmation.waitUntilGone())
         XCTAssertTrue(mark.waitUntilGone())
         let completed = app.collectionViews.buttons.matching(
-            NSPredicate(format: "label BEGINSWITH %@ AND label CONTAINS %@", title, "Выполнено")
+            NSPredicate(format: "label == %@ AND value CONTAINS %@", title, "Выполнено")
         ).firstMatch
         XCTAssertTrue(completed.waitUntilExists())
 
@@ -315,6 +359,8 @@ final class HealthNavigationTests: XCTestCase {
         more.tap()
         let item = app.buttons[title]
         XCTAssertTrue(item.waitUntilHittable())
+        // HE-N: the Health overflow menu must not offer a second entry to family sync.
+        XCTAssertFalse(app.buttons["Семейная синхронизация"].exists)
         item.tap()
     }
 

@@ -13,7 +13,7 @@ struct HealthChecklistSections: View {
     }
 
     var body: some View {
-        let items = projection.planItems.filter { ($0.kind == .vaccine) == isVaccine }
+        let items = projection.visiblePlanItems.filter { ($0.kind == .vaccine) == isVaccine }
         let byAge = Dictionary(grouping: items.filter { $0.source != nil && $0.age != nil && !$0.isReferenceOnly },
                                by: { $0.age ?? "" })
         let other = items.filter { $0.source == nil || $0.age == nil || $0.isReferenceOnly }

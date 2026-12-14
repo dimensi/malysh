@@ -103,6 +103,14 @@ final class HealthSyncController {
         var canFallBackToPush = true
     }
 
+    private enum Setup {
+        case start, join
+    }
+
+    private enum JoinError: Error {
+        case missingCopy
+    }
+
     convenience init() {
         self.init(exchange: { context, action, version, key, records, newKey, base in
             try await HealthSyncTransport(context: context).exchange(
@@ -202,7 +210,7 @@ final class HealthSyncController {
 
     func start() {
         guard isOwner, !connected else { return }
-        run { controller, session in
+        run(setup: .start) { controller, session in
             let key = try controller.keys.load(session.startChannel) ?? controller.keys.generate()
             let reply = try await controller.request(session, "pull", version: 0, key: key)
             if reply.missing {
@@ -230,9 +238,9 @@ final class HealthSyncController {
             status = "Неверный код подключения"
             return
         }
-        run { controller, session in
+        run(setup: .join) { controller, session in
             let reply = try await controller.request(session, "pull", version: 0, key: key)
-            guard !reply.missing else { throw HealthSyncError.denied }
+            guard !reply.missing else { throw JoinError.missingCopy }
             let state = try await controller.read(session)
             guard reply.version >= state.version else { throw HealthSyncError.stale }
             guard reply.records != nil else { throw HealthSyncError.damaged }
@@ -273,7 +281,7 @@ final class HealthSyncController {
     }
 
     private func synchronize(optimistic: Bool, automatic: Bool = false) {
-        run(automatic: automatic) { controller, session in
+        run(automatic: automatic, setup: connected ? nil : .start) { controller, session in
             if !controller.connected {
                 guard let candidate = try controller.keys.load(session.startChannel) else { return }
                 let reply = try await controller.request(session, "pull", version: 0, key: candidate)
@@ -292,7 +300,8 @@ final class HealthSyncController {
     }
 
     private func run(
-        automatic: Bool = false, _ work: @escaping @MainActor (HealthSyncController, Session) async throws -> Void
+        automatic: Bool = false, setup: Setup? = nil,
+        _ work: @escaping @MainActor (HealthSyncController, Session) async throws -> Void
     ) {
         guard !busy, let context, let store, let epoch, epoch == store.epoch else { return }
         if operation != nil {
@@ -327,7 +336,7 @@ final class HealthSyncController {
                     // A local commit raced the storage CAS; pull before reusing the checkpoint.
                     needsSync = true
                 } else {
-                    report(error)
+                    report(error, setup: setup)
                     failures = min(failures + 1, 5)
                     retryAt = .now.advanced(by: .seconds(3 << failures))
                 }
@@ -615,13 +624,37 @@ final class HealthSyncController {
         updateMonitor()
     }
 
-    private func report(_ error: Error) {
+    private func report(_ error: Error, setup: Setup? = nil) {
+        let action = switch setup {
+        case .start: "Не удалось включить синхронизацию"
+        case .join: "Не удалось подключиться"
+        case nil: "Не удалось синхронизировать"
+        }
         status = switch error {
-        case HealthSyncError.denied: "Нет доступа. Проверьте код подключения"
-        case HealthSyncError.stale: "Данные изменились. Повторите синхронизацию"
-        case HealthSyncError.damaged: "Не удалось прочитать данные синхронизации"
-        case HealthSyncError.tooLarge: "Облачная копия слишком большая"
-        default: "Не удалось синхронизировать. Повторите позже"
+        case JoinError.missingCopy:
+            "Облачная копия не найдена. Попросите владельца дневника включить синхронизацию здоровья."
+        case HealthSyncError.denied:
+            accessDeniedMessage(setup: setup)
+        case HealthSyncError.unavailable:
+            "\(action): сервис недоступен. Проверьте подключение к интернету и повторите позже."
+        case HealthSyncError.stale: "Данные изменились. Повторите попытку."
+        case HealthSyncError.damaged: "Не удалось прочитать данные синхронизации."
+        case HealthSyncError.tooLarge: "Облачная копия слишком большая."
+        default: "\(action). Повторите позже."
+        }
+    }
+
+    private func accessDeniedMessage(setup: Setup?) -> String {
+        switch setup {
+        case .start:
+            """
+            Не удалось включить синхронизацию. Если она уже включена на другом iPhone, возьмите оттуда код \
+            и выберите «Восстановить подключение по коду». Иначе проверьте доступ к общему дневнику.
+            """
+        case .join:
+            "Не удалось подключиться. Проверьте доступ к общему дневнику и попросите владельца прислать действующий код."
+        case nil:
+            "Нет доступа к синхронизации. Проверьте доступ к общему дневнику и актуальность кода."
         }
     }
 }

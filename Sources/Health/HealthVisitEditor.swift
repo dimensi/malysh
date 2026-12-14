@@ -45,9 +45,10 @@ struct HealthVisitEditor: View {
 
     private var choices: [HealthPlanItem] {
         var seen = Set<String>()
-        let plan = HealthProjection(baby: baby, records: store.records).planItems
+        let projection = HealthProjection(baby: baby, records: store.records)
 
-        return (items + plan + visit.items).filter { seen.insert($0.key).inserted }
+        let snapshots = record?.healthLinkedVisit?.items ?? items
+        return (items + projection.visiblePlanItems + snapshots + visit.items).filter { seen.insert($0.key).inserted }
     }
 
     var body: some View {
@@ -88,23 +89,14 @@ struct HealthVisitEditor: View {
 
             if !choices.isEmpty {
                 Section {
-                    DisclosureGroup("Пункты плана", isExpanded: $showsPlan) {
-                        ForEach(choices) { item in
-                            Toggle(item.title, isOn: Binding {
-                                visit.items.contains { $0.key == item.key }
-                            } set: { selected in
-                                if selected {
-                                    visit.items.append(item)
-                                } else {
-                                    visit.items.removeAll { $0.key == item.key }
-                                }
-                            })
-                        }
-                    }
-                    if !showsPlan, !visit.items.isEmpty {
-                        ForEach(visit.items) { item in
-                            Text(item.title)
-                                .foregroundStyle(.secondary)
+                    HealthPlanChoices(
+                        title: "Пункты плана", choices: choices, selected: visit.items,
+                        identity: \.key, groupsByKind: true, isExpanded: $showsPlan
+                    ) { item, selected in
+                        if selected {
+                            visit.items.append(item)
+                        } else {
+                            visit.items.removeAll { $0.key == item.key }
                         }
                     }
                 }

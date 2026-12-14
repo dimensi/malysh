@@ -108,7 +108,7 @@ struct SettingsView: View {
                 Section("Здоровье") {
                     if store.showsHealthSyncSettings {
                         NavigationLink {
-                            HealthSyncView(sync: store.healthSync)
+                            HealthSyncView(store: store)
                                 .id(store.healthSyncRevision)
                         } label: {
                             VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {

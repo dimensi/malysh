@@ -10,6 +10,7 @@ public struct HealthProjection: Sendable {
 
     public let plan: [HealthRecord]
     public let planItems: [HealthPlanItem]
+    public let visiblePlanItems: [HealthPlanItem]
     public let calendar: String?
     let calendarMode: HealthCalendarMode
     public let scheduleSources: [HealthSchedule.Source]
@@ -87,6 +88,8 @@ public struct HealthProjection: Sendable {
         completedKeysByVisit = keysByVisit
         let visitEntries = Self.projectedVisits(current, completedKeysByVisit: keysByVisit)
         visits = visitEntries.map(\.record)
+        visiblePlanItems = Self.visibleItems(planItems, mode: mode, today: today, records: current,
+                                             keys: (overrides: planKeys, completed: completed))
         facilities = current.filter {
             if case .facility = $0.body {
                 return true
@@ -144,6 +147,50 @@ public struct HealthProjection: Sendable {
         conflicting.formUnion(factIDsByKey.values.filter { $0.count > 1 }.joined())
         conflicting.formUnion(Self.overlappingVisitIDs(active))
         conflicts = conflicting
+    }
+
+    private static func linkedPlanKeys(in records: [HealthRecord]) -> Set<String> {
+        records.reduce(into: []) { keys, record in
+            switch record.body {
+            case let .fact(fact): keys.formUnion(fact.items.map(\.key))
+            case let .visit(visit): keys.formUnion(visit.items.map(\.key))
+            default: break
+            }
+        }
+    }
+
+    private static func visibleItems(
+        _ items: [HealthPlanItem], mode: HealthCalendarMode, today: CivilDay, records: [HealthRecord],
+        keys: (overrides: Set<String>, completed: Set<String>)
+    ) -> [HealthPlanItem] {
+        let calendar = CivilDay.healthCalendar
+        guard mode == .russian, let day = today.healthDate,
+              let windowEnd = calendar.date(byAdding: .month, value: 3, to: day),
+              let yearEnd = calendar.date(byAdding: .year, value: 1, to: day)
+        else { return items }
+
+        let pending = items.filter {
+            $0.disposition == .normal && $0.condition == nil && $0.approximate != true
+                && !keys.overrides.contains($0.key) && !keys.completed.contains($0.key)
+        }
+        let hasNearbyStage = pending.contains {
+            guard let start = $0.recommended?.healthDate else { return false }
+            return start >= day && start <= windowEnd
+        }
+        let nextStageDay: Date? = if hasNearbyStage {
+            nil
+        } else {
+            pending.lazy.compactMap { $0.recommended?.healthDate }.first { $0 > windowEnd && $0 <= yearEnd }
+        }
+
+        let retainedKeys = keys.overrides.union(linkedPlanKeys(in: records))
+        return items.filter { item in
+            if retainedKeys.contains(item.key) {
+                return true
+            }
+            guard let start = item.recommended?.healthDate else { return true }
+            return start <= windowEnd || start == nextStageDay
+        }
     }
 
     func planItem(for key: String) -> HealthPlanItem? {

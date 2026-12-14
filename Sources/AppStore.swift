@@ -27,7 +27,7 @@ final class AppStore {
     let persistence: Persistence
     let health: HealthStore
     let healthSync = HealthSyncController()
-    @ObservationIgnored private var healthSyncAccount: String?
+    private var healthSyncAccount: String?
     private(set) var healthSyncRevision = UUID()
     @ObservationIgnored private var healthSyncMembership: PartnerPushMembership?
     @ObservationIgnored private var healthAccountBlocked = false
@@ -2044,6 +2044,49 @@ final class AppStore {
         #endif
     }
 
+    var healthSyncUnavailableReason: String? {
+        #if targetEnvironment(simulator)
+            return "Семейная синхронизация здоровья недоступна в симуляторе. Откройте приложение на iPhone."
+        #else
+            guard storesPreferences, Self.healthSyncConfiguration != nil else {
+                return "Семейная синхронизация здоровья недоступна в этой версии приложения."
+            }
+            guard ready, persistence.isLoaded, !cloudSwitchInProgress, !diaryRemovalInProgress else {
+                return "Дождитесь завершения загрузки или изменения дневника."
+            }
+            guard persistence.cloudEnabled else {
+                return "Включите «Синхронизация через iCloud» в настройках «Малыша»."
+            }
+            guard cloudAccountAvailable else {
+                return "Проверьте вход в iCloud в настройках iPhone и подключение к интернету, затем вернитесь в приложение."
+            }
+            guard let account = healthSyncAccount, account == confirmedHealthAccount else {
+                return "Аккаунт iCloud ещё не подтверждён. Проверьте подключение к интернету и заново откройте приложение."
+            }
+            guard let selectedID else {
+                return "Выберите дневник малыша, который хотите синхронизировать."
+            }
+            guard !revokedDiaryIDs.contains(selectedID),
+                  !pendingHealthRevocations.contains(where: { $0.babyID == selectedID }),
+                  visibleBabies.contains(where: { $0.id == selectedID })
+            else {
+                return "Выберите дневник, к которому у вас есть доступ."
+            }
+            guard health.isReady, health.babyID == selectedID else {
+                return "Дождитесь загрузки данных здоровья для выбранного дневника."
+            }
+            guard healthSync.available else {
+                return """
+                Не удалось подтвердить доступ к общему дневнику. Если вы владелец и ещё не открывали общий доступ, \
+                выберите «Настройки» → «Семья» → «Пригласить второго родителя». Для включения синхронизации \
+                не нужно ждать принятия приглашения. Если доступ уже открыт, проверьте его в разделе «Семья». \
+                Если вас пригласили, примите приглашение и выберите общий дневник.
+                """
+            }
+            return nil
+        #endif
+    }
+
     func updateHealthSyncBinding() {
         guard storesPreferences, let configuration = Self.healthSyncConfiguration,
               persistence.cloudEnabled, cloudAccountAvailable,
@@ -3049,10 +3092,14 @@ final class AppStore {
             return
         }
         guard let baby else { return }
+        let generation = persistence.generation
         cloudBusy = true
         defer { cloudBusy = false }
         do {
-            pendingShare = try await persistence.share(babyID: baby.id)
+            let share = try await persistence.share(babyID: baby.id)
+            guard generation == persistence.generation, selectedID == baby.id, cloudSharingReady else { return }
+            updateHealthSyncBinding()
+            pendingShare = share
             if inviteSuggestionID == baby.id {
                 dismissInviteSuggestion()
             }

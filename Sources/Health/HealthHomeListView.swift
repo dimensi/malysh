@@ -1,14 +1,15 @@
 import SwiftUI
 
 enum HealthHomePage: Hashable {
-    case calendar, history, visits, checklists, kind(HealthKind)
+    case calendar, history, visits, checklists, manualPlans, kind(HealthKind)
 
     var title: LocalizedStringKey {
         switch self {
         case .calendar: "Календарь здоровья"
         case .history: "История"
-        case .visits: "Визиты"
+        case .visits: "Мои визиты"
         case .checklists: "Осмотры по возрасту"
+        case .manualPlans: "Ручные назначения"
         case .kind(.vaccine): "Прививки"
         case .kind(.doctor): "Врачи"
         case .kind(.exam): "Обследования"
@@ -36,6 +37,10 @@ struct HealthHomeListView: View {
                     timeline(projection, history: true)
                 case .visits:
                     visits(projection)
+                case .manualPlans:
+                    ForEach(projection.visiblePlanItems.filter(\.healthIsManualPlan)) { item in
+                        HealthManualPlanLink(item: item, completed: projection.completedKeys.contains(item.key))
+                    }
                 case .checklists, .kind(.doctor), .kind(.exam):
                     let firstKind: HealthKind = page == .kind(.exam) ? .exam : .doctor
                     categoryActions(firstKind)
@@ -146,20 +151,21 @@ struct HealthHomeListView: View {
             return visit.items.map(\.key)
         })
         let today = CivilDay(date: now, timeZone: .current).healthDate ?? now
-        let plans = projection.planItems.compactMap { item -> TimelineEntry? in
+        let plans = projection.visiblePlanItems.compactMap { item -> TimelineEntry? in
             guard let start = item.recommended?.healthDate,
                   item.disposition == .normal || item.disposition == .deferred,
                   !projection.completedKeys.contains(item.key), !booked.contains(item.key) else { return nil }
             let end = item.recommendedUntil?.healthDate ?? start
             guard end >= today else { return nil }
 
-            let detail = if item.disposition == .deferred {
+            let type = item.healthIsManualPlan ? "Ручное назначение" : "По возрасту"
+            let status = if item.disposition == .deferred {
                 "Отложено"
             } else {
-                item.condition ?? (item.approximate == true ? "Примерный срок" : "Рекомендация")
+                item.condition ?? (item.approximate == true ? "Примерный срок" : "Нет записи на приём")
             }
             return TimelineEntry(id: .plan(item.key), day: start, title: item.title,
-                                 detail: detail, symbol: item.kind.healthHomeSymbol)
+                                 detail: "\(type) · \(status)", symbol: item.kind.healthHomeSymbol)
         }
         return visits + plans
     }
@@ -185,14 +191,20 @@ struct HealthHomeListView: View {
         let other = projection.visits.filter { !upcomingIDs.contains($0.id) }
 
         Section {
-            addVisit
-        }
-        Section("Предстоящие") {
-            if upcoming.isEmpty {
-                Text("Нет запланированных визитов.")
+            if projection.visits.isEmpty {
+                Text("Здесь будут визиты, о которых вы договорились с клиникой.")
                     .foregroundStyle(.secondary)
             }
-            visitLinks(upcoming, projection: projection, now: now)
+            addVisit
+        }
+        if !projection.visits.isEmpty {
+            Section("Предстоящие") {
+                if upcoming.isEmpty {
+                    Text("Нет предстоящих визитов.")
+                        .foregroundStyle(.secondary)
+                }
+                visitLinks(upcoming, projection: projection, now: now)
+            }
         }
         if !other.isEmpty {
             Section("Остальные визиты") {
@@ -246,7 +258,7 @@ struct HealthHomeListView: View {
             Button {
                 editor = .plan(kind)
             } label: {
-                Label("Добавить в план", systemImage: "calendar.badge.plus")
+                Label("Добавить назначение", systemImage: "calendar.badge.plus")
             }
         }
     }
@@ -271,6 +283,20 @@ struct HealthHomeListView: View {
                     }
                 }
             }
+        }
+    }
+}
+
+struct HealthManualPlanLink: View {
+    let item: HealthPlanItem
+    let completed: Bool
+
+    var body: some View {
+        NavigationLink(value: HealthRoute.plan(item.key)) {
+            let status = completed ? "Выполнено" : item.disposition.healthDispositionLabel
+            let detail = [status, item.recommended?.healthDate.map(healthHomeDayLabel)]
+                .compactMap(\.self).joined(separator: " · ")
+            HealthHomeRow(title: item.title, detail: detail, symbol: "list.clipboard")
         }
     }
 }
@@ -335,12 +361,12 @@ private extension MedicalVisit {
         }
 
         return switch status {
-        case .planned: "Запланирован"
+        case .planned: "Запись на приём"
         case .awaiting: "Ждёт итога"
         case .completed: "Завершён"
         case .partial: "Частично выполнен"
         case .cancelled: "Отменён"
-        case .rescheduled: "Перенесён"
+        case .rescheduled: "Запись перенесена"
         case .needsPlanning: "Нужно запланировать"
         }
     }

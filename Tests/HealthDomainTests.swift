@@ -5,7 +5,7 @@ import XCTest
 final class HealthDomainTests: XCTestCase {
     private let utc = TimeZone(secondsFromGMT: 0)!
 
-    // HE-D: catch premature or late inclusion of the next age stage and shifts in recommended civil dates.
+    // HE-D: catch shifted civil dates, crowded infant plans, and missing next stages in sparse plans.
     func testRussianCalendarUsesConfirmedCivilBirthDay() throws {
         let birth = baby(2024, 1, 31)
         let now = date(2024, 7, 1)
@@ -21,6 +21,12 @@ final class HealthDomainTests: XCTestCase {
         XCTAssertEqual(estimated.recommended, day(2024, 6, 15))
         XCTAssertEqual(estimated.approximate, true)
 
+        let boundary = date(2024, 7, 31)
+        let boundaryWest = HealthProjection(baby: birth, records: [], now: boundary, timeZone: west, schedule: schedule)
+        let boundaryEast = HealthProjection(baby: birth, records: [], now: boundary, timeZone: east, schedule: schedule)
+        XCTAssertFalse(boundaryWest.visiblePlanItems.contains { $0.key == "doctor-pediatrician-9m" })
+        XCTAssertTrue(boundaryEast.visiblePlanItems.contains { $0.key == "doctor-pediatrician-9m" })
+
         let fullSetting = HealthRecord(babyID: birth.id, body: .calendar("RU-all"))
         let full = HealthProjection(baby: birth, records: [fullSetting], now: now, timeZone: west, schedule: schedule)
         XCTAssertEqual(first.scheduleSources, full.scheduleSources)
@@ -28,6 +34,48 @@ final class HealthDomainTests: XCTestCase {
         XCTAssertFalse(first.planItems.contains { $0.key == "doctor-pediatrician-48m" })
         XCTAssertTrue(full.planItems.contains { $0.key == "doctor-pediatrician-48m" })
         XCTAssertTrue(full.planItems.contains { $0.key == "doctor-pediatrician-204m" })
+        XCTAssertEqual(full.visiblePlanItems, full.planItems)
+
+        let infant = HealthProjection(
+            baby: birth, records: [], now: date(2024, 2, 10), timeZone: utc, schedule: schedule
+        )
+        let visibleInfantKeys = Set(infant.visiblePlanItems.map(\.key))
+        XCTAssertTrue(visibleInfantKeys.isSuperset(of: [
+            "doctor-pediatrician-0m", "doctor-pediatrician-1m", "doctor-pediatrician-3m",
+        ]))
+        XCTAssertFalse(visibleInfantKeys.contains("doctor-pediatrician-4m"))
+        XCTAssertFalse(visibleInfantKeys.contains("doctor-pediatrician-12m"))
+        XCTAssertTrue(infant.planItems.contains { $0.key == "doctor-pediatrician-12m" })
+
+        let saved = try XCTUnwrap(infant.planItems.first { $0.key == "doctor-pediatrician-12m" })
+        let linked = try XCTUnwrap(infant.planItems.first { $0.key == "doctor-pediatrician-36m" })
+        let recorded = try XCTUnwrap(infant.planItems.first { $0.key == "doctor-pediatrician-24m" })
+        let visit = HealthRecord(babyID: birth.id, body: .visit(.init(title: "Осмотр", start: now, items: [linked])))
+        let fact = HealthRecord(
+            babyID: birth.id,
+            body: .fact(.init(title: "Осмотр", kind: .doctor, day: day(2024, 2, 10), items: [recorded]))
+        )
+        let retained = HealthProjection(
+            baby: birth, records: [.init(babyID: birth.id, body: .plan(saved)), visit, fact],
+            now: date(2024, 2, 10), timeZone: utc, schedule: schedule
+        )
+        XCTAssertTrue(retained.visiblePlanItems.contains(saved))
+        XCTAssertTrue(retained.visiblePlanItems.contains(linked))
+        XCTAssertTrue(retained.visiblePlanItems.contains(recorded))
+
+        let sparseJSON = """
+        {"schemaVersion":1,"country":"RU","sources":[],"items":[
+            {"key":"risk","title":"Risk","kind":"exam","source":"test","age":"6m","months":6,"condition":"At risk"},
+            {"key":"doctor","title":"Doctor","kind":"doctor","source":"test","age":"9m","months":9},
+            {"key":"exam","title":"Exam","kind":"exam","source":"test","age":"9m","months":9},
+            {"key":"vaccine","title":"Vaccine","kind":"vaccine","source":"test","age":"12m","months":12}
+        ]}
+        """
+        let sparseSchedule = try JSONDecoder().decode(HealthSchedule.self, from: Data(sparseJSON.utf8))
+        let sparse = HealthProjection(
+            baby: birth, records: [], now: date(2024, 2, 10), timeZone: utc, schedule: sparseSchedule
+        )
+        XCTAssertEqual(sparse.visiblePlanItems.map(\.key), ["doctor", "exam"])
 
         let leapChild = baby(2024, 2, 29)
         let leapPlan = schedule.plan(for: leapChild, today: day(2025, 3, 1))
@@ -84,10 +132,12 @@ final class HealthDomainTests: XCTestCase {
         XCTAssertEqual(merged.scheduleSources.map(\.version), ["v2"])
         XCTAssertEqual(merged.planItems.filter { $0.key == "routine" }, [override])
         XCTAssertTrue(merged.planItems.contains(individual))
+        XCTAssertTrue(merged.visiblePlanItems.contains(individual))
 
         let noRU = HealthRecord(babyID: child.id, body: .calendar("off"))
         let individualOnly = HealthProjection(baby: child, records: records + [noRU], now: now, schedule: updated)
         XCTAssertEqual(Set(individualOnly.planItems.map(\.key)), ["routine", "individual"])
+        XCTAssertEqual(individualOnly.visiblePlanItems, individualOnly.planItems)
 
         let fullSetting = HealthRecord(babyID: child.id, body: .calendar("RU-all"))
         let full = HealthProjection(baby: child, records: [fullSetting], now: now, timeZone: utc, schedule: updated)

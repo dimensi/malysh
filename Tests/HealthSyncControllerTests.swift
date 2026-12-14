@@ -6,13 +6,64 @@ import XCTest
 #if DEBUG
     @MainActor
     final class HealthSyncControllerTests: XCTestCase {
+        // HE-SYNC: a participant cannot create the initial snapshot, and the owner cannot share an unconfirmed key.
+        func testOnlyOwnerCanStartAndPartnerJoinsAfterServerAcknowledges() async throws {
+            let baby = UUID()
+            let endpoint = try XCTUnwrap(URL(string: "https://health-sync.invalid/v1/health"))
+            let server = HealthSyncCASServer()
+            let owner = makeClient(baby: baby, endpoint: endpoint, account: "owner", server: server, hasKey: false)
+            defer { owner.stop() }
+            let partner = makeClient(baby: baby, endpoint: endpoint, account: "partner", server: server, hasKey: false)
+            defer { partner.stop() }
+            let draft = HealthRecord(
+                babyID: baby, body: .plan(HealthPlanItem(key: "plan", title: "Original", kind: .exam))
+            )
+            await owner.store.waitForLoad()
+            try await owner.store.create([draft], epoch: owner.store.epoch)
+            let saved = try XCTUnwrap(owner.store.records.first { $0.id == draft.id })
+            try await waitForCheckpoint(partner, version: 0, records: [])
+
+            XCTAssertFalse(owner.controller.connected)
+            XCTAssertNil(owner.controller.code)
+            partner.controller.start()
+            XCTAssertFalse(partner.controller.busy)
+            XCTAssertFalse(partner.controller.connected)
+            let pullsBeforeStart = await server.pullCount
+            let pushesBeforeStart = await server.pushVersions
+            XCTAssertEqual(pullsBeforeStart, 0)
+            XCTAssertEqual(pushesBeforeStart, [])
+
+            let ack = AsyncStream<Void>.makeStream()
+            defer { ack.continuation.finish() }
+            await server.holdNextAck(until: ack.stream)
+            owner.controller.start()
+            try await until("owner sends the initial snapshot and waits for ACK") { await server.ackIsHeld }
+            XCTAssertFalse(owner.controller.connected)
+            XCTAssertNil(owner.controller.code)
+
+            ack.continuation.finish()
+            try await waitForCheckpoint(owner, version: 1, records: [saved])
+            XCTAssertTrue(owner.controller.connected)
+            let code = try XCTUnwrap(owner.controller.code)
+
+            try await waitForCheckpoint(partner, version: 0, records: [])
+            partner.controller.join(code)
+            try await waitForCheckpoint(partner, version: 1, records: [saved])
+            XCTAssertTrue(partner.controller.connected)
+            XCTAssertNil(partner.controller.code)
+            let pulls = await server.pullCount
+            let pushes = await server.pushVersions
+            XCTAssertEqual(pulls, 2)
+            XCTAssertEqual(pushes, [0])
+        }
+
         // HE-SYNC: local commits must finish even when the server has committed but not acknowledged a push.
         func testLocalEditsContinueWhilePushAckIsHeldAndSurviveItsLoss() async throws {
             let pair = try await makeClients(firstActive: true)
             defer { pair.stop() }
             let ack = AsyncStream<Void>.makeStream()
             defer { ack.continuation.finish() }
-            await pair.server.loseNextAck(after: ack.stream)
+            await pair.server.holdNextAck(until: ack.stream, loseResponse: true)
 
             let edited = pair.original[0]
             let removed = pair.original[1]
@@ -48,7 +99,7 @@ import XCTest
 
             ack.continuation.finish()
             try await until("controller observes the lost response") {
-                pair.first.controller.status == "Не удалось синхронизировать. Повторите позже"
+                pair.first.controller.status == "Не удалось синхронизировать. Повторите позже."
             }
             pair.first.controller.retry()
             try await waitForCheckpoint(pair.first, version: 3, records: expected)
@@ -138,7 +189,8 @@ import XCTest
         }
 
         private func makeClient(
-            baby: UUID, endpoint: URL, account: String, server: HealthSyncCASServer, active: Bool = false
+            baby: UUID, endpoint: URL, account: String, server: HealthSyncCASServer, active: Bool = false,
+            hasKey: Bool = true
         ) -> Client {
             let diary = PartnerPushDiary(id: baby.uuidString.lowercased(), shareRecordName: "health-sync-share",
                                          zoneName: "health-sync-zone", ownerRecordName: "owner",
@@ -147,8 +199,10 @@ import XCTest
             let configuration = PartnerPushConfiguration(endpoint: endpoint, environment: "sandbox")
             let context = HealthSyncContext(membership: membership, configuration: configuration, container: .default())
             let key = Data(repeating: 1, count: 32)
+            var storedKeys = hasKey ? [context.channel: key] : [:]
             let keys = HealthSyncController.Keys(
-                load: { $0 == context.channel ? key : nil }, save: { _, _ in }, remove: { _ in }, generate: { key }
+                load: { storedKeys[$0] }, save: { storedKeys[$1] = $0 }, remove: { storedKeys[$0] = nil },
+                generate: { key }
             )
             let controller = HealthSyncController(exchange: { _, action, version, _, records, _, base in
                 try await server.exchange(action: action, version: version, records: records, base: base)
@@ -197,19 +251,20 @@ import XCTest
     }
 
     private actor HealthSyncCASServer {
-        private var version: Int64 = 1
-        private var records: [HealthRecord]
-        private var ackRelease: AsyncStream<Void>?
+        private var version: Int64
+        private var records: [HealthRecord]?
+        private var pendingAck: (release: AsyncStream<Void>, loseResponse: Bool)?
         private(set) var ackIsHeld = false
         private(set) var pushVersions: [Int64] = []
         private(set) var pullCount = 0
 
-        init(records: [HealthRecord]) {
+        init(records: [HealthRecord]? = nil) {
+            version = records == nil ? 0 : 1
             self.records = records
         }
 
-        func loseNextAck(after release: AsyncStream<Void>) {
-            ackRelease = release
+        func holdNextAck(until release: AsyncStream<Void>, loseResponse: Bool = false) {
+            pendingAck = (release, loseResponse)
         }
 
         func exchange(
@@ -217,21 +272,27 @@ import XCTest
         ) async throws -> HealthSyncReply {
             if action == "pull" {
                 pullCount += 1
-                return HealthSyncReply(version: version, records: requested == version ? nil : records, missing: false)
+                return HealthSyncReply(
+                    version: version,
+                    records: requested == version ? nil : records,
+                    missing: records == nil
+                )
             }
             guard action == "push", let draft else { throw HealthSyncError.damaged }
             pushVersions.append(requested)
             guard requested == version else { throw HealthSyncError.stale }
-            guard HealthSyncMerge.ordered(base) == records else { throw HealthSyncError.damaged }
+            guard HealthSyncMerge.ordered(base) == (records ?? []) else { throw HealthSyncError.damaged }
             records = HealthSyncMerge.ordered(draft)
             version += 1
-            if let release = ackRelease {
-                ackRelease = nil
+            if let ack = pendingAck {
+                pendingAck = nil
                 ackIsHeld = true
-                var iterator = release.makeAsyncIterator()
+                var iterator = ack.release.makeAsyncIterator()
                 _ = await iterator.next()
                 ackIsHeld = false
-                throw URLError(.networkConnectionLost)
+                if ack.loseResponse {
+                    throw URLError(.networkConnectionLost)
+                }
             }
 
             return HealthSyncReply(version: version, records: nil, missing: false)

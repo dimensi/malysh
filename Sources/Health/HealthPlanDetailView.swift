@@ -68,12 +68,18 @@ struct HealthPlanDetailView: View {
         return List {
             Section {
                 Text(item.title).font(.headline)
+                Text(item.healthIsManualPlan ? "Ручное назначение" : "По возрасту")
+                    .foregroundStyle(.secondary)
                 if item.annual == true {
                     Text("Сезонная вакцинация").foregroundStyle(.secondary)
                 } else {
                     LabeledContent("Статус", value: completed ? "Выполнено" : item.disposition.healthDispositionLabel)
                     if let reason = item.reason {
                         LabeledContent("Причина", value: reason)
+                    }
+                    if item.disposition == .exempt {
+                        Text("Медотвод — освобождение от процедуры по медицинским показаниям.")
+                            .foregroundStyle(.secondary)
                     }
                 }
                 scheduleRows(item)
@@ -146,13 +152,20 @@ struct HealthPlanDetailView: View {
     }
 
     private func actions(_ item: HealthPlanItem, visits: [HealthRecord]) -> some View {
-        Section {
+        let canSchedule = item.disposition == .normal || item.disposition == .deferred
+        return Section {
             Button("Записать выполнение") { editor = .fact }
-            if item.disposition == .normal || item.disposition == .deferred {
-                Button("Создать визит") { editor = .newVisit }
+            if canSchedule {
+                Button("Запланировать визит") { editor = .newVisit }
                 if visits.contains(where: { $0.healthCanAttachPlan(item.key) }) {
                     Button("Привязать существующий визит") { editor = .existingVisit }
                 }
+            }
+        } footer: {
+            if canSchedule {
+                Text(
+                    "Договоритесь о приёме с клиникой, затем сохраните дату и время здесь. Приложение не записывает на приём."
+                )
             }
         }
     }

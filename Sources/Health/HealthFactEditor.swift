@@ -3,6 +3,7 @@ import SwiftUI
 struct HealthFactEditor: View {
     let store: HealthStore
     let baby: Baby
+    private let originalItems: [HealthPlanItem]
     @Environment(\.dismiss) private var dismiss
     @Environment(\.healthDraftPresented) private var draftPresented
     @State private var record: HealthRecord?
@@ -45,6 +46,7 @@ struct HealthFactEditor: View {
     init(store: HealthStore, baby: Baby, fact: HealthFact, record: HealthRecord?) {
         self.store = store
         self.baby = baby
+        originalItems = fact.items
         _record = State(initialValue: record)
         _epoch = State(initialValue: store.epoch)
         _fact = State(initialValue: fact)
@@ -62,7 +64,7 @@ struct HealthFactEditor: View {
         let visit = projection.visits.first { $0.id == fact.visitID }?.healthLinkedVisit
         let selected = Dictionary(fact.items.map { ($0.referenceKey, $0) }, uniquingKeysWith: { first, _ in first })
         var seen = Set<String>()
-        let options = (visit?.items ?? []) + projection.planItems + fact.items
+        let options = (visit?.items ?? []) + projection.visiblePlanItems + originalItems + fact.items
         return options.compactMap {
             guard seen.insert($0.referenceKey).inserted else { return nil }
             if let snapshot = selected[$0.referenceKey] {
@@ -232,15 +234,11 @@ struct HealthFactEditor: View {
 
     private func planSection(_ choices: [HealthPlanItem]) -> some View {
         Section {
-            DisclosureGroup("Связать с пунктами плана", isExpanded: $showsPlan) {
-                planToggles(choices)
-            }
-            if !showsPlan, !fact.items.isEmpty {
-                ForEach(fact.items) { item in
-                    Text(item.title)
-                        .foregroundStyle(.secondary)
-                }
-            }
+            HealthPlanChoices(
+                title: "Связать с пунктами плана", choices: choices, selected: fact.items,
+                identity: \.referenceKey, groupsByKind: false, isExpanded: $showsPlan,
+                select: selectPlanItem
+            )
         } footer: {
             if showsPlan {
                 if fact.kind == .vaccine {
@@ -249,24 +247,6 @@ struct HealthFactEditor: View {
                     )
                 } else {
                     Text("Факт закрывает только выбранные пункты.")
-                }
-            }
-        }
-    }
-
-    private func planToggles(_ choices: [HealthPlanItem]) -> some View {
-        ForEach(choices) { item in
-            Toggle(isOn: Binding(
-                get: { fact.items.contains { $0.referenceKey == item.referenceKey } },
-                set: { selectPlanItem(item, selected: $0) }
-            )) {
-                VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
-                    Text(item.title)
-                    if let date = item.recommended {
-                        Text(date.healthDayLabel)
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                    }
                 }
             }
         }

@@ -1,5 +1,173 @@
 import SwiftUI
 
+struct HealthPlanChoices: View {
+    let title: String
+    let choices: [HealthPlanItem]
+    let selected: [HealthPlanItem]
+    let identity: KeyPath<HealthPlanItem, String>
+    let groupsByKind: Bool
+    @Binding var isExpanded: Bool
+    let select: (HealthPlanItem, Bool) -> Void
+
+    @State private var expansion: [String: Bool] = [:]
+
+    var body: some View {
+        let selectedKeys = Set(selected.map { $0[keyPath: identity] })
+        let today = CivilDay(date: Date(), timeZone: .current).healthPickerDate
+        let dated = choices.filter { ageStage($0) != nil }
+        let stages = Dictionary(grouping: dated, by: { $0.age ?? "" }).map { entry in
+            Stage(age: entry.key, items: entry.value)
+        }.sorted { left, right in
+            let leftStart = left.start ?? .distantFuture
+            let rightStart = right.start ?? .distantFuture
+            return leftStart == rightStart ? left.age < right.age : leftStart < rightStart
+        }
+        let past = stages.filter { ($0.end ?? .distantFuture) < today }
+        let upcoming = stages.filter { ($0.start ?? .distantFuture) > today }
+        let current = stages.filter { ($0.start ?? .distantFuture) <= today && ($0.end ?? .distantFuture) >= today }
+        let active = Array(current.reversed()) + upcoming
+        let nearest = active.first { stage in
+            stage.items.contains { $0.condition == nil && !selectedKeys.contains($0[keyPath: identity]) }
+        }
+        let ordered = nearest.map { first in [first] + active.filter { $0.id != first.id } } ?? active
+        let unselected = choices.filter { !selectedKeys.contains($0[keyPath: identity]) }
+        let manual = unselected.filter { $0.source == nil && !$0.isReferenceOnly }
+        let other = unselected.filter { ageStage($0) == nil && ($0.source != nil || $0.isReferenceOnly) }
+
+        ForEach(selected, id: identity) { item in
+            toggle(item, selected: true, showDate: true)
+        }
+        DisclosureGroup(title, isExpanded: $isExpanded) {
+            ForEach(ordered) { stage in
+                stageGroup(stage, excluding: selectedKeys, open: stage.id == nearest?.id)
+            }
+            if !manual.isEmpty {
+                DisclosureGroup("Ручные назначения", isExpanded: expanded("manual", default: true)) {
+                    rows(manual, showDates: true)
+                }
+            }
+            if !other.isEmpty {
+                DisclosureGroup("Другие пункты", isExpanded: expanded("other", default: true)) {
+                    rows(other, showDates: true)
+                }
+            }
+            if past.contains(where: { !$0.items.allSatisfy { selectedKeys.contains($0[keyPath: identity]) } }) {
+                DisclosureGroup("Прошедшие этапы") {
+                    ForEach(past.reversed()) { stage in
+                        stageGroup(stage, excluding: selectedKeys, open: false)
+                    }
+                }
+            }
+        }
+    }
+
+    private struct Stage: Identifiable {
+        let age: String
+        let items: [HealthPlanItem]
+        let start: Date?
+        let end: Date?
+
+        var id: String {
+            age
+        }
+
+        init(age: String, items: [HealthPlanItem]) {
+            self.age = age
+            self.items = items
+            start = items.compactMap { $0.recommended?.healthDate }.min()
+            end = items.compactMap { $0.recommendedUntil?.healthDate ?? $0.recommended?.healthDate }.max()
+        }
+
+        var dateLabel: String? {
+            guard let start else { return nil }
+            let first = CivilDay(date: start, timeZone: CivilDay.healthCalendar.timeZone).healthDayLabel
+            guard let end, end > start else { return first }
+            let last = CivilDay(date: end, timeZone: CivilDay.healthCalendar.timeZone).healthDayLabel
+
+            return "\(first) — \(last)"
+        }
+    }
+
+    private func ageStage(_ item: HealthPlanItem) -> String? {
+        item.source != nil && !item.isReferenceOnly ? item.age : nil
+    }
+
+    private func expanded(_ key: String, default initialValue: Bool) -> Binding<Bool> {
+        Binding { expansion[key] ?? initialValue } set: { expansion[key] = $0 }
+    }
+
+    @ViewBuilder
+    private func stageGroup(_ stage: Stage, excluding selectedKeys: Set<String>, open: Bool) -> some View {
+        let items = stage.items.filter { !selectedKeys.contains($0[keyPath: identity]) }
+        if !items.isEmpty {
+            DisclosureGroup(isExpanded: expanded("age:\(stage.id)", default: open)) {
+                rows(items, showDates: false)
+            } label: {
+                VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
+                    Text(stage.age)
+                    if let date = stage.dateLabel {
+                        Text(date)
+                            .font(AppDesign.Typography.detail)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .accessibilityElement(children: .combine)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func rows(_ items: [HealthPlanItem], showDates: Bool) -> some View {
+        if groupsByKind {
+            ForEach([HealthKind.doctor, .exam, .vaccine], id: \.self) { kind in
+                let category = items.filter { $0.kind == kind }
+                if !category.isEmpty {
+                    Text(categoryTitle(kind))
+                        .font(AppDesign.Typography.note)
+                        .foregroundStyle(.secondary)
+                        .accessibilityAddTraits(.isHeader)
+                    ForEach(category, id: identity) { item in
+                        toggle(item, selected: false, showDate: showDates)
+                    }
+                }
+            }
+        } else {
+            ForEach(items, id: identity) { item in
+                toggle(item, selected: false, showDate: showDates)
+            }
+        }
+    }
+
+    private func categoryTitle(_ kind: HealthKind) -> String {
+        switch kind {
+        case .doctor: "Врачи"
+        case .exam: "Обследования"
+        case .vaccine: "Прививки"
+        }
+    }
+
+    private func toggle(_ item: HealthPlanItem, selected: Bool, showDate: Bool) -> some View {
+        let timing = if selected {
+            item.age ?? item.recommended?.healthDayLabel
+        } else {
+            showDate && !item.isReferenceOnly ? item.recommended?.healthDayLabel : nil
+        }
+        let details = [timing, item.kind == .vaccine ? item.dose : nil, item.kind == .vaccine ? item.condition : nil]
+            .compactMap(\.self).joined(separator: " · ")
+
+        return Toggle(isOn: Binding(get: { selected }, set: { select(item, $0) })) {
+            VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
+                Text(item.title)
+                if !details.isEmpty {
+                    Text(details)
+                        .font(AppDesign.Typography.detail)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+}
+
 extension String {
     var healthFieldValue: String? {
         let value = trimmingCharacters(in: .whitespacesAndNewlines)

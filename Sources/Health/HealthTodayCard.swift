@@ -23,10 +23,15 @@ struct HealthTodayContextCard: View {
             case let .imminent(record), let .upcoming(record):
                 upcomingVisit(record)
             case let .booking(item):
-                Text("Пора записаться")
+                Text("Нужно договориться о записи")
                     .font(AppDesign.Typography.itemTitle)
                 Text(item.title)
                     .font(AppDesign.Typography.detail)
+                Text(item.healthIsManualPlan
+                    ? "Ручное назначение. Сохраните дату и время после записи в клинике."
+                    : "Рекомендация по возрасту. Сохраните дату и время после записи в клинике.")
+                    .font(AppDesign.Typography.note)
+                    .foregroundStyle(.secondary)
                 actionButton("Запланировать визит") { openEditor(.book(item)) }
             }
         }
@@ -37,7 +42,7 @@ struct HealthTodayContextCard: View {
     @ViewBuilder
     private func upcomingVisit(_ record: HealthRecord) -> some View {
         if case let .visit(visit) = record.body {
-            Text("Ближайший визит").font(AppDesign.Typography.itemTitle)
+            Text("Запись на приём").font(AppDesign.Typography.itemTitle)
             visitSummary(visit)
 
             if let facility = visit.facility?.facility {

@@ -10,7 +10,9 @@ struct HealthBackupView: View {
     }
 
     let store: HealthStore
+    var exportOnly = false
 
+    @Environment(\.scenePhase) private var scenePhase
     @State private var backup = HealthBackup()
     @State private var operation: Task<Void, Never>?
     @State private var presentsExport = false
@@ -38,7 +40,7 @@ struct HealthBackupView: View {
             Section {
                 Button("Создать зашифрованную копию", action: prepareExport)
                     .disabled(!canStart || store.records.isEmpty)
-                if let exportedKey {
+                if let exportedKey, scenePhase == .active {
                     Text(exportedKey)
                         .font(.body.monospaced())
                         .privacySensitive()
@@ -59,27 +61,29 @@ struct HealthBackupView: View {
                 """)
             }
 
-            Section {
-                Button("Выбрать зашифрованную копию", action: chooseImport)
-                    .disabled(!canStart)
-                if let importURL, let importScope {
-                    SecureField("Ключ копии", text: $importKey)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                    Button("Проверить копию") {
-                        preparePreview(url: importURL, in: importScope)
+            if !exportOnly {
+                Section {
+                    Button("Выбрать зашифрованную копию", action: chooseImport)
+                        .disabled(!canStart)
+                    if let importURL, let importScope {
+                        SecureField("Ключ копии", text: $importKey)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                        Button("Проверить копию") {
+                            preparePreview(url: importURL, in: importScope)
+                        }
+                        .disabled(operation != nil || importKey.isEmpty)
+                        Button("Отменить", role: .cancel, action: discardImport)
+                            .disabled(operation != nil)
                     }
-                    .disabled(operation != nil || importKey.isEmpty)
-                    Button("Отменить", role: .cancel, action: discardImport)
-                        .disabled(operation != nil)
+                } header: {
+                    Text("Импорт")
+                } footer: {
+                    Text("""
+                    Выберите файл из «На моём iPhone». Интернет не нужен: \
+                    импорт доступен в том же дневнике ребёнка, в том числе у другого участника общего дневника.
+                    """)
                 }
-            } header: {
-                Text("Импорт")
-            } footer: {
-                Text("""
-                Выберите файл из «На моём iPhone». Интернет не нужен: \
-                импорт доступен в том же дневнике ребёнка, в том числе у другого участника общего дневника.
-                """)
             }
 
             if let preview {
