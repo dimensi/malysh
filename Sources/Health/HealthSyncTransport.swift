@@ -42,10 +42,27 @@ struct HealthSyncReply: Sendable {
     let version: Int64
     let records: [HealthRecord]?
     let missing: Bool
+    let replayed: [HealthRecord]?
+    let resetVersion: Int64?
+    let resetRecords: [HealthRecord]
+
+    init(
+        version: Int64, records: [HealthRecord]?, missing: Bool, replayed: [HealthRecord]? = nil,
+        resetVersion: Int64? = nil, resetRecords: [HealthRecord] = []
+    ) {
+        self.version = version
+        self.records = records
+        self.missing = missing
+        self.replayed = replayed
+        self.resetVersion = resetVersion
+        self.resetRecords = resetRecords
+    }
 }
 
 enum HealthSyncError: Error {
     case denied, stale, unavailable, damaged, tooLarge
+    case shareDenied, shareUnavailable, membership, permission, code, storage
+    case configuration, webAuthentication, network
 }
 
 struct HealthSyncTransport: Sendable {
@@ -66,9 +83,14 @@ struct HealthSyncTransport: Sendable {
         session = Self.productionSession
         webAuthToken = {
             let transport = PartnerPushTransport(configuration: context.configuration, container: context.container)
-            let apiToken = try await Self.apiTokens.token(for: context.configuration) {
-                try await PartnerPushTransport(configuration: context.configuration, container: context.container)
-                    .apiToken()
+            let apiToken: String
+            do {
+                apiToken = try await Self.apiTokens.token(for: context.configuration) {
+                    try await transport.apiToken()
+                }
+            } catch is PartnerPushError, is DecodingError {
+                try Task.checkCancellation()
+                throw HealthSyncError.configuration
             }
             try Task.checkCancellation()
             do {
@@ -94,12 +116,18 @@ struct HealthSyncTransport: Sendable {
 
     func exchange(
         action: String, version: Int64, key: Data, records: [HealthRecord]? = nil, newKey: Data? = nil,
-        base: [HealthRecord] = []
+        base: [HealthRecord] = [], replayVersion: Int64? = nil
     ) async throws -> HealthSyncReply {
         try Task.checkCancellation()
         let capability = try HealthSyncCrypto.capability(for: key)
+        if action == "head" {
+            let (reply, missing) = try await post("pull", version: 0, capability: capability,
+                                                  newCapability: nil, blob: nil, headOnly: true)
+            return HealthSyncReply(version: reply.version, records: nil, missing: missing)
+        }
         if action == "pull" {
-            return try await pull(version: version, key: key, capability: capability, base: base)
+            return try await pull(version: version, key: key, capability: capability, base: base,
+                                  replayVersion: replayVersion)
         }
 
         let newCapability = try newKey.map(HealthSyncCrypto.capability)
@@ -135,10 +163,13 @@ struct HealthSyncTransport: Sendable {
     }
 
     private func pull(version: Int64, key: Data, capability: String,
-                      base: [HealthRecord]) async throws -> HealthSyncReply
+                      base: [HealthRecord], replayVersion: Int64?) async throws -> HealthSyncReply
     {
         var cursor = version
         var head = version
+        var replayed: [HealthRecord]?
+        var resetVersion: Int64?
+        var resetRecords: [HealthRecord] = []
         var records = Dictionary(base.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
         while true {
             let (page, missing) = try await post(
@@ -161,18 +192,25 @@ struct HealthSyncTransport: Sendable {
                 else { throw HealthSyncError.damaged }
                 try apply(change, key: key, to: &records)
                 cursor = change.version
+                resetVersion = change.reset ? cursor : resetVersion
+                resetRecords = change.reset ? Array(records.values) : resetRecords
+                if cursor == replayVersion {
+                    replayed = HealthSyncMerge.ordered(Array(records.values))
+                }
             }
             if !more {
                 guard cursor == head else { throw HealthSyncError.damaged }
                 let restored = cursor == version ? nil : records.values.sorted { $0.id < $1.id }
-                return HealthSyncReply(version: head, records: restored, missing: false)
+                return HealthSyncReply(version: head, records: restored, missing: false, replayed: replayed,
+                                       resetVersion: resetVersion, resetRecords: resetRecords)
             }
             guard cursor > previousCursor, cursor < head else { throw HealthSyncError.damaged }
         }
     }
 
     private func post(
-        _ action: String, version: Int64, capability: String, newCapability: String?, blob: Data?
+        _ action: String, version: Int64, capability: String, newCapability: String?, blob: Data?,
+        headOnly: Bool = false
     ) async throws -> (Response, Bool) {
         try Task.checkCancellation()
         var request = URLRequest(url: context.configuration.url(for: "/v1/health"))
@@ -193,36 +231,58 @@ struct HealthSyncTransport: Sendable {
             ))
             (data, response) = try await session.data(for: request)
         } catch let error as URLError {
+            try Task.checkCancellation()
             if error.code == .cancelled {
                 throw CancellationError()
             }
-            throw HealthSyncError.unavailable
-        } catch is CKError, is PartnerPushError, is DecodingError {
+            throw HealthSyncError.network
+        } catch is CKError {
             try Task.checkCancellation()
-            throw HealthSyncError.unavailable
+            throw HealthSyncError.webAuthentication
         }
         try Task.checkCancellation()
 
-        let status = (response as? HTTPURLResponse)?.statusCode
+        let http = response as? HTTPURLResponse
+        let status = http?.statusCode
         if status == 401 || status == 403 {
             await Self.apiTokens.remove(for: context.configuration)
+            try Task.checkCancellation()
         }
-        return try decodeReply(data, status: status)
+        return try decodeReply(data, status: status, reason: http?.value(forHTTPHeaderField: "X-Health-Error"),
+                               headOnly: headOnly)
     }
 
-    private func decodeReply(_ data: Data, status: Int?) throws -> (Response, Bool) {
+    private func decodeReply(_ data: Data, status: Int?, reason: String?, headOnly: Bool) throws -> (Response, Bool) {
         let missing: Bool
         switch status {
         case 200: missing = false
         case 404: missing = true
-        case 401, 403: throw HealthSyncError.denied
+        case 401, 403, 503: throw Self.rejection(status: status, reason: reason)
         case 409: throw HealthSyncError.stale
         default: throw HealthSyncError.unavailable
         }
 
-        guard let reply = try? JSONDecoder().decode(Response.self, from: data) else { throw HealthSyncError.damaged }
+        let decoder = JSONDecoder()
+        if headOnly {
+            guard let head = try? decoder.decode(Head.self, from: data) else { throw HealthSyncError.damaged }
+            return (Response(version: head.version, changes: nil, more: nil), missing)
+        }
+        guard let reply = try? decoder.decode(Response.self, from: data) else { throw HealthSyncError.damaged }
 
         return (reply, missing)
+    }
+
+    private static func rejection(status: Int?, reason: String?) -> HealthSyncError {
+        switch (status, reason) {
+        case (403, "share_denied"): .shareDenied
+        case (503, "share_unavailable"): .shareUnavailable
+        case (403, "membership"): .membership
+        case (403, "permission"): .permission
+        case (403, "code"): .code
+        case (503, "storage"): .storage
+        case (401, _), (403, _): .denied
+        default: .unavailable
+        }
     }
 
     private func apply(_ change: Change, key: Data, to records: inout [UUID: HealthRecord]) throws {
@@ -266,6 +326,10 @@ struct HealthSyncTransport: Sendable {
         let more: Bool?
     }
 
+    private struct Head: Decodable {
+        let version: Int64
+    }
+
     private struct Change: Decodable {
         let version: Int64
         let blob: String
@@ -294,6 +358,7 @@ private actor HealthSyncAPITokens {
             return entry.token
         }
         let token = try await fetch()
+        try Task.checkCancellation()
         entries[key] = (token, .now.advanced(by: .seconds(3600)))
 
         return token

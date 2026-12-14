@@ -1,14 +1,13 @@
 import SwiftUI
 
 enum HealthHomePage: Hashable {
-    case calendar, history, visits, checklists, manualPlans, kind(HealthKind)
+    case history, visits, manualPlans, kind(HealthKind), stage(String)
 
     var title: LocalizedStringKey {
         switch self {
-        case .calendar: "Календарь здоровья"
         case .history: "История"
         case .visits: "Мои визиты"
-        case .checklists: "Осмотры по возрасту"
+        case let .stage(age): LocalizedStringKey(age)
         case .manualPlans: "Ручные назначения"
         case .kind(.vaccine): "Прививки"
         case .kind(.doctor): "Врачи"
@@ -24,36 +23,32 @@ struct HealthHomeListView: View {
     let title: LocalizedStringKey
 
     @State private var editor: HealthHomeEditor?
-    @State private var completingItem: HealthPlanItem?
+    @State private var detailRoute: HealthRoute?
+    @State private var operation: Task<Void, Never>?
+    @State private var error: String?
 
     var body: some View {
         List {
             if store.isReady, store.babyID == baby.id {
                 let projection = HealthProjection(baby: baby, records: store.records)
                 switch page {
-                case .calendar:
-                    timeline(projection, history: false)
                 case .history:
-                    timeline(projection, history: true)
+                    history(projection)
                 case .visits:
                     visits(projection)
                 case .manualPlans:
                     ForEach(projection.visiblePlanItems.filter(\.healthIsManualPlan)) { item in
                         HealthManualPlanLink(item: item, completed: projection.completedKeys.contains(item.key))
                     }
-                case .checklists, .kind(.doctor), .kind(.exam):
-                    let firstKind: HealthKind = page == .kind(.exam) ? .exam : .doctor
-                    categoryActions(firstKind)
-                    HealthChecklistSections(projection: projection, baby: baby, firstKind: firstKind) {
-                        completingItem = $0
-                    }
-                    categoryFacts(projection, kinds: [.doctor, .exam])
-                case .kind(.vaccine):
-                    categoryActions(.vaccine)
-                    HealthChecklistSections(projection: projection, baby: baby, firstKind: .vaccine) {
-                        completingItem = $0
-                    }
-                    categoryFacts(projection, kinds: [.vaccine])
+                case let .kind(kind):
+                    categoryActions(kind)
+                    HealthChecklistSections(projection: projection, baby: baby, selection: .kind(kind),
+                                            isWriting: operation != nil, toggle: toggle)
+                        .id(store.epoch)
+                case let .stage(age):
+                    HealthChecklistSections(projection: projection, baby: baby, selection: .stage(age),
+                                            isWriting: operation != nil, toggle: toggle)
+                        .id(store.epoch)
                 }
             } else {
                 Text("Записи здоровья недоступны для этого дневника.")
@@ -61,39 +56,81 @@ struct HealthHomeListView: View {
             }
         }
         .navigationTitle(title)
+        .navigationDestination(item: $detailRoute) { route in
+            switch route {
+            case let .plan(key): HealthPlanDetailView(store: store, baby: baby, key: key)
+            case let .visit(id): HealthVisitDetailView(store: store, baby: baby, id: id)
+            case .fact: EmptyView()
+            }
+        }
         .sheet(item: $editor) { editor in
             HealthHomeEditorSheet(store: store, baby: baby, editor: editor)
         }
-        .sheet(item: $completingItem) { item in
-            let visits = HealthProjection(baby: baby, records: store.records).visits.filter {
-                $0.healthLinkedVisit?.items.contains { $0.key == item.key } == true
+        .alert("Не удалось изменить отметку", isPresented: .healthError($error)) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(error ?? "")
+        }
+        .onDisappear { operation?.cancel() }
+        .onChange(of: store.epoch) {
+            operation?.cancel()
+            detailRoute = nil
+            error = nil
+        }
+    }
+
+    private func toggle(_ item: HealthPlanItem, completed: Bool) {
+        guard operation == nil, store.isReady, store.babyID == baby.id else { return }
+        let projection = HealthProjection(baby: baby, records: store.records)
+        guard completed == projection.completedKeys.contains(item.key) else { return }
+        let epoch = store.epoch
+        let record: HealthRecord
+        if completed {
+            guard let mark = projection.removableQuickMark(for: item.key) else {
+                detailRoute = .plan(item.key)
+                return
             }
-            let occurred = visits.filter { record in
-                guard let visit = record.healthLinkedVisit else { return false }
-                return visit.actualDay != nil || visit.status == .completed || visit.status == .partial
+            record = mark
+        } else {
+            let visits = projection.outcomeVisits(for: item.key)
+            if let visit = visits.first {
+                detailRoute = visits.count == 1 ? .visit(visit.id) : .plan(item.key)
+                return
             }
-            NavigationStack {
-                if visits.isEmpty {
-                    HealthChecklistCompletion(store: store, babyID: baby.id, item: item)
+
+            let fact = HealthFact(title: item.title, kind: item.kind, day: CivilDay(date: .now, timeZone: .current),
+                                  items: [item], facility: item.facility, infections: item.infections, dose: item.dose,
+                                  quickMark: true)
+            record = HealthRecord(babyID: baby.id, body: .fact(fact))
+        }
+
+        operation = Task {
+            defer { operation = nil }
+            do {
+                if completed {
+                    try await store.delete(record, epoch: epoch)
                 } else {
-                    HealthFactEditor(store: store, baby: baby, kind: item.kind, items: [item],
-                                     visitID: occurred.count == 1 ? occurred.first?.id : nil)
+                    try await store.create([record], epoch: epoch)
+                }
+            } catch is CancellationError {
+                return
+            } catch {
+                if !Task.isCancelled, store.epoch == epoch {
+                    self.error = error.localizedDescription
                 }
             }
         }
     }
 
     @ViewBuilder
-    private func timeline(_ projection: HealthProjection, history: Bool) -> some View {
+    private func history(_ projection: HealthProjection) -> some View {
         let now = Date()
-        let entries = timelineEntries(projection, history: history, now: now)
+        let entries = historyEntries(projection, now: now)
         let groups = Dictionary(grouping: entries, by: \.day)
-        let days = groups.keys.sorted {
-            history ? $0 > $1 : $0 < $1
-        }
+        let days = groups.keys.sorted(by: >)
 
         if days.isEmpty {
-            Text(history ? "Пока нет записей в истории." : "Нет ближайших визитов и рекомендаций.")
+            Text("Пока нет записей в истории.")
                 .foregroundStyle(.secondary)
         }
 
@@ -106,24 +143,15 @@ struct HealthHomeListView: View {
                 }
             }
         }
-
-        if !history {
-            Section {
-                addVisit
-            } footer: {
-                Text("Возрастные рекомендации — ориентир, а не назначение врача или запись на приём.")
-            }
-        }
     }
 
-    private func timelineEntries(_ projection: HealthProjection, history: Bool, now: Date) -> [TimelineEntry] {
+    private func historyEntries(_ projection: HealthProjection, now: Date) -> [TimelineEntry] {
         let visits = projection.visits.compactMap { record -> TimelineEntry? in
-            guard case let .visit(visit) = record.body, history != visit.healthHomeIsUpcoming(at: now) else {
+            guard case let .visit(visit) = record.body, !visit.healthHomeIsUpcoming(at: now) else {
                 return nil
             }
             let zone = TimeZone(identifier: visit.timeZoneID) ?? .current
-            let day = history ? visit.actualDay ?? CivilDay(date: visit.start, timeZone: zone)
-                : CivilDay(date: visit.start, timeZone: zone)
+            let day = visit.actualDay ?? CivilDay(date: visit.start, timeZone: zone)
             guard let date = day.healthDate else { return nil }
 
             return TimelineEntry(id: .visit(record.id), day: date, title: visit.title,
@@ -135,39 +163,13 @@ struct HealthHomeListView: View {
                                  symbol: "calendar")
         }
 
-        if history {
-            return visits + projection.facts.compactMap { record in
-                guard case let .fact(fact) = record.body, let day = fact.day.healthDate else { return nil }
-                let clinic = fact.facility?.facility.name
-                return TimelineEntry(id: .fact(record.id), day: day, title: fact.title,
-                                     detail: ["Выполнено", clinic].compactMap(\.self).joined(separator: " · "),
-                                     symbol: fact.kind.healthHomeSymbol)
-            }
+        return visits + projection.facts.compactMap { record in
+            guard case let .fact(fact) = record.body, let day = fact.day.healthDate else { return nil }
+            let clinic = fact.facility?.facility.name
+            return TimelineEntry(id: .fact(record.id), day: day, title: fact.title,
+                                 detail: ["Выполнено", clinic].compactMap(\.self).joined(separator: " · "),
+                                 symbol: fact.kind.healthHomeSymbol)
         }
-
-        let booked = Set(projection.visits.flatMap { record -> [String] in
-            guard case let .visit(visit) = record.body,
-                  visit.status.hasScheduledTime || visit.status == .awaiting else { return [] }
-            return visit.items.map(\.key)
-        })
-        let today = CivilDay(date: now, timeZone: .current).healthDate ?? now
-        let plans = projection.visiblePlanItems.compactMap { item -> TimelineEntry? in
-            guard let start = item.recommended?.healthDate,
-                  item.disposition == .normal || item.disposition == .deferred,
-                  !projection.completedKeys.contains(item.key), !booked.contains(item.key) else { return nil }
-            let end = item.recommendedUntil?.healthDate ?? start
-            guard end >= today else { return nil }
-
-            let type = item.healthIsManualPlan ? "Ручное назначение" : "По возрасту"
-            let status = if item.disposition == .deferred {
-                "Отложено"
-            } else {
-                item.condition ?? (item.approximate == true ? "Примерный срок" : "Нет записи на приём")
-            }
-            return TimelineEntry(id: .plan(item.key), day: start, title: item.title,
-                                 detail: "\(type) · \(status)", symbol: item.kind.healthHomeSymbol)
-        }
-        return visits + plans
     }
 
     private struct TimelineEntry: Identifiable {
@@ -259,29 +261,6 @@ struct HealthHomeListView: View {
                 editor = .plan(kind)
             } label: {
                 Label("Добавить назначение", systemImage: "calendar.badge.plus")
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func categoryFacts(_ projection: HealthProjection, kinds: Set<HealthKind>) -> some View {
-        let facts = projection.facts.filter {
-            if case let .fact(fact) = $0.body {
-                return kinds.contains(fact.kind)
-            }
-            return false
-        }
-        if !facts.isEmpty {
-            Section("Выполнено") {
-                ForEach(facts) { record in
-                    if case let .fact(fact) = record.body {
-                        NavigationLink(value: HealthRoute.fact(record.id)) {
-                            let clinic = fact.facility?.facility.name
-                            let detail = [fact.day.healthDayLabel, clinic].compactMap(\.self).joined(separator: " · ")
-                            HealthHomeRow(title: fact.title, detail: detail, symbol: fact.kind.healthHomeSymbol)
-                        }
-                    }
-                }
             }
         }
     }

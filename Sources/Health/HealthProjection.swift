@@ -121,7 +121,7 @@ public struct HealthProjection: Sendable {
         explicitlyDeferredKeys = deferred
         let booking = planItems.filter {
             let explicitlyDeferred = deferred.contains($0.key)
-            guard $0.disposition == .normal || explicitlyDeferred, $0.condition == nil, $0.approximate != true,
+            guard $0.isAutomaticBookingCandidate || explicitlyDeferred, $0.condition == nil, $0.approximate != true,
                   !completed.contains($0.key), !booked.contains($0.key),
                   let reference = $0.recommended, let referenceDate = reference.healthDate
             else { return false }
@@ -170,7 +170,7 @@ public struct HealthProjection: Sendable {
         else { return items }
 
         let pending = items.filter {
-            $0.disposition == .normal && $0.condition == nil && $0.approximate != true
+            $0.isAutomaticBookingCandidate && $0.condition == nil && $0.approximate != true
                 && !keys.overrides.contains($0.key) && !keys.completed.contains($0.key)
         }
         let hasNearbyStage = pending.contains {
@@ -262,5 +262,12 @@ public struct HealthProjection: Sendable {
             return left.id.uuidString < right.id.uuidString
         }
         return left.revision.uuidString < right.revision.uuidString
+    }
+}
+
+extension HealthPlanItem {
+    var isAutomaticBookingCandidate: Bool {
+        // The newborn checkup specifies an age window, not an appointment at birth.
+        disposition == .normal && key != "doctor-pediatrician-0m"
     }
 }

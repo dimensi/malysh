@@ -59,12 +59,14 @@ final class Persistence {
     private(set) var diaryReader: DiaryReader?
     private var attemptedLoad = false
     private var openingStores = false
+    private var importingDiary = false
     // The scalar backfill serializes concurrent callers through these fields.
     var eventScalarBackfillRunning = false
     var eventScalarBackfillWaiters: [CheckedContinuation<Void, Never>] = []
 
     enum Failure: LocalizedError {
         case missingModel, notLoaded, missingBaby, missingStore, cloudDisabled, diaryChanged
+        case diaryAlreadyImported
         case cloudRollbackFailed(switchError: Error, rollbackError: Error)
 
         var errorDescription: String? {
@@ -77,6 +79,7 @@ final class Persistence {
             case .cloudRollbackFailed:
                 "Не удалось открыть базу данных после переключения iCloud. Повторите попытку."
             case .diaryChanged: "Список дневников изменился. Проверьте его и повторите действие."
+            case .diaryAlreadyImported: "Этот дневник уже импортирован."
             }
         }
     }
@@ -170,6 +173,7 @@ final class Persistence {
     }
 
     func switchCloud(to enabled: Bool, reopen: Bool = false) async throws {
+        guard !importingDiary else { throw Failure.diaryChanged }
         guard !openingStores else { throw Failure.notLoaded }
         openingStores = true
         defer { openingStores = false }
@@ -551,6 +555,12 @@ final class Persistence {
         let object = try existing ?? insert(entity: "MeasurementRecord", store: baby.objectID.persistentStore)
         guard object.objectID.isTemporaryID || object.objectID.persistentStore == baby.objectID.persistentStore
         else { throw Failure.missingStore }
+        try Self.writeMeasurementFields(measurement, to: object, baby: baby)
+    }
+
+    private nonisolated static func writeMeasurementFields(
+        _ measurement: ChildMeasurement, to object: NSManagedObject, baby: NSManagedObject
+    ) throws {
         object.setValue(measurement.id, forKey: "id")
         object.setValue(measurement.babyID, forKey: "babyID")
         object.setValue(measurement.measuredAt, forKey: "measuredAt")
@@ -686,6 +696,51 @@ final class Persistence {
         return merged.parentProfiles
     }
 
+    func importDiary(_ snapshot: DiarySnapshot) async throws {
+        guard !openingStores, !importingDiary else { throw Failure.diaryChanged }
+        guard let storeID = privateStore?.identifier else { throw Failure.missingStore }
+        try Task.checkCancellation()
+
+        importingDiary = true
+        defer { importingDiary = false }
+
+        let context = container.newBackgroundContext()
+        try await context.perform {
+            guard let store = context.persistentStoreCoordinator?.persistentStores.first(where: {
+                $0.identifier == storeID
+            }) else { throw Failure.missingStore }
+            let existing = NSFetchRequest<NSManagedObjectID>(entityName: "BabyRecord")
+            existing.resultType = .managedObjectIDResultType
+            existing.predicate = NSPredicate(format: "id == %@", snapshot.baby.id as NSUUID)
+            existing.fetchLimit = 1
+            guard try context.fetch(existing).isEmpty else { throw Failure.diaryAlreadyImported }
+
+            context.transactionAuthor = "Malysh.import"
+            func insert(_ entity: String) -> NSManagedObject {
+                let object = NSEntityDescription.insertNewObject(forEntityName: entity, into: context)
+                context.assign(object, to: store)
+                return object
+            }
+
+            let root = insert("BabyRecord")
+            var baby = snapshot.baby
+            root.setValue(baby.id, forKey: "id")
+            root.setValue(baby.name, forKey: "name")
+            root.setValue(baby.birthDate, forKey: "birthDate")
+            root.setValue(baby.birthMeasurementsCompleted, forKey: "birthMeasurementsCompleted")
+            baby.birthMeasurementsCompleted = false
+            try root.setValue(JSONEncoder().encode(baby), forKey: "payload")
+
+            for event in snapshot.events {
+                try Self.writeEventFields(event, to: insert("EventRecord"), baby: root)
+            }
+            for measurement in snapshot.measurements {
+                try Self.writeMeasurementFields(measurement, to: insert("MeasurementRecord"), baby: root)
+            }
+            try context.save()
+        }
+    }
+
     func saveEvent(_ event: CareEvent, transactionAuthor: String? = nil, replacing original: CareEvent? = nil) throws {
         guard isLoaded else { throw Failure.notLoaded }
         let context = container.viewContext
@@ -716,17 +771,7 @@ final class Persistence {
                 let object = try existing ?? insert(entity: "EventRecord", store: baby.objectID.persistentStore)
                 guard object.objectID.isTemporaryID || object.objectID.persistentStore == baby.objectID.persistentStore
                 else { throw Failure.missingStore }
-                object.setValue(1, forKey: "schemaVersion")
-                object.setValue(event.id, forKey: "id")
-                object.setValue(event.babyID, forKey: "babyID")
-                object.setValue(event.start, forKey: "start")
-                object.setValue(event.modifiedAt, forKey: "modifiedAt")
-                // Scalars are derived in the same transaction as the payload, which stays authoritative.
-                let scalars = event.scalarFields
-                object.setValue(scalars.kind, forKey: "kind")
-                object.setValue(scalars.endAt, forKey: "endAt")
-                try object.setValue(JSONEncoder().encode(event), forKey: "payload")
-                object.setValue(baby, forKey: "baby")
+                try Self.writeEventFields(event, to: object, baby: baby)
             }
         } catch let error as NSError where original != nil && error.domain == NSCocoaErrorDomain &&
             (error.code == NSPersistentStoreSaveConflictsError || error.code == NSManagedObjectMergeError)
@@ -734,6 +779,22 @@ final class Persistence {
             throw ChildProfileError.conflict
         }
         try? eventAuthorBackfillCache.remove(eventIDs: [event.id])
+    }
+
+    private nonisolated static func writeEventFields(
+        _ event: CareEvent, to object: NSManagedObject, baby: NSManagedObject
+    ) throws {
+        object.setValue(1, forKey: "schemaVersion")
+        object.setValue(event.id, forKey: "id")
+        object.setValue(event.babyID, forKey: "babyID")
+        object.setValue(event.start, forKey: "start")
+        object.setValue(event.modifiedAt, forKey: "modifiedAt")
+        // Scalars are derived in the same transaction as the payload, which stays authoritative.
+        let scalars = event.scalarFields
+        object.setValue(scalars.kind, forKey: "kind")
+        object.setValue(scalars.endAt, forKey: "endAt")
+        try object.setValue(JSONEncoder().encode(event), forKey: "payload")
+        object.setValue(baby, forKey: "baby")
     }
 
     func deleteBabyAndEvents(ids: Set<UUID>) throws {

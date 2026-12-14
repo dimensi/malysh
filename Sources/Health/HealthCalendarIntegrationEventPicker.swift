@@ -55,7 +55,7 @@ struct HealthCalendarEventPicker: View {
                             Text("±30 дней").tag(30)
                         }
                     }
-                    Section("События") {
+                    Section("Похожие события") {
                         if loading {
                             ProgressView()
                         } else if selected.isEmpty {
@@ -68,9 +68,11 @@ struct HealthCalendarEventPicker: View {
                                 candidate = event
                             } label: {
                                 VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
-                                    Text(eventTitle(event))
+                                    Text(eventTitle(event)).font(.headline)
                                     Text(eventTime(event))
+                                        .foregroundStyle(.secondary)
                                     Text(event.calendar)
+                                        .foregroundStyle(.secondary)
                                     if !event.location.isEmpty {
                                         Text(event.location)
                                     }
@@ -78,6 +80,8 @@ struct HealthCalendarEventPicker: View {
                                         Text("Повторяющееся событие")
                                     }
                                 }
+                                .healthCalendarCard(color: event.calendarColor
+                                    .map { Color(cgColor: $0) } ?? .accentColor)
                             }
                         }
                         .disabled(loading)
@@ -202,9 +206,29 @@ struct HealthCalendarEventPicker: View {
     }
 
     private func eventTime(_ event: HealthCalendarIntegrationStore.Event) -> String {
-        var format = Date.FormatStyle.dateTime.day().month().hour().minute()
-        format.timeZone = visit.timeZone
+        healthCalendarTime(start: event.start, end: event.end, timeZone: visit.timeZone, includesDate: true)
+    }
+}
 
-        return "\(event.start.formatted(format)) — \(event.end.formatted(format))"
+func healthCalendarTime(start: Date, end: Date, timeZone: TimeZone, includesDate: Bool = false) -> String {
+    var calendar = Calendar.current
+    calendar.timeZone = timeZone
+    let dateTime = Date.FormatStyle(date: .abbreviated, time: .shortened, timeZone: timeZone)
+    let time = Date.FormatStyle(date: .omitted, time: .shortened, timeZone: timeZone)
+    let startLabel = start.formatted(includesDate ? dateTime : time)
+    let endLabel = end.formatted(calendar.isDate(start, inSameDayAs: end) ? time : dateTime)
+
+    return "\(startLabel) — \(endLabel)"
+}
+
+extension View {
+    func healthCalendarCard(color: Color) -> some View {
+        padding(.leading, AppDesign.Spacing.group)
+            .overlay(alignment: .leading) {
+                Capsule().fill(color).frame(width: 3).accessibilityHidden(true)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.vertical, AppDesign.Spacing.related)
+            .contentShape(Rectangle())
     }
 }

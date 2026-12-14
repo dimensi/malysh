@@ -1092,7 +1092,7 @@ struct ContentView: View {
 
     @ViewBuilder private func healthHome(path: Binding<NavigationPath>) -> some View {
         if let baby = store.baby {
-            HealthHomeView(store: store.health, baby: baby, sync: store.healthSync, path: path)
+            HealthHomeView(store: store.health, baby: baby, sync: store.healthSync, appStore: store, path: path)
                 .id(baby.id)
         }
     }

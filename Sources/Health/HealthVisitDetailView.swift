@@ -4,11 +4,12 @@ struct HealthVisitDetailView: View {
     let store: HealthStore
     let baby: Baby
     let id: UUID
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.healthDraftPresented) private var draftPresented
     @Environment(\.healthVisitMeasurement) private var visitMeasurement
     @State private var epoch: UUID
     @State private var sheet: Sheet?
+    @State private var calendarSheet: HealthCalendarIntegrationView.CalendarSheet?
+    @State private var calendarDismissals = 0
     @State private var confirmsCancellation = false
     @State private var choosesMeasurement = false
     @State private var operation: Task<Void, Never>?
@@ -43,13 +44,11 @@ struct HealthVisitDetailView: View {
                 return fact.visitID == id
             }
             Form {
-                if dynamicTypeSize.isAccessibilitySize {
-                    Section {
-                        Text(visit.title)
-                            .font(.title.bold())
-                            .fixedSize(horizontal: false, vertical: true)
-                            .accessibilityAddTraits(.isHeader)
-                    }
+                Section {
+                    Text(visit.title)
+                        .font(.title.bold())
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityAddTraits(.isHeader)
                 }
                 if awaitsOutcome(visit) {
                     Section {
@@ -58,6 +57,7 @@ struct HealthVisitDetailView: View {
                     }
                 }
                 summary(visit)
+                calendar(record, visit: visit)
                 if !visit.items.isEmpty {
                     Section("Пункты плана") {
                         ForEach(visit.items) { item in
@@ -79,16 +79,23 @@ struct HealthVisitDetailView: View {
                     }
                 }
                 actions(record, visit: visit)
-                calendar(record, visit: visit)
             }
-            .navigationTitle(dynamicTypeSize.isAccessibilitySize ? "Визит" : visit.title)
-            .navigationBarTitleDisplayMode(dynamicTypeSize.isAccessibilitySize ? .inline : .automatic)
+            .navigationTitle("Визит")
+            .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .primaryAction) {
                     Button("Изменить") { show(.edit) }
                 }
             }
             .disabled(operation != nil)
+            .sheet(item: $calendarSheet, onDismiss: { calendarDismissals += 1 }) { sheet in
+                switch sheet {
+                case let .copy(visit, completion):
+                    HealthCalendarCopyEditor(visit: visit, completion: completion)
+                case let .picker(visit, link):
+                    HealthCalendarEventPicker(visit: visit, link: link)
+                }
+            }
             .sheet(item: $sheet, onDismiss: { draftPresented.wrappedValue = false }) { sheet in
                 NavigationStack {
                     switch sheet {
@@ -116,14 +123,15 @@ struct HealthVisitDetailView: View {
     private func summary(_ visit: MedicalVisit) -> some View {
         let zone = TimeZone(identifier: visit.timeZoneID) ?? .current
         return Section("Запись") {
+            VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
+                Text(visit.start.formatted(Date.FormatStyle(date: .complete, time: .omitted, timeZone: zone)))
+                    .font(.headline)
+                Text(healthCalendarTime(start: visit.start, end: visit.end, timeZone: zone))
+                    .foregroundStyle(.secondary)
+            }
+            .healthCalendarCard(color: .accentColor)
             LabeledContent("Статус") {
                 Text(status(visit)).foregroundStyle(.primary)
-            }
-            LabeledContent("Дата и время") {
-                Text(visit.start.formatted(
-                    Date.FormatStyle(date: .abbreviated, time: .shortened, timeZone: zone)
-                ))
-                .foregroundStyle(.primary)
             }
             LabeledContent("Часовой пояс", value: zoneLabel(zone, at: visit.start))
             LabeledContent("Длительность", value: "\(visit.durationMinutes) мин")
@@ -235,7 +243,7 @@ struct HealthVisitDetailView: View {
         HealthCalendarIntegrationView(
             babyID: baby.id, visitID: id, title: visit.title, doctor: visit.doctor ?? "",
             facility: visit.facility?.facility.name ?? "", start: visit.start, durationMinutes: visit.durationMinutes,
-            timeZoneID: visit.timeZoneID
+            timeZoneID: visit.timeZoneID, calendarSheet: $calendarSheet, calendarDismissals: calendarDismissals
         ) { start, duration in
             var updated = visit
             updated.start = start

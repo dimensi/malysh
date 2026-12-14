@@ -12,7 +12,6 @@ struct HealthBackupView: View {
     let store: HealthStore
     var exportOnly = false
 
-    @Environment(\.scenePhase) private var scenePhase
     @State private var backup = HealthBackup()
     @State private var operation: Task<Void, Never>?
     @State private var presentsExport = false
@@ -40,17 +39,8 @@ struct HealthBackupView: View {
             Section {
                 Button("Создать зашифрованную копию", action: prepareExport)
                     .disabled(!canStart || store.records.isEmpty)
-                if let exportedKey, scenePhase == .active {
-                    Text(exportedKey)
-                        .font(.body.monospaced())
-                        .privacySensitive()
-                    Button("Скопировать ключ") {
-                        UIPasteboard.general.setItems(
-                            [[UTType.plainText.identifier: exportedKey]],
-                            options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(300)]
-                        )
-                    }
-                    Button("Скрыть ключ") { self.exportedKey = nil }
+                if let exportedKey {
+                    HealthSecretField(value: exportedKey, label: "Ключ копии", copyTitle: "Скопировать ключ")
                 }
             } header: {
                 Text("Экспорт")
@@ -137,7 +127,11 @@ struct HealthBackupView: View {
             Text(failure ?? "")
         }
         .onChange(of: scope) { _, _ in reset() }
-        .onDisappear(perform: reset)
+        .onDisappear {
+            // The system exporter can cover the form before calling its completion handler.
+            guard pendingExport == nil else { return }
+            reset()
+        }
     }
 
     private func prepareExport() {
@@ -252,6 +246,100 @@ struct HealthBackupView: View {
         preview = nil
         message = nil
         failure = nil
+    }
+}
+
+struct HealthSecretField: View {
+    let value: String
+    let label: String
+    let copyTitle: String
+
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var revealed = false
+    @State private var copied = false
+
+    private var showsValue: Bool {
+        revealed && scenePhase == .active
+    }
+
+    private var visibilityTitle: String {
+        showsValue ? "Скрыть ключ" : "Показать ключ"
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: AppDesign.Spacing.group) {
+            Text(label)
+                .accessibilityHidden(true)
+            HStack {
+                ReadOnlyField(text: showsValue ? value : "••••••••", label: label, hidden: !showsValue)
+                    .frame(maxWidth: .infinity, minHeight: AppDesign.Metrics.minimumTouch)
+                    .privacySensitive()
+                Button {
+                    revealed = !revealed
+                } label: {
+                    Image(systemName: showsValue ? "eye.slash" : "eye")
+                        .frame(minWidth: AppDesign.Metrics.minimumTouch, minHeight: AppDesign.Metrics.minimumTouch)
+                }
+                .accessibilityLabel(visibilityTitle)
+            }
+            Button(action: copyValue) {
+                Label(copied ? "Скопировано" : copyTitle, systemImage: copied ? "checkmark" : "document.on.document")
+                    .frame(minHeight: AppDesign.Metrics.minimumTouch)
+            }
+        }
+        .buttonStyle(.borderless)
+        .onChange(of: value) { _, _ in conceal() }
+        .onChange(of: scenePhase) { _, phase in
+            if phase != .active {
+                conceal()
+            }
+        }
+        .onDisappear(perform: conceal)
+    }
+
+    private func copyValue() {
+        UIPasteboard.general.setItems(
+            [[UTType.plainText.identifier: value]],
+            options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(120)]
+        )
+        copied = true
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+        AccessibilityNotification.Announcement("Скопировано").post()
+    }
+
+    private func conceal() {
+        revealed = false
+        copied = false
+    }
+
+    private struct ReadOnlyField: UIViewRepresentable {
+        let text: String
+        let label: String
+        let hidden: Bool
+
+        func makeUIView(context _: Context) -> UITextView {
+            let field = UITextView()
+            field.isEditable = false
+            field.isSelectable = false
+            field.isScrollEnabled = false
+            field.backgroundColor = .clear
+            field.textContainer.lineBreakMode = .byCharWrapping
+            field.font = .preferredFont(forTextStyle: .body)
+            field.adjustsFontForContentSizeCategory = true
+            return field
+        }
+
+        func updateUIView(_ field: UITextView, context _: Context) {
+            field.text = text
+            field.accessibilityLabel = label
+            field.accessibilityValue = hidden ? "Скрыт" : text
+            field.accessibilityTraits = .staticText
+        }
+
+        func sizeThatFits(_ proposal: ProposedViewSize, uiView: UITextView, context _: Context) -> CGSize? {
+            guard let width = proposal.width else { return nil }
+            return uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
+        }
     }
 }
 

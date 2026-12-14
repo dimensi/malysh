@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 @testable import Malysh
 import XCTest
@@ -149,7 +150,7 @@ final class HealthDomainTests: XCTestCase {
         XCTAssertFalse(limited.planItems.contains(older))
     }
 
-    // HE-D: an older child gets no infant backlog, and conditional or estimated entries stay reference-only.
+    // HE-D: an older child gets no infant backlog, and reference dates do not trigger booking prompts.
     func testClinicalGuardsKeepPastAndUncertainItemsOutOfAttention() throws {
         let schedule = try fixtureSchedule(version: "v1", routineMonths: 4)
         let child = baby(2024, 1, 31)
@@ -169,6 +170,39 @@ final class HealthDomainTests: XCTestCase {
         XCTAssertTrue(older.completedKeys.isEmpty)
         XCTAssertTrue(older.attention.isEmpty)
         XCTAssertNil(older.today)
+
+        let newbornNow = date(2024, 2, 1)
+        let newborn = HealthProjection(baby: child, records: [], now: newbornNow, timeZone: utc)
+        var checkup = try XCTUnwrap(newborn.planItem(for: "doctor-pediatrician-0m"))
+        XCTAssertEqual(checkup.recommended, day(2024, 1, 31))
+        XCTAssertEqual(checkup.recommendedUntil, day(2024, 2, 27))
+        XCTAssertTrue(newborn.visiblePlanItems.contains(checkup))
+        XCTAssertFalse(newborn.attention.contains(.booking(checkup)))
+
+        let keyHash = SHA256.hash(data: Data(checkup.key.utf8)).description
+        let oldDeadline = "\(HealthReminderNotification.prefix)\(child.id.uuidString).deadline.\(keyHash).2024-1-31"
+        let preferences = HealthReminderPreferences(
+            enabled: true, booking: true, bookingDays: 1, deadline: true,
+            dayBefore: false, hourBefore: false, afterVisit: false
+        )
+        let automatic = HealthReminderService.changes(
+            for: .init(baby: child, records: [], preferences: preferences, timeZone: utc),
+            authorized: true, pending: [oldDeadline], delivered: [], now: newbornNow
+        )
+        XCTAssertEqual(automatic.removePending, [oldDeadline])
+        XCTAssertFalse(automatic.add.contains { $0.identifier.contains(keyHash) })
+
+        checkup.disposition = .deferred
+        checkup.recommended = day(2024, 2, 15)
+        checkup.recommendedUntil = nil
+        let records = [HealthRecord(babyID: child.id, body: .plan(checkup))]
+        let moved = HealthProjection(baby: child, records: records, now: newbornNow, timeZone: utc)
+        XCTAssertTrue(moved.attention.contains(.booking(checkup)))
+        let manual = HealthReminderService.changes(
+            for: .init(baby: child, records: records, preferences: preferences, timeZone: utc),
+            authorized: true, pending: [], delivered: [], now: newbornNow
+        )
+        XCTAssertEqual(manual.add.filter { $0.identifier.contains(keyHash) }.count, 2)
     }
 
     /// HE-D / HE-T: a year-wide checkup stays in the plan but appears in Today only near its reference date.

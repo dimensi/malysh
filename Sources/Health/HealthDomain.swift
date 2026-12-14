@@ -178,12 +178,13 @@ public struct HealthFact: Codable, Equatable, Sendable {
     public var lot: String?
     public var manufacturer: String?
     public var reaction: String?
+    public var quickMark: Bool?
 
     public init(
         title: String, kind: HealthKind, day: CivilDay, items: [HealthPlanItem] = [], visitID: UUID? = nil,
         facility: HealthFacilitySnapshot? = nil, doctor: String? = nil, note: String? = nil,
         infections: [String] = [], vaccine: String? = nil, dose: String? = nil, lot: String? = nil,
-        manufacturer: String? = nil, reaction: String? = nil
+        manufacturer: String? = nil, reaction: String? = nil, quickMark: Bool? = nil
     ) {
         self.title = title
         self.kind = kind
@@ -199,6 +200,7 @@ public struct HealthFact: Codable, Equatable, Sendable {
         self.lot = lot
         self.manufacturer = manufacturer
         self.reaction = reaction
+        self.quickMark = quickMark
     }
 }
 

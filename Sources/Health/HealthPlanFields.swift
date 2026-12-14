@@ -20,12 +20,20 @@ struct HealthPlanChoices: View {
         }.sorted { left, right in
             let leftStart = left.start ?? .distantFuture
             let rightStart = right.start ?? .distantFuture
-            return leftStart == rightStart ? left.age < right.age : leftStart < rightStart
+            if leftStart != rightStart {
+                return leftStart < rightStart
+            }
+            let leftEnd = left.end ?? .distantFuture
+            let rightEnd = right.end ?? .distantFuture
+
+            return leftEnd == rightEnd ? left.age < right.age : leftEnd < rightEnd
         }
-        let past = stages.filter { ($0.end ?? .distantFuture) < today }
+        let newestFirst = stages.sorted { ($0.start ?? .distantFuture) > ($1.start ?? .distantFuture) }
+        let past = newestFirst.filter { ($0.end ?? .distantFuture) < today }
         let upcoming = stages.filter { ($0.start ?? .distantFuture) > today }
-        let current = stages.filter { ($0.start ?? .distantFuture) <= today && ($0.end ?? .distantFuture) >= today }
-        let active = Array(current.reversed()) + upcoming
+        let current = newestFirst
+            .filter { ($0.start ?? .distantFuture) <= today && ($0.end ?? .distantFuture) >= today }
+        let active = current + upcoming
         let nearest = active.first { stage in
             stage.items.contains { $0.condition == nil && !selectedKeys.contains($0[keyPath: identity]) }
         }
@@ -53,7 +61,7 @@ struct HealthPlanChoices: View {
             }
             if past.contains(where: { !$0.items.allSatisfy { selectedKeys.contains($0[keyPath: identity]) } }) {
                 DisclosureGroup("Прошедшие этапы") {
-                    ForEach(past.reversed()) { stage in
+                    ForEach(past) { stage in
                         stageGroup(stage, excluding: selectedKeys, open: false)
                     }
                 }
@@ -79,7 +87,7 @@ struct HealthPlanChoices: View {
         }
 
         var dateLabel: String? {
-            guard let start else { return nil }
+            guard let start, !items.allSatisfy(\.hasOnlyNewbornAge) else { return nil }
             let first = CivilDay(date: start, timeZone: CivilDay.healthCalendar.timeZone).healthDayLabel
             guard let end, end > start else { return first }
             let last = CivilDay(date: end, timeZone: CivilDay.healthCalendar.timeZone).healthDayLabel
@@ -147,12 +155,13 @@ struct HealthPlanChoices: View {
     }
 
     private func toggle(_ item: HealthPlanItem, selected: Bool, showDate: Bool) -> some View {
+        let date = item.hasOnlyNewbornAge ? nil : item.recommended?.healthDayLabel
         let timing = if selected {
-            item.age ?? item.recommended?.healthDayLabel
+            item.age ?? date
         } else {
-            showDate && !item.isReferenceOnly ? item.recommended?.healthDayLabel : nil
+            showDate && !item.isReferenceOnly ? date : nil
         }
-        let details = [timing, item.kind == .vaccine ? item.dose : nil, item.kind == .vaccine ? item.condition : nil]
+        let details = [timing, item.kind == .vaccine ? item.dose : nil, item.condition]
             .compactMap(\.self).joined(separator: " · ")
 
         return Toggle(isOn: Binding(get: { selected }, set: { select(item, $0) })) {
@@ -168,7 +177,18 @@ struct HealthPlanChoices: View {
     }
 }
 
+extension HealthPlanItem {
+    var hasOnlyNewbornAge: Bool {
+        key == "doctor-pediatrician-0m" && disposition != .deferred
+    }
+}
+
 extension String {
+    var healthUnbreakableDose: String {
+        replacingOccurrences(of: #"^(\d+)-я (?=доза\b|ревакцинация\b)"#,
+                             with: "$1\u{2011}я\u{00A0}", options: .regularExpression)
+    }
+
     var healthFieldValue: String? {
         let value = trimmingCharacters(in: .whitespacesAndNewlines)
         return value.isEmpty ? nil : value

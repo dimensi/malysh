@@ -197,6 +197,8 @@ final class AppStore {
     @ObservationIgnored private var didRecoverAuthors = false
     @ObservationIgnored private var authorBackfillAccountToken: UUID?
     var pendingShare: CKShare?
+    private var importingDiary = false
+    private var cloudSwitchDeferredByImport = false
     #if DEBUG
         var testingFamily: FamilySnapshot?
     #endif
@@ -256,7 +258,8 @@ final class AppStore {
     private var hasOpenedDiary = false
 
     var canChangeCloudMode: Bool {
-        ready && !cloudSwitchInProgress && !cloudBusy && !acceptingInvitation && !diaryRemovalInProgress
+        ready && !cloudSwitchInProgress && !cloudBusy && !acceptingInvitation && !diaryRemovalInProgress &&
+            !importingDiary
             && pendingShare == nil
     }
 
@@ -1728,10 +1731,38 @@ final class AppStore {
         }
     }
 
+    func importDiary(_ snapshot: DiarySnapshot) async throws {
+        guard canChangeCloudMode, persistence.isLoaded else { throw ActivityActionFailure.unavailable }
+        importingDiary = true
+        defer {
+            importingDiary = false
+            if cloudSwitchDeferredByImport {
+                cloudSwitchDeferredByImport = false
+                if cloudRequested != persistence.cloudEnabled {
+                    scheduleCloudSwitch()
+                }
+            }
+        }
+
+        let generation = persistence.generation
+        try await persistence.importDiary(snapshot)
+        guard generation == persistence.generation, persistence.isLoaded else { return }
+
+        var records: [DiaryRecord] = [.baby(snapshot.baby, shared: false)]
+        records += snapshot.events.map { .event($0) }
+        records += snapshot.measurements.map { .measurement($0) }
+        selectedID = snapshot.baby.id
+        commitProjection(records)
+    }
+
     func requestCloud(_ enabled: Bool) {
         cloudRequested = enabled
         cloudSwitchFailure = nil
         failedCloudTarget = nil
+        if importingDiary, enabled != persistence.cloudEnabled {
+            cloudSwitchDeferredByImport = true
+            return
+        }
         scheduleCloudSwitch()
     }
 
@@ -2000,6 +2031,7 @@ final class AppStore {
               !pendingHealthRevocations.contains(where: { $0.babyID == selectedID }),
               visibleBabies.contains(where: { $0.id == selectedID })
         else {
+            health.currentAuthor = nil
             health.bind(babyID: nil, scope: nil)
             return
         }
@@ -2007,8 +2039,14 @@ final class AppStore {
         let shared = sharedDiaryIDs.contains(selectedID)
         let requiresAccount = persistence.cloudEnabled || shared
         guard !requiresAccount || account != nil else {
+            health.currentAuthor = nil
             health.bind(babyID: nil, scope: nil)
             return
+        }
+        health.currentAuthor = { [weak self] in
+            guard let self, self.selectedID == selectedID, health.babyID == selectedID,
+                  let author = try? persistence.currentEventAuthor(babyID: selectedID) else { return nil }
+            return resolvedAuthorLabel(for: author, babyID: selectedID)
         }
         health.bind(
             babyID: selectedID, scope: account.map { "account:\($0)" } ?? "local",
@@ -2088,6 +2126,12 @@ final class AppStore {
     }
 
     func updateHealthSyncBinding() {
+        updateHealthSyncBinding { id in
+            persistence.cloudShareMemberships([id], includeOwnerRoster: false)[id]
+        }
+    }
+
+    private func updateHealthSyncBinding(resolveMembership: (UUID) -> PartnerPushMembership?) {
         guard storesPreferences, let configuration = Self.healthSyncConfiguration,
               persistence.cloudEnabled, cloudAccountAvailable,
               ready, persistence.isLoaded, !cloudSwitchInProgress, !diaryRemovalInProgress,
@@ -2096,7 +2140,7 @@ final class AppStore {
               !pendingHealthRevocations.contains(where: { $0.babyID == selectedID }),
               visibleBabies.contains(where: { $0.id == selectedID }),
               health.isReady, health.babyID == selectedID,
-              let membership = persistence.cloudShareMemberships([selectedID], includeOwnerRoster: false)[selectedID],
+              let membership = resolveMembership(selectedID),
               membership.account == account
         else {
             guard healthSyncMembership != nil else { return }
@@ -2477,6 +2521,10 @@ final class AppStore {
 
     func authorLabel(for author: EventAuthor?, babyID: UUID) -> String {
         guard let author else { return "Автор не указан" }
+        return resolvedAuthorLabel(for: author, babyID: babyID) ?? "Родитель"
+    }
+
+    private func resolvedAuthorLabel(for author: EventAuthor, babyID: UUID) -> String? {
         let profile = babies.first { $0.id == babyID }?.parentProfiles[author.id]
         let name = (profile?.name ?? author.nameSnapshot ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let role = profile?.role ?? author.role
@@ -2486,7 +2534,7 @@ final class AppStore {
         if !name.isEmpty {
             return name
         }
-        return role?.label ?? "Родитель"
+        return role?.label
     }
 
     func eventAuthorLabel(for event: CareEvent) -> String? {
@@ -3093,17 +3141,27 @@ final class AppStore {
         }
         guard let baby else { return }
         let generation = persistence.generation
+        let account = persistence.currentUserRecordName
         cloudBusy = true
         defer { cloudBusy = false }
+        func canPresentShare() -> Bool {
+            !Task.isCancelled && generation == persistence.generation && selectedID == baby.id
+                && account == persistence.currentUserRecordName && cloudSharingReady
+        }
         do {
-            let share = try await persistence.share(babyID: baby.id)
-            guard generation == persistence.generation, selectedID == baby.id, cloudSharingReady else { return }
-            updateHealthSyncBinding()
+            let (share, isOwner) = try await persistence.shareWithStoreScope(babyID: baby.id)
+            guard canPresentShare() else { return }
             pendingShare = share
+            updateHealthSyncBinding { id in
+                persistence.cloudShareMembership(
+                    babyID: id, share: share, isOwner: isOwner, includeOwnerRoster: false
+                )
+            }
             if inviteSuggestionID == baby.id {
                 dismissInviteSuggestion()
             }
         } catch {
+            guard canPresentShare() else { return }
             errorMessage = CloudFailure.message(for: error)
         }
     }

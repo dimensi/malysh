@@ -3,8 +3,7 @@ import EventKitUI
 import SwiftUI
 
 struct HealthCalendarCopyEditor: UIViewControllerRepresentable {
-    let start: Date
-    let minutes: Int
+    let visit: HealthCalendarIntegrationStore.Visit
     let completion: (Bool) -> Void
 
     func makeCoordinator() -> Coordinator {
@@ -12,12 +11,15 @@ struct HealthCalendarCopyEditor: UIViewControllerRepresentable {
     }
 
     func makeUIViewController(context: Context) -> EKEventEditViewController {
+        // EventKitUI can save via the system editor without granting this app calendar access.
         let editor = EKEventEditViewController()
-        let event = EKEvent(eventStore: context.coordinator.store)
-        event.title = "Встреча"
-        event.startDate = start
-        event.endDate = start.addingTimeInterval(TimeInterval(minutes) * 60)
-        editor.eventStore = context.coordinator.store
+        let store = EKEventStore()
+        editor.eventStore = store
+        let event = EKEvent(eventStore: store)
+        event.title = visit.title
+        event.startDate = visit.start
+        event.endDate = visit.end
+        event.timeZone = visit.timeZone
         editor.event = event
         editor.editViewDelegate = context.coordinator
 
@@ -26,17 +28,28 @@ struct HealthCalendarCopyEditor: UIViewControllerRepresentable {
 
     func updateUIViewController(_: EKEventEditViewController, context _: Context) {}
 
+    static func dismantleUIViewController(_ editor: EKEventEditViewController, coordinator: Coordinator) {
+        editor.editViewDelegate = nil
+        if coordinator.completion != nil {
+            editor.cancelEditing()
+        }
+    }
+
     @MainActor
     final class Coordinator: NSObject, @MainActor EKEventEditViewDelegate {
-        let store = EKEventStore()
-        let completion: (Bool) -> Void
+        private(set) var completion: ((Bool) -> Void)?
 
         init(completion: @escaping (Bool) -> Void) {
             self.completion = completion
         }
 
-        func eventEditViewController(_: EKEventEditViewController, didCompleteWith action: EKEventEditViewAction) {
-            completion(action == .saved)
+        func eventEditViewController(
+            _: EKEventEditViewController,
+            didCompleteWith action: EKEventEditViewAction
+        ) {
+            let completion = completion
+            self.completion = nil
+            completion?(action == .saved)
         }
     }
 }

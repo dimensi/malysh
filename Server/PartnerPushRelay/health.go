@@ -120,7 +120,11 @@ func (h healthHandler) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	if h.apiToken == "" {
-		w.WriteHeader(http.StatusServiceUnavailable)
+		if path == "/v1/health" {
+			writeHealthError(w, http.StatusServiceUnavailable, "share_unavailable")
+		} else {
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}
 		return
 	}
 	ctx := req.Context()
@@ -195,25 +199,25 @@ func (h healthHandler) sync(w http.ResponseWriter, req *http.Request) {
 	access, err := h.ck.verify(ctx, signed)
 	if err != nil {
 		if errors.Is(err, errForbidden) {
-			w.WriteHeader(http.StatusForbidden)
+			writeHealthError(w, http.StatusForbidden, "share_denied")
 		} else {
-			w.WriteHeader(http.StatusServiceUnavailable)
+			writeHealthError(w, http.StatusServiceUnavailable, "share_unavailable")
 		}
 		return
 	}
 	if access.Family == "" || access.Current != digest(input.Environment, input.Account) || !access.Accepted[access.Current] {
-		w.WriteHeader(http.StatusForbidden)
+		writeHealthError(w, http.StatusForbidden, "membership")
 		return
 	}
 	owner := *input.Diary.IsOwner && access.Current == digest(input.Environment, input.Diary.OwnerRecordName)
 	if (!owner && (input.Action == "erase" || input.Action == "compact" || input.NewCapability != nil)) ||
 		(input.Action == "push" && !owner && !access.CanWrite) {
-		w.WriteHeader(http.StatusForbidden)
+		writeHealthError(w, http.StatusForbidden, "permission")
 		return
 	}
 	repo, closeRepo, err := h.open(ctx)
 	if err != nil {
-		w.WriteHeader(http.StatusServiceUnavailable)
+		writeHealthError(w, http.StatusServiceUnavailable, "storage")
 		return
 	}
 	defer closeRepo()
@@ -221,7 +225,7 @@ func (h healthHandler) sync(w http.ResponseWriter, req *http.Request) {
 	// Keying by that UUID would let a share owner create unbounded histories.
 	current, err := repo.Load(ctx, access.Family)
 	if err != nil {
-		w.WriteHeader(http.StatusServiceUnavailable)
+		writeHealthError(w, http.StatusServiceUnavailable, "storage")
 		return
 	}
 
@@ -237,7 +241,7 @@ func (h healthHandler) sync(w http.ResponseWriter, req *http.Request) {
 			return
 		case "push":
 			if !owner {
-				w.WriteHeader(http.StatusForbidden)
+				writeHealthError(w, http.StatusForbidden, "permission")
 				return
 			}
 			if current.Version != 0 {
@@ -256,7 +260,7 @@ func (h healthHandler) sync(w http.ResponseWriter, req *http.Request) {
 			}
 		}
 	} else if subtle.ConstantTimeCompare([]byte(input.Capability), []byte(current.Capability)) != 1 {
-		w.WriteHeader(http.StatusForbidden)
+		writeHealthError(w, http.StatusForbidden, "code")
 		return
 	}
 	if input.Action == "pull" {
@@ -272,7 +276,7 @@ func (h healthHandler) sync(w http.ResponseWriter, req *http.Request) {
 				return
 			}
 			if err != nil {
-				w.WriteHeader(http.StatusServiceUnavailable)
+				writeHealthError(w, http.StatusServiceUnavailable, "storage")
 				return
 			}
 			if len(changes) == 0 {
@@ -307,7 +311,7 @@ func (h healthHandler) sync(w http.ResponseWriter, req *http.Request) {
 	case errors.Is(err, errHealthConflict):
 		w.WriteHeader(http.StatusConflict)
 	case err != nil:
-		w.WriteHeader(http.StatusServiceUnavailable)
+		writeHealthError(w, http.StatusServiceUnavailable, "storage")
 	default:
 		writeHealthJSON(w, http.StatusOK, healthResult{Version: next.Version})
 	}
@@ -327,6 +331,11 @@ type healthPullResult struct {
 	Version int64          `json:"version"`
 	Changes []healthChange `json:"changes"`
 	More    bool           `json:"more"`
+}
+
+func writeHealthError(w http.ResponseWriter, status int, code string) {
+	w.Header().Set("X-Health-Error", code)
+	w.WriteHeader(status)
 }
 
 func writeHealthJSON(w http.ResponseWriter, status int, body any) {

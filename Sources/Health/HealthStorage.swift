@@ -141,7 +141,8 @@ actor HealthStorage {
     }
 
     func applySync(
-        channel: String, access: HealthAccess, expected: [HealthRecord], records: [HealthRecord], version: Int64
+        channel: String, access: HealthAccess, expected: [HealthRecord], records: [HealthRecord], version: Int64,
+        remoteBaseline: [HealthRecord]? = nil
     ) throws -> Bool {
         try Task.checkCancellation()
         try access.check()
@@ -152,12 +153,18 @@ actor HealthStorage {
             let current = Dictionary(uniqueKeysWithValues: local.map { ($0.id, $0) })
             try Self.checkExpected(expected, current: current)
             try Self.validateSyncRecords(records, babyID: access.babyID)
+            let baseline = remoteBaseline ?? records
+            if let remoteBaseline {
+                try Self.validateSyncRecords(remoteBaseline, babyID: access.babyID)
+            }
             let checkpoint = try Self.fetchBase(channel: channel, babyID: access.babyID, scope: scope, in: context)
             let (baseVersion, base) = try Self.decodeBase(checkpoint, babyID: access.babyID)
             let next = Dictionary(uniqueKeysWithValues: records.map { ($0.id, $0) })
-            guard version >= baseVersion,
-                  version != baseVersion || base.allSatisfy({ next[$0.id] == $0 }) && base.count == next.count
-            else { throw HealthStorageError.conflict }
+            guard version >= baseVersion else { throw HealthStorageError.conflict }
+            if version == baseVersion {
+                let indexed = remoteBaseline.map { Dictionary(uniqueKeysWithValues: $0.map { ($0.id, $0) }) } ?? next
+                try Self.checkExpected(base, current: indexed)
+            }
 
             let encoder = JSONEncoder()
             for (row, record) in zip(rows, local) {
@@ -188,7 +195,7 @@ actor HealthStorage {
                     in: context
                 )
                 row.setValue(version, forKey: "version")
-                try row.setValue(encoder.encode(records), forKey: "payload")
+                try row.setValue(encoder.encode(baseline), forKey: "payload")
             }
             if checkpoint?.value(forKey: "pending") != nil {
                 checkpoint?.setValue(nil, forKey: "pending")

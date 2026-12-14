@@ -28,17 +28,24 @@ type healthMemoryRepository struct {
 	rows     map[string]healthSnapshot
 	history  map[string][]healthSnapshot
 	conflict bool
+	fail     string
 }
 
 func (r *healthMemoryRepository) Load(_ context.Context, family string) (healthSnapshot, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.fail == "load" {
+		return healthSnapshot{}, errUnavailable
+	}
 	return r.rows[family], nil
 }
 
 func (r *healthMemoryRepository) Changes(_ context.Context, family string, after, head int64) ([]healthSnapshot, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.fail == "changes" {
+		return nil, errUnavailable
+	}
 	var page []healthSnapshot
 	size := 0
 	for _, change := range r.history[family] {
@@ -57,6 +64,9 @@ func (r *healthMemoryRepository) Changes(_ context.Context, family string, after
 func (r *healthMemoryRepository) CAS(_ context.Context, family string, expected int64, next healthSnapshot) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.fail == "cas" {
+		return errUnavailable
+	}
 	if r.conflict || r.rows[family].Version != expected {
 		return errHealthConflict
 	}
@@ -122,12 +132,15 @@ func TestHealthSnapshotLifecycle(t *testing.T) {
 		return verifyHealthStub(ctx, req)
 	})
 	handler.open = func(context.Context) (healthRepository, func(), error) {
+		if repo.fail == "open" {
+			return nil, nil, errUnavailable
+		}
 		opens++
 		return repo, func() { closes++ }, nil
 	}
 	capA, capB := strings.Repeat("a", 64), strings.Repeat("b", 64)
 	blob := "AAEC"
-	check := func(action, account, role, capability string, version int64, content, rotation *string, status int, result string) {
+	check := func(action, account, role, capability string, version int64, content, rotation *string, status int, result, code string) {
 		t.Helper()
 		owner := role == "owner"
 		input := healthRequest{
@@ -145,48 +158,57 @@ func TestHealthSnapshotLifecycle(t *testing.T) {
 		w := httptest.NewRecorder()
 		before := verifications
 		handler.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/v1/health", bytes.NewReader(data)))
-		if w.Code != status || strings.TrimSpace(w.Body.String()) != result || verifications != before+1 || opens != closes {
-			t.Fatalf("%s by %s v%d: status %d body %q verify calls %d opens/closes %d/%d", action, account, version, w.Code, w.Body.String(), verifications-before, opens, closes)
+		if got := w.Header().Get("X-Health-Error"); w.Code != status || strings.TrimSpace(w.Body.String()) != result ||
+			got != code || verifications != before+1 || opens != closes {
+			t.Fatalf("%s by %s v%d: status %d body %q error code %q (want %q) verify calls %d opens/closes %d/%d",
+				action, account, version, w.Code, w.Body.String(), got, code, verifications-before, opens, closes)
 		}
 	}
-	check("pull", stubHealthOwner, "owner", capA, 0, nil, nil, 404, `{"version":0}`)
-	check("compact", stubHealthOwner, "owner", capA, 0, &blob, nil, 404, `{"version":0}`)
-	check("push", stubHealthWriter, "writer", capA, 0, &blob, nil, 403, "")
-	check("push", stubHealthOwner, "owner", capA, 0, &blob, nil, 200, `{"version":1}`)
-	check("pull", stubHealthReader, "reader", capA, 0, nil, nil, 200, `{"version":1,"changes":[{"version":1,"blob":"AAEC","reset":true}],"more":false}`)
-	check("pull", stubHealthReader, "reader", capA, 1, nil, nil, 200, `{"version":1,"changes":[],"more":false}`)
-	check("pull", stubHealthReader, "reader", capA, 2, nil, nil, 409, "")
-	check("pull", stubHealthReader, "reader", capB, 1, nil, nil, 403, "")
-	check("push", stubHealthReader, "reader", capA, 1, &blob, nil, 403, "")
-	check("push", stubHealthWriter, "writer", capA, 0, &blob, nil, 409, "")
-	check("push", stubHealthWriter, "writer", capA, 1, &blob, &capB, 403, "")
-	check("erase", stubHealthWriter, "writer", capA, 1, nil, nil, 403, "")
+	check("pull", stubHealthOwner, "owner", capA, 0, nil, nil, 404, `{"version":0}`, "")
+	check("compact", stubHealthOwner, "owner", capA, 0, &blob, nil, 404, `{"version":0}`, "")
+	check("push", stubHealthWriter, "writer", capA, 0, &blob, nil, 403, "", "permission")
+	check("push", stubHealthOwner, "owner", capA, 0, &blob, nil, 200, `{"version":1}`, "")
+	check("pull", stubHealthReader, "reader", capA, 0, nil, nil, 200, `{"version":1,"changes":[{"version":1,"blob":"AAEC","reset":true}],"more":false}`, "")
+	check("pull", stubHealthReader, "reader", capA, 1, nil, nil, 200, `{"version":1,"changes":[],"more":false}`, "")
+	check("pull", stubHealthReader, "reader", capA, 2, nil, nil, 409, "", "")
+	check("pull", stubHealthReader, "reader", capB, 1, nil, nil, 403, "", "code")
+	check("push", stubHealthReader, "reader", capA, 1, &blob, nil, 403, "", "permission")
+	check("push", stubHealthWriter, "writer", capA, 0, &blob, nil, 409, "", "")
+	check("push", stubHealthWriter, "writer", capA, 1, &blob, &capB, 403, "", "permission")
+	check("erase", stubHealthWriter, "writer", capA, 1, nil, nil, 403, "", "permission")
 	repo.conflict = true
-	check("push", stubHealthWriter, "writer", capA, 1, &blob, nil, 409, "")
+	check("push", stubHealthWriter, "writer", capA, 1, &blob, nil, 409, "", "")
 	repo.conflict = false
-	check("push", stubHealthWriter, "writer", capA, 1, &blob, nil, 200, `{"version":2}`)
-	check("pull", stubHealthWriter, "writer", capA, 1, nil, nil, 200, `{"version":2,"changes":[{"version":2,"blob":"AAEC","reset":false}],"more":false}`)
-	check("push", stubHealthOwner, "owner", capA, 2, &blob, &capB, 200, `{"version":3}`)
-	check("pull", stubHealthOwner, "owner", capA, 3, nil, nil, 403, "")
-	check("pull", stubHealthReader, "reader", capB, 0, nil, nil, 200, `{"version":3,"changes":[{"version":3,"blob":"AAEC","reset":true}],"more":false}`)
-	check("compact", stubHealthWriter, "writer", capB, 3, &blob, nil, 403, "")
-	check("compact", stubHealthOwner, "owner", capB, 2, &blob, nil, 409, "")
-	check("compact", stubHealthOwner, "owner", capB, 3, &blob, nil, 200, `{"version":4}`)
-	check("pull", stubHealthReader, "reader", capB, 0, nil, nil, 200, `{"version":4,"changes":[{"version":4,"blob":"AAEC","reset":true}],"more":false}`)
-	check("erase", stubHealthOwner, "owner", capB, 4, nil, nil, 200, `{"version":5}`)
-	check("pull", stubHealthWriter, "writer", capB, 4, nil, nil, 404, `{"version":5}`)
-	check("push", stubHealthOwner, "owner", capA, 0, &blob, nil, 409, "")
-	check("push", stubHealthOwner, "owner", capA, 5, &blob, nil, 409, "")
-	check("compact", stubHealthWriter, "writer", capA, 5, &blob, nil, 403, "")
-	check("compact", stubHealthOwner, "owner", capA, 4, &blob, nil, 409, "")
-	check("compact", stubHealthOwner, "owner", capA, 5, &blob, nil, 200, `{"version":6}`)
-	check("pull", stubHealthReader, "reader", capA, 5, nil, nil, 200, `{"version":6,"changes":[{"version":6,"blob":"AAEC","reset":true}],"more":false}`)
+	check("push", stubHealthWriter, "writer", capA, 1, &blob, nil, 200, `{"version":2}`, "")
+	check("pull", stubHealthWriter, "writer", capA, 1, nil, nil, 200, `{"version":2,"changes":[{"version":2,"blob":"AAEC","reset":false}],"more":false}`, "")
+	check("push", stubHealthOwner, "owner", capA, 2, &blob, &capB, 200, `{"version":3}`, "")
+	check("pull", stubHealthOwner, "owner", capA, 3, nil, nil, 403, "", "code")
+	check("pull", stubHealthReader, "reader", capB, 0, nil, nil, 200, `{"version":3,"changes":[{"version":3,"blob":"AAEC","reset":true}],"more":false}`, "")
+	check("compact", stubHealthWriter, "writer", capB, 3, &blob, nil, 403, "", "permission")
+	check("compact", stubHealthOwner, "owner", capB, 2, &blob, nil, 409, "", "")
+	check("compact", stubHealthOwner, "owner", capB, 3, &blob, nil, 200, `{"version":4}`, "")
+	check("pull", stubHealthReader, "reader", capB, 0, nil, nil, 200, `{"version":4,"changes":[{"version":4,"blob":"AAEC","reset":true}],"more":false}`, "")
+	check("erase", stubHealthOwner, "owner", capB, 4, nil, nil, 200, `{"version":5}`, "")
+	check("pull", stubHealthWriter, "writer", capB, 4, nil, nil, 404, `{"version":5}`, "")
+	check("push", stubHealthOwner, "owner", capA, 0, &blob, nil, 409, "", "")
+	check("push", stubHealthOwner, "owner", capA, 5, &blob, nil, 409, "", "")
+	check("compact", stubHealthWriter, "writer", capA, 5, &blob, nil, 403, "", "permission")
+	check("compact", stubHealthOwner, "owner", capA, 4, &blob, nil, 409, "", "")
+	check("compact", stubHealthOwner, "owner", capA, 5, &blob, nil, 200, `{"version":6}`, "")
+	check("pull", stubHealthReader, "reader", capA, 5, nil, nil, 200, `{"version":6,"changes":[{"version":6,"blob":"AAEC","reset":true}],"more":false}`, "")
 	before := opens
-	check("pull", stubHealthOwner, "writer", capA, 5, nil, nil, 403, "")
-	check("pull", stubHealthReader, "offline", capA, 5, nil, nil, 503, "")
+	check("pull", stubHealthOwner, "writer", capA, 5, nil, nil, 403, "", "membership")
+	check("pull", stubHealthReader, "revoked", capA, 5, nil, nil, 403, "", "share_denied")
+	check("pull", stubHealthReader, "offline", capA, 5, nil, nil, 503, "", "share_unavailable")
 	if opens != before {
 		t.Fatal("repository opened without a verified identity")
 	}
+	for _, operation := range []string{"open", "load", "changes"} {
+		repo.fail = operation
+		check("pull", stubHealthReader, "reader", capA, 5, nil, nil, 503, "", "storage")
+	}
+	repo.fail = "cas"
+	check("push", stubHealthWriter, "writer", capA, 6, &blob, nil, 503, "", "storage")
 }
 
 func TestHealthConcurrentEditsAndPagination(t *testing.T) {

@@ -114,6 +114,167 @@ final class DiaryExportTests: XCTestCase {
         XCTAssertEqual((otherArchive["events"] as? [[String: Any]])?.first?["note"] as? String, "Личная запись")
     }
 
+    // E: importing the same archive twice must not overwrite or mix records with another diary.
+    func testImportOfExportedDiaryCreatesIndependentVisibleCopies() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        addTeardownBlock { try FileManager.default.removeItem(at: directory) }
+        let start = Date(timeIntervalSince1970: 1_704_067_200.125)
+        let end = start.addingTimeInterval(1800)
+        let birthDate = Date(timeIntervalSince1970: 1_703_980_800) // 2023-12-31 00:00 UTC
+        let birthDay = try CivilDay(date: birthDate, timeZone: XCTUnwrap(TimeZone(secondsFromGMT: -3600)))
+        var baby = Baby(name: "Исходный дневник", birthDate: birthDate, birthDateConfirmed: true)
+        baby.birthDay = birthDay
+        let event = CareEvent(babyID: baby.id, kind: .sleep, start: start, end: end, note: "Дневной сон")
+        let measurement = ChildMeasurement(babyID: baby.id, type: .weight, measuredAt: start,
+                                           value: 3600, note: "Утренний замер")
+        let first: DiarySnapshot
+        let second: DiarySnapshot
+        do {
+            let persistence = Persistence(directory: directory)
+            try await persistence.load()
+            try persistence.saveBaby(baby)
+            try persistence.saveEvent(event)
+            try persistence.saveMeasurement(measurement)
+
+            let store = AppStore(persistence: persistence)
+            await store.load(checkCloudAccount: false)
+            let document = try await persistence.exportDiary(id: baby.id)
+            let archive = try XCTUnwrap(JSONSerialization.jsonObject(with: document.data) as? [String: Any])
+            var unknownVersion = archive
+            unknownVersion["schemaVersion"] = 2
+            let unsupported = try JSONSerialization.data(withJSONObject: unknownVersion)
+            XCTAssertThrowsError(
+                try DiarySnapshot.importedCopy(from: unsupported),
+                "An unknown schema version must prevent import."
+            )
+
+            first = try DiarySnapshot.importedCopy(from: document.data)
+            try await store.importDiary(first)
+            XCTAssertEqual(store.selectedID, first.baby.id)
+            second = try DiarySnapshot.importedCopy(from: document.data)
+            try await store.importDiary(second)
+            XCTAssertEqual(store.selectedID, second.baby.id)
+        }
+
+        let reopened = Persistence(directory: directory)
+        let reopenedStore = AppStore(persistence: reopened)
+        await reopenedStore.load(checkCloudAccount: false)
+        XCTAssertEqual(Set(reopenedStore.visibleBabies.map(\.id)), Set([baby.id, first.baby.id, second.baby.id]))
+        XCTAssertEqual(Set([baby.id, first.baby.id, second.baby.id]).count, 3)
+        var eventIDs: Set<UUID> = [event.id]
+        var measurementIDs: Set<UUID> = [measurement.id]
+        for copy in [first, second] {
+            try reopenedStore.selectAndReload(copy.baby.id)
+            XCTAssertEqual(reopenedStore.selectedID, copy.baby.id)
+            XCTAssertEqual(reopenedStore.events, copy.events)
+            XCTAssertEqual(reopenedStore.measurements, copy.measurements)
+
+            let importedBaby = try XCTUnwrap(reopened.baby(id: copy.baby.id))
+            XCTAssertEqual(importedBaby.name, baby.name + " (копия)")
+            XCTAssertTrue(importedBaby.birthDateConfirmed)
+            XCTAssertEqual(importedBaby.birthDay, birthDay)
+            XCTAssertEqual(try reopened.events(babyID: copy.baby.id), copy.events)
+            XCTAssertEqual(try reopened.measurements(babyID: copy.baby.id), copy.measurements)
+            XCTAssertEqual(copy.events.count, 1)
+            XCTAssertEqual(copy.measurements.count, 1)
+            let importedEvent = try XCTUnwrap(copy.events.first)
+            let importedMeasurement = try XCTUnwrap(copy.measurements.first)
+            XCTAssertTrue(eventIDs.insert(importedEvent.id).inserted)
+            XCTAssertTrue(measurementIDs.insert(importedMeasurement.id).inserted)
+            XCTAssertEqual(importedEvent.babyID, copy.baby.id)
+            XCTAssertEqual(importedEvent.kind, event.kind)
+            XCTAssertEqual(importedEvent.start, start)
+            XCTAssertEqual(importedEvent.end, end)
+            XCTAssertEqual(importedEvent.note, event.note)
+            XCTAssertEqual(importedMeasurement.babyID, copy.baby.id)
+            XCTAssertEqual(importedMeasurement.type, measurement.type)
+            XCTAssertEqual(importedMeasurement.measuredAt, start)
+            XCTAssertEqual(importedMeasurement.value, measurement.value)
+            XCTAssertEqual(importedMeasurement.note, measurement.note)
+        }
+
+        try reopenedStore.selectAndReload(baby.id)
+        XCTAssertEqual(reopenedStore.events, [event])
+        XCTAssertEqual(reopenedStore.measurements, [measurement])
+    }
+
+    // E: ongoing timers must survive export, import and restart without changing the original timers.
+    func testImportPreservesConcurrentTimersAndFinishesOnlyTheCopy() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        addTeardownBlock { try FileManager.default.removeItem(at: directory) }
+        let baby = Baby(name: "Дневник с таймерами")
+        addTeardownBlock { UserDefaults.standard.removeObject(forKey: "widgetCommands.\(baby.id.uuidString)") }
+        let start = Date(timeIntervalSince1970: 1_704_067_200.125)
+        let breastStart = start.addingTimeInterval(10)
+        let switchTime = breastStart.addingTimeInterval(30)
+        let finishTime = switchTime.addingTimeInterval(45)
+        let copy: DiarySnapshot
+        let originalTimers: [CareEvent]
+        do {
+            let persistence = Persistence(directory: directory)
+            try await persistence.load()
+            try persistence.saveBaby(baby)
+            let store = AppStore(persistence: persistence)
+            await store.load(checkCloudAccount: false)
+            try store.recordWidgetAction(.startSleep, babyID: baby.id, commandID: UUID(), at: start)
+            try store.recordWidgetAction(.startBreastLeft, babyID: baby.id, commandID: UUID(), at: breastStart)
+            let breast = try XCTUnwrap(store.active.first { $0.kind == .breast })
+            try store.switchSide(eventID: breast.id, babyID: baby.id, to: .right, at: switchTime)
+            originalTimers = store.active
+
+            let document = try await persistence.exportDiary(id: baby.id)
+            copy = try DiarySnapshot.importedCopy(from: document.data)
+            XCTAssertEqual(copy.activeTimerKinds, [.sleep, .breast])
+
+            var archive = try XCTUnwrap(JSONSerialization.jsonObject(with: document.data) as? [String: Any])
+            let events = try XCTUnwrap(archive["events"] as? [[String: Any]])
+            for kind in [EventKind.sleep, .breast] {
+                var duplicate = try XCTUnwrap(events.first { $0["kind"] as? String == kind.rawValue })
+                duplicate["id"] = UUID().uuidString
+                archive["events"] = events + [duplicate]
+                let invalid = try JSONSerialization.data(withJSONObject: archive)
+                XCTAssertThrowsError(try DiarySnapshot.importedCopy(from: invalid), "Duplicate active \(kind) timers.")
+            }
+
+            var invalidEvents = events
+            let breastIndex = try XCTUnwrap(events.firstIndex { $0["kind"] as? String == EventKind.breast.rawValue })
+            let exportedStart = try XCTUnwrap(events[breastIndex]["start"] as? String)
+            invalidEvents[breastIndex]["sideStartedAt"] = exportedStart
+            archive["events"] = invalidEvents
+            let invalidSideStart = try JSONSerialization.data(withJSONObject: archive)
+            XCTAssertThrowsError(
+                try DiarySnapshot.importedCopy(from: invalidSideStart),
+                "A breast timer with accumulated time cannot have its current side start at the session start."
+            )
+
+            try await store.importDiary(copy)
+        }
+
+        let reopened = Persistence(directory: directory)
+        let store = AppStore(persistence: reopened)
+        await store.load(checkCloudAccount: false)
+        try store.selectAndReload(copy.baby.id)
+        XCTAssertEqual(Set(store.active.map(\.id)), Set(copy.events.map(\.id)))
+        let sleep = try XCTUnwrap(store.active.first { $0.kind == .sleep })
+        let breast = try XCTUnwrap(store.active.first { $0.kind == .breast })
+        XCTAssertEqual(sleep.start, start)
+        XCTAssertEqual(breast.start, breastStart)
+        XCTAssertEqual(breast.side, .right)
+        XCTAssertEqual(breast.sideStartedAt, switchTime)
+        XCTAssertEqual(breast.leftSeconds, 30)
+        XCTAssertEqual(breast.rightSeconds, 0)
+
+        for timer in [sleep, breast] {
+            try store.finish(eventID: timer.id, babyID: copy.baby.id, at: finishTime)
+            XCTAssertEqual(try reopened.event(id: timer.id, babyID: copy.baby.id)?.end, finishTime)
+        }
+        XCTAssertTrue(store.active.isEmpty)
+        XCTAssertEqual(store.eventsByID[breast.id]?.leftSeconds, 30)
+        XCTAssertEqual(store.eventsByID[breast.id]?.rightSeconds, 45)
+        try store.selectAndReload(baby.id)
+        XCTAssertEqual(store.active, originalTimers)
+    }
+
     func testCorruptSelectedDiaryFailsInsteadOfProducingPartialExport() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         addTeardownBlock { try FileManager.default.removeItem(at: directory) }

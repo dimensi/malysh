@@ -2,20 +2,21 @@ import SwiftUI
 
 struct HealthHomeSourcesView: View {
     let store: HealthStore
-    let baby: Baby
+    let baby: Baby?
 
     @State private var epoch: UUID
     @State private var requestedCalendar: HealthCalendarMode?
     @State private var saveError: String?
 
-    init(store: HealthStore, baby: Baby) {
+    init(store: HealthStore, baby: Baby?) {
         self.store = store
         self.baby = baby
         _epoch = State(initialValue: store.epoch)
     }
 
     private var settingsRecord: HealthRecord? {
-        store.records.filter { record in
+        guard let baby else { return nil }
+        return store.records.filter { record in
             guard record.babyID == baby.id, case .calendar = record.body else { return false }
             return true
         }.max { lhs, rhs in
@@ -49,24 +50,27 @@ struct HealthHomeSourcesView: View {
                         ))
                     }
                 }
-                .disabled(requestedCalendar != nil || !store.isReady || store.babyID != baby.id || store.epoch != epoch)
+                .disabled(
+                    baby == nil || requestedCalendar != nil || !store.isReady || store.babyID != baby?.id
+                        || store.epoch != epoch
+                )
 
-                if store.epoch != epoch {
+                if baby == nil {
+                    Text("Выберите дневник малыша, чтобы настроить календарь.")
+                        .foregroundStyle(.secondary)
+                } else if store.epoch != epoch {
                     Text("Дневник изменился. Откройте настройки календаря заново.")
                         .foregroundStyle(.secondary)
-                } else if mode != .off, !baby.healthHomeHasBirthDay {
+                } else if mode != .off, baby?.healthHomeHasBirthDay == false {
                     Text("Подтвердите дату рождения в профиле малыша для рекомендаций по возрасту.")
                         .foregroundStyle(.secondary)
                 }
             } footer: {
                 Text(
                     """
-                    По умолчанию видны прошедшие и текущие этапы и рекомендации до даты через три месяца включительно. \
-                    Если в этом окне нет незавершённых плановых рекомендаций без дополнительных условий, \
-                    календарь показывает пункты ближайшего этапа не дальше чем на год вперёд. \
-                    «Показывать все возрасты» открывает весь календарь до 17 лет включительно. \
-                    Выключение скрывает автоматические рекомендации. Ручные записи и сохранённые изменения остаются. \
-                    Индивидуальный график определяет врач.
+                    Календарь подсказывает, когда по возрасту запланировать осмотры, исследования и прививки. \
+                    Обычно видны прошедшие и ближайшие этапы. Можно показать все этапы до 17 лет включительно \
+                    или выключить подсказки — сохранённые записи останутся. Индивидуальный график определяет врач.
                     """
                 )
             }
@@ -103,7 +107,7 @@ struct HealthHomeSourcesView: View {
         .task(id: requestedCalendar) {
             guard let requestedCalendar else { return }
             defer { self.requestedCalendar = nil }
-            guard requestedCalendar != calendar else { return }
+            guard let baby, requestedCalendar != calendar else { return }
             do {
                 if var existing = settingsRecord {
                     existing.body = .calendar(requestedCalendar.rawValue)

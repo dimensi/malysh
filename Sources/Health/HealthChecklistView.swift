@@ -1,336 +1,210 @@
 import SwiftUI
 
 struct HealthChecklistSections: View {
-    let projection: HealthProjection
-    let baby: Baby
-    let firstKind: HealthKind
-    let complete: (HealthPlanItem) -> Void
-
-    @State private var expansion: [String: Bool] = [:]
-
-    private var isVaccine: Bool {
-        firstKind == .vaccine
+    enum Selection {
+        case kind(HealthKind), stage(String)
     }
 
+    let projection: HealthProjection
+    let baby: Baby
+    let selection: Selection
+    let isWriting: Bool
+    let toggle: (HealthPlanItem, Bool) -> Void
+
+    @State private var showMore = false
+    @State private var expansion: [String: Bool] = [:]
+
     var body: some View {
-        let items = projection.visiblePlanItems.filter { ($0.kind == .vaccine) == isVaccine }
+        switch selection {
+        case let .kind(kind):
+            category(kind)
+        case let .stage(age):
+            let items = projection.planItems.filter {
+                $0.kind != .vaccine && $0.source == "ru-checkups" && $0.age == age
+            }
+            if items.isEmpty {
+                unavailable
+            } else {
+                let doctors = items.filter { $0.kind == .doctor }
+                let exams = items.filter { $0.kind == .exam }
+                if !doctors.isEmpty {
+                    Section("Врачи") { itemRows(doctors) }
+                }
+                if !exams.isEmpty {
+                    Section("Обследования") { itemRows(exams) }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func category(_ kind: HealthKind) -> some View {
+        let visible = projection.visiblePlanItems.filter { $0.kind == kind }
+        let all = projection.planItems.filter { $0.kind == kind }
+        let items = showMore ? all : visible
         let byAge = Dictionary(grouping: items.filter { $0.source != nil && $0.age != nil && !$0.isReferenceOnly },
                                by: { $0.age ?? "" })
         let other = items.filter { $0.source == nil || $0.age == nil || $0.isReferenceOnly }
-        let links = checklistLinks
-        let stages = ageStages(byAge)
-        let nextAge = stages.first { $0.time == .future }?.age
-        let active = stages.filter { $0.time == .current }.sorted {
-            if $0.priority != $1.priority {
-                return $0.priority < $1.priority
-            }
-            if $0.start != $1.start {
-                return ($0.start ?? .distantPast) > ($1.start ?? .distantPast)
-            }
-            return $0.age < $1.age
-        }
-        let upcoming = active + stages.filter { $0.time == .future }
+        let stages = ageStages(byAge, kind: kind)
+        let active = stages.filter { $0.time == .current }
+        let future = stages.filter { $0.time == .future }
+        let past = stages.filter { $0.time == .past }.reversed()
+        let isVaccine = kind == .vaccine
 
+        if isVaccine, let source = projection.scheduleSources.first(where: { $0.id == "ru-vaccines" }) {
+            Section { Link("Россия · Национальный календарь", destination: source.url) }
+        }
         if stages.isEmpty, other.allSatisfy(\.isReferenceOnly) {
-            Section {
-                if projection.calendarMode == .off {
-                    Text("Возрастной календарь выключен.")
-                } else if !baby.healthHomeHasBirthDay {
-                    Text("Подтвердите дату рождения в профиле малыша.")
-                } else {
-                    Text("Возрастные рекомендации недоступны.")
-                }
-            }
-            .foregroundStyle(.secondary)
+            unavailable
         }
-
-        if isVaccine, !upcoming.isEmpty {
+        ForEach(active + future) { stage in
             Section {
-                ForEach(upcoming, id: \.age) { stage in
-                    stageGroup(stage, items: byAge[stage.age, default: []], links: links,
-                               open: stage.age == active.first?.age || stage.age == nextAge)
-                }
-            }
-        } else {
-            ForEach(upcoming, id: \.age) { stage in
-                Section {
-                    stageGroup(stage, items: byAge[stage.age, default: []], links: links,
-                               open: stage.age == active.first?.age || stage.age == nextAge)
-                }
+                stageGroup(stage, items: byAge[stage.age, default: []], isVaccine: isVaccine,
+                           open: stage.id == active.first?.id || stage.id == future.first?.id)
             }
         }
         if !other.isEmpty {
-            Section("Другие пункты") {
-                itemRows(other, links: links, time: nil)
-            }
+            Section("Другие пункты") { itemRows(other, showDate: true) }
         }
-        let past = stages.filter { $0.time == .past }
+        if !showMore, all.count > visible.count {
+            Button("Показать больше") { showMore = true }
+        }
         if !past.isEmpty {
-            Section {
-                DisclosureGroup("Прошедшие этапы") {
-                    ForEach(past.reversed(), id: \.age) { stage in
-                        stageGroup(stage, items: byAge[stage.age, default: []], links: links, open: false)
-                    }
+            Section("Прошедшие этапы") {
+                ForEach(past) { stage in
+                    stageGroup(stage, items: byAge[stage.age, default: []], isVaccine: isVaccine, open: false)
                 }
             }
         }
     }
 
-    private struct Stage {
+    private var unavailable: some View {
+        Section {
+            if projection.calendarMode == .off {
+                Text("Возрастной календарь выключен.")
+            } else if !baby.healthHomeHasBirthDay {
+                Text("Подтвердите дату рождения в профиле малыша.")
+            } else {
+                Text("Возрастные рекомендации недоступны.")
+            }
+        }
+        .foregroundStyle(.secondary)
+    }
+
+    private enum StageTime {
+        case past, current, future
+    }
+
+    private struct Stage: Identifiable {
         let age: String
         let time: StageTime
         let start: Date?
         let end: Date?
-        let priority: Int
+
+        var id: String {
+            age
+        }
     }
 
-    fileprivate enum StageTime {
-        case past, current, future
-    }
-
-    private func ageStages(_ byAge: [String: [HealthPlanItem]]) -> [Stage] {
-        let today = CivilDay(date: Date(), timeZone: .current)
+    private func ageStages(_ byAge: [String: [HealthPlanItem]], kind: HealthKind) -> [Stage] {
+        let today = CivilDay(date: .now, timeZone: .current)
         guard let day = today.healthDate else { return [] }
 
-        // Unedited age anchors keep a rescheduled item from changing the child's current stage.
+        // The published windows anchor stage ordering independently of edited recommendations.
         let schedule = HealthSchedule.russian?.plan(for: baby, today: today, allAges: true) ?? []
-        let baseline = schedule.filter { ($0.kind == .vaccine) == isVaccine && !$0.isReferenceOnly }
+        let baseline = schedule.filter { $0.kind == kind && !$0.isReferenceOnly }
         let anchors = Dictionary(grouping: baseline, by: { $0.age ?? "" })
-        let milestones = baseline.filter { $0.recommendedUntil == nil }.compactMap { $0.recommended?.healthDate }
-        let currentMilestone = milestones.filter { $0 <= day }.max()
+        let currentMilestone = baseline.filter { $0.recommendedUntil == nil }
+            .compactMap { $0.recommended?.healthDate }.filter { $0 <= day }.max()
         let calendar = CivilDay.healthCalendar
-
-        return byAge.keys.map { age -> Stage in
-            let visible = byAge[age, default: []]
-            let items = anchors[age] ?? visible
-            let selectedKind = visible.filter { $0.kind == firstKind }
-            let priority = if selectedKind.contains(where: { $0.condition == nil && $0.approximate != true }) {
-                0
-            } else if visible.contains(where: { $0.condition == nil && $0.approximate != true }) {
-                1
-            } else {
-                selectedKind.isEmpty ? 3 : 2
-            }
-            guard let start = items.compactMap({ $0.recommended?.healthDate }).min() else {
-                return Stage(age: age, time: .future, start: nil, end: nil, priority: priority)
-            }
+        let orderedAges = Set(anchors.keys).union(byAge.keys).map { age in
+            let items = anchors[age] ?? byAge[age, default: []]
+            let start = items.compactMap { $0.recommended?.healthDate }.min()
             let end = items.compactMap { $0.recommendedUntil?.healthDate }.max()
-            let withinCheckupAge = !isVaccine && start == currentMilestone
-                && (calendar.date(byAdding: .year, value: 1, to: start) ?? start) > day
-            let time: StageTime = if start > day {
-                .future
-            } else if let end {
-                end >= day ? .current : .past
-            } else {
-                start == day || withinCheckupAge ? .current : .past
-            }
-            return Stage(age: age, time: time, start: start, end: end, priority: priority)
+            return (age: age, start: start, end: end)
         }.sorted {
-            $0.start == $1.start ? $0.age < $1.age : ($0.start ?? .distantFuture) < ($1.start ?? .distantFuture)
+            let left = $0.end ?? $0.start ?? .distantFuture
+            let right = $1.end ?? $1.start ?? .distantFuture
+            return left == right ? $0.age < $1.age : left < right
+        }
+        return orderedAges.compactMap { window -> Stage? in
+            guard byAge[window.age] != nil else { return nil }
+            let time: StageTime
+            if let start = window.start, start <= day {
+                let withinCheckupAge = kind != .vaccine && start == currentMilestone
+                    && (calendar.date(byAdding: .year, value: 1, to: start) ?? start) > day
+                if let end = window.end {
+                    time = end >= day ? .current : .past
+                } else {
+                    time = start == day || withinCheckupAge ? .current : .past
+                }
+            } else {
+                time = .future
+            }
+            return Stage(age: window.age, time: time, start: window.start, end: window.end)
         }
     }
 
-    private func vaccineMarker(for time: StageTime, done: Bool) -> some View {
-        let marker = if done {
-            "checkmark.circle.fill"
-        } else if time == .current {
-            "circle.inset.filled"
-        } else {
-            "circle"
-        }
-        let tint = done ? AppDesign.Palette.success : time == .current ? AppDesign.Palette.accent : Color.secondary
-
-        return VStack(spacing: 0) {
-            Image(systemName: marker)
-                .foregroundStyle(tint)
-                .font(.headline)
-            Rectangle()
-                .fill(Color.secondary.opacity(0.3))
-                .frame(width: 2, height: AppDesign.Spacing.row)
-        }
-        .accessibilityHidden(true)
-    }
-
-    private func stageGroup(_ stage: Stage, items: [HealthPlanItem], links: [String: [LinkedEntry]],
-                            open: Bool) -> some View
-    {
+    private func stageGroup(_ stage: Stage, items: [HealthPlanItem], isVaccine: Bool, open: Bool) -> some View {
         let required = items.filter {
-            $0.condition == nil && $0.approximate != true && $0.disposition != .notApplicable && $0
-                .disposition != .exempt
+            $0.key != "doctor-pediatrician-0m" && $0.condition == nil && $0.approximate != true
+                && $0.disposition != .notApplicable && $0.disposition != .exempt
         }
         let done = required.count { projection.completedKeys.contains($0.key) }
-        let allDone = items.allSatisfy { projection.completedKeys.contains($0.key) }
         return DisclosureGroup(isExpanded: Binding(
             get: { expansion[stage.age] ?? open },
             set: { expansion[stage.age] = $0 }
         )) {
-            itemRows(items, links: links, time: stage.time)
+            itemRows(items)
         } label: {
-            HStack(alignment: .top, spacing: AppDesign.Spacing.group) {
-                if isVaccine {
-                    vaccineMarker(for: stage.time, done: allDone)
+            VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
+                Text(stage.age)
+                    .font(AppDesign.Typography.itemTitle)
+                if isVaccine, let start = stage.start {
+                    Text(stage.end.map { "\(compactDate(start)) — \(compactDate($0))" } ?? compactDate(start))
+                        .font(AppDesign.Typography.detail)
+                        .foregroundStyle(.secondary)
                 }
-                VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
-                    Text(stage.age)
-                        .font(AppDesign.Typography.itemTitle)
-                    if isVaccine, let start = stage.start {
-                        Text(stage.end.map { "\(compactDate(start)) — \(compactDate($0))" } ?? compactDate(start))
+                if stage.time == .current {
+                    Text("Актуально")
+                        .font(AppDesign.Typography.detail)
+                        .foregroundStyle(AppDesign.Palette.diaperInk)
+                }
+                if !isVaccine, !required.isEmpty, stage.time != .past || done > 0 {
+                    ProgressView(value: Double(done), total: Double(required.count)) {
+                        Text("Выполнено \(done) из \(required.count)")
                             .font(AppDesign.Typography.detail)
-                            .foregroundStyle(.secondary)
-                    }
-                    if isVaccine, allDone {
-                        Text("Выполнено")
-                            .font(AppDesign.Typography.detail)
-                            .foregroundStyle(.secondary)
-                    } else if items.allSatisfy({ $0.condition != nil }) {
-                        Text("При условии")
-                            .font(AppDesign.Typography.detail)
-                            .foregroundStyle(.secondary)
-                    } else if stage.time == .current {
-                        Text("Актуально")
-                            .font(AppDesign.Typography.detail)
-                            .foregroundStyle(.secondary)
-                    }
-                    if !isVaccine, !required.isEmpty, stage.time != .past || done > 0 {
-                        ProgressView(value: Double(done), total: Double(required.count)) {
-                            Text("Выполнено \(done) из \(required.count)")
-                                .font(AppDesign.Typography.detail)
-                        }
                     }
                 }
             }
         }
     }
 
-    private func itemRows(_ items: [HealthPlanItem], links: [String: [LinkedEntry]],
-                          time: StageTime?) -> some View
-    {
-        let kinds: [HealthKind] = switch firstKind {
-        case .doctor: [.doctor, .exam]
-        case .exam: [.exam, .doctor]
-        case .vaccine: [.vaccine]
+    private func itemRows(_ items: [HealthPlanItem], showDate: Bool = false) -> some View {
+        let ordered = items.sorted {
+            let left = ($0.recommendedUntil ?? $0.recommended)?.healthDate ?? .distantFuture
+            let right = ($1.recommendedUntil ?? $1.recommended)?.healthDate ?? .distantFuture
+            return left == right ? $0.key < $1.key : left < right
         }
-        return ForEach(kinds, id: \.self) { kind in
-            let categoryItems = items.filter { $0.kind == kind }
-            if !isVaccine, !categoryItems.isEmpty {
-                Text(kind == .doctor ? "Врачи" : "Обследования")
-                    .font(AppDesign.Typography.note)
-                    .foregroundStyle(.secondary)
-                    .accessibilityAddTraits(.isHeader)
-            }
-            ForEach(categoryItems) { item in
-                let entries = links[item.key, default: []]
-                HealthChecklistPlanLink(item: item, completed: projection.completedKeys.contains(item.key),
-                                        actualDay: entries.first(where: { $0.day != nil })?.day, time: time)
+        return ForEach(ordered) { item in
+            let completed = projection.completedKeys.contains(item.key)
+            if item.key == "doctor-pediatrician-0m", item.disposition == .normal, !completed {
+                NavigationLink(value: HealthRoute.plan(item.key)) {
+                    HealthHomeRow(title: item.title, detail: "Профилактический осмотр в первые 28 дней жизни.",
+                                  symbol: item.kind.healthHomeSymbol)
+                }
+            } else {
+                let actualDay = projection.facts.lazy.compactMap { record -> CivilDay? in
+                    guard case let .fact(fact) = record.body,
+                          fact.items.contains(where: { $0.key == item.key }) else { return nil }
+                    return fact.day
+                }.first
+                HealthChecklistPlanLink(item: item, completed: completed, actualDay: actualDay,
+                                        canRemove: completed && projection.removableQuickMark(for: item.key) != nil,
+                                        showDate: showDate, isWriting: isWriting)
                 {
-                    complete(item)
+                    toggle(item, completed)
                 }
-                ForEach(entries) { link in
-                    NavigationLink(value: link.id) {
-                        Text(link.title)
-                            .font(AppDesign.Typography.detail)
-                            .frame(minHeight: AppDesign.Metrics.minimumTouch, alignment: .leading)
-                    }
-                }
-            }
-        }
-    }
-
-    private var checklistLinks: [String: [LinkedEntry]] {
-        var links: [String: [LinkedEntry]] = [:]
-
-        for record in projection.facts {
-            guard case let .fact(fact) = record.body else { continue }
-            for key in Set(fact.items.map(\.key)) {
-                links[key, default: []].append(LinkedEntry(id: .fact(record.id), title: "Запись: \(fact.title)",
-                                                           day: fact.day))
-            }
-        }
-        for record in projection.visits {
-            guard case let .visit(visit) = record.body else { continue }
-            for key in Set(visit.items.map(\.key)) {
-                links[key, default: []].append(LinkedEntry(id: .visit(record.id), title: "Визит: \(visit.title)",
-                                                           day: nil))
-            }
-        }
-
-        return links
-    }
-
-    private struct LinkedEntry: Identifiable {
-        let id: HealthRoute
-        let title: String
-        let day: CivilDay?
-    }
-}
-
-struct HealthChecklistCompletion: View {
-    let store: HealthStore
-    let babyID: UUID
-    let item: HealthPlanItem
-
-    @Environment(\.dismiss) private var dismiss
-    @Environment(\.healthDraftPresented) private var draftPresented
-    @State private var day = CivilDay(date: Date(), timeZone: .current)
-    @State private var epoch: UUID
-    @State private var operation: Task<Void, Never>?
-    @State private var error: String?
-
-    init(store: HealthStore, babyID: UUID, item: HealthPlanItem) {
-        self.store = store
-        self.babyID = babyID
-        self.item = item
-        _epoch = State(initialValue: store.epoch)
-    }
-
-    var body: some View {
-        let today = CivilDay(date: Date(), timeZone: .current)
-        Form {
-            Section {
-                Text(item.title)
-                DatePicker("Дата выполнения", selection: $day.healthPickerDate,
-                           in: ...today.healthPickerDate, displayedComponents: .date)
-                    .environment(\.calendar, CivilDay.healthCalendar)
-                    .environment(\.timeZone, CivilDay.healthCalendar.timeZone)
-            }
-        }
-        .navigationTitle("Отметить выполнение")
-        .toolbar {
-            ToolbarItem(placement: .cancellationAction) {
-                Button("Отмена", role: .cancel) { dismiss() }
-            }
-            ToolbarItem(placement: .confirmationAction) {
-                Button("Сохранить", action: save)
-            }
-        }
-        .disabled(operation != nil)
-        .interactiveDismissDisabled(operation != nil)
-        .onAppear { draftPresented.wrappedValue = true }
-        .onDisappear {
-            operation?.cancel()
-            draftPresented.wrappedValue = false
-        }
-        .alert("Не удалось сохранить факт", isPresented: .healthError($error)) {
-            Button("OK", role: .cancel) {}
-        } message: {
-            Text(error ?? "")
-        }
-    }
-
-    private func save() {
-        let fact = HealthFact(title: item.title, kind: item.kind, day: day, items: [item],
-                              facility: item.facility, infections: item.infections, dose: item.dose)
-        let record = HealthRecord(babyID: babyID, body: .fact(fact))
-        operation = Task {
-            defer { operation = nil }
-            do {
-                try await store.create([record], epoch: epoch)
-                try Task.checkCancellation()
-                dismiss()
-            } catch is CancellationError {
-                return
-            } catch {
-                self.error = error.localizedDescription
             }
         }
     }
@@ -340,30 +214,16 @@ private struct HealthChecklistPlanLink: View {
     let item: HealthPlanItem
     let completed: Bool
     let actualDay: CivilDay?
-    let time: HealthChecklistSections.StageTime?
-    let complete: () -> Void
+    let canRemove: Bool
+    let showDate: Bool
+    let isWriting: Bool
+    let toggle: () -> Void
 
     private var title: String {
-        if item.kind == .vaccine, item.source != nil, !item.infections.isEmpty {
-            return item.infections.joined(separator: ", ")
-        }
-        return item.title
-    }
-
-    private var detail: String {
-        var parts = [status].compactMap(\.self)
-        if item.condition != nil {
-            parts.append("При условии")
-        }
-        if let day = actualDay?.healthDate, completed {
-            parts.append(compactDate(day))
-        } else if time == nil || item.disposition == .deferred, let start = item.recommended?.healthDate {
-            parts.append(compactDate(start))
-        }
-        if let dose = item.dose {
-            parts.append(dose)
-        }
-        return parts.joined(separator: " · ")
+        guard item.kind == .vaccine, item.source != nil, !item.infections.isEmpty else { return item.title }
+        let infection = item.infections.joined(separator: ", ")
+        guard let dose = item.dose else { return infection }
+        return "\(infection) · \(dose.components(separatedBy: " (")[0].healthUnbreakableDose)"
     }
 
     private var status: String? {
@@ -382,17 +242,64 @@ private struct HealthChecklistPlanLink: View {
         }
     }
 
+    private var detail: String {
+        var parts = [status, item.condition].compactMap(\.self)
+        if let risk = item.dose?.components(separatedBy: "; ").last, risk.hasPrefix("для групп риска") {
+            parts.append(String(risk.trimmingCharacters(in: CharacterSet(charactersIn: ")"))))
+        }
+        if let day = actualDay?.healthDate, completed {
+            parts.append(compactDate(day))
+        } else if showDate || item.disposition == .deferred || item.recommendedUntil != nil,
+                  let start = item.recommended?.healthDate
+        {
+            let end = item.recommendedUntil?.healthDate
+            parts.append(end.map { "\(compactDate(start)) — \(compactDate($0))" } ?? compactDate(start))
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    private var canToggle: Bool {
+        !item.isReferenceOnly && (completed || item.disposition == .normal || item.disposition == .deferred)
+    }
+
+    private var tint: Color {
+        if completed {
+            return AppDesign.Palette.success
+        }
+        if canToggle {
+            return AppDesign.Palette.accent
+        }
+        return .secondary
+    }
+
+    private var toggleLabel: String {
+        if !completed {
+            return "Отметить выполнение: \(item.title)"
+        }
+        if canRemove {
+            return "Снять отметку о выполнении: \(item.title)"
+        }
+        return "Открыть подробности: \(item.title)"
+    }
+
+    private var marker: some View {
+        Image(systemName: completed ? "checkmark.circle" : "circle")
+            .font(.title3)
+            .foregroundStyle(tint)
+            .frame(width: AppDesign.Metrics.minimumTouch, height: AppDesign.Metrics.minimumTouch)
+            .contentShape(Rectangle())
+    }
+
     var body: some View {
         HStack(spacing: AppDesign.Spacing.group) {
-            if !completed, !item.isReferenceOnly, item.disposition == .normal || item.disposition == .deferred {
-                Button(action: complete) {
-                    Image(systemName: "circle")
-                        .frame(width: AppDesign.Metrics.minimumTouch, height: AppDesign.Metrics.minimumTouch)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.borderless)
-                .tint(time == .current ? AppDesign.Palette.accent : .secondary)
-                .accessibilityLabel("Отметить выполнение: \(item.title)")
+            if canToggle {
+                Button(action: toggle) { marker }
+                    .buttonStyle(.borderless)
+                    .disabled(isWriting)
+                    .accessibilityLabel(toggleLabel)
+                    .accessibilityValue(detail.isEmpty ? "Не выполнено" : detail)
+            } else if item.kind == .vaccine, !item.isReferenceOnly {
+                marker.accessibilityHidden(true)
             }
             NavigationLink(value: HealthRoute.plan(item.key)) {
                 VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
@@ -407,7 +314,7 @@ private struct HealthChecklistPlanLink: View {
                 .frame(minHeight: AppDesign.Metrics.minimumTouch, alignment: .leading)
             }
             .accessibilityLabel(item.title)
-            .accessibilityValue(detail)
+            .accessibilityValue(detail.isEmpty && !item.isReferenceOnly ? "Не выполнено" : detail)
         }
     }
 }
@@ -416,7 +323,34 @@ private func compactDate(_ date: Date) -> String {
     let calendar = CivilDay.healthCalendar
     let format = Date.FormatStyle(locale: Locale(identifier: "ru_RU"), calendar: calendar,
                                   timeZone: calendar.timeZone).day().month(.abbreviated)
-    return date.formatted(calendar.isDate(date, equalTo: Date(), toGranularity: .year) ? format : format.year())
+    return date.formatted(calendar.isDate(date, equalTo: .now, toGranularity: .year) ? format : format.year())
+}
+
+extension HealthProjection {
+    func removableQuickMark(for key: String) -> HealthRecord? {
+        let matches = facts.filter { record in
+            guard case let .fact(fact) = record.body else { return false }
+            return fact.items.contains { $0.key == key && !$0.isReferenceOnly }
+        }
+        guard matches.count == 1, let mark = matches.first, case let .fact(fact) = mark.body,
+              fact.quickMark == true, fact.items.count == 1, fact.visitID == nil,
+              fact.facility == fact.items.first?.facility,
+              fact.doctor == nil, fact.note == nil, fact.vaccine == nil, fact.lot == nil,
+              fact.manufacturer == nil, fact.reaction == nil
+        else { return nil }
+
+        return mark
+    }
+
+    func outcomeVisits(for key: String, now: Date = .now) -> [HealthRecord] {
+        visits.filter { record in
+            guard let visit = record.healthLinkedVisit, visit.status != .cancelled,
+                  visit.items.contains(where: { $0.key == key }) else { return false }
+
+            return visit.actualDay != nil || visit.status == .completed || visit.status == .partial
+                || visit.status == .awaiting || (visit.status.hasScheduledTime && visit.end <= now)
+        }
+    }
 }
 
 extension Baby {

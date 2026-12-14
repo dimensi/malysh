@@ -11,8 +11,6 @@ struct SettingsView: View {
     }
 
     var inviteOnOpen = false
-    @AppStorage("health.separateTab") private var healthSeparateTab = false
-    @AppStorage("health.showToday") private var healthShowToday = true
     @State private var invitedOnOpen = false
     @State private var confirmsCleanup = false
     @State private var redundantEventCount = 0
@@ -21,6 +19,11 @@ struct SettingsView: View {
     @State private var preparingExport = false
     @State private var presentsExport = false
     @State private var exportError: String?
+    @State private var presentsImport = false
+    @State private var importURL: URL?
+    @State private var importPreview: DiarySnapshot?
+    @State private var importing = false
+    @State private var importError: String?
 
     var body: some View {
         NavigationStack {
@@ -57,6 +60,20 @@ struct SettingsView: View {
                     }
                     .disabled(store.baby == nil || preparingExport || presentsExport || store.cloudSwitchInProgress)
                     .accessibilityIdentifier("diary.export")
+                    Button {
+                        presentsImport = true
+                    } label: {
+                        HStack {
+                            Label("Импортировать дневник", systemImage: "square.and.arrow.down")
+                            Spacer()
+                            if importURL != nil || importing {
+                                ProgressView()
+                            }
+                        }
+                    }
+                    .disabled(!store.canChangeCloudMode || presentsImport || importURL != nil
+                        || importPreview != nil || importing || preparingExport || presentsExport)
+                    .accessibilityIdentifier("diary.import")
                 }
                 familySection
                 if store.family != nil {
@@ -106,28 +123,11 @@ struct SettingsView: View {
                     }
                 }
                 Section("Здоровье") {
-                    if store.showsHealthSyncSettings {
-                        NavigationLink {
-                            HealthSyncView(store: store)
-                                .id(store.healthSyncRevision)
-                        } label: {
-                            VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
-                                Text("Семейная синхронизация")
-                                Text(store.healthSync.available ? store.healthSync.status : "Недоступна")
-                                    .font(AppDesign.Typography.detail)
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
+                    NavigationLink("Здоровье") {
+                        HealthSettingsView(store: store)
                     }
-                    NavigationLink("Резервная копия здоровья") {
-                        HealthBackupView(store: store.health)
-                    }
-                    .disabled(store.baby == nil)
-                    Toggle("Отдельная вкладка «Здоровье»", isOn: $healthSeparateTab)
-                        .accessibilityIdentifier("health.separateTab")
-                    Toggle("Показывать здоровье на экране «Сегодня»", isOn: $healthShowToday)
+                    .accessibilityIdentifier("health.settings")
                 }
-                HealthReminderSettingsView()
                 Section("О приложении") {
                     if let supportURL = URL(string: "https://malysh.dimensi.dev/support"),
                        let privacyURL = URL(string: "https://malysh.dimensi.dev/privacy")
@@ -164,8 +164,48 @@ struct SettingsView: View {
             )) {
                 Button("Понятно", role: .cancel) { exportError = nil }
             } message: { Text(exportError ?? "") }
+            .fileImporter(isPresented: $presentsImport, allowedContentTypes: [.json]) { result in
+                switch result {
+                case let .success(url):
+                    importURL = url
+                case let .failure(error):
+                    let underlyingError = error as NSError
+                    if underlyingError.domain != NSCocoaErrorDomain || underlyingError.code != NSUserCancelledError {
+                        importError = "Не удалось выбрать файл дневника."
+                    }
+                }
+            }
+            .task(id: importURL) {
+                if let importURL {
+                    await readImportPreview(from: importURL)
+                }
+            }
+            .alert("Импортировать дневник?", isPresented: Binding(
+                get: { importPreview != nil },
+                set: {
+                    if !$0 {
+                        importPreview = nil
+                    }
+                }
+            ), presenting: importPreview) { snapshot in
+                Button("Создать копию") { importDiary(snapshot) }
+                    .disabled(!store.canChangeCloudMode)
+                Button("Отмена", role: .cancel) {}
+            } message: { snapshot in
+                Text(importSummary(for: snapshot))
+            }
+            .alert("Не удалось импортировать дневник", isPresented: Binding(
+                get: { importError != nil },
+                set: {
+                    if !$0 {
+                        importError = nil
+                    }
+                }
+            )) {
+                Button("Понятно", role: .cancel) { importError = nil }
+            } message: { Text(importError ?? "") }
             .task(id: store.cloudSharingReady) {
-                if inviteOnOpen, !invitedOnOpen, store.cloudSharingReady {
+                if inviteOnOpen, !invitedOnOpen, !store.cloudBusy, store.pendingShare == nil, store.cloudSharingReady {
                     invitedOnOpen = true
                     await store.invite()
                 }
@@ -238,6 +278,73 @@ struct SettingsView: View {
         }
     }
 
+    private func readImportPreview(from url: URL) async {
+        let worker = Task.detached(priority: .userInitiated) {
+            try Task.checkCancellation()
+            let accessing = url.startAccessingSecurityScopedResource()
+            defer {
+                if accessing {
+                    url.stopAccessingSecurityScopedResource()
+                }
+            }
+            let data = try Data(contentsOf: url)
+            try Task.checkCancellation()
+            return try DiarySnapshot.importedCopy(from: data)
+        }
+        defer { importURL = nil }
+
+        do {
+            let snapshot = try await withTaskCancellationHandler {
+                try await worker.value
+            } onCancel: {
+                worker.cancel()
+            }
+            try Task.checkCancellation()
+            importPreview = snapshot
+        } catch where Task.isCancelled {
+            return
+        } catch {
+            importError = (error as? LocalizedError)?.errorDescription
+                ?? "Не удалось прочитать JSON-файл. Выберите файл экспорта дневника."
+        }
+    }
+
+    private func importSummary(for snapshot: DiarySnapshot) -> String {
+        var summary = "«\(snapshot.baby.name)» · События: \(snapshot.events.count.formatted())"
+            + " · Замеры: \(snapshot.measurements.count.formatted())."
+        let timers = snapshot.activeTimerKinds
+        switch timers {
+        case [.sleep]:
+            summary += "\nТаймер сна продолжит отсчёт."
+        case [.breast]:
+            summary += "\nТаймер кормления продолжит отсчёт."
+        case [.sleep, .breast]:
+            summary += "\nТаймеры сна и кормления продолжат отсчёт."
+        default:
+            break
+        }
+        summary += "\nБудет создан личный дневник без фото и данных «Здоровья»."
+        if store.persistence.cloudEnabled {
+            summary += " Копия синхронизируется через iCloud."
+        }
+
+        return summary
+    }
+
+    private func importDiary(_ snapshot: DiarySnapshot) {
+        guard !importing, store.canChangeCloudMode else { return }
+        importing = true
+        Task {
+            defer { importing = false }
+            do {
+                try await store.importDiary(snapshot)
+            } catch {
+                importError = (error as? LocalizedError)?.errorDescription
+                    ?? "Не удалось создать копию дневника. Попробуйте снова."
+            }
+        }
+    }
+
     @ViewBuilder
     private var familySection: some View {
         let cachedMembers = store.cachedSettingsFamilyMembers
@@ -284,23 +391,26 @@ struct SettingsView: View {
                         .accessibilityIdentifier("family.loading")
                 }
                 Button {
-                    Task { await store.invite() }
+                    Task {
+                        guard store.pendingShare == nil else { return }
+                        await store.invite()
+                    }
                 } label: {
-                    HStack {
-                        Label(
-                            isShared ? "Управлять доступом" : "Пригласить второго родителя",
-                            systemImage: isShared ? "person.2.badge.gearshape" : "person.badge.plus"
-                        )
-                        .fixedSize(horizontal: false, vertical: true)
-                        Spacer(minLength: 8)
+                    Group {
                         if store.cloudBusy {
-                            ProgressView()
+                            ProgressView("Готовим приглашение…")
+                        } else {
+                            Label(
+                                isShared ? "Управлять доступом" : "Пригласить второго родителя",
+                                systemImage: isShared ? "person.2.badge.gearshape" : "person.badge.plus"
+                            )
+                            .fixedSize(horizontal: false, vertical: true)
                         }
                     }
                     .frame(minHeight: AppDesign.Metrics.minimumTouch)
                 }
                 .disabled(!store.cloudSharingReady || !cloudEnabled || !store.canChangeCloudMode || store.baby == nil)
-                .disabled(isShared && store.family == nil)
+                .disabled(store.cloudBusy || store.pendingShare != nil || (isShared && store.family == nil))
                 .accessibilityIdentifier("invite-family")
                 if !store.redundantBabies.isEmpty {
                     Button("Удалить лишний «Малыш»", role: .destructive) {
@@ -361,6 +471,54 @@ struct SettingsView: View {
         .frame(minHeight: 44, alignment: .leading)
         .fixedSize(horizontal: false, vertical: true)
         .accessibilityElement(children: .combine)
+    }
+}
+
+@MainActor
+struct HealthSettingsView: View {
+    let store: AppStore
+
+    @AppStorage("health.separateTab") private var separateTab = false
+    @AppStorage("health.showToday") private var showToday = true
+
+    var body: some View {
+        Form {
+            Section {
+                Toggle("Отдельная вкладка «Здоровье»", isOn: $separateTab)
+                    .accessibilityIdentifier("health.separateTab")
+                Toggle("Показывать здоровье на экране «Сегодня»", isOn: $showToday)
+            }
+            Section {
+                NavigationLink("Напоминания") {
+                    HealthReminderSettingsView()
+                }
+                NavigationLink("Возрастной календарь") {
+                    HealthHomeSourcesView(store: store.health, baby: store.baby)
+                }
+            }
+            Section {
+                NavigationLink("Резервная копия здоровья") {
+                    HealthBackupView(store: store.health)
+                }
+                .disabled(store.baby == nil)
+                if store.showsHealthSyncSettings {
+                    NavigationLink {
+                        HealthSyncView(store: store)
+                            .id(store.healthSyncRevision)
+                    } label: {
+                        VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
+                            Text("Семейная синхронизация")
+                            if store.healthSync.connected || store.healthSync.hasConflict {
+                                Text(store.healthSync.status)
+                                    .font(AppDesign.Typography.detail)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .navigationTitle("Настройки здоровья")
     }
 }
 
@@ -672,6 +830,11 @@ private struct FeedingReminderIntervalWheels: UIViewRepresentable {
     }
 }
 
+private let diaryRemovalHealthWarning = """
+\n\nЕсли включали семейную синхронизацию, сначала удалите копию в настройках здоровья. \
+После удаления дневника сделать это не получится.
+"""
+
 @MainActor
 private struct DiaryManagementView: View {
     let store: AppStore
@@ -688,12 +851,18 @@ private struct DiaryManagementView: View {
     }
 
     var body: some View {
+        let invitedDiaryIDs = Set(store.babies.lazy.map(\.id).filter { store.persistence.isInvitedDiary(id: $0) })
+        let warnsOnReset = store.showsHealthSyncSettings && invitedDiaryIDs.count < store.babies.count
+
         List {
             Section {
                 ForEach(store.babies) { baby in
-                    DiaryRemovalRow(baby: baby, invited: store.persistence.isInvitedDiary(id: baby.id)) {
-                        remove($0)
-                    }
+                    DiaryRemovalRow(
+                        baby: baby,
+                        invited: invitedDiaryIDs.contains(baby.id),
+                        showsHealthSyncSettings: store.showsHealthSyncSettings,
+                        remove: remove
+                    )
                 }
             }
             Section {
@@ -705,11 +874,12 @@ private struct DiaryManagementView: View {
                             .accessibilityIdentifier("diary.reset.confirm")
                         Button("Отмена", role: .cancel) {}
                     } message: {
-                        Text(cloudEnabled
+                        let message = cloudEnabled
                             ? "Ваши дневники и их содержимое будут удалены из iCloud для всех участников. "
                             + "Вы выйдете из чужих дневников. После сброса откроется первоначальная настройка."
                             : "Дневники будут удалены с этого iPhone. Для сброса данных в iCloud сначала включите "
-                            + "синхронизацию. После сброса откроется первоначальная настройка.")
+                            + "синхронизацию. После сброса откроется первоначальная настройка."
+                        Text(message + (warnsOnReset ? diaryRemovalHealthWarning : ""))
                     }
             } footer: {
                 if !canRemove {
@@ -765,6 +935,7 @@ private struct DiaryManagementView: View {
 private struct DiaryRemovalRow: View {
     let baby: Baby
     let invited: Bool
+    let showsHealthSyncSettings: Bool
     let remove: (AppStore.DiaryRemoval) -> Void
     @State private var confirmsRemoval = false
 
@@ -803,7 +974,8 @@ private struct DiaryRemovalRow: View {
         } message: {
             Text(invited
                 ? "Дневник «\(baby.name)» останется у владельца и других участников."
-                : "Дневник «\(baby.name)» и всё его содержимое будут удалены. Участники потеряют доступ.")
+                : "Дневник «\(baby.name)» и всё его содержимое будут удалены. Участники потеряют доступ."
+                + (showsHealthSyncSettings ? diaryRemovalHealthWarning : ""))
         }
     }
 }

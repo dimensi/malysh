@@ -16,6 +16,7 @@ final class HealthStore {
     @ObservationIgnored private var syncStates: [String: HealthSyncState] = [:]
     @ObservationIgnored var didWrite: (() -> Void)?
     @ObservationIgnored var syncNow: (() -> Void)?
+    @ObservationIgnored var currentAuthor: (() -> String?)?
 
     init(inMemory: Bool = false, testing: Bool = ProcessInfo.processInfo.arguments.contains("--ui-testing"),
          directory: URL? = nil)
@@ -84,7 +85,19 @@ final class HealthStore {
     }
 
     func commit(creating: [HealthRecord], updating: [HealthRecord], epoch: UUID) async throws {
-        try await mutate(.commit(creating: creating, updating: updating), epoch: epoch)
+        let author = creating.isEmpty ? nil : currentAuthor?()
+        let created = creating.map { record in
+            guard let author, record.author == nil else { return record }
+            switch record.body {
+            case .plan, .visit, .fact:
+                var attributed = record
+                attributed.author = author
+                return attributed
+            case .facility, .calendar:
+                return record
+            }
+        }
+        try await mutate(.commit(creating: created, updating: updating), epoch: epoch)
     }
 
     func delete(_ record: HealthRecord, epoch: UUID? = nil) async throws {
@@ -130,19 +143,21 @@ final class HealthStore {
     }
 
     func applySync(
-        channel: String, epoch: UUID, expected: [HealthRecord], records: [HealthRecord], version: Int64
+        channel: String, epoch: UUID, expected: [HealthRecord], records: [HealthRecord], version: Int64,
+        remoteBaseline: [HealthRecord]? = nil
     ) async throws {
         let access = try readyAccess(epoch: epoch)
         let storage = storage
         try await enqueueWrite { [weak self] in
             let changed = try await storage.applySync(
-                channel: channel, access: access, expected: expected, records: records, version: version
+                channel: channel, access: access, expected: expected, records: records, version: version,
+                remoteBaseline: remoteBaseline
             )
             guard let self, self.access === access else { throw HealthStorageError.contextChanged }
             if changed {
                 syncStates.removeAll()
             }
-            syncStates[channel] = HealthSyncState(version: version, base: records, local: records)
+            syncStates[channel] = HealthSyncState(version: version, base: remoteBaseline ?? records, local: records)
             guard changed else { return }
             self.records = records.sorted(by: Self.newestFirst)
             didWrite?()

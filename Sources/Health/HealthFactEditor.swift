@@ -9,7 +9,6 @@ struct HealthFactEditor: View {
     @State private var record: HealthRecord?
     @State private var epoch: UUID
     @State private var fact: HealthFact
-    @State private var author: String
     @State private var infections: String
     @State private var hasManualDoctor: Bool
     @State private var hasManualFacility: Bool
@@ -50,7 +49,6 @@ struct HealthFactEditor: View {
         _record = State(initialValue: record)
         _epoch = State(initialValue: store.epoch)
         _fact = State(initialValue: fact)
-        _author = State(initialValue: record?.author ?? "")
         _infections = State(initialValue: fact.infections.joined(separator: ", "))
         _hasManualDoctor = State(initialValue: fact.doctor != nil)
         _hasManualFacility = State(initialValue: fact.facility != nil)
@@ -92,6 +90,13 @@ struct HealthFactEditor: View {
                            in: ...max(today.healthPickerDate, fact.day.healthPickerDate), displayedComponents: .date)
                     .environment(\.calendar, CivilDay.healthCalendar)
                     .environment(\.timeZone, CivilDay.healthCalendar.timeZone)
+            } footer: {
+                if fact.kind == .vaccine, record == nil {
+                    Text(
+                        "Укажите инфекции, препарат или название в дополнительных сведениях либо выберите пункт плана. "
+                            + "Дата — не позже сегодняшней."
+                    )
+                }
             }
 
             if showsVisitInline {
@@ -189,7 +194,6 @@ struct HealthFactEditor: View {
                 )
             }
         }
-        TextField("Автор записи", text: $author)
         if !showsVisitInline {
             visitPicker(visits)
         }
@@ -286,9 +290,9 @@ struct HealthFactEditor: View {
         guard let title = resolvedTitle else { return }
         var value = fact
         value.title = title
+        value.quickMark = nil
         var updated = record ?? HealthRecord(babyID: baby.id, body: .fact(value))
         updated.body = .fact(value)
-        updated.author = author.healthFieldValue
 
         operation = Task {
             defer { operation = nil }

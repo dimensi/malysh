@@ -219,7 +219,7 @@ actor HealthReminderService {
         var entries: [Entry] = []
 
         for item in projection.planItems
-            where (item.disposition == .normal || projection.explicitlyDeferredKeys.contains(item.key)) && item
+            where (item.isAutomaticBookingCandidate || projection.explicitlyDeferredKeys.contains(item.key)) && item
             .condition == nil
             && item.approximate != true && !projection.completedKeys.contains(item.key) && !booked.contains(item.key)
         {

@@ -15,50 +15,60 @@ enum HealthSyncMerge {
         }
     }
 
-    /// A decision chooses a side only for records changed differently on both sides.
+    enum Pending {
+        case accepted(HealthSyncPending)
+        case rejected
+        case unobserved(HealthSyncPending)
+
+        var draft: HealthSyncPending? {
+            switch self {
+            case let .accepted(draft), let .unobserved(draft): draft
+            case .rejected: nil
+            }
+        }
+    }
+
+    /// A decision chooses a side only for conflicts or ambiguous pending writes.
     static func records(
         base: [HealthRecord], local: [HealthRecord], remote: [HealthRecord], useLocal: Bool? = nil,
-        pending: HealthSyncPending? = nil
+        pending: Pending = .rejected, resetRecords: [HealthRecord]? = nil
     ) throws -> [HealthRecord]? {
         let base = try index(base)
         let local = try index(local)
         let remote = try index(remote)
-        let sent = try pending.map { try index($0.records) }
-        let expected = try pending.map { try index($0.expected) }
+        let sent = try pending.draft.map { try index($0.records) } ?? [:]
+        let expected = try pending.draft.map { try index($0.expected) } ?? [:]
+        let reset = try resetRecords.map(index)
         var merged: [HealthRecord] = []
 
-        var keys = Set(base.keys).union(local.keys).union(remote.keys)
-        if let expected {
-            keys.formUnion(expected.keys)
-        }
-        for key in keys {
+        for key in Set(local.keys).union(remote.keys) {
             let here = local[key]
             let there = remote[key]
-            let original = base[key]
-            // A still-matching published value (including a deletion) can be
-            // rebased against the local state at send time. Do not use it to
-            // resolve keys that another device has since changed.
-            let before: HealthRecord? = if let sent, let expected, sent[key] == there {
-                expected[key]
+            let result: RecordMerge
+            if let reset, base[key] != nil, here != nil, there == nil, reset[key] == nil {
+                // History skipped by a reset cannot distinguish a deletion
+                // from a replacement cloud copy that never contained this record.
+                result = .conflict
             } else {
-                original
+                switch pending {
+                case .rejected:
+                    result = merge(local: here, localBase: base[key], remote: there, remoteBase: base[key])
+                case .accepted:
+                    result = merge(local: here, localBase: expected[key], remote: there, remoteBase: sent[key])
+                case .unobserved:
+                    // A later reset omitted the pending revision. Apply only outcomes
+                    // that are safe whether the write was published or not.
+                    let accepted = merge(local: here, localBase: expected[key], remote: there, remoteBase: sent[key])
+                    let rejected = merge(local: here, localBase: base[key], remote: there, remoteBase: base[key])
+                    result = accepted == rejected ? accepted : .conflict
+                }
             }
             let record: HealthRecord?
-            if let sent, let expected, here != expected[key], sent[key] != original,
-               there != sent[key], there != original, there != here
-            {
-                // A later local edit can return to the old baseline (e.g. deleting
-                // a newly sent record). It still competes with the remote edit.
+            switch result {
+            case let .value(value): record = value
+            case .conflict:
                 guard let useLocal else { return nil }
                 record = useLocal ? here : there
-            } else if here == there || there == before {
-                record = here
-            } else if here == before {
-                record = there
-            } else if let useLocal {
-                record = useLocal ? here : there
-            } else {
-                return nil
             }
             if let record {
                 merged.append(record)
@@ -66,6 +76,23 @@ enum HealthSyncMerge {
         }
 
         return ordered(merged)
+    }
+
+    private enum RecordMerge: Equatable {
+        case value(HealthRecord?)
+        case conflict
+    }
+
+    private static func merge(
+        local: HealthRecord?, localBase: HealthRecord?, remote: HealthRecord?, remoteBase: HealthRecord?
+    ) -> RecordMerge {
+        if local == remote || remote == remoteBase && local != localBase {
+            return .value(local)
+        }
+        if local == localBase {
+            return .value(remote)
+        }
+        return .conflict
     }
 
     static func ordered(_ records: [HealthRecord]) -> [HealthRecord] {

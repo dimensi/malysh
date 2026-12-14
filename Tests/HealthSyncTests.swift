@@ -110,8 +110,26 @@ import XCTest
 
             let merged = try await mergeAndRetry(large, base: base, edited: edited)
             try await assertPull(large, since: 0, reaches: 3, records: merged)
-            await assertError(.denied) {
+            await assertError(.code) {
                 _ = try await large.exchange(action: "pull", version: 0, key: self.wrongKey)
+            }
+            await assertError(.code) {
+                _ = try await large.exchange(action: "head", version: 0, key: self.wrongKey)
+            }
+            // HE-SYNC: authorization/service failures must not be mistaken for a rejected code.
+            let failures: [(HealthRelayProtocol.Fault, HealthSyncError)] = [
+                (.reject(403, nil), .denied),
+                (.reject(403, "share_denied"), .shareDenied),
+                (.reject(503, "share_unavailable"), .shareUnavailable),
+                (.reject(403, "membership"), .membership),
+                (.reject(403, "permission"), .permission),
+                (.reject(503, "storage"), .storage),
+            ]
+            for (fault, error) in failures {
+                HealthRelayProtocol.simulate(largeID, fault: fault)
+                await assertError(error) {
+                    _ = try await large.exchange(action: "pull", version: 0, key: self.key)
+                }
             }
             HealthRelayProtocol.simulate(largeID, fault: .ignoreCapability)
             await assertError(.damaged) {
@@ -121,6 +139,17 @@ import XCTest
             await assertError(.damaged) {
                 _ = try await large.exchange(action: "pull", version: 1, key: self.key, base: base)
             }
+            let head = try await large.exchange(action: "head", version: 0, key: key)
+            XCTAssertEqual(head.version, 3)
+            XCTAssertFalse(head.missing)
+            XCTAssertNil(head.records)
+            await assertError(.stale) {
+                _ = try await large.exchange(action: "erase", version: head.version - 1, key: self.key)
+            }
+            let erased = try await large.exchange(action: "erase", version: head.version, key: key)
+            XCTAssertEqual(erased.version, 4)
+            let missing = try await large.exchange(action: "head", version: 0, key: key)
+            XCTAssertTrue(missing.missing)
 
             try await assertConflictAfterLostAcknowledgement(endpoint: endpoint, session: session)
         }
@@ -137,7 +166,7 @@ import XCTest
             let original = records(diary: diary, count: 1)[0]
             let pending = HealthSyncPending(version: 2, expected: [original], records: [original])
             HealthRelayProtocol.simulate(diary, fault: .losePushAcknowledgement)
-            await assertError(.unavailable) {
+            await assertError(.network) {
                 _ = try await deviceA.exchange(action: "push", version: 1, key: self.key, records: [original])
             }
             let local: [HealthRecord] = []
@@ -151,16 +180,31 @@ import XCTest
             )
             XCTAssertEqual(pushed.version, 3)
 
-            let fresh = try await deviceA.exchange(action: "pull", version: 1, key: key)
+            let fresh = try await deviceA.exchange(action: "pull", version: 1, key: key,
+                                                   replayVersion: pending.version)
+            XCTAssertEqual(fresh.replayed, pending.records)
             let remote = try XCTUnwrap(fresh.records)
             XCTAssertEqual(remote, [edited])
-            XCTAssertNil(try HealthSyncMerge.records(base: [], local: local, remote: remote, pending: pending))
+            XCTAssertNil(try HealthSyncMerge.records(base: [], local: local, remote: remote,
+                                                     pending: .accepted(pending)))
             XCTAssertEqual(try HealthSyncMerge.records(
-                base: [], local: local, remote: remote, useLocal: true, pending: pending
+                base: [], local: local, remote: remote, useLocal: true, pending: .accepted(pending)
             ), [])
             XCTAssertEqual(try HealthSyncMerge.records(
-                base: [], local: local, remote: remote, useLocal: false, pending: pending
+                base: [], local: local, remote: remote, useLocal: false, pending: .accepted(pending)
             ), [edited])
+            XCTAssertNil(try HealthSyncMerge.records(
+                base: [], local: [original], remote: [], pending: .unobserved(pending)
+            ), "A reset that skips the pending revision cannot distinguish an unpublished insert from a later delete")
+            XCTAssertNil(try HealthSyncMerge.records(
+                base: [original], local: [original], remote: [], resetRecords: []
+            ), "A replacement copy must not silently erase the only remaining copy of the record")
+            XCTAssertEqual(try HealthSyncMerge.records(
+                base: [original], local: [original], remote: [], useLocal: true, resetRecords: []
+            ), [original])
+            XCTAssertEqual(try HealthSyncMerge.records(
+                base: [original], local: [original], remote: [], resetRecords: [original]
+            ), [], "A deletion after the reset is observable and must not be resurrected")
         }
 
         // HE-SYNC: exercise the actual Go handler using its localhost test verifier and repository.
@@ -190,10 +234,10 @@ import XCTest
             let edited = try await seedAndEdit(owner, records: base)
             let merged = try await mergeAndRetry(writer, base: base, edited: edited)
             try await assertPull(reader, since: 0, reaches: 3, records: merged)
-            await assertError(.denied) {
+            await assertError(.permission) {
                 _ = try await reader.exchange(action: "erase", version: 3, key: self.key)
             }
-            await assertError(.denied) {
+            await assertError(.code) {
                 _ = try await writer.exchange(action: "pull", version: 0, key: self.wrongKey)
             }
 
@@ -331,6 +375,7 @@ import XCTest
     private final class HealthRelayProtocol: URLProtocol {
         enum Fault: Equatable, Sendable {
             case ignoreCapability
+            case reject(Int, String?)
             case skipVersion(Int64)
             case losePushAcknowledgement
         }
@@ -355,10 +400,23 @@ import XCTest
             let more = false
         }
 
+        private struct Reply {
+            let status: Int
+            let body: Data
+            let reason: String?
+
+            init(_ status: Int, body: Data = Data(), reason: String? = nil) {
+                self.status = status
+                self.body = body
+                self.reason = reason
+            }
+        }
+
         private struct Diary: Sendable {
             var capability: String?
             var changes: [Change] = []
             var fault: Fault?
+            var erasedVersion: Int64 = 0
         }
 
         private static let diaries = OSAllocatedUnfairLock(initialState: [UUID: Diary]())
@@ -386,12 +444,14 @@ import XCTest
         override func startLoading() {
             do {
                 let input = try JSONDecoder().decode(Request.self, from: body())
-                let (status, output) = try Self.respond(to: input)
+                let reply = try Self.respond(to: input)
+                var headers = ["Content-Type": "application/json"]
+                headers["X-Health-Error"] = reply.reason
                 guard let url = request.url, let response = HTTPURLResponse(
-                    url: url, statusCode: status, httpVersion: nil, headerFields: ["Content-Type": "application/json"]
+                    url: url, statusCode: reply.status, httpVersion: nil, headerFields: headers
                 ) else { throw URLError(.badServerResponse) }
                 client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-                client?.urlProtocol(self, didLoad: output)
+                client?.urlProtocol(self, didLoad: reply.body)
                 client?.urlProtocolDidFinishLoading(self)
             } catch {
                 client?.urlProtocol(self, didFailWithError: error)
@@ -419,20 +479,38 @@ import XCTest
             }
         }
 
-        private static func respond(to request: Request) throws -> (Int, Data) {
+        private static func pull(_ request: Request, diary: Diary, head: Int64) throws -> Reply {
+            let changes = diary.capability.map { _ in
+                diary.changes.filter { $0.version > request.version && diary.fault != .skipVersion($0.version) }
+            }
+            return try Reply(diary.capability == nil ? 404 : 200,
+                             body: JSONEncoder().encode(Response(version: head, changes: changes)))
+        }
+
+        private static func erase(_ request: Request, head: Int64, diary: inout Diary?) throws -> Reply {
+            guard request.version == head else { return Reply(409) }
+            let next = head + 1
+            diary = Diary(erasedVersion: next)
+            return try Reply(200, body: JSONEncoder().encode(Response(version: next, changes: nil)))
+        }
+
+        private static func respond(to request: Request) throws -> Reply {
             guard let id = UUID(uuidString: request.diary.id) else { throw URLError(.badURL) }
             return try diaries.withLock { diaries in
                 let diary = diaries[id, default: Diary()]
-                let head = diary.changes.last?.version ?? 0
+                let head = diary.changes.last?.version ?? diary.erasedVersion
+                if case let .reject(status, reason) = diary.fault {
+                    return Reply(status, reason: reason)
+                }
                 if let capability = diary.capability, capability != request.capability,
                    diary.fault != .ignoreCapability
                 {
-                    return (403, Data())
+                    return Reply(403, reason: "code")
                 }
                 switch request.action {
                 case "push":
-                    guard request.version == head else { return (409, Data()) }
-                    guard let blob = request.blob else { return (400, Data()) }
+                    guard request.version == head else { return Reply(409) }
+                    guard let blob = request.blob else { return Reply(400) }
                     let next = head + 1
                     diaries[id, default: Diary()].capability = request.capability
                     diaries[id, default: Diary()].changes.append(Change(version: next, blob: blob, reset: head == 0))
@@ -440,14 +518,13 @@ import XCTest
                         diaries[id]?.fault = nil
                         throw URLError(.networkConnectionLost)
                     }
-                    return try (200, JSONEncoder().encode(Response(version: next, changes: nil)))
+                    return try Reply(200, body: JSONEncoder().encode(Response(version: next, changes: nil)))
                 case "pull":
-                    let changes = diary.changes.filter {
-                        $0.version > request.version && diary.fault != .skipVersion($0.version)
-                    }
-                    return try (200, JSONEncoder().encode(Response(version: head, changes: changes)))
+                    return try pull(request, diary: diary, head: head)
+                case "erase":
+                    return try erase(request, head: head, diary: &diaries[id])
                 default:
-                    return (400, Data())
+                    return Reply(400)
                 }
             }
         }

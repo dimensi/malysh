@@ -179,7 +179,22 @@ final class ProfileUITests: XCTestCase {
         XCTAssertTrue(tabs["Малыш"].exists)
         tabs["Сегодня"].tap()
         app.buttons["settings.open"].tap()
-        XCTAssertTrue(app.navigationBars["Настройки"].waitUntilExists(timeout: 5))
+        let settings = app.navigationBars["Настройки"]
+        XCTAssertTrue(settings.waitUntilExists(timeout: 5))
+
+        let importDiary = app.buttons["diary.import"]
+        reveal(importDiary, in: app)
+        importDiary.tap()
+        let cancelImport = app.buttons.matching(NSPredicate(
+            format: "identifier == %@ OR label IN %@",
+            "DOCPicker.cancelButton",
+            ["Cancel", "Close", "Отменить", "Отмена", "Закрыть"]
+        )).firstMatch
+        XCTAssertTrue(cancelImport.waitUntilHittable(timeout: 25), app.debugDescription)
+        cancelImport.tap()
+        XCTAssertTrue(importDiary.waitUntilHittable(timeout: 5))
+        XCTAssertTrue(settings.exists)
+
         XCTAssertFalse(app.buttons["settings.child.open"].exists)
         XCTAssertFalse(app.textFields["baby-name"].exists)
         // A local diary without iCloud keeps only the owner's profile row;

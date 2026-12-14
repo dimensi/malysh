@@ -1,3 +1,4 @@
+import CoreGraphics
 import CryptoKit
 import EventKit
 import Foundation
@@ -47,6 +48,7 @@ actor HealthCalendarIntegrationStore {
         let location: String
         let start: Date
         let end: Date
+        let calendarColor: CGColor?
 
         var minutes: Int {
             max(1, Int((end.timeIntervalSince(start) / 60).rounded()))
@@ -59,6 +61,7 @@ actor HealthCalendarIntegrationStore {
             self.location = location
             self.start = start
             self.end = end
+            calendarColor = nil
         }
 
         init?(_ event: EKEvent) {
@@ -70,6 +73,12 @@ actor HealthCalendarIntegrationStore {
             location = event.location ?? ""
             self.start = start
             self.end = end
+            calendarColor = event.calendar.cgColor
+        }
+
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            lhs.id == rhs.id && lhs.title == rhs.title && lhs.calendar == rhs.calendar &&
+                lhs.location == rhs.location && lhs.start == rhs.start && lhs.end == rhs.end
         }
     }
 
@@ -92,6 +101,10 @@ actor HealthCalendarIntegrationStore {
         let start: Date
         let minutes: Int
         let timeZoneID: String
+
+        var end: Date {
+            start.addingTimeInterval(TimeInterval(minutes) * 60)
+        }
 
         var timeZone: TimeZone {
             TimeZone(identifier: timeZoneID) ?? .current

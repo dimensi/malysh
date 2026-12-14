@@ -14,6 +14,8 @@ struct HealthPlanDetailView: View {
     }
 
     @State private var editor: Editor?
+    @State private var createdVisitID: UUID?
+    @State private var openedVisitID: UUID?
 
     var body: some View {
         let projection = HealthProjection(baby: baby, records: store.records)
@@ -33,7 +35,7 @@ struct HealthPlanDetailView: View {
                             }
                         }
                     }
-                    .sheet(item: $editor) { selection in
+                    .sheet(item: $editor, onDismiss: openCreatedVisit) { selection in
                         NavigationStack {
                             switch selection {
                             case .plan:
@@ -41,7 +43,9 @@ struct HealthPlanDetailView: View {
                             case .fact:
                                 HealthFactEditor(store: store, baby: baby, kind: item.kind, items: [item])
                             case .newVisit:
-                                HealthVisitEditor(store: store, baby: baby, items: [item])
+                                HealthVisitEditor(store: store, baby: baby, items: [item]) { id in
+                                    createdVisitID = id
+                                }
                             case .existingVisit:
                                 HealthPlanVisitPicker(store: store, baby: baby, item: item)
                             }
@@ -52,6 +56,14 @@ struct HealthPlanDetailView: View {
             }
         }
         .navigationTitle("Пункт плана")
+        .navigationDestination(item: $openedVisitID) { id in
+            HealthVisitDetailView(store: store, baby: baby, id: id)
+        }
+    }
+
+    private func openCreatedVisit() {
+        openedVisitID = createdVisitID
+        createdVisitID = nil
     }
 
     private func details(_ item: HealthPlanItem, record: HealthRecord?, projection: HealthProjection) -> some View {
@@ -59,29 +71,34 @@ struct HealthPlanDetailView: View {
         let visits = projection.visits.filter {
             $0.healthLinkedVisit?.items.contains { $0.key == item.key } == true
         }
+        let activeVisits = visits.filter {
+            guard let visit = $0.healthLinkedVisit else { return false }
+
+            return visit.status.hasScheduledTime || visit.status == .awaiting
+        }
+        let pastVisits = visits.filter { visit in !activeVisits.contains { $0.id == visit.id } }
         let facts = projection.facts.filter {
             if case let .fact(fact) = $0.body {
                 return fact.items.contains { $0.referenceKey == item.referenceKey }
             }
             return false
         }
+        let completion = facts.first { record in
+            guard completed, case let .fact(fact) = record.body else { return false }
+
+            return fact.items.contains { $0.key == item.key && !$0.isReferenceOnly }
+        }
         return List {
+            if !activeVisits.isEmpty {
+                Section("Визит") {
+                    visitLinks(activeVisits)
+                }
+            }
             Section {
                 Text(item.title).font(.headline)
                 Text(item.healthIsManualPlan ? "Ручное назначение" : "По возрасту")
                     .foregroundStyle(.secondary)
-                if item.annual == true {
-                    Text("Сезонная вакцинация").foregroundStyle(.secondary)
-                } else {
-                    LabeledContent("Статус", value: completed ? "Выполнено" : item.disposition.healthDispositionLabel)
-                    if let reason = item.reason {
-                        LabeledContent("Причина", value: reason)
-                    }
-                    if item.disposition == .exempt {
-                        Text("Медотвод — освобождение от процедуры по медицинским показаниям.")
-                            .foregroundStyle(.secondary)
-                    }
-                }
+                statusRows(item, completed: completed, completion: completion)
                 scheduleRows(item)
                 referenceRows(item, author: record?.author, sources: projection.scheduleSources)
             }
@@ -98,20 +115,42 @@ struct HealthPlanDetailView: View {
                     Button("Записать прививку") { editor = .fact }
                 }
             } else if !completed {
-                actions(item, visits: projection.visits)
+                actions(item, visits: projection.visits, hasActiveVisit: !activeVisits.isEmpty)
             }
 
-            history(visits: visits, facts: facts)
+            history(visits: pastVisits, facts: facts.filter { $0.id != completion?.id || item.annual == true })
+        }
+    }
+
+    @ViewBuilder
+    private func statusRows(_ item: HealthPlanItem, completed: Bool, completion: HealthRecord?) -> some View {
+        if item.annual == true {
+            Text("Сезонная вакцинация").foregroundStyle(.secondary)
+        } else if let completion, case let .fact(fact) = completion.body {
+            NavigationLink(value: HealthRoute.fact(completion.id)) {
+                LabeledContent("Выполнено", value: fact.day.healthDayLabel)
+            }
+        } else {
+            if completed || item.disposition != .normal {
+                LabeledContent("Статус", value: completed ? "Выполнено" : item.disposition.healthDispositionLabel)
+            }
+            if let reason = item.reason {
+                LabeledContent("Причина", value: reason)
+            }
+            if item.disposition == .exempt {
+                Text("Медотвод — освобождение от процедуры по медицинским показаниям.")
+                    .foregroundStyle(.secondary)
+            }
         }
     }
 
     @ViewBuilder
     private func scheduleRows(_ item: HealthPlanItem) -> some View {
-        if item.annual != true, let start = item.recommended {
+        if item.annual != true, !item.hasOnlyNewbornAge, let start = item.recommended {
             let label = item.disposition == .deferred ? "Новая дата" : "Рекомендуемая дата"
             LabeledContent(label, value: start.healthDayLabel)
         }
-        if item.annual != true, let end = item.recommendedUntil {
+        if item.annual != true, !item.hasOnlyNewbornAge, let end = item.recommendedUntil {
             LabeledContent("Конец периода", value: end.healthDayLabel)
         }
         if let age = item.age {
@@ -151,8 +190,9 @@ struct HealthPlanDetailView: View {
         }
     }
 
-    private func actions(_ item: HealthPlanItem, visits: [HealthRecord]) -> some View {
-        let canSchedule = item.disposition == .normal || item.disposition == .deferred
+    private func actions(_ item: HealthPlanItem, visits: [HealthRecord], hasActiveVisit: Bool) -> some View {
+        let canSchedule = !hasActiveVisit && !item.hasOnlyNewbornAge
+            && (item.disposition == .normal || item.disposition == .deferred)
         return Section {
             Button("Записать выполнение") { editor = .fact }
             if canSchedule {
@@ -170,20 +210,27 @@ struct HealthPlanDetailView: View {
         }
     }
 
+    private func visitLinks(_ visits: [HealthRecord]) -> some View {
+        ForEach(visits) { record in
+            if let visit = record.healthLinkedVisit {
+                let zone = TimeZone(identifier: visit.timeZoneID) ?? .current
+                NavigationLink(value: HealthRoute.visit(record.id)) {
+                    LabeledContent(
+                        visit.title,
+                        value: visit.start.formatted(
+                            Date.FormatStyle(date: .abbreviated, time: .shortened, timeZone: zone)
+                        )
+                    )
+                }
+            }
+        }
+    }
+
     @ViewBuilder
     private func history(visits: [HealthRecord], facts: [HealthRecord]) -> some View {
         if !visits.isEmpty {
             Section("Визиты") {
-                ForEach(visits) { record in
-                    if let visit = record.healthLinkedVisit {
-                        NavigationLink(value: HealthRoute.visit(record.id)) {
-                            LabeledContent(
-                                visit.title,
-                                value: visit.start.formatted(date: .abbreviated, time: .shortened)
-                            )
-                        }
-                    }
-                }
+                visitLinks(visits)
             }
         }
         if !facts.isEmpty {

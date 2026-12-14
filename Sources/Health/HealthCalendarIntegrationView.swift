@@ -10,21 +10,33 @@ struct HealthCalendarIntegrationView: View {
     let start: Date
     let durationMinutes: Int
     let timeZoneID: String
+    @Binding var calendarSheet: CalendarSheet?
+    let calendarDismissals: Int
     let applyTime: (Date, Int) async throws -> Void
 
-    @Environment(\.scenePhase) private var scenePhase
     @State private var record: HealthCalendarIntegrationStore.Record?
     @State private var resolution: HealthCalendarIntegrationStore.Resolution?
     @State private var refresh = 0
-    @State private var editingCopy = false
+    @State private var checkingLink = false
     @State private var savedCopy = false
-    @State private var pickingEvent = false
     @State private var confirmingUnlink = false
     @State private var applyingTime = false
     @State private var proposal: HealthCalendarIntegrationStore.Event?
     @State private var message: String?
 
     private let store = HealthCalendarIntegrationStore.shared
+
+    enum CalendarSheet: Identifiable {
+        case copy(HealthCalendarIntegrationStore.Visit, (Bool) -> Void)
+        case picker(HealthCalendarIntegrationStore.Visit, (HealthCalendarIntegrationStore.Event) async throws -> Void)
+
+        var id: String {
+            switch self {
+            case .copy: "copy"
+            case .picker: "picker"
+            }
+        }
+    }
 
     private var visit: HealthCalendarIntegrationStore.Visit {
         .init(
@@ -38,17 +50,31 @@ struct HealthCalendarIntegrationView: View {
     }
 
     var body: some View {
-        Section("Календарь") {
+        Section {
             if savedCopy || record?.copied == true {
-                Text("Копия добавлена. Она не связана с визитом автоматически.")
+                Text("Событие сохранено отдельно в Apple Календаре.")
                     .foregroundStyle(.secondary)
-            } else if record != nil, record?.link == nil {
-                Button("Добавить нейтральную копию") { editingCopy = true }
+            } else if record?.link == nil {
+                Button {
+                    calendarSheet = .copy(visit) { saved in
+                        calendarSheet = nil
+                        guard saved else { return }
+                        savedCopy = true
+                        Task {
+                            await perform { try await store.markCopied(babyID: babyID, visitID: visitID) }
+                        }
+                    }
+                } label: {
+                    Label("Добавить в Календарь", systemImage: "calendar.badge.plus")
+                }
             }
 
             if let link = record?.link {
+                Label("Связь на этом устройстве", systemImage: "link")
                 linkedEvent(link)
-                Button("Выбрать другое событие") { pickingEvent = true }
+                Button("Проверить связанное событие") { checkingLink = true }
+                    .disabled(checkingLink)
+                Button("Выбрать другое событие", action: showPicker)
                 Button("Отвязать событие", role: .destructive) { confirmingUnlink = true }
                     .alert("Отвязать событие?", isPresented: $confirmingUnlink) {
                         Button("Отвязать", role: .destructive) {
@@ -60,52 +86,44 @@ struct HealthCalendarIntegrationView: View {
                     } message: {
                         Text("Визит и событие останутся без изменений.")
                     }
-            } else if record != nil {
-                Button("Связать с событием календаря") { pickingEvent = true }
+            } else {
+                Button("Связать с событием", action: showPicker)
             }
+        } header: {
+            Text("Apple Календарь")
+        } footer: {
+            Text(
+                "Новое событие появится в Apple Календаре только после сохранения в системном окне. " +
+                    "Связь с существующим событием локальная: изменения не переносятся автоматически."
+            )
         }
         .disabled(applyingTime)
-        .sheet(isPresented: $editingCopy) {
-            HealthCalendarCopyEditor(start: start, minutes: durationMinutes) { saved in
-                editingCopy = false
-                guard saved else { return }
-                savedCopy = true
-                Task {
-                    await perform { try await store.markCopied(babyID: babyID, visitID: visitID) }
-                }
-            }
-        }
-        .sheet(isPresented: $pickingEvent, onDismiss: { refresh += 1 }) {
-            HealthCalendarEventPicker(visit: visit) { event in
-                try await store.link(event, visit: visit, babyID: babyID, visitID: visitID)
-            }
+        .onChange(of: calendarDismissals) {
+            resolution = nil
+            refresh += 1
         }
         .task(id: refresh) {
             do {
                 let current = try await store.record(babyID: babyID, visitID: visitID)
-                let status: HealthCalendarIntegrationStore.Resolution? = if let link = current.link {
-                    await store.resolve(link.id, near: link.calendarStart)
-                } else {
-                    nil
-                }
                 try Task.checkCancellation()
+                if current.link?.salt != record?.link?.salt {
+                    resolution = nil
+                }
                 record = current
-                resolution = status
             } catch is CancellationError {
                 return
             } catch {
                 message = "Не удалось прочитать локальную связь с календарём."
             }
         }
-        .onReceive(NotificationCenter.default.publisher(for: .EKEventStoreChanged)) { _ in
-            if record?.link != nil {
-                refresh += 1
+        .task(id: checkingLink) {
+            guard checkingLink, let link = record?.link else { return }
+            let status = await store.resolve(link.id, near: link.calendarStart)
+            guard !Task.isCancelled else { return }
+            if record?.link?.salt == link.salt {
+                resolution = status
             }
-        }
-        .onChange(of: scenePhase) {
-            if scenePhase == .active {
-                refresh += 1
-            }
+            checkingLink = false
         }
         .alert("Календарь", isPresented: Binding(
             get: { message != nil },
@@ -121,6 +139,12 @@ struct HealthCalendarIntegrationView: View {
         }
     }
 
+    private func showPicker() {
+        calendarSheet = .picker(visit) { event in
+            try await store.link(event, visit: visit, babyID: babyID, visitID: visitID)
+        }
+    }
+
     @ViewBuilder
     private func linkedEvent(_ link: HealthCalendarIntegrationStore.Link) -> some View {
         switch resolution {
@@ -131,13 +155,14 @@ struct HealthCalendarIntegrationView: View {
             }
             titleChangeNotice(event, link: link)
             if event.start != start || event.minutes != durationMinutes {
+                let dateFormat = Date.FormatStyle(date: .abbreviated, time: .shortened, timeZone: visit.timeZone)
                 let calendarChanged = event.start != link.calendarStart || event.end != link.calendarEnd
                 let visitChanged = start != link.visitStart || durationMinutes != link.visitMinutes
                 if calendarChanged, visitChanged {
                     Text("Время изменилось и в визите, и в календаре.").foregroundStyle(.secondary)
                 }
                 LabeledContent("Время в календаре") {
-                    Text(event.start, format: .dateTime.day().month().hour().minute())
+                    Text(event.start, format: dateFormat)
                     Text("\(event.minutes) мин")
                 }
                 Button("Применить время из календаря") { proposal = event }
@@ -152,7 +177,7 @@ struct HealthCalendarIntegrationView: View {
                         Button("Применить") { apply(confirmed, link: link) }
                         Button("Оставить время визита", role: .cancel) {}
                     } message: { confirmed in
-                        let date = confirmed.start.formatted(date: .abbreviated, time: .shortened)
+                        let date = confirmed.start.formatted(dateFormat)
                         Text("Новое время: \(date), \(confirmed.minutes) мин. Само событие не изменится.")
                     }
             }
@@ -166,7 +191,9 @@ struct HealthCalendarIntegrationView: View {
             Text("Найдено несколько совпадений. Выберите событие заново или отвяжите его.")
                 .foregroundStyle(.secondary)
         case nil:
-            ProgressView()
+            if checkingLink {
+                ProgressView()
+            }
         }
     }
 

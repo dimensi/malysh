@@ -10,7 +10,6 @@ struct HealthPlanEditor: View {
     @State private var record: HealthRecord?
     @State private var epoch: UUID
     @State private var item: HealthPlanItem
-    @State private var author: String
     @State private var infections: String
     @State private var choosingFacility = false
     @State private var operation: Task<Void, Never>?
@@ -34,7 +33,6 @@ struct HealthPlanEditor: View {
         self.isIndividualCreation = isIndividualCreation
         _epoch = State(initialValue: store.epoch)
         _item = State(initialValue: item)
-        _author = State(initialValue: record?.author ?? "")
         _infections = State(initialValue: item.infections.joined(separator: ", "))
     }
 
@@ -60,7 +58,6 @@ struct HealthPlanEditor: View {
                     TextField("Инфекции через запятую", text: $infections)
                     TextField("Доза", text: $item.dose.healthField)
                 }
-                TextField("Автор записи", text: $author)
             }
             Section {
                 Picker("Статус", selection: $item.disposition) {
@@ -168,7 +165,6 @@ struct HealthPlanEditor: View {
         }
         var updated = record ?? HealthRecord(babyID: baby.id, body: .plan(value))
         updated.body = .plan(value)
-        updated.author = author.healthFieldValue
 
         operation = Task {
             defer { operation = nil }

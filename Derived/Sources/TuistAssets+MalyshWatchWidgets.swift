@@ -40,6 +40,7 @@ public enum MalyshWatchWidgetsAsset: Sendable {
   public static let diaper = MalyshWatchWidgetsColors(name: "Diaper")
   public static let feeding = MalyshWatchWidgetsColors(name: "Feeding")
   public static let feedingReminderSnooze = MalyshWatchWidgetsImages(name: "FeedingReminderSnooze")
+  public static let healthFamily = MalyshWatchWidgetsImages(name: "HealthFamily")
   public static let onAccent = MalyshWatchWidgetsColors(name: "OnAccent")
   public static let sharingThumbnail = MalyshWatchWidgetsImages(name: "SharingThumbnail")
   public static let sleep = MalyshWatchWidgetsColors(name: "Sleep")

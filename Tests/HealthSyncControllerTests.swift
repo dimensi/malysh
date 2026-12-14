@@ -67,7 +67,11 @@ import XCTest
 
             let edited = pair.original[0]
             let removed = pair.original[1]
-            try await pair.first.store.save([edit(edited, title: "First edit")])
+            let added = HealthRecord(
+                babyID: edited.babyID, body: .plan(HealthPlanItem(key: "added", title: "Added", kind: .exam))
+            )
+            try await pair.first.store.create([added], epoch: pair.first.store.epoch)
+            let savedAddition = try XCTUnwrap(pair.first.store.records.first { $0.id == added.id })
             try await until("automatic push reaches the server and waits for ACK") {
                 await pair.server.ackIsHeld
             }
@@ -75,12 +79,17 @@ import XCTest
             XCTAssertEqual(firstPushVersions, [1])
             let pullsBeforeFirstPush = await pair.server.pullCount
             XCTAssertEqual(pullsBeforeFirstPush, 2, "A local edit with a known base must push without an extra pull")
-            let firstEdit = try XCTUnwrap(pair.first.store.records.first { $0.id == edited.id })
+            // B can delete the published addition before A receives its acknowledgement.
+            pair.second.controller.retry()
+            try await waitForCheckpoint(pair.second, version: 2, records: pair.original + [savedAddition])
+            try await pair.second.store.delete(savedAddition)
+            pair.second.controller.retry()
+            try await waitForCheckpoint(pair.second, version: 3, records: pair.original)
 
             var localResult: Result<Void, Error>?
             let localWrite = Task {
                 do {
-                    try await pair.first.store.save([edit(firstEdit, title: "Second edit")])
+                    try await pair.first.store.save([edit(edited, title: "Second edit")])
                     try await pair.first.store.delete(removed)
                     localResult = .success(())
                 } catch {
@@ -92,24 +101,25 @@ import XCTest
             try XCTUnwrap(localResult).get()
             let held = await pair.server.ackIsHeld
             XCTAssertTrue(held)
-            let expected = HealthSyncMerge.ordered(pair.first.store.records)
+            let expected = pair.first.store.records.filter { $0.id != added.id }
             XCTAssertEqual(expected.count, 1)
             XCTAssertEqual(expected.first?.id, edited.id)
-            XCTAssertEqual(expected.first?.body, try edit(firstEdit, title: "Second edit").body)
+            XCTAssertEqual(expected.first?.body, try edit(edited, title: "Second edit").body)
 
             ack.continuation.finish()
             try await until("controller observes the lost response") {
                 pair.first.controller.status == "Не удалось синхронизировать. Повторите позже."
             }
+            await pair.server.advanceBeforeNextPush()
             pair.first.controller.retry()
-            try await waitForCheckpoint(pair.first, version: 3, records: expected)
+            try await waitForCheckpoint(pair.first, version: 5, records: expected)
 
             // No retry or local write on the other client: activation alone must pull the newer revision.
             XCTAssertEqual(HealthSyncMerge.ordered(pair.second.store.records), pair.original)
             pair.second.controller.setActive(true)
-            try await waitForCheckpoint(pair.second, version: 3, records: expected)
+            try await waitForCheckpoint(pair.second, version: 5, records: expected)
             let pushes = await pair.server.pushVersions
-            XCTAssertEqual(pushes, [1, 2])
+            XCTAssertEqual(pushes, [1, 2, 3, 4])
         }
 
         // HE-SYNC: two clients editing the same checkpoint must preserve both independent edits after CAS rejects one.
@@ -133,6 +143,27 @@ import XCTest
 
             pair.first.controller.setActive(true)
             try await waitForCheckpoint(pair.first, version: 3, records: [firstEdit, secondEdit])
+            pair.first.controller.setActive(false)
+
+            // HE-SYNC: a permission downgrade still downloads changes without publishing or losing local edits.
+            try await pair.first.store.save([edit(firstEdit, title: "Owner update")])
+            let ownerUpdate = try XCTUnwrap(pair.first.store.records.first { $0.id == firstEdit.id })
+            pair.first.controller.retry()
+            try await waitForCheckpoint(pair.first, version: 4, records: [ownerUpdate, secondEdit])
+
+            await pair.server.setReadOnly(account: "partner")
+            try await pair.second.store.save([edit(secondEdit, title: "Unsent partner update")])
+            let unsent = try XCTUnwrap(pair.second.store.records.first { $0.id == secondEdit.id })
+            pair.second.controller.retry()
+            try await waitForCheckpoint(pair.second, version: 4, records: [ownerUpdate, unsent],
+                                        baseline: [ownerUpdate, secondEdit])
+            XCTAssertEqual(pair.second.controller.status, "Синхронизация: только чтение")
+            let rejectedPushes = await pair.server.pushVersions
+            XCTAssertEqual(rejectedPushes, [1, 1, 2, 3, 3])
+
+            await pair.server.setReadOnly(account: nil)
+            pair.second.controller.retry()
+            try await waitForCheckpoint(pair.second, version: 5, records: [ownerUpdate, unsent])
         }
 
         private struct Client {
@@ -204,9 +235,15 @@ import XCTest
                 load: { storedKeys[$0] }, save: { storedKeys[$1] = $0 }, remove: { storedKeys[$0] = nil },
                 generate: { key }
             )
-            let controller = HealthSyncController(exchange: { _, action, version, _, records, _, base in
-                try await server.exchange(action: action, version: version, records: records, base: base)
-            }, keys: keys)
+            let controller = HealthSyncController(
+                exchange: { context, action, version, _, records, _, base, replayVersion in
+                    try await server.exchange(
+                        action: action, cursor: (version, replayVersion), records: records, base: base,
+                        account: context.membership.account
+                    )
+                },
+                keys: keys
+            )
             let store = HealthStore(inMemory: true)
             store.bind(babyID: baby, scope: account)
             controller.setActive(active)
@@ -224,14 +261,17 @@ import XCTest
             return edited
         }
 
-        private func waitForCheckpoint(_ client: Client, version: Int64, records: [HealthRecord]) async throws {
+        private func waitForCheckpoint(
+            _ client: Client, version: Int64, records: [HealthRecord], baseline: [HealthRecord]? = nil
+        ) async throws {
             let expected = HealthSyncMerge.ordered(records)
+            let expectedBaseline = baseline.map(HealthSyncMerge.ordered) ?? expected
             try await until("local checkpoint reaches revision \(version) with expected records") {
                 guard client.store.isReady, !client.controller.busy,
                       HealthSyncMerge.ordered(client.store.records) == expected else { return false }
                 let state = try await client.store.syncState(channel: client.context.channel, epoch: client.store.epoch)
                 return state.version == version && state.pending == nil && HealthSyncMerge
-                    .ordered(state.base) == expected
+                    .ordered(state.base) == expectedBaseline
             }
         }
 
@@ -253,6 +293,9 @@ import XCTest
     private actor HealthSyncCASServer {
         private var version: Int64
         private var records: [HealthRecord]?
+        private var revisions: [Int64: [HealthRecord]] = [:]
+        private var readOnlyAccount: String?
+        private var advanceBeforePush = false
         private var pendingAck: (release: AsyncStream<Void>, loseResponse: Bool)?
         private(set) var ackIsHeld = false
         private(set) var pushVersions: [Int64] = []
@@ -261,29 +304,52 @@ import XCTest
         init(records: [HealthRecord]? = nil) {
             version = records == nil ? 0 : 1
             self.records = records
+            revisions[version] = records
         }
 
         func holdNextAck(until release: AsyncStream<Void>, loseResponse: Bool = false) {
             pendingAck = (release, loseResponse)
         }
 
+        func setReadOnly(account: String?) {
+            readOnlyAccount = account
+        }
+
+        func advanceBeforeNextPush() {
+            advanceBeforePush = true
+        }
+
         func exchange(
-            action: String, version requested: Int64, records draft: [HealthRecord]?, base: [HealthRecord]
+            action: String, cursor: (version: Int64, replay: Int64?), records draft: [HealthRecord]?,
+            base: [HealthRecord], account: String
         ) async throws -> HealthSyncReply {
+            let requested = cursor.version
+            if action == "head" {
+                return HealthSyncReply(version: version, records: nil, missing: records == nil)
+            }
             if action == "pull" {
                 pullCount += 1
                 return HealthSyncReply(
                     version: version,
                     records: requested == version ? nil : records,
-                    missing: records == nil
+                    missing: records == nil,
+                    replayed: cursor.replay.flatMap { revisions[$0] }
                 )
             }
             guard action == "push", let draft else { throw HealthSyncError.damaged }
             pushVersions.append(requested)
+            guard account != readOnlyAccount else { throw HealthSyncError.permission }
+            if advanceBeforePush {
+                advanceBeforePush = false
+                version += 1
+                revisions[version] = records
+            }
             guard requested == version else { throw HealthSyncError.stale }
             guard HealthSyncMerge.ordered(base) == (records ?? []) else { throw HealthSyncError.damaged }
             records = HealthSyncMerge.ordered(draft)
             version += 1
+            let written = version
+            revisions[written] = records
             if let ack = pendingAck {
                 pendingAck = nil
                 ackIsHeld = true
@@ -295,7 +361,7 @@ import XCTest
                 }
             }
 
-            return HealthSyncReply(version: version, records: nil, missing: false)
+            return HealthSyncReply(version: written, records: nil, missing: false)
         }
     }
 #endif

@@ -34,6 +34,21 @@ struct HealthReminderSettingsView: View {
     private var settings = HealthReminderSettings()
 
     var body: some View {
+        Form {
+            preferencesSection
+        }
+        .navigationTitle("Напоминания о здоровье")
+        .task(id: scenePhase) {
+            guard scenePhase == .active else { return }
+            authorization = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
+        }
+        .onChange(of: settings.enabled) { _, enabled in
+            guard enabled else { return }
+            Task { await requestAuthorization() }
+        }
+    }
+
+    private var preferencesSection: some View {
         Section {
             Toggle("Напоминания на этом iPhone", isOn: settings.$enabled)
 
@@ -60,14 +75,6 @@ struct HealthReminderSettingsView: View {
             } else {
                 Text("В уведомлениях нет имён, названий клиник и медицинских подробностей.")
             }
-        }
-        .task(id: scenePhase) {
-            guard scenePhase == .active else { return }
-            authorization = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
-        }
-        .onChange(of: settings.enabled) { _, enabled in
-            guard enabled else { return }
-            Task { await requestAuthorization() }
         }
     }
 
