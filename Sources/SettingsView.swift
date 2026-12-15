@@ -382,15 +382,6 @@ struct SettingsView: View {
     private var shortcutGuide: some View {
         List {
             Section {
-                Text("В приложении «Команды» создайте команду, нажмите «Добавить действие» и найдите «Малыш».")
-                Text("Чтобы запустить сохранённую команду через Siri, произнесите её название.")
-                if let id = store.selectedID {
-                    LabeledContent("Выбранный дневник", value: store.diaryExportDisplayName(for: id))
-                }
-            } header: {
-                Text("Как найти действия")
-            }
-            Section {
                 let description: LocalizedStringKey = pro.access.allowsAutomation
                     ? "Все действия ниже доступны вам."
                     : "Все действия ниже входят в разовую покупку."
@@ -413,21 +404,24 @@ struct SettingsView: View {
                 let illustration = Image("ProSchedule")
                     .resizable()
                     .scaledToFit()
-                    .frame(width: 108)
+                    .frame(width: 120)
                     .accessibilityHidden(true)
 
                 let banner = ViewThatFits(in: .horizontal) {
-                    HStack(spacing: AppDesign.Spacing.group) {
+                    HStack(spacing: 0) {
                         message
+                            .padding(.trailing, AppDesign.Spacing.group)
+                        Spacer(minLength: 0)
                         illustration
                     }
                     VStack(alignment: .leading, spacing: AppDesign.Spacing.group) {
                         message
+                            .padding(.trailing, AppDesign.Spacing.actionInset)
                         illustration
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, AppDesign.Spacing.actionInset)
+                .padding(.leading, AppDesign.Spacing.actionInset)
                 .padding(.vertical, AppDesign.Spacing.row)
                 .contentShape(Rectangle())
                 .accessibilityElement(children: .combine)
@@ -455,6 +449,15 @@ struct SettingsView: View {
                     )
                     .background(AppDesign.Palette.cardBackground)
                 )
+            }
+            Section {
+                Text("В приложении «Команды» создайте команду, нажмите «Добавить действие» и найдите «Малыш».")
+                Text("Чтобы запустить сохранённую команду через Siri, произнесите её название.")
+                if let id = store.selectedID {
+                    LabeledContent("Выбранный дневник", value: store.diaryExportDisplayName(for: id))
+                }
+            } header: {
+                Text("Как найти действия")
             }
             Section("Открыть в «Малыше»") {
                 Label(String(localized: OpenFeedingIntent.title), systemImage: "fork.knife")
