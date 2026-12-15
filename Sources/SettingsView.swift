@@ -153,28 +153,12 @@ struct SettingsView: View {
                     }
                 }
                 Section {
-                    if pro.access.allowsAutomation {
-                        NavigationLink {
-                            shortcutGuide
-                        } label: {
-                            Label("Команды Siri", systemImage: "waveform")
-                        }
-                        .accessibilityIdentifier("diary.shortcuts")
-                    } else {
-                        Button {
-                            showsShortcutUpgrade = true
-                        } label: {
-                            HStack {
-                                Label("Команды Siri", systemImage: "waveform")
-                                Spacer()
-                                Image(systemName: "lock")
-                                    .foregroundStyle(.secondary)
-                                    .accessibilityHidden(true)
-                            }
-                        }
-                        .accessibilityHint("Требуется «Малыш Про»")
-                        .accessibilityIdentifier("diary.shortcuts")
+                    NavigationLink {
+                        shortcutGuide
+                    } label: {
+                        Label("Команды Siri", systemImage: "waveform")
                     }
+                    .accessibilityIdentifier("diary.shortcuts")
                 }
                 familySection
                 if store.family != nil {
@@ -232,14 +216,6 @@ struct SettingsView: View {
                 #endif
             }
             .navigationTitle("Настройки")
-            .fullScreenCover(isPresented: $showsShortcutUpgrade) {
-                NavigationStack { MalyshProPaywall(pro: pro, isPresentedModally: true) }
-            }
-            .onChange(of: pro.access.allowsAutomation) { _, allowsAutomation in
-                if allowsAutomation {
-                    showsShortcutUpgrade = false
-                }
-            }
             .fileExporter(
                 isPresented: $presentsExport,
                 document: exportDocument,
@@ -413,23 +389,104 @@ struct SettingsView: View {
                 }
             } header: {
                 Text("Как найти действия")
-            } footer: {
-                Text("Для этих действий нужен «Малыш Про». Они используют дневник, выбранный в «Малыше».")
+            }
+            Section {
+                let description: LocalizedStringKey = pro.access.allowsAutomation
+                    ? "Все действия ниже доступны вам."
+                    : "Все действия ниже входят в разовую покупку."
+
+                let message = VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
+                    Text("Малыш Про")
+                        .font(.title2.bold())
+                    Text(description)
+                        .font(AppDesign.Typography.detail)
+                        .foregroundStyle(.primary)
+                        .frame(idealWidth: 165, alignment: .leading)
+                    if !pro.access.allowsAutomation {
+                        Text("Открыть Малыш Про")
+                            .font(AppDesign.Typography.detail.weight(.semibold))
+                            .foregroundStyle(AppDesign.Palette.accent)
+                    }
+                }
+                .fixedSize(horizontal: false, vertical: true)
+
+                let illustration = Image("ProSchedule")
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: 108)
+                    .accessibilityHidden(true)
+
+                let banner = ViewThatFits(in: .horizontal) {
+                    HStack(spacing: AppDesign.Spacing.group) {
+                        message
+                        illustration
+                    }
+                    VStack(alignment: .leading, spacing: AppDesign.Spacing.group) {
+                        message
+                        illustration
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, AppDesign.Spacing.actionInset)
+                .padding(.vertical, AppDesign.Spacing.row)
+                .contentShape(Rectangle())
+                .accessibilityElement(children: .combine)
+
+                Group {
+                    if pro.access.allowsAutomation {
+                        banner
+                    } else {
+                        Button {
+                            showsShortcutUpgrade = true
+                        } label: {
+                            banner
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityHint("Показывает условия покупки")
+                        .accessibilityIdentifier("diary.shortcuts.upgrade")
+                    }
+                }
+                .listRowInsets(EdgeInsets())
+                .listRowBackground(
+                    LinearGradient(
+                        colors: [AppDesign.Palette.accent.opacity(0.10), AppDesign.Palette.accent.opacity(0.23)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                    .background(AppDesign.Palette.cardBackground)
+                )
             }
             Section("Открыть в «Малыше»") {
-                Text("Кормление, подгузник, сон и история")
+                Label(String(localized: OpenFeedingIntent.title), systemImage: "fork.knife")
+                Label(String(localized: OpenDiaperIntent.title), systemImage: "drop")
+                Label(String(localized: OpenSleepIntent.title), systemImage: "moon")
+                Label(String(localized: OpenHistoryIntent.title), systemImage: "clock.arrow.circlepath")
             }
             Section("Записать уход") {
-                Text("Начать кормление грудью с выбранной стороны, сменить сторону или завершить кормление")
-                Text("Начать или завершить сон")
-                Text("Записать мокрый подгузник или кормление из бутылочки с объёмом в мл")
+                Label(String(localized: StartBreastIntent.title), systemImage: "play.circle")
+                Label(String(localized: SwitchBreastIntent.title), systemImage: "arrow.left.arrow.right")
+                Label(String(localized: FinishBreastIntent.title), systemImage: "stop.circle")
+                Label(String(localized: StartSleepIntent.title), systemImage: "moon.zzz")
+                Label(String(localized: FinishSleepIntent.title), systemImage: "sunrise")
+                Label(String(localized: WetDiaperIntent.title), systemImage: "drop.fill")
+                Label(String(localized: RecordBottleIntent.title), systemImage: "waterbottle.fill")
             }
             Section("Узнать из дневника") {
-                Text("Последнее кормление, сон за сегодня и сводка за выбранный период")
+                Label(String(localized: LastFeedingIntent.title), systemImage: "fork.knife")
+                Label(String(localized: SleepTodayIntent.title), systemImage: "moon.stars")
+                Label(String(localized: DiarySummaryIntent.title), systemImage: "chart.bar")
             }
         }
         .navigationTitle("Команды Siri")
         .navigationBarTitleDisplayMode(.inline)
+        .fullScreenCover(isPresented: $showsShortcutUpgrade) {
+            NavigationStack { MalyshProPaywall(pro: pro, isPresentedModally: true) }
+        }
+        .onChange(of: pro.access.allowsAutomation) { _, allowsAutomation in
+            if allowsAutomation {
+                showsShortcutUpgrade = false
+            }
+        }
     }
 
     private func exportDiary(_ target: ArchiveTarget) async {
