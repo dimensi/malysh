@@ -183,16 +183,22 @@ final class ProfileUITests: XCTestCase {
         cancelImport.tap()
         XCTAssertTrue(importDiary.waitUntilHittable(timeout: 5))
         XCTAssertTrue(importDiary.isEnabled)
+        reveal(app.buttons["diary.export"], in: app)
         XCTAssertTrue(app.buttons["diary.export"].isEnabled)
         XCTAssertTrue(settings.exists)
 
         XCTAssertFalse(app.buttons["settings.child.open"].exists)
         XCTAssertFalse(app.textFields["baby-name"].exists)
-        // A local diary without iCloud keeps only the owner's profile row;
-        // the family/invite section stays hidden until iCloud is requested.
-        XCTAssertFalse(app.buttons["invite-family"].exists)
+        let family = app.buttons["settings.family"]
+        for _ in 0 ..< 6 where !family.isHittable {
+            app.swipeDown()
+        }
+        XCTAssertTrue(family.waitUntilHittable())
+        family.tap()
+        // A local diary without iCloud shows the owner's profile but not the invite action.
         let parent = app.buttons["family.member.owner"]
         reveal(parent, in: app)
+        XCTAssertFalse(app.buttons["invite-family"].exists)
         parent.tap()
         let name = app.textFields["family.profile.name"]
         XCTAssertTrue(name.waitUntilExists(timeout: 5))
@@ -205,29 +211,33 @@ final class ProfileUITests: XCTestCase {
         XCTAssertTrue(parent.waitUntilExists(timeout: 5))
         XCTAssertTrue(parent.label.contains("Nikita"))
         XCTAssertTrue(parent.label.contains("Папа"))
-        // Requesting iCloud replaces the profile row with the full family section.
+        returnToSettingsRoot(app, from: "Семья и доступ")
         enableCloudSync(app)
-        // The Form instantiates rows lazily, so scroll back up to the section
-        // that appears above the toggle.
+        returnToSettingsRoot(app, from: "iCloud")
+        XCTAssertTrue(family.waitUntilHittable())
+        family.tap()
+        // Requesting iCloud makes the full family section available.
         let familyStatus = app.descendants(matching: .any).matching(identifier: "family.status").firstMatch
-        for _ in 0 ..< 6 where !familyStatus.exists {
-            app.swipeDown()
-        }
         XCTAssertTrue(familyStatus.waitUntilExists(timeout: 5))
-        XCTAssertTrue(app.buttons["invite-family"].waitUntilExists(timeout: 5))
+        reveal(app.buttons["invite-family"], in: app)
         app.terminate()
         app.launchArguments = ["--ui-testing", "--pro-locked"]
         app.launch()
         XCTAssertTrue(app.buttons["settings.open"].waitUntilExists(timeout: 10))
         app.buttons["settings.open"].tap()
+        XCTAssertTrue(family.waitUntilHittable())
+        family.tap()
         // The saved name and role persist across relaunch in local mode.
-        XCTAssertFalse(app.buttons["invite-family"].exists)
         XCTAssertTrue(parent.waitUntilExists(timeout: 5))
+        XCTAssertFalse(app.buttons["invite-family"].exists)
         XCTAssertTrue(parent.label.contains("Nikita"))
         XCTAssertTrue(parent.label.contains("Папа"))
     }
 
     private func enableCloudSync(_ app: XCUIApplication) {
+        let cloud = app.buttons["settings.icloud"]
+        reveal(cloud, in: app)
+        cloud.tap()
         let toggle = app.switches["cloud-toggle"]
         reveal(toggle, in: app)
         let control = toggle.switches.firstMatch

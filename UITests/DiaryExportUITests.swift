@@ -16,7 +16,6 @@ final class DiaryExportUITests: XCTestCase {
         wet.tap()
 
         openAdvancedExport(app)
-        XCTAssertTrue(app.navigationBars["Расширенный экспорт"].waitUntilExists())
         XCTAssertFalse(app.buttons["diary.export.periods"].exists)
         let preview = app.staticTexts["diary.periods.summary"]
         XCTAssertTrue(preview.waitUntilExists(timeout: 10))
@@ -100,5 +99,6 @@ final class DiaryExportUITests: XCTestCase {
         }
         XCTAssertTrue(advanced.isHittable)
         advanced.tap()
+        XCTAssertTrue(app.navigationBars["Расширенный экспорт"].waitUntilExists())
     }
 }

@@ -1,5 +1,15 @@
 import XCTest
 
+@MainActor
+func returnToSettingsRoot(_ app: XCUIApplication, from title: String) {
+    // The native back button can be untitled; exclude the explicit close action.
+    let back = app.navigationBars[title].buttons
+        .matching(NSPredicate(format: "identifier != %@", "settings.done")).firstMatch
+    XCTAssertTrue(back.waitUntilHittable())
+    back.tap()
+    XCTAssertTrue(app.navigationBars["Настройки"].waitUntilExists())
+}
+
 extension XCUIElement {
     /// Polls the accessibility tree faster than XCTest's one-second expectation cadence.
     @discardableResult
