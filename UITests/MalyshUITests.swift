@@ -636,6 +636,18 @@ final class MalyshUITests: XCTestCase {
         XCTAssertEqual(interval.value as? String, "2 часа 45 минут")
         XCTAssertFalse(minutes.exists)
 
+        // FR: the first new bottle still asks for the volume explicitly.
+        returnToSettingsRoot(app, from: "Кормление")
+        dismissSettings(app)
+        tap(app, id: "action.feed")
+        tap(app, id: "feed.bottle.expressed", label: "Бутылочка: молоко")
+        let first = app.textFields["editor.volume"]
+        XCTAssertTrue(first.waitUntilExists(timeout: 5))
+        XCTAssertTrue(app.keyboards.firstMatch.waitUntilExists(timeout: 5))
+        first.typeText("30")
+        tap(app, id: "editor.save")
+        XCTAssertTrue(button(app, prefix: "event.").waitUntilExists(timeout: 5))
+
         app.terminate()
         let restored = launch(
             reset: false,
@@ -643,14 +655,16 @@ final class MalyshUITests: XCTestCase {
         )
         tap(restored, id: "action.feed")
         tap(restored, id: "feed.bottle.expressed", label: "Бутылочка: молоко")
-        // FR: a new bottle requires an explicitly entered volume: the empty field is focused
-        // with the number pad already up, and only the typed value saves (no default 60).
+        // FR: after the relaunch a new bottle opens with the saved volume and without
+        // autofocus; cancelling keeps the diary unchanged.
         let volume = restored.textFields["editor.volume"]
         XCTAssertTrue(volume.waitUntilExists(timeout: 5))
+        XCTAssertEqual(volume.value as? String, "30")
+        XCTAssertFalse(restored.keyboards.firstMatch.exists)
+        volume.tap()
         XCTAssertTrue(restored.keyboards.firstMatch.waitUntilExists(timeout: 5))
-        volume.typeText("30")
-        captureScreen(name: "Бутылочка — ввод объёма, тёмная тема и крупный текст")
-        tap(restored, id: "editor.save")
+        captureScreen(name: "Бутылочка — запомненный объём, тёмная тема и крупный текст")
+        tap(restored, id: "editor.cancel")
         let savedBottle = button(restored, prefix: "event.")
         XCTAssertTrue(savedBottle.waitUntilExists(timeout: 5))
         XCTAssertTrue(savedBottle.label.contains("Сцеженное молоко"))

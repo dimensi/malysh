@@ -125,7 +125,8 @@ final class WatchPhoneSync {
         }
         if let lastSnapshot, !refresh, lastSnapshot.staleAt > .now,
            lastSnapshot.diaries == diaries, lastSnapshot.selectedID == selectedID,
-           lastSnapshot.resolvingDiaryIDs == resolvingDiaryIDs
+           lastSnapshot.resolvingDiaryIDs == resolvingDiaryIDs,
+           lastSnapshot.lastBottleVolume == store.lastBottleVolume
         {
             return lastSnapshot
         }
@@ -145,7 +146,8 @@ final class WatchPhoneSync {
             generatedAt: now,
             selectedID: selectedID,
             diaries: diaries,
-            resolvingDiaryIDs: resolvingDiaryIDs
+            resolvingDiaryIDs: resolvingDiaryIDs,
+            lastBottleVolume: store.lastBottleVolume
         )
         try write(stream, to: streamURL)
         lastSnapshot = snapshot

@@ -52,6 +52,10 @@ final class WatchStore: NSObject, WCSessionDelegate {
         state.snapshot?.generatedAt
     }
 
+    var lastBottleVolumeML: Int? {
+        state.lastBottleVolume?.volumeML
+    }
+
     var statusMessage: String? {
         storageMessage ?? (actionRejection ?? state.rejection)?.errorDescription
     }
@@ -108,6 +112,13 @@ final class WatchStore: NSObject, WCSessionDelegate {
         actionRejection = nil
         pump()
         return true
+    }
+
+    func rememberBottleVolume(_ volumeML: Int) {
+        guard loadState() else { return }
+        var updated = state
+        updated.rememberBottleVolume(.init(volumeML: volumeML, updatedAt: Date()))
+        persist(updated)
     }
 
     func refresh() {
