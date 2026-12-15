@@ -179,6 +179,7 @@ struct SettingsView: View {
                             }
                         }
                     }
+                    .tint(.primary)
                     .disabled(store.baby == nil || archiveInProgress
                         || store.cloudSwitchInProgress || store.diaryRemovalInProgress)
                     .accessibilityIdentifier("diary.export")
@@ -203,6 +204,7 @@ struct SettingsView: View {
                             }
                         }
                     }
+                    .tint(.primary)
                     .disabled(!store.canChangeCloudMode || archiveInProgress)
                     .accessibilityIdentifier("diary.import")
                     NavigationLink {
