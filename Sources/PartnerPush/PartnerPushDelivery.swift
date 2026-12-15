@@ -6,15 +6,6 @@ import UserNotifications
 enum PartnerPushDelivery {
     static let summaryIdentifiersKey = "partnerSummaryIdentifiers"
     static let kindsKey = "partnerFallbackKinds"
-    private static let detailsKey = "partnerNotifications.showDetails"
-
-    static var showDetails: Bool {
-        UserDefaults(suiteName: AppConfiguration.appGroup)?.object(forKey: detailsKey) as? Bool ?? true
-    }
-
-    static func setShowDetails(_ value: Bool) {
-        UserDefaults(suiteName: AppConfiguration.appGroup)?.set(value, forKey: detailsKey)
-    }
 
     static func identifier(eventID: UUID, transition: String) -> String {
         "partner.\(eventID.uuidString).\(transition)"

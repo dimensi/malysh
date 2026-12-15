@@ -1026,15 +1026,18 @@ private struct PartnerEventSettings: View {
                 }
             }
             Section {
-                Toggle("Показывать подробности", isOn: Binding(
-                    get: { notifier.showDetails },
-                    set: { notifier.setShowDetails($0) }
-                ))
-                PartnerNotificationPreview(showDetails: notifier.showDetails, kinds: notifier.kinds)
+                PartnerNotificationPreview(kinds: notifier.kinds)
             } header: {
                 Text("Пример уведомления")
             } footer: {
-                Text("iOS может скрывать текст уведомления на заблокированном экране.")
+                Text("Показ текста на заблокированном экране настраивается в iOS.")
+                if notifier.authorization != .denied {
+                    Button("Открыть настройки уведомлений") {
+                        if let url = URL(string: UIApplication.openNotificationSettingsURLString) {
+                            openURL(url)
+                        }
+                    }
+                }
             }
         }
     }

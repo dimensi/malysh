@@ -237,7 +237,7 @@ final class PartnerPushTests: XCTestCase {
         defer { UserDefaults.standard.removeObject(forKey: "partnerPush.roster." + diary.id) }
         let roster = try XCTUnwrap(PartnerPushRosterBuilder.ownerOnly(diary: diary))
         let payload = PartnerPushWorker.RegistrationPayload(
-            preferences: .init(deviceToken: nil, pushToStartToken: nil, kinds: [], showDetails: false),
+            preferences: .init(deviceToken: nil, pushToStartToken: nil, kinds: []),
             revision: 1, roster: roster
         )
         let json = try XCTUnwrap(String(data: JSONEncoder().encode(payload), encoding: .utf8))

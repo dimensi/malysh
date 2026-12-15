@@ -1688,7 +1688,7 @@ final class AppStore {
         let kinds = authorized && partnerEventNotifier.enabled ? partnerEventNotifier.kinds : []
         client.update(cloudEnabled: persistence.cloudEnabled, visibleDiaries: ids,
                       memberships: persistence.partnerPushMemberships(ids),
-                      preferences: .init(kinds: kinds, showDetails: partnerEventNotifier.showDetails))
+                      preferences: .init(kinds: kinds))
     }
 
     func createFirstDiary(name: String, birthDate: Date?) throws {
