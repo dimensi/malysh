@@ -10,10 +10,24 @@ import UserNotifications
 struct MalyshApp: App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @State private var store = CareActivityRuntime.shared.store
+    @State private var didStartProSession = false
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
         _ = HoldingGuideCatalogLoader.bundled
+        if Self.shouldBootstrapPro {
+            _ = MalyshPro.shared
+        }
+    }
+
+    private static var shouldBootstrapPro: Bool {
+        let process = ProcessInfo.processInfo
+        #if DEBUG
+            if process.environment["MALYSH_STOREKIT_TESTS"] == "1" {
+                return false
+            }
+        #endif
+        return !process.arguments.contains("--initialize-cloudkit-schema")
     }
 
     var body: some Scene {
@@ -27,6 +41,16 @@ struct MalyshApp: App {
                     await store.refreshPendingPartnerEvents()
                 }
                 .task { await CareActivityRuntime.shared.ensureReady() }
+                // Warm at first appearance; becoming active from inactive isn't a new foreground session.
+                .task(id: scenePhase == .background) {
+                    guard scenePhase != .background, Self.shouldBootstrapPro else { return }
+                    if didStartProSession {
+                        await MalyshPro.shared.refreshAccess()
+                    } else {
+                        didStartProSession = true
+                        _ = await MalyshPro.shared.sessionAccess()
+                    }
+                }
                 .onChange(of: store.cloudMirroringEnabled, initial: true) { _, enabled in
                     if enabled {
                         delegate.registerForCloudNotifications()
@@ -123,9 +147,9 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
             )
             if runtime.store.cloudRequested {
                 registerForCloudNotifications()
-                // A background wake may never create a scene to verify the account.
-                // The runtime shares this check with foreground callers after local readiness.
-                Task { await runtime.ensureReady() }
+                // A background launch can be a Shortcut, with no scene to load.
+                // CloudKit still needs its persistent stores for mirroring.
+                Task { try? await runtime.ensureStoresOpen() }
             }
             watchBridge = WatchPhoneBridge(runtime: runtime)
             watchBridge?.activate()
@@ -143,6 +167,15 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
     ) {
         guard let payload = PartnerPushDelivery.payload(userInfo) else {
             PartnerPushAcknowledgements.submit()
+            let runtime = CareActivityRuntime.shared
+            if runtime.store.cloudRequested,
+               let notification = CKNotification(fromRemoteNotificationDictionary: userInfo),
+               notification.containerIdentifier == nil || notification.containerIdentifier == Persistence
+                   .containerIdentifier
+            {
+                Task { await runtime.ensureReady() }
+            }
+            // CloudKit owns the import; its completion event publishes changes.
             completionHandler(.noData)
             return
         }

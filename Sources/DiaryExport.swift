@@ -120,13 +120,16 @@ private struct DiaryExport: Encodable {
         }
     }
 
-    let schemaVersion = 1
-    let exportedAt = Date()
+    private static let currentSchemaVersion = 1
+    let schemaVersion: Int
+    let exportedAt: Date
     let profile: Profile
     let events: [Event]
     let measurements: [Measurement]
 
     init(snapshot: DiarySnapshot) {
+        schemaVersion = Self.currentSchemaVersion
+        exportedAt = Date()
         profile = Profile(snapshot.baby)
         events = snapshot.events.map(Event.init)
         measurements = snapshot.measurements.map(Measurement.init)
@@ -148,6 +151,168 @@ struct DiarySnapshot: Sendable {
     let baby: Baby
     let events: [CareEvent]
     let measurements: [ChildMeasurement]
+
+    var activeTimerKinds: Set<EventKind> {
+        Set(events.lazy.filter { $0.kind.isDiaryTimer && $0.end == nil }.map(\.kind))
+    }
+}
+
+private extension EventKind {
+    var isDiaryTimer: Bool {
+        self == .sleep || self == .breast
+    }
+}
+
+private enum DiaryImportError: LocalizedError {
+    case unsupportedVersion, duplicateID, invalidExport
+
+    var errorDescription: String? {
+        switch self {
+        case .unsupportedVersion: "Эта версия экспорта дневника не поддерживается."
+        case .duplicateID: "В экспорте дневника есть повторяющиеся идентификаторы."
+        case .invalidExport: "Выберите полный архив JSON из „Малыша“. Отчёт за период не подходит для импорта."
+        }
+    }
+}
+
+extension DiaryExport: Decodable {
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        schemaVersion = try values.decode(Int.self, forKey: .schemaVersion)
+        guard schemaVersion == Self.currentSchemaVersion else { throw DiaryImportError.unsupportedVersion }
+        exportedAt = try values.decode(Date.self, forKey: .exportedAt)
+        profile = try values.decode(Profile.self, forKey: .profile)
+        events = try values.decode([Event].self, forKey: .events)
+        measurements = try values.decode([Measurement].self, forKey: .measurements)
+    }
+}
+
+extension DiaryExport.Profile: Decodable {
+    func importedCopy(now: Date) throws -> Baby {
+        guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw ChildProfileError.emptyName
+        }
+        var baby = Baby(name: name, birthDate: now)
+        baby.explicitlyCreated = true
+        baby.birthMeasurementsCompleted = birthMeasurementsCompleted
+
+        guard let birthDate else {
+            guard birthTime == nil, birthTimeZone == nil else { throw DiaryImportError.invalidExport }
+            return baby
+        }
+        let utc = TimeZone.gmt
+        let timeZone = birthTimeZone.flatMap(TimeZone.init(identifier:))
+        guard birthTimeZone == nil || (timeZone != nil && birthTime != nil) else {
+            throw DiaryImportError.invalidExport
+        }
+        let style = Date.ISO8601FormatStyle(dateSeparator: .dash, timeZone: utc).year().month().day()
+        guard let date = try? style.parse(birthDate), date.ISO8601Format(style) == birthDate else {
+            throw DiaryImportError.invalidExport
+        }
+        let day = CivilDay(date: date, timeZone: utc)
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone ?? .current
+        guard let birthday = day.date(calendar: calendar), birthday <= now else {
+            throw ChildProfileError.futureBirthday
+        }
+        if let birthTime {
+            guard let instant = birthTime.date(on: day, calendar: calendar), instant <= now else {
+                throw ChildProfileError.invalidBirthTime
+            }
+        }
+        baby.birthDate = birthday
+        baby.birthDateConfirmed = true
+        baby.birthDay = day
+        baby.birthTime = birthTime
+        baby.birthTimeZoneIdentifier = birthTimeZone
+
+        return baby
+    }
+}
+
+extension DiaryExport.Author: Decodable {
+    var importedCopy: EventAuthor {
+        EventAuthor(id: UUID().uuidString, nameSnapshot: name, role: role)
+    }
+}
+
+extension DiaryExport.Event: Decodable {
+    func importedCopy(babyID: UUID, now: Date) throws -> CareEvent {
+        switch kind {
+        case .breast:
+            guard side != nil, leftSeconds != nil, rightSeconds != nil else {
+                throw DiaryImportError.invalidExport
+            }
+        case .bottle:
+            guard volumeML != nil, bottleType != nil else { throw DiaryImportError.invalidExport }
+        case .diaper:
+            guard let diaperType, stoolDetails == nil || diaperType != .wet else {
+                throw DiaryImportError.invalidExport
+            }
+        case .sleep:
+            break
+        }
+        var event = CareEvent(
+            babyID: babyID, kind: kind, start: start, end: kind.isDiaryTimer ? end : start,
+            createdAt: createdAt, modifiedAt: modifiedAt,
+            side: side ?? .left, sideStartedAt: sideStartedAt, leftSeconds: leftSeconds ?? 0,
+            rightSeconds: rightSeconds ?? 0, volumeML: volumeML ?? 60, bottleType: bottleType ?? .formula,
+            diaperType: diaperType ?? .wet, stoolDetails: stoolDetails, note: note,
+            createdBy: createdBy?.importedCopy, lastEditedBy: lastEditedBy?.importedCopy
+        )
+        // The initializer supplies a start for a new breast timer; restore the exported value instead.
+        event.sideStartedAt = sideStartedAt
+        try event.validate(now: now)
+        if event.kind == .breast, event.end == nil {
+            var finished = event
+            finished.finish(at: now)
+            try finished.validate(now: now)
+        }
+
+        return event
+    }
+}
+
+extension DiaryExport.Measurement: Decodable {
+    func importedCopy(babyID: UUID, now: Date) throws -> ChildMeasurement {
+        guard unit == (type == .weight ? "g" : "cm") else { throw DiaryImportError.invalidExport }
+        let measurement = ChildMeasurement(
+            babyID: babyID, type: type, measuredAt: measuredAt, value: value,
+            createdAt: createdAt, modifiedAt: modifiedAt, note: note
+        )
+        try measurement.validate(now: now)
+
+        return measurement
+    }
+}
+
+extension DiarySnapshot {
+    static func importedCopy(from data: Data) throws -> DiarySnapshot {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .custom { decoder in
+            let value = try decoder.singleValueContainer().decode(String.self)
+            let style = Date.ISO8601FormatStyle(includingFractionalSeconds: true, timeZone: .gmt)
+            guard let date = try? style.parse(value) else { throw DiaryImportError.invalidExport }
+            return date
+        }
+        let export: DiaryExport
+        do {
+            export = try decoder.decode(DiaryExport.self, from: data)
+        } catch is DecodingError {
+            throw DiaryImportError.invalidExport
+        }
+        var ids: Set<UUID> = [export.profile.id]
+        guard export.events.allSatisfy({ ids.insert($0.id).inserted }),
+              export.measurements.allSatisfy({ ids.insert($0.id).inserted })
+        else { throw DiaryImportError.duplicateID }
+
+        let now = Date()
+        let baby = try export.profile.importedCopy(now: now)
+        let events = try export.events.map { try $0.importedCopy(babyID: baby.id, now: now) }
+        let measurements = try export.measurements.map { try $0.importedCopy(babyID: baby.id, now: now) }
+
+        return DiarySnapshot(baby: baby, events: events, measurements: measurements)
+    }
 }
 
 private extension DiarySnapshot {

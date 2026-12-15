@@ -55,14 +55,17 @@ final class CareActivityRuntime {
             .map { @Sendable in (name: $0.name, sender: NotificationSender($0)) }
             .receive(on: RunLoop.main)
             .sink { [weak self] notice in
-                guard let store = self?.store, store.ready, store.persistence.isLoaded else { return }
+                guard let store = self?.store, store.persistence.isLoaded else { return }
                 if notice.name == .malyshSharingChanged {
+                    if store.persistence.cloudEnabled {
+                        Task { await DiaryAutoExportRuntime.shared.invalidateRevokedDeliveries(in: store) }
+                    }
                     guard store.cloudMirroringEnabled else { return }
                     store.syncStatus = "Доступ к дневнику изменён · ожидаем обновление iCloud"
                     store.perform { try store.refreshAccess() }
                     store.publishOutputsNow()
                     PartnerPushClient.shared?.accessDidChange()
-                } else if notice.sender.object === store.persistence.container.persistentStoreCoordinator {
+                } else if store.ready, notice.sender.object === store.persistence.container.persistentStoreCoordinator {
                     store.scheduleRefresh(storeID: notice.sender.storeID)
                 }
             }
@@ -83,9 +86,18 @@ final class CareActivityRuntime {
             }
             .receive(on: RunLoop.main)
             .sink { [weak self] notice in
-                guard let store = self?.store, store.persistence.isLoaded,
+                guard let self, store.persistence.isLoaded,
                       notice.sender.object === store.persistence.container else { return }
                 store.handleCloudEvent(notice.event)
+                if store.persistence.cloudEnabled,
+                   notice.event.type == .import, notice.event.succeeded, notice.event.endDate != nil
+                {
+                    Task { await DiaryAutoExportRuntime.shared.invalidateRevokedDeliveries(in: store) }
+                    guard !store.ready else { return }
+                    // A stores-only launch still publishes a completed CloudKit
+                    // import to widgets, Watch and reminders through AppStore.
+                    Task { [weak self] in await self?.ensureReady() }
+                }
             }
             .store(in: &subscriptions)
         // The duplicate-start guard reads a background-loaded marker index;
@@ -110,6 +122,16 @@ final class CareActivityRuntime {
         coordinator.hasActivePartnerTimer(babyID: babyID, kind: kind)
             || PartnerPushDelivery.hasActivePartnerTimer(diaryID: babyID, kind: kind.rawValue)
             || store.hasPendingPartnerTimer(babyID: babyID, kind: kind)
+    }
+
+    /// Open the existing writer without building a UI history projection.
+    /// AppStore's full load and store switching use the same exclusion.
+    func ensureStoresOpen() async throws {
+        guard !store.persistence.isLoaded else { return }
+        try await store.photoGallery.withExclusiveAccess {
+            try Task.checkCancellation()
+            try await store.persistence.load()
+        }
     }
 
     func ensureReady(checkCloudAccount: Bool = true) async {
@@ -237,6 +259,16 @@ final class CareActivityRuntime {
                 token: token,
                 babyID: babyID
             )
+    }
+
+    func performShortcutMutation(_ mutation: () throws -> Void) async throws {
+        actionsInFlight += 1
+        defer { actionsInFlight -= 1 }
+        let result = Result { try mutation() }
+        await store.flushWidgetSnapshot()
+        await coordinator.flush()
+        await store.feedingReminders.flush()
+        try result.get()
     }
 
     func recordWidgetAction(_ action: WidgetCareAction, babyID: UUID, commandID: UUID) async throws {

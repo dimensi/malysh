@@ -1,5 +1,15 @@
 import XCTest
 
+@MainActor
+func returnToSettingsRoot(_ app: XCUIApplication, from title: String) {
+    // The native back button can be untitled; exclude the explicit close action.
+    let back = app.navigationBars[title].buttons
+        .matching(NSPredicate(format: "identifier != %@", "settings.done")).firstMatch
+    XCTAssertTrue(back.waitUntilHittable())
+    back.tap()
+    XCTAssertTrue(app.navigationBars["Настройки"].waitUntilExists())
+}
+
 extension XCUIElement {
     /// Polls the accessibility tree faster than XCTest's one-second expectation cadence.
     @discardableResult
@@ -20,6 +30,27 @@ extension XCUIElement {
     @discardableResult
     func waitUntilEnabled(timeout: TimeInterval = 5) -> Bool {
         waitUntil(timeout: timeout) { $0.exists && $0.isEnabled }
+    }
+
+    func waitUntilFilesSaveFinishes(in app: XCUIApplication, pickerSave: XCUIElement) -> Bool {
+        let replace = app.alerts.buttons.matching(
+            NSPredicate(format: "label IN %@", ["Replace", "Заменить"])
+        ).firstMatch
+        var replacementTaps = 0
+        var retryAfter = Date.distantPast
+
+        return waitUntil(timeout: 20) { action in
+            if replace.exists {
+                if replacementTaps < 2, Date() >= retryAfter, replace.isHittable {
+                    replace.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+                    replacementTaps += 1
+                    retryAfter = Date().addingTimeInterval(2)
+                }
+                return false
+            }
+
+            return !pickerSave.exists && action.exists && action.isHittable
+        }
     }
 
     private func waitUntil(timeout: TimeInterval, condition: (XCUIElement) -> Bool) -> Bool {

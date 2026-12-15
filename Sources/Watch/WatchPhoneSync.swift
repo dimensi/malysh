@@ -291,7 +291,7 @@ final class WatchPhoneSync {
         return sharedAccess(record.objectID, persistence)
     }
 
-    private static func checkSharedAccess(_ objectID: NSManagedObjectID, persistence: Persistence) -> DiaryAccess {
+    static func checkSharedAccess(_ objectID: NSManagedObjectID, persistence: Persistence) -> DiaryAccess {
         // The cached shared SQLite can also be open without CloudKit mirroring.
         guard persistence.cloudEnabled else {
             return persistence.cloudStartupError == nil ? .unavailable : .resolving

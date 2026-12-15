@@ -614,6 +614,12 @@ final class WatchSyncTests: XCTestCase {
         let shared = try await insertCachedSharedDiary(in: store)
         XCTAssertTrue(store.visibleBabies.contains { $0.id == shared.id })
 
+        // SI: UI selection does not authorize shortcuts to use a cached shared diary with iCloud off.
+        try store.selectAndReload(shared.id)
+        XCTAssertFalse(store.canUseCareShortcuts(for: shared.id, generation: persistence.generation, writing: true))
+        XCTAssertFalse(store.canUseCareShortcuts(for: shared.id, generation: persistence.generation, writing: false))
+        try store.selectAndReload(privateID)
+
         let sync = WatchPhoneSync(store: store, directory: directory.appending(path: "receipts"))
         let pendingShared = WatchOperation(babyID: shared.id, action: .diaper(.mixed))
         let receipt = try sync.receive(pendingShared)

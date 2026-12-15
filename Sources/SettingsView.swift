@@ -6,96 +6,244 @@ import UniformTypeIdentifiers
 @MainActor
 struct SettingsView: View {
     @Bindable var store: AppStore
+    @Environment(\.dismiss) private var dismissSettings
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.scenePhase) private var scenePhase
     private var cloudEnabled: Bool {
         store.cloudRequested
     }
 
     var inviteOnOpen = false
+    private let pro = MalyshPro.shared
+    @State private var showsSettingsUpgrade = false
+    @State private var showsShortcutUpgrade = false
     @State private var invitedOnOpen = false
+    @State private var path: [Destination] = []
     @State private var confirmsCleanup = false
     @State private var redundantEventCount = 0
     @State private var cleanupError: String?
+    @State private var archiveTarget: ArchiveTarget?
     @State private var exportDocument: DiaryExportDocument?
     @State private var preparingExport = false
     @State private var presentsExport = false
     @State private var exportError: String?
+    @State private var presentsImport = false
+    @State private var importURL: URL?
+    @State private var importTarget: ImportTarget?
+    @State private var importPreview: ImportPreview?
+    @State private var replacementPreview: ImportPreview?
+    @State private var importing = false
+    @State private var importError: String?
+    @State private var importedDiaryID: UUID?
+
+    private var importInProgress: Bool {
+        presentsImport || importURL != nil || importPreview != nil || replacementPreview != nil || importing
+    }
+
+    private var archiveInProgress: Bool {
+        preparingExport || presentsExport || importInProgress
+    }
+
+    private struct ArchiveTarget: Equatable {
+        let id: UUID
+        let generation: UUID
+        let accessRevision: UUID
+    }
+
+    private enum Destination: Hashable {
+        case family
+        case cloud
+    }
+
+    private struct ImportTarget {
+        let archive: ArchiveTarget
+        let name: String
+    }
+
+    private struct ImportPreview {
+        let snapshot: DiarySnapshot
+        let target: ImportTarget?
+    }
+
+    private var canContinueArchive: Bool {
+        guard let target = archiveTarget else { return false }
+        return store.selectedID == target.id && target.accessRevision == store.autoExportAccessRevision
+            && store.canExportDiary(target.id, generation: target.generation)
+    }
 
     var body: some View {
-        NavigationStack {
+        let target = archiveTarget
+        NavigationStack(path: $path) {
             Form {
-                Section("Дневники") {
-                    if store.visibleBabies.count > 1 {
-                        Picker(
-                            "Дневник",
-                            selection: Binding(get: { store.selectedID }, set: {
-                                if let id = $0 {
-                                    store.select(id)
-                                }
-                            })
-                        ) {
-                            ForEach(store.visibleBabies) { baby in Text(baby.name).tag(Optional(baby.id)) }
-                        }
-                        .accessibilityIdentifier("diary-picker")
-                    }
-                    NavigationLink("Управление дневниками") {
+                Section("Дневник и семья") {
+                    NavigationLink {
                         DiaryManagementView(store: store)
+                            .toolbar { closeSettingsButton }
+                    } label: {
+                        HStack(spacing: AppDesign.Spacing.row) {
+                            ChildPhotoAvatar(store: store)
+                                .accessibilityHidden(true)
+                            VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
+                                if let baby = store.baby {
+                                    Text(store.diaryExportDisplayName(for: baby.id))
+                                    Text(store.isSharedDiary || store.cachedSettingsFamilyMembers != nil
+                                        ? "Общий дневник" : "Личный дневник")
+                                        .font(.subheadline)
+                                        .foregroundStyle(.secondary)
+                                } else {
+                                    Text("Дневники")
+                                }
+                            }
+                        }
+                        .accessibilityElement(children: .combine)
                     }
+                    .disabled(importInProgress)
                     .accessibilityIdentifier("diary.manage")
+                    NavigationLink(value: Destination.family) {
+                        settingsLabel("Семья и доступ", symbol: "person.2.fill", color: .indigo)
+                    }
+                    .accessibilityIdentifier("settings.family")
+                    NavigationLink(value: Destination.cloud) {
+                        settingsLabel(
+                            "iCloud",
+                            symbol: "icloud.fill",
+                            color: .blue,
+                            detail: cloudSummary
+                        )
+                    }
+                    .accessibilityIdentifier("settings.icloud")
+                }
+                Section("Кормление и уведомления") {
+                    NavigationLink {
+                        Form { FeedingReminderSettings(reminders: store.feedingReminders) }
+                            .navigationTitle("Кормление")
+                            .navigationBarTitleDisplayMode(.inline)
+                            .toolbar { closeSettingsButton }
+                    } label: {
+                        settingsLabel(
+                            "Интервал и напоминания",
+                            symbol: "bell.fill",
+                            color: .orange,
+                            detail: feedingSummary
+                        )
+                    }
+                    .accessibilityIdentifier("settings.feeding")
+                    if store.family != nil {
+                        NavigationLink {
+                            Form { PartnerEventSettings(notifier: store.partnerEventNotifier) }
+                                .navigationTitle("Уведомления партнёра")
+                                .navigationBarTitleDisplayMode(.inline)
+                                .toolbar { closeSettingsButton }
+                        } label: {
+                            settingsLabel(
+                                "Уведомления партнёра",
+                                symbol: "bell.badge.fill",
+                                color: .purple,
+                                detail: partnerSummary
+                            )
+                        }
+                        .accessibilityIdentifier("settings.partner")
+                        .task(id: scenePhase) {
+                            if scenePhase == .active {
+                                await store.partnerEventNotifier.refreshAuthorization()
+                            }
+                        }
+                    }
+                }
+                Section {
+                    SettingsProBanner(unlocked: pro.access.allowsAutomation, onUpgrade: {
+                        showsSettingsUpgrade = true
+                    })
+                    NavigationLink {
+                        shortcutGuide
+                            .toolbar { closeSettingsButton }
+                    } label: {
+                        settingsLabel("Команды Siri", symbol: "waveform", color: .purple, detail: "15 действий")
+                    }
+                    .accessibilityIdentifier("diary.shortcuts")
+                }
+                Section {
                     Button {
                         guard let diaryID = store.baby?.id else { return }
-                        exportDiary(id: diaryID)
+                        preparingExport = true
+                        archiveTarget = ArchiveTarget(
+                            id: diaryID, generation: store.persistence.generation,
+                            accessRevision: store.autoExportAccessRevision
+                        )
                     } label: {
                         HStack {
-                            Label("Экспортировать дневник", systemImage: "square.and.arrow.up")
+                            settingsLabel("Экспорт", symbol: "square.and.arrow.up", color: .blue)
                             Spacer()
                             if preparingExport {
                                 ProgressView()
                             }
                         }
                     }
-                    .disabled(store.baby == nil || preparingExport || presentsExport || store.cloudSwitchInProgress)
+                    .tint(.primary)
+                    .disabled(store.baby == nil || archiveInProgress
+                        || store.cloudSwitchInProgress || store.diaryRemovalInProgress)
                     .accessibilityIdentifier("diary.export")
-                }
-                familySection
-                if store.family != nil {
-                    PartnerEventSettings(notifier: store.partnerEventNotifier)
-                }
-                FeedingReminderSettings(reminders: store.feedingReminders)
-                Section {
-                    Toggle("Копировать фото других участников в «Фото»", isOn: Binding(
-                        get: { store.photoGallery.autoSaveReceived },
-                        set: { enabled in Task { await store.photoGallery.setAutoSaveReceived(enabled) } }
-                    ))
-                    .accessibilityIdentifier("photo.autoSave")
-                } header: { Text("Фотографии") } footer: {
-                    Text("Снимки с камеры «Малыша» всегда сохраняются в «Фото».")
-                }
-                Section {
-                    if inviteOnOpen, !store.persistence.cloudEnabled {
-                        Text("Чтобы вести дневник вместе, включите iCloud.")
-                    }
-                    Toggle("Синхронизация через iCloud", isOn: Binding(
-                        get: { cloudEnabled },
-                        set: { store.requestCloud($0) }
-                    ))
-                    .disabled(!store.canChangeCloudMode || preparingExport)
-                    .accessibilityIdentifier("cloud-toggle")
-                    if store.cloudSwitchInProgress {
-                        ProgressView(cloudEnabled ? "Подключаем iCloud" : "Отключаем iCloud")
-                    } else {
-                        Text(store.syncStatus).font(.subheadline).foregroundStyle(.secondary)
-                        if store.canRetryCloud {
-                            Button("Попробовать снова") {
-                                Task { await store.retryRestoration() }
+                    Button {
+                        importedDiaryID = nil
+                        importTarget = store.baby.map { baby in
+                            ImportTarget(
+                                archive: ArchiveTarget(
+                                    id: baby.id, generation: store.persistence.generation,
+                                    accessRevision: store.autoExportAccessRevision
+                                ),
+                                name: store.diaryExportDisplayName(for: baby.id)
+                            )
+                        }
+                        presentsImport = true
+                    } label: {
+                        HStack {
+                            settingsLabel("Импорт", symbol: "square.and.arrow.down", color: .teal)
+                            Spacer()
+                            if importURL != nil || importing {
+                                ProgressView()
                             }
-                            .disabled(!store.canChangeCloudMode || preparingExport)
-                            .accessibilityIdentifier("cloud.retry")
                         }
                     }
-                } header: { Text("iCloud") } footer: {
-                    Text("Дневник хранится на этом iPhone. iCloud синхронизирует его между устройствами.")
+                    .tint(.primary)
+                    .disabled(!store.canChangeCloudMode || archiveInProgress)
+                    .accessibilityIdentifier("diary.import")
+                    NavigationLink {
+                        if let diaryID = store.selectedID {
+                            DiaryAutoExportView(
+                                store: store,
+                                diaryID: diaryID,
+                                generation: store.persistence.generation
+                            )
+                            .toolbar { closeSettingsButton }
+                        }
+                    } label: {
+                        HStack {
+                            settingsLabel("Расширенный экспорт", symbol: "arrow.up.circle", color: .indigo)
+                            if !pro.access.allowsAutomation {
+                                Spacer(minLength: AppDesign.Spacing.related)
+                                Text("Про")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(AppDesign.Palette.accent)
+                                    .padding(.horizontal, AppDesign.Spacing.group)
+                                    .padding(.vertical, AppDesign.Spacing.related)
+                                    .background(AppDesign.Palette.accent.opacity(0.12), in: Capsule())
+                            }
+                        }
+                    }
+                    .disabled(store.selectedID == nil || archiveInProgress
+                        || store.cloudSwitchInProgress || store.diaryRemovalInProgress)
+                    .accessibilityIdentifier("diary.export.auto")
+                } header: {
+                    Text("Данные дневника")
+                } footer: {
+                    if let importedDiaryID, store.selectedID == importedDiaryID {
+                        Text("Дневник импортирован.")
+                    }
                 }
                 Section("О приложении") {
+                    if let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String {
+                        LabeledContent("Версия", value: version)
+                    }
                     if let supportURL = URL(string: "https://malysh.dimensi.dev/support"),
                        let privacyURL = URL(string: "https://malysh.dimensi.dev/privacy")
                     {
@@ -103,15 +251,29 @@ struct SettingsView: View {
                         Link("Политика конфиденциальности", destination: privacyURL)
                     }
                 }
+                #if DEBUG
+                    if Bundle.main.bundleIdentifier == "dev.dimensi.malysh.dev" {
+                        Section("Тестирование") {
+                            MalyshProDebugPicker()
+                        }
+                    }
+                #endif
             }
             .navigationTitle("Настройки")
+            .toolbar { closeSettingsButton }
+            .navigationDestination(for: Destination.self) { destination in
+                switch destination {
+                case .family: familySettings
+                case .cloud: cloudSettings
+                }
+            }
             .fileExporter(
                 isPresented: $presentsExport,
                 document: exportDocument,
                 contentTypes: [.json],
                 defaultFilename: "Дневник Малыша.json"
             ) { result in
-                exportDocument = nil
+                clearArchive()
                 if case let .failure(error) = result {
                     let underlyingError = error as NSError
                     if underlyingError.domain != NSCocoaErrorDomain || underlyingError.code != NSUserCancelledError {
@@ -119,7 +281,17 @@ struct SettingsView: View {
                     }
                 }
             } onCancellation: {
-                exportDocument = nil
+                clearArchive()
+            }
+            .task(id: target) {
+                if let target {
+                    await exportDiary(target)
+                }
+            }
+            .onChange(of: canContinueArchive) {
+                if !canContinueArchive {
+                    clearArchive()
+                }
             }
             .alert("Не удалось экспортировать дневник", isPresented: Binding(
                 get: { exportError != nil },
@@ -131,78 +303,547 @@ struct SettingsView: View {
             )) {
                 Button("Понятно", role: .cancel) { exportError = nil }
             } message: { Text(exportError ?? "") }
-            .task(id: store.cloudSharingReady) {
-                if inviteOnOpen, !invitedOnOpen, store.cloudSharingReady {
-                    invitedOnOpen = true
-                    await store.invite()
+            .fileImporter(isPresented: $presentsImport, allowedContentTypes: [.json]) { result in
+                switch result {
+                case let .success(url):
+                    importURL = url
+                case let .failure(error):
+                    let underlyingError = error as NSError
+                    if underlyingError.domain != NSCocoaErrorDomain || underlyingError.code != NSUserCancelledError {
+                        importError = "Не удалось выбрать файл архива."
+                    }
                 }
             }
-            .alert("Не удалось сохранить фотографии", isPresented: Binding(
-                get: { store.photoGallery.errorMessage != nil },
+            .task(id: importURL) {
+                if let importURL {
+                    await readImportPreview(from: importURL, target: importTarget)
+                }
+            }
+            .alert("Импорт дневника", isPresented: Binding(
+                get: { importPreview != nil },
                 set: {
                     if !$0 {
-                        store.photoGallery.errorMessage = nil
+                        importPreview = nil
                     }
                 }
-            )) {
-                Button("Понятно", role: .cancel) { store.photoGallery.errorMessage = nil }
-            } message: { Text(store.photoGallery.errorMessage ?? "") }
-            .alert("Удалить лишний «Малыш»?", isPresented: $confirmsCleanup) {
-                Button("Удалить лишний «Малыш»", role: .destructive) {
-                    Task {
-                        do {
-                            try await store.removeRedundantDiaries()
-                            cleanupError = nil
-                        } catch {
-                            cleanupError = "Не удалось удалить лишний профиль. Попробуйте снова."
-                        }
-                    }
+            ), presenting: importPreview) { preview in
+                Button("Добавить новый") {
+                    importDiary(preview.snapshot, replacing: nil)
                 }
-                .accessibilityIdentifier("family.cleanup.confirm")
+                .disabled(!store.canChangeCloudMode)
+                if let target = preview.target, canReplace(target) {
+                    Button("Заменить текущий") { replacementPreview = preview }
+                }
                 Button("Отмена", role: .cancel) {}
-                    .accessibilityIdentifier("family.cleanup.cancel")
-            } message: {
-                Text(
-                    "Записей для удаления: \(redundantEventCount). Семейный дневник останется. Восстановить удалённое не получится."
-                )
+            } message: { preview in
+                Text(importSummary(preview))
             }
-            .sheet(isPresented: Binding(
-                get: { store.pendingShare != nil },
+            .alert("Заменить «\(replacementPreview?.target?.name ?? "")»?", isPresented: Binding(
+                get: { replacementPreview != nil },
                 set: {
                     if !$0 {
-                        store.pendingShare = nil
+                        replacementPreview = nil
+                    }
+                }
+            ), presenting: replacementPreview) { preview in
+                if let target = preview.target {
+                    Button("Заменить", role: .destructive) {
+                        importDiary(preview.snapshot, replacing: target)
+                    }
+                    .disabled(!canReplace(target))
+                }
+                Button("Отмена", role: .cancel) {}
+            } message: { _ in
+                Text(replacementMessage)
+            }
+            .alert("Не удалось импортировать дневник", isPresented: Binding(
+                get: { importError != nil },
+                set: {
+                    if !$0 {
+                        importError = nil
                     }
                 }
             )) {
-                if let share = store.pendingShare {
-                    ShareSheet(
-                        share: share,
-                        container: CKContainer(identifier: Persistence.containerIdentifier),
-                        onStopSharing: { share in
-                            store.clearStoppedSharingFromSettings()
-                            store.revokePartnerRoster(share: share)
-                        }
-                    ) { error in
-                        store.errorMessage = CloudFailure.message(for: error)
+                Button("Понятно", role: .cancel) { importError = nil }
+            } message: { Text(importError ?? "") }
+            .onChange(of: store.selectedID) {
+                if store.selectedID != importedDiaryID {
+                    importedDiaryID = nil
+                }
+            }
+        }
+        .onAppear {
+            if inviteOnOpen, !store.cloudSharingReady, path.isEmpty {
+                path = [.cloud]
+            }
+        }
+        .fullScreenCover(isPresented: $showsSettingsUpgrade) {
+            NavigationStack { MalyshProPaywall(pro: pro, isPresentedModally: true) }
+        }
+        .onChange(of: pro.access.allowsAutomation) { _, allowsAutomation in
+            if allowsAutomation {
+                showsSettingsUpgrade = false
+            }
+        }
+        .task(id: store.cloudSharingReady) {
+            if inviteOnOpen, !invitedOnOpen, store.cloudSharingReady {
+                invitedOnOpen = true
+                await store.invite()
+            }
+        }
+        .alert("Не удалось сохранить фотографии", isPresented: Binding(
+            get: { store.photoGallery.errorMessage != nil },
+            set: {
+                if !$0 {
+                    store.photoGallery.errorMessage = nil
+                }
+            }
+        )) {
+            Button("Понятно", role: .cancel) { store.photoGallery.errorMessage = nil }
+        } message: { Text(store.photoGallery.errorMessage ?? "") }
+        .alert("Удалить лишний «Малыш»?", isPresented: $confirmsCleanup) {
+            Button("Удалить лишний «Малыш»", role: .destructive) {
+                Task {
+                    do {
+                        try await store.removeRedundantDiaries()
+                        cleanupError = nil
+                    } catch {
+                        cleanupError = "Не удалось удалить лишний профиль. Попробуйте снова."
                     }
+                }
+            }
+            .accessibilityIdentifier("family.cleanup.confirm")
+            Button("Отмена", role: .cancel) {}
+                .accessibilityIdentifier("family.cleanup.cancel")
+        } message: {
+            Text(
+                "Записей для удаления: \(redundantEventCount). Семейный дневник останется. Восстановить удалённое не получится."
+            )
+        }
+        .sheet(isPresented: Binding(
+            get: { store.pendingShare != nil },
+            set: {
+                if !$0 {
+                    store.pendingShare = nil
+                }
+            }
+        )) {
+            if let share = store.pendingShare {
+                ShareSheet(
+                    share: share,
+                    container: CKContainer(identifier: Persistence.containerIdentifier),
+                    onStopSharing: { share in
+                        store.clearStoppedSharingFromSettings()
+                        store.revokePartnerRoster(share: share)
+                    }
+                ) { error in
+                    store.errorMessage = CloudFailure.message(for: error)
                 }
             }
         }
     }
 
-    private func exportDiary(id: UUID) {
-        preparingExport = true
-        Task {
-            defer { preparingExport = false }
-            do {
-                exportDocument = try await store.photoGallery.withExclusiveAccess {
-                    try await store.persistence.exportDiary(id: id)
+    private var closeSettingsButton: some ToolbarContent {
+        ToolbarItem(placement: .confirmationAction) {
+            Button("Готово") { dismissSettings() }
+                .disabled(store.diaryRemovalInProgress)
+                .accessibilityIdentifier("settings.done")
+        }
+    }
+
+    private func settingsLabel(
+        _ title: LocalizedStringKey,
+        symbol: String,
+        color: Color,
+        detail: String? = nil
+    ) -> some View {
+        Label {
+            if let detail {
+                let value = Text(detail)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                let stacked = VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
+                    Text(title)
+                    value
                 }
-                presentsExport = true
-            } catch {
-                exportError = "Не удалось прочитать дневник. Проверьте, что он доступен, и попробуйте снова."
+                .fixedSize(horizontal: false, vertical: true)
+
+                if dynamicTypeSize.isAccessibilitySize {
+                    stacked
+                } else {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: AppDesign.Spacing.group) {
+                            Text(title).fixedSize(horizontal: true, vertical: false)
+                            Spacer(minLength: 0)
+                            value.fixedSize(horizontal: true, vertical: false)
+                        }
+                        stacked
+                    }
+                }
+            } else {
+                Text(title)
+            }
+        } icon: {
+            SettingsIcon(symbol: symbol, color: color)
+                .accessibilityHidden(true)
+        }
+    }
+
+    private var feedingSummary: String {
+        let reminders = store.feedingReminders
+        guard reminders.showsInterval || reminders.enabled else {
+            return "Интервал скрыт · Без напоминаний"
+        }
+
+        let interval = FeedingReminderService.intervalLabel(reminders.intervalMinutes)
+        let reminder = reminders.enabled ? "С напоминанием" : "Без напоминаний"
+        let summary = "\(interval) · \(reminder)"
+
+        return reminders.includesBreastfeeding ? summary : "\(summary) · Только бутылочки"
+    }
+
+    private var partnerSummary: String {
+        let notifier = store.partnerEventNotifier
+        if !notifier.enabled {
+            return "Выкл."
+        }
+        if notifier.authorization == .denied {
+            return "Запрещены в iOS"
+        }
+        if notifier.authorization == .notDetermined {
+            return "Нужно разрешение"
+        }
+        if notifier.kinds.isEmpty {
+            return "Нет выбранных событий"
+        }
+
+        return "Вкл."
+    }
+
+    private var cloudSummary: String {
+        if store.cloudSwitchInProgress {
+            return cloudEnabled ? "Подключаем" : "Отключаем"
+        }
+        if store.canRetryCloud || store.persistence.cloudStartupError != nil || store.readFailure != nil {
+            return "Требует внимания"
+        }
+        if !cloudEnabled {
+            return "Выкл."
+        }
+
+        return store.cloudSharingReady ? "Синхронизация включена" : "Подготовка синхронизации"
+    }
+
+    private var cloudSettings: some View {
+        Form {
+            Section {
+                if inviteOnOpen, !store.persistence.cloudEnabled {
+                    Text("Чтобы вести дневник вместе, включите iCloud.")
+                }
+                Toggle("Синхронизация через iCloud", isOn: Binding(
+                    get: { cloudEnabled },
+                    set: { store.requestCloud($0) }
+                ))
+                .disabled(!store.canChangeCloudMode || archiveInProgress)
+                .accessibilityIdentifier("cloud-toggle")
+                if store.cloudSwitchInProgress {
+                    ProgressView(cloudEnabled ? "Подключаем iCloud" : "Отключаем iCloud")
+                } else {
+                    Text(store.syncStatus).font(.subheadline).foregroundStyle(.secondary)
+                    if store.canRetryCloud {
+                        Button("Попробовать снова") {
+                            Task { await store.retryRestoration() }
+                        }
+                        .disabled(!store.canChangeCloudMode || archiveInProgress)
+                        .accessibilityIdentifier("cloud.retry")
+                    }
+                }
+            } footer: {
+                Text("Дневник хранится на этом iPhone. iCloud синхронизирует его между устройствами.")
             }
         }
+        .navigationTitle("iCloud")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar { closeSettingsButton }
+    }
+
+    private var familySettings: some View {
+        Form {
+            familySection
+            if !cloudEnabled {
+                Section {
+                    NavigationLink("Настроить iCloud", value: Destination.cloud)
+                } footer: {
+                    Text(
+                        "Чтобы пригласить второго родителя и вести общий дневник, включите синхронизацию через iCloud."
+                    )
+                }
+            }
+            Section {
+                Toggle("Копировать фото других участников в «Фото»", isOn: Binding(
+                    get: { store.photoGallery.autoSaveReceived },
+                    set: { enabled in Task { await store.photoGallery.setAutoSaveReceived(enabled) } }
+                ))
+                .accessibilityIdentifier("photo.autoSave")
+            } header: {
+                Text("Фотографии")
+            } footer: {
+                Text("Снимки с камеры «Малыша» всегда сохраняются в «Фото».")
+            }
+        }
+        .navigationTitle("Семья и доступ")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar { closeSettingsButton }
+    }
+
+    private var shortcutGuide: some View {
+        List {
+            Section {
+                let description: LocalizedStringKey = pro.access.allowsAutomation
+                    ? "Все действия ниже доступны вам."
+                    : "Все действия ниже входят в разовую покупку."
+
+                let message = VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
+                    Text("Малыш Про")
+                        .font(.title2.bold())
+                    Text(description)
+                        .font(AppDesign.Typography.detail)
+                        .foregroundStyle(.primary)
+                        .frame(idealWidth: 165, alignment: .leading)
+                    if !pro.access.allowsAutomation {
+                        Text("Открыть Малыш Про")
+                            .font(AppDesign.Typography.detail.weight(.semibold))
+                            .foregroundStyle(AppDesign.Palette.accent)
+                    }
+                }
+                .fixedSize(horizontal: false, vertical: true)
+
+                let illustration = Image("ProSchedule")
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: 120)
+                    .accessibilityHidden(true)
+
+                let banner = ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 0) {
+                        message
+                            .padding(.trailing, AppDesign.Spacing.group)
+                        Spacer(minLength: 0)
+                        illustration
+                    }
+                    VStack(alignment: .leading, spacing: AppDesign.Spacing.group) {
+                        message
+                            .padding(.trailing, AppDesign.Spacing.actionInset)
+                        illustration
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.leading, AppDesign.Spacing.actionInset)
+                .padding(.vertical, AppDesign.Spacing.row)
+                .contentShape(Rectangle())
+                .accessibilityElement(children: .combine)
+
+                Group {
+                    if pro.access.allowsAutomation {
+                        banner
+                    } else {
+                        Button {
+                            showsShortcutUpgrade = true
+                        } label: {
+                            banner
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityHint("Показывает условия покупки")
+                        .accessibilityIdentifier("diary.shortcuts.upgrade")
+                    }
+                }
+                .listRowInsets(EdgeInsets())
+                .listRowBackground(
+                    LinearGradient(
+                        colors: [AppDesign.Palette.accent.opacity(0.10), AppDesign.Palette.accent.opacity(0.23)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                    .background(AppDesign.Palette.cardBackground)
+                )
+            }
+            Section {
+                Text("В приложении «Команды» создайте команду, нажмите «Добавить действие» и найдите «Малыш».")
+                Text("Чтобы запустить сохранённую команду через Siri, произнесите её название.")
+                if let id = store.selectedID {
+                    LabeledContent("Выбранный дневник", value: store.diaryExportDisplayName(for: id))
+                }
+            } header: {
+                Text("Как найти действия")
+            }
+            Section("Открыть в «Малыше»") {
+                Label(String(localized: OpenFeedingIntent.title), systemImage: "fork.knife")
+                Label(String(localized: OpenDiaperIntent.title), systemImage: "drop")
+                Label(String(localized: OpenSleepIntent.title), systemImage: "moon")
+                Label(String(localized: OpenHistoryIntent.title), systemImage: "clock.arrow.circlepath")
+            }
+            Section("Записать уход") {
+                Label(String(localized: StartBreastIntent.title), systemImage: "play.circle")
+                Label(String(localized: SwitchBreastIntent.title), systemImage: "arrow.left.arrow.right")
+                Label(String(localized: FinishBreastIntent.title), systemImage: "stop.circle")
+                Label(String(localized: StartSleepIntent.title), systemImage: "moon.zzz")
+                Label(String(localized: FinishSleepIntent.title), systemImage: "sunrise")
+                Label(String(localized: WetDiaperIntent.title), systemImage: "drop.fill")
+                Label(String(localized: RecordBottleIntent.title), systemImage: "waterbottle.fill")
+            }
+            Section("Узнать из дневника") {
+                Label(String(localized: LastFeedingIntent.title), systemImage: "fork.knife")
+                Label(String(localized: SleepTodayIntent.title), systemImage: "moon.stars")
+                Label(String(localized: DiarySummaryIntent.title), systemImage: "chart.bar")
+            }
+            Section {
+                Label(String(localized: DiaryExportIntent.title), systemImage: "calendar.badge.arrow.up")
+            } header: {
+                Text("Отправить на сервер")
+            } footer: {
+                Text("""
+                Включите «Автоэкспорт» в «Расширенном экспорте». При настройке команды выберите дневник из списка \
+                и обязательно укажите период: например, «Вчера» или «Весь дневник» для полной выгрузки.
+                """)
+            }
+        }
+        .navigationTitle("Команды Siri")
+        .navigationBarTitleDisplayMode(.inline)
+        .fullScreenCover(isPresented: $showsShortcutUpgrade) {
+            NavigationStack { MalyshProPaywall(pro: pro, isPresentedModally: true) }
+        }
+        .onChange(of: pro.access.allowsAutomation) { _, allowsAutomation in
+            if allowsAutomation {
+                showsShortcutUpgrade = false
+            }
+        }
+    }
+
+    private func exportDiary(_ target: ArchiveTarget) async {
+        defer {
+            if archiveTarget == target {
+                preparingExport = false
+            }
+        }
+        do {
+            try checkArchiveAccess(target)
+            let document = try await store.photoGallery.withExclusiveAccess {
+                try checkArchiveAccess(target)
+                return try await store.persistence.exportDiary(id: target.id)
+            }
+            try checkArchiveAccess(target)
+            exportDocument = document
+            presentsExport = true
+        } catch {
+            guard (try? checkArchiveAccess(target)) != nil else { return }
+            clearArchive()
+            exportError = "Не удалось прочитать дневник. Проверьте, что он доступен, и попробуйте снова."
+        }
+    }
+
+    private func clearArchive() {
+        archiveTarget = nil
+        preparingExport = false
+        presentsExport = false
+        exportDocument = nil
+    }
+
+    private func readImportPreview(from url: URL, target: ImportTarget?) async {
+        let worker = Task.detached(priority: .userInitiated) {
+            try Task.checkCancellation()
+            let accessing = url.startAccessingSecurityScopedResource()
+            defer {
+                if accessing {
+                    url.stopAccessingSecurityScopedResource()
+                }
+            }
+            let data = try Data(contentsOf: url)
+            try Task.checkCancellation()
+            return try DiarySnapshot.importedCopy(from: data)
+        }
+        defer { importURL = nil }
+
+        do {
+            let snapshot = try await withTaskCancellationHandler {
+                try await worker.value
+            } onCancel: {
+                worker.cancel()
+            }
+            try Task.checkCancellation()
+            importPreview = ImportPreview(snapshot: snapshot, target: target)
+        } catch where Task.isCancelled {
+            return
+        } catch {
+            importError = (error as? LocalizedError)?.errorDescription
+                ?? "Не удалось прочитать файл. Выберите полный архив JSON."
+        }
+    }
+
+    private func importSummary(_ preview: ImportPreview) -> String {
+        let snapshot = preview.snapshot
+        var summary = "«\(snapshot.baby.name)»\nЗаписи: \(snapshot.events.count.formatted())"
+            + " · Замеры: \(snapshot.measurements.count.formatted())."
+        if snapshot.activeTimerKinds.contains(.sleep) {
+            summary += "\nТаймер сна продолжит отсчёт."
+        }
+        if snapshot.activeTimerKinds.contains(.breast) {
+            summary += "\nТаймер кормления продолжит отсчёт."
+        }
+        summary += "\nВ архиве нет фото."
+        if store.persistence.cloudEnabled {
+            summary += " Новый дневник синхронизируется через iCloud."
+        }
+        if let target = preview.target, canReplace(target) {
+            summary += "\nТекущий дневник: «\(target.name)»."
+        } else if store.selectedID == preview.target?.archive.id, store.isSharedDiary {
+            summary += "\nОбщий дневник нельзя заменить."
+        } else {
+            summary += "\nЗамена текущего дневника недоступна."
+        }
+
+        return summary
+    }
+
+    private var replacementMessage: String {
+        let message = "Профиль, записи и замеры будут заменены. Фото сохранятся. Автоэкспорт нужно настроить заново."
+        if store.persistence.cloudEnabled {
+            return message + " Изменения синхронизируются через iCloud."
+        }
+
+        return message
+    }
+
+    private func canReplace(_ target: ImportTarget) -> Bool {
+        store.canReplaceSelectedDiary && store.selectedID == target.archive.id
+            && store.persistence.generation == target.archive.generation
+            && store.autoExportAccessRevision == target.archive.accessRevision
+            && store.diaryExportDisplayName(for: target.archive.id) == target.name
+    }
+
+    private func importDiary(_ snapshot: DiarySnapshot, replacing target: ImportTarget?) {
+        importing = true
+        Task {
+            defer { importing = false }
+            do {
+                if let target, !canReplace(target) {
+                    importError = "Выбранный дневник изменился. Откройте архив снова."
+                    return
+                }
+                try await store.importDiary(snapshot, replacing: target?.archive.id)
+                if let id = store.selectedID, id == snapshot.baby.id || id == target?.archive.id {
+                    importedDiaryID = id
+                    AccessibilityNotification.Announcement("Архив импортирован.").post()
+                }
+            } catch {
+                importError = (error as? LocalizedError)?.errorDescription
+                    ?? "Не удалось импортировать архив. Попробуйте снова."
+            }
+        }
+    }
+
+    private func checkArchiveAccess(_ target: ArchiveTarget) throws {
+        try Task.checkCancellation()
+        guard archiveTarget == target, canContinueArchive else { throw CancellationError() }
     }
 
     @ViewBuilder
@@ -234,6 +875,7 @@ struct SettingsView: View {
                         if member.canEdit {
                             NavigationLink {
                                 FamilyProfileEditor(store: store, baby: baby, member: member)
+                                    .toolbar { closeSettingsButton }
                             } label: {
                                 familyMemberLabel(member)
                             }
@@ -292,6 +934,7 @@ struct SettingsView: View {
             Section {
                 NavigationLink {
                     FamilyProfileEditor(store: store, baby: baby, member: owner)
+                        .toolbar { closeSettingsButton }
                 } label: {
                     familyMemberLabel(owner)
                 }
@@ -339,7 +982,7 @@ private struct PartnerEventSettings: View {
 
     var body: some View {
         Section {
-            Toggle("События партнёра", isOn: Binding(
+            Toggle("Уведомлять о новых записях", isOn: Binding(
                 get: { notifier.enabled },
                 set: { enabled in
                     notifier.setEnabled(enabled)
@@ -348,37 +991,50 @@ private struct PartnerEventSettings: View {
                     }
                 }
             ))
-            if notifier.enabled {
+            if notifier.enabled, notifier.authorization == .denied {
+                Text("Уведомления запрещены в настройках iOS.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                Button("Открыть настройки уведомлений") {
+                    if let url = URL(string: UIApplication.openNotificationSettingsURLString) {
+                        openURL(url)
+                    }
+                }
+            } else if notifier.enabled, notifier.authorization == .notDetermined {
+                Text("Чтобы получать уведомления, разрешите их в iOS.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                Button("Разрешить уведомления") {
+                    Task { await notifier.requestAuthorizationIfNeeded() }
+                }
+            }
+        } footer: {
+            Text("Уведомления приходят о новых записях другого родителя в общем дневнике.")
+        }
+        .task(id: scenePhase) {
+            if scenePhase == .active {
+                await notifier.refreshAuthorization()
+            }
+        }
+        if notifier.enabled {
+            Section("Виды уведомлений") {
                 ForEach(EventKind.allCases, id: \.self) { kind in
                     Toggle(kind.label, isOn: Binding(
                         get: { notifier.kinds.contains(kind) },
                         set: { notifier.setKind(kind, enabled: $0) }
                     ))
                 }
-                Toggle("Показывать детали", isOn: Binding(
+            }
+            Section {
+                Toggle("Показывать подробности", isOn: Binding(
                     get: { notifier.showDetails },
                     set: { notifier.setShowDetails($0) }
                 ))
-                if notifier.authorization == .denied {
-                    Button("Открыть настройки уведомлений") {
-                        if let url = URL(string: UIApplication.openNotificationSettingsURLString) {
-                            openURL(url)
-                        }
-                    }
-                } else if notifier.authorization == .notDetermined {
-                    Button("Разрешить уведомления") {
-                        Task { await notifier.requestAuthorizationIfNeeded() }
-                    }
-                }
-            }
-        } footer: {
-            Text(notifier.authorization == .denied
-                ? "Уведомления запрещены в настройках iOS."
-                : "Виды событий и текст уведомлений настраиваются отдельно на каждом iPhone.")
-        }
-        .task(id: scenePhase) {
-            if scenePhase == .active {
-                await notifier.refreshAuthorization()
+                PartnerNotificationPreview(showDetails: notifier.showDetails, kinds: notifier.kinds)
+            } header: {
+                Text("Пример уведомления")
+            } footer: {
+                Text("iOS может скрывать текст уведомления на заблокированном экране.")
             }
         }
     }
@@ -664,6 +1320,24 @@ private struct DiaryManagementView: View {
 
     var body: some View {
         List {
+            if store.visibleBabies.count > 1 {
+                Section {
+                    Picker(
+                        "Дневник",
+                        selection: Binding(get: { store.selectedID }, set: {
+                            if let id = $0 {
+                                store.select(id)
+                            }
+                        })
+                    ) {
+                        ForEach(store.visibleBabies) { baby in
+                            Text(store.diaryExportDisplayName(for: baby.id)).tag(Optional(baby.id))
+                        }
+                    }
+                    .accessibilityIdentifier("diary-picker")
+                }
+                .disabled(store.diaryRemovalInProgress)
+            }
             Section {
                 ForEach(store.babies) { baby in
                     DiaryRemovalRow(baby: baby, invited: store.persistence.isInvitedDiary(id: baby.id)) {
@@ -671,6 +1345,7 @@ private struct DiaryManagementView: View {
                     }
                 }
             }
+            .disabled(!canRemove || store.diaryRemovalInProgress)
             Section {
                 Button("Начать заново", role: .destructive) { confirmsReset = true }
                     .accessibilityIdentifier("diary.reset")
@@ -693,9 +1368,9 @@ private struct DiaryManagementView: View {
                     Text("Чтобы сбросить дневники в iCloud, включите синхронизацию и дождитесь её готовности.")
                 }
             }
+            .disabled(!canRemove || store.diaryRemovalInProgress)
         }
         .listStyle(.insetGrouped)
-        .disabled(!canRemove || store.diaryRemovalInProgress)
         .overlay {
             if store.diaryRemovalInProgress {
                 ProgressView("Обновляем дневники…")

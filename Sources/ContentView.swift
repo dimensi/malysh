@@ -81,6 +81,7 @@ struct ContentView: View {
     }
 
     @Bindable var store: AppStore
+    private let pro = MalyshPro.shared
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var hasRevealedToday = !AppDesign.Motion.animationsEnabled
@@ -95,6 +96,7 @@ struct ContentView: View {
     @State private var showDiaper = false
     @State private var showWidgetSleep = false
     @State private var showSettings = false
+    @State private var showsShortcutPaywall = false
     @State private var inviteOnOpen = false
     @State private var todayObservationPath: [CareObservationRoute] = []
     @State private var childPath = NavigationPath()
@@ -115,6 +117,10 @@ struct ContentView: View {
     @State private var activityTargetTab = 0
     @State private var handledTodayActivityScrollRequest = 0
     @State private var visibleActiveIDs: Set<UUID> = []
+
+    private var hasCareDialog: Bool {
+        showFeed || showReminderFeed || showDiaper || showWidgetSleep || store.errorMessage != nil
+    }
 
     var body: some View {
         TabView(selection: $tab) {
@@ -137,7 +143,7 @@ struct ContentView: View {
                     editingMeasurement: $editingMeasurement,
                     photoAddPresentationBusy: $profilePhotoAddBusy,
                     albumPresentationBusy: $albumPresentationBusy,
-                    onAlbumDismiss: resumeWidgetRouteAfterSheet
+                    onAlbumDismiss: didDismissSheet
                 )
             }
             .tabItem {
@@ -154,7 +160,7 @@ struct ContentView: View {
                 familyConnectionStatus
             }
         }
-        .sheet(item: $editing, onDismiss: resumeWidgetRouteAfterSheet) { presentation in
+        .sheet(item: $editing, onDismiss: didDismissSheet) { presentation in
             let event = presentation.event
             if presentation.mode == .pendingDiaper {
                 let pending = store.isPendingPartnerEvent(event.id) ? store.selectedEvent(id: event.id) : nil
@@ -194,20 +200,40 @@ struct ContentView: View {
                     .id(event.id)
             }
         }
-        .sheet(item: $editingMeasurement, onDismiss: resumeWidgetRouteAfterSheet) { presentation in
+        .sheet(item: $editingMeasurement, onDismiss: didDismissSheet) { presentation in
             MeasurementEditor(store: store, measurement: presentation.measurement, isNew: presentation.isNew)
         }
         .sheet(isPresented: $showSettings, onDismiss: {
             inviteOnOpen = false
-            resumeWidgetRouteAfterSheet()
+            didDismissSheet()
         }) {
             SettingsView(store: store, inviteOnOpen: inviteOnOpen)
         }
-        .sheet(isPresented: $showPhotos, onDismiss: resumeWidgetRouteAfterSheet) {
+        .sheet(isPresented: $showPhotos, onDismiss: didDismissSheet) {
             NavigationStack {
                 PhotoGalleryView(store: store, isPresentedModally: true, isPresenting: .constant(false))
             }
             .presentationSizing(.page)
+        }
+        .fullScreenCover(isPresented: $showsShortcutPaywall, onDismiss: {
+            pro.showsShortcutPaywall = false
+            openPendingWidgetRoute()
+        }) {
+            NavigationStack { MalyshProPaywall(pro: pro, isPresentedModally: true) }
+        }
+        .onChange(of: pro.showsShortcutPaywall, initial: true) {
+            presentShortcutPaywallIfNeeded()
+        }
+        .onChange(of: pro.access.allowsAutomation) { _, allowsAutomation in
+            if allowsAutomation {
+                pro.showsShortcutPaywall = false
+                showsShortcutPaywall = false
+            }
+        }
+        .onChange(of: hasCareDialog) { _, isPresented in
+            if !isPresented {
+                presentShortcutPaywallIfNeeded()
+            }
         }
         .task(id: savedConfirmationTimeoutID) {
             guard savedConfirmationTimeoutID != nil else { return }
@@ -674,7 +700,7 @@ struct ContentView: View {
             PhotoAddButton(
                 store: store,
                 isPresenting: $photoPresentationBusy,
-                onDismiss: resumeWidgetRouteAfterSheet,
+                onDismiss: didDismissSheet,
                 handlesServiceErrors: true
             )
         }
@@ -1037,7 +1063,8 @@ struct ContentView: View {
     }
 
     private func openPendingWidgetRoute() {
-        guard store.ready, !widgetRouteAwaitsSheetDismissal, let route = pendingWidgetRoute else { return }
+        guard store.ready, !widgetRouteAwaitsSheetDismissal, !showsShortcutPaywall,
+              let route = pendingWidgetRoute else { return }
         guard route.destination == .activity || route.babyID == nil || route.babyID == store.baby?.id else {
             pendingWidgetRoute = nil
             return
@@ -1181,9 +1208,22 @@ struct ContentView: View {
         }
     }
 
-    private func resumeWidgetRouteAfterSheet() {
+    private func didDismissSheet() {
         widgetRouteAwaitsSheetDismissal = false
         openPendingWidgetRoute()
+        presentShortcutPaywallIfNeeded()
+    }
+
+    private func presentShortcutPaywallIfNeeded() {
+        guard pro.showsShortcutPaywall else { return }
+        if pro.access.allowsAutomation {
+            pro.showsShortcutPaywall = false
+            return
+        }
+        guard !hasCareDialog, editing == nil, editingMeasurement == nil, !showSettings, !showPhotos,
+              !photoPresentationBusy, !profilePhotoAddBusy, !albumPresentationBusy else { return }
+
+        showsShortcutPaywall = true
     }
 
     private func addManual(_ kind: EventKind, bottleType: BottleType = .formula, diaperType: DiaperType = .wet) {

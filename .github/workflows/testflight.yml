@@ -282,7 +282,11 @@ jobs:
               selection=(-only-testing:MalyshUITests/LiveActivityUITests)
               ;;
             profile-photos)
-              selection=(-only-testing:MalyshUITests/ProfileUITests -only-testing:MalyshUITests/PhotoGalleryUITests)
+              selection=(
+                -only-testing:MalyshUITests/ProfileUITests
+                -only-testing:MalyshUITests/PhotoGalleryUITests
+                -only-testing:MalyshUITests/DiaryExportUITests
+              )
               ;;
             widget-system)
               selection=(-only-testing:MalyshUITests/WidgetSystemUITests)
