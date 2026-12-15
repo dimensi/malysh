@@ -41,8 +41,8 @@
     },
     {
       "id": "02-partner",
-      "title": "Записи и таймеры\nдвух родителей",
-      "description": "Записи с именами и общие таймеры",
+      "title": "Кто покормил\nи когда?",
+      "description": "Общая история и таймеры на обоих iPhone",
       "layout": "pair",
       "tone": "blue",
       "screens": [
@@ -84,7 +84,7 @@
     {
       "id": "06-watch",
       "title": "Таймер кормления\nна запястье",
-      "description": "Видно, сколько прошло времени и с какой стороны кормите",
+      "description": "Сторона и время кормления на Apple Watch",
       "layout": "watch",
       "tone": "night",
       "screens": [
