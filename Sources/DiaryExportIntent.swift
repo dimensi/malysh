@@ -74,16 +74,16 @@ extension DiaryAutoExportError: CustomLocalizedStringResourceConvertible {
 }
 
 enum DiaryExportShortcutPeriod: String, AppEnum {
-    case today, yesterday, last3Days, last7Days, last30Days
     case all
+    case today, yesterday, last3Days, last7Days, last30Days
     case last1Hour, last2Hours, last3Hours, last4Hours, last5Hours, last6Hours
     case last8Hours, last10Hours, last12Hours, last24Hours
 
     static let typeDisplayRepresentation: TypeDisplayRepresentation = "Период выгрузки"
     static let caseDisplayRepresentations: [Self: DisplayRepresentation] = [
+        .all: "Весь дневник",
         .today: "Сегодня", .yesterday: "Вчера", .last3Days: "Последние 3 дня",
         .last7Days: "Последние 7 дней", .last30Days: "Последние 30 дней",
-        .all: "Весь дневник",
         .last1Hour: "Последний час", .last2Hours: "Последние 2 часа", .last3Hours: "Последние 3 часа",
         .last4Hours: "Последние 4 часа", .last5Hours: "Последние 5 часов", .last6Hours: "Последние 6 часов",
         .last8Hours: "Последние 8 часов", .last10Hours: "Последние 10 часов",
