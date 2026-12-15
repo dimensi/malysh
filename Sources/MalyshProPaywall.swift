@@ -37,6 +37,7 @@ struct MalyshProPaywall: View {
                 VStack(alignment: .leading, spacing: AppDesign.Spacing.row) {
                     Label("Отчёт за нужный период", systemImage: "calendar")
                     Label("Отправка на свой HTTPS-сервер через «Команды»", systemImage: "clock")
+                    Label("Действия ухода и сводки через Siri и «Команды»", systemImage: "waveform")
                 }
                 .font(AppDesign.Typography.itemTitle)
                 .multilineTextAlignment(.leading)

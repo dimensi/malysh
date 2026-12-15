@@ -34,6 +34,8 @@ final class MalyshPro {
     static let shared = MalyshPro(useDebugMode: true)
     nonisolated static let productID = "dev.dimensi.malysh.pro"
 
+    var showsShortcutPaywall = false
+
     var access: Access {
         #if DEBUG
             debugMode.access ?? storeKitAccess

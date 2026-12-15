@@ -11,6 +11,8 @@ struct SettingsView: View {
     }
 
     var inviteOnOpen = false
+    private let pro = MalyshPro.shared
+    @State private var showsShortcutUpgrade = false
     @State private var invitedOnOpen = false
     @State private var confirmsCleanup = false
     @State private var redundantEventCount = 0
@@ -150,6 +152,30 @@ struct SettingsView: View {
                         Text("Дневник импортирован.")
                     }
                 }
+                Section {
+                    if pro.access.allowsAutomation {
+                        NavigationLink {
+                            shortcutGuide
+                        } label: {
+                            Label("Команды Siri", systemImage: "waveform")
+                        }
+                        .accessibilityIdentifier("diary.shortcuts")
+                    } else {
+                        Button {
+                            showsShortcutUpgrade = true
+                        } label: {
+                            HStack {
+                                Label("Команды Siri", systemImage: "waveform")
+                                Spacer()
+                                Image(systemName: "lock")
+                                    .foregroundStyle(.secondary)
+                                    .accessibilityHidden(true)
+                            }
+                        }
+                        .accessibilityHint("Требуется «Малыш Про»")
+                        .accessibilityIdentifier("diary.shortcuts")
+                    }
+                }
                 familySection
                 if store.family != nil {
                     PartnerEventSettings(notifier: store.partnerEventNotifier)
@@ -206,6 +232,14 @@ struct SettingsView: View {
                 #endif
             }
             .navigationTitle("Настройки")
+            .fullScreenCover(isPresented: $showsShortcutUpgrade) {
+                NavigationStack { MalyshProPaywall(pro: pro, isPresentedModally: true) }
+            }
+            .onChange(of: pro.access.allowsAutomation) { _, allowsAutomation in
+                if allowsAutomation {
+                    showsShortcutUpgrade = false
+                }
+            }
             .fileExporter(
                 isPresented: $presentsExport,
                 document: exportDocument,
@@ -367,6 +401,35 @@ struct SettingsView: View {
                 }
             }
         }
+    }
+
+    private var shortcutGuide: some View {
+        List {
+            Section {
+                Text("В приложении «Команды» создайте команду, нажмите «Добавить действие» и найдите «Малыш».")
+                Text("Чтобы запустить сохранённую команду через Siri, произнесите её название.")
+                if let id = store.selectedID {
+                    LabeledContent("Выбранный дневник", value: store.diaryExportDisplayName(for: id))
+                }
+            } header: {
+                Text("Как найти действия")
+            } footer: {
+                Text("Для этих действий нужен «Малыш Про». Они используют дневник, выбранный в «Малыше».")
+            }
+            Section("Открыть в «Малыше»") {
+                Text("Кормление, подгузник, сон и история")
+            }
+            Section("Записать уход") {
+                Text("Начать кормление грудью с выбранной стороны, сменить сторону или завершить кормление")
+                Text("Начать или завершить сон")
+                Text("Записать мокрый подгузник или кормление из бутылочки с объёмом в мл")
+            }
+            Section("Узнать из дневника") {
+                Text("Последнее кормление, сон за сегодня и сводка за выбранный период")
+            }
+        }
+        .navigationTitle("Команды Siri")
+        .navigationBarTitleDisplayMode(.inline)
     }
 
     private func exportDiary(_ target: ArchiveTarget) async {

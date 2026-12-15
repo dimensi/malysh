@@ -261,6 +261,16 @@ final class CareActivityRuntime {
             )
     }
 
+    func performShortcutMutation(_ mutation: () throws -> Void) async throws {
+        actionsInFlight += 1
+        defer { actionsInFlight -= 1 }
+        let result = Result { try mutation() }
+        await store.flushWidgetSnapshot()
+        await coordinator.flush()
+        await store.feedingReminders.flush()
+        try result.get()
+    }
+
     func recordWidgetAction(_ action: WidgetCareAction, babyID: UUID, commandID: UUID) async throws {
         #if DEBUG
             WidgetCommandTiming.current?.mark("beforeLocalReady")

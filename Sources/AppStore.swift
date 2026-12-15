@@ -244,6 +244,23 @@ final class AppStore {
         return (try? persistence.replaceableDiaryObjectID(selectedID)) != nil
     }
 
+    func canUseCareShortcuts(for id: UUID, generation: UUID, writing: Bool = false) -> Bool {
+        guard canExportDiary(id, generation: generation), selectedID == id,
+              !revokedDiaryIDs.contains(id), replacingDiaryID != id,
+              let objectID = (try? persistence.babyObject(id: id))?.objectID,
+              let persistentStore = objectID.persistentStore
+        else { return false }
+        if persistentStore == persistence.privateStore {
+            return true
+        }
+        guard persistentStore == persistence.sharedStore else { return false }
+        switch WatchPhoneSync.checkSharedAccess(objectID, persistence: persistence) {
+        case .readWrite: return true
+        case .readOnly: return !writing
+        case .unavailable, .resolving: return false
+        }
+    }
+
     var canRetryCloud: Bool {
         cloudSwitchFailure != nil || (cloudRequested && restorationFailure != nil)
     }
