@@ -557,6 +557,22 @@
         1320,
         2868
       ]
+    },
+    "raw/watch/04-watch-today.png": {
+      "release": "28f0fc8",
+      "commit": "28f0fc810b73299699ff169a807ca3a0239336d0",
+      "device": "Apple Watch Ultra 4 49mm",
+      "runtime": "watchOS-27-2",
+      "scene": "04-watch-today",
+      "sha256": "4902a1c8ac0050c12fb78c0b0b64905246be69907f91ea73023b6e1dbf488ed1",
+      "exportedAt": "2026-12-15T20:20:08.634152+00:00",
+      "method": "native simulator screenshot",
+      "fixture": "capture/watch-fixture.py",
+      "syntheticData": true,
+      "dimensions": [
+        422,
+        514
+      ]
     }
   },
   "release": "28f0fc8",

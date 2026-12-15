@@ -24,7 +24,8 @@
     "liveActivities": "raw/16-live-activities-lock-screen.png",
     "partnerTimer": "raw/17-partner-timer.png",
     "siri": "raw/18-siri.png",
-    "familyAccess": "raw/07-family.png"
+    "familyAccess": "raw/07-family.png",
+    "watchToday": "raw/watch/04-watch-today.png"
   },
   "slides": [
     {
@@ -155,6 +156,14 @@
       "tone": "night",
       "screens": [
         "watchSleep"
+      ]
+    },
+    {
+      "id": "04-today",
+      "title": "День\nв цифрах",
+      "tone": "blue",
+      "screens": [
+        "watchToday"
       ]
     }
   ],
