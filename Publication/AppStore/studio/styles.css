@@ -134,20 +134,21 @@ p {
   background: linear-gradient(160deg, #fff4d8 8%, #e4dff8 47%, #373054 83%, #211b35);
 }
 
-.layout-widgets .art {
-  inset: 20% 12% 4%;
-  flex-direction: column;
-  gap: 2%;
+.kind-iphone.layout-widgets .art {
+  inset: 19% 11% 4%;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-content: center;
+  gap: calc(44 * var(--unit));
 }
 
-.widget-preview {
-  height: 49%;
-  width: auto;
-  align-self: flex-start;
+.kind-iphone .widget-preview {
+  width: 100%;
 }
 
-.widget-preview:last-child {
-  align-self: flex-end;
+.kind-iphone .widget-preview:first-child,
+.kind-iphone .widget-preview:last-child {
+  grid-column: 1 / -1;
 }
 
 .layout-single .art {
@@ -291,6 +292,22 @@ p {
 .kind-duo .art {
   top: 30%;
   bottom: 3%;
+}
+
+.kind-duo.layout-widgets .art {
+  inset: 28% 6% 5%;
+  flex-direction: row;
+  gap: 4%;
+}
+
+.kind-duo .widget-preview {
+  width: 48%;
+  height: auto;
+  align-self: flex-start;
+}
+
+.kind-duo .widget-preview:last-child {
+  align-self: flex-end;
 }
 
 .kind-duo .device-unit {
