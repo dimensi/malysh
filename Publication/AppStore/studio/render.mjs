@@ -166,7 +166,7 @@ async function renderOne(
       const copy = document.querySelector(".copy");
       const copyRect = copy?.getBoundingClientRect();
       const deviceRects = [
-        ...document.querySelectorAll(".device,.report-page"),
+        ...document.querySelectorAll(".device,.report-page,.widget-preview"),
       ].map((element) => element.getBoundingClientRect());
       return {
         font: document.fonts.check("700 40px Manrope", "Малыш"),
@@ -190,7 +190,7 @@ async function renderOne(
           ),
         ),
         clippedDevices: [
-          ...document.querySelectorAll(".device,.report-page,.device-label"),
+          ...document.querySelectorAll(".device,.report-page,.widget-preview,.device-label"),
         ].filter((element) => {
           const rect = element.getBoundingClientRect();
           return (

@@ -37,6 +37,10 @@ export function renderHTML(job, frames, font) {
         ),
       )
       .join("");
+  } else if (job.layout === "widgets") {
+    art = job.sources.map((source) =>
+      `<img class="widget-preview" src="/${escapeHTML(source)}" alt="">`,
+    ).join("");
   } else if (job.layout === "search") {
     art = `${device(job.sources[0])}${device(job.sources[1], "watch")}`;
   } else if (job.layout === "report") {

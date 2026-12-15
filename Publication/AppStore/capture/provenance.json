@@ -573,6 +573,26 @@
         422,
         514
       ]
+    },
+    "raw/widget-light.webp": {
+      "commit": "2bce461559eb086ffeb3702a49144bff84d017a7",
+      "scene": "widget-light",
+      "method": "Existing large widget preview from Website/screens/widget-light.webp",
+      "sha256": "cfdbab8996a608d11ebd57d9e5d4d378a5e807c1d5a8f78f15aa4243421e8c0c",
+      "dimensions": [
+        728,
+        1190
+      ]
+    },
+    "raw/widget-dark.webp": {
+      "commit": "2bce461559eb086ffeb3702a49144bff84d017a7",
+      "scene": "widget-dark",
+      "method": "Existing large widget preview from Website/screens/widget-dark.webp",
+      "sha256": "3ff3e59965e9179e4573534c9636f4d9a8ef8b18278ac8d57cf8196ecce0da9d",
+      "dimensions": [
+        728,
+        1190
+      ]
     }
   },
   "release": "28f0fc8",
