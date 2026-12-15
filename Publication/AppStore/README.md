@@ -2,7 +2,7 @@
 
 Генератор создаёт промо для App Store, прозрачные изображения устройств для сайта и рекламные обложки. Галерея показывает каждый готовый файл с размером и отдельной кнопкой скачивания.
 
-Текущий каталог содержит 48 изображений: 9 сюжетов iPhone в двух размерах, 3 Watch, 3 для внешнего и 3 для внутреннего экрана Duo, 16 для сайта, 2 рекламных формата App Store и 3 социальных обложки. Все шесть кадров Duo сняты на настоящих дисплеях симулятора; внутренний экран — 2853 × 2007.
+Текущий каталог содержит 54 изображения: 10 сюжетов iPhone в двух размерах, 3 Watch, 5 для внешнего и 5 для внутреннего экрана Duo, 16 для сайта, 2 рекламных формата App Store и 3 социальных обложки. Все десять кадров Duo сняты на настоящих дисплеях симулятора; внутренний экран — 2853 × 2007.
 
 [Сборка и публикация сайта](../../Documentation/Website.md)
 
@@ -29,7 +29,7 @@ npm --prefix Publication/AppStore run gallery
 npm --prefix Publication/AppStore run render
 
 # Один слайд в одном размере
-npm --prefix Publication/AppStore run render -- --device iphone-medium --slide 05-timers
+npm --prefix Publication/AppStore run render -- --device iphone-medium --slide 04-live-activities
 
 # Все изображения Apple Watch
 npm --prefix Publication/AppStore run render -- --device watch
@@ -42,7 +42,7 @@ npm --prefix Publication/AppStore run site-assets
 npm --prefix Publication/AppStore run validate
 ```
 
-Доступные значения `--device` — `iphone-medium`, `iphone-large`, `watch`, `duo-outer`, `duo-inner`, `site`, `creative`, `social`. `--slide` принимает идентификатор из каталога, например `02-care` или `01-diary` для часов. Без фильтров создаётся весь каталог. При выборочной пересборке сохраняются остальные изображения.
+Доступные значения `--device` — `iphone-medium`, `iphone-large`, `watch`, `duo-outer`, `duo-inner`, `site`, `creative`, `social`. `--slide` принимает идентификатор из каталога, например `03-today` или `01-diary` для часов. Без фильтров создаётся весь каталог. При выборочной пересборке сохраняются остальные изображения.
 
 ## Как изменить или добавить кадр
 
@@ -67,7 +67,7 @@ npm --prefix Publication/AppStore run validate
 
 ## Настоящие экраны приложения
 
-Основная база материалов — версия 1.13.0 с PDF-отчётом. Кадры iPhone Duo пересняты с версии 1.18.2 (commit `f2e5cb8`): пять пар outer/inner показывают дневник, историю с деталями, статистику с наблюдениями, профиль с замерами и фотоальбом. Пофайловое происхождение указано в `capture/provenance.json`. Съёмка использует отдельный симулятор и синтетические данные Ванечки, Лены и Миши. Инструкция и команды находятся в `capture/README.md`.
+Каталог iPhone и Watch для выпуска 1.25.2 использует текущие кадры дневника и часы с обновлённым интерфейсом. Нативный экран оплаты Про снимается отдельно в `.cache/private/19-pro-paywall.png`. Эта папка исключена из Git, а кадр не входит ни в один экспорт. Кадры iPhone Duo пересняты с версии 1.18.2 (commit `f2e5cb8`): пять пар outer/inner показывают дневник, историю с деталями, статистику с наблюдениями, профиль с замерами и фотоальбом. Пофайловое происхождение указано в `capture/provenance.json`. Съёмка использует отдельный симулятор и синтетические данные Ванечки, Лены и Миши. Инструкция и команды находятся в `capture/README.md`.
 
 Для рендера сохранённых кадров Xcode не нужен. Обновляйте снимки и базовую версию в каталоге вместе, чтобы в промо попадали реализованные функции актуальной сборки.
 
@@ -80,7 +80,7 @@ npm --prefix Publication/AppStore run validate
 ```sh
 bash Publication/AppStore/capture/capture-iphone.sh "$CAPTURE_UDID" \
   Publication/AppStore/raw MalyshUITests/StorefrontLiveActivityScenes/testNativeLockScreenStates
-npm --prefix Publication/AppStore run render -- --slide 05-timers
+npm --prefix Publication/AppStore run render -- --slide 04-live-activities
 npm --prefix Publication/AppStore run render -- --device site --slide live-activities
 ```
 

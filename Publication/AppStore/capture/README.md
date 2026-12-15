@@ -37,6 +37,10 @@ xcrun simctl shutdown "$CAPTURE_UDID"
 
 Третий и последующие аргументы задают XCTest selection. Например, `MalyshUITests/StorefrontScenes/testToday` переснимает только главный экран. Размеры симуляторов: iPhone 18 Pro Max — 1320 × 2868; iPhone 18 Pro — 1206 × 2622. Для нового ref нужен осознанный просмотр результатов: драйвер не меняет production UI при изменении accessibility identifiers.
 
+Для отдельной съёмки инструкций Siri и системного экрана покупки используйте
+`MalyshUITests/StorefrontScenes/testSiriAndPrivatePaywall`. Инструкции идут в `raw/18-siri.png`,
+а экран покупки сохраняется в игнорируемом `.cache/private/19-pro-paywall.png` без публикации в каталоге.
+
 ## Apple Watch
 
 После удаления своего предыдущего симулятора создайте `com.apple.CoreSimulator.SimDeviceType.Apple-Watch-Ultra-4-49mm` в `com.apple.CoreSimulator.SimRuntime.watchOS-27-2` с именем `Malysh – App Store Launch Watch…`. Скрипт проверяет имя и путь App Group перед записью фикстуры.
