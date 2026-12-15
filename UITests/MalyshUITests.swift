@@ -706,7 +706,7 @@ final class MalyshUITests: XCTestCase {
     }
 
     private func verifyTodayReminder(in app: XCUIApplication) {
-        returnToSettingsRoot(app, from: "Напоминания")
+        returnToSettingsRoot(app, from: "Кормление")
         dismissSettings(app)
         openTab(app, "История")
         let bottle = button(app, prefix: "event.")

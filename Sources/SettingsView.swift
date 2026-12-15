@@ -113,20 +113,18 @@ struct SettingsView: View {
                     }
                     .accessibilityIdentifier("settings.icloud")
                 }
-                Section("Уведомления и фотографии") {
+                Section("Кормление и уведомления") {
                     NavigationLink {
                         Form { FeedingReminderSettings(reminders: store.feedingReminders) }
-                            .navigationTitle("Напоминания")
+                            .navigationTitle("Кормление")
                             .navigationBarTitleDisplayMode(.inline)
                             .toolbar { closeSettingsButton }
                     } label: {
                         settingsLabel(
-                            "Напоминания о кормлении",
+                            "Интервал и напоминания",
                             symbol: "bell.fill",
                             color: .orange,
-                            detail: store.feedingReminders.enabled
-                                ? FeedingReminderService.intervalLabel(store.feedingReminders.intervalMinutes)
-                                : "Выкл."
+                            detail: feedingSummary
                         )
                     }
                     .accessibilityIdentifier("settings.feeding")
@@ -151,12 +149,6 @@ struct SettingsView: View {
                             }
                         }
                     }
-                    NavigationLink {
-                        photoSettings
-                    } label: {
-                        settingsLabel("Фотографии", symbol: "photo.fill", color: .pink)
-                    }
-                    .accessibilityIdentifier("settings.photos")
                 }
                 Section {
                     SettingsProBanner(unlocked: pro.access.allowsAutomation, onUpgrade: {
@@ -493,6 +485,19 @@ struct SettingsView: View {
         }
     }
 
+    private var feedingSummary: String {
+        let reminders = store.feedingReminders
+        guard reminders.showsInterval || reminders.enabled else {
+            return "Интервал скрыт · Без напоминаний"
+        }
+
+        let interval = FeedingReminderService.intervalLabel(reminders.intervalMinutes)
+        let reminder = reminders.enabled ? "С напоминанием" : "Без напоминаний"
+        let summary = "\(interval) · \(reminder)"
+
+        return reminders.includesBreastfeeding ? summary : "\(summary) · Только бутылочки"
+    }
+
     private var partnerSummary: String {
         let notifier = store.partnerEventNotifier
         if !notifier.enabled {
@@ -570,25 +575,19 @@ struct SettingsView: View {
                     )
                 }
             }
-        }
-        .navigationTitle("Семья и доступ")
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar { closeSettingsButton }
-    }
-
-    private var photoSettings: some View {
-        Form {
             Section {
                 Toggle("Копировать фото других участников в «Фото»", isOn: Binding(
                     get: { store.photoGallery.autoSaveReceived },
                     set: { enabled in Task { await store.photoGallery.setAutoSaveReceived(enabled) } }
                 ))
                 .accessibilityIdentifier("photo.autoSave")
+            } header: {
+                Text("Фотографии")
             } footer: {
                 Text("Снимки с камеры «Малыша» всегда сохраняются в «Фото».")
             }
         }
-        .navigationTitle("Фотографии")
+        .navigationTitle("Семья и доступ")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { closeSettingsButton }
     }
@@ -1017,8 +1016,11 @@ private struct PartnerEventSettings: View {
                     get: { notifier.showDetails },
                     set: { notifier.setShowDetails($0) }
                 ))
+                PartnerNotificationPreview(showDetails: notifier.showDetails, kinds: notifier.kinds)
+            } header: {
+                Text("Пример уведомления")
             } footer: {
-                Text("Виды событий и текст уведомлений настраиваются отдельно на каждом iPhone.")
+                Text("iOS может скрывать текст уведомления на заблокированном экране.")
             }
         }
     }
