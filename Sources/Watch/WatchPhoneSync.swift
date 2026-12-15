@@ -243,7 +243,7 @@ final class WatchPhoneSync {
             // The rejected receipt still carries fresh full events for the Watch snapshot.
             return try store.persistence.events(babyID: operation.babyID)
         }
-        try store.save(event, transactionAuthor: author)
+        try store.save(event, transactionAuthor: author, chosenAt: operation.date)
         return nil
     }
 

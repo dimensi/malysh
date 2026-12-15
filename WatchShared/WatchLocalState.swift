@@ -109,11 +109,8 @@ struct WatchLocalState: Codable, Equatable, Sendable {
         rejectionSource = nil
     }
 
-    /// The fresher choice wins: an offline Watch save survives an older phone snapshot.
-    mutating func rememberBottleVolume(_ volume: LastBottleVolume) {
-        if volume.updatedAt > (lastBottleVolume?.updatedAt ?? .distantPast) {
-            lastBottleVolume = volume
-        }
+    mutating func rememberBottleVolume(_ volumeML: Int, now: Date = Date()) {
+        lastBottleVolume = .local(volumeML: volumeML, now: now, replacing: lastBottleVolume)
     }
 
     mutating func receive(_ snapshot: WatchSnapshot) {
@@ -137,7 +134,7 @@ struct WatchLocalState: Codable, Equatable, Sendable {
             }
         }
         if let volume = snapshot.lastBottleVolume {
-            rememberBottleVolume(volume)
+            lastBottleVolume = .newest(volume, lastBottleVolume)
         }
         self.snapshot = snapshot
     }

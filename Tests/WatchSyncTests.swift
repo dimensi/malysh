@@ -421,7 +421,7 @@ final class WatchSyncTests: XCTestCase {
         // wins: an offline Watch save survives older phone snapshots and adopts a newer one.
         XCTAssertEqual(bottleOnly.lastBottleVolume?.volumeML, 80)
         var offlineChoice = WatchLocalState()
-        offlineChoice.rememberBottleVolume(.init(volumeML: 150, updatedAt: Date().addingTimeInterval(600)))
+        offlineChoice.rememberBottleVolume(150, now: Date().addingTimeInterval(600))
         offlineChoice.receive(snapshot)
         offlineChoice.receive(bottleOnlySnapshot)
         XCTAssertEqual(offlineChoice.lastBottleVolume?.volumeML, 150)
@@ -440,6 +440,31 @@ final class WatchSyncTests: XCTestCase {
         XCTAssertNil(try WatchLocalState.read(from: stateURL).lastBottleVolume)
         try offlineChoice.write(to: stateURL)
         XCTAssertEqual(try WatchLocalState.read(from: stateURL).lastBottleVolume?.volumeML, 110)
+
+        // AW: a Watch save is remembered by the time it was made on the Watch, so a delayed
+        // delivery cannot replace a newer iPhone choice; the diary event is still saved.
+        let newerChoice = CareEvent(babyID: baby.id, kind: .bottle, start: Date(), end: Date(), volumeML: 120)
+        try store.save(newerChoice)
+        XCTAssertEqual(store.lastBottleVolumeML, 120)
+        let delayed = WatchOperation(babyID: baby.id, date: Date().addingTimeInterval(-600),
+                                     action: .bottle(.formula, 60))
+        let delayedReceipt = try sync.receive(delayed)
+        XCTAssertNil(delayedReceipt.rejection)
+        XCTAssertTrue(store.events.contains { $0.id == delayed.id })
+        XCTAssertEqual(store.lastBottleVolumeML, 120)
+        XCTAssertEqual(delayedReceipt.snapshot.lastBottleVolume?.volumeML, 120)
+
+        // The Watch that made the older offline choice adopts the newer iPhone choice, and a
+        // local save stays the latest even when its clock moved behind the received value.
+        var delayedWatch = WatchLocalState()
+        delayedWatch.rememberBottleVolume(60, now: delayed.date)
+        XCTAssertEqual(delayedWatch.lastBottleVolume?.volumeML, 60)
+        delayedWatch.receive(delayedReceipt.snapshot)
+        XCTAssertEqual(delayedWatch.lastBottleVolume?.volumeML, 120)
+        delayedWatch.rememberBottleVolume(90, now: delayed.date)
+        XCTAssertEqual(delayedWatch.lastBottleVolume?.volumeML, 90)
+        XCTAssertEqual(delayedWatch.lastBottleVolume?.updatedAt,
+                       delayedReceipt.snapshot.lastBottleVolume?.updatedAt.addingTimeInterval(1))
     }
 
     // PR: a partner timer known only from a card or alert marker rejects the same-kind start.

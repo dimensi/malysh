@@ -282,6 +282,20 @@ struct LastBottleVolume: Codable, Equatable, Sendable {
     let updatedAt: Date
 }
 
+extension LastBottleVolume {
+    /// A save on this device is the latest choice, even after a clock correction moved
+    /// the clock behind a value received from the other device.
+    static func local(volumeML: Int, now: Date = Date(), replacing current: LastBottleVolume?) -> LastBottleVolume {
+        LastBottleVolume(volumeML: volumeML,
+                         updatedAt: max(now, (current?.updatedAt ?? .distantPast).addingTimeInterval(1)))
+    }
+
+    /// The fresher choice wins: an offline Watch save survives an older phone snapshot.
+    static func newest(_ candidate: LastBottleVolume, _ current: LastBottleVolume?) -> LastBottleVolume? {
+        candidate.updatedAt > (current?.updatedAt ?? .distantPast) ? candidate : current
+    }
+}
+
 struct WatchSnapshot: Codable, Equatable, Sendable {
     static let freshnessInterval: TimeInterval = 6 * 60 * 60
 

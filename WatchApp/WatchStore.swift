@@ -108,17 +108,14 @@ final class WatchStore: NSObject, WCSessionDelegate {
             actionRejection = .invalidOperation
             return false
         }
+        if case let .bottle(_, volumeML) = action {
+            // The queued event and its remembered volume land in one durable write.
+            updated.rememberBottleVolume(volumeML)
+        }
         guard persist(updated) else { return false }
         actionRejection = nil
         pump()
         return true
-    }
-
-    func rememberBottleVolume(_ volumeML: Int) {
-        guard loadState() else { return }
-        var updated = state
-        updated.rememberBottleVolume(.init(volumeML: volumeML, updatedAt: Date()))
-        persist(updated)
     }
 
     func refresh() {
