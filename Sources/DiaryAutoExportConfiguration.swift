@@ -1,6 +1,12 @@
 import Foundation
 import Security
 
+enum DiaryHTTPMethod: String, CaseIterable, Codable, Sendable {
+    case post = "POST"
+    case put = "PUT"
+    case patch = "PATCH"
+}
+
 struct DiaryAutoExportBinding: Codable, Hashable, Sendable {
     let diaryID: UUID
     let scope: String
@@ -18,6 +24,8 @@ struct DiaryAutoExportProfile: Equatable, Sendable {
     let revision: UUID
     let url: URL
     let period: DiaryExportPeriod
+    let method: DiaryHTTPMethod
+    let headerNames: [String]
     let isEnabled: Bool
     let hasToken: Bool
     let hasSuccessfulTest: Bool
@@ -46,7 +54,8 @@ struct DiaryAutoExportAttempt: Codable, Identifiable, Sendable {
 
 enum DiaryAutoExportError: String, Error, Codable, LocalizedError, Sendable, Equatable {
     case notEntitled, diaryUnavailable, protectedDataUnavailable, cancelled
-    case invalidURL, invalidToken, invalidPeriod, profileChanged, notEnabled, testRequired, alreadySending
+    case invalidURL, invalidToken, invalidHeaders, invalidPeriod, profileChanged, notEnabled, testRequired,
+         alreadySending
     case retryUnavailable, storageUnavailable, network, offline, tls, timedOut, redirect, http
     case badRequest, unauthorized, receiverNotFound, payloadTooLarge, rateLimited, serverError
 
@@ -58,6 +67,7 @@ enum DiaryAutoExportError: String, Error, Codable, LocalizedError, Sendable, Equ
         case .cancelled: "Отправка отменена."
         case .invalidURL: "Укажите адрес HTTPS без логина, пароля и фрагмента."
         case .invalidToken: "Проверьте токен получателя."
+        case .invalidHeaders: "Проверьте заголовки запроса и настройки авторизации."
         case .invalidPeriod: "Выберите готовый период выгрузки."
         case .profileChanged: "Профиль выгрузки изменился или удалён."
         case .notEnabled: "Подтвердите отправку данных дневника получателю."
@@ -88,20 +98,50 @@ struct DiaryAutoExportConfiguration: Codable {
     let url: URL
     let period: DiaryExportPeriod
     let token: String?
+    let method: DiaryHTTPMethod
+    let headers: [String: String]
     var isEnabled: Bool
     var hasSuccessfulTest: Bool
     var history: [DiaryAutoExportAttempt]
 
     var profile: DiaryAutoExportProfile {
         DiaryAutoExportProfile(
-            id: id, revision: revision, url: url, period: period, isEnabled: isEnabled,
+            id: id, revision: revision, url: url, period: period, method: method,
+            headerNames: headers.keys.sorted(), isEnabled: isEnabled,
             hasToken: token != nil, hasSuccessfulTest: hasSuccessfulTest
         )
     }
 }
 
+extension DiaryAutoExportConfiguration {
+    init(from decoder: any Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        binding = try values.decode(DiaryAutoExportBinding.self, forKey: .binding)
+        id = try values.decode(UUID.self, forKey: .id)
+        revision = try values.decode(UUID.self, forKey: .revision)
+        url = try values.decode(URL.self, forKey: .url)
+        period = try values.decode(DiaryExportPeriod.self, forKey: .period)
+        token = try values.decodeIfPresent(String.self, forKey: .token)
+        method = try values.decodeIfPresent(DiaryHTTPMethod.self, forKey: .method) ?? .post
+        headers = try values.decodeIfPresent([String: String].self, forKey: .headers) ?? [:]
+        isEnabled = try values.decode(Bool.self, forKey: .isEnabled)
+        hasSuccessfulTest = try values.decode(Bool.self, forKey: .hasSuccessfulTest)
+        history = try values.decode([DiaryAutoExportAttempt].self, forKey: .history)
+    }
+}
+
 struct DiaryAutoExportKeychain: Sendable {
     let service: String
+
+    func contains(diaryID: UUID) throws -> Bool {
+        let status = SecItemCopyMatching(item(for: diaryID) as CFDictionary, nil)
+        if status == errSecItemNotFound {
+            return false
+        }
+        try check(status)
+
+        return true
+    }
 
     func configuration(for diaryID: UUID) throws -> DiaryAutoExportConfiguration? {
         var query = item(for: diaryID)

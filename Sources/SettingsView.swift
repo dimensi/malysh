@@ -86,32 +86,6 @@ struct SettingsView: View {
                     .disabled(importInProgress)
                     .accessibilityIdentifier("diary.manage")
                 }
-                Section("Экспорт дневника") {
-                    if let diaryID = store.selectedID {
-                        NavigationLink {
-                            DiaryPeriodExportView(
-                                store: store,
-                                diaryID: diaryID,
-                                generation: store.persistence.generation
-                            )
-                        } label: {
-                            Label("Экспорт за период", systemImage: "calendar")
-                        }
-                        .disabled(archiveInProgress || store.cloudSwitchInProgress || store.diaryRemovalInProgress)
-                        .accessibilityIdentifier("diary.export.periods")
-                        NavigationLink {
-                            DiaryAutoExportView(
-                                store: store,
-                                diaryID: diaryID,
-                                generation: store.persistence.generation
-                            )
-                        } label: {
-                            Label("Автоэкспорт · Про", systemImage: "arrow.up.circle")
-                        }
-                        .disabled(archiveInProgress || store.cloudSwitchInProgress || store.diaryRemovalInProgress)
-                        .accessibilityIdentifier("diary.export.auto")
-                    }
-                }
                 Section {
                     Button {
                         guard let diaryID = store.baby?.id else { return }
@@ -122,7 +96,7 @@ struct SettingsView: View {
                         )
                     } label: {
                         HStack {
-                            Label("Полный архив JSON", systemImage: "square.and.arrow.up")
+                            Label("Экспорт", systemImage: "square.and.arrow.up")
                             Spacer()
                             if preparingExport {
                                 ProgressView()
@@ -146,7 +120,7 @@ struct SettingsView: View {
                         presentsImport = true
                     } label: {
                         HStack {
-                            Label("Импортировать архив", systemImage: "square.and.arrow.down")
+                            Label("Импорт", systemImage: "square.and.arrow.down")
                             Spacer()
                             if importURL != nil || importing {
                                 ProgressView()
@@ -155,15 +129,26 @@ struct SettingsView: View {
                     }
                     .disabled(!store.canChangeCloudMode || archiveInProgress)
                     .accessibilityIdentifier("diary.import")
-                    if let importedDiaryID, store.selectedID == importedDiaryID {
-                        Text("Архив импортирован.")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
+                    NavigationLink {
+                        if let diaryID = store.selectedID {
+                            DiaryAutoExportView(
+                                store: store,
+                                diaryID: diaryID,
+                                generation: store.persistence.generation
+                            )
+                        }
+                    } label: {
+                        Label("Расширенный экспорт", systemImage: "arrow.up.circle")
                     }
+                    .disabled(store.selectedID == nil || archiveInProgress
+                        || store.cloudSwitchInProgress || store.diaryRemovalInProgress)
+                    .accessibilityIdentifier("diary.export.auto")
                 } header: {
-                    Text("Архив дневника")
+                    Text("Данные дневника")
                 } footer: {
-                    Text("Из полного архива можно добавить дневник или заменить текущий личный дневник.")
+                    if let importedDiaryID, store.selectedID == importedDiaryID {
+                        Text("Дневник импортирован.")
+                    }
                 }
                 familySection
                 if store.family != nil {
@@ -212,6 +197,13 @@ struct SettingsView: View {
                         Link("Политика конфиденциальности", destination: privacyURL)
                     }
                 }
+                #if DEBUG
+                    if Bundle.main.bundleIdentifier == "dev.dimensi.malysh.dev" {
+                        Section("Тестирование") {
+                            MalyshProDebugPicker()
+                        }
+                    }
+                #endif
             }
             .navigationTitle("Настройки")
             .fileExporter(
@@ -266,7 +258,7 @@ struct SettingsView: View {
                     await readImportPreview(from: importURL, target: importTarget)
                 }
             }
-            .alert("Импорт архива", isPresented: Binding(
+            .alert("Импорт дневника", isPresented: Binding(
                 get: { importPreview != nil },
                 set: {
                     if !$0 {

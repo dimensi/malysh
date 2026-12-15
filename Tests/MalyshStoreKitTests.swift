@@ -101,20 +101,29 @@ final class MalyshStoreKitTests: XCTestCase {
     }
 
     @MainActor
-    func testStorefrontUpdateGrantsAndRemovesRegionalAccessWithoutPurchase() async throws {
-        // PL: changing the App Store storefront, not the locale, grants and removes the regional exception.
+    func testRussianStorefrontRequiresPurchaseAndStorefrontChangePreservesIt() async throws {
+        // PL: switching to RUS must not grant access, and switching away must not remove a verified purchase.
         let session = try await makeSession()
         defer { cleanUp(session) }
         let pro = MalyshPro()
         let access = await pro.refreshAccess()
         XCTAssertEqual(access, .locked)
+        await pro.loadProduct()
+        let initialStorefront = try XCTUnwrap(pro.productStorefrontID)
 
         session.storefront = "RUS"
-        try await waitForChange { pro.access == .regional }
+        try await waitForChange { pro.productStorefrontID.map { $0 != initialStorefront } == true }
+        let russianStorefront = await Storefront.current
+        XCTAssertEqual(russianStorefront?.countryCode, "RUS")
+        XCTAssertEqual(pro.access, .locked)
         XCTAssertTrue(session.allTransactions().isEmpty)
+        try await pro.purchase(expectedStorefrontID: XCTUnwrap(pro.productStorefrontID))
+        XCTAssertEqual(pro.access, .purchased)
 
         session.storefront = "USA"
-        try await waitForChange { pro.access == .locked }
+        try await waitForChange { pro.productStorefrontID == initialStorefront }
+        let afterChange = await pro.refreshAccess()
+        XCTAssertEqual(afterChange, .purchased)
     }
 
     @MainActor

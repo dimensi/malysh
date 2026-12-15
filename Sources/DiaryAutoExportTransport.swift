@@ -12,6 +12,29 @@ final class DiaryAutoExportTransport: NSObject, URLSessionDataDelegate {
         self.response = response
     }
 
+    private static let reservedHeaders: Set<String> = [
+        "content-type", "idempotency-key", "host", "cookie", "cookie2", "content-length",
+        "connection", "keep-alive", "proxy-connection", "proxy-authenticate", "proxy-authorization",
+        "te", "trailer", "transfer-encoding", "upgrade",
+    ]
+
+    static func validateHeaders(_ headers: [String: String], hasToken: Bool) throws {
+        let punctuation = Set("!#$%&'*+-.^_`|~".utf8)
+        var names: Set<String> = []
+        for (name, value) in headers {
+            let lowercased = name.lowercased()
+            guard !name.isEmpty, name.utf8.allSatisfy({
+                      (65 ... 90).contains($0) || (97 ... 122).contains($0) || (48 ... 57).contains($0)
+                          || punctuation.contains($0)
+                  }), names.insert(lowercased).inserted,
+                  !reservedHeaders.contains(lowercased), !lowercased.hasPrefix("x-malysh-"),
+                  !(hasToken && lowercased == "authorization"),
+                  value.utf8.allSatisfy({ (32 ... 126).contains($0) }),
+                  value.utf8.contains(where: { $0 != 32 })
+            else { throw DiaryAutoExportError.invalidHeaders }
+        }
+    }
+
     static func configuration(protocolClasses: [AnyClass]?) -> URLSessionConfiguration {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.urlCache = nil

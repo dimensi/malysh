@@ -26,31 +26,50 @@ struct MalyshProPaywall: View {
                 VStack(alignment: .leading, spacing: AppDesign.Spacing.row) {
                     Group {
                         if dynamicTypeSize.isAccessibilitySize {
-                            Text("Автоэкспорт дневника")
+                            Text("Расширенный экспорт")
                         } else {
-                            Label("Автоэкспорт дневника", systemImage: "arrow.up.circle")
+                            Label("Расширенный экспорт", systemImage: "arrow.up.circle")
                         }
                     }
                     .font(.title2.bold())
                     .accessibilityAddTraits(.isHeader)
-                    Text("Отправляйте отчёты по расписанию на свой HTTPS-сервер.")
+                    Text("Сохраняйте отчёты за выбранный период и отправляйте их по расписанию через «Команды».")
+                    Text("Свой HTTPS-сервер нужен только для отправки.")
+                        .font(AppDesign.Typography.detail)
+                        .foregroundStyle(.secondary)
                 }
                 .diaryCard(color: AppDesign.Palette.cardBackground)
 
                 if pro.access == .checking {
                     ProgressView("Проверяем доступ…")
-                } else if pro.access == .regional {
-                    Text("В вашем регионе автоэкспорт доступен без покупки.")
+                } else if pro.isSimulatingLocked {
+                    #if DEBUG
+                        if MalyshPro.showsDebugPicker {
+                            VStack(alignment: .leading, spacing: AppDesign.Spacing.row) {
+                                Button {
+                                    pro.setDebugMode(.unlocked)
+                                } label: {
+                                    Text("Открыть для теста")
+                                        .frame(maxWidth: .infinity, minHeight: AppDesign.Metrics.minimumTouch)
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .tint(AppDesign.Palette.accent)
+                                .foregroundStyle(AppDesign.Palette.onAccent)
+
+                                Text("Тестовый режим. Деньги не спишутся.")
+                                Text("Чтобы вернуть блокировку: «Настройки» → «Тестирование» → «Без покупки».")
+                                    .font(AppDesign.Typography.detail)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    #endif
                 } else if !pro.access.allowsAutomation {
                     purchaseOptions
                 }
 
-                VStack(alignment: .leading, spacing: AppDesign.Spacing.group) {
-                    Text("Ручной экспорт JSON и PDF бесплатен.")
-                    Text("Расписание — в «Командах», повтор отправки — в журнале.")
-                }
-                .font(AppDesign.Typography.detail)
-                .foregroundStyle(.secondary)
+                Text("Полный экспорт дневника, импорт и PDF остаются бесплатными.")
+                    .font(AppDesign.Typography.detail)
+                    .foregroundStyle(.secondary)
             }
             .padding(AppDesign.Spacing.contentInset)
         }
@@ -65,7 +84,11 @@ struct MalyshProPaywall: View {
                 }
             }
         }
-        .task { await pro.loadProduct() }
+        .task(id: pro.isSimulatingLocked) {
+            if !pro.isSimulatingLocked {
+                await pro.loadProduct()
+            }
+        }
         .task(id: action) {
             guard let action else { return }
             defer { self.action = nil }
@@ -85,9 +108,13 @@ struct MalyshProPaywall: View {
             if let product = pro.product, let storefrontID = pro.productStorefrontID,
                pro.productState == .available
             {
-                let purchaseTitle: LocalizedStringKey = pro.purchaseState == .pending
-                    ? "Отправить новый запрос за \(product.displayPrice)"
-                    : "Купить за \(product.displayPrice)"
+                let purchaseTitle: LocalizedStringKey = if pro.purchaseState == .pending {
+                    product.price == 0 ? "Отправить новый запрос" : "Отправить новый запрос за \(product.displayPrice)"
+                } else if product.price == 0 {
+                    "Получить бесплатно"
+                } else {
+                    "Купить за \(product.displayPrice)"
+                }
                 VStack(spacing: AppDesign.Spacing.group) {
                     Button {
                         action = .purchase(storefrontID: storefrontID)
@@ -138,5 +165,79 @@ struct MalyshProPaywall: View {
         case .nothingToRestore: Text("Нет покупок для восстановления.")
         case let .failed(message): Text(message).foregroundStyle(AppDesign.Palette.error)
         }
+    }
+}
+
+struct DiaryAutomationGuide: View {
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: AppDesign.Spacing.section) {
+                    VStack(alignment: .leading, spacing: AppDesign.Spacing.group) {
+                        Text("Отправка по расписанию")
+                            .font(.largeTitle.bold())
+                            .accessibilityAddTraits(.isHeader)
+                        Text("Настройте отправку дневника за три шага.")
+                            .foregroundStyle(.secondary)
+                    }
+                    VStack(spacing: AppDesign.Spacing.row) {
+                        step(
+                            "1. Подключите свой сервер", symbol: "server.rack",
+                            detail: """
+                            Укажите адрес своего HTTPS-сервера, выполните тест отправки и подтвердите согласие на передачу данных.
+                            """
+                        )
+                        step(
+                            "2. Создайте команду", symbol: "square.stack",
+                            detail: """
+                            В приложении «Команды» создайте команду и добавьте действие «Отправить дневник на сервер». \
+                            Выберите профиль и период «Вчера».
+                            """
+                        )
+                        step(
+                            "3. Задайте расписание", symbol: "clock",
+                            detail: """
+                            Создайте автоматизацию «Время суток» и задайте расписание, например ежедневно в 08:00. \
+                            Выберите «Запускать немедленно» и укажите созданную команду. \
+                            Расписание задаётся в iOS; без него отправка сама не запускается.
+                            """
+                        )
+                    }
+                }
+                .padding(AppDesign.Spacing.contentInset)
+            }
+            .background(AppDesign.Palette.groupedBackground)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Закрыть", systemImage: "xmark") { dismiss() }
+                }
+            }
+        }
+    }
+
+    private func step(_ title: LocalizedStringKey, symbol: String, detail: LocalizedStringKey) -> some View {
+        let layout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: AppDesign.Spacing.group))
+            : AnyLayout(HStackLayout(alignment: .top, spacing: AppDesign.Spacing.row))
+
+        return layout {
+            Image(systemName: symbol)
+                .font(.title2)
+                .foregroundStyle(AppDesign.Palette.accent)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
+                Text(title)
+                    .font(AppDesign.Typography.itemTitle)
+                    .accessibilityAddTraits(.isHeader)
+                Text(detail)
+                    .font(AppDesign.Typography.detail)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .diaryCard(color: AppDesign.Palette.cardBackground)
     }
 }

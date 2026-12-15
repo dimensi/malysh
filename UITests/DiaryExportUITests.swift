@@ -8,16 +8,17 @@ final class DiaryExportUITests: XCTestCase {
 
     // UI/E: switching the preset must replace the preview and hand off the selected report to Files.
     func testPeriodPreviewOpensNativeFilesExporter() {
-        let app = launch()
+        let app = launch("--pro-unlocked")
         app.buttons["action.diaper"].tap()
         let wet = app.buttons.matching(NSPredicate(format: "identifier == %@ OR label == %@", "diaper.wet", "Мокрый"))
             .firstMatch
         XCTAssertTrue(wet.waitUntilExists(timeout: 5))
         wet.tap()
 
-        openSettings(app)
-        XCTAssertTrue(app.buttons["diary.export"].exists)
-        app.buttons["diary.export.periods"].tap()
+        openAdvancedExport(app)
+        let report = app.buttons["diary.export.periods"]
+        XCTAssertTrue(report.waitUntilHittable())
+        report.tap()
         let preview = app.staticTexts["diary.periods.summary"]
         XCTAssertTrue(preview.waitUntilExists(timeout: 10))
         XCTAssertTrue(preview.label.contains("Записей ухода: 1."))
@@ -52,53 +53,56 @@ final class DiaryExportUITests: XCTestCase {
         }
         XCTAssertTrue(filesSave.waitUntilEnabled(timeout: 15), app.debugDescription)
         filesSave.tap()
-        let replace = app.buttons.matching(NSPredicate(format: "label IN %@", ["Replace", "Заменить"])).firstMatch
-        if replace.waitUntilHittable(timeout: 3) {
-            replace.tap()
-        }
-        XCTAssertTrue(filesSave.waitUntilGone(timeout: 15), app.debugDescription)
-        XCTAssertTrue(save.waitUntilHittable(timeout: 15), app.debugDescription)
+        XCTAssertTrue(save.waitUntilFilesSaveFinishes(in: app, pickerSave: filesSave), app.debugDescription)
         XCTAssertFalse(app.alerts["Не удалось экспортировать дневник"].exists, app.debugDescription)
     }
 
-    // UI: the route presents the gate without requiring a purchasable product.
-    func testAutomaticExportOpensProGateOrEligibleSettings() {
-        let app = launch()
-        openSettings(app)
-        app.buttons["diary.export.auto"].tap()
+    // UI: a locked report opens a dismissible paywall, not the report or recipient editor.
+    func testLockedAdvancedExportPresentsDismissibleProPaywall() {
+        let app = launch("--pro-locked")
+        openAdvancedExport(app)
 
-        let paywall = app.navigationBars["Малыш Про"]
-        let settings = app.navigationBars["Автоэкспорт"]
-        let address = app.buttons["diary.auto.save"]
-        let destination = XCTNSPredicateExpectation(
-            predicate: NSPredicate { _, _ in paywall.exists || address.exists },
-            object: nil
-        )
-        XCTAssertEqual(XCTWaiter.wait(for: [destination], timeout: 20), .completed)
-        if paywall.exists {
-            XCTAssertFalse(paywall.buttons["diary.pro.dismiss"].exists)
-        } else {
-            XCTAssertTrue(settings.exists)
-            XCTAssertFalse(address.isEnabled)
+        let report = app.buttons["diary.export.periods"]
+        XCTAssertTrue(report.waitUntilHittable())
+        XCTAssertTrue(app.buttons["diary.auto.locked.server"].exists)
+        XCTAssertFalse(app.buttons["diary.auto.save"].exists)
+        report.tap()
+
+        let dismiss = app.buttons["diary.pro.dismiss"]
+        XCTAssertTrue(dismiss.waitUntilHittable())
+        XCTAssertFalse(app.staticTexts["diary.periods.summary"].exists)
+        dismiss.tap()
+        XCTAssertTrue(dismiss.waitUntilGone())
+        XCTAssertTrue(report.waitUntilHittable())
+
+        let guide = app.buttons["diary.auto.guide"]
+        for _ in 0 ..< 6 where !guide.isHittable {
+            app.swipeUp()
         }
-        (paywall.exists ? paywall : settings).buttons.firstMatch.tap()
-        XCTAssertTrue(app.navigationBars["Настройки"].waitUntilExists())
-        XCTAssertTrue(app.buttons["diary.export.periods"].exists)
+        XCTAssertTrue(guide.isHittable)
+        guide.tap()
+        XCTAssertTrue(app.staticTexts["Отправка по расписанию"].waitUntilExists())
     }
 
-    private func launch() -> XCUIApplication {
+    private func launch(_ proAccess: String) -> XCUIApplication {
         let app = XCUIApplication()
-        app.launchArguments = ["--ui-testing", "--reset-data"]
+        app.launchArguments = ["--ui-testing", "--reset-data", proAccess]
         app.launch()
         XCTAssertTrue(app.buttons["action.diaper"].waitUntilExists(timeout: 10))
 
         return app
     }
 
-    private func openSettings(_ app: XCUIApplication) {
+    private func openAdvancedExport(_ app: XCUIApplication) {
         let settings = app.buttons["settings.open"]
         XCTAssertTrue(settings.waitUntilHittable())
         settings.tap()
         XCTAssertTrue(app.navigationBars["Настройки"].waitUntilExists())
+        let advanced = app.buttons["diary.export.auto"]
+        for _ in 0 ..< 6 where !advanced.isHittable {
+            app.swipeUp()
+        }
+        XCTAssertTrue(advanced.isHittable)
+        advanced.tap()
     }
 }

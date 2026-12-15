@@ -21,6 +21,7 @@ extension AppStore {
 struct DiaryPeriodExportView: View {
     let store: AppStore
 
+    @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.scenePhase) private var scenePhase
     @State private var generation: UUID
@@ -84,8 +85,12 @@ struct DiaryPeriodExportView: View {
         store.canExportDiary(diaryID, generation: generation)
     }
 
+    private var hasProAccess: Bool {
+        MalyshPro.shared.access.allowsAutomation
+    }
+
     private var request: Request? {
-        guard hasAccess else { return nil }
+        guard hasProAccess, hasAccess else { return nil }
         if period == .custom, end > Self.pickerDay(now) {
             return nil
         }
@@ -173,15 +178,6 @@ struct DiaryPeriodExportView: View {
                 В отчёте есть чувствительные данные: делитесь им только с теми, кому доверяете.
                 """)
             }
-            Section {
-                NavigationLink {
-                    DiaryAutoExportView(store: store, diaryID: diaryID, generation: generation)
-                } label: {
-                    Label("Автоэкспорт · Про", systemImage: "arrow.up.circle")
-                }
-                .disabled(!hasAccess || exportJob != nil)
-                .accessibilityIdentifier("diary.periods.auto")
-            }
         }
         .navigationTitle("Отчёт за период")
         .navigationBarTitleDisplayMode(.inline)
@@ -196,11 +192,14 @@ struct DiaryPeriodExportView: View {
             }
         }
         .onChange(of: current) {
-            exportJob = nil
-            showsExporter = false
-            document = nil
-            sharedFile = nil
-            shareFailed = false
+            clearDelivery()
+        }
+        .onChange(of: hasProAccess, initial: true) {
+            if !hasProAccess {
+                clearDelivery()
+                exportError = nil
+                dismiss()
+            }
         }
         .onChange(of: scenePhase) {
             if scenePhase == .active {
@@ -218,7 +217,7 @@ struct DiaryPeriodExportView: View {
             defaultFilename: CompactDiaryFile.filename
         ) { result in
             document = nil
-            if case .failure = result {
+            if hasProAccess, case .failure = result {
                 exportError = "Не удалось сохранить файл."
             }
         } onCancellation: {
@@ -283,6 +282,15 @@ struct DiaryPeriodExportView: View {
             && exportJob == nil && !showsExporter && sharedFile == nil
     }
 
+    private func clearDelivery() {
+        preview = nil
+        exportJob = nil
+        showsExporter = false
+        document = nil
+        sharedFile = nil
+        shareFailed = false
+    }
+
     private func beginExport(_ delivery: Delivery) {
         now = .now
         guard let request, canDeliver(request) else { return }
@@ -323,14 +331,21 @@ struct DiaryPeriodExportView: View {
                 )
             }
             try check(job.request, job: job)
-            switch job.delivery {
-            case .save:
+            let file: CompactDiaryFile? = if job.delivery == .share {
+                try await CompactDiaryFile.write(result.data)
+            } else {
+                nil
+            }
+
+            try check(job.request, job: job)
+            guard await MalyshPro.shared.sessionAccess().allowsAutomation else { return }
+            try check(job.request, job: job)
+
+            if let file {
+                sharedFile = file
+            } else {
                 document = DiaryExportDocument(data: result.data)
                 showsExporter = true
-            case .share:
-                let file = try await CompactDiaryFile.write(result.data)
-                try check(job.request, job: job)
-                sharedFile = file
             }
         } catch {
             guard (try? check(job.request, job: job)) != nil else { return }
@@ -406,4 +421,8 @@ private struct CompactDiaryShareSheet: UIViewControllerRepresentable {
     }
 
     func updateUIViewController(_: UIActivityViewController, context _: Context) {}
+
+    static func dismantleUIViewController(_ controller: UIActivityViewController, coordinator _: CompactDiaryFile) {
+        controller.completionWithItemsHandler = nil
+    }
 }

@@ -10,6 +10,7 @@ import UserNotifications
 struct MalyshApp: App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @State private var store = CareActivityRuntime.shared.store
+    @State private var didStartProSession = false
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
@@ -40,6 +41,16 @@ struct MalyshApp: App {
                     await store.refreshPendingPartnerEvents()
                 }
                 .task { await CareActivityRuntime.shared.ensureReady() }
+                // Warm at first appearance; becoming active from inactive isn't a new foreground session.
+                .task(id: scenePhase == .background) {
+                    guard scenePhase != .background, Self.shouldBootstrapPro else { return }
+                    if didStartProSession {
+                        await MalyshPro.shared.refreshAccess()
+                    } else {
+                        didStartProSession = true
+                        _ = await MalyshPro.shared.sessionAccess()
+                    }
+                }
                 .onChange(of: store.cloudMirroringEnabled, initial: true) { _, enabled in
                     if enabled {
                         delegate.registerForCloudNotifications()
@@ -50,9 +61,6 @@ struct MalyshApp: App {
                         delegate.clearWatchFallbackHints()
                         PartnerPushClient.shared?.refreshActivityAcknowledgements()
                         PartnerPushAcknowledgements.submit(scanFallbacks: true)
-                        if Self.shouldBootstrapPro {
-                            Task { _ = await MalyshPro.shared.refreshAccess() }
-                        }
                         Task {
                             // The pending cache may have been written while the scene
                             // was inactive; the overlay must land before outputs are

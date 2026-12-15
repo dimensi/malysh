@@ -1,25 +1,24 @@
 import Observation
 import StoreKit
 import Synchronization
+#if DEBUG
+    import SwiftUI
+#endif
 
 @MainActor
 @Observable
 final class MalyshPro {
     enum Access: Equatable, Sendable {
-        case checking, purchased, regional, locked, revoked
+        case checking, purchased, locked, revoked
 
         var allowsAutomation: Bool {
-            self == .purchased || self == .regional
+            self == .purchased
         }
 
-        static func resolve(hasEntitlement: Bool, storefront: String?, hasRevocation: Bool) -> Self {
+        static func resolve(hasEntitlement: Bool, hasRevocation: Bool) -> Self {
             if hasEntitlement {
                 return .purchased
             }
-            if storefront == "RUS" {
-                return .regional
-            }
-
             return hasRevocation ? .revoked : .locked
         }
     }
@@ -32,16 +31,76 @@ final class MalyshPro {
         case idle, purchasing, pending, restoring, cancelled, failed(String), nothingToRestore
     }
 
-    static let shared = MalyshPro()
+    static let shared = MalyshPro(useDebugMode: true)
     nonisolated static let productID = "dev.dimensi.malysh.pro"
 
-    private(set) var access: Access = .checking {
+    var access: Access {
+        #if DEBUG
+            debugMode.access ?? storeKitAccess
+        #else
+            storeKitAccess
+        #endif
+    }
+
+    var isSimulatingLocked: Bool {
+        #if DEBUG
+            debugMode == .locked
+        #else
+            false
+        #endif
+    }
+
+    private var storeKitAccess: Access = .checking {
         didSet {
-            if oldValue.allowsAutomation, !access.allowsAutomation {
-                automationAccessDidEnd?()
-            }
+            #if DEBUG
+                guard debugMode == .storeKit else { return }
+            #endif
+            notifyAccessLoss(from: oldValue)
         }
     }
+
+    private func notifyAccessLoss(from previous: Access) {
+        if previous.allowsAutomation, !access.allowsAutomation {
+            automationAccessDidEnd?()
+        }
+    }
+
+    #if DEBUG
+        enum DebugMode: String, CaseIterable {
+            case storeKit, locked, unlocked
+
+            var access: Access? {
+                switch self {
+                case .storeKit: nil
+                case .locked: .locked
+                case .unlocked: .purchased
+                }
+            }
+
+            var title: String {
+                switch self {
+                case .storeKit: "StoreKit"
+                case .locked: "Без покупки"
+                case .unlocked: "С доступом"
+                }
+            }
+        }
+
+        static let showsDebugPicker = Bundle.main.bundleIdentifier?.hasSuffix(".dev") == true
+        private static let debugModeKey = "diary.pro.mode"
+        private(set) var debugMode: DebugMode = .storeKit
+
+        func setDebugMode(_ mode: DebugMode) {
+            guard Self.showsDebugPicker, debugMode != mode else { return }
+            let previous = access
+            debugMode = mode
+            UserDefaults.standard.set(mode.rawValue, forKey: Self.debugModeKey)
+            notifyAccessLoss(from: previous)
+            if mode == .storeKit {
+                _ = entitlementCheck()
+            }
+        }
+    #endif
 
     private(set) var product: Product?
     private(set) var productStorefrontID: String?
@@ -53,16 +112,30 @@ final class MalyshPro {
     @ObservationIgnored private var transactionListener: Task<Void, Never>?
     @ObservationIgnored private var storefrontListener: Task<Void, Never>?
     @ObservationIgnored private var entitlementIDs: Set<UInt64> = []
-    @ObservationIgnored private var storefront: Storefront?
     @ObservationIgnored private var productLoad: Task<Void, Never>?
+    @ObservationIgnored private var sessionCheck: Task<Void, Never>?
     @ObservationIgnored private var accessRevision = 0
     @ObservationIgnored private var readNumber = 0
     @ObservationIgnored private var appliedRead = 0
     @ObservationIgnored private var storefrontRevision = 0
 
-    init() {
+    init(useDebugMode: Bool = false) {
+        #if DEBUG
+            if useDebugMode, ProcessInfo.processInfo.environment["MALYSH_STOREKIT_TESTS"] != "1" {
+                let arguments = ProcessInfo.processInfo.arguments
+                if arguments.contains("--ui-testing") {
+                    if arguments.contains("--pro-locked") {
+                        debugMode = .locked
+                    } else if arguments.contains("--pro-unlocked") {
+                        debugMode = .unlocked
+                    }
+                } else if Self.showsDebugPicker, let saved = UserDefaults.standard.string(forKey: Self.debugModeKey) {
+                    debugMode = DebugMode(rawValue: saved) ?? .storeKit
+                }
+            }
+        #endif
         // Register updates early: StoreKit also delivers unfinished transactions on launch.
-        let transactions = Transaction.updates
+        let transactions = StoreKit.Transaction.updates
         transactionListener = Task { [weak self] in
             for await result in transactions {
                 if Task.isCancelled {
@@ -87,17 +160,58 @@ final class MalyshPro {
         transactionListener?.cancel()
         storefrontListener?.cancel()
         productLoad?.cancel()
+        sessionCheck?.cancel()
+    }
+
+    func sessionAccess() async -> Access {
+        guard !Task.isCancelled else { return .checking }
+        #if DEBUG
+            if let simulated = debugMode.access {
+                return simulated
+            }
+        #endif
+        if let sessionCheck {
+            await sessionCheck.value
+        } else if access == .checking {
+            await entitlementCheck().value
+        }
+        return Task.isCancelled ? .checking : access
     }
 
     @discardableResult
     func refreshAccess() async -> Access {
+        guard !Task.isCancelled else { return .checking }
+        #if DEBUG
+            if let simulated = debugMode.access {
+                return simulated
+            }
+        #endif
+        await entitlementCheck().value
+        return Task.isCancelled ? .checking : access
+    }
+
+    private func entitlementCheck() -> Task<Void, Never> {
+        if let sessionCheck {
+            return sessionCheck
+        }
+        // Waiters can cancel without cancelling the check for the rest of the session.
+        let task = Task { [weak self] in
+            await self?.refreshStoreKitAccess()
+            self?.sessionCheck = nil
+        }
+        sessionCheck = task
+        return task
+    }
+
+    @discardableResult
+    private func refreshStoreKitAccess() async -> Access {
         while !Task.isCancelled {
             let revision = accessRevision
             readNumber += 1
             let read = readNumber
 
             var ids: Set<UInt64> = []
-            for await result in Transaction.currentEntitlements(for: Self.productID) {
+            for await result in StoreKit.Transaction.currentEntitlements(for: Self.productID) {
                 if case let .verified(transaction) = result,
                    transaction.productType == .nonConsumable,
                    transaction.revocationDate == nil
@@ -107,39 +221,38 @@ final class MalyshPro {
             }
 
             var revoked = false
-            if ids.isEmpty, case let .verified(latest)? = await Transaction.latest(for: Self.productID),
+            if ids.isEmpty, case let .verified(latest)? = await StoreKit.Transaction.latest(for: Self.productID),
                latest.productType == .nonConsumable
             {
                 revoked = latest.revocationDate != nil
             }
-            let storefront = await Storefront.current
-
             if Task.isCancelled {
                 break
             }
             // An update may have arrived during the read, or a newer read already published.
             guard revision == accessRevision else { continue }
-            guard read > appliedRead else { return access }
+            guard read > appliedRead else { return storeKitAccess }
 
             appliedRead = read
             entitlementIDs = ids
-            self.storefront = storefront
-            access = Access.resolve(
+            storeKitAccess = Access.resolve(
                 hasEntitlement: !ids.isEmpty,
-                storefront: storefront?.countryCode,
                 hasRevocation: revoked
             )
-            if access == .purchased, purchaseState == .pending {
+            if storeKitAccess == .purchased, purchaseState == .pending {
                 purchaseState = .idle
             }
 
-            return access
+            return storeKitAccess
         }
 
         return .checking
     }
 
     func loadProduct() async {
+        #if DEBUG
+            guard debugMode == .storeKit else { return }
+        #endif
         if let productLoad {
             await productLoad.value
             return
@@ -174,6 +287,9 @@ final class MalyshPro {
     }
 
     func purchase(expectedStorefrontID: String? = nil) async {
+        #if DEBUG
+            guard debugMode == .storeKit else { return }
+        #endif
         guard purchaseState != .purchasing, purchaseState != .restoring, let product,
               let productStorefrontID,
               expectedStorefrontID == nil || expectedStorefrontID == productStorefrontID else { return }
@@ -181,12 +297,19 @@ final class MalyshPro {
         let revision = storefrontRevision
 
         let currentAccess = await refreshAccess()
-        if storefront?.id != productStorefrontID || revision != storefrontRevision {
+        let currentStorefront = await Storefront.current
+        if currentStorefront?.id != productStorefrontID || revision != storefrontRevision {
             await refreshAfterPurchaseStorefrontChange(revision)
             purchaseState = .cancelled
             return
         }
-        guard !currentAccess.allowsAutomation, !Task.isCancelled else {
+        #if DEBUG
+            guard debugMode == .storeKit else {
+                purchaseState = .idle
+                return
+            }
+        #endif
+        guard !currentAccess.allowsAutomation, !storeKitAccess.allowsAutomation, !Task.isCancelled else {
             purchaseState = .idle
             return
         }
@@ -198,7 +321,7 @@ final class MalyshPro {
         // StoreKit can switch storefronts while the confirmation is open; never accept a different price.
         let rejectedStorefront = Atomic(false)
         let sameStorefront: @Sendable (Storefront) -> Bool = { storefront in
-            let matches = storefront.id == storefrontID && storefront.countryCode != "RUS"
+            let matches = storefront.id == storefrontID
             if !matches {
                 rejectedStorefront.store(true, ordering: .relaxed)
             }
@@ -245,6 +368,9 @@ final class MalyshPro {
     }
 
     func restore() async {
+        #if DEBUG
+            guard debugMode == .storeKit else { return }
+        #endif
         guard purchaseState != .purchasing, purchaseState != .restoring else { return }
         let wasPending = purchaseState == .pending
         restoreError = nil
@@ -252,7 +378,7 @@ final class MalyshPro {
 
         do {
             try await StoreKit.AppStore.sync()
-            let restored = await refreshAccess()
+            let restored = await refreshStoreKitAccess()
             if restored == .purchased {
                 purchaseState = .idle
             } else if Task.isCancelled {
@@ -273,11 +399,11 @@ final class MalyshPro {
     private func restoreStatus(after failure: PurchaseState, wasPending: Bool) -> PurchaseState {
         guard wasPending else { return failure }
 
-        return access == .purchased ? .idle : .pending
+        return storeKitAccess == .purchased ? .idle : .pending
     }
 
     @discardableResult
-    private func process(_ result: VerificationResult<Transaction>) async -> Bool {
+    private func process(_ result: VerificationResult<StoreKit.Transaction>) async -> Bool {
         guard case let .verified(transaction) = result,
               transaction.productID == Self.productID,
               transaction.productType == .nonConsumable
@@ -288,15 +414,15 @@ final class MalyshPro {
         if transaction.revocationDate == nil {
             // The verified result grants access before finish, even if an entitlement read is still catching up.
             entitlementIDs.insert(transaction.id)
-            access = .purchased
+            storeKitAccess = .purchased
             if purchaseState == .pending {
                 purchaseState = .idle
             }
         } else {
             if entitlementIDs.remove(transaction.id) != nil, entitlementIDs.isEmpty {
-                access = Access.resolve(hasEntitlement: false, storefront: storefront?.countryCode, hasRevocation: true)
+                storeKitAccess = .revoked
             }
-            guard await refreshAccess() != .checking else { return false }
+            guard await refreshStoreKitAccess() != .checking else { return false }
         }
         await transaction.finish()
 
@@ -316,13 +442,11 @@ final class MalyshPro {
         if revision == storefrontRevision {
             await storefrontChanged()
         } else {
-            await refreshAccess()
             await loadProduct()
         }
     }
 
     private func storefrontChanged() async {
-        accessRevision += 1
         storefrontRevision += 1
         let reload = productState == .available || productState == .unavailable
         if reload {
@@ -331,9 +455,25 @@ final class MalyshPro {
             productState = .idle
         }
 
-        await refreshAccess()
         if reload {
             await loadProduct()
         }
     }
 }
+
+#if DEBUG
+    @MainActor
+    struct MalyshProDebugPicker: View {
+        var body: some View {
+            if MalyshPro.showsDebugPicker {
+                let pro = MalyshPro.shared
+                Picker("Малыш Про", selection: Binding(get: { pro.debugMode }, set: pro.setDebugMode)) {
+                    ForEach(MalyshPro.DebugMode.allCases, id: \.self) { mode in
+                        Text(mode.title).tag(mode)
+                    }
+                }
+                .accessibilityIdentifier("diary.pro.mode")
+            }
+        }
+    }
+#endif

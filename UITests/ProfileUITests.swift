@@ -30,7 +30,7 @@ final class ProfileUITests: XCTestCase {
     }
 
     func testPediatricianPDFPreviewSettingsAndShare() {
-        let app = launch()
+        let app = launch(["--pro-locked"])
         app.buttons["action.diaper"].tap()
         let identifiedDiaper = app.buttons.matching(identifier: "diaper.wet").firstMatch
         let wetDiaper = identifiedDiaper.exists ? identifiedDiaper : app.buttons["Мокрый"].firstMatch
@@ -107,18 +107,7 @@ final class ProfileUITests: XCTestCase {
         }
         XCTAssertTrue(save.waitUntilEnabled(timeout: 10), app.debugDescription)
         save.tap()
-        // A previous run can leave the exported PDF in the Files destination.
-        let replaceLabels = NSPredicate(format: "label IN %@", ["Replace", "Заменить"])
-        let replaceFile = app.buttons.matching(replaceLabels).firstMatch
-        if replaceFile.waitUntilExists(timeout: 10) {
-            replaceFile.tap()
-        } else {
-            let replaceAlert = app.alerts.buttons.matching(replaceLabels).firstMatch
-            if replaceAlert.waitUntilExists(timeout: 5) {
-                replaceAlert.tap()
-            }
-        }
-        XCTAssertTrue(share.waitUntilHittable(timeout: 20), app.debugDescription)
+        XCTAssertTrue(share.waitUntilFilesSaveFinishes(in: app, pickerSave: save), app.debugDescription)
     }
 
     func testMeasurementAddEditAndImmediateDelete() {
@@ -165,7 +154,7 @@ final class ProfileUITests: XCTestCase {
     }
 
     func testProfileTabAndPrivateParentSettings() {
-        let app = launch()
+        let app = launch(["--pro-locked"])
         let tabs = app.tabBars.buttons
         XCTAssertEqual(tabs.count, 4)
         for title in ["История", "Статистика", "Малыш", "Сегодня"] {
@@ -227,7 +216,7 @@ final class ProfileUITests: XCTestCase {
         XCTAssertTrue(familyStatus.waitUntilExists(timeout: 5))
         XCTAssertTrue(app.buttons["invite-family"].waitUntilExists(timeout: 5))
         app.terminate()
-        app.launchArguments = ["--ui-testing"]
+        app.launchArguments = ["--ui-testing", "--pro-locked"]
         app.launch()
         XCTAssertTrue(app.buttons["settings.open"].waitUntilExists(timeout: 10))
         app.buttons["settings.open"].tap()

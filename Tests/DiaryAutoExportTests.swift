@@ -28,8 +28,12 @@ final class DiaryAutoExportTests: XCTestCase {
             for: fixture.binding,
             url: receiver.url.absoluteString,
             token: .replace("secret"),
-            period: .today
+            period: .today,
+            method: .put,
+            headers: ["X-Receiver-Key": "header-secret"]
         )
+        XCTAssertEqual(profile.method, .put)
+        XCTAssertEqual(profile.headerNames, ["X-Receiver-Key"])
         await expect(.testRequired) { _ = try await exporter.setEnabled(
             true,
             for: fixture.binding,
@@ -40,6 +44,8 @@ final class DiaryAutoExportTests: XCTestCase {
         XCTAssertNil(test.failure)
         XCTAssertTrue(exports.withLock { $0.isEmpty })
         let sample = try XCTUnwrap(receiver.requests.first)
+        XCTAssertEqual(sample.request.httpMethod, "PUT")
+        XCTAssertEqual(sample.request.value(forHTTPHeaderField: "X-Receiver-Key"), "header-secret")
         XCTAssertEqual(sample.request.value(forHTTPHeaderField: "X-Malysh-Delivery"), "test")
         XCTAssertNil(sample.request.value(forHTTPHeaderField: "X-Malysh-Diary"))
         let sampleBody = try XCTUnwrap(JSONSerialization.jsonObject(with: sample.body) as? [String: Any])
@@ -77,7 +83,8 @@ final class DiaryAutoExportTests: XCTestCase {
             [failure.id.uuidString, retry.id.uuidString]
         )
         for attempt in actual {
-            XCTAssertEqual(attempt.request.httpMethod, "POST")
+            XCTAssertEqual(attempt.request.httpMethod, "PUT")
+            XCTAssertEqual(attempt.request.value(forHTTPHeaderField: "X-Receiver-Key"), "header-secret")
             XCTAssertEqual(attempt.request.value(forHTTPHeaderField: "Content-Type"), "application/json")
             XCTAssertEqual(attempt.request.value(forHTTPHeaderField: "X-Malysh-Delivery"), "diary")
             XCTAssertEqual(attempt.request.value(forHTTPHeaderField: "X-Malysh-Diary"), enabled.id.uuidString)
@@ -86,7 +93,7 @@ final class DiaryAutoExportTests: XCTestCase {
         let journal = try await fixture.exporter().history(for: fixture.binding)
         XCTAssertEqual(journal.map(\.id), [retry.id, failure.id, test.id])
         let journalText = try XCTUnwrap(String(data: JSONEncoder().encode(journal), encoding: .utf8))
-        for forbidden in ["secret", "volumeML", DiaryAutoExportStub.responseBody] {
+        for forbidden in ["secret", "X-Receiver-Key", "volumeML", DiaryAutoExportStub.responseBody] {
             XCTAssertFalse(journalText.contains(forbidden))
         }
 
@@ -94,11 +101,45 @@ final class DiaryAutoExportTests: XCTestCase {
             for: fixture.binding,
             url: receiver.url.absoluteString,
             token: .keep,
-            period: .last3Days
+            period: .today,
+            method: .patch
         )
         XCTAssertEqual(edited.id, enabled.id)
+        XCTAssertNotEqual(edited.revision, enabled.revision)
         XCTAssertFalse(edited.isEnabled)
         XCTAssertFalse(edited.hasSuccessfulTest)
+        XCTAssertEqual(edited.headerNames, ["X-Receiver-Key"])
+        _ = try await exporter.testConnection(for: fixture.binding, revision: edited.revision)
+        XCTAssertEqual(receiver.requests.last?.request.httpMethod, "PATCH")
+        XCTAssertEqual(receiver.requests.last?.request.value(forHTTPHeaderField: "X-Receiver-Key"), "header-secret")
+
+        let replacedHeaders = try await exporter.save(
+            for: fixture.binding, url: receiver.url.absoluteString, token: .remove, period: .today, method: .patch,
+            headers: ["Authorization": "Basic ReceiverSecret"]
+        )
+        XCTAssertFalse(replacedHeaders.hasToken)
+        XCTAssertEqual(replacedHeaders.headerNames, ["Authorization"])
+        _ = try await exporter.testConnection(for: fixture.binding, revision: replacedHeaders.revision)
+        XCTAssertEqual(
+            receiver.requests.last?.request.value(forHTTPHeaderField: "Authorization"),
+            "Basic ReceiverSecret"
+        )
+        XCTAssertNil(receiver.requests.last?.request.value(forHTTPHeaderField: "X-Receiver-Key"))
+
+        let withBasic = try await exporter.setEnabled(true, for: fixture.binding, revision: replacedHeaders.revision)
+        let cleared = try await exporter.save(
+            for: fixture.binding, url: receiver.url.absoluteString, token: .keep, period: .today, method: .patch,
+            headers: [:]
+        )
+        XCTAssertNotEqual(cleared.revision, withBasic.revision)
+        XCTAssertFalse(cleared.isEnabled)
+        XCTAssertFalse(cleared.hasSuccessfulTest)
+        XCTAssertTrue(cleared.headerNames.isEmpty)
+        _ = try await exporter.save(
+            for: fixture.binding, url: receiver.url.absoluteString, token: .replace("secret"), period: .today,
+            method: .patch, headers: ["X-Receiver-Key": "header-secret"]
+        )
+
         let changedURL = receiver.url.appendingPathComponent("new")
         let moved = try await exporter.save(
             for: fixture.binding,
@@ -108,6 +149,7 @@ final class DiaryAutoExportTests: XCTestCase {
         )
         XCTAssertNotEqual(moved.id, edited.id)
         XCTAssertFalse(moved.hasToken)
+        XCTAssertTrue(moved.headerNames.isEmpty)
         let oldReceiverJournal = try await exporter.history(for: fixture.binding)
         XCTAssertTrue(oldReceiverJournal.isEmpty)
 
@@ -119,6 +161,7 @@ final class DiaryAutoExportTests: XCTestCase {
         XCTAssertFalse(replaced.hasSuccessfulTest)
         XCTAssertFalse(replaced.isEnabled)
         _ = try await exporter.testConnection(for: fixture.binding, revision: replaced.revision)
+        XCTAssertEqual(receiver.requests.last?.request.httpMethod, "POST")
         XCTAssertEqual(receiver.requests.last?.request.value(forHTTPHeaderField: "Authorization"), "Bearer new-secret")
     }
 
@@ -141,6 +184,31 @@ final class DiaryAutoExportTests: XCTestCase {
                 period: .today
             )
         }
+        for headers in [
+            ["": "valid"], ["X-Пример": "valid"], ["X Field": "valid"], ["X-Field:": "valid"],
+            ["X-Field\r\nX-Other": "valid"], ["X-Field": "valid\r\nX-Other: injected"],
+            ["X-Field": ""], ["X-Field": "   "], ["X-Field": "текст"], ["X-Field": "one", "x-field": "two"],
+            ["authorization": "Basic OtherSecret"],
+        ] {
+            await expect(.invalidHeaders) {
+                _ = try await exporter.save(
+                    for: fixture.binding, url: receiver.url.absoluteString, token: .replace("secret"),
+                    period: .today, headers: headers
+                )
+            }
+        }
+        for name in [
+            "Content-Type", "Idempotency-Key", "X-malysh-Custom", "Host", "Cookie", "Content-Length",
+            "Connection", "Keep-Alive", "Proxy-Connection", "Proxy-Authenticate", "Proxy-Authorization",
+            "TE", "Trailer", "Transfer-Encoding", "Upgrade",
+        ] {
+            await expect(.invalidHeaders) {
+                _ = try await exporter.save(
+                    for: fixture.binding, url: receiver.url.absoluteString, token: .keep,
+                    period: .today, headers: [name: "value"]
+                )
+            }
+        }
 
         let profile = try await exporter.save(
             for: fixture.binding,
@@ -148,6 +216,18 @@ final class DiaryAutoExportTests: XCTestCase {
             token: .replace("secret"),
             period: .today
         )
+        let keychain = DiaryAutoExportKeychain(service: fixture.service)
+        let saved = try XCTUnwrap(keychain.configuration(for: fixture.binding.diaryID))
+        let encoded = try JSONEncoder().encode(saved)
+        var legacy = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        legacy.removeValue(forKey: "method")
+        legacy.removeValue(forKey: "headers")
+        let decoded = try JSONDecoder().decode(
+            DiaryAutoExportConfiguration.self, from: JSONSerialization.data(withJSONObject: legacy)
+        )
+        XCTAssertEqual(decoded.profile, profile)
+        XCTAssertEqual(decoded.token, "secret")
+        try keychain.write(decoded)
         receiver.reply(.status(307, ["Location": other.url.absoluteString]))
         let redirect = try await exporter.testConnection(for: fixture.binding, revision: profile.revision)
         XCTAssertEqual(redirect.httpStatus, 307)
@@ -360,6 +440,8 @@ final class DiaryAutoExportTests: XCTestCase {
         let revoked = try await exporter.profile(for: fixture.binding)
         XCTAssertEqual(revoked?.isEnabled, false)
         XCTAssertNotEqual(revoked?.revision, enabled.revision)
+        let hasLocalProfile = try await exporter.hasLocalProfile(for: fixture.binding.diaryID)
+        XCTAssertTrue(hasLocalProfile)
         let shortcuts = try await exporter.shortcutProfiles()
         XCTAssertTrue(shortcuts.isEmpty)
 
@@ -367,6 +449,8 @@ final class DiaryAutoExportTests: XCTestCase {
         try await exporter.removeLocalProfile(diaryID: fixture.binding.diaryID)
         let removed = try await exporter.profile(for: fixture.binding)
         XCTAssertNil(removed)
+        let stillHasLocalProfile = try await exporter.hasLocalProfile(for: fixture.binding.diaryID)
+        XCTAssertFalse(stillHasLocalProfile)
 
         _ = try await otherExporter.save(
             for: otherService.binding, url: receiver.url.absoluteString, token: .keep, period: .today

@@ -16,7 +16,7 @@ final class DiaryAutoExportRuntime {
 
     private init() {
         service = DiaryAutoExport(
-            authorize: { await Self.shared.refreshAutomationAccess() },
+            authorize: { await Self.shared.automationAccess() },
             validateAccess: { binding, authorize in
                 try await Self.shared.validate(binding, authorize: authorize)
             },
@@ -26,7 +26,7 @@ final class DiaryAutoExportRuntime {
         )
     }
 
-    private func refreshAutomationAccess() async -> Bool {
+    private func automationAccess() async -> Bool {
         let pro = MalyshPro.shared
         if !observesProAccess {
             observesProAccess = true
@@ -35,7 +35,7 @@ final class DiaryAutoExportRuntime {
                 Task { await service?.invalidateInFlight() }
             }
         }
-        return await pro.refreshAccess().allowsAutomation
+        return await pro.sessionAccess().allowsAutomation
     }
 
     /// Invalidate local consent when changing mirroring mode, even if the

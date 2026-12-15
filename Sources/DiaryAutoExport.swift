@@ -63,19 +63,25 @@ actor DiaryAutoExport {
         try configuration(for: binding)?.profile
     }
 
+    func hasLocalProfile(for diaryID: UUID) throws -> Bool {
+        try keychain.contains(diaryID: diaryID)
+    }
+
     func history(for binding: DiaryAutoExportBinding) throws -> [DiaryAutoExportAttempt] {
         try configuration(for: binding)?.history ?? []
     }
 
-    func shortcutProfiles() throws -> [(binding: DiaryAutoExportBinding, profile: DiaryAutoExportProfile)] {
-        try keychain.configurations().filter(\.isEnabled).map { ($0.binding, $0.profile) }
+    func shortcutProfiles() throws -> [(binding: DiaryAutoExportBinding, profile: (id: UUID, revision: UUID))] {
+        try keychain.configurations().filter(\.isEnabled).map { ($0.binding, ($0.id, $0.revision)) }
     }
 
     func save(
         for binding: DiaryAutoExportBinding,
         url address: String,
         token change: DiaryAutoExportTokenChange,
-        period: DiaryExportPeriod
+        period: DiaryExportPeriod,
+        method: DiaryHTTPMethod = .post,
+        headers: [String: String]? = nil
     ) throws -> DiaryAutoExportProfile {
         guard let url = URL(
                   string: address.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -100,12 +106,18 @@ actor DiaryAutoExport {
             else { throw DiaryAutoExportError.invalidToken }
             token = value
         }
-        if let previous, sameReceiver, previous.period == period, previous.token == token {
+        let headers = headers ?? (sameReceiver ? previous?.headers ?? [:] : [:])
+        try DiaryAutoExportTransport.validateHeaders(headers, hasToken: token != nil)
+
+        if let previous, sameReceiver, previous.period == period, previous.token == token,
+           previous.method == method, previous.headers == headers
+        {
             return previous.profile
         }
         let configuration = DiaryAutoExportConfiguration(
             binding: binding, id: (sameReceiver ? previous?.id : nil) ?? UUID(), revision: UUID(),
-            url: url, period: period, token: token, isEnabled: false, hasSuccessfulTest: false,
+            url: url, period: period, token: token, method: method, headers: headers,
+            isEnabled: false, hasSuccessfulTest: false,
             history: sameReceiver ? previous?.history ?? [] : []
         )
         try keychain.write(configuration)
@@ -374,8 +386,11 @@ actor DiaryAutoExport {
         isTest: Bool
     ) throws -> (URLSessionDataTask, AsyncStream<DiaryAutoExportTransport.Result>) {
         var request = URLRequest(url: current.url)
-        request.httpMethod = "POST"
+        request.httpMethod = current.method.rawValue
         request.httpBody = payload
+        for (name, value) in current.headers {
+            request.setValue(value, forHTTPHeaderField: name)
+        }
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue(id.uuidString, forHTTPHeaderField: "Idempotency-Key")
         request.setValue(isTest ? "test" : "diary", forHTTPHeaderField: "X-Malysh-Delivery")
