@@ -465,6 +465,26 @@ final class WatchSyncTests: XCTestCase {
         XCTAssertEqual(delayedWatch.lastBottleVolume?.volumeML, 90)
         XCTAssertEqual(delayedWatch.lastBottleVolume?.updatedAt,
                        delayedReceipt.snapshot.lastBottleVolume?.updatedAt.addingTimeInterval(1))
+
+        // AW: a Watch command carries the adjusted choice time next to the event date, so after
+        // a clock correction the phone accepts the newer Watch choice and both compare the same
+        // version; commands from older Watch apps fall back to the event date.
+        var corrected = WatchOperation(babyID: baby.id, date: delayed.date, action: .bottle(.formula, 90))
+        corrected.volumeChosenAt = delayedWatch.lastBottleVolume?.updatedAt
+        XCTAssertGreaterThan(try XCTUnwrap(corrected.volumeChosenAt),
+                             try XCTUnwrap(delayedReceipt.snapshot.lastBottleVolume?.updatedAt))
+        let correctedReceipt = try sync.receive(corrected)
+        XCTAssertNil(correctedReceipt.rejection)
+        XCTAssertEqual(store.lastBottleVolumeML, 90)
+        XCTAssertEqual(correctedReceipt.snapshot.lastBottleVolume?.updatedAt, corrected.volumeChosenAt)
+        delayedWatch.receive(correctedReceipt.snapshot)
+        XCTAssertEqual(delayedWatch.lastBottleVolume?.volumeML, 90)
+        let decoded = try JSONDecoder().decode(WatchOperation.self, from: JSONEncoder().encode(corrected))
+        XCTAssertEqual(decoded.volumeChosenAt, corrected.volumeChosenAt)
+        let legacy = try JSONDecoder().decode(WatchOperation.self, from: JSONEncoder().encode(
+            WatchOperation(babyID: baby.id, date: delayed.date, action: .bottle(.formula, 90))
+        ))
+        XCTAssertNil(legacy.volumeChosenAt)
     }
 
     // PR: a partner timer known only from a card or alert marker rejects the same-kind start.

@@ -109,8 +109,13 @@ struct WatchLocalState: Codable, Equatable, Sendable {
         rejectionSource = nil
     }
 
-    mutating func rememberBottleVolume(_ volumeML: Int, now: Date = Date()) {
-        lastBottleVolume = .local(volumeML: volumeML, now: now, replacing: lastBottleVolume)
+    /// Returns the remembered choice so a queued Watch command can carry the same stamp.
+    @discardableResult
+    mutating func rememberBottleVolume(_ volumeML: Int, now: Date = Date()) -> LastBottleVolume {
+        let choice = LastBottleVolume.local(volumeML: volumeML, now: now, replacing: lastBottleVolume)
+        lastBottleVolume = choice
+
+        return choice
     }
 
     mutating func receive(_ snapshot: WatchSnapshot) {

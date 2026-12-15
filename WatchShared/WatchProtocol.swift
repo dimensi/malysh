@@ -6,6 +6,9 @@ struct WatchOperation: Codable, Equatable, Sendable {
     let eventID: UUID
     let date: Date
     let action: WatchAction
+    /// For a bottle, when Save was pressed as stamped on the Watch (`LastBottleVolume.updatedAt`).
+    /// `date` keeps the wall-clock event time; older Watch apps omit it.
+    var volumeChosenAt: Date?
 
     init(id: UUID = UUID(), babyID: UUID, eventID: UUID? = nil, date: Date = Date(), action: WatchAction) {
         self.id = id
