@@ -183,6 +183,12 @@ async function renderOne(
                 copyRect.top < rect.bottom - 1,
             ),
         ),
+        overlappingDevices: deviceRects.some((rect, index) =>
+          deviceRects.slice(index + 1).some((other) =>
+            rect.left < other.right && rect.right > other.left &&
+            rect.top < other.bottom && rect.bottom > other.top
+          ),
+        ),
         clippedDevices: [
           ...document.querySelectorAll(".device,.report-page,.device-label"),
         ].filter((element) => {
@@ -201,6 +207,7 @@ async function renderOne(
       !audit.font ||
       audit.overflowing ||
       audit.clippedDevices ||
+      audit.overlappingDevices ||
       errors.length
     )
       throw new Error(
