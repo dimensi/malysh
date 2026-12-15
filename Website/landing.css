@@ -105,6 +105,15 @@ nav a:hover { text-decoration: underline; }
 .report { background: var(--cream); }
 .report-inner { display: grid; grid-template-columns: 1.1fr .9fr; gap: 6rem; align-items: center; padding-block: clamp(4rem, 7vw, 7rem); }
 .report-visual img { width: 100%; max-width: 28rem; margin-inline: auto; box-shadow: 0 18px 35px #654c2826; }
+.shortcuts, .pro-inner { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: center; gap: 5rem; }
+.shortcut-examples { display: grid; justify-items: start; gap: .9rem; margin: 0; padding: 0; list-style: none; }
+.shortcut-examples li { padding: .8rem 1.2rem; border-radius: 1.2rem 1.2rem 1.2rem .35rem; color: var(--accent); background: var(--lavender); font-weight: 750; }
+.pro { background: var(--lavender); }
+.pro-features { margin: 1.2rem 0; padding-inline-start: 1.35rem; }
+.pro-features li + li { margin-top: .65rem; }
+.pro-visual { display: grid; width: min(100%, 32rem); justify-self: center; gap: 1rem; }
+.pro-visual img { width: 82%; border-radius: clamp(1rem, 2vw, 1.5rem); }
+.pro-visual img + img { justify-self: end; }
 .help { display: flex; align-items: center; justify-content: space-between; gap: 2rem; padding-block: 5rem; }
 .help h2 { font-size: clamp(2rem, 3vw, 2.8rem); }
 .help p { margin-top: .9rem; }
@@ -116,7 +125,7 @@ nav a:hover { text-decoration: underline; }
 @media (max-width: 70rem) {
   .hero { min-height: 660px; gap: 1rem; }
   h1 { font-size: clamp(3.2rem, 5.3vw, 4.6rem); }
-  .care, .timers-main, .watch, .growing-inner, .widgets, .report-inner { gap: 2.5rem; }
+  .care, .timers-main, .watch, .growing-inner, .widgets, .report-inner, .shortcuts, .pro-inner { gap: 2.5rem; }
   .together { gap: 3rem; }
 }
 @media (max-width: 52rem) {
@@ -130,7 +139,7 @@ nav a:hover { text-decoration: underline; }
   .lead { max-width: 43ch; }
   .hero-devices { width: min(100%, 38rem); justify-self: center; }
   .together { gap: 2rem; padding-block: 3rem; }
-  .care, .timers-main, .watch, .growing-inner, .widgets, .report-inner { grid-template-columns: 1fr; gap: 3rem; }
+  .care, .timers-main, .watch, .growing-inner, .widgets, .report-inner, .shortcuts, .pro-inner { grid-template-columns: 1fr; gap: 3rem; }
   .care-devices, .growing-devices { width: min(100%, 35rem); justify-self: center; }
   .care-footnote { grid-column: 1; padding-left: 0; margin-top: 0; }
   .section-copy p { max-width: 55ch; }
