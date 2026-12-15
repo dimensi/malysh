@@ -11,9 +11,9 @@ const sources = JSON.parse(await readFile(resolve(root, 'assets/apple-bezels.jso
 const prepared = {};
 await mkdir(output, { recursive: true });
 
-function measureAperture(data, width, height, model) {
+function measureAperture(data, width, height, model, displayAlpha) {
   const seed = Math.floor(height / 2) * width + Math.floor(width / 2);
-  if (data[seed * 4 + 3] !== 0) {
+  if (data[seed * 4 + 3] > displayAlpha) {
     throw new Error(`${model}: the official front bezel PNG must have a transparent display.`);
   }
 
@@ -22,7 +22,7 @@ function measureAperture(data, width, height, model) {
   const queue = new Uint32Array(area.length);
   let length = 0;
   function visit(pixel) {
-    if (area[pixel] || data[pixel * 4 + 3] !== 0) return;
+    if (area[pixel] || data[pixel * 4 + 3] > displayAlpha) return;
     area[pixel] = 1;
     queue[length++] = pixel;
   }
@@ -73,19 +73,24 @@ for (const [id, device] of Object.entries(sources.devices)) {
     if (error.code !== 'ENOENT') throw error;
     throw new Error(`Missing ${filename}. Copy in the official Apple bezel PNG after the license has been accepted.`);
   });
+  const sha256 = createHash('sha256').update(bytes).digest('hex');
+  if (sha256 !== device.sha256) {
+    throw new Error(`${filename}: expected the exact original PNG at ${device.archivePath} in the Apple disk image.`);
+  }
   const image = sharp(bytes);
   const metadata = await image.metadata();
   if (metadata.format !== 'png' || !metadata.hasAlpha) {
     throw new Error(`${filename} must be a PNG with its original transparency.`);
   }
   const { data, info } = await image.toColourspace('srgb').ensureAlpha().raw().toBuffer({ resolveWithObject: true });
-  const { screen, mask } = measureAperture(data, info.width, info.height, device.model);
+  const { screen, mask } = measureAperture(
+    data, info.width, info.height, device.model, device.displayAlpha ?? 0,
+  );
   const [nativeWidth, nativeHeight] = device.nativeScreen;
   if (Math.abs((screen.width / screen.height) / (nativeWidth / nativeHeight) - 1) > 0.025) {
     throw new Error(`${filename}: display ${screen.width}×${screen.height} does not match ${nativeWidth}×${nativeHeight}.`);
   }
 
-  const sha256 = createHash('sha256').update(bytes).digest('hex');
   const prefix = `apple-${id}-${sha256.slice(0, 12)}`;
   const frameFile = `${prefix}-frame.png`;
   const maskFile = `${prefix}-mask.png`;
@@ -102,6 +107,7 @@ for (const [id, device] of Object.entries(sources.devices)) {
     sha256,
     frameSHA256: sha256,
     originalURL: device.originalURL,
+    archivePath: device.archivePath,
     license: sources.license,
     source: sources.source,
     provider: sources.provider,

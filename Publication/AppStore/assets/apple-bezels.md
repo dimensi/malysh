@@ -6,10 +6,10 @@ Copy the original PNGs into the ignored `Publication/AppStore/.cache/apple-bezel
 
 | Filename | Apple bezel |
 | --- | --- |
-| `iphone.png` | iPhone 18 Pro Max, front |
+| `iphone.png` | iPhone 18 Pro Max Black, front |
 | `iphone-silver.png` | iPhone 18 Pro Max Silver, front |
-| `watch.png` | Apple Watch Ultra 4 (2026), front |
-| `duo-outer.png` | iPhone Duo, closed, front |
-| `duo-inner.png` | iPhone Duo, open, front |
+| `watch.png` | Apple Watch Ultra 4 (2026), Natural + Ocean Band Translucent Gray |
+| `duo-outer.png` | iPhone Duo Night Sky, Outer Closed Portrait |
+| `duo-inner.png` | iPhone Duo Night Sky, Inner Open Landscape |
 
-Run `npm --prefix Publication/AppStore run prepare-assets -- --apple`. It keeps the PNG bytes unchanged, measures each transparent screen, produces a mask for the app screenshot, and publishes the standard mockup manifest in the local cache. The Apple originals and generated frame copies stay in the ignored cache.
+Run `npm --prefix Publication/AppStore run prepare-assets -- --apple`. The importer checks each PNG against the archive path and checksum in `apple-bezels.json`. It keeps the PNG bytes unchanged, measures each screen aperture, produces a mask for the app screenshot, and publishes the standard mockup manifest in the local cache. The Apple originals and generated frame copies stay in the ignored cache.
