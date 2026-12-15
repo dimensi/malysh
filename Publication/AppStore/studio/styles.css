@@ -130,6 +130,26 @@ p {
   font-weight: 700;
 }
 
+.layout-widgets {
+  background: linear-gradient(160deg, #fff4d8 8%, #e4dff8 47%, #373054 83%, #211b35);
+}
+
+.layout-widgets .art {
+  inset: 20% 12% 4%;
+  flex-direction: column;
+  gap: 2%;
+}
+
+.widget-preview {
+  height: 49%;
+  width: auto;
+  align-self: flex-start;
+}
+
+.widget-preview:last-child {
+  align-self: flex-end;
+}
+
 .layout-single .art {
   top: 21%;
   bottom: 2%;

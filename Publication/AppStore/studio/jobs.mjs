@@ -127,7 +127,7 @@ export function buildJobs(catalog, frames) {
 }
 
 export function jobFrames(job) {
-  if (job.layout === "document" || job.layout === "illustration") return [];
+  if (["document", "illustration", "widgets"].includes(job.layout)) return [];
   if (job.layout === "watch") return ["watch"];
   if (job.layout === "family") return ["iphone", "iphone-silver"];
   if (job.layout === "search") return ["iphone", "watch"];

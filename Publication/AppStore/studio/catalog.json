@@ -25,7 +25,9 @@
     "partnerTimer": "raw/17-partner-timer.png",
     "siri": "raw/18-siri.png",
     "familyAccess": "raw/07-family.png",
-    "watchToday": "raw/watch/04-watch-today.png"
+    "watchToday": "raw/watch/04-watch-today.png",
+    "widgetLight": "raw/widget-light.webp",
+    "widgetDark": "raw/widget-dark.webp"
   },
   "slides": [
     {
@@ -51,13 +53,14 @@
       ]
     },
     {
-      "id": "03-today",
-      "title": "Кормления, сон\nи подгузники",
-      "description": "Всё важное о малыше в одном месте",
-      "layout": "single",
-      "tone": "cream",
+      "id": "03-widgets",
+      "title": "Виджеты днём\nи ночью",
+      "description": "Кормления и сон прямо на экране «Домой»",
+      "layout": "widgets",
+      "tone": "lilac",
       "screens": [
-        "today"
+        "widgetLight",
+        "widgetDark"
       ]
     },
     {
