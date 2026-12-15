@@ -4,7 +4,10 @@ import SwiftUI
 @MainActor
 struct MalyshProPaywall: View {
     let pro: MalyshPro
+    var isPresentedModally = false
+
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var action: Action?
 
     private enum Action: Equatable {
@@ -18,73 +21,48 @@ struct MalyshProPaywall: View {
 
     var body: some View {
         let action = action
-        Form {
-            Section {
-                Label("Автоэкспорт дневника", systemImage: "arrow.up.circle")
-                    .font(.headline)
-                Text(
-                    "Настройте отправку компактного JSON на свой HTTPS-сервер. Вы выбираете дневник, период и получателя."
-                )
-                Label("Журнал отправок с повтором за те же даты", systemImage: "clock.arrow.circlepath")
-                Label("Запуск по расписанию через «Команды» iOS", systemImage: "shortcuts")
-                Text("Разовая покупка. Без подписки.").font(.headline)
-                Text("Ручной экспорт JSON и PDF остаётся бесплатным.")
-                    .foregroundStyle(.secondary)
-            }
-            if pro.access == .checking {
-                ProgressView("Проверяем доступ…")
-            } else if pro.access == .regional {
-                Text("В вашем регионе автовыгрузка доступна без покупки.")
-            } else if !pro.access.allowsAutomation {
-                Section {
-                    if pro.access == .revoked {
-                        Text("Доступ по прошлой покупке больше не действует.")
-                    }
-                    if let product = pro.product, let storefrontID = pro.productStorefrontID,
-                       pro.productState == .available
-                    {
-                        Text(product.displayName)
-                            .font(.headline)
-                        Text(product.description)
-                        if pro.purchaseState == .pending {
-                            Button("Отправить новый запрос за \(product.displayPrice)") {
-                                self.action = .purchase(storefrontID: storefrontID)
-                            }
-                            .buttonStyle(.bordered)
-                            .disabled(busy)
-                            .accessibilityIdentifier("diary.pro.buy")
+        ScrollView {
+            VStack(alignment: .leading, spacing: AppDesign.Spacing.section) {
+                VStack(alignment: .leading, spacing: AppDesign.Spacing.row) {
+                    Group {
+                        if dynamicTypeSize.isAccessibilitySize {
+                            Text("Автоэкспорт дневника")
                         } else {
-                            Button("Купить за \(product.displayPrice)") {
-                                self.action = .purchase(storefrontID: storefrontID)
-                            }
-                            .disabled(busy)
-                            .accessibilityIdentifier("diary.pro.buy")
+                            Label("Автоэкспорт дневника", systemImage: "arrow.up.circle")
                         }
-                    } else if pro.productState == .unavailable {
-                        Text("Не удалось загрузить покупку из App Store.")
-                        Button("Попробовать снова") { self.action = .reload }
-                            .disabled(busy)
-                    } else {
-                        ProgressView("Загружаем цену…")
                     }
-                    Button("Восстановить покупку") { self.action = .restore }
-                        .disabled(busy)
-                        .accessibilityIdentifier("diary.pro.restore")
-                    purchaseStatus
-                    if let restoreError = pro.restoreError {
-                        Text(restoreError).foregroundStyle(AppDesign.Palette.error)
-                    }
+                    .font(.title2.bold())
+                    .accessibilityAddTraits(.isHeader)
+                    Text("Отправляйте отчёты по расписанию на свой HTTPS-сервер.")
                 }
+                .diaryCard(color: AppDesign.Palette.cardBackground)
+
+                if pro.access == .checking {
+                    ProgressView("Проверяем доступ…")
+                } else if pro.access == .regional {
+                    Text("В вашем регионе автоэкспорт доступен без покупки.")
+                } else if !pro.access.allowsAutomation {
+                    purchaseOptions
+                }
+
+                VStack(alignment: .leading, spacing: AppDesign.Spacing.group) {
+                    Text("Ручной экспорт JSON и PDF бесплатен.")
+                    Text("Расписание — в «Командах», повтор отправки — в журнале.")
+                }
+                .font(AppDesign.Typography.detail)
+                .foregroundStyle(.secondary)
             }
-            Button("Продолжить бесплатно") { dismiss() }
-                .accessibilityIdentifier("diary.pro.close")
+            .padding(AppDesign.Spacing.contentInset)
         }
+        .background(AppDesign.Palette.groupedBackground)
         .navigationTitle("Малыш Про")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .cancellationAction) {
-                Button("Закрыть", systemImage: "xmark") { dismiss() }
-                    .accessibilityIdentifier("diary.pro.dismiss")
+            if isPresentedModally {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Закрыть", systemImage: "xmark") { dismiss() }
+                        .accessibilityIdentifier("diary.pro.dismiss")
+                }
             }
         }
         .task { await pro.loadProduct() }
@@ -95,6 +73,57 @@ struct MalyshProPaywall: View {
             case let .purchase(storefrontID): await pro.purchase(expectedStorefrontID: storefrontID)
             case .restore: await pro.restore()
             case .reload: await pro.loadProduct()
+            }
+        }
+    }
+
+    private var purchaseOptions: some View {
+        VStack(alignment: .leading, spacing: AppDesign.Spacing.row) {
+            if pro.access == .revoked {
+                Text("Доступ по прошлой покупке больше не действует.")
+            }
+            if let product = pro.product, let storefrontID = pro.productStorefrontID,
+               pro.productState == .available
+            {
+                let purchaseTitle: LocalizedStringKey = pro.purchaseState == .pending
+                    ? "Отправить новый запрос за \(product.displayPrice)"
+                    : "Купить за \(product.displayPrice)"
+                VStack(spacing: AppDesign.Spacing.group) {
+                    Button {
+                        action = .purchase(storefrontID: storefrontID)
+                    } label: {
+                        Text(purchaseTitle)
+                            .frame(maxWidth: .infinity, minHeight: AppDesign.Metrics.minimumTouch)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(AppDesign.Palette.accent)
+                    .foregroundStyle(AppDesign.Palette.onAccent)
+                    .disabled(busy)
+                    .accessibilityIdentifier("diary.pro.buy")
+
+                    Text("Разовая покупка, без подписки.")
+                        .font(AppDesign.Typography.detail)
+                        .foregroundStyle(.secondary)
+                }
+            } else if pro.productState == .unavailable {
+                Text("Не удалось загрузить покупку из App Store.")
+                Button("Попробовать снова") { action = .reload }
+                    .controlSize(.large)
+                    .disabled(busy)
+            } else {
+                ProgressView("Загружаем цену…")
+            }
+            purchaseStatus
+            Button {
+                action = .restore
+            } label: {
+                Text("Восстановить покупку")
+                    .frame(maxWidth: .infinity, minHeight: AppDesign.Metrics.minimumTouch)
+            }
+            .disabled(busy)
+            .accessibilityIdentifier("diary.pro.restore")
+            if let restoreError = pro.restoreError {
+                Text(restoreError).foregroundStyle(AppDesign.Palette.error)
             }
         }
     }

@@ -165,6 +165,9 @@ final class AppStore {
     private(set) var joinedDiaryID: UUID?
     private(set) var inviteSuggestionID: UUID?
     private(set) var diaryRemovalInProgress = false
+    private var importingDiary = false
+    private(set) var replacingDiaryID: UUID?
+    private var cloudSwitchDeferredByImport = false
     private var cloudSetup = CloudSetupState()
     private var cloudAccountAvailable = false
     @ObservationIgnored private var didRecoverAuthors = false
@@ -230,7 +233,15 @@ final class AppStore {
 
     var canChangeCloudMode: Bool {
         ready && !cloudSwitchInProgress && !cloudBusy && !acceptingInvitation && !diaryRemovalInProgress
-            && pendingShare == nil
+            && pendingShare == nil && !importingDiary
+    }
+
+    var canReplaceSelectedDiary: Bool {
+        guard canChangeCloudMode, persistence.isLoaded, let selectedID,
+              visibleBabies.contains(where: { $0.id == selectedID }),
+              !photoGallery.hasPendingImport(babyID: selectedID)
+        else { return false }
+        return (try? persistence.replaceableDiaryObjectID(selectedID)) != nil
     }
 
     var canRetryCloud: Bool {
@@ -369,7 +380,8 @@ final class AppStore {
          activityCoordinator: (any CareActivityCoordinating)? = nil,
          widgetSnapshotStore: WidgetSnapshotStore? = nil,
          feedingReminders: FeedingReminderService? = nil,
-         careObservationDefaults: UserDefaults? = nil)
+         careObservationDefaults: UserDefaults? = nil,
+         photoGallery: PhotoGalleryStore? = nil)
     {
         self.activityCoordinator = activityCoordinator
         let arguments = ProcessInfo.processInfo.arguments
@@ -411,7 +423,7 @@ final class AppStore {
         if let injectedPersistence {
             persistence = injectedPersistence
             cloudRequested = injectedPersistence.cloudEnabled
-            storedPhotoGallery = PhotoGalleryStore(
+            storedPhotoGallery = photoGallery ?? PhotoGalleryStore(
                 persistence: injectedPersistence,
                 directory: FileManager.default.temporaryDirectory
                     .appendingPathComponent("PhotoWorkflowTests-" + UUID().uuidString)
@@ -1695,10 +1707,80 @@ final class AppStore {
         }
     }
 
+    func importDiary(_ snapshot: DiarySnapshot, replacing target: UUID? = nil) async throws {
+        guard canChangeCloudMode, persistence.isLoaded else { throw ActivityActionFailure.unavailable }
+        if let target, target != selectedID || !canReplaceSelectedDiary {
+            throw Persistence.Failure.diaryChanged
+        }
+        let targetObjectID = try target.map { try persistence.replaceableDiaryObjectID($0) }
+        importingDiary = true
+        replacingDiaryID = target
+        defer {
+            replacingDiaryID = nil
+            importingDiary = false
+            let shouldSwitchCloud = cloudSwitchDeferredByImport && cloudRequested != persistence.cloudEnabled
+            cloudSwitchDeferredByImport = false
+            if shouldSwitchCloud {
+                scheduleCloudSwitch()
+            }
+        }
+
+        let generation = persistence.generation
+        let accessRevision = autoExportAccessRevision
+        let accountToken = persistence.authorBackfillAccountToken
+        if let target, storesPreferences {
+            let service = DiaryAutoExportRuntime.shared.service
+            service.invalidateDeliveryStart(for: target)
+            await service.invalidateInFlight(for: target)
+        }
+        let imported: (Baby, [BabyPhoto]) = if let target {
+            try await photoGallery.withExclusiveAccess {
+                guard selectedID == target, generation == persistence.generation,
+                      accessRevision == autoExportAccessRevision,
+                      accountToken == persistence.authorBackfillAccountToken,
+                      cloudRequested == persistence.cloudEnabled,
+                      !photoGallery.hasPendingImport(babyID: target),
+                      try persistence.replaceableDiaryObjectID(target) == targetObjectID
+                else { throw Persistence.Failure.diaryChanged }
+                let imported = try await persistence.importDiary(snapshot, replacing: target)
+                photoGallery.moveImportKeys(from: target, to: imported.0.id, preserving: Set(imported.1.map(\.id)))
+                return imported
+            }
+        } else {
+            try await persistence.importDiary(snapshot)
+        }
+        guard generation == persistence.generation, persistence.isLoaded else { return }
+
+        let (baby, photos) = imported
+        // History can publish the transaction before the writer resumes.
+        let alreadyProjected = visibleBabies.contains(where: { $0.id == baby.id })
+        var records: [DiaryRecord] = [.baby(baby, shared: false)]
+        records += snapshot.events.map { .event($0) }
+        records += snapshot.measurements.map { .measurement($0) }
+        records += photos.map { .photo($0) }
+        selectedID = baby.id
+        if let target {
+            invalidateAutoExport(for: target)
+            commitRemovedDiaries([target], upserting: records)
+        } else {
+            commitProjection(records)
+        }
+        if alreadyProjected {
+            select(baby.id)
+        }
+        if let target {
+            await cleanUpAutoExportProfiles(for: [target])
+        }
+    }
+
     func requestCloud(_ enabled: Bool) {
         cloudRequested = enabled
         cloudSwitchFailure = nil
         failedCloudTarget = nil
+        if importingDiary, enabled != persistence.cloudEnabled {
+            cloudSwitchDeferredByImport = true
+            return
+        }
         scheduleCloudSwitch()
     }
 
@@ -1997,6 +2079,7 @@ final class AppStore {
         // Re-read profiles, sharing metadata and records after the confirmation.
         // If the shared diary vanished or another parent accepted, nothing is removed.
         try await refresh()
+        guard !importingDiary else { throw Persistence.Failure.diaryChanged }
         try refreshAccess()
         let ids = Set(redundantBabies.map(\.id))
         guard !ids.isEmpty else { return }
@@ -2019,7 +2102,7 @@ final class AppStore {
         }
     }
 
-    private func commitRemovedDiaries(_ ids: Set<UUID>) {
+    private func commitRemovedDiaries(_ ids: Set<UUID>, upserting records: [DiaryRecord] = []) {
         if let cachedID = familyRosterCache?.entry?.diaryID, ids.contains(cachedID) {
             familyRosterCache?.replace(with: nil)
         }
@@ -2045,7 +2128,7 @@ final class AppStore {
             .formUnion(measurementsByID.values.filter { ids.contains($0.babyID) }
                 .map { DiaryRecord.measurement($0).key })
         keys.formUnion(photosByID.values.filter { ids.contains($0.babyID) }.map { DiaryRecord.photo($0).key })
-        commitProjection(removing: keys)
+        commitProjection(records, removing: keys)
     }
 
     enum DiaryRemoval {
@@ -2172,6 +2255,7 @@ final class AppStore {
 
     func selectAndReload(_ id: UUID) throws {
         guard !diaryRemovalInProgress, !cloudSwitchInProgress,
+              replacingDiaryID == nil || selectedID == id,
               visibleBabies.contains(where: { $0.id == id }) else { throw ActivityActionFailure.unavailable }
         selectedID = id
         try refreshAccess(reproject: true)
@@ -2295,7 +2379,7 @@ final class AppStore {
         guard persistence.isLoaded, !cloudSwitchInProgress, !diaryRemovalInProgress else {
             throw ActivityActionFailure.unavailable
         }
-        if let babyID, revokedDiaryIDs.contains(babyID) {
+        if let babyID, revokedDiaryIDs.contains(babyID) || replacingDiaryID == babyID {
             throw ActivityActionFailure.unavailable
         }
     }

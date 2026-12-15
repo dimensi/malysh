@@ -20,11 +20,37 @@ struct SettingsView: View {
     @State private var preparingExport = false
     @State private var presentsExport = false
     @State private var exportError: String?
+    @State private var presentsImport = false
+    @State private var importURL: URL?
+    @State private var importTarget: ImportTarget?
+    @State private var importPreview: ImportPreview?
+    @State private var replacementPreview: ImportPreview?
+    @State private var importing = false
+    @State private var importError: String?
+    @State private var importedDiaryID: UUID?
+
+    private var importInProgress: Bool {
+        presentsImport || importURL != nil || importPreview != nil || replacementPreview != nil || importing
+    }
+
+    private var archiveInProgress: Bool {
+        preparingExport || presentsExport || importInProgress
+    }
 
     private struct ArchiveTarget: Equatable {
         let id: UUID
         let generation: UUID
         let accessRevision: UUID
+    }
+
+    private struct ImportTarget {
+        let archive: ArchiveTarget
+        let name: String
+    }
+
+    private struct ImportPreview {
+        let snapshot: DiarySnapshot
+        let target: ImportTarget?
     }
 
     private var canContinueArchive: Bool {
@@ -51,11 +77,13 @@ struct SettingsView: View {
                                 Text(store.diaryExportDisplayName(for: baby.id)).tag(Optional(baby.id))
                             }
                         }
+                        .disabled(importInProgress)
                         .accessibilityIdentifier("diary-picker")
                     }
                     NavigationLink("Управление дневниками") {
                         DiaryManagementView(store: store)
                     }
+                    .disabled(importInProgress)
                     .accessibilityIdentifier("diary.manage")
                 }
                 Section("Экспорт дневника") {
@@ -69,7 +97,7 @@ struct SettingsView: View {
                         } label: {
                             Label("Экспорт за период", systemImage: "calendar")
                         }
-                        .disabled(store.cloudSwitchInProgress || store.diaryRemovalInProgress)
+                        .disabled(archiveInProgress || store.cloudSwitchInProgress || store.diaryRemovalInProgress)
                         .accessibilityIdentifier("diary.export.periods")
                         NavigationLink {
                             DiaryAutoExportView(
@@ -80,9 +108,11 @@ struct SettingsView: View {
                         } label: {
                             Label("Автоэкспорт · Про", systemImage: "arrow.up.circle")
                         }
-                        .disabled(store.cloudSwitchInProgress || store.diaryRemovalInProgress)
+                        .disabled(archiveInProgress || store.cloudSwitchInProgress || store.diaryRemovalInProgress)
                         .accessibilityIdentifier("diary.export.auto")
                     }
+                }
+                Section {
                     Button {
                         guard let diaryID = store.baby?.id else { return }
                         preparingExport = true
@@ -99,9 +129,41 @@ struct SettingsView: View {
                             }
                         }
                     }
-                    .disabled(store.baby == nil || preparingExport || presentsExport
+                    .disabled(store.baby == nil || archiveInProgress
                         || store.cloudSwitchInProgress || store.diaryRemovalInProgress)
                     .accessibilityIdentifier("diary.export")
+                    Button {
+                        importedDiaryID = nil
+                        importTarget = store.baby.map { baby in
+                            ImportTarget(
+                                archive: ArchiveTarget(
+                                    id: baby.id, generation: store.persistence.generation,
+                                    accessRevision: store.autoExportAccessRevision
+                                ),
+                                name: store.diaryExportDisplayName(for: baby.id)
+                            )
+                        }
+                        presentsImport = true
+                    } label: {
+                        HStack {
+                            Label("Импортировать архив", systemImage: "square.and.arrow.down")
+                            Spacer()
+                            if importURL != nil || importing {
+                                ProgressView()
+                            }
+                        }
+                    }
+                    .disabled(!store.canChangeCloudMode || archiveInProgress)
+                    .accessibilityIdentifier("diary.import")
+                    if let importedDiaryID, store.selectedID == importedDiaryID {
+                        Text("Архив импортирован.")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                } header: {
+                    Text("Архив дневника")
+                } footer: {
+                    Text("Из полного архива можно добавить дневник или заменить текущий личный дневник.")
                 }
                 familySection
                 if store.family != nil {
@@ -125,7 +187,7 @@ struct SettingsView: View {
                         get: { cloudEnabled },
                         set: { store.requestCloud($0) }
                     ))
-                    .disabled(!store.canChangeCloudMode || preparingExport)
+                    .disabled(!store.canChangeCloudMode || archiveInProgress)
                     .accessibilityIdentifier("cloud-toggle")
                     if store.cloudSwitchInProgress {
                         ProgressView(cloudEnabled ? "Подключаем iCloud" : "Отключаем iCloud")
@@ -135,7 +197,7 @@ struct SettingsView: View {
                             Button("Попробовать снова") {
                                 Task { await store.retryRestoration() }
                             }
-                            .disabled(!store.canChangeCloudMode || preparingExport)
+                            .disabled(!store.canChangeCloudMode || archiveInProgress)
                             .accessibilityIdentifier("cloud.retry")
                         }
                     }
@@ -188,6 +250,74 @@ struct SettingsView: View {
             )) {
                 Button("Понятно", role: .cancel) { exportError = nil }
             } message: { Text(exportError ?? "") }
+            .fileImporter(isPresented: $presentsImport, allowedContentTypes: [.json]) { result in
+                switch result {
+                case let .success(url):
+                    importURL = url
+                case let .failure(error):
+                    let underlyingError = error as NSError
+                    if underlyingError.domain != NSCocoaErrorDomain || underlyingError.code != NSUserCancelledError {
+                        importError = "Не удалось выбрать файл архива."
+                    }
+                }
+            }
+            .task(id: importURL) {
+                if let importURL {
+                    await readImportPreview(from: importURL, target: importTarget)
+                }
+            }
+            .alert("Импорт архива", isPresented: Binding(
+                get: { importPreview != nil },
+                set: {
+                    if !$0 {
+                        importPreview = nil
+                    }
+                }
+            ), presenting: importPreview) { preview in
+                Button("Добавить новый") {
+                    importDiary(preview.snapshot, replacing: nil)
+                }
+                .disabled(!store.canChangeCloudMode)
+                if let target = preview.target, canReplace(target) {
+                    Button("Заменить текущий") { replacementPreview = preview }
+                }
+                Button("Отмена", role: .cancel) {}
+            } message: { preview in
+                Text(importSummary(preview))
+            }
+            .alert("Заменить «\(replacementPreview?.target?.name ?? "")»?", isPresented: Binding(
+                get: { replacementPreview != nil },
+                set: {
+                    if !$0 {
+                        replacementPreview = nil
+                    }
+                }
+            ), presenting: replacementPreview) { preview in
+                if let target = preview.target {
+                    Button("Заменить", role: .destructive) {
+                        importDiary(preview.snapshot, replacing: target)
+                    }
+                    .disabled(!canReplace(target))
+                }
+                Button("Отмена", role: .cancel) {}
+            } message: { _ in
+                Text(replacementMessage)
+            }
+            .alert("Не удалось импортировать дневник", isPresented: Binding(
+                get: { importError != nil },
+                set: {
+                    if !$0 {
+                        importError = nil
+                    }
+                }
+            )) {
+                Button("Понятно", role: .cancel) { importError = nil }
+            } message: { Text(importError ?? "") }
+            .onChange(of: store.selectedID) {
+                if store.selectedID != importedDiaryID {
+                    importedDiaryID = nil
+                }
+            }
             .task(id: store.cloudSharingReady) {
                 if inviteOnOpen, !invitedOnOpen, store.cloudSharingReady {
                     invitedOnOpen = true
@@ -274,6 +404,99 @@ struct SettingsView: View {
         preparingExport = false
         presentsExport = false
         exportDocument = nil
+    }
+
+    private func readImportPreview(from url: URL, target: ImportTarget?) async {
+        let worker = Task.detached(priority: .userInitiated) {
+            try Task.checkCancellation()
+            let accessing = url.startAccessingSecurityScopedResource()
+            defer {
+                if accessing {
+                    url.stopAccessingSecurityScopedResource()
+                }
+            }
+            let data = try Data(contentsOf: url)
+            try Task.checkCancellation()
+            return try DiarySnapshot.importedCopy(from: data)
+        }
+        defer { importURL = nil }
+
+        do {
+            let snapshot = try await withTaskCancellationHandler {
+                try await worker.value
+            } onCancel: {
+                worker.cancel()
+            }
+            try Task.checkCancellation()
+            importPreview = ImportPreview(snapshot: snapshot, target: target)
+        } catch where Task.isCancelled {
+            return
+        } catch {
+            importError = (error as? LocalizedError)?.errorDescription
+                ?? "Не удалось прочитать файл. Выберите полный архив JSON."
+        }
+    }
+
+    private func importSummary(_ preview: ImportPreview) -> String {
+        let snapshot = preview.snapshot
+        var summary = "«\(snapshot.baby.name)»\nЗаписи: \(snapshot.events.count.formatted())"
+            + " · Замеры: \(snapshot.measurements.count.formatted())."
+        if snapshot.activeTimerKinds.contains(.sleep) {
+            summary += "\nТаймер сна продолжит отсчёт."
+        }
+        if snapshot.activeTimerKinds.contains(.breast) {
+            summary += "\nТаймер кормления продолжит отсчёт."
+        }
+        summary += "\nВ архиве нет фото."
+        if store.persistence.cloudEnabled {
+            summary += " Новый дневник синхронизируется через iCloud."
+        }
+        if let target = preview.target, canReplace(target) {
+            summary += "\nТекущий дневник: «\(target.name)»."
+        } else if store.selectedID == preview.target?.archive.id, store.isSharedDiary {
+            summary += "\nОбщий дневник нельзя заменить."
+        } else {
+            summary += "\nЗамена текущего дневника недоступна."
+        }
+
+        return summary
+    }
+
+    private var replacementMessage: String {
+        let message = "Профиль, записи и замеры будут заменены. Фото сохранятся. Автоэкспорт нужно настроить заново."
+        if store.persistence.cloudEnabled {
+            return message + " Изменения синхронизируются через iCloud."
+        }
+
+        return message
+    }
+
+    private func canReplace(_ target: ImportTarget) -> Bool {
+        store.canReplaceSelectedDiary && store.selectedID == target.archive.id
+            && store.persistence.generation == target.archive.generation
+            && store.autoExportAccessRevision == target.archive.accessRevision
+            && store.diaryExportDisplayName(for: target.archive.id) == target.name
+    }
+
+    private func importDiary(_ snapshot: DiarySnapshot, replacing target: ImportTarget?) {
+        importing = true
+        Task {
+            defer { importing = false }
+            do {
+                if let target, !canReplace(target) {
+                    importError = "Выбранный дневник изменился. Откройте архив снова."
+                    return
+                }
+                try await store.importDiary(snapshot, replacing: target?.archive.id)
+                if let id = store.selectedID, id == snapshot.baby.id || id == target?.archive.id {
+                    importedDiaryID = id
+                    AccessibilityNotification.Announcement("Архив импортирован.").post()
+                }
+            } catch {
+                importError = (error as? LocalizedError)?.errorDescription
+                    ?? "Не удалось импортировать архив. Попробуйте снова."
+            }
+        }
     }
 
     private func checkArchiveAccess(_ target: ArchiveTarget) throws {

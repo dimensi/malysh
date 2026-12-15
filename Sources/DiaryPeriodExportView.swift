@@ -21,6 +21,7 @@ extension AppStore {
 struct DiaryPeriodExportView: View {
     let store: AppStore
 
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.scenePhase) private var scenePhase
     @State private var generation: UUID
     @State private var diaryID: UUID
@@ -102,9 +103,9 @@ struct DiaryPeriodExportView: View {
         let current = request
         let job = exportJob
         Form {
-            Section("Дневник") {
+            Section {
                 if store.visibleBabies.count > 1 {
-                    Picker("Выбранный дневник", selection: $diaryID) {
+                    Picker("Дневник", selection: $diaryID) {
                         if !store.visibleBabies.contains(where: { $0.id == diaryID }) {
                             Text("Дневник недоступен").tag(diaryID)
                         }
@@ -119,12 +120,8 @@ struct DiaryPeriodExportView: View {
                 } else {
                     Text("Дневник недоступен")
                 }
-            }
-            Section("Период") {
-                Picker("Даты отчёта", selection: $period) {
-                    ForEach(DiaryExportPeriod.allCases) { value in Text(value.label).tag(value) }
-                }
-                .accessibilityIdentifier("diary.periods.period")
+                periodControl
+                    .accessibilityIdentifier("diary.periods.period")
                 if period == .custom {
                     DatePicker("Начало", selection: $start, in: ...Self.pickerDay(now), displayedComponents: .date)
                     DatePicker("Конец", selection: $end, in: ...Self.pickerDay(now), displayedComponents: .date)
@@ -139,8 +136,15 @@ struct DiaryPeriodExportView: View {
                 } else if let current {
                     if let preview, preview.request == current {
                         if let summary = preview.summary {
-                            Text("Записей ухода: \(summary.eventCount). Измерений: \(summary.measurementCount).")
-                                .accessibilityIdentifier("diary.periods.summary")
+                            VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
+                                Text("Записей ухода: \(summary.eventCount). Измерений: \(summary.measurementCount).")
+                                    .accessibilityIdentifier("diary.periods.summary")
+                                if summary.eventCount == 0, summary.measurementCount == 0 {
+                                    Text("Файл будет без записей, но его всё равно можно сохранить.")
+                                        .font(AppDesign.Typography.detail)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
                         } else {
                             Text("Не удалось прочитать дневник.")
                             Button("Попробовать снова") { retry += 1 }
@@ -155,18 +159,18 @@ struct DiaryPeriodExportView: View {
                 Button("Сохранить в «Файлы»", systemImage: "folder") { beginExport(.save) }
                     .disabled(!canDeliver(current))
                     .accessibilityIdentifier("diary.periods.save")
-                Button("Поделиться JSON", systemImage: "square.and.arrow.up") { beginExport(.share) }
+                Button("Поделиться отчётом", systemImage: "square.and.arrow.up") { beginExport(.share) }
                     .disabled(!canDeliver(current))
                     .accessibilityIdentifier("diary.periods.share")
                 if exportJob != nil {
                     ProgressView("Готовим файл…")
                 }
             } header: {
-                Text("Компактный JSON")
+                Text("Отчёт JSON")
             } footer: {
                 Text("""
-                В отчёте — кормления, сон, подгузники, характеристики стула и измерения. Без имён, заметок и фото. \
-                Это всё равно чувствительные данные: выбирайте, кому их отправлять, в том числе при передаче сервису ИИ.
+                Это не полный архив: только записи ухода и измерения за выбранные даты, без имён, заметок и фото. \
+                В отчёте есть чувствительные данные: делитесь им только с теми, кому доверяете.
                 """)
             }
             Section {
@@ -179,7 +183,7 @@ struct DiaryPeriodExportView: View {
                 .accessibilityIdentifier("diary.periods.auto")
             }
         }
-        .navigationTitle("Экспорт за период")
+        .navigationTitle("Отчёт за период")
         .navigationBarTitleDisplayMode(.inline)
         .task(id: current) {
             if let current {
@@ -242,6 +246,35 @@ struct DiaryPeriodExportView: View {
             Button("Понятно", role: .cancel) { exportError = nil }
         } message: {
             Text(exportError ?? "")
+        }
+    }
+
+    @ViewBuilder private var periodControl: some View {
+        if dynamicTypeSize.isAccessibilitySize {
+            Menu {
+                periodPicker
+            } label: {
+                VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
+                    Text("Период")
+                        .foregroundStyle(.primary)
+                    Text(period.label)
+                        .lineLimit(nil)
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .frame(maxWidth: .infinity, minHeight: AppDesign.Metrics.minimumTouch, alignment: .leading)
+            }
+            .menuIndicator(.visible)
+            .accessibilityLabel("Период")
+            .accessibilityValue(period.label)
+        } else {
+            periodPicker
+        }
+    }
+
+    private var periodPicker: some View {
+        Picker("Период", selection: $period) {
+            ForEach(DiaryExportPeriod.allCases) { value in Text(value.label).tag(value) }
         }
     }
 

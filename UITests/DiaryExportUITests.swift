@@ -31,6 +31,7 @@ final class DiaryExportUITests: XCTestCase {
             object: preview
         )
         XCTAssertEqual(XCTWaiter.wait(for: [empty], timeout: 5), .completed)
+        XCTAssertTrue(app.staticTexts["Файл будет без записей, но его всё равно можно сохранить."].exists)
 
         let save = app.buttons["diary.periods.save"]
         XCTAssertTrue(save.waitUntilEnabled())
@@ -66,19 +67,21 @@ final class DiaryExportUITests: XCTestCase {
         openSettings(app)
         app.buttons["diary.export.auto"].tap()
 
-        let close = app.buttons["diary.pro.dismiss"]
+        let paywall = app.navigationBars["Малыш Про"]
+        let settings = app.navigationBars["Автоэкспорт"]
         let address = app.buttons["diary.auto.save"]
-        let destination = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in close.exists || address.exists },
-                                                    object: nil)
+        let destination = XCTNSPredicateExpectation(
+            predicate: NSPredicate { _, _ in paywall.exists || address.exists },
+            object: nil
+        )
         XCTAssertEqual(XCTWaiter.wait(for: [destination], timeout: 20), .completed)
-        if close.exists {
-            XCTAssertTrue(app.navigationBars["Малыш Про"].exists)
-            close.tap()
+        if paywall.exists {
+            XCTAssertFalse(paywall.buttons["diary.pro.dismiss"].exists)
         } else {
-            XCTAssertTrue(app.navigationBars["Автоэкспорт"].exists)
+            XCTAssertTrue(settings.exists)
             XCTAssertFalse(address.isEnabled)
-            app.navigationBars["Автоэкспорт"].buttons.firstMatch.tap()
         }
+        (paywall.exists ? paywall : settings).buttons.firstMatch.tap()
         XCTAssertTrue(app.navigationBars["Настройки"].waitUntilExists())
         XCTAssertTrue(app.buttons["diary.export.periods"].exists)
     }

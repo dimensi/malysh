@@ -44,7 +44,9 @@ Apple: [StoreKit Testing in Xcode](https://developer.apple.com/documentation/xco
 
 [HIG: Apple In-App Purchase](https://developer.apple.com/design/human-interface-guidelines/apple-in-app-purchase) · [App Review Guidelines (3.1, 4.10, 5.1)](https://developer.apple.com/app-store/review/guidelines/).
 
-Вместо `ProductView` используем нативную SwiftUI `Form`, чтобы один `MalyshPro` управлял подтверждённым доступом, ценой, состоянием ожидания и восстановлением, а экран сразу переходил к настройке получателя после получения доступа; метаданные и локализованную цену предоставляет StoreKit, а покупку подтверждает его системное окно, как предусмотрено Apple HIG (окно с ценой $0.99 и переход к получателю проверены на симуляторе в Xcode).
+Экран «Малыш Про» объясняет пользу автоэкспорта и заранее сообщает, что для него нужен свой HTTPS-сервер. Главная кнопка показывает локализованную цену StoreKit; рядом указано, что покупка разовая, без подписки. «Восстановить покупку» — вторичное действие, а ручной экспорт JSON и PDF остаётся бесплатным. В стеке навигации используется системная кнопка «Назад», в модальном экране — крестик. См. [Apple HIG: Buttons](https://developer.apple.com/design/human-interface-guidelines/buttons).
+
+Покупку подтверждает системное окно StoreKit, без дополнительного диалога приложения. Ожидание, отмена и ошибки отображаются на самом экране, не прерывая навигацию. Подтверждённым доступом и восстановлением по-прежнему управляет `MalyshPro`: когда доступ появляется, можно перейти к настройке получателя. См. [Apple HIG: Alerts](https://developer.apple.com/design/human-interface-guidelines/alerts).
 
 ### App Review Screenshot
 

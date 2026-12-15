@@ -267,6 +267,7 @@ final class DiaryAutoExportRuntime {
     }
 
     private func root(for id: UUID, store: AppStore) throws -> Root {
+        guard store.replacingDiaryID != id else { throw DiaryAutoExportError.diaryUnavailable }
         let persistence = store.persistence
         let container = persistence.container
         let matches = try rootIDs(for: id, in: persistence)
