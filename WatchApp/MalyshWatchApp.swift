@@ -1001,11 +1001,18 @@ private struct WatchBottleView: View {
     @Environment(\.isLuminanceReduced) private var isLuminanceReduced
     @FocusState private var volumeFocused: Bool
     @State var type: BottleType
-    @State private var volume = 60.0
+    @State private var volume: Double
     @State private var eventID = UUID()
     @State private var didSave = false
     let store: WatchStore
     let diaryID: UUID
+
+    init(type: BottleType, store: WatchStore, diaryID: UUID) {
+        _type = State(initialValue: type)
+        _volume = State(initialValue: min(2000, max(5, Double(store.lastBottleVolumeML ?? 60))))
+        self.store = store
+        self.diaryID = diaryID
+    }
 
     var body: some View {
         ScrollView {
@@ -1035,6 +1042,7 @@ private struct WatchBottleView: View {
                     guard !didSave, store.selectedID == diaryID else { return }
                     didSave = store.record(.bottle(type, volumeML), eventID: eventID)
                     if didSave {
+                        store.rememberBottleVolume(volumeML)
                         dismiss()
                     }
                 } label: {

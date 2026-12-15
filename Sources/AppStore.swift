@@ -36,6 +36,9 @@ final class AppStore {
     private let selectionPreferenceKey: String
     private let careObservationDefaults: UserDefaults?
     private let careObservationPreferenceKey: String
+    @ObservationIgnored private(set) var lastBottleVolume: LastBottleVolume?
+    private let lastBottleVolumeDefaults: UserDefaults?
+    private let lastBottleVolumeKey: String
     private var careObservationPreferencesByBaby: [UUID: CareObservationPreferences] = [:]
     private var observationSnapshot = CareObservationSnapshot()
     @ObservationIgnored private var observationMidnightTask: Task<Void, Never>?
@@ -398,6 +401,7 @@ final class AppStore {
          widgetSnapshotStore: WidgetSnapshotStore? = nil,
          feedingReminders: FeedingReminderService? = nil,
          careObservationDefaults: UserDefaults? = nil,
+         lastBottleVolumeDefaults: UserDefaults? = nil,
          photoGallery: PhotoGalleryStore? = nil)
     {
         self.activityCoordinator = activityCoordinator
@@ -422,6 +426,16 @@ final class AppStore {
             careObservationPreferencesByBaby = (try? JSONDecoder().decode(
                 [UUID: CareObservationPreferences].self, from: data
             )) ?? [:]
+        }
+        let bottleVolumeKey = testing ? "debug.lastBottleVolume" : "lastBottleVolume"
+        let bottleVolumeDefaults = lastBottleVolumeDefaults ?? (injectedPersistence == nil ? .standard : nil)
+        if testing, arguments.contains("--reset-data") {
+            bottleVolumeDefaults?.removeObject(forKey: bottleVolumeKey)
+        }
+        self.lastBottleVolumeDefaults = bottleVolumeDefaults
+        lastBottleVolumeKey = bottleVolumeKey
+        if let data = bottleVolumeDefaults?.data(forKey: bottleVolumeKey) {
+            lastBottleVolume = try? JSONDecoder().decode(LastBottleVolume.self, from: data)
         }
         storesPreferences = injectedPersistence == nil && !testing
         partnerEventNotifier = PartnerEventNotifier(defaults: storesPreferences ? .standard : nil,
@@ -2316,7 +2330,21 @@ final class AppStore {
         try commitPartnerMutation(mutation, babyID: normalized.babyID, originalAuthor: transactionAuthor) {
             try persistence.saveEvent(normalized, transactionAuthor: $0, replacing: expected)
         }
+        if existing == nil, normalized.kind == .bottle {
+            rememberBottleVolume(normalized.volumeML)
+        }
         commitProjection([.event(normalized, origin: eventOrigins[normalized.id])])
+    }
+
+    var lastBottleVolumeML: Int? {
+        lastBottleVolume?.volumeML
+    }
+
+    private func rememberBottleVolume(_ volumeML: Int) {
+        lastBottleVolume = LastBottleVolume(volumeML: volumeML, updatedAt: Date())
+        if let lastBottleVolumeDefaults, let data = try? JSONEncoder().encode(lastBottleVolume) {
+            lastBottleVolumeDefaults.set(data, forKey: lastBottleVolumeKey)
+        }
     }
 
     func authorLabel(for author: EventAuthor?, babyID: UUID) -> String {

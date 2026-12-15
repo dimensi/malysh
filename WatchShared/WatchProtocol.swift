@@ -275,6 +275,13 @@ struct WatchDiary: Codable, Equatable, Identifiable, Sendable {
     }
 }
 
+/// The volume the last new bottle was saved with. `updatedAt` lets the Watch keep
+/// its own fresher choice when an older phone snapshot arrives after an offline save.
+struct LastBottleVolume: Codable, Equatable, Sendable {
+    let volumeML: Int
+    let updatedAt: Date
+}
+
 struct WatchSnapshot: Codable, Equatable, Sendable {
     static let freshnessInterval: TimeInterval = 6 * 60 * 60
 
@@ -284,6 +291,7 @@ struct WatchSnapshot: Codable, Equatable, Sendable {
     let selectedID: UUID?
     let diaries: [WatchDiary]
     var resolvingDiaryIDs: Set<UUID>?
+    var lastBottleVolume: LastBottleVolume?
 
     var staleAt: Date {
         generatedAt.addingTimeInterval(Self.freshnessInterval)
