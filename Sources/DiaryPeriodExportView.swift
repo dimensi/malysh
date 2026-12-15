@@ -17,17 +17,50 @@ extension AppStore {
     }
 }
 
+struct DiaryExportPeriodSelection {
+    var period: DiaryExportPeriod = .last7Days
+    var start: Date
+    var end: Date
+
+    static let pickerCalendar: Calendar = {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .gmt
+        return calendar
+    }()
+
+    static func pickerDay(_ date: Date) -> Date {
+        let day = CivilDay(date: date, timeZone: .current)
+        return day.date(calendar: pickerCalendar) ?? date
+    }
+
+    init() {
+        let today = Self.pickerDay(.now)
+        start = Self.pickerCalendar.date(byAdding: .day, value: -6, to: today) ?? today
+        end = today
+    }
+
+    func range(at now: Date) -> DiaryExportRange? {
+        if period == .custom, end > Self.pickerDay(now) {
+            return nil
+        }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .current
+        return try? period.resolve(
+            now: now, calendar: calendar, customStart: CivilDay(date: start, timeZone: .gmt),
+            customEnd: CivilDay(date: end, timeZone: .gmt)
+        )
+    }
+}
+
 @MainActor
 struct DiaryPeriodExportView: View {
     let store: AppStore
     let diaryID: UUID
     let generation: UUID
+    @Binding var selection: DiaryExportPeriodSelection
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.scenePhase) private var scenePhase
-    @State private var period: DiaryExportPeriod = .last7Days
-    @State private var start: Date
-    @State private var end: Date
     @State private var now = Date()
     @State private var retry = 0
     @State private var preview: Preview?
@@ -63,24 +96,11 @@ struct DiaryPeriodExportView: View {
         let delivery: Delivery
     }
 
-    private static let pickerCalendar: Calendar = {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = .gmt
-        return calendar
-    }()
-
-    private static func pickerDay(_ date: Date) -> Date {
-        let day = CivilDay(date: date, timeZone: .current)
-        return day.date(calendar: pickerCalendar) ?? date
-    }
-
-    init(store: AppStore, diaryID: UUID, generation: UUID) {
+    init(store: AppStore, diaryID: UUID, generation: UUID, selection: Binding<DiaryExportPeriodSelection>) {
         self.store = store
-        self.generation = generation
         self.diaryID = diaryID
-        let today = Self.pickerDay(.now)
-        _start = State(initialValue: Self.pickerCalendar.date(byAdding: .day, value: -6, to: today) ?? today)
-        _end = State(initialValue: today)
+        self.generation = generation
+        _selection = selection
     }
 
     private var hasAccess: Bool {
@@ -92,23 +112,11 @@ struct DiaryPeriodExportView: View {
     }
 
     private var request: Request? {
-        guard hasProAccess, hasAccess, let range = range(at: now) else { return nil }
+        guard hasProAccess, hasAccess, let range = selection.range(at: now) else { return nil }
 
         return Request(
             diaryID: diaryID, generation: generation, range: range, retry: retry,
             accessRevision: store.autoExportAccessRevision
-        )
-    }
-
-    private func range(at now: Date) -> DiaryExportRange? {
-        if period == .custom, end > Self.pickerDay(now) {
-            return nil
-        }
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = .current
-        return try? period.resolve(
-            now: now, calendar: calendar, customStart: CivilDay(date: start, timeZone: .gmt),
-            customEnd: CivilDay(date: end, timeZone: .gmt)
         )
     }
 
@@ -121,12 +129,13 @@ struct DiaryPeriodExportView: View {
             } else {
                 periodControl
                     .accessibilityIdentifier("diary.periods.period")
-                if period == .custom {
-                    DatePicker("Начало", selection: $start, in: ...Self.pickerDay(now), displayedComponents: .date)
-                        .environment(\.calendar, Self.pickerCalendar)
+                if selection.period == .custom {
+                    let limit = ...DiaryExportPeriodSelection.pickerDay(now)
+                    DatePicker("Начало", selection: $selection.start, in: limit, displayedComponents: .date)
+                        .environment(\.calendar, DiaryExportPeriodSelection.pickerCalendar)
                         .environment(\.timeZone, .gmt)
-                    DatePicker("Конец", selection: $end, in: ...Self.pickerDay(now), displayedComponents: .date)
-                        .environment(\.calendar, Self.pickerCalendar)
+                    DatePicker("Конец", selection: $selection.end, in: limit, displayedComponents: .date)
+                        .environment(\.calendar, DiaryExportPeriodSelection.pickerCalendar)
                         .environment(\.timeZone, .gmt)
                 }
                 summaryRow(current)
@@ -169,8 +178,8 @@ struct DiaryPeriodExportView: View {
                 now = .now
             }
         }
-        .task(id: period.hourCount != nil && scenePhase == .active && hasProAccess && hasAccess) {
-            guard period.hourCount != nil, scenePhase == .active, hasProAccess, hasAccess else { return }
+        .task(id: selection.period.hourCount != nil && scenePhase == .active && hasProAccess && hasAccess) {
+            guard selection.period.hourCount != nil, scenePhase == .active, hasProAccess, hasAccess else { return }
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(60))
                 if !Task.isCancelled, !isDelivering {
@@ -248,7 +257,7 @@ struct DiaryPeriodExportView: View {
                 VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
                     Text("Период")
                         .foregroundStyle(.primary)
-                    Text(period.label)
+                    Text(selection.period.label)
                         .lineLimit(nil)
                         .multilineTextAlignment(.leading)
                         .fixedSize(horizontal: false, vertical: true)
@@ -257,7 +266,7 @@ struct DiaryPeriodExportView: View {
             }
             .menuIndicator(.visible)
             .accessibilityLabel("Период")
-            .accessibilityValue(period.label)
+            .accessibilityValue(selection.period.label)
         } else {
             periodPicker
                 .pickerStyle(.menu)
@@ -265,9 +274,9 @@ struct DiaryPeriodExportView: View {
     }
 
     private var periodPicker: some View {
-        Picker("Период", selection: Binding(get: { period }, set: {
+        Picker("Период", selection: Binding(get: { selection.period }, set: {
             now = .now
-            period = $0
+            selection.period = $0
         })) {
             ForEach(DiaryExportPeriod.allCases) { value in Text(value.label).tag(value) }
         }
@@ -293,10 +302,10 @@ struct DiaryPeriodExportView: View {
 
     private func beginExport(_ delivery: Delivery) {
         let asOf = Date.now
-        if period.hourCount == nil {
+        if selection.period.hourCount == nil {
             now = asOf
         }
-        guard let request, canDeliver(request), let range = range(at: asOf) else { return }
+        guard let request, canDeliver(request), let range = selection.range(at: asOf) else { return }
         exportJob = ExportJob(request: request, range: range, asOf: asOf, delivery: delivery)
     }
 
@@ -358,7 +367,7 @@ struct DiaryPeriodExportView: View {
 
     private func check(_ current: Request, job: ExportJob? = nil) throws {
         try Task.checkCancellation()
-        if period.hourCount == nil {
+        if selection.period.hourCount == nil {
             now = .now
         }
         guard current == request, job == nil || job == exportJob else { throw CancellationError() }

@@ -69,8 +69,8 @@ enum DiaryAutoExportError: String, Error, Codable, LocalizedError, Sendable, Equ
         case .invalidToken: "Проверьте токен получателя."
         case .invalidHeaders: "Проверьте заголовки запроса и настройки авторизации."
         case .invalidPeriod: "Выберите готовый период выгрузки."
-        case .profileChanged: "Профиль выгрузки изменился или удалён."
-        case .notEnabled: "Подтвердите отправку данных дневника получателю."
+        case .profileChanged: "Выберите дневник заново: настройки автоэкспорта изменились или были удалены."
+        case .notEnabled: "Включите автоэкспорт для этого дневника в настройках."
         case .testRequired: "Сначала успешно проверьте подключение к получателю."
         case .alreadySending: "Выгрузка для этого дневника уже выполняется."
         case .retryUnavailable: "Эту выгрузку нельзя повторить."
@@ -103,6 +103,18 @@ struct DiaryAutoExportConfiguration: Codable {
     var isEnabled: Bool
     var hasSuccessfulTest: Bool
     var history: [DiaryAutoExportAttempt]
+
+    var effectiveHeaders: [String: String] {
+        Self.effectiveHeaders(headers, token: token)
+    }
+
+    static func effectiveHeaders(_ headers: [String: String], token: String?) -> [String: String] {
+        guard let token else { return headers }
+        var headers = headers
+        headers["Authorization"] = "Bearer \(token)"
+
+        return headers
+    }
 
     var profile: DiaryAutoExportProfile {
         DiaryAutoExportProfile(

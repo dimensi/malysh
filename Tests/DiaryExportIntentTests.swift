@@ -124,12 +124,35 @@ final class DiaryExportIntentTests: XCTestCase {
         XCTAssertNil(rejected.measurementCount)
 
         let replacement = try await service.save(
-            for: chosen, url: "https://example.invalid/replacement", token: .keep, period: .yesterday
+            for: chosen, url: "https://example.invalid/chosen", token: .replace("new-receiver-token"),
+            period: .yesterday
         )
+        XCTAssertNotEqual(replacement.id, chosenProfile.id)
+        let replacementHistory = try await service.history(for: chosen)
+        XCTAssertTrue(replacementHistory.isEmpty)
         let replacementTest = try await service.testConnection(for: chosen, revision: replacement.revision)
         XCTAssertNil(replacementTest.failure)
         _ = try await service.setEnabled(true, for: chosen, revision: replacement.revision)
+        let updated = try await shortcut.profiles(matching: [chosenProfile.id, replacement.id])
+        XCTAssertEqual(updated.map(\.id), [replacement.id])
         await assertFailure(.profileChanged) { try await shortcut.send(profileID: chosenProfile.id) }
+        await assertFailure(.profileChanged) { try await shortcut.sendAll(profileID: chosenProfile.id) }
+        try await shortcut.sendAll(profileID: replacement.id)
+        try await shortcut.sendAll(profileID: replacement.id)
+
+        let fullHistory = try await service.history(for: chosen)
+        XCTAssertEqual(fullHistory.map(\.source), [.shortcut, .shortcut, .test])
+        let fullAttempts = fullHistory.filter { $0.source == .shortcut }
+        XCTAssertEqual(Set(fullAttempts.map(\.id)).count, 2)
+        let fullRange = DiaryExportRange(
+            start: .distantPast, endExclusive: cutoff, timeZone: TimeZone.current.identifier
+        )
+        for attempt in fullAttempts {
+            XCTAssertEqual(attempt.attemptedAt, cutoff)
+            XCTAssertEqual(attempt.range, fullRange)
+            XCTAssertEqual(attempt.httpStatus, 204)
+            XCTAssertNil(attempt.failure)
+        }
     }
 
     private func assertFailure(_ expected: DiaryAutoExportError, _ perform: () async throws -> Void) async {

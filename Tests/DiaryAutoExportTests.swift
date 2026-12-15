@@ -8,18 +8,35 @@ final class DiaryAutoExportTests: XCTestCase {
     func testConsentAndRetryUseFreshCompactPayloadForOriginalRange() async throws {
         let receiver = try DiaryAutoExportStub.Receiver()
         let fixture = makeFixture()
-        let clock = Mutex(Date(timeIntervalSince1970: 1_800_000_000))
+        let today = Date(timeIntervalSince1970: 1_800_000_000)
+        let clock = Mutex(today)
+        let oldest = Date(timeIntervalSince1970: 1_600_000_000)
         let volume = Mutex(120)
         let exports = Mutex<[Data]>([])
         let exporter = fixture.exporter(now: { clock.withLock { $0 } }, read: { binding, range, cutoff in
             let bottle = CareEvent(
                 babyID: binding.diaryID,
                 kind: .bottle,
-                start: range.start,
+                start: max(range.start, today.addingTimeInterval(-3600)),
                 volumeML: volume.withLock { $0 }
             )
-            let event = try XCTUnwrap(CompactDiaryBody.Event(bottle, range: range, asOf: cutoff))
-            let payload = try CompactDiaryBody(range: range, asOf: cutoff, events: [event], measurements: []).encoded()
+            let oldBottle = CareEvent(
+                babyID: binding.diaryID, kind: .bottle, start: oldest, volumeML: 80, note: "private diary note"
+            )
+            let futureBottle = CareEvent(
+                babyID: binding.diaryID, kind: .bottle, start: cutoff.addingTimeInterval(60), volumeML: 200
+            )
+            let events = [oldBottle, bottle, futureBottle].compactMap {
+                CompactDiaryBody.Event($0, range: range, asOf: cutoff)
+            }
+            let measurements = range.contains(oldest, asOf: cutoff)
+                ? [CompactDiaryBody.Measurement(
+                    ChildMeasurement(babyID: binding.diaryID, type: .weight, measuredAt: oldest, value: 4200)
+                )]
+                : []
+            let payload = try CompactDiaryBody(
+                range: range, asOf: cutoff, events: events, measurements: measurements
+            ).encoded()
             exports.withLock { $0.append(payload.data) }
 
             return payload
@@ -60,18 +77,29 @@ final class DiaryAutoExportTests: XCTestCase {
             profileID: profile.id,
             source: .manual
         ) }
+        await expect(.notEnabled) {
+            _ = try await exporter.sendAll(
+                for: fixture.binding, profileID: profile.id, expectedRevision: profile.revision
+            )
+        }
         let enabled = try await exporter.setEnabled(true, for: fixture.binding, revision: profile.revision)
 
+        let selectedRange = DiaryExportRange(
+            start: today.addingTimeInterval(-7200), endExclusive: today, timeZone: TimeZone.gmt.identifier
+        )
         receiver.reply(.status(503))
-        let failure = try await exporter.send(for: fixture.binding, profileID: enabled.id, source: .manual)
+        let failure = try await exporter.sendRange(
+            for: fixture.binding, profileID: enabled.id, expectedRevision: enabled.revision, range: selectedRange
+        )
         XCTAssertEqual(failure.httpStatus, 503)
         XCTAssertEqual(failure.failure, .serverError)
+        XCTAssertEqual(failure.range, selectedRange)
         clock.withLock { $0 = $0.addingTimeInterval(86400) }
         volume.withLock { $0 = 140 }
         receiver.reply(.status(202))
         let retry = try await exporter.retry(failure.id, for: fixture.binding, revision: enabled.revision)
         XCTAssertNil(retry.failure)
-        XCTAssertEqual(retry.range, failure.range)
+        XCTAssertEqual(retry.range, selectedRange)
         XCTAssertNotEqual(retry.id, failure.id)
         XCTAssertGreaterThan(retry.attemptedAt, failure.attemptedAt)
 
@@ -83,6 +111,11 @@ final class DiaryAutoExportTests: XCTestCase {
             [failure.id.uuidString, retry.id.uuidString]
         )
         for attempt in actual {
+            let body = try XCTUnwrap(JSONSerialization.jsonObject(with: attempt.body) as? [String: Any])
+            let period = try XCTUnwrap(body["period"] as? [String: String])
+            let dateFormat = Date.ISO8601FormatStyle(includingFractionalSeconds: true, timeZone: .gmt)
+            XCTAssertEqual(period["start"], selectedRange.start.ISO8601Format(dateFormat))
+            XCTAssertEqual(period["endExclusive"], selectedRange.endExclusive.ISO8601Format(dateFormat))
             XCTAssertEqual(attempt.request.httpMethod, "PUT")
             XCTAssertEqual(attempt.request.value(forHTTPHeaderField: "X-Receiver-Key"), "header-secret")
             XCTAssertEqual(attempt.request.value(forHTTPHeaderField: "Content-Type"), "application/json")
@@ -97,11 +130,41 @@ final class DiaryAutoExportTests: XCTestCase {
             XCTAssertFalse(journalText.contains(forbidden))
         }
 
+        await expect(.profileChanged) {
+            _ = try await exporter.sendAll(
+                for: fixture.binding, profileID: enabled.id, expectedRevision: profile.revision
+            )
+        }
+        let all = try await exporter.sendAll(
+            for: fixture.binding, profileID: enabled.id, expectedRevision: enabled.revision
+        )
+        XCTAssertNil(all.failure)
+        XCTAssertEqual(all.source, .manual)
+        XCTAssertEqual(all.eventCount, 2)
+        XCTAssertEqual(all.measurementCount, 1)
+        let allRequest = try XCTUnwrap(receiver.requests.last)
+        XCTAssertEqual(allRequest.request.value(forHTTPHeaderField: "X-Malysh-Delivery"), "diary")
+        let allBody = try XCTUnwrap(JSONSerialization.jsonObject(with: allRequest.body) as? [String: Any])
+        let allEvents = try XCTUnwrap(allBody["events"] as? [[String: Any]])
+        let allMeasurements = try XCTUnwrap(allBody["measurements"] as? [[String: Any]])
+        XCTAssertEqual(allBody["format"] as? String, "malysh.diary-period")
+        XCTAssertEqual(
+            allBody["asOf"] as? String,
+            clock.withLock { $0 }.ISO8601Format(.init(includingFractionalSeconds: true, timeZone: .gmt))
+        )
+        XCTAssertEqual(allEvents.compactMap { $0["volumeML"] as? Int }, [80, 140])
+        for event in allEvents {
+            XCTAssertEqual(Set(event.keys), ["kind", "start", "volumeML", "bottleType"])
+        }
+        let measurement = try XCTUnwrap(allMeasurements.first)
+        XCTAssertEqual(measurement["value"] as? Double, 4200)
+        XCTAssertEqual(Set(measurement.keys), ["type", "measuredAt", "value", "unit"])
+
         let edited = try await exporter.save(
             for: fixture.binding,
             url: receiver.url.absoluteString,
             token: .keep,
-            period: .today,
+            period: .last3Days,
             method: .patch
         )
         XCTAssertEqual(edited.id, enabled.id)
@@ -114,11 +177,22 @@ final class DiaryAutoExportTests: XCTestCase {
         XCTAssertEqual(receiver.requests.last?.request.value(forHTTPHeaderField: "X-Receiver-Key"), "header-secret")
 
         let replacedHeaders = try await exporter.save(
-            for: fixture.binding, url: receiver.url.absoluteString, token: .remove, period: .today, method: .patch,
+            for: fixture.binding, url: receiver.url.absoluteString, token: .remove, period: .last3Days, method: .patch,
             headers: ["Authorization": "Basic ReceiverSecret"]
         )
         XCTAssertFalse(replacedHeaders.hasToken)
+        XCTAssertNotEqual(replacedHeaders.id, edited.id)
         XCTAssertEqual(replacedHeaders.headerNames, ["Authorization"])
+        let editable = try await exporter.editableHeaders(for: fixture.binding, revision: replacedHeaders.revision)
+        XCTAssertEqual(editable, ["Authorization": "Basic ReceiverSecret"])
+        let newReceiverJournal = try await exporter.history(for: fixture.binding)
+        XCTAssertTrue(newReceiverJournal.isEmpty)
+        await expect(.retryUnavailable) {
+            _ = try await exporter.retry(failure.id, for: fixture.binding, revision: replacedHeaders.revision)
+        }
+        await expect(.profileChanged) {
+            _ = try await exporter.editableHeaders(for: fixture.binding, revision: edited.revision)
+        }
         _ = try await exporter.testConnection(for: fixture.binding, revision: replacedHeaders.revision)
         XCTAssertEqual(
             receiver.requests.last?.request.value(forHTTPHeaderField: "Authorization"),
@@ -128,10 +202,11 @@ final class DiaryAutoExportTests: XCTestCase {
 
         let withBasic = try await exporter.setEnabled(true, for: fixture.binding, revision: replacedHeaders.revision)
         let cleared = try await exporter.save(
-            for: fixture.binding, url: receiver.url.absoluteString, token: .keep, period: .today, method: .patch,
+            for: fixture.binding, url: receiver.url.absoluteString, token: .keep, period: .last3Days, method: .patch,
             headers: [:]
         )
         XCTAssertNotEqual(cleared.revision, withBasic.revision)
+        XCTAssertNotEqual(cleared.id, withBasic.id)
         XCTAssertFalse(cleared.isEnabled)
         XCTAssertFalse(cleared.hasSuccessfulTest)
         XCTAssertTrue(cleared.headerNames.isEmpty)
@@ -228,6 +303,8 @@ final class DiaryAutoExportTests: XCTestCase {
         XCTAssertEqual(decoded.profile, profile)
         XCTAssertEqual(decoded.token, "secret")
         try keychain.write(decoded)
+        let legacyHeaders = try await exporter.editableHeaders(for: fixture.binding, revision: profile.revision)
+        XCTAssertEqual(legacyHeaders, ["Authorization": "Bearer secret"])
         receiver.reply(.status(307, ["Location": other.url.absoluteString]))
         let redirect = try await exporter.testConnection(for: fixture.binding, revision: profile.revision)
         XCTAssertEqual(redirect.httpStatus, 307)
@@ -315,6 +392,17 @@ final class DiaryAutoExportTests: XCTestCase {
         _ = try await exporter.testConnection(for: fixture.binding, revision: profile.revision)
         let enabled = try await exporter.setEnabled(true, for: fixture.binding, revision: profile.revision)
 
+        entitlement.withLock { $0 = false }
+        await expect(.notEntitled) {
+            _ = try await exporter.editableHeaders(for: fixture.binding, revision: enabled.revision)
+        }
+        entitlement.withLock { $0 = true }
+        access.withLock { $0 = false }
+        await expect(.diaryUnavailable) {
+            _ = try await exporter.editableHeaders(for: fixture.binding, revision: enabled.revision)
+        }
+        access.withLock { $0 = true }
+
         pauseValidation.withLock { $0 = true }
         let duringValidation = Task {
             try await exporter.testConnection(for: fixture.binding, revision: enabled.revision)
@@ -352,10 +440,10 @@ final class DiaryAutoExportTests: XCTestCase {
         XCTAssertEqual(receiver.requests.count, 1)
 
         entitlement.withLock { $0 = true }
-        let duringAccessChange = Task { try await exporter.send(
+        let duringAccessChange = Task { try await exporter.sendAll(
             for: fixture.binding,
             profileID: enabled.id,
-            source: .manual
+            expectedRevision: enabled.revision
         ) }
         _ = await reads.next()
         access.withLock { $0 = false }
@@ -384,6 +472,7 @@ final class DiaryAutoExportTests: XCTestCase {
             token: .keep,
             period: .yesterday
         )
+        XCTAssertEqual(edited.id, enabled.id)
         readRelease.continuation.yield()
         await expect(.cancelled) { _ = try await duringEdit.value }
         XCTAssertEqual(receiver.requests.count, 1)

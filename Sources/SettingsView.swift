@@ -158,7 +158,7 @@ struct SettingsView: View {
                         shortcutGuide
                             .toolbar { closeSettingsButton }
                     } label: {
-                        settingsLabel("Команды Siri", symbol: "waveform", color: .purple, detail: "14 действий")
+                        settingsLabel("Команды Siri", symbol: "waveform", color: .purple, detail: "16 действий")
                     }
                     .accessibilityIdentifier("diary.shortcuts")
                 }
@@ -693,6 +693,16 @@ struct SettingsView: View {
                 Label(String(localized: LastFeedingIntent.title), systemImage: "fork.knife")
                 Label(String(localized: SleepTodayIntent.title), systemImage: "moon.stars")
                 Label(String(localized: DiarySummaryIntent.title), systemImage: "chart.bar")
+            }
+            Section {
+                Label(String(localized: DiaryExportIntent.title), systemImage: "calendar.badge.arrow.up")
+                Label(String(localized: FullDiaryExportIntent.title), systemImage: "arrow.up.doc")
+            } header: {
+                Text("Отправить на сервер")
+            } footer: {
+                Text("""
+                Включите «Автоэкспорт» в «Расширенном экспорте». Для обоих действий выберите дневник в команде. Для полной выгрузки период не нужен.
+                """)
             }
         }
         .navigationTitle("Команды Siri")

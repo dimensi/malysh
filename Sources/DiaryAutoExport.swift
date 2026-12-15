@@ -71,6 +71,14 @@ actor DiaryAutoExport {
         try configuration(for: binding)?.history ?? []
     }
 
+    func editableHeaders(for binding: DiaryAutoExportBinding, revision: UUID) async throws -> [String: String] {
+        _ = try configuration(for: binding, revision: revision)
+        try await checkAccess(to: binding)
+        try checkCancellation()
+
+        return try configuration(for: binding, revision: revision).effectiveHeaders
+    }
+
     func shortcutProfiles() throws -> [(binding: DiaryAutoExportBinding, profile: (id: UUID, revision: UUID))] {
         try keychain.configurations().filter(\.isEnabled).map { ($0.binding, ($0.id, $0.revision)) }
     }
@@ -114,11 +122,17 @@ actor DiaryAutoExport {
         {
             return previous.profile
         }
+        func normalized(_ headers: [String: String]) -> [String: String] {
+            Dictionary(uniqueKeysWithValues: headers.map { ($0.key.lowercased(), $0.value) })
+        }
+        let effectiveHeaders = DiaryAutoExportConfiguration.effectiveHeaders(headers, token: token)
+        let sameDestination = sameReceiver
+            && normalized(previous?.effectiveHeaders ?? [:]) == normalized(effectiveHeaders)
         let configuration = DiaryAutoExportConfiguration(
-            binding: binding, id: (sameReceiver ? previous?.id : nil) ?? UUID(), revision: UUID(),
+            binding: binding, id: (sameDestination ? previous?.id : nil) ?? UUID(), revision: UUID(),
             url: url, period: period, token: token, method: method, headers: headers,
             isEnabled: false, hasSuccessfulTest: false,
-            history: sameReceiver ? previous?.history ?? [] : []
+            history: sameDestination ? previous?.history ?? [] : []
         )
         try keychain.write(configuration)
         invalidateInFlight(for: binding.diaryID)
@@ -269,6 +283,28 @@ actor DiaryAutoExport {
         return try await deliver(current, range: range, cutoff: cutoff, source: source)
     }
 
+    func sendAll(for binding: DiaryAutoExportBinding, profileID: UUID,
+                 expectedRevision: UUID, source: DiaryAutoExportSource = .manual) async throws -> DiaryAutoExportAttempt
+    {
+        let current = try configuration(for: binding, revision: expectedRevision)
+        guard current.id == profileID else { throw DiaryAutoExportError.profileChanged }
+        guard source == .manual || source == .shortcut else { throw DiaryAutoExportError.retryUnavailable }
+        let cutoff = now()
+        let range = DiaryExportRange(start: .distantPast, endExclusive: cutoff, timeZone: TimeZone.current.identifier)
+
+        return try await deliver(current, range: range, cutoff: cutoff, source: source)
+    }
+
+    func sendRange(for binding: DiaryAutoExportBinding, profileID: UUID,
+                   expectedRevision: UUID, range: DiaryExportRange) async throws -> DiaryAutoExportAttempt
+    {
+        let current = try configuration(for: binding, revision: expectedRevision)
+        guard current.id == profileID else { throw DiaryAutoExportError.profileChanged }
+        guard range.start < range.endExclusive else { throw DiaryAutoExportError.invalidPeriod }
+
+        return try await deliver(current, range: range, cutoff: now(), source: .manual)
+    }
+
     func retry(_ attemptID: UUID, for binding: DiaryAutoExportBinding,
                revision: UUID) async throws -> DiaryAutoExportAttempt
     {
@@ -388,7 +424,7 @@ actor DiaryAutoExport {
         var request = URLRequest(url: current.url)
         request.httpMethod = current.method.rawValue
         request.httpBody = payload
-        for (name, value) in current.headers {
+        for (name, value) in current.effectiveHeaders {
             request.setValue(value, forHTTPHeaderField: name)
         }
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -397,10 +433,6 @@ actor DiaryAutoExport {
         if !isTest {
             request.setValue(current.id.uuidString, forHTTPHeaderField: "X-Malysh-Diary")
         }
-        if let token = current.token {
-            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        }
-
         let (responses, continuation) = AsyncStream<DiaryAutoExportTransport.Result>.makeStream()
         let session = URLSession(
             configuration: DiaryAutoExportTransport.configuration(protocolClasses: protocolClasses),
@@ -477,11 +509,9 @@ actor DiaryAutoExport {
         _ attempt: DiaryAutoExportAttempt, in current: DiaryAutoExportConfiguration
     ) throws -> DiaryAutoExportAttempt {
         var current = current
-        if attempt.source == .test, attempt.failure == nil {
-            current.hasSuccessfulTest = true
-        }
         current.history = Array(([attempt] + current.history).prefix(20))
-        if attempt.source == .test, attempt.failure == nil {
+        if attempt.source == .test, attempt.failure == nil || (!current.isEnabled && current.hasSuccessfulTest) {
+            current.hasSuccessfulTest = attempt.failure == nil
             try keychain.write(current)
         } else {
             // A local journal failure must not turn a completed delivery into a retryable failure.

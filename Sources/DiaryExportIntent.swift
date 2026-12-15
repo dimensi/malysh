@@ -9,20 +9,54 @@ struct DiaryExportIntent: AppIntent {
     /// existing store protection still decide whether the data can be read.
     static let authenticationPolicy: IntentAuthenticationPolicy = .alwaysAllowed
 
-    @Parameter(title: "Профиль выгрузки") var profile: DiaryExportShortcutProfile
-    @Parameter(title: "Период") var period: DiaryExportShortcutPeriod?
+    @Parameter(
+        title: "Дневник",
+        description: "Если список пуст, включите «Автоэкспорт» для нужного дневника в «Малыше»: Настройки → Расширенный экспорт.",
+        requestValueDialog: "Выберите дневник. Если список пуст, включите «Автоэкспорт» в «Малыше»: Настройки → Расширенный экспорт.",
+        inputConnectionBehavior: .never,
+        query: DiaryExportShortcutProfileQuery()
+    )
+    var profile: DiaryExportShortcutProfile
+
+    @Parameter(title: "Период", default: .yesterday, inputConnectionBehavior: .never)
+    var period: DiaryExportShortcutPeriod
+
+    static var parameterSummary: some ParameterSummary {
+        Summary("Отправить \(\.$profile) на сервер за период \(\.$period)")
+    }
 
     @MainActor
     func perform() async throws -> some IntentResult & ProvidesDialog {
-        do {
-            // A background command may run without a scene to refresh the session.
-            await MalyshPro.shared.refreshAccess()
-            try Task.checkCancellation()
-            try await DiaryExportShortcut.current.send(profileID: profile.id, period: period?.exportPeriod)
-        } catch let error as DiaryAutoExportError {
-            throw AppIntentError(wrapping: error)
+        try await DiaryExportShortcut.performIntent { shortcut in
+            try await shortcut.send(profileID: profile.id, period: period.exportPeriod)
         }
-        return .result(dialog: "Дневник отправлен.")
+    }
+}
+
+struct FullDiaryExportIntent: AppIntent {
+    static let title: LocalizedStringResource = "Полный экспорт на сервер"
+    static let description = IntentDescription("Отправляет весь выбранный дневник получателю, настроенному в «Малыше».")
+    static let supportedModes: IntentModes = .background
+    static let authenticationPolicy: IntentAuthenticationPolicy = .alwaysAllowed
+
+    @Parameter(
+        title: "Дневник",
+        description: "Если список пуст, включите «Автоэкспорт» для нужного дневника в «Малыше»: Настройки → Расширенный экспорт.",
+        requestValueDialog: "Выберите дневник. Если список пуст, включите «Автоэкспорт» в «Малыше»: Настройки → Расширенный экспорт.",
+        inputConnectionBehavior: .never,
+        query: DiaryExportShortcutProfileQuery()
+    )
+    var profile: DiaryExportShortcutProfile
+
+    static var parameterSummary: some ParameterSummary {
+        Summary("Полный экспорт \(\.$profile) на сервер")
+    }
+
+    @MainActor
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        try await DiaryExportShortcut.performIntent { shortcut in
+            try await shortcut.sendAll(profileID: profile.id)
+        }
     }
 }
 
@@ -69,7 +103,7 @@ enum DiaryExportShortcutPeriod: String, AppEnum {
 }
 
 struct DiaryExportShortcutProfile: AppEntity {
-    static let typeDisplayRepresentation: TypeDisplayRepresentation = "Профиль выгрузки"
+    static let typeDisplayRepresentation: TypeDisplayRepresentation = "Дневник"
     static let defaultQuery = DiaryExportShortcutProfileQuery()
 
     let id: UUID
@@ -108,6 +142,20 @@ struct DiaryExportShortcut {
     let service: DiaryAutoExport
     let descriptor: (DiaryAutoExportBinding) async throws -> DiaryAutoExportRuntime.ShortcutDescriptor
 
+    fileprivate static func performIntent(
+        _ send: (Self) async throws -> Void
+    ) async throws -> some IntentResult & ProvidesDialog {
+        do {
+            // A background command may run without a scene to refresh the session.
+            await MalyshPro.shared.refreshAccess()
+            try Task.checkCancellation()
+            try await send(current)
+        } catch let error as DiaryAutoExportError {
+            throw AppIntentError(wrapping: error)
+        }
+        return .result(dialog: "Дневник отправлен.")
+    }
+
     func profiles(matching identifiers: [UUID]? = nil) async throws -> [DiaryExportShortcutProfile] {
         let saved = try await service.shortcutProfiles()
         let catalogue = Dictionary(uniqueKeysWithValues: saved.map { ($0.profile.id, $0.binding) })
@@ -126,13 +174,29 @@ struct DiaryExportShortcut {
     }
 
     func send(profileID: UUID, period: DiaryExportPeriod? = nil) async throws {
+        try await send(profileID: profileID) { binding, revision in
+            try await service.send(
+                for: binding, profileID: profileID, period: period, expectedRevision: revision, source: .shortcut
+            )
+        }
+    }
+
+    func sendAll(profileID: UUID) async throws {
+        try await send(profileID: profileID) { binding, revision in
+            try await service.sendAll(
+                for: binding, profileID: profileID, expectedRevision: revision, source: .shortcut
+            )
+        }
+    }
+
+    private func send(
+        profileID: UUID,
+        deliver: (DiaryAutoExportBinding, UUID) async throws -> DiaryAutoExportAttempt
+    ) async throws {
         guard let entry = try await service.shortcutProfiles().first(where: { $0.profile.id == profileID }) else {
             throw DiaryAutoExportError.profileChanged
         }
-        let attempt = try await service.send(
-            for: entry.binding, profileID: profileID, period: period, expectedRevision: entry.profile.revision,
-            source: .shortcut
-        )
+        let attempt = try await deliver(entry.binding, entry.profile.revision)
         if let failure = attempt.failure {
             throw failure
         }
