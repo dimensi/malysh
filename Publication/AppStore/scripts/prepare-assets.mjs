@@ -5,6 +5,11 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import sharp from 'sharp';
 
+if (process.argv.includes('--apple')) {
+  await import('./prepare-apple-bezels.mjs');
+  process.exit(0);
+}
+
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const sourcesPath = resolve(root, 'assets/mockup-sources.json');
 const sources = JSON.parse(await readFile(sourcesPath, 'utf8'));

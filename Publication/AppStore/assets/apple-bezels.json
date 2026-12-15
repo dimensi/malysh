@@ -1,0 +1,32 @@
+{
+  "provider": "Apple",
+  "license": "https://developer.apple.com/app-store/marketing/guidelines/#apple-product-images",
+  "source": "https://developer.apple.com/design/resources/#product-bezels",
+  "devices": {
+    "iphone": {
+      "model": "iPhone 18 Pro Max",
+      "originalURL": "https://devimages-cdn.apple.com/design/resources/download/Bezel-iPhone-18.dmg",
+      "nativeScreen": [1320, 2868]
+    },
+    "iphone-silver": {
+      "model": "iPhone 18 Pro Max Silver",
+      "originalURL": "https://devimages-cdn.apple.com/design/resources/download/Bezel-iPhone-18.dmg",
+      "nativeScreen": [1320, 2868]
+    },
+    "watch": {
+      "model": "Apple Watch Ultra 4 (2026)",
+      "originalURL": "https://devimages-cdn.apple.com/design/resources/download/Bezel-Apple-Watch-Ultra-4-2026.dmg",
+      "nativeScreen": [422, 514]
+    },
+    "duo-outer": {
+      "model": "iPhone Duo Closed",
+      "originalURL": "https://devimages-cdn.apple.com/design/resources/download/Bezel-iPhone-Duo.dmg",
+      "nativeScreen": [1398, 2034]
+    },
+    "duo-inner": {
+      "model": "iPhone Duo Open",
+      "originalURL": "https://devimages-cdn.apple.com/design/resources/download/Bezel-iPhone-Duo.dmg",
+      "nativeScreen": [2853, 2007]
+    }
+  }
+}
