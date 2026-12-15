@@ -144,6 +144,7 @@ struct CompactDiaryBody: Encodable {
     struct Event: Encodable {
         let kind: EventKind
         let start: Date
+        let note: String?
         var end: Date?
         var durationSeconds: TimeInterval?
         var startedEarlier: Bool?
@@ -161,6 +162,7 @@ struct CompactDiaryBody: Encodable {
         init?(_ event: CareEvent, range: DiaryExportRange, asOf: Date) {
             guard event.start < range.endExclusive, event.start <= asOf else { return nil }
             kind = event.kind
+            note = event.note.isEmpty ? nil : event.note
             switch kind {
             case .bottle, .diaper:
                 guard range.contains(event.start, asOf: asOf) else { return nil }
@@ -239,12 +241,14 @@ struct CompactDiaryBody: Encodable {
         let measuredAt: Date
         let value: Double
         let unit: String
+        let note: String?
 
         init(_ measurement: ChildMeasurement) {
             type = measurement.type
             measuredAt = measurement.measuredAt
             value = measurement.value
             unit = type == .weight ? "g" : "cm"
+            note = measurement.note.flatMap { $0.isEmpty ? nil : $0 }
         }
     }
 

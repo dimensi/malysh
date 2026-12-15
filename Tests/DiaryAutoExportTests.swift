@@ -11,14 +11,21 @@ final class DiaryAutoExportTests: XCTestCase {
         let today = Date(timeIntervalSince1970: 1_800_000_000)
         let clock = Mutex(today)
         let oldest = Date(timeIntervalSince1970: 1_600_000_000)
-        let volume = Mutex(120)
+        let latest = Mutex((
+            volume: 120,
+            eventNote: "original event note",
+            measurementNote: "original measurement note"
+        ))
         let exports = Mutex<[Data]>([])
         let exporter = fixture.exporter(now: { clock.withLock { $0 } }, read: { binding, range, cutoff in
+            let entry = latest.withLock { $0 }
+            let recent = today.addingTimeInterval(-3600)
             let bottle = CareEvent(
                 babyID: binding.diaryID,
                 kind: .bottle,
-                start: max(range.start, today.addingTimeInterval(-3600)),
-                volumeML: volume.withLock { $0 }
+                start: max(range.start, recent),
+                volumeML: entry.volume,
+                note: entry.eventNote
             )
             let oldBottle = CareEvent(
                 babyID: binding.diaryID, kind: .bottle, start: oldest, volumeML: 80, note: "private diary note"
@@ -29,11 +36,12 @@ final class DiaryAutoExportTests: XCTestCase {
             let events = [oldBottle, bottle, futureBottle].compactMap {
                 CompactDiaryBody.Event($0, range: range, asOf: cutoff)
             }
-            let measurements = range.contains(oldest, asOf: cutoff)
-                ? [CompactDiaryBody.Measurement(
-                    ChildMeasurement(babyID: binding.diaryID, type: .weight, measuredAt: oldest, value: 4200)
-                )]
-                : []
+            let measurements = [
+                ChildMeasurement(babyID: binding.diaryID, type: .weight, measuredAt: oldest, value: 4200, note: ""),
+                ChildMeasurement(
+                    babyID: binding.diaryID, type: .weight, measuredAt: recent, value: 4300, note: entry.measurementNote
+                ),
+            ].filter { range.contains($0.measuredAt, asOf: cutoff) }.map(CompactDiaryBody.Measurement.init)
             let payload = try CompactDiaryBody(
                 range: range, asOf: cutoff, events: events, measurements: measurements
             ).encoded()
@@ -69,6 +77,18 @@ final class DiaryAutoExportTests: XCTestCase {
         XCTAssertEqual(sampleBody["asOf"] as? String, "2024-01-01T12:00:00.000Z")
         XCTAssertEqual(sampleBody["generatedAt"] as? String, sampleBody["asOf"] as? String)
         XCTAssertEqual(sampleBody["timeZone"] as? String, TimeZone.gmt.identifier)
+        let sampleEvents = try XCTUnwrap(sampleBody["events"] as? [[String: Any]])
+        let sampleMeasurements = try XCTUnwrap(sampleBody["measurements"] as? [[String: Any]])
+        XCTAssertEqual(sampleEvents.compactMap { $0["kind"] as? String }, ["sleep", "bottle"])
+        XCTAssertEqual(sampleEvents.compactMap { $0["volumeML"] as? Int }, [90])
+        XCTAssertEqual(sampleMeasurements.compactMap { $0["value"] as? Double }, [4200])
+        XCTAssertTrue((sampleEvents + sampleMeasurements).allSatisfy { $0["note"] == nil })
+        let sampleText = try XCTUnwrap(String(data: sample.body, encoding: .utf8))
+        for forbidden in [fixture.binding.diaryID.uuidString, "private diary note",
+                          "original event note", "original measurement note"]
+        {
+            XCTAssertFalse(sampleText.contains(forbidden))
+        }
         let afterTest = try await exporter.profile(for: fixture.binding)
         XCTAssertEqual(afterTest?.hasSuccessfulTest, true)
         XCTAssertEqual(afterTest?.isEnabled, false)
@@ -95,7 +115,7 @@ final class DiaryAutoExportTests: XCTestCase {
         XCTAssertEqual(failure.failure, .serverError)
         XCTAssertEqual(failure.range, selectedRange)
         clock.withLock { $0 = $0.addingTimeInterval(86400) }
-        volume.withLock { $0 = 140 }
+        latest.withLock { $0 = (140, "updated event note", "updated measurement note") }
         receiver.reply(.status(202))
         let retry = try await exporter.retry(failure.id, for: fixture.binding, revision: enabled.revision)
         XCTAssertNil(retry.failure)
@@ -110,9 +130,16 @@ final class DiaryAutoExportTests: XCTestCase {
             actual.map { $0.request.value(forHTTPHeaderField: "Idempotency-Key") },
             [failure.id.uuidString, retry.id.uuidString]
         )
-        for attempt in actual {
+        for (index, attempt) in actual.enumerated() {
             let body = try XCTUnwrap(JSONSerialization.jsonObject(with: attempt.body) as? [String: Any])
             let period = try XCTUnwrap(body["period"] as? [String: String])
+            let events = try XCTUnwrap(body["events"] as? [[String: Any]])
+            let measurements = try XCTUnwrap(body["measurements"] as? [[String: Any]])
+            XCTAssertEqual(events.count, 1)
+            XCTAssertEqual(measurements.count, 1)
+            XCTAssertEqual(events.first?["note"] as? String, index == 0 ? "original event note" : "updated event note")
+            XCTAssertEqual(measurements.first?["note"] as? String,
+                           index == 0 ? "original measurement note" : "updated measurement note")
             let dateFormat = Date.ISO8601FormatStyle(includingFractionalSeconds: true, timeZone: .gmt)
             XCTAssertEqual(period["start"], selectedRange.start.ISO8601Format(dateFormat))
             XCTAssertEqual(period["endExclusive"], selectedRange.endExclusive.ISO8601Format(dateFormat))
@@ -126,7 +153,10 @@ final class DiaryAutoExportTests: XCTestCase {
         let journal = try await fixture.exporter().history(for: fixture.binding)
         XCTAssertEqual(journal.map(\.id), [retry.id, failure.id, test.id])
         let journalText = try XCTUnwrap(String(data: JSONEncoder().encode(journal), encoding: .utf8))
-        for forbidden in ["secret", "X-Receiver-Key", "volumeML", DiaryAutoExportStub.responseBody] {
+        for forbidden in ["secret", "X-Receiver-Key", "volumeML", "\"note\"", "original event note",
+                          "original measurement note", "updated event note", "updated measurement note",
+                          DiaryAutoExportStub.responseBody]
+        {
             XCTAssertFalse(journalText.contains(forbidden))
         }
 
@@ -141,7 +171,7 @@ final class DiaryAutoExportTests: XCTestCase {
         XCTAssertNil(all.failure)
         XCTAssertEqual(all.source, .manual)
         XCTAssertEqual(all.eventCount, 2)
-        XCTAssertEqual(all.measurementCount, 1)
+        XCTAssertEqual(all.measurementCount, 2)
         let allRequest = try XCTUnwrap(receiver.requests.last)
         XCTAssertEqual(allRequest.request.value(forHTTPHeaderField: "X-Malysh-Delivery"), "diary")
         let allBody = try XCTUnwrap(JSONSerialization.jsonObject(with: allRequest.body) as? [String: Any])
@@ -153,9 +183,12 @@ final class DiaryAutoExportTests: XCTestCase {
             clock.withLock { $0 }.ISO8601Format(.init(includingFractionalSeconds: true, timeZone: .gmt))
         )
         XCTAssertEqual(allEvents.compactMap { $0["volumeML"] as? Int }, [80, 140])
+        XCTAssertEqual(allEvents.compactMap { $0["note"] as? String }, ["private diary note", "updated event note"])
         for event in allEvents {
-            XCTAssertEqual(Set(event.keys), ["kind", "start", "volumeML", "bottleType"])
+            XCTAssertEqual(Set(event.keys), ["kind", "start", "volumeML", "bottleType", "note"])
         }
+        XCTAssertEqual(allMeasurements.compactMap { $0["value"] as? Double }, [4200, 4300])
+        XCTAssertEqual(allMeasurements.last?["note"] as? String, "updated measurement note")
         let measurement = try XCTUnwrap(allMeasurements.first)
         XCTAssertEqual(measurement["value"] as? Double, 4200)
         XCTAssertEqual(Set(measurement.keys), ["type", "measuredAt", "value", "unit"])
@@ -594,7 +627,7 @@ final class DiaryAutoExportTests: XCTestCase {
     }
 }
 
-private final class DiaryAutoExportStub: URLProtocol, @unchecked Sendable {
+final class DiaryAutoExportStub: URLProtocol, @unchecked Sendable {
     static let responseBody = "private server response"
     private static let receivers = Mutex<[String: ReceiverState]>([:])
 
