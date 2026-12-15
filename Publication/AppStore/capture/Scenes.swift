@@ -35,8 +35,30 @@ final class StorefrontScenes: XCTestCase {
         tap(app.buttons["photo.gallery.close"])
 
         tap(app.buttons["settings.open"])
-        tap(app.staticTexts["Общий дневник"], open: false)
+        tap(app.buttons["settings.family"].firstMatch)
+        tap(app.staticTexts["Миша"].firstMatch, open: false)
         shot("07-family")
+    }
+
+    func testPartnerTimer() {
+        let app = launch(appearance: ["--light-mode", "--storefront-partner-timer"])
+        tap(timer(in: app), open: false)
+        shot("17-partner-timer")
+    }
+
+    func testSiriAndPrivatePaywall() {
+        let app = launch(appearance: ["--light-mode", "--pro-locked"])
+        tap(app.buttons["settings.open"])
+        let shortcuts = app.buttons["diary.shortcuts"].firstMatch
+        for _ in 0 ..< 6 where !shortcuts.isHittable {
+            app.swipeUp()
+        }
+        tap(shortcuts)
+        tap(app.navigationBars["Команды Siri"], open: false)
+        shot("18-siri")
+        tap(app.buttons["diary.shortcuts.upgrade"])
+        tap(app.buttons["diary.pro.dismiss"], open: false)
+        shot("19-pro-paywall")
     }
 
     func testSupportLinksAtAccessibilitySize() {

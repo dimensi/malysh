@@ -184,7 +184,7 @@ final class PartnerPushClient {
         if !snapshot.preferences.kinds.isEmpty {
             snapshot.preferences.deviceToken = deviceToken
         }
-        if snapshot.preferences.showDetails, !snapshot.preferences.suppressActivities,
+        if !snapshot.preferences.suppressActivities,
            snapshot.preferences.kinds.contains(where: { $0 == .sleep || $0 == .breast })
         {
             snapshot.preferences.pushToStartToken = pushToStartToken
@@ -212,7 +212,7 @@ final class PartnerPushClient {
         let diaryID = activity.attributes.babyID
         guard snapshot.cloudEnabled, snapshot.visibleDiaries.contains(diaryID),
               ActivityAuthorizationInfo().areActivitiesEnabled,
-              snapshot.preferences.showDetails, snapshot.preferences.kinds.contains(activity.content.state.kind)
+              snapshot.preferences.kinds.contains(activity.content.state.kind)
         else { return false }
         guard let account = snapshot.memberships[diaryID]?.account else { return true }
         return reportedTokens[activity.id].map { $0.account == account } ?? true

@@ -34,8 +34,7 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
         } else if pendingAccepted, let kind = payload.kind, kind == "sleep" || kind == "breast" {
             PartnerPushDelivery.rememberPartnerTimer(diaryID: payload.diaryID, eventID: payload.eventID, kind: kind)
         }
-        let content = redactedContent(request.content)
-        lock.withLock { pending = { contentHandler(content) } }
+        lock.withLock { pending = { contentHandler(request.content) } }
         if let acknowledgement, let scope {
             PartnerPushAckQueue.shared.enqueue(acknowledgement, in: scope)
         }
@@ -57,13 +56,5 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
             return complete
         }
         complete?()
-    }
-
-    private func redactedContent(_ content: UNNotificationContent) -> UNNotificationContent {
-        guard !PartnerPushDelivery.showDetails,
-              let redacted = content.mutableCopy() as? UNMutableNotificationContent else { return content }
-        redacted.title = "Общий дневник"
-        redacted.body = "Новая запись в общем дневнике"
-        return redacted
     }
 }

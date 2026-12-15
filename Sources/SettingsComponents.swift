@@ -108,7 +108,6 @@ struct SettingsProBanner: View {
 }
 
 struct PartnerNotificationPreview: View {
-    let showDetails: Bool
     let kinds: [EventKind]
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -121,8 +120,8 @@ struct PartnerNotificationPreview: View {
         Group {
             if let kind = kinds.contains(.bottle) ? EventKind.bottle : kinds.first {
                 banner(
-                    title: showDetails ? "Малыш" : "Общий дневник",
-                    message: showDetails ? sampleMessage(for: kind) : "Новая запись в общем дневнике"
+                    title: "Малыш",
+                    message: sampleMessage(for: kind)
                 )
                 .padding(.horizontal, AppDesign.Spacing.row)
                 .padding(.vertical, AppDesign.Spacing.section)

@@ -1,13 +1,15 @@
 {
   "name": "malysh-website",
   "private": true,
+  "type": "module",
   "engines": {
     "node": "^24.11.0"
   },
   "scripts": {
     "build": "vp build",
     "dev": "vp dev",
-    "preview": "vp preview"
+    "preview": "vp preview",
+    "test": "node --test"
   },
   "devDependencies": {
     "vite-plus": "1.5.0"

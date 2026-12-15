@@ -1,6 +1,6 @@
 {
-  "release": "1.13.0",
-  "commit": "6001cb1",
+  "release": "1.25.2",
+  "commit": "28f0fc8",
   "locale": "ru-RU",
   "font": "assets/fonts/manrope.ttf",
   "mockups": ".cache/mockups/manifest.json",
@@ -21,7 +21,10 @@
     "watchSleep": "raw/watch/03-watch-sleep.png",
     "pdfPhone": "raw/15-pediatrician-pdf.png",
     "pdf": "raw/15-pediatrician-report.png",
-    "liveActivities": "raw/16-live-activities-lock-screen.png"
+    "liveActivities": "raw/16-live-activities-lock-screen.png",
+    "partnerTimer": "raw/17-partner-timer.png",
+    "siri": "raw/18-siri.png",
+    "familyAccess": "raw/07-family.png"
   },
   "slides": [
     {
@@ -30,57 +33,82 @@
       "description": "Кормления, сон и подгузники — вместе",
       "layout": "family",
       "tone": "lilac",
-      "screens": ["today", "family"],
-      "labels": ["Лена", "Миша"]
+      "screens": [
+        "today",
+        "familyAccess"
+      ]
     },
     {
-      "id": "02-care",
+      "id": "02-partner",
+      "title": "Записи и таймеры\nдвух родителей",
+      "description": "Записи с именами и общие таймеры",
+      "layout": "pair",
+      "tone": "blue",
+      "screens": [
+        "history",
+        "partnerTimer"
+      ]
+    },
+    {
+      "id": "03-today",
       "title": "Кормления, сон\nи подгузники",
       "description": "Всё важное о малыше в одном месте",
       "layout": "single",
       "tone": "cream",
-      "screens": ["today"]
+      "screens": [
+        "today"
+      ]
     },
     {
-      "id": "03-day",
-      "title": "Всё, что было\nза день",
-      "description": "История и понятные итоги",
-      "layout": "pair",
-      "tone": "blue",
-      "screens": ["history", "statistics"]
-    },
-    {
-      "id": "04-growth",
-      "title": "Как растёт\nмалыш",
-      "description": "Вес, рост и окружность головы",
-      "layout": "single",
-      "tone": "cream",
-      "screens": ["measurements"]
-    },
-    {
-      "id": "05-timers",
+      "id": "04-live-activities",
       "title": "Важное всегда\nна виду",
       "description": "Кормление, сон и напоминания",
       "layout": "single",
       "tone": "night",
-      "screens": ["liveActivities"],
+      "screens": [
+        "liveActivities"
+      ],
       "caption": "Примеры состояний Live Activities"
     },
     {
-      "id": "07-widgets",
-      "title": "Дневник на\nглавном экране",
-      "description": "Кормления и сон одним взглядом",
+      "id": "05-statistics",
+      "title": "День\nв цифрах",
+      "description": "Итоги кормлений, сна и подгузников",
       "layout": "single",
-      "tone": "lilac",
-      "screens": ["widgets"]
+      "tone": "blue",
+      "screens": [
+        "statistics"
+      ]
     },
     {
-      "id": "08-watch",
+      "id": "06-watch",
       "title": "Записи\nс запястья",
       "description": "Кормления, сон и подгузники на Apple Watch",
       "layout": "watch",
       "tone": "night",
-      "screens": ["watchDiary"]
+      "screens": [
+        "watchDiary"
+      ]
+    },
+    {
+      "id": "07-siri",
+      "title": "Команды Siri\nв «Малыш Про»",
+      "description": "Запускайте действия голосом",
+      "layout": "single",
+      "tone": "lilac",
+      "screens": [
+        "siri"
+      ]
+    },
+    {
+      "id": "08-growth",
+      "title": "Как растёт\nмалыш",
+      "description": "Вес, рост и окружность головы",
+      "layout": "single",
+      "tone": "cream",
+      "screens": [
+        "measurements"
+      ]
     },
     {
       "id": "09-photos",
@@ -88,7 +116,9 @@
       "description": "Сохраните маленькие большие моменты",
       "layout": "single",
       "tone": "peach",
-      "screens": ["gallery"]
+      "screens": [
+        "gallery"
+      ]
     },
     {
       "id": "10-report",
@@ -96,7 +126,10 @@
       "description": "Измерения и записи в одном PDF",
       "layout": "report",
       "tone": "blue",
-      "screens": ["pdfPhone", "pdf"]
+      "screens": [
+        "pdfPhone",
+        "pdf"
+      ]
     }
   ],
   "watchSlides": [
@@ -104,19 +137,25 @@
       "id": "01-diary",
       "title": "Дневник\nна запястье",
       "tone": "lilac",
-      "screens": ["watchDiary"]
+      "screens": [
+        "watchDiary"
+      ]
     },
     {
       "id": "02-feeding",
       "title": "Кормление\nс часов",
       "tone": "cream",
-      "screens": ["watchFeeding"]
+      "screens": [
+        "watchFeeding"
+      ]
     },
     {
       "id": "03-sleep",
       "title": "Время\nдля сна",
       "tone": "night",
-      "screens": ["watchSleep"]
+      "screens": [
+        "watchSleep"
+      ]
     }
   ],
   "duoSlides": [
@@ -158,7 +197,7 @@
   ],
   "site": {
     "mom-diary": "today",
-    "dad-history": "family",
+    "dad-history": "history",
     "care": "today",
     "statistics": "statistics",
     "measurements": "measurements",

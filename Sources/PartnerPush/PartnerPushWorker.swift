@@ -8,7 +8,6 @@ actor PartnerPushWorker {
         var deviceToken: String?
         var pushToStartToken: String?
         var kinds: [EventKind]
-        var showDetails: Bool
         var suppressActivities = false
     }
 
@@ -47,7 +46,6 @@ actor PartnerPushWorker {
         let retainDeviceToken: Bool
         let pushToStartToken: String?
         let kinds: [EventKind]
-        let showDetails: Bool
         let suppressActivities: Bool
         let revision: UInt64
         let roster: PartnerPushRoster?
@@ -57,7 +55,6 @@ actor PartnerPushWorker {
             retainDeviceToken = preferences.deviceToken == nil && !preferences.kinds.isEmpty
             pushToStartToken = preferences.pushToStartToken
             kinds = preferences.kinds
-            showDetails = preferences.showDetails
             suppressActivities = preferences.suppressActivities
             self.revision = revision
             self.roster = roster
@@ -392,7 +389,7 @@ actor PartnerPushWorker {
         // A minimal payload stores the roster; revision 1 stays below any
         // normal registration revision and cannot overwrite its settings.
         let payload = RegistrationPayload(
-            preferences: Preferences(deviceToken: nil, pushToStartToken: nil, kinds: [], showDetails: false),
+            preferences: Preferences(deviceToken: nil, pushToStartToken: nil, kinds: []),
             revision: 1, roster: pending.roster
         )
         try await transport.send("/v1/devices", identity: identity, diary: pending.diary,

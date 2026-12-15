@@ -174,10 +174,7 @@ func collapseKey(eventID, transition string) string {
 }
 
 func alertNotification(d registration, e eventInput) notification {
-	body := "Новая запись в общем дневнике"
-	if d.ShowDetails {
-		body = detailedBody(e, e.ActorRole)
-	}
+	body := detailedBody(e, e.ActorRole)
 	aps := map[string]any{
 		"alert":           map[string]string{"title": "Малыш", "body": body},
 		"sound":           "default",

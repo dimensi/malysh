@@ -32,8 +32,11 @@ print(next((d["name"] for runtime, group in devices.items() if ".iOS-" in runtim
 build="${MALYSH_CAPTURE_BUILD_DIR:-$(mktemp -d "${TMPDIR:-/tmp}/malysh-storefront.XXXXXX")}"
 mkdir -p "$build/source"
 echo "Capture build directory: $build"
-run git -C "$repo" archive "$ref" Malysh.xcodeproj Malysh.xcworkspace Derived Resources \
-    Sources Tests UITests WidgetExtension WatchApp WatchShared WatchWidgets \
+paths=(Malysh.xcodeproj Malysh.xcworkspace Derived Resources Sources Tests UITests WidgetExtension WatchApp WatchShared WatchWidgets)
+if run git -C "$repo" cat-file -e "${ref}:PartnerNotificationExtension" 2>/dev/null; then
+    paths+=(PartnerNotificationExtension)
+fi
+run git -C "$repo" archive "$ref" "${paths[@]}" \
     | run tar -x -C "$build/source"
 python3 - "$capture" "$build/source" <<'PY'
 import pathlib, plistlib, sys
@@ -109,7 +112,17 @@ tests.write_text(tests.read_text() + (capture / "Scenes.swift").read_text()
                  + (capture / "LiveActivityScenes.swift").read_text())
 widget = build / "UITests/WidgetSystemUITests.swift"
 widget_source, trailing = widget.read_text().rsplit("}", 1)
-widget.write_text(widget_source + (capture / "WidgetScene.swift").read_text() + "}" + trailing)
+widget_scene = (capture / "WidgetScene.swift").read_text()
+if "private enum HomeWidget" not in widget_source:
+    widget_scene = widget_scene.replace(
+        'let sleep = try installWidget(.smallSleep, in: springboard)',
+        """let sleep = widgetHost("Сон", in: springboard)
+        let existing = widgetControl("widget.sleep.start", label: "Начать сон", in: sleep)
+        if !existing.waitForExistence(timeout: 15) {
+            installWidget("Сон", in: springboard, within: sleep)
+        }""",
+    )
+widget.write_text(widget_source + widget_scene + "}" + trailing)
 
 PY
 python3 "$capture/album.py" "$build/source/Resources/Assets.xcassets"
