@@ -485,6 +485,26 @@ final class WatchSyncTests: XCTestCase {
             WatchOperation(babyID: baby.id, date: delayed.date, action: .bottle(.formula, 90))
         ))
         XCTAssertNil(legacy.volumeChosenAt)
+
+        // AW: saves on both devices after a clock correction can carry the same adjusted stamp;
+        // the phone's choice then wins on the Watch too, so both converge on one volume.
+        let adjustedStamp = try XCTUnwrap(corrected.volumeChosenAt)
+        var tied = WatchOperation(babyID: baby.id, date: delayed.date, action: .bottle(.formula, 150))
+        tied.volumeChosenAt = adjustedStamp.addingTimeInterval(1)
+        let tiedReceipt = try sync.receive(tied)
+        XCTAssertNil(tiedReceipt.rejection)
+        XCTAssertEqual(store.lastBottleVolumeML, 150)
+        var tiedWatch = delayedWatch
+        tiedWatch.rememberBottleVolume(160, now: delayed.date)
+        XCTAssertEqual(tiedWatch.lastBottleVolume?.volumeML, 160)
+        XCTAssertEqual(tiedWatch.lastBottleVolume?.updatedAt, tied.volumeChosenAt)
+        var tiedWatchCommand = WatchOperation(babyID: baby.id, date: delayed.date, action: .bottle(.formula, 160))
+        tiedWatchCommand.volumeChosenAt = tiedWatch.lastBottleVolume?.updatedAt
+        XCTAssertNil(try sync.receive(tiedWatchCommand).rejection)
+        XCTAssertEqual(store.lastBottleVolumeML, 150)
+        tiedWatch.receive(tiedReceipt.snapshot)
+        XCTAssertEqual(tiedWatch.lastBottleVolume?.volumeML, 150)
+        XCTAssertEqual(tiedWatch.lastBottleVolume?.updatedAt, tied.volumeChosenAt)
     }
 
     // PR: a partner timer known only from a card or alert marker rejects the same-kind start.

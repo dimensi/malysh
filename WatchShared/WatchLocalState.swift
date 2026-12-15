@@ -139,7 +139,10 @@ struct WatchLocalState: Codable, Equatable, Sendable {
             }
         }
         if let volume = snapshot.lastBottleVolume {
-            lastBottleVolume = .newest(volume, lastBottleVolume)
+            // Saves on both devices after a clock correction can share a stamp; the phone's
+            // choice wins that tie so both converge on one volume.
+            lastBottleVolume = volume.updatedAt == lastBottleVolume?.updatedAt
+                ? volume : .newest(volume, lastBottleVolume)
         }
         self.snapshot = snapshot
     }
