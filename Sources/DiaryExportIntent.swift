@@ -3,7 +3,9 @@ import Foundation
 
 struct DiaryExportIntent: AppIntent {
     static let title: LocalizedStringResource = "Отправить дневник на сервер"
-    static let description = IntentDescription("Отправляет выбранный дневник получателю, настроенному в «Малыше».")
+    static let description = IntentDescription(
+        "Отправляет записи и замеры с заметками, без фото, на сервер, настроенный в «Малыше»."
+    )
     static let supportedModes: IntentModes = .background
     /// A saved automation may run after the first unlock. Keychain and the
     /// existing store protection still decide whether the data can be read.
@@ -42,7 +44,9 @@ struct DiaryExportIntent: AppIntent {
 struct FullDiaryExportIntent: AppIntent {
     static let title: LocalizedStringResource = "Полный экспорт на сервер"
     static let isDiscoverable = false
-    static let description = IntentDescription("Отправляет весь выбранный дневник получателю, настроенному в «Малыше».")
+    static let description = IntentDescription(
+        "Отправляет все записи и замеры с заметками, без фото, на сервер, настроенный в «Малыше»."
+    )
     static let supportedModes: IntentModes = .background
     static let authenticationPolicy: IntentAuthenticationPolicy = .alwaysAllowed
 

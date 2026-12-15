@@ -339,6 +339,8 @@ struct DiaryAutoExportView: View {
                         .font(AppDesign.Typography.note)
                         .foregroundStyle(.secondary)
                 }
+            } footer: {
+                Text("На сервер отправляются записи ухода и замеры вместе с заметками, без фото.")
             }
             if profile.isEnabled {
                 delivery(profile)
@@ -403,9 +405,6 @@ struct DiaryAutoExportView: View {
             .disabled(!isWaiting(.fullDelivery) && (!canEdit || !draftMatches))
             .listRowBackground(requestBackground(.fullDelivery))
             .accessibilityIdentifier("diary.auto.sendAll")
-            Text("Все записи и замеры без фотографий и заметок")
-                .font(AppDesign.Typography.detail)
-                .foregroundStyle(.secondary)
             requestStatus(.delivery)
             requestStatus(.fullDelivery)
         }

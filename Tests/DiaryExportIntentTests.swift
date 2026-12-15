@@ -22,6 +22,8 @@ final class DiaryExportIntentTests: XCTestCase {
     }
 
     func testShortcutUsesOnlyExplicitOptedInProfileAndCanRetryAfterUnlock() async throws {
+        let receiver = try DiaryAutoExportStub.Receiver()
+        let chosenURL = receiver.url.appendingPathComponent("chosen")
         let shown = DiaryAutoExportBinding(diaryID: UUID(), scope: "shown")
         let chosen = DiaryAutoExportBinding(diaryID: UUID(), scope: "chosen")
         let disabled = DiaryAutoExportBinding(diaryID: UUID(), scope: "disabled")
@@ -39,17 +41,19 @@ final class DiaryExportIntentTests: XCTestCase {
             revalidate: { binding in try await state.validate(binding) },
             read: { binding, range, cutoff in try await state.read(binding, range, cutoff) },
             keychainService: keychainService,
-            protocolClasses: [AcceptDiaryExport.self],
+            protocolClasses: [DiaryAutoExportStub.self],
             now: { cutoff }
         )
         let shownProfile = try await service.save(
-            for: shown, url: "https://example.invalid/shown", token: .keep, period: .last7Days
+            for: shown, url: receiver.url.appendingPathComponent("shown").absoluteString,
+            token: .keep, period: .last7Days
         )
         let chosenProfile = try await service.save(
-            for: chosen, url: "https://example.invalid/chosen", token: .replace("receiver-token"), period: .yesterday
+            for: chosen, url: chosenURL.absoluteString, token: .replace("receiver-token"), period: .yesterday
         )
         let disabledProfile = try await service.save(
-            for: disabled, url: "https://example.invalid/disabled", token: .keep, period: .today
+            for: disabled, url: receiver.url.appendingPathComponent("disabled").absoluteString,
+            token: .keep, period: .today
         )
         let shownTest = try await service.testConnection(for: shown, revision: shownProfile.revision)
         let chosenTest = try await service.testConnection(for: chosen, revision: chosenProfile.revision)
@@ -130,7 +134,7 @@ final class DiaryExportIntentTests: XCTestCase {
         XCTAssertNil(rejected.measurementCount)
 
         let replacement = try await service.save(
-            for: chosen, url: "https://example.invalid/chosen", token: .replace("new-receiver-token"),
+            for: chosen, url: chosenURL.absoluteString, token: .replace("new-receiver-token"),
             period: .yesterday
         )
         XCTAssertNotEqual(replacement.id, chosenProfile.id)
@@ -159,6 +163,20 @@ final class DiaryExportIntentTests: XCTestCase {
             XCTAssertEqual(attempt.range, fullRange)
             XCTAssertEqual(attempt.httpStatus, 204)
             XCTAssertNil(attempt.failure)
+        }
+
+        let deliveries = receiver.requests
+            .filter { $0.request.value(forHTTPHeaderField: "X-Malysh-Delivery") != "test" }
+        XCTAssertEqual(deliveries.count, 4)
+        for delivery in deliveries {
+            XCTAssertEqual(delivery.request.url?.path, chosenURL.path)
+            let body = try XCTUnwrap(JSONSerialization.jsonObject(with: delivery.body) as? [String: Any])
+            let events = try XCTUnwrap(body["events"] as? [[String: Any]])
+            let measurements = try XCTUnwrap(body["measurements"] as? [[String: Any]])
+            XCTAssertEqual(events.count, 1)
+            XCTAssertEqual(measurements.count, 1)
+            XCTAssertEqual(events.first?["note"] as? String, "shortcut event note")
+            XCTAssertEqual(measurements.first?["note"] as? String, "shortcut measurement note")
         }
     }
 
@@ -203,30 +221,18 @@ private actor ExportAccess {
               _ cutoff: Date) throws -> CompactDiaryExport
     {
         reads.append(binding)
-        return try CompactDiaryExport.sample(range: range, asOf: cutoff)
-    }
-}
+        let instant = max(range.start, cutoff.addingTimeInterval(-1))
+        let event = CareEvent(
+            babyID: binding.diaryID, kind: .bottle, start: instant, volumeML: 90, note: "shortcut event note"
+        )
+        let measurement = ChildMeasurement(
+            babyID: binding.diaryID, type: .weight, measuredAt: instant, value: 4200, note: "shortcut measurement note"
+        )
 
-private final class AcceptDiaryExport: URLProtocol, @unchecked Sendable {
-    override static func canInit(with _: URLRequest) -> Bool {
-        true
+        return try CompactDiaryBody(
+            range: range, asOf: cutoff,
+            events: [CompactDiaryBody.Event(event, range: range, asOf: cutoff)].compactMap(\.self),
+            measurements: [CompactDiaryBody.Measurement(measurement)]
+        ).encoded()
     }
-
-    override static func canonicalRequest(for request: URLRequest) -> URLRequest {
-        request
-    }
-
-    override func startLoading() {
-        guard request.value(forHTTPHeaderField: "X-Malysh-Delivery") == "test" || request.url?.path == "/chosen",
-              let url = request.url,
-              let response = HTTPURLResponse(url: url, statusCode: 204, httpVersion: nil, headerFields: nil)
-        else {
-            client?.urlProtocol(self, didFailWithError: URLError(.badURL))
-            return
-        }
-        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        client?.urlProtocolDidFinishLoading(self)
-    }
-
-    override func stopLoading() {}
 }

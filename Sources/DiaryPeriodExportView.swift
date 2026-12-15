@@ -152,7 +152,7 @@ struct DiaryPeriodExportView: View {
         } header: {
             Text("Отчёт за период")
         } footer: {
-            Text("JSON без имён, заметок и фото. Делитесь данными ухода и измерениями только с теми, кому доверяете.")
+            Text("В файл JSON входят записи ухода и замеры с заметками, без фото.")
         }
         .task(id: current) {
             if let current {

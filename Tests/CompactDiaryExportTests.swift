@@ -159,10 +159,13 @@ final class CompactDiaryExportTests: XCTestCase {
         try persistence.saveMeasurement(ChildMeasurement(
             babyID: sharedDiary.id, type: .weight, measuredAt: cutoff, value: 4050, note: "MEASUREMENT_NOTE"
         ))
+        try persistence.saveMeasurement(ChildMeasurement(
+            babyID: sharedDiary.id, type: .height, measuredAt: cutoff, value: 53, note: ""
+        ))
 
         let preview = try await persistence.previewCompactDiary(id: sharedDiary.id, range: range, asOf: cutoff)
         let report = try await persistence.exportCompactDiary(id: sharedDiary.id, range: range, asOf: cutoff)
-        XCTAssertEqual(preview, DiaryExportSummary(eventCount: 3, measurementCount: 1))
+        XCTAssertEqual(preview, DiaryExportSummary(eventCount: 3, measurementCount: 2))
         XCTAssertEqual(report.summary, preview)
         let json = try object(report)
         XCTAssertEqual(Set(json.keys), ["format", "schemaVersion", "generatedAt", "timeZone", "period", "asOf",
@@ -173,7 +176,8 @@ final class CompactDiaryExportTests: XCTestCase {
         let events = try XCTUnwrap(json["events"] as? [[String: Any]])
         let breast = try XCTUnwrap(events.first { $0["kind"] as? String == "breast" })
         XCTAssertEqual(Set(breast.keys), ["kind", "start", "end", "durationSeconds", "startedEarlier",
-                                          "continuesAfterPeriod", "activeAtCutoff"])
+                                          "continuesAfterPeriod", "activeAtCutoff", "note"])
+        XCTAssertEqual(breast["note"] as? String, "FREE_TEXT")
         XCTAssertEqual(breast["durationSeconds"] as? Double, 60)
         XCTAssertEqual(breast["activeAtCutoff"] as? Bool, false)
         let sleep = try XCTUnwrap(events.first { $0["kind"] as? String == "sleep" })
@@ -184,13 +188,30 @@ final class CompactDiaryExportTests: XCTestCase {
         XCTAssertEqual(Set(stool.keys), ["consistency", "containsBlood"])
         XCTAssertEqual(stool["containsBlood"] as? Bool, false)
         let measurements = try XCTUnwrap(json["measurements"] as? [[String: Any]])
-        XCTAssertEqual(try Set(XCTUnwrap(measurements.first).keys), ["type", "measuredAt", "value", "unit"])
-        XCTAssertEqual(measurements.first?["unit"] as? String, "g")
+        let weight = try XCTUnwrap(measurements.first { $0["unit"] as? String == "g" })
+        XCTAssertEqual(Set(weight.keys), ["type", "measuredAt", "value", "unit", "note"])
+        XCTAssertEqual(weight["note"] as? String, "MEASUREMENT_NOTE")
+        let height = try XCTUnwrap(measurements.first { $0["unit"] as? String == "cm" })
+        XCTAssertEqual(Set(height.keys), ["type", "measuredAt", "value", "unit"])
         let text = try XCTUnwrap(String(bytes: report.data, encoding: .utf8))
-        for excluded in [sharedDiary.id.uuidString, "PRIVATE_NAME", "SHARED_NAME", "FREE_TEXT", "MEASUREMENT_NOTE",
-                         "CLOUD_ACCOUNT", "PARENT_NAME", "PRIVATE_CODE"]
+        for excluded in [sharedDiary.id.uuidString, legacy.id.uuidString, "PRIVATE_NAME", "SHARED_NAME",
+                         "CLOUD_ACCOUNT", "PARENT_NAME", "PRIVATE_CODE", "\"photos\""]
         {
             XCTAssertFalse(text.contains(excluded))
+        }
+
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .gmt
+        let day = CivilDay(date: cutoff, timeZone: .gmt)
+        for period in DiaryExportPeriod.allCases {
+            let now = cutoff.addingTimeInterval(period == .yesterday ? 86400 : 1)
+            let resolved = try period.resolve(now: now, calendar: calendar, customStart: day, customEnd: day)
+            let export = try await persistence.exportCompactDiary(id: sharedDiary.id, range: resolved, asOf: now)
+            let body = try object(export)
+            let periodEvents = try XCTUnwrap(body["events"] as? [[String: Any]])
+            let periodMeasurements = try XCTUnwrap(body["measurements"] as? [[String: Any]])
+            XCTAssertEqual(periodEvents.compactMap { $0["note"] as? String }, ["FREE_TEXT"], "\(period)")
+            XCTAssertEqual(periodMeasurements.compactMap { $0["note"] as? String }, ["MEASUREMENT_NOTE"], "\(period)")
         }
 
         let privateReport = try await persistence.exportCompactDiary(id: privateDiary.id, range: range, asOf: cutoff)
