@@ -158,7 +158,7 @@ struct SettingsView: View {
                         shortcutGuide
                             .toolbar { closeSettingsButton }
                     } label: {
-                        settingsLabel("Команды Siri", symbol: "waveform", color: .purple, detail: "16 действий")
+                        settingsLabel("Команды Siri", symbol: "waveform", color: .purple, detail: "15 действий")
                     }
                     .accessibilityIdentifier("diary.shortcuts")
                 }
@@ -219,13 +219,15 @@ struct SettingsView: View {
                     } label: {
                         HStack {
                             settingsLabel("Расширенный экспорт", symbol: "arrow.up.circle", color: .indigo)
-                            Spacer(minLength: AppDesign.Spacing.related)
-                            Text("Про")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(AppDesign.Palette.accent)
-                                .padding(.horizontal, AppDesign.Spacing.group)
-                                .padding(.vertical, AppDesign.Spacing.related)
-                                .background(AppDesign.Palette.accent.opacity(0.12), in: Capsule())
+                            if !pro.access.allowsAutomation {
+                                Spacer(minLength: AppDesign.Spacing.related)
+                                Text("Про")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(AppDesign.Palette.accent)
+                                    .padding(.horizontal, AppDesign.Spacing.group)
+                                    .padding(.vertical, AppDesign.Spacing.related)
+                                    .background(AppDesign.Palette.accent.opacity(0.12), in: Capsule())
+                            }
                         }
                     }
                     .disabled(store.selectedID == nil || archiveInProgress
@@ -696,12 +698,12 @@ struct SettingsView: View {
             }
             Section {
                 Label(String(localized: DiaryExportIntent.title), systemImage: "calendar.badge.arrow.up")
-                Label(String(localized: FullDiaryExportIntent.title), systemImage: "arrow.up.doc")
             } header: {
                 Text("Отправить на сервер")
             } footer: {
                 Text("""
-                Включите «Автоэкспорт» в «Расширенном экспорте». Для обоих действий выберите дневник в команде. Для полной выгрузки период не нужен.
+                Включите «Автоэкспорт» в «Расширенном экспорте». При настройке команды выберите дневник из списка \
+                и обязательно укажите период: например, «Вчера» или «Весь дневник» для полной выгрузки.
                 """)
             }
         }

@@ -37,7 +37,8 @@ struct DiaryAutoExportView: View {
     @State private var deletion: DiaryAutoExportProfile?
     @State private var showsUpgrade = false
     @State private var showsGuide = false
-    @State private var feedback: (Location, String)?
+    @State private var feedback: (Location, Status)?
+    @State private var showsHistory = false
     @State private var confirmsLocalStop = false
     @State private var confirmsLocalRemoval = false
 
@@ -50,6 +51,18 @@ struct DiaryAutoExportView: View {
 
     private enum Field: Hashable {
         case address, headerName(UUID), headerValue(UUID)
+    }
+
+    private enum StatusKind {
+        case success, failure, cancelled
+    }
+
+    private struct Status {
+        let message: String
+        var kind: StatusKind = .success
+        var httpStatus: Int?
+        var detail: String?
+        var attemptID: UUID?
     }
 
     private enum Location: Equatable {
@@ -374,23 +387,27 @@ struct DiaryAutoExportView: View {
                 begin(.send(profile.id, profile.revision, range))
             } label: {
                 VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
-                    Text("Отправить сейчас")
+                    requestLabel(.delivery, title: "Отправить сейчас", progress: "Отправляем…")
                     Text(periodLabel)
                         .font(AppDesign.Typography.detail)
                         .foregroundStyle(Color.secondary)
                 }
             }
-            .disabled(!canEdit || !draftMatches || range == nil)
+            .disabled(!isWaiting(.delivery) && (!canEdit || !draftMatches || range == nil))
+            .listRowBackground(requestBackground(.delivery))
             .accessibilityIdentifier("diary.auto.send")
 
-            Button("Выгрузить весь дневник") { begin(.sendAll(profile.id, profile.revision)) }
-                .disabled(!canEdit || !draftMatches)
-                .accessibilityIdentifier("diary.auto.sendAll")
+            Button { begin(.sendAll(profile.id, profile.revision)) } label: {
+                requestLabel(.fullDelivery, title: "Выгрузить весь дневник", progress: "Выгружаем…")
+            }
+            .disabled(!isWaiting(.fullDelivery) && (!canEdit || !draftMatches))
+            .listRowBackground(requestBackground(.fullDelivery))
+            .accessibilityIdentifier("diary.auto.sendAll")
             Text("Все записи и замеры без фотографий и заметок")
                 .font(AppDesign.Typography.detail)
                 .foregroundStyle(.secondary)
-            actionStatus(.delivery, progress: "Отправляем за период…")
-            actionStatus(.fullDelivery, progress: "Выгружаем весь дневник…")
+            requestStatus(.delivery)
+            requestStatus(.fullDelivery)
         }
     }
 
@@ -422,7 +439,7 @@ struct DiaryAutoExportView: View {
 
     private func log(_ profile: DiaryAutoExportProfile) -> some View {
         Section {
-            DisclosureGroup("Последние попытки") {
+            DisclosureGroup(isExpanded: $showsHistory) {
                 if history.isEmpty {
                     Text("Попыток пока нет.").foregroundStyle(.secondary)
                 }
@@ -436,26 +453,54 @@ struct DiaryAutoExportView: View {
                         if let events = attempt.eventCount, let measurements = attempt.measurementCount {
                             Text("Записей ухода: \(events). Измерений: \(measurements).")
                         }
-                        Text(attempt.failure?.localizedDescription ?? "Успешно")
-                        if let status = attempt.httpStatus {
-                            Text("HTTP \(status)")
-                        }
+                        statusLabel(attemptStatus(attempt, success: "Успешно"))
                         if attempt.failure != nil, let range = attempt.range, attempt.source != .test {
                             let isFullDiary = range.start == .distantPast
                             Text(isFullDiary ? "Повтор использует текущие записи дневника." :
                                 "Повтор использует текущие записи за тот же период.")
                                 .font(AppDesign.Typography.detail)
                                 .foregroundStyle(.secondary)
-                            Button(isFullDiary ? "Повторить выгрузку" : "Повторить за тот же период") {
+                            Button {
                                 begin(.retry(attempt.id, profile.revision))
+                            } label: {
+                                requestLabel(
+                                    .retry(attempt.id), title: isFullDiary ? "Повторить выгрузку" :
+                                        "Повторить за тот же период", progress: "Повторяем…"
+                                )
+                                .background(requestBackground(.retry(attempt.id)) ?? .clear)
                             }
-                            .disabled(!canEdit || !draftMatches || !profile.isEnabled)
-                            actionStatus(.retry(attempt.id), progress: "Повторяем отправку…")
+                            .disabled(!isWaiting(.retry(attempt.id)) &&
+                                (!canEdit || !draftMatches || !profile.isEnabled))
+                            requestStatus(.retry(attempt.id))
+                        }
+                    }
+                }
+            } label: {
+                VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
+                    Text("Последние попытки")
+                    if !showsHistory, let latest = history.first {
+                        Text(
+                            "\(sourceLabel(latest.source)) · \(latest.attemptedAt.formatted(date: .abbreviated, time: .shortened))"
+                        )
+                        .font(AppDesign.Typography.detail)
+                        .foregroundStyle(Color.secondary)
+                        if job?.action.recordsAttempt != true, !showsInlineResult(latest, profile: profile) {
+                            statusLabel(attemptStatus(latest, success: "Успешно"))
                         }
                     }
                 }
             }
         }
+    }
+
+    private func showsInlineResult(_ attempt: DiaryAutoExportAttempt, profile: DiaryAutoExportProfile) -> Bool {
+        guard draftMatches else { return false }
+        if let (location, status) = feedback, status.attemptID == attempt.id {
+            return location == .test || (profile.isEnabled && (location == .delivery || location == .fullDelivery))
+        }
+
+        return attempt.source == .test && !isWaiting(.test) && feedback?.0 != .test && feedback?.0 != .receiver
+            && (attempt.failure != nil || profile.hasSuccessfulTest)
     }
 
     private func rangeLabel(_ range: DiaryExportRange) -> String {
@@ -478,20 +523,108 @@ struct DiaryAutoExportView: View {
     private func actionStatus(_ location: Location, progress: LocalizedStringKey) -> some View {
         if job?.action.location == location {
             ProgressView(progress)
-            if job?.action.recordsAttempt == true {
-                Button("Отменить запрос", role: .cancel) {
-                    jobTask?.cancel()
-                    feedback = (location, "Запрос остановлен на этом устройстве.")
-                }
-                .buttonStyle(.borderless)
-                .disabled(jobTask?.isCancelled == true)
-                .accessibilityIdentifier("diary.auto.cancel")
-            }
-        } else if let (source, message) = feedback, source == location {
-            Text(message)
-                .font(AppDesign.Typography.detail)
-                .foregroundStyle(.secondary)
+        } else if let (source, status) = feedback, source == location {
+            statusLabel(status)
         }
+    }
+
+    private func isWaiting(_ location: Location) -> Bool {
+        job?.action.location == location || pendingAction?.location == location
+    }
+
+    private func requestLabel(_ location: Location, title: String, progress: String) -> some View {
+        let waiting = isWaiting(location)
+        return ZStack(alignment: .leading) {
+            Text(title)
+                .opacity(waiting ? 0 : 1)
+                .accessibilityHidden(waiting)
+            HStack(spacing: AppDesign.Spacing.group) {
+                if waiting {
+                    ProgressView()
+                        .controlSize(.regular)
+                        .tint(AppDesign.Palette.accent)
+                        .accessibilityHidden(true)
+                } else {
+                    Color.clear.frame(width: 20, height: 20)
+                }
+                Text(progress).fontWeight(.semibold)
+            }
+            .opacity(waiting ? 1 : 0)
+            .accessibilityHidden(!waiting)
+        }
+    }
+
+    private func requestBackground(_ location: Location) -> Color? {
+        isWaiting(location) ? AppDesign.Palette.accent.opacity(0.12) : nil
+    }
+
+    @ViewBuilder
+    private func requestStatus(_ location: Location) -> some View {
+        if isWaiting(location) {
+            Button("Отменить запрос", role: .cancel) {
+                if job?.action.location == location {
+                    jobTask?.cancel()
+                } else {
+                    pendingAction = nil
+                }
+                feedback = (location, Status(message: "Запрос остановлен на этом устройстве.", kind: .cancelled))
+            }
+            .buttonStyle(.borderless)
+            .disabled(jobTask?.isCancelled == true)
+            .accessibilityIdentifier("diary.auto.cancel")
+        } else if let (source, status) = feedback, source == location, draftMatches || status.kind != .success {
+            statusLabel(status, prominent: location != .test || profile?.isEnabled != true || status.kind != .success)
+        }
+    }
+
+    private func statusLabel(_ status: Status, prominent: Bool = false) -> some View {
+        let symbol = switch status.kind {
+        case .success: "checkmark.circle.fill"
+        case .failure: "exclamationmark.triangle.fill"
+        case .cancelled: "xmark.circle"
+        }
+        let tint: Color = switch status.kind {
+        case .success: AppDesign.Palette.success
+        case .failure: AppDesign.Palette.error
+        case .cancelled: .secondary
+        }
+        return HStack(alignment: .top, spacing: AppDesign.Spacing.group) {
+            Image(systemName: symbol)
+                .font(prominent ? .title2 : .subheadline)
+                .foregroundStyle(tint)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
+                Text(status.message)
+                    .font(prominent ? .headline : .subheadline)
+                if let detail = status.detail {
+                    Text(detail)
+                        .font(AppDesign.Typography.detail)
+                        .foregroundStyle(prominent ? Color.primary : Color.secondary)
+                }
+                if let httpStatus = status.httpStatus {
+                    Text("HTTP \(httpStatus)")
+                        .font(AppDesign.Typography.detail)
+                        .foregroundStyle(prominent ? Color.primary : Color.secondary)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(prominent ? AppDesign.Spacing.row : 0)
+        .background(prominent ? tint.opacity(0.12) : .clear, in: RoundedRectangle(cornerRadius: AppDesign.Radius.card))
+        .accessibilityElement(children: .combine)
+    }
+
+    private func attemptStatus(_ attempt: DiaryAutoExportAttempt, success: String, failed: String? = nil) -> Status {
+        if let failure = attempt.failure {
+            let reason = failureMessage(failure)
+            return Status(
+                message: failure == .cancelled ? "Запрос отменён" : failed ?? reason,
+                kind: failure == .cancelled ? .cancelled : .failure,
+                httpStatus: attempt.httpStatus, detail: failed != nil && failure != .cancelled ? reason : nil
+            )
+        }
+
+        return Status(message: success, httpStatus: attempt.httpStatus)
     }
 
     private func sourceLabel(_ source: DiaryAutoExportSource) -> String {
@@ -538,31 +671,23 @@ struct DiaryAutoExportView: View {
 
     private var receiverActions: some View {
         Section {
-            Button("Проверить соединение") { begin(.test) }
-                .disabled(fieldsDisabled || !canSaveDraft)
-                .accessibilityIdentifier("diary.auto.test")
-            if pendingAction?.location == .test || job?.action.location == .test {
-                ProgressView("Проверяем соединение…")
-                Button("Отменить запрос", role: .cancel) {
-                    if job?.action.location == .test {
-                        jobTask?.cancel()
-                    } else {
-                        pendingAction = nil
-                    }
-                    feedback = (.test, "Запрос остановлен на этом устройстве.")
-                }
-                .buttonStyle(.borderless)
-                .disabled(jobTask?.isCancelled == true)
-                .accessibilityIdentifier("diary.auto.cancel")
-            } else if let (source, message) = feedback, source == .test || source == .receiver {
-                Text(message)
-                    .font(AppDesign.Typography.detail)
-                    .foregroundStyle(.secondary)
-            } else if draftMatches, profile?.hasSuccessfulTest == true {
-                let success = history.first { $0.source == .test && $0.failure == nil }
-                let message = success?.httpStatus.map { "Соединение проверено · HTTP \($0)" } ?? "Соединение проверено"
-                Label(message, systemImage: "checkmark.circle")
-                    .font(AppDesign.Typography.detail)
+            Button { begin(.test) } label: {
+                requestLabel(.test, title: "Проверить соединение", progress: "Проверяем…")
+            }
+            .disabled(!isWaiting(.test) && (fieldsDisabled || !canSaveDraft))
+            .listRowBackground(requestBackground(.test))
+            .accessibilityIdentifier("diary.auto.test")
+            requestStatus(.test)
+            if !isWaiting(.test), feedback?.0 == .receiver, let status = feedback?.1 {
+                statusLabel(status, prominent: true)
+            } else if !isWaiting(.test), feedback?.0 != .test, draftMatches,
+                      let latest = history.first(where: { $0.source == .test }),
+                      latest.failure != nil || profile?.hasSuccessfulTest == true
+            {
+                statusLabel(
+                    attemptStatus(latest, success: "Соединение проверено", failed: "Не удалось проверить соединение"),
+                    prominent: profile?.isEnabled != true || latest.failure != nil
+                )
             }
         } footer: {
             Text("Проверка отправляет только вымышленные записи.")
@@ -653,6 +778,9 @@ struct DiaryAutoExportView: View {
             try check(request)
             let attempts = try await service.history(for: current)
             try check(request)
+            if attempts.first?.id != history.first?.id, feedback?.1.kind == .success {
+                feedback = nil
+            }
             let resetDraft = binding != current || profile?.revision != saved.revision
             binding = current
             history = attempts
@@ -754,7 +882,10 @@ struct DiaryAutoExportView: View {
             if pendingAction?.location == .test {
                 pendingAction = nil
             }
-            feedback = (job.action.location, failureMessage(error))
+            let location = job.action.location
+            let reason = failureMessage(error)
+            let title = job.action.recordsAttempt ? requestFailureTitle(location) : reason
+            feedback = (location, Status(message: title, kind: .failure, detail: title == reason ? nil : reason))
             let failure = error as? DiaryAutoExportError
             if failure == .profileChanged {
                 loadedRevision = nil
@@ -797,7 +928,7 @@ struct DiaryAutoExportView: View {
         case .revokeLocal:
             try await service.revokeLocalConsent(diaryID: diaryID)
             try check(job)
-            feedback = (.stop, "Автоэкспорт на этом устройстве отключён.")
+            feedback = (.stop, Status(message: "Автоэкспорт на этом устройстве отключён."))
         case .removeLocal:
             try await service.removeLocalProfile(diaryID: diaryID)
             try check(job)
@@ -805,7 +936,7 @@ struct DiaryAutoExportView: View {
             if loadError != nil {
                 loadedRevision = nil
             }
-            feedback = (.removal, "Настройка автоэкспорта на этом устройстве удалена.")
+            feedback = (.removal, Status(message: "Настройка автоэкспорта на этом устройстве удалена."))
         default:
             break
         }
@@ -819,9 +950,7 @@ struct DiaryAutoExportView: View {
             guard let profile else { return }
             let attempt = try await service.testConnection(for: current, revision: profile.revision)
             try check(job)
-            if let failure = attempt.failure {
-                feedback = (.test, failureMessage(failure))
-            }
+            report(attempt, for: job, success: "Соединение проверено")
         case let .enable(enabled, revision):
             let updated = try await service.setEnabled(enabled, for: current, revision: revision)
             try check(job)
@@ -831,7 +960,7 @@ struct DiaryAutoExportView: View {
             try check(job)
             hasLocalProfile = false
             apply(nil, headers: [:], resetDraft: true)
-            feedback = (.removal, "Настройка удалена.")
+            feedback = (.removal, Status(message: "Настройка удалена."))
         case let .send(id, revision, range):
             let attempt = try await service.sendRange(
                 for: current, profileID: id, expectedRevision: revision, range: range
@@ -864,8 +993,19 @@ struct DiaryAutoExportView: View {
     }
 
     private func report(_ attempt: DiaryAutoExportAttempt, for job: Job, success: String) {
-        let message = attempt.failure.map { failureMessage($0) } ?? success
-        feedback = (job.action.location, message)
+        let failed = requestFailureTitle(job.action.location)
+        var status = attemptStatus(attempt, success: success, failed: failed)
+        status.attemptID = attempt.id
+        if job.action.location != .test, status.kind == .success,
+           let events = attempt.eventCount, let measurements = attempt.measurementCount
+        {
+            status.detail = "Записей ухода: \(events). Измерений: \(measurements)."
+        }
+        feedback = (job.action.location, status)
+    }
+
+    private func requestFailureTitle(_ location: Location) -> String {
+        location == .test ? "Не удалось проверить соединение" : "Не удалось отправить"
     }
 
     private func refresh(_ current: DiaryAutoExportBinding, job: Job) async throws {
@@ -905,8 +1045,11 @@ struct DiaryAutoExportView: View {
     }
 
     private func failureMessage(_ error: any Error) -> String {
+        if (error as? DiaryAutoExportError) == .receiverNotFound {
+            return "Сервер не нашёл адрес приёма. Проверьте путь в URL."
+        }
         if (error as? DiaryAutoExportError) == .payloadTooLarge {
-            return "Выгрузка слишком большая (HTTP 413). Проверьте лимит размера запроса на сервере."
+            return "Выгрузка слишком большая. Проверьте лимит размера запроса на сервере."
         }
         if (error as? DiaryAutoExportError) == .profileChanged {
             return "Настройка автоэкспорта изменилась или была удалена."

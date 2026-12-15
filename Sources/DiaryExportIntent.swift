@@ -18,23 +18,30 @@ struct DiaryExportIntent: AppIntent {
     )
     var profile: DiaryExportShortcutProfile
 
-    @Parameter(title: "Период", default: .yesterday, inputConnectionBehavior: .never)
+    @Parameter(
+        title: "Период",
+        requestValueDialog: "За какой период отправить дневник?",
+        inputConnectionBehavior: .never
+    )
     var period: DiaryExportShortcutPeriod
 
     static var parameterSummary: some ParameterSummary {
-        Summary("Отправить \(\.$profile) на сервер за период \(\.$period)")
+        Summary("Отправить \(\.$profile) на сервер (период: \(\.$period))")
     }
 
     @MainActor
     func perform() async throws -> some IntentResult & ProvidesDialog {
-        try await DiaryExportShortcut.performIntent { shortcut in
-            try await shortcut.send(profileID: profile.id, period: period.exportPeriod)
+        let selectedPeriod = period
+
+        return try await DiaryExportShortcut.performIntent(dialog: selectedPeriod.successDialog) { shortcut in
+            try await shortcut.send(profileID: profile.id, period: selectedPeriod)
         }
     }
 }
 
 struct FullDiaryExportIntent: AppIntent {
     static let title: LocalizedStringResource = "Полный экспорт на сервер"
+    static let isDiscoverable = false
     static let description = IntentDescription("Отправляет весь выбранный дневник получателю, настроенному в «Малыше».")
     static let supportedModes: IntentModes = .background
     static let authenticationPolicy: IntentAuthenticationPolicy = .alwaysAllowed
@@ -54,7 +61,7 @@ struct FullDiaryExportIntent: AppIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult & ProvidesDialog {
-        try await DiaryExportShortcut.performIntent { shortcut in
+        try await DiaryExportShortcut.performIntent(dialog: DiaryExportShortcutPeriod.all.successDialog) { shortcut in
             try await shortcut.sendAll(profileID: profile.id)
         }
     }
@@ -68,6 +75,7 @@ extension DiaryAutoExportError: CustomLocalizedStringResourceConvertible {
 
 enum DiaryExportShortcutPeriod: String, AppEnum {
     case today, yesterday, last3Days, last7Days, last30Days
+    case all
     case last1Hour, last2Hours, last3Hours, last4Hours, last5Hours, last6Hours
     case last8Hours, last10Hours, last12Hours, last24Hours
 
@@ -75,29 +83,44 @@ enum DiaryExportShortcutPeriod: String, AppEnum {
     static let caseDisplayRepresentations: [Self: DisplayRepresentation] = [
         .today: "Сегодня", .yesterday: "Вчера", .last3Days: "Последние 3 дня",
         .last7Days: "Последние 7 дней", .last30Days: "Последние 30 дней",
+        .all: "Весь дневник",
         .last1Hour: "Последний час", .last2Hours: "Последние 2 часа", .last3Hours: "Последние 3 часа",
         .last4Hours: "Последние 4 часа", .last5Hours: "Последние 5 часов", .last6Hours: "Последние 6 часов",
         .last8Hours: "Последние 8 часов", .last10Hours: "Последние 10 часов",
         .last12Hours: "Последние 12 часов", .last24Hours: "Последние 24 часа",
     ]
 
-    var exportPeriod: DiaryExportPeriod {
+    fileprivate var successDialog: IntentDialog {
+        if self == .all {
+            return "Весь дневник отправлен."
+        }
+
+        return "Дневник отправлен. Период: \(String(localized: localizedStringResource))."
+    }
+
+    enum Selection {
+        case all
+        case range(DiaryExportPeriod)
+    }
+
+    var selection: Selection {
         switch self {
-        case .last1Hour: .last1Hour
-        case .last2Hours: .last2Hours
-        case .last3Hours: .last3Hours
-        case .last4Hours: .last4Hours
-        case .last5Hours: .last5Hours
-        case .last6Hours: .last6Hours
-        case .last8Hours: .last8Hours
-        case .last10Hours: .last10Hours
-        case .last12Hours: .last12Hours
-        case .last24Hours: .last24Hours
-        case .today: .today
-        case .yesterday: .yesterday
-        case .last3Days: .last3Days
-        case .last7Days: .last7Days
-        case .last30Days: .last30Days
+        case .all: .all
+        case .last1Hour: .range(.last1Hour)
+        case .last2Hours: .range(.last2Hours)
+        case .last3Hours: .range(.last3Hours)
+        case .last4Hours: .range(.last4Hours)
+        case .last5Hours: .range(.last5Hours)
+        case .last6Hours: .range(.last6Hours)
+        case .last8Hours: .range(.last8Hours)
+        case .last10Hours: .range(.last10Hours)
+        case .last12Hours: .range(.last12Hours)
+        case .last24Hours: .range(.last24Hours)
+        case .today: .range(.today)
+        case .yesterday: .range(.yesterday)
+        case .last3Days: .range(.last3Days)
+        case .last7Days: .range(.last7Days)
+        case .last30Days: .range(.last30Days)
         }
     }
 }
@@ -143,6 +166,7 @@ struct DiaryExportShortcut {
     let descriptor: (DiaryAutoExportBinding) async throws -> DiaryAutoExportRuntime.ShortcutDescriptor
 
     fileprivate static func performIntent(
+        dialog: IntentDialog,
         _ send: (Self) async throws -> Void
     ) async throws -> some IntentResult & ProvidesDialog {
         do {
@@ -153,7 +177,7 @@ struct DiaryExportShortcut {
         } catch let error as DiaryAutoExportError {
             throw AppIntentError(wrapping: error)
         }
-        return .result(dialog: "Дневник отправлен.")
+        return .result(dialog: dialog)
     }
 
     func profiles(matching identifiers: [UUID]? = nil) async throws -> [DiaryExportShortcutProfile] {
@@ -173,11 +197,16 @@ struct DiaryExportShortcut {
         return profiles
     }
 
-    func send(profileID: UUID, period: DiaryExportPeriod? = nil) async throws {
-        try await send(profileID: profileID) { binding, revision in
-            try await service.send(
-                for: binding, profileID: profileID, period: period, expectedRevision: revision, source: .shortcut
-            )
+    func send(profileID: UUID, period: DiaryExportShortcutPeriod) async throws {
+        switch period.selection {
+        case .all:
+            try await sendAll(profileID: profileID)
+        case let .range(range):
+            try await send(profileID: profileID) { binding, revision in
+                try await service.send(
+                    for: binding, profileID: profileID, period: range, expectedRevision: revision, source: .shortcut
+                )
+            }
         }
     }
 

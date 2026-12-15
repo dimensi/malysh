@@ -54,14 +54,24 @@ struct DiarySummaryIntent: AppIntent {
     static let supportedModes: IntentModes = .background
     static let authenticationPolicy: IntentAuthenticationPolicy = .requiresLocalDeviceAuthentication
 
-    @Parameter(title: "Период") var period: DiaryExportShortcutPeriod?
+    @Parameter(
+        title: "Период",
+        supportedValues: [
+            .today, .yesterday, .last3Days, .last7Days, .last30Days,
+            .last1Hour, .last2Hours, .last3Hours, .last4Hours, .last5Hours, .last6Hours,
+            .last8Hours, .last10Hours, .last12Hours, .last24Hours,
+        ]
+    )
+    var period: DiaryExportShortcutPeriod?
 
     @MainActor
     func perform() async throws -> some IntentResult & ReturnsValue<String> & ProvidesDialog {
         do {
             let runtime = try await CareShortcutAccess.require()
+            guard case let .range(period) = (period ?? .today).selection else {
+                throw AppIntentError(wrapping: DiaryAutoExportError.invalidPeriod)
+            }
             let snapshot = try CareShortcutQuerySnapshot(store: runtime.store)
-            let period = period?.exportPeriod ?? .today
             let summary = try await CareShortcutQueries.summary(
                 in: snapshot.events, period: period, now: snapshot.now, calendar: .current
             )

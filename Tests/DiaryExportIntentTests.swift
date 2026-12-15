@@ -74,15 +74,21 @@ final class DiaryExportIntentTests: XCTestCase {
         XCTAssertEqual(listed.map(\.id), [chosenProfile.id])
         XCTAssertEqual(listed.map(\.name), ["Дневник"])
         XCTAssertEqual(listed.map(\.detail), ["Общий iCloud · \(chosenProfile.id.uuidString.prefix(8))"])
-        await assertFailure(.profileChanged) { try await shortcut.send(profileID: UUID()) }
-        await assertFailure(.profileChanged) { try await shortcut.send(profileID: disabledProfile.id) }
-        await assertFailure(.diaryUnavailable) { try await shortcut.send(profileID: shownProfile.id) }
+        await assertFailure(.profileChanged) { try await shortcut.send(profileID: UUID(), period: .yesterday) }
+        await assertFailure(.profileChanged) {
+            try await shortcut.send(profileID: disabledProfile.id, period: .yesterday)
+        }
+        await assertFailure(.diaryUnavailable) {
+            try await shortcut.send(profileID: shownProfile.id, period: .last7Days)
+        }
 
         await state.setEntitled(false)
-        await assertFailure(.notEntitled) { try await shortcut.send(profileID: chosenProfile.id) }
+        await assertFailure(.notEntitled) { try await shortcut.send(profileID: chosenProfile.id, period: .yesterday) }
         await state.setEntitled(true)
         await state.setProtected(true)
-        await assertFailure(.protectedDataUnavailable) { try await shortcut.send(profileID: chosenProfile.id) }
+        await assertFailure(.protectedDataUnavailable) {
+            try await shortcut.send(profileID: chosenProfile.id, period: .yesterday)
+        }
         let readsBeforeUnlock = await state.reads
         XCTAssertTrue(readsBeforeUnlock.isEmpty)
         let blockedHistory = try await service.history(for: chosen)
@@ -135,10 +141,11 @@ final class DiaryExportIntentTests: XCTestCase {
         _ = try await service.setEnabled(true, for: chosen, revision: replacement.revision)
         let updated = try await shortcut.profiles(matching: [chosenProfile.id, replacement.id])
         XCTAssertEqual(updated.map(\.id), [replacement.id])
-        await assertFailure(.profileChanged) { try await shortcut.send(profileID: chosenProfile.id) }
-        await assertFailure(.profileChanged) { try await shortcut.sendAll(profileID: chosenProfile.id) }
-        try await shortcut.sendAll(profileID: replacement.id)
-        try await shortcut.sendAll(profileID: replacement.id)
+        await assertFailure(.profileChanged) { try await shortcut.send(profileID: chosenProfile.id, period: .yesterday)
+        }
+        await assertFailure(.profileChanged) { try await shortcut.send(profileID: chosenProfile.id, period: .all) }
+        try await shortcut.send(profileID: replacement.id, period: .all)
+        try await shortcut.send(profileID: replacement.id, period: .all)
 
         let fullHistory = try await service.history(for: chosen)
         XCTAssertEqual(fullHistory.map(\.source), [.shortcut, .shortcut, .test])

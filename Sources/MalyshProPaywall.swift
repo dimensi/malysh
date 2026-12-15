@@ -191,27 +191,29 @@ struct DiaryAutomationGuide: View {
                     VStack(spacing: AppDesign.Spacing.row) {
                         step(
                             "1. Подключите свой сервер", symbol: "server.rack",
-                            detail: """
-                            В «Малыше» откройте Настройки → Расширенный экспорт и укажите адрес своего HTTPS-сервера. \
-                            Данные сервера сохраняются автоматически. Нажмите «Проверить соединение», затем включите «Автоэкспорт». \
-                            При желании нажмите «Выгрузить весь дневник», чтобы отправить уже накопленные записи.
-                            """
+                            instructions: [
+                                "В «Малыше» откройте **Настройки → Расширенный экспорт**.",
+                                "Укажите адрес своего **HTTPS-сервера**. Настройки сохраняются автоматически.",
+                                "Нажмите **«Проверить соединение»**.",
+                                "Включите **«Автоэкспорт»**.",
+                            ]
                         )
                         step(
                             "2. Создайте команду", symbol: "square.stack",
-                            detail: """
-                            В приложении «Команды» создайте команду и добавьте «Отправить дневник на сервер» для выгрузки за период \
-                            или «Полный экспорт на сервер» для выгрузки всех записей. В обоих действиях выберите «Дневник» из списка: \
-                            переменная не нужна. Для выгрузки за период укажите «Период», например «Вчера» для утренней сводки \
-                            или «Последние 3 часа» для частых отправок.
-                            """
+                            instructions: [
+                                "В приложении «Команды» создайте команду и добавьте **«Отправить дневник на сервер»**.",
+                                "При настройке команды выберите **«Дневник»** из списка. Переменная не нужна.",
+                                "Обязательно укажите **«Период»** заранее: например, **«Вчера»**.",
+                                "Чтобы отправить все записи, выберите **«Весь дневник»**.",
+                            ]
                         )
                         step(
                             "3. Задайте расписание", symbol: "clock",
-                            detail: """
-                            В «Командах» настройте автоматизацию «Время суток» на нужные часы: \
-                            выберите свою команду и «Запускать немедленно». Для частых отправок добавьте отдельные запуски.
-                            """
+                            instructions: [
+                                "В «Командах» создайте автоматизацию **«Время суток»** и укажите время.",
+                                "Выберите **«Запускать немедленно»** и укажите созданную команду.",
+                                "Если нужно отправлять дневник несколько раз в день, добавьте отдельные автоматизации.",
+                            ]
                         )
                     }
                 }
@@ -227,7 +229,7 @@ struct DiaryAutomationGuide: View {
         }
     }
 
-    private func step(_ title: LocalizedStringKey, symbol: String, detail: LocalizedStringKey) -> some View {
+    private func step(_ title: LocalizedStringKey, symbol: String, instructions: [LocalizedStringKey]) -> some View {
         let layout = dynamicTypeSize.isAccessibilitySize
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: AppDesign.Spacing.group))
             : AnyLayout(HStackLayout(alignment: .top, spacing: AppDesign.Spacing.row))
@@ -237,13 +239,14 @@ struct DiaryAutomationGuide: View {
                 .font(.title2)
                 .foregroundStyle(AppDesign.Palette.accent)
                 .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
+            VStack(alignment: .leading, spacing: AppDesign.Spacing.group) {
                 Text(title)
                     .font(AppDesign.Typography.itemTitle)
                     .accessibilityAddTraits(.isHeader)
-                Text(detail)
-                    .font(AppDesign.Typography.detail)
-                    .foregroundStyle(.secondary)
+                ForEach(instructions.indices, id: \.self) { index in
+                    Text(instructions[index])
+                        .font(AppDesign.Typography.detail)
+                }
             }
         }
         .diaryCard(color: AppDesign.Palette.cardBackground)
