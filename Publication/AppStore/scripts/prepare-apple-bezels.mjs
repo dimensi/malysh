@@ -100,6 +100,7 @@ for (const [id, device] of Object.entries(sources.devices)) {
     screen,
     model: device.model,
     sha256,
+    frameSHA256: sha256,
     originalURL: device.originalURL,
     license: sources.license,
     source: sources.source,

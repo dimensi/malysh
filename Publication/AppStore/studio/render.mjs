@@ -289,10 +289,11 @@ async function renderOne(
               source: frames[key].source,
               model: frames[key].model,
               frameSHA256: frames[key].frameSHA256,
-              originalSHA256:
-                mockupSources.devices?.[key]?.sha256 || frames[key].sha256,
-              originalURL: mockupSources.devices?.[key]?.url,
-              license: mockupSources.license,
+              originalSHA256: frames[key].official
+                ? frames[key].frameSHA256
+                : mockupSources.devices?.[key]?.sha256 || frames[key].sha256,
+              originalURL: frames[key].originalURL || mockupSources.devices?.[key]?.url,
+              license: frames[key].license || mockupSources.license,
               screen: frames[key].screen,
               screenshotFit: "contain",
             })),
