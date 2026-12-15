@@ -106,6 +106,7 @@
       </div>
       <div class="watch-visual">
         <img src="screens/watch-feeding.webp" width="562" height="896" loading="lazy" alt="Apple Watch с активным таймером кормления и указанием стороны">
+        <img src="screens/watch-today.webp" width="562" height="896" loading="lazy" alt="Экран «Сегодня» на Apple Watch с итогами за день">
       </div>
     </section>
 
@@ -123,15 +124,26 @@
     </section>
 
     <section class="widgets section container" id="widgets" aria-labelledby="widgets-title">
-      <div class="widget-visual">
-        <img src="screens/widget-light.webp" width="728" height="1190" loading="lazy" alt="Виджет XL «Дневник и действия» на iPhone Duo в светлой теме: таймер кормления, итоги дня и быстрые кнопки">
-        <img src="screens/widget-dark.webp" width="728" height="1190" loading="lazy" alt="Виджет XL «Дневник и действия» на iPhone Duo в тёмной теме: таймер сна, время до кормления и итоги дня">
+      <div class="widget-visual" role="group" aria-label="Примеры виджетов по устройствам">
+        <input type="radio" name="widget-device" id="widget-phone" checked>
+        <label for="widget-phone">iPhone</label>
+        <input type="radio" name="widget-device" id="widget-duo">
+        <label for="widget-duo">iPhone Duo</label>
+        <div class="widget-examples phone-examples">
+          <img src="screens/widget-now-light.webp" width="1092" height="510" loading="lazy" alt="Виджет «Сейчас» со временем до кормления и временем бодрствования">
+          <img src="screens/widget-feeding-dark.webp" width="510" height="510" loading="lazy" alt="Виджет «Кормление с бутылочкой»">
+          <img src="screens/widget-sleep-dark.webp" width="510" height="510" loading="lazy" alt="Виджет «Сон на облаках» с таймером сна">
+        </div>
+        <div class="widget-examples duo-examples">
+          <img src="screens/widget-light.webp" width="728" height="1190" loading="lazy" alt="Виджет XL «Дневник и действия» на внешнем экране iPhone Duo в светлой теме">
+          <img src="screens/widget-dark.webp" width="728" height="1190" loading="lazy" alt="Виджет XL на iPhone Duo в тёмной теме с таймером сна и итогами дня">
+        </div>
       </div>
       <div class="section-copy">
         <h2 id="widgets-title">Виджеты<br><span>на главном экране.</span></h2>
         <p class="section-lead">Сразу видно, сколько малыш спит и&nbsp;сколько прошло с&nbsp;кормления. Подгузник можно отметить одним касанием.</p>
-        <p>Выберите один из&nbsp;девяти виджетов. «Кормление с&nbsp;бутылочкой» и&nbsp;«Сон на&nbsp;облаках» показывают время без&nbsp;кнопок. В&nbsp;виджете «Сейчас» сон и&nbsp;кормление рядом, а&nbsp;виджет «Дневник и&nbsp;действия» показывает ещё и&nbsp;итоги дня с&nbsp;последними записями.</p>
-        <p>На иллюстрациях — виджет «Дневник и действия» размера XL на внешнем экране iPhone Duo.</p>
+        <p>Выберите один из&nbsp;девяти виджетов. «Сейчас» показывает сон и&nbsp;кормление рядом. Для каждого таймера есть и&nbsp;свой маленький виджет.</p>
+        <p>На&nbsp;внешнем экране iPhone Duo помещается виджет «Дневник и&nbsp;действия» размера XL с&nbsp;итогами дня, последними записями и&nbsp;кнопками для новых событий.</p>
         <a class="text-link" href="support.html#widgets">Как добавить виджет <span aria-hidden="true">↗</span></a>
       </div>
     </section>
