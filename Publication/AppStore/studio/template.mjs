@@ -7,7 +7,7 @@ const escapeHTML = (value) =>
       ],
   );
 
-export function deviceMarkup(frame, source, label = "") {
+export function deviceMarkup(frame, source, label = "", type) {
   const screen = frame.screen;
   const radii = Array.isArray(screen.radius)
     ? screen.radius
@@ -17,12 +17,17 @@ export function deviceMarkup(frame, source, label = "") {
   const mask = frame.mask
     ? `mask-image:url('/${frame.mask}');mask-size:100% 100%;mask-repeat:no-repeat;`
     : "";
-  return `<div class="device-unit" style="--body-ratio:${frame.width / frame.height}"><div class="device" style="${style}"><div class="device-screen" style="${mask}"><img src="/${source}" alt="" draggable="false"></div><img class="device-body" src="/${frame.file}" alt="" draggable="false"></div>${label ? `<span class="device-label">${escapeHTML(label)}</span>` : ""}</div>`;
+  // The frame has translucent edge pixels outside the measured display.
+  // Back them with black without scaling or clipping the screenshot itself.
+  const backing = frame.mask && type === "watch"
+    ? `<div class="device-screen watch-backing" style="${mask}"></div>`
+    : "";
+  return `<div class="device-unit" style="--body-ratio:${frame.width / frame.height}"><div class="device" style="${style}">${backing}<div class="device-screen" style="${mask}"><img src="/${source}" alt="" draggable="false"></div><img class="device-body" src="/${frame.file}" alt="" draggable="false"></div>${label ? `<span class="device-label">${escapeHTML(label)}</span>` : ""}</div>`;
 }
 
 export function renderHTML(job, frames, font) {
   const device = (source, type = job.frame || "iphone", label = "") =>
-    deviceMarkup(frames[type], source, label);
+    deviceMarkup(frames[type], source, label, type);
   const texts = job.title
     ? `<div class="copy"><h1>${escapeHTML(job.title).replaceAll("\n", "<br>")}</h1>${job.description ? `<p>${escapeHTML(job.description)}</p>` : ""}${job.caption ? `<p class="caption">${escapeHTML(job.caption)}</p>` : ""}</div>`
     : "";
