@@ -4,44 +4,54 @@
   "usage": "Completed mockups may be used commercially. Blank templates remain in the local ignored cache and must not be redistributed.",
   "devices": {
     "iphone": {
-      "model": "iPhone 18 Pro",
-      "url": "https://plinthmockups.com/m/iphone-11.5d8a8304e8.webp",
+      "model": "iPhone 18 Pro Max",
+      "url": "https://plinthmockups.com/m/iphone-11.f6eb366e3d.webp",
       "source": "https://plinthmockups.com/?scene=iphone-11",
       "screen": {
-        "x": 238.5,
-        "y": 153.5,
-        "width": 547,
-        "height": 1175,
-        "radius": 68.5
+        "x": 371.67,
+        "y": 318.33,
+        "width": 856,
+        "height": 1859.34,
+        "radius": [
+          121.78,
+          121.78,
+          124.82,
+          124.82
+        ]
       },
       "island": {
-        "x": 432.9,
-        "y": 171.6,
-        "width": 158.2,
-        "height": 43.5,
-        "radius": 21.8
+        "x": 708.6,
+        "y": 347.2,
+        "width": 181.8,
+        "height": 68.9,
+        "radius": 34.9
       },
-      "sha256": "5d8a8304e876eb6f534cbf45a28820e4daf6d8c74066b8a5dfa58a45b0afd953"
+      "sha256": "f6eb366e3d4ea698adc06bb57acee6e46adc866285c26e9c679774f41debe0e6"
     },
     "iphone-silver": {
-      "model": "iPhone 18 Pro Silver",
-      "url": "https://plinthmockups.com/m/iphone-11-silver.e2d5ed2206.webp",
+      "model": "iPhone 18 Pro Max Silver",
+      "url": "https://plinthmockups.com/m/iphone-11-silver.58e260ee11.webp",
       "source": "https://plinthmockups.com/?scene=iphone-11-silver",
       "screen": {
-        "x": 239.5,
-        "y": 153.7,
-        "width": 546.1,
-        "height": 1174.8,
-        "radius": 68
+        "x": 371.67,
+        "y": 318.33,
+        "width": 856,
+        "height": 1859.34,
+        "radius": [
+          121.78,
+          121.78,
+          124.82,
+          124.82
+        ]
       },
       "island": {
-        "x": 433.3,
-        "y": 171.5,
-        "width": 157.8,
-        "height": 43.7,
-        "radius": 21.9
+        "x": 708.6,
+        "y": 347.2,
+        "width": 181.8,
+        "height": 68.9,
+        "radius": 34.9
       },
-      "sha256": "e2d5ed220678d632fb535f34407578e0d9406360cc2c0397d59d2fb5aed29cc3"
+      "sha256": "58e260ee11861d0711b4866dcef016dc279ee152287e83d020e12ca31293bbde"
     },
     "watch": {
       "model": "Apple Watch Ultra 4 Natural Titanium",

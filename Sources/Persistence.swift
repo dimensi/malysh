@@ -605,7 +605,7 @@ final class Persistence {
         try transaction {
             let baby = try requirePhotoWriteAccess(babyID: photo.babyID)
             let object = try photoObject(for: photo, baby: baby, create: true)
-            try writePhotoMetadata(photo, to: object)
+            try Self.writePhotoFields(photo, to: object)
             object.setValue(imageData, forKey: "imageData")
             object.setValue(thumbnailData, forKey: "thumbnailData")
         }
@@ -615,7 +615,7 @@ final class Persistence {
         try transaction {
             guard let baby = try babyObject(id: photo.babyID) else { throw Failure.missingBaby }
             let object = try photoObject(for: photo, baby: baby, create: false)
-            try writePhotoMetadata(photo, to: object)
+            try Self.writePhotoFields(photo, to: object)
         }
     }
 
@@ -641,7 +641,7 @@ final class Persistence {
         return object
     }
 
-    private func writePhotoMetadata(_ photo: BabyPhoto, to object: NSManagedObject) throws {
+    private nonisolated static func writePhotoFields(_ photo: BabyPhoto, to object: NSManagedObject) throws {
         object.setValue(photo.id, forKey: "id")
         object.setValue(photo.babyID, forKey: "babyID")
         object.setValue(photo.capturedAt, forKey: "capturedAt")
@@ -696,7 +696,15 @@ final class Persistence {
         return merged.parentProfiles
     }
 
-    func importDiary(_ snapshot: DiarySnapshot) async throws {
+    func replaceableDiaryObjectID(_ id: UUID) throws -> NSManagedObjectID {
+        guard let privateStore, let root = try babyObject(id: id),
+              root.objectID.persistentStore == privateStore,
+              try container.fetchShares(matching: [root.objectID])[root.objectID] == nil
+        else { throw Failure.diaryChanged }
+        return root.objectID
+    }
+
+    func importDiary(_ snapshot: DiarySnapshot, replacing target: UUID? = nil) async throws -> (Baby, [BabyPhoto]) {
         guard !openingStores, !importingDiary else { throw Failure.diaryChanged }
         guard let storeID = privateStore?.identifier else { throw Failure.missingStore }
         try Task.checkCancellation()
@@ -704,8 +712,15 @@ final class Persistence {
         importingDiary = true
         defer { importingDiary = false }
 
+        let targetObjectID = try target.map { try replaceableDiaryObjectID($0) }
+        let container = container
         let context = container.newBackgroundContext()
-        try await context.perform {
+        let result = try await context.perform {
+            defer {
+                if context.hasChanges {
+                    context.rollback()
+                }
+            }
             guard let store = context.persistentStoreCoordinator?.persistentStores.first(where: {
                 $0.identifier == storeID
             }) else { throw Failure.missingStore }
@@ -724,6 +739,13 @@ final class Persistence {
 
             let root = insert("BabyRecord")
             var baby = snapshot.baby
+            var photos: [BabyPhoto] = []
+            if let target, let targetObjectID {
+                (baby.pinnedPhotoID, photos) = try Self.stageDiaryReplacement(
+                    (target, targetObjectID), newID: baby.id, root: root, store: store, context: context
+                )
+            }
+
             root.setValue(baby.id, forKey: "id")
             root.setValue(baby.name, forKey: "name")
             root.setValue(baby.birthDate, forKey: "birthDate")
@@ -737,8 +759,50 @@ final class Persistence {
             for measurement in snapshot.measurements {
                 try Self.writeMeasurementFields(measurement, to: insert("MeasurementRecord"), baby: root)
             }
+            if let targetObjectID,
+               try container.fetchShares(matching: [targetObjectID])[targetObjectID] != nil
+            {
+                throw Failure.diaryChanged
+            }
             try context.save()
+            baby.birthMeasurementsCompleted = snapshot.baby.birthMeasurementsCompleted
+            return (baby, photos)
         }
+        if let target {
+            forgetDiaryCaches(ids: [target])
+        }
+        return result
+    }
+
+    private nonisolated static func stageDiaryReplacement(
+        _ target: (id: UUID, objectID: NSManagedObjectID), newID: UUID, root: NSManagedObject,
+        store: NSPersistentStore, context: NSManagedObjectContext
+    ) throws -> (UUID?, [BabyPhoto]) {
+        let oldRoot = try context.existingObject(with: target.objectID)
+        guard oldRoot.value(forKey: "id") as? UUID == target.id else { throw Failure.diaryChanged }
+
+        func rows(_ entity: String) throws -> [NSManagedObject] {
+            let request = NSFetchRequest<NSManagedObject>(entityName: entity)
+            request.affectedStores = [store]
+            // The scalar also matches legacy records without a relationship.
+            request.predicate = NSPredicate(format: "babyID == %@ OR baby == %@", target.id as NSUUID, oldRoot)
+            return try context.fetch(request)
+        }
+        let pinnedID: UUID? = try decode(oldRoot, as: Baby.self).pinnedPhotoID
+        let photos = try rows("PhotoRecord").map { object in
+            var photo = try decode(object, as: BabyPhoto.self)
+            photo.babyID = newID
+            try writePhotoFields(photo, to: object)
+            object.setValue(root, forKey: "baby")
+            return photo
+        }
+        for entity in ["EventRecord", "MeasurementRecord"] {
+            for record in try rows(entity) {
+                context.delete(record)
+            }
+        }
+        context.delete(oldRoot)
+        return (pinnedID, photos)
     }
 
     func saveEvent(_ event: CareEvent, transactionAuthor: String? = nil, replacing original: CareEvent? = nil) throws {
@@ -938,6 +1002,10 @@ final class Persistence {
     }
 
     private func decode<T: Decodable>(_ object: NSManagedObject) throws -> T {
+        try Self.decode(object, as: T.self)
+    }
+
+    private nonisolated static func decode<T: Decodable>(_ object: NSManagedObject, as _: T.Type) throws -> T {
         guard let data = object.value(forKey: "payload") as? Data else {
             throw CocoaError(.coderReadCorrupt)
         }

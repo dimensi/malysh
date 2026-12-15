@@ -30,18 +30,20 @@ export function buildJobs(catalog, frames) {
     ["duo-outer", 1398, 2034],
     ["duo-inner", 2853, 2007],
   ]) {
-    for (const slide of catalog.duoSlides)
+    for (const { outer, ...base } of catalog.duoSlides) {
+      const slide = device === "duo-outer" && outer ? outer : base;
       jobs.push({
         ...slide,
         device,
         width,
         height,
         kind: "duo",
-        layout: "single",
+        layout: slide.layout || "single",
         frame: device,
         optional: device === "duo-inner",
-        sources: [`raw/${device}/${slide.filename}`],
+        sources: slide.screens ? sources(slide) : [`raw/${device}/${slide.filename}`],
       });
+    }
   }
   for (const [id, key] of Object.entries(catalog.site)) {
     const frame = key.startsWith("watch")
@@ -127,7 +129,7 @@ export function buildJobs(catalog, frames) {
 }
 
 export function jobFrames(job) {
-  if (job.layout === "document" || job.layout === "illustration") return [];
+  if (["document", "illustration", "widgets"].includes(job.layout)) return [];
   if (job.layout === "watch") return ["watch"];
   if (job.layout === "family") return ["iphone", "iphone-silver"];
   if (job.layout === "search") return ["iphone", "watch"];

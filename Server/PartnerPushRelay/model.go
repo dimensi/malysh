@@ -141,7 +141,6 @@ type devicesRequest struct {
 	RetainDeviceToken  bool           `json:"retainDeviceToken"`
 	PushToStartToken   string         `json:"pushToStartToken"`
 	Kinds              []string       `json:"kinds"`
-	ShowDetails        bool           `json:"showDetails"`
 	SuppressActivities bool           `json:"suppressActivities,omitempty"`
 	Roster             *partnerRoster `json:"roster,omitempty"`
 }
@@ -361,7 +360,6 @@ type registration struct {
 	DeviceToken        string
 	PushToStartToken   string
 	Kinds              []string
-	ShowDetails        bool
 	SuppressActivities bool
 	Inactive           bool
 	AppVersion         string `json:",omitempty"`
@@ -370,7 +368,7 @@ type registration struct {
 func (d registration) accepts(kind string) bool { return slices.Contains(d.Kinds, kind) }
 
 func (d registration) acceptsActivity(kind string) bool {
-	return d.ShowDetails && !d.SuppressActivities && d.accepts(kind)
+	return !d.SuppressActivities && d.accepts(kind)
 }
 
 func deviceKey(family, id string) string             { return "d/" + family + "/" + id }

@@ -12,7 +12,7 @@ import (
 // notifications, and a known actorRole names the acting parent in the text.
 
 func TestTimerStartSendsSingleLiveActivityPush(t *testing.T) {
-	f := newFixture(t, true)
+	f := newFixture(t, false)
 	created := f.event("breast", "created", createID, 0)
 	created.SideStartedAt = created.Start
 	post(t, f.server, "/v1/events", created, 1, 204)
@@ -57,7 +57,7 @@ func TestTimerStartAlertFallback(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			f := newFixture(t, true)
+			f := newFixture(t, false)
 			if tc.prepare != nil {
 				tc.prepare(f)
 			}
@@ -80,7 +80,7 @@ func TestTimerStartAlertFallback(t *testing.T) {
 }
 
 func TestTimerEndUpdatesLiveActivityOnly(t *testing.T) {
-	f := newFixture(t, true)
+	f := newFixture(t, false)
 	post(t, f.server, "/v1/events", f.event("breast", "created", createID, 0), 1, 204)
 	token := f.activityReport()
 	post(t, f.server, "/v1/activities", token, 2, 204)
@@ -124,7 +124,7 @@ func TestTimerEndAlertFallback(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			f := newFixture(t, true)
+			f := newFixture(t, false)
 			post(t, f.server, "/v1/events", f.event("breast", "created", createID, 0), 1, 204)
 			if tc.report {
 				token := f.activityReport()
@@ -164,7 +164,7 @@ func TestActorRoleAlertText(t *testing.T) {
 			name = "empty"
 		}
 		t.Run(name, func(t *testing.T) {
-			f := newFixture(t, true)
+			f := newFixture(t, false)
 			created := f.event("sleep", "created", createID, 0)
 			created.ActorRole = tc.role
 			post(t, f.server, "/v1/events", created, 1, 204)
@@ -193,7 +193,7 @@ func TestActorRoleAlertText(t *testing.T) {
 	}
 
 	// The created fallback alert carries the same actor text.
-	f := newFixture(t, true)
+	f := newFixture(t, false)
 	suppressed := f.guest
 	suppressed.Revision++
 	suppressed.SuppressActivities = true
@@ -208,17 +208,6 @@ func TestActorRoleAlertText(t *testing.T) {
 		t.Fatalf("role fallback alert body: %q", body)
 	}
 
-	// Hidden details keep the redacted body regardless of the role.
-	hidden := newFixture(t, false)
-	private := hidden.event("sleep", "created", createID, 0)
-	private.ActorRole = "father"
-	post(t, hidden.server, "/v1/events", private, 1, 204)
-	if got := len(hidden.push.messages); got != 1 {
-		t.Fatalf("hidden details submitted %d pushes, want one alert", got)
-	}
-	if body := hidden.push.messages[0].payload["aps"].(map[string]any)["alert"].(map[string]string)["body"]; body != "Новая запись в общем дневнике" {
-		t.Fatalf("hidden details alert body: %q", body)
-	}
 }
 
 func TestNonTimerKindsKeepCreatedAlert(t *testing.T) {
@@ -234,7 +223,7 @@ func TestNonTimerKindsKeepCreatedAlert(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.kind+"/"+tc.role, func(t *testing.T) {
-			f := newFixture(t, true)
+			f := newFixture(t, false)
 			register := f.guest
 			register.Revision++
 			register.Kinds = []string{"sleep", "breast", "bottle", "diaper"}
@@ -258,7 +247,7 @@ func TestNonTimerKindsKeepCreatedAlert(t *testing.T) {
 // record before CloudKit imports it. Comparing the marshaled object keeps
 // the exact wire shape, including the omission of absent keys.
 func TestAlertPayloadCarriesPartnerEvent(t *testing.T) {
-	f := newFixture(t, true)
+	f := newFixture(t, false)
 	register := f.guest
 	register.Revision++
 	register.Kinds = []string{"sleep", "breast", "bottle", "diaper"}

@@ -27,6 +27,12 @@ final class WidgetSnapshotTests: XCTestCase {
         XCTAssertEqual(snapshot.summary(at: now).lastWetDiaper?.id, wet.id)
         XCTAssertEqual(snapshot.summary(at: now).lastStool?.id, mixed.id)
         XCTAssertEqual(snapshot.summary(at: now).recentEvents.map(\.id), Array(bottles.prefix(3)).map(\.id))
+
+        let oldBottle = CareEvent(babyID: baby.id, kind: .bottle, start: old.addingTimeInterval(-120))
+        let bottleOnly = WidgetSnapshot(baby: baby, events: [wet, mixed, latestFeed, latestWake, oldBottle],
+                                        generatedAt: now, includesBreastfeeding: false)
+        XCTAssertEqual(bottleOnly.summary(at: now).lastFeeding?.id, oldBottle.id)
+        XCTAssertTrue(bottleOnly.events.contains { $0.id == latestFeed.id })
     }
 
     func testActiveTimersAndConfirmedBirthdayRoundTripAndLegacyDecode() throws {
@@ -319,6 +325,26 @@ final class WidgetSnapshotTests: XCTestCase {
         relaunched.publishOutputsNow()
         await relaunched.flushWidgetSnapshot()
         XCTAssertNil(try cache.read()?.nextFeedingAt)
+
+        // W: switching source republishes the deadline and elapsed anchor without changing the day plot.
+        reminders.setIncludesBreastfeeding(false)
+        reminders.setShowsInterval(true)
+        let breast = CareEvent(babyID: baby.id, kind: .breast,
+                               start: start.addingTimeInterval(60), end: start.addingTimeInterval(120))
+        try relaunched.save(breast)
+        await relaunched.flushWidgetSnapshot()
+        let bottleOnly = try XCTUnwrap(cache.read())
+        XCTAssertFalse(bottleOnly.includesBreastfeeding)
+        XCTAssertEqual(bottleOnly.summary().lastFeeding?.id, feed.id)
+        XCTAssertEqual(bottleOnly.nextFeedingAt, start.addingTimeInterval(120 * 60))
+
+        reminders.setIncludesBreastfeeding(true)
+        relaunched.publishOutputsNow()
+        await relaunched.flushWidgetSnapshot()
+        let combined = try XCTUnwrap(cache.read())
+        XCTAssertEqual(combined.summary().lastFeeding?.id, breast.id)
+        XCTAssertEqual(combined.summary().day, bottleOnly.summary().day)
+        XCTAssertEqual(combined.nextFeedingAt, breast.feedingReferenceDate.addingTimeInterval(120 * 60))
     }
 
     @MainActor

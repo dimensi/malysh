@@ -234,6 +234,7 @@ final class FeedingReminderService {
     private enum Key {
         static let enabled = "feedingReminder.enabled"
         static let showsInterval = "feedingReminder.showsInterval"
+        static let includesBreastfeeding = "feedingReminder.includesBreastfeeding"
         static let interval = "feedingReminder.intervalMinutes"
         static let plan = "feedingReminder.plan"
         static let snooze = "feedingReminder.displaySnooze"
@@ -245,6 +246,7 @@ final class FeedingReminderService {
 
     private(set) var enabled: Bool
     private(set) var showsInterval: Bool
+    private(set) var includesBreastfeeding: Bool
     private(set) var intervalMinutes: Int
     private(set) var authorization: FeedingReminderAuthorization = .notDetermined
     private(set) var status: FeedingReminderStatus = .off
@@ -281,6 +283,7 @@ final class FeedingReminderService {
         let savedEnabled = defaults.bool(forKey: Key.enabled)
         enabled = savedEnabled
         showsInterval = savedEnabled || defaults.bool(forKey: Key.showsInterval)
+        includesBreastfeeding = defaults.object(forKey: Key.includesBreastfeeding) as? Bool ?? true
         if savedEnabled {
             defaults.set(true, forKey: Key.showsInterval)
         }
@@ -314,6 +317,22 @@ final class FeedingReminderService {
         displayScheduleDidChange?()
     }
 
+    func setIncludesBreastfeeding(_ value: Bool) {
+        guard value != includesBreastfeeding else { return }
+        includesBreastfeeding = value
+        defaults.set(value, forKey: Key.includesBreastfeeding)
+        // The store refreshes the in-memory input here: changes to previously
+        // excluded feeds may not have changed the old reminder target.
+        displayScheduleDidChange?()
+        if hasSnapshot, let displaySnooze, displaySnooze.feeding.babyID == babyID,
+           displaySnooze.feeding != latestFeeding(babyID: displaySnooze.feeding.babyID, events: events, at: now())
+        {
+            self.displaySnooze = nil
+        }
+        invalidateObsoletePlan()
+        enqueueReconciliation()
+    }
+
     func setIntervalMinutes(_ minutes: Int) {
         guard Self.validInterval(minutes), minutes != intervalMinutes else { return }
         intervalMinutes = minutes
@@ -330,7 +349,7 @@ final class FeedingReminderService {
         self.events = events
         hasSnapshot = true
         if let displaySnooze, displaySnooze.feeding.babyID == babyID {
-            switch Self.target(babyID: babyID, events: events, at: now()) {
+            switch target(babyID: babyID, events: events, at: now()) {
             case .inactive(.feedingActive):
                 break
             case let .feeding(feeding) where feeding == displaySnooze.feeding:
@@ -344,7 +363,7 @@ final class FeedingReminderService {
     }
 
     func target(babyID: UUID?, events: [CareEvent]) -> Target {
-        Self.target(babyID: babyID, events: events, at: now())
+        target(babyID: babyID, events: events, at: now())
     }
 
     func flush() async {
@@ -378,15 +397,14 @@ final class FeedingReminderService {
     func inAppReminderDueAt(babyID: UUID?) -> Date? {
         let date = now()
         guard enabled, hasSnapshot, babyID == self.babyID,
-              case let .feeding(feeding) = Self.target(babyID: babyID, events: events, at: date)
+              case let .feeding(feeding) = target(babyID: babyID, events: events, at: date)
         else { return nil }
         return displayDeadline(for: feeding, at: date)
     }
 
     func displayDueAt(for event: CareEvent) -> Date? {
         let date = now()
-        guard showsInterval, event.kind == .bottle || (event.kind == .breast && event.end != nil),
-              event.feedingReferenceDate <= date
+        guard showsInterval, event.isFeedingAnchor(at: date, includesBreastfeeding: includesBreastfeeding)
         else { return nil }
         let feeding = Feeding(babyID: event.babyID, eventID: event.id, kind: event.kind,
                               completedAt: event.feedingReferenceDate, modifiedAt: event.modifiedAt)
@@ -434,30 +452,24 @@ final class FeedingReminderService {
         customRange.contains(minutes) && minutes.isMultiple(of: customStep)
     }
 
-    private static func target(babyID: UUID?, events: [CareEvent], at date: Date) -> Target {
+    private func target(babyID: UUID?, events: [CareEvent], at date: Date) -> Target {
         guard let babyID else { return .inactive(.noChild) }
-        let childEvents = events.filter { $0.babyID == babyID }
-        if childEvents.contains(where: { $0.kind == .breast && $0.end == nil }) {
+        if includesBreastfeeding,
+           events.contains(where: { $0.babyID == babyID && $0.kind == .breast && $0.end == nil })
+        {
             return .inactive(.feedingActive)
         }
-        let latest = childEvents.compactMap { event -> Feeding? in
-            let completedAt: Date?
-            switch event.kind {
-            case .breast: completedAt = event.end
-            case .bottle: completedAt = event.start
-            default: return nil
-            }
-            guard let completedAt, completedAt <= date else { return nil }
-            return Feeding(babyID: babyID, eventID: event.id, kind: event.kind,
-                           completedAt: completedAt, modifiedAt: event.modifiedAt)
-        }.max {
-            if $0.completedAt == $1.completedAt {
-                return $0.eventID.uuidString < $1.eventID.uuidString
-            }
-            return $0.completedAt < $1.completedAt
-        }
-        guard let latest else { return .inactive(.noFeeding) }
+        guard let latest = latestFeeding(babyID: babyID, events: events, at: date)
+        else { return .inactive(.noFeeding) }
         return .feeding(latest)
+    }
+
+    private func latestFeeding(babyID: UUID, events: [CareEvent], at date: Date) -> Feeding? {
+        CareEvent.latestFeedingAnchor(in: events.filter { $0.babyID == babyID }, at: date,
+                                      includesBreastfeeding: includesBreastfeeding).map {
+            Feeding(babyID: babyID, eventID: $0.id, kind: $0.kind,
+                    completedAt: $0.feedingReferenceDate, modifiedAt: $0.modifiedAt)
+        }
     }
 
     private func deadline(for feeding: Feeding) -> Date {
@@ -476,7 +488,7 @@ final class FeedingReminderService {
 
     private func isCurrent(_ plan: Plan) -> Bool {
         guard enabled, hasSnapshot, plan.interval == intervalMinutes,
-              case let .feeding(feeding) = Self.target(babyID: babyID, events: events, at: now())
+              case let .feeding(feeding) = target(babyID: babyID, events: events, at: now())
         else { return false }
         return plan.feeding == feeding
     }
@@ -524,7 +536,7 @@ final class FeedingReminderService {
         }
         guard hasSnapshot else { return }
 
-        switch Self.target(babyID: babyID, events: events, at: now()) {
+        switch target(babyID: babyID, events: events, at: now()) {
         case let .inactive(status):
             await clearReminder(status: status)
         case let .feeding(feeding):

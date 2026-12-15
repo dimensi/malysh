@@ -12,6 +12,7 @@ struct WatchLocalState: Codable, Equatable, Sendable {
     private(set) var preferredDiaryID: UUID?
     private(set) var rejection: WatchRejection?
     private var rejectionSource: RejectionSource?
+    private(set) var lastBottleVolume: LastBottleVolume?
 
     static var fileURL: URL? {
         guard let group = Bundle.main.object(forInfoDictionaryKey: "MalyshAppGroup") as? String else {
@@ -108,6 +109,13 @@ struct WatchLocalState: Codable, Equatable, Sendable {
         rejectionSource = nil
     }
 
+    /// The fresher choice wins: an offline Watch save survives an older phone snapshot.
+    mutating func rememberBottleVolume(_ volume: LastBottleVolume) {
+        if volume.updatedAt > (lastBottleVolume?.updatedAt ?? .distantPast) {
+            lastBottleVolume = volume
+        }
+    }
+
     mutating func receive(_ snapshot: WatchSnapshot) {
         guard !retiredStreams.contains(snapshot.streamID) else { return }
         if let current = self.snapshot {
@@ -127,6 +135,9 @@ struct WatchLocalState: Codable, Equatable, Sendable {
                 rejection = .diaryUnavailable
                 rejectionSource = .snapshot(diaryID)
             }
+        }
+        if let volume = snapshot.lastBottleVolume {
+            rememberBottleVolume(volume)
         }
         self.snapshot = snapshot
     }

@@ -36,7 +36,8 @@ struct EventEditor: View {
     ) {
         _draft = State(initialValue: event)
         _showsStoolDetails = State(initialValue: opensStoolDetails || isNew || event.stoolDetails != nil)
-        _volumeText = State(initialValue: isNew ? "" : String(event.volumeML))
+        _volumeText =
+            State(initialValue: isNew ? (store.lastBottleVolumeML.map(String.init) ?? "") : String(event.volumeML))
         self.isNew = isNew
         self.store = store
         self.creatorLabel = creatorLabel
@@ -103,7 +104,7 @@ struct EventEditor: View {
                         )
                         .frame(minHeight: AppDesign.Metrics.minimumTouch)
                         .onAppear {
-                            if isNew {
+                            if isNew, volumeText.isEmpty {
                                 volumeInputFocused = true
                             }
                         }

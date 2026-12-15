@@ -18,6 +18,7 @@ final class CareActivityCoordinatorTests: XCTestCase {
         var finalContents: [String: CareActivityAttributes.ContentState] = [:]
         var seenRemoteEvents = Set<UUID>()
         var seenRemoteEnds = Set<UUID>()
+        var pendingDirectory: URL?
 
         func hasSeenRemoteEvent(_ eventID: UUID) -> Bool {
             seenRemoteEvents.contains(eventID)
@@ -35,6 +36,10 @@ final class CareActivityCoordinatorTests: XCTestCase {
             seenRemoteEnds.insert(eventID)
         }
 
+        func hasConfirmedDeletion(_ eventID: UUID) -> Bool {
+            PartnerPendingEventStore.isTombstoned(eventID, in: pendingDirectory)
+        }
+
         func instances() -> [CareActivityInstance] {
             activities
         }
@@ -49,7 +54,8 @@ final class CareActivityCoordinatorTests: XCTestCase {
 
         func update(id: String, content: CareActivityAttributes.ContentState) async {
             activities = activities.map {
-                $0.id == id ? .init(id: id, attributes: $0.attributes, content: content, status: .active) : $0
+                $0.id == id ? .init(id: id, attributes: $0.attributes, content: content,
+                                    status: content.pending == true ? $0.status : .active) : $0
             }
         }
 
@@ -228,9 +234,36 @@ final class CareActivityCoordinatorTests: XCTestCase {
         XCTAssertEqual(backend.activities.first?.content.pending, false)
         XCTAssertEqual(backend.activities.first?.content.babyName, baby.name)
 
+        // Before its relay card appears, the second UUID must not start locally.
+        let pending = CareEvent(babyID: baby.id, kind: .breast, start: Date())
+        coordinator.setPendingPartnerEvents([pending.id])
+        coordinator.reconcile(events: [event, pending], babies: [baby], allowStart: true)
+        await coordinator.flush()
+        XCTAssertEqual(backend.requests, 0)
+        XCTAssertEqual(backend.activities.map(\.id), ["remote"])
+
+        // Absence alone must not persist a deletion even before the card appears.
+        coordinator.setPendingPartnerEvents([])
+        coordinator.reconcile(events: [event], babies: [baby], allowStart: true)
+        await coordinator.flush()
+        XCTAssertFalse(backend.hasSeenRemoteEvent(pending.id))
+
+        let running = CareActivityInstance(
+            id: "running", attributes: .init(eventID: pending.id, babyID: baby.id, partnerPush: true),
+            content: .init(kind: pending.kind, start: pending.start, babyName: baby.name,
+                           modifiedAt: pending.modifiedAt, pending: true),
+            status: .active
+        )
+        backend.activities.append(running)
+        coordinator.setPendingPartnerEvents([pending.id])
+        coordinator.reconcile(events: [event, pending], babies: [baby], allowStart: true)
+        await coordinator.flush()
+        XCTAssertFalse(backend.hasSeenRemoteEvent(pending.id))
+
         // The end arrives as a pending overlay: the card is finished for the
         // usual 30 seconds from the confirmed stop instead of being dismissed
-        // immediately by its already-old end date.
+        // immediately by its already-old end date. The other active card must
+        // survive its temporary absence from the same snapshot.
         event.finish(at: Date().addingTimeInterval(-90))
         coordinator.setPendingPartnerEvents([event.id])
         coordinator.reconcile(events: [event], babies: [baby], allowStart: true)
@@ -250,15 +283,83 @@ final class CareActivityCoordinatorTests: XCTestCase {
         await coordinator.flush()
         XCTAssertEqual(backend.endings, [])
         XCTAssertEqual(backend.finishes.count, 1)
-        XCTAssertEqual(backend.activities.map(\.id), ["remote"])
+        XCTAssertEqual(backend.activities.map(\.id), ["remote", "running"])
 
-        // A pending timer without any remote card must not start a local one.
-        let pending = CareEvent(babyID: baby.id, kind: .sleep, start: Date())
-        coordinator.setPendingPartnerEvents([pending.id])
-        coordinator.reconcile(events: [pending], babies: [baby], allowStart: true)
-        await coordinator.flush()
-        XCTAssertEqual(backend.requests, 0)
-        XCTAssertFalse(backend.activities.contains { $0.attributes.eventID == pending.id })
+        // Reopen the diary with a fresh coordinator while ActivityKit reports
+        // the existing card as stale. Publish while the initial overlay read is parked.
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        addTeardownBlock { try FileManager.default.removeItem(at: directory) }
+        do {
+            let setup = Persistence(directory: directory)
+            try await setup.load()
+            try setup.saveBaby(baby)
+        }
+        backend.activities = [.init(id: running.id, attributes: running.attributes,
+                                    content: running.content, status: .stale)]
+        let restarted = CareActivityCoordinator(backend: backend)
+        let persistence = Persistence(directory: directory)
+        let runtime = CareActivityRuntime(persistence: persistence, coordinator: restarted,
+                                          isApplicationActive: { true })
+        let store = runtime.store
+        let pendingDirectory = directory.appendingPathComponent("PartnerPendingEvents")
+        XCTAssertTrue(PartnerPendingEventStore.upsert(.from(pending), directory: pendingDirectory))
+        let readStarted = AsyncStream<Void>.makeStream()
+        let readRelease = AsyncStream<Void>.makeStream()
+        store.pendingPartnerEventsLoader = {
+            readStarted.continuation.finish()
+            for await _ in readRelease.stream {}
+            return PartnerPendingEventStore.all(directory: pendingDirectory).compactMap { $0.careEvent() }
+        }
+        let load = Task {
+            await runtime.ensureReady(checkCloudAccount: false)
+            readStarted.continuation.finish()
+        }
+        for await _ in readStarted.stream {}
+        store.publishOutputsNow()
+        await restarted.flush()
+        XCTAssertEqual(backend.activities.first?.status, .stale)
+        readRelease.continuation.finish()
+        await load.value
+        await restarted.flush()
+        XCTAssertTrue(store.isPendingPartnerEvent(pending.id))
+        XCTAssertEqual(backend.activities.first?.status, .stale)
+        XCTAssertEqual(backend.activities.first?.content.pending, true)
+        XCTAssertFalse(backend.hasSeenRemoteEvent(pending.id))
+
+        try persistence.saveEvent(pending)
+        try await store.refresh()
+        store.publishOutputsNow()
+        await restarted.flush()
+        XCTAssertEqual(backend.activities.first?.content.pending, false)
+        XCTAssertTrue(backend.hasSeenRemoteEvent(pending.id))
+
+        store.pendingPartnerEventsLoader = { [] }
+        try persistence.deleteEvent(id: pending.id)
+        try await store.refresh()
+        store.publishOutputsNow()
+        await restarted.flush()
+        XCTAssertEqual(backend.endings, ["running"])
+        await store.flushEventScalarBackfill()
+
+        // A deleted push needs no canonical row (or even a fresh overlay read)
+        // to retire its card. Without any overlay, stale cards still expire.
+        let unimported = Backend()
+        let unimportedCoordinator = CareActivityCoordinator(backend: unimported)
+        unimported.activities = [running]
+        unimported.pendingDirectory = pendingDirectory
+        PartnerPendingEventStore.confirmDeleted(eventID: pending.id, directory: unimported.pendingDirectory)
+        unimportedCoordinator.setPendingPartnerEvents([pending.id])
+        unimportedCoordinator.reconcile(events: [pending], babies: [baby], allowStart: true)
+        await unimportedCoordinator.flush()
+        XCTAssertEqual(unimported.endings, ["running"])
+        XCTAssertEqual(unimported.requests, 0)
+
+        let stale = CareActivityInstance(id: "stale", attributes: attributes, content: running.content, status: .stale)
+        unimported.activities = [stale]
+        unimportedCoordinator.setPendingPartnerEvents([])
+        unimportedCoordinator.reconcile(events: [], babies: [baby], allowStart: true)
+        await unimportedCoordinator.flush()
+        XCTAssertEqual(unimported.endings, ["running", "stale"])
     }
 
     func testRestoresRunningEventsAcrossAllDiariesAndIgnoresPointEvents() async {

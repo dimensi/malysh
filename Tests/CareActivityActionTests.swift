@@ -1,3 +1,4 @@
+import AppIntents
 import CoreData
 import Foundation
 @testable import Malysh
@@ -155,6 +156,95 @@ final class CareActivityActionTests: XCTestCase {
             XCTAssertEqual(runtime.store.active.first?.id, newer.id)
         }
     }
+
+    #if DEBUG
+        // SI: Paid shortcuts must neither mutate nor disclose diary data without Pro; widget actions stay free.
+        func testCareShortcutsRequireProAndUseSelectedDiary() async throws {
+            let persistence = Persistence(inMemory: true)
+            let runtime = CareActivityRuntime(persistence: persistence, coordinator: RecordingCareCoordinator())
+            await runtime.ensureReady(checkCloudAccount: false)
+            try runtime.store.createFirstDiary(name: "Первый", birthDate: nil)
+            let firstID = try XCTUnwrap(runtime.store.selectedID)
+            let selected = Baby(name: "Выбранный")
+            try persistence.saveBaby(selected)
+            try await runtime.store.refresh()
+            try runtime.store.selectAndReload(selected.id)
+
+            let earlier = CareEvent(babyID: selected.id, kind: .bottle, start: Date().addingTimeInterval(-4 * 3600))
+            try runtime.store.save(earlier)
+            let widgetCommand = UUID()
+            let summary = DiarySummaryIntent()
+            summary.period = .last3Hours
+
+            func assertProRefusal(
+                file: StaticString = #filePath,
+                line: UInt = #line,
+                _ perform: () async throws -> Void
+            ) async {
+                do {
+                    try await perform()
+                    XCTFail("Shortcut returned a result without Pro", file: file, line: line)
+                } catch CareShortcutAccess.Failure.locked {
+                } catch let error as AppIntentError {
+                    XCTAssertEqual(
+                        String(localized: error.localizedStringResource),
+                        CareShortcutAccess.Failure.locked.localizedDescription,
+                        file: file, line: line
+                    )
+                } catch {
+                    XCTFail("Unexpected shortcut error: \(error)", file: file, line: line)
+                }
+            }
+
+            try await CareActivityRuntime.$actionRuntime.withValue(runtime) {
+                try await CareShortcutAccess.$testAccess.withValue(false) {
+                    await assertProRefusal { _ = try await WetDiaperIntent().perform() }
+                    await assertProRefusal { _ = try await RecordBottleIntent(volumeML: 60).perform() }
+                    await assertProRefusal { _ = try await StartSleepIntent().perform() }
+                    await assertProRefusal { _ = try await SleepTodayIntent().perform() }
+                    await assertProRefusal { _ = try await LastFeedingIntent().perform() }
+                    await assertProRefusal { _ = try await summary.perform() }
+                    let widget = WidgetCareIntent(babyID: firstID, commandID: widgetCommand, action: .wetDiaper)
+                    _ = try await widget.perform()
+                }
+                XCTAssertEqual(try persistence.events(babyID: selected.id).map(\.id), [earlier.id])
+                XCTAssertEqual(try persistence.events(babyID: firstID).map(\.id), [widgetCommand])
+
+                try await CareShortcutAccess.$testAccess.withValue(true) {
+                    _ = try await WetDiaperIntent().perform()
+                    _ = try await RecordBottleIntent(volumeML: 60).perform()
+                    _ = try await StartSleepIntent().perform()
+                }
+                let started = try XCTUnwrap(persistence.events(babyID: selected.id).first { $0.kind == .sleep })
+                XCTAssertNil(started.end)
+
+                await CareShortcutAccess.$testAccess.withValue(false) {
+                    await assertProRefusal { _ = try await FinishSleepIntent().perform() }
+                }
+                XCTAssertNil(try persistence.events(babyID: selected.id).first { $0.id == started.id }?.end)
+
+                try await CareShortcutAccess.$testAccess.withValue(true) {
+                    _ = try await FinishSleepIntent().perform()
+                    _ = try await SleepTodayIntent().perform()
+                    let feeding = try XCTUnwrap(persistence.events(babyID: selected.id).first {
+                        $0.kind == .bottle && $0.id != earlier.id
+                    })
+                    XCTAssertEqual(feeding.volumeML, 60)
+                    let latest = try await LastFeedingIntent().perform()
+                    XCTAssertEqual(latest.value, feeding.start)
+                    let report = try await summary.perform()
+                    let text = try XCTUnwrap(report.value)
+                    XCTAssertTrue(text.contains("Кормления: 1. Из бутылочки: 60 мл."))
+                    XCTAssertTrue(text.hasSuffix("Подгузники: 1."))
+                }
+                let saved = try persistence.events(babyID: selected.id)
+                XCTAssertEqual(saved.count, 4)
+                XCTAssertNotNil(saved.first { $0.id == started.id }?.end)
+                XCTAssertEqual(saved.first { $0.kind == .diaper }?.diaperType, .wet)
+                XCTAssertEqual(try persistence.events(babyID: firstID).map(\.id), [widgetCommand])
+            }
+        }
+    #endif
 
     func testWidgetCommandsUseExactDiaryAndSurviveReplayAfterDeletion() async throws {
         let persistence = Persistence(inMemory: true)

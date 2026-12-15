@@ -164,14 +164,13 @@ private extension EventKind {
 }
 
 private enum DiaryImportError: LocalizedError {
-    case unsupportedVersion, duplicateID, invalidExport, conflictingTimers
+    case unsupportedVersion, duplicateID, invalidExport
 
     var errorDescription: String? {
         switch self {
         case .unsupportedVersion: "Эта версия экспорта дневника не поддерживается."
         case .duplicateID: "В экспорте дневника есть повторяющиеся идентификаторы."
-        case .invalidExport: "Файл не является корректным JSON-экспортом дневника."
-        case .conflictingTimers: "В экспорте дневника есть несколько активных таймеров одного вида."
+        case .invalidExport: "Выберите полный архив JSON из „Малыша“. Отчёт за период не подходит для импорта."
         }
     }
 }
@@ -193,7 +192,7 @@ extension DiaryExport.Profile: Decodable {
         guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw ChildProfileError.emptyName
         }
-        var baby = Baby(name: name + " (копия)", birthDate: now)
+        var baby = Baby(name: name, birthDate: now)
         baby.explicitlyCreated = true
         baby.birthMeasurementsCompleted = birthMeasurementsCompleted
 
@@ -301,10 +300,6 @@ extension DiarySnapshot {
             export = try decoder.decode(DiaryExport.self, from: data)
         } catch is DecodingError {
             throw DiaryImportError.invalidExport
-        }
-        var activeKinds = Set<EventKind>()
-        for event in export.events where event.kind.isDiaryTimer && event.end == nil {
-            guard activeKinds.insert(event.kind).inserted else { throw DiaryImportError.conflictingTimers }
         }
         var ids: Set<UUID> = [export.profile.id]
         guard export.events.allSatisfy({ ids.insert($0.id).inserted }),

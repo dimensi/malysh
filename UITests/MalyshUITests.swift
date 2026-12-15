@@ -478,10 +478,11 @@ final class MalyshUITests: XCTestCase {
         let familyStatus = app.descendants(matching: .any).matching(identifier: "family.status").firstMatch
         let sharedDiaryLabel = app.staticTexts.matching(NSPredicate(format: "label == %@", "Общий дневник")).firstMatch
         tap(app, id: "settings.open")
+        assertNoDiaryPickerInDiaryManagement(app)
+        tapSettingsRow(app, id: "settings.family")
         XCTAssertTrue(familyStatus.waitUntilExists(timeout: 5))
         XCTAssertTrue(sharedDiaryLabel.waitUntilExists(timeout: 5))
         capture(app, name: "Семья — светлая тема")
-        XCTAssertFalse(app.descendants(matching: .any).matching(identifier: "diary-picker").firstMatch.exists)
         let cleanup = app.buttons["family.cleanup"]
         reveal(cleanup, in: app)
         XCTAssertTrue(cleanup.waitUntilExists(timeout: 5))
@@ -517,6 +518,7 @@ final class MalyshUITests: XCTestCase {
             .allElementsBoundByIndex.map(\.label)
         XCTAssertEqual(restoredEvents.map(eventLabelWithoutAge), familyEvents.map(eventLabelWithoutAge))
         tap(app, id: "settings.open")
+        tapSettingsRow(app, id: "settings.family")
         XCTAssertTrue(familyStatus.waitUntilExists(timeout: 5))
         XCTAssertTrue(sharedDiaryLabel.waitUntilExists(timeout: 5))
         let cachedPartner = app.descendants(matching: .any).matching(identifier: "family.member.cached-1").firstMatch
@@ -533,7 +535,23 @@ final class MalyshUITests: XCTestCase {
         XCTAssertTrue(manage.label.contains("Управлять доступом"))
         XCTAssertFalse(manage.isEnabled)
         XCTAssertFalse(app.buttons["family.cleanup"].exists)
+        returnToSettingsRoot(app, from: "Семья и доступ")
+        assertNoDiaryPickerInDiaryManagement(app)
+    }
+
+    private func assertNoDiaryPickerInDiaryManagement(_ app: XCUIApplication) {
+        tapSettingsRow(app, id: "diary.manage")
+        XCTAssertTrue(app.navigationBars["Дневники"].waitUntilExists())
         XCTAssertFalse(app.descendants(matching: .any).matching(identifier: "diary-picker").firstMatch.exists)
+        returnToSettingsRoot(app, from: "Дневники")
+    }
+
+    private func tapSettingsRow(_ app: XCUIApplication, id: String) {
+        XCTAssertTrue(app.navigationBars["Настройки"].waitUntilExists())
+        let row = app.buttons[id]
+        reveal(row, in: app)
+        XCTAssertTrue(row.waitUntilHittable())
+        row.tap()
     }
 
     func testDiaryResetRequiresConfirmationAndStaysEmptyAfterRelaunch() {
@@ -543,7 +561,7 @@ final class MalyshUITests: XCTestCase {
         let event = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "event.")).firstMatch
         XCTAssertTrue(event.waitUntilExists(timeout: 5))
         tap(app, id: "settings.open")
-        tap(app, id: "diary.manage")
+        tapSettingsRow(app, id: "diary.manage")
         tap(app, id: "diary.reset")
         let alert = app.alerts["Начать заново?"].firstMatch
         XCTAssertTrue(alert.waitUntilExists(timeout: 5))
@@ -553,7 +571,7 @@ final class MalyshUITests: XCTestCase {
         XCTAssertTrue(event.waitUntilExists(timeout: 5))
 
         tap(app, id: "settings.open")
-        tap(app, id: "diary.manage")
+        tapSettingsRow(app, id: "diary.manage")
         tap(app, id: "diary.reset")
         XCTAssertTrue(alert.waitUntilExists(timeout: 5))
         alert.buttons["diary.reset.confirm"].firstMatch.tap()
@@ -570,21 +588,26 @@ final class MalyshUITests: XCTestCase {
         let fixture = ["--feeding-reminders-authorized", "--light-mode"]
         let app = launch(appearance: fixture)
         tap(app, id: "settings.open")
+        tapSettingsRow(app, id: "settings.feeding")
+
+        // FR: bottle-only elapsed time can be selected with the interval and notifications off.
+        let countsBreastfeeding = app.switches["feeding-reminder.includes-breastfeeding"]
+        revealReminderRow(countsBreastfeeding, in: app)
+        XCTAssertEqual(countsBreastfeeding.value as? String, "1")
+        tapReminderToggle(countsBreastfeeding)
+        XCTAssertEqual(countsBreastfeeding.value as? String, "0")
+        capture(app, name: "Интервал от бутылочки — светлая тема")
 
         // FR: a separately enabled interval can be edited and survives relaunch without enabling notifications.
         let showsInterval = app.switches["feeding-reminder.shows-interval"]
         revealReminderRow(showsInterval, in: app)
         XCTAssertTrue(showsInterval.waitUntilExists(timeout: 5))
         XCTAssertEqual(showsInterval.value as? String, "0")
-        let control = showsInterval.switches.firstMatch
-        if control.exists {
-            control.tap()
-        } else {
-            showsInterval.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
-        }
+        tapReminderToggle(showsInterval)
         XCTAssertEqual(showsInterval.value as? String, "1")
 
         let interval = app.descendants(matching: .any).matching(identifier: "feeding-reminder.interval").firstMatch
+        revealReminderRow(interval, in: app)
         XCTAssertTrue(interval.waitUntilExists(timeout: 5))
         interval.tap()
         let custom = app.buttons["Свой интервал"].firstMatch
@@ -593,7 +616,9 @@ final class MalyshUITests: XCTestCase {
         // FR: Wheel changes stay a draft until Done and reopen at the saved duration.
         let hours = app.pickerWheels["Часы"]
         let minutes = app.pickerWheels["Минуты"]
-        revealReminderRow(minutes, in: app)
+        let done = app.buttons["feeding-reminder.apply-interval"]
+        revealReminderRow(done, in: app)
+        XCTAssertTrue(done.isHittable)
         XCTAssertTrue(hours.waitUntilExists(timeout: 5))
         XCTAssertTrue(minutes.waitUntilExists(timeout: 5))
         XCTAssertEqual(hours.value as? String, "3 ч")
@@ -606,13 +631,22 @@ final class MalyshUITests: XCTestCase {
         minutes.adjust(toPickerWheelValue: "45 мин")
         XCTAssertEqual(interval.value as? String, "3 часа")
 
-        let done = app.buttons["feeding-reminder.apply-interval"]
-        revealReminderRow(done, in: app)
-        XCTAssertTrue(done.waitUntilExists(timeout: 5))
         capture(app, name: "Напоминания — колёса интервала")
         done.tap()
         XCTAssertEqual(interval.value as? String, "2 часа 45 минут")
         XCTAssertFalse(minutes.exists)
+
+        // FR: the first new bottle still asks for the volume explicitly.
+        returnToSettingsRoot(app, from: "Кормление")
+        dismissSettings(app)
+        tap(app, id: "action.feed")
+        tap(app, id: "feed.bottle.expressed", label: "Бутылочка: молоко")
+        let first = app.textFields["editor.volume"]
+        XCTAssertTrue(first.waitUntilExists(timeout: 5))
+        XCTAssertTrue(app.keyboards.firstMatch.waitUntilExists(timeout: 5))
+        first.typeText("30")
+        tap(app, id: "editor.save")
+        XCTAssertTrue(button(app, prefix: "event.").waitUntilExists(timeout: 5))
 
         app.terminate()
         let restored = launch(
@@ -621,14 +655,16 @@ final class MalyshUITests: XCTestCase {
         )
         tap(restored, id: "action.feed")
         tap(restored, id: "feed.bottle.expressed", label: "Бутылочка: молоко")
-        // FR: a new bottle requires an explicitly entered volume: the empty field is focused
-        // with the number pad already up, and only the typed value saves (no default 60).
+        // FR: after the relaunch a new bottle opens with the saved volume and without
+        // autofocus; cancelling keeps the diary unchanged.
         let volume = restored.textFields["editor.volume"]
         XCTAssertTrue(volume.waitUntilExists(timeout: 5))
+        XCTAssertEqual(volume.value as? String, "30")
+        XCTAssertFalse(restored.keyboards.firstMatch.exists)
+        volume.tap()
         XCTAssertTrue(restored.keyboards.firstMatch.waitUntilExists(timeout: 5))
-        volume.typeText("30")
-        captureScreen(name: "Бутылочка — ввод объёма, тёмная тема и крупный текст")
-        tap(restored, id: "editor.save")
+        captureScreen(name: "Бутылочка — запомненный объём, тёмная тема и крупный текст")
+        tap(restored, id: "editor.cancel")
         let savedBottle = button(restored, prefix: "event.")
         XCTAssertTrue(savedBottle.waitUntilExists(timeout: 5))
         XCTAssertTrue(savedBottle.label.contains("Сцеженное молоко"))
@@ -639,6 +675,14 @@ final class MalyshUITests: XCTestCase {
         }
         XCTAssertTrue(countdown.waitUntilExists(timeout: 5))
         tap(restored, id: "settings.open")
+        tapSettingsRow(restored, id: "settings.feeding")
+
+        let restoredFeedingSource = restored.switches["feeding-reminder.includes-breastfeeding"]
+        revealReminderRow(restoredFeedingSource, in: restored)
+        XCTAssertEqual(restoredFeedingSource.value as? String, "0")
+        capture(restored, name: "Интервал от бутылочки — тёмная тема и крупный текст")
+        tapReminderToggle(restoredFeedingSource)
+        XCTAssertEqual(restoredFeedingSource.value as? String, "1")
 
         revealReminderRow(interval, in: restored)
         XCTAssertTrue(interval.waitUntilExists(timeout: 5))
@@ -647,11 +691,10 @@ final class MalyshUITests: XCTestCase {
         interval.tap()
         XCTAssertTrue(custom.waitUntilExists(timeout: 5))
         custom.tap()
-        revealReminderRow(minutes, in: restored)
+        revealReminderRow(done, in: restored)
+        XCTAssertTrue(done.isHittable)
         XCTAssertEqual(hours.value as? String, "2 ч")
         XCTAssertEqual(minutes.value as? String, "45 мин")
-        revealReminderRow(done, in: restored)
-        XCTAssertTrue(done.waitUntilExists(timeout: 5))
         capture(restored, name: "Напоминания — колёса после перезапуска")
         done.tap()
 
@@ -664,12 +707,7 @@ final class MalyshUITests: XCTestCase {
         let toggle = restored.switches["feeding-reminder.enabled"]
         revealReminderRow(toggle, in: restored)
         XCTAssertEqual(toggle.value as? String, "0")
-        let notificationControl = toggle.switches.firstMatch
-        if notificationControl.exists {
-            notificationControl.tap()
-        } else {
-            toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
-        }
+        tapReminderToggle(toggle)
         let status = restored.staticTexts["feeding-reminder.status"]
         revealReminderRow(status, in: restored)
         let scheduled = XCTNSPredicateExpectation(
@@ -682,22 +720,8 @@ final class MalyshUITests: XCTestCase {
     }
 
     private func verifyTodayReminder(in app: XCUIApplication) {
-        let settings = app.navigationBars["Настройки"]
-        let dismissRegion = app.otherElements["PopoverDismissRegion"].firstMatch
-        // Stale menu popovers keep a dismiss region in the tree even after closing,
-        // so the inset frame — not the region alone — identifies the Duo popover.
-        if dismissRegion.exists, settings.frame.minX > 0 {
-            // The region's oversized frame centers inside the form, so an element tap
-            // would hit the form; tapping the gutter beside the content edge dismisses.
-            app.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0))
-                .withOffset(CGVector(dx: settings.frame.minX / 2, dy: settings.frame.midY))
-                .tap()
-        } else {
-            settings.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)).press(
-                forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.95))
-            )
-        }
-        XCTAssertTrue(settings.waitUntilGone(timeout: 5))
+        returnToSettingsRoot(app, from: "Кормление")
+        dismissSettings(app)
         openTab(app, "История")
         let bottle = button(app, prefix: "event.")
         XCTAssertTrue(bottle.waitUntilExists(timeout: 5))
@@ -726,6 +750,14 @@ final class MalyshUITests: XCTestCase {
         XCTAssertTrue(button(app, prefix: "timer.switch.").waitUntilExists(timeout: 5))
         XCTAssertTrue(app.buttons[sleepTimerID].exists)
         XCTAssertFalse(reminder.exists)
+    }
+
+    private func dismissSettings(_ app: XCUIApplication) {
+        let settings = app.navigationBars["Настройки"]
+        let done = settings.buttons["settings.done"]
+        XCTAssertTrue(done.waitUntilHittable())
+        done.tap()
+        XCTAssertTrue(settings.waitUntilGone(timeout: 5))
     }
 
     func testFeedingReminderSettingsOfferSystemSettingsWhenDenied() {
@@ -763,6 +795,7 @@ final class MalyshUITests: XCTestCase {
         XCTAssertTrue(savedBottle.label.contains("Сцеженное молоко"))
         XCTAssertTrue(savedBottle.label.contains("30 мл"))
         tap(app, id: "settings.open")
+        tapSettingsRow(app, id: "settings.feeding")
 
         let toggle = app.switches["feeding-reminder.enabled"]
         revealReminderRow(toggle, in: app)
@@ -792,11 +825,26 @@ final class MalyshUITests: XCTestCase {
     }
 
     private func revealReminderRow(_ element: XCUIElement, in app: XCUIApplication) {
+        guard !element.isHittable else { return }
+        guard let form = app.collectionViews.allElementsBoundByIndex.first(where: { $0.isHittable }) else {
+            XCTFail("Не найдена прокручиваемая форма настроек")
+            return
+        }
+        // Drag in the form's gutter, outside the interval picker wheels.
         for _ in 0 ..< 6 where !element.isHittable {
-            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.82)).press(
+            form.coordinate(withNormalizedOffset: CGVector(dx: 0.04, dy: 0.82)).press(
                 forDuration: 0.05,
-                thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.56))
+                thenDragTo: form.coordinate(withNormalizedOffset: CGVector(dx: 0.04, dy: 0.56))
             )
+        }
+    }
+
+    private func tapReminderToggle(_ toggle: XCUIElement) {
+        let control = toggle.switches.firstMatch
+        if control.exists {
+            control.tap()
+        } else {
+            toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
         }
     }
 
@@ -813,6 +861,7 @@ final class MalyshUITests: XCTestCase {
         let timerID = activeTimer.identifier
 
         tap(app, id: "settings.open")
+        tapSettingsRow(app, id: "settings.icloud")
         let toggle = app.switches["cloud-toggle"]
         reveal(toggle, in: app)
         XCTAssertTrue(toggle.waitUntilExists(timeout: 5))
@@ -827,18 +876,14 @@ final class MalyshUITests: XCTestCase {
             } else {
                 toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
             }
-            // Turning iCloud on reveals the family section above and pushes
-            // the toggle down the form; re-reveal it before reading the value.
             reveal(toggle, in: app)
             XCTAssertEqual(toggle.value as? String, enabled ? "1" : "0")
             XCTAssertTrue((enabled ? cloudStatus : localStatus).waitUntilExists(timeout: 5))
-            XCTAssertTrue(app.navigationBars["Настройки"].exists)
+            XCTAssertTrue(app.navigationBars["iCloud"].exists)
         }
 
-        let settings = app.navigationBars["Настройки"]
-        settings.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)).press(
-            forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.95))
-        )
+        returnToSettingsRoot(app, from: "iCloud")
+        dismissSettings(app)
         XCTAssertTrue(app.buttons[timerID].waitUntilExists(timeout: 5))
         XCTAssertTrue(app.buttons[eventID].exists)
     }

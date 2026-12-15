@@ -73,7 +73,7 @@ actor WidgetSnapshotWriter {
         self.store = store
     }
 
-    func publish(baby: Baby?, events: [CareEvent], nextFeedingAt: Date?,
+    func publish(baby: Baby?, events: [CareEvent], feeding: (dueAt: Date?, includesBreastfeeding: Bool),
                  avatar: WidgetAvatarInput?, pendingPartnerEventIDs: Set<UUID>) -> Bool
     {
         let coldStart = !didReadBaseline
@@ -88,10 +88,11 @@ actor WidgetSnapshotWriter {
         let carryAvatar = avatar?.awaitsLoad == true && (coldStart || lastAvatarKey == avatar?.key) &&
             lastPublished?.babyID == avatar?.key.babyID && lastPublished?.avatarPhotoID == avatar?.key.photoID
         let candidate = WidgetSnapshot(baby: baby, events: events, makeActionToken: false,
-                                       nextFeedingAt: nextFeedingAt,
+                                       nextFeedingAt: feeding.dueAt,
                                        avatarJPEG: carryAvatar ? lastPublished?.avatarJPEG : avatar?.jpeg,
                                        avatarPhotoID: avatar?.key.photoID,
-                                       pendingPartnerEventIDs: pendingPartnerEventIDs)
+                                       pendingPartnerEventIDs: pendingPartnerEventIDs,
+                                       includesBreastfeeding: feeding.includesBreastfeeding)
         if lastPublished?.hasSameContent(as: candidate) == true {
             lastAvatarKey = avatar?.key
             return false

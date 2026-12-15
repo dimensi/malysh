@@ -1,4 +1,6 @@
 
+import StoreKitTest
+
 /// Screenshot driver included only in a temporary source checkout.
 @MainActor
 final class StorefrontScenes: XCTestCase {
@@ -35,8 +37,52 @@ final class StorefrontScenes: XCTestCase {
         tap(app.buttons["photo.gallery.close"])
 
         tap(app.buttons["settings.open"])
-        tap(app.staticTexts["Общий дневник"], open: false)
+        tap(app.buttons["settings.family"].firstMatch)
+        tap(app.staticTexts["Миша"].firstMatch, open: false)
         shot("07-family")
+    }
+
+    func testPartnerTimer() {
+        let app = launch(appearance: ["--light-mode", "--storefront-partner-timer"])
+        tap(timer(in: app), open: false)
+        shot("17-partner-timer")
+    }
+
+    func testSiri() {
+        let app = launch(appearance: ["--light-mode", "--pro-locked"])
+        tap(app.buttons["settings.open"])
+        let shortcuts = app.buttons["diary.shortcuts"].firstMatch
+        for _ in 0 ..< 6 where !shortcuts.isHittable {
+            app.swipeUp()
+        }
+        tap(shortcuts)
+        tap(app.navigationBars["Команды Siri"], open: false)
+        shot("18-siri")
+    }
+
+    func testPrivatePaywall() throws {
+        let configuration = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("Resources/Malysh.storekit")
+        let session = try SKTestSession(contentsOf: configuration)
+        session.resetToDefaultState()
+        session.clearTransactions()
+        session.disableDialogs = true
+        defer { session.resetToDefaultState() }
+
+        let app = launch()
+        tap(app.buttons["settings.open"])
+        let advanced = app.buttons["diary.export.auto"].firstMatch
+        for _ in 0 ..< 6 where !advanced.isHittable {
+            app.swipeUp()
+        }
+        tap(advanced)
+        tap(app.buttons["diary.export.periods"])
+        tap(app.buttons["diary.pro.dismiss"], open: false)
+        XCTAssertTrue(app.buttons["diary.pro.buy"].firstMatch.waitForExistence(timeout: 20), app.debugDescription)
+        XCTAssertTrue(app.buttons["diary.pro.restore"].exists, app.debugDescription)
+        shot("19-pro-paywall")
     }
 
     func testSupportLinksAtAccessibilitySize() {

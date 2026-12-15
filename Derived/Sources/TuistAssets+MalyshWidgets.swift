@@ -43,6 +43,8 @@ public enum MalyshWidgetsAsset: Sendable {
     public static let feedingReminderSnooze = MalyshWidgetsImages(name: "FeedingReminderSnooze")
     public static let healthFamily = MalyshWidgetsImages(name: "HealthFamily")
     public static let onAccent = MalyshWidgetsColors(name: "OnAccent")
+    public static let proDiary = MalyshWidgetsImages(name: "ProDiary")
+    public static let proSchedule = MalyshWidgetsImages(name: "ProSchedule")
     public static let sharingThumbnail = MalyshWidgetsImages(name: "SharingThumbnail")
     public static let sleep = MalyshWidgetsColors(name: "Sleep")
     public static let stoolConsistencyFirm = MalyshWidgetsImages(name: "StoolConsistency-firm")

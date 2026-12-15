@@ -21,6 +21,25 @@ final class PhotoGalleryStore {
         pendingPhotos.count
     }
 
+    func hasPendingImport(babyID: UUID) -> Bool {
+        journal.pending.contains { $0.photo.babyID == babyID }
+    }
+
+    /// Called after the Core Data commit, while the caller still owns gallery access.
+    func moveImportKeys(from oldID: UUID, to newID: UUID, preserving photoIDs: Set<UUID>) {
+        let prefix = oldID.uuidString + ":"
+        let oldEntries = journal.imports.filter { $0.key.hasPrefix(prefix) }
+        guard !oldEntries.isEmpty else { return }
+
+        for (key, photoID) in oldEntries {
+            journal.imports.removeValue(forKey: key)
+            if photoIDs.contains(photoID) {
+                journal.imports[newID.uuidString + ":" + key.dropFirst(prefix.count)] = photoID
+            }
+        }
+        persistOrReport()
+    }
+
     var pendingPhotos: [BabyPhoto] {
         let exports = ((try? persistence.babies()) ?? []).flatMap { (try? persistence.photos(babyID: $0.id)) ?? [] }
             .filter { journal.assets["saving:" + $0.id.uuidString] != nil }
@@ -193,19 +212,12 @@ final class PhotoGalleryStore {
         await acquire()
         defer { release() }
         do {
-            let key = babyID.uuidString + ":" + (assetIdentifier ?? SHA256.hash(data: data).map { String(
+            let source = assetIdentifier ?? SHA256.hash(data: data).map { String(
                 format: "%02x",
                 $0
-            ) }.joined())
-            if let existingID = journal.imports[key],
-               try persistence.photos(babyID: babyID).contains(where: { $0.id == existingID })
-            {
-                return
-            }
-            if let assetIdentifier,
-               try persistence.photos(babyID: babyID)
-                   .contains(where: { journal.assets[$0.id.uuidString] == assetIdentifier })
-            {
+            ) }.joined()
+            let key = babyID.uuidString + ":" + source
+            if try alreadyImported(key: key, source: source, assetIdentifier: assetIdentifier, babyID: babyID) {
                 return
             }
             if let pending = journal.pending.first(where: {
@@ -250,6 +262,22 @@ final class PhotoGalleryStore {
             try persist()
             try await finish(photo.id)
         } catch { errorMessage = error.localizedDescription }
+    }
+
+    private func alreadyImported(key: String, source: String, assetIdentifier: String?, babyID: UUID) throws -> Bool {
+        let currentID = journal.imports[key]
+        if let assetIdentifier {
+            return try persistence.photos(babyID: babyID).contains {
+                $0.id == currentID || journal.assets[$0.id.uuidString] == assetIdentifier
+            }
+        }
+
+        // A committed replacement can outlive a failed journal write. Only a matching
+        // photo that now belongs to this diary proves that a hash was imported.
+        let suffix = ":" + source
+        let matchingIDs = Set(journal.imports.lazy.filter { $0.key.hasSuffix(suffix) }.map(\.value))
+        guard !matchingIDs.isEmpty else { return false }
+        return try persistence.photos(babyID: babyID).contains { matchingIDs.contains($0.id) }
     }
 
     func retryPending() async {

@@ -1,6 +1,6 @@
 {
-  "release": "1.13.0",
-  "commit": "6001cb1",
+  "release": "1.25.2",
+  "commit": "28f0fc8",
   "locale": "ru-RU",
   "font": "assets/fonts/manrope.ttf",
   "mockups": ".cache/mockups/manifest.json",
@@ -21,7 +21,17 @@
     "watchSleep": "raw/watch/03-watch-sleep.png",
     "pdfPhone": "raw/15-pediatrician-pdf.png",
     "pdf": "raw/15-pediatrician-report.png",
-    "liveActivities": "raw/16-live-activities-lock-screen.png"
+    "liveActivities": "raw/16-live-activities-lock-screen.png",
+    "partnerTimer": "raw/17-partner-timer.png",
+    "siri": "raw/18-siri.png",
+    "familyAccess": "raw/07-family.png",
+    "watchToday": "raw/watch/04-watch-today.png",
+    "widgetLight": "raw/widget-light.webp",
+    "widgetDark": "raw/widget-dark.webp",
+    "widgetNow": "raw/widget-now-light.png",
+    "widgetFeeding": "raw/widget-feeding-dark.png",
+    "widgetSleep": "raw/widget-sleep-dark.png",
+    "widgetDashboard": "raw/widget-dashboard-dark.png"
   },
   "slides": [
     {
@@ -30,57 +40,85 @@
       "description": "Кормления, сон и подгузники — вместе",
       "layout": "family",
       "tone": "lilac",
-      "screens": ["today", "family"],
-      "labels": ["Лена", "Миша"]
+      "screens": [
+        "today",
+        "familyAccess"
+      ]
     },
     {
-      "id": "02-care",
-      "title": "Кормления, сон\nи подгузники",
-      "description": "Всё важное о малыше в одном месте",
-      "layout": "single",
-      "tone": "cream",
-      "screens": ["today"]
-    },
-    {
-      "id": "03-day",
-      "title": "Всё, что было\nза день",
-      "description": "История и понятные итоги",
+      "id": "02-partner",
+      "title": "Кто покормил\nи когда?",
+      "description": "Общая история и таймеры на обоих iPhone",
       "layout": "pair",
       "tone": "blue",
-      "screens": ["history", "statistics"]
+      "screens": [
+        "history",
+        "partnerTimer"
+      ]
     },
     {
-      "id": "04-growth",
-      "title": "Как растёт\nмалыш",
-      "description": "Вес, рост и окружность головы",
-      "layout": "single",
-      "tone": "cream",
-      "screens": ["measurements"]
+      "id": "03-widgets",
+      "title": "Виджеты днём\nи ночью",
+      "description": "Кормления и сон прямо на экране «Домой»",
+      "layout": "widgets",
+      "tone": "lilac",
+      "screens": [
+        "widgetNow",
+        "widgetFeeding",
+        "widgetSleep",
+        "widgetDashboard"
+      ]
     },
     {
-      "id": "05-timers",
+      "id": "04-live-activities",
       "title": "Важное всегда\nна виду",
       "description": "Кормление, сон и напоминания",
       "layout": "single",
       "tone": "night",
-      "screens": ["liveActivities"],
+      "screens": [
+        "liveActivities"
+      ],
       "caption": "Примеры состояний Live Activities"
     },
     {
-      "id": "07-widgets",
-      "title": "Дневник на\nглавном экране",
-      "description": "Кормления и сон одним взглядом",
+      "id": "05-statistics",
+      "title": "День\nв цифрах",
+      "description": "Итоги кормлений, сна и подгузников",
       "layout": "single",
-      "tone": "lilac",
-      "screens": ["widgets"]
+      "tone": "blue",
+      "screens": [
+        "statistics"
+      ]
     },
     {
-      "id": "08-watch",
-      "title": "Записи\nс запястья",
-      "description": "Кормления, сон и подгузники на Apple Watch",
+      "id": "06-watch",
+      "title": "Таймер кормления\nна запястье",
+      "description": "Сторона и время кормления на Apple Watch",
       "layout": "watch",
       "tone": "night",
-      "screens": ["watchDiary"]
+      "screens": [
+        "watchFeeding"
+      ]
+    },
+    {
+      "id": "07-siri",
+      "title": "Команды Siri\nв «Малыш Про»",
+      "description": "Запускайте действия голосом",
+      "layout": "single",
+      "tone": "lilac",
+      "screens": [
+        "siri"
+      ]
+    },
+    {
+      "id": "08-growth",
+      "title": "Как растёт\nмалыш",
+      "description": "Вес, рост и окружность головы",
+      "layout": "single",
+      "tone": "cream",
+      "screens": [
+        "measurements"
+      ]
     },
     {
       "id": "09-photos",
@@ -88,7 +126,9 @@
       "description": "Сохраните маленькие большие моменты",
       "layout": "single",
       "tone": "peach",
-      "screens": ["gallery"]
+      "screens": [
+        "gallery"
+      ]
     },
     {
       "id": "10-report",
@@ -96,7 +136,10 @@
       "description": "Измерения и записи в одном PDF",
       "layout": "report",
       "tone": "blue",
-      "screens": ["pdfPhone", "pdf"]
+      "screens": [
+        "pdfPhone",
+        "pdf"
+      ]
     }
   ],
   "watchSlides": [
@@ -104,19 +147,33 @@
       "id": "01-diary",
       "title": "Дневник\nна запястье",
       "tone": "lilac",
-      "screens": ["watchDiary"]
+      "screens": [
+        "watchDiary"
+      ]
     },
     {
       "id": "02-feeding",
       "title": "Кормление\nс часов",
       "tone": "cream",
-      "screens": ["watchFeeding"]
+      "screens": [
+        "watchFeeding"
+      ]
     },
     {
       "id": "03-sleep",
       "title": "Время\nдля сна",
       "tone": "night",
-      "screens": ["watchSleep"]
+      "screens": [
+        "watchSleep"
+      ]
+    },
+    {
+      "id": "04-today",
+      "title": "День\nв цифрах",
+      "tone": "blue",
+      "screens": [
+        "watchToday"
+      ]
     }
   ],
   "duoSlides": [
@@ -132,7 +189,17 @@
       "title": "День\nза днём",
       "description": "История и подробности рядом",
       "tone": "cream",
-      "filename": "04-history.png"
+      "filename": "04-history.png",
+      "outer": {
+        "id": "02-widgets",
+        "title": "Виджеты днём\nи ночью",
+        "description": "Размер XL на внешнем экране iPhone Duo",
+        "layout": "widgets",
+        "screens": [
+          "widgetLight",
+          "widgetDark"
+        ]
+      }
     },
     {
       "id": "03-statistics",
@@ -158,7 +225,7 @@
   ],
   "site": {
     "mom-diary": "today",
-    "dad-history": "family",
+    "dad-history": "history",
     "care": "today",
     "statistics": "statistics",
     "measurements": "measurements",

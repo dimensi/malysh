@@ -344,7 +344,7 @@ func (r *relay) register(ctx context.Context, req devicesRequest, auth credentia
 		deviceToken := strings.ToLower(req.DeviceToken)
 		startToken := strings.ToLower(req.PushToStartToken)
 		fingerprint := digest(req.Diary.ID, deviceToken, startToken, strings.Join(kinds, ","),
-			strconv.FormatBool(req.ShowDetails), strconv.FormatBool(req.RetainDeviceToken))
+			strconv.FormatBool(req.RetainDeviceToken))
 		if req.SuppressActivities {
 			fingerprint = digest(fingerprint, "suppressActivities")
 		}
@@ -353,7 +353,7 @@ func (r *relay) register(ctx context.Context, req devicesRequest, auth credentia
 		}
 		member := registration{
 			Revision: req.Revision, Fingerprint: fingerprint, Participant: access.Current,
-			DiaryID: req.Diary.ID, Kinds: kinds, ShowDetails: req.ShowDetails,
+			DiaryID: req.Diary.ID, Kinds: kinds,
 			DeviceToken: deviceToken, PushToStartToken: startToken, SuppressActivities: req.SuppressActivities,
 		}
 		if exists && req.Revision == previous.Revision {
@@ -722,7 +722,7 @@ func (r *relay) activity(ctx context.Context, req activitiesRequest, auth creden
 			reason = "already_terminal"
 			return nil
 		}
-		// A matching start can report its first token after privacy changed.
+		// A matching start can report its first token after activity authorization changed.
 		// The delivery claim will use it only for redacted dismissal.
 		if !exists && len(q.Activities) >= 4 {
 			return errForbidden

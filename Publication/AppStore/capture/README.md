@@ -37,6 +37,12 @@ xcrun simctl shutdown "$CAPTURE_UDID"
 
 Третий и последующие аргументы задают XCTest selection. Например, `MalyshUITests/StorefrontScenes/testToday` переснимает только главный экран. Размеры симуляторов: iPhone 18 Pro Max — 1320 × 2868; iPhone 18 Pro — 1206 × 2622. Для нового ref нужен осознанный просмотр результатов: драйвер не меняет production UI при изменении accessibility identifiers.
 
+Для съёмки инструкций Siri выберите `MalyshUITests/StorefrontScenes/testSiri`. Кадр сохраняется в
+`raw/18-siri.png`. Для приватного App Review отдельно запустите
+`MalyshUITests/StorefrontScenes/testPrivatePaywall` на выделенном симуляторе. Сценарий использует
+локальный `Resources/Malysh.storekit`, ждёт цену и обе кнопки и сохраняет кадр в игнорируемом
+`.cache/private/19-pro-paywall.png` без публикации в каталоге.
+
 ## Apple Watch
 
 После удаления своего предыдущего симулятора создайте `com.apple.CoreSimulator.SimDeviceType.Apple-Watch-Ultra-4-49mm` в `com.apple.CoreSimulator.SimRuntime.watchOS-27-2` с именем `Malysh – App Store Launch Watch…`. Скрипт проверяет имя и путь App Group перед записью фикстуры.
@@ -49,6 +55,13 @@ xcrun simctl shutdown "$WATCH_UDID"
 ```
 
 Снимаются дневник, активное кормление и активный сон. Размер исходников 422 × 514. Перед запуском выберите этот временный Watch в Device Hub: у фонового watchOS compositor системный заголовок иногда появляется с задержкой. После съёмки обязательно проверьте имя ребёнка и часы в верхней части каждого кадра.
+
+Для кадра сводки «Сегодня» остановите приложение на том же выделенном Watch, запишите
+`watch-fixture.py <путь-к-App-Group>/WatchDiary.json today` и снова запустите его. Откройте
+сводку нажатием на плитку последнего кормления. В Device Hub должны быть видны заголовок
+«Сегодня» и значения кормлений, сна и подгузников. Снимите активный экран через
+`xcrun simctl io "$WATCH_UDID" screenshot Publication/AppStore/raw/watch/04-watch-today.png`
+и запишите его происхождение через `record-provenance.py` с тем же ref и UDID.
 
 Обе команды автоматически обновляют `capture/provenance.json` только для реально экспортированных файлов: ref разрешается в commit, модель/runtime читаются по UDID, размеры и SHA-256 берутся из файлов. При съёмке `testPDFReport` основной скрипт также автоматически копирует `StorefrontReport.pdf` из Documents выделенного симулятора в `raw/15-pediatrician-report.pdf` и рендерит первую страницу в одноимённый PNG. Для повторной растеризации сохранённого PDF:
 

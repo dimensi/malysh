@@ -151,14 +151,14 @@ type relayFixture struct {
 	owner  signedRequest
 }
 
-func newFixture(t *testing.T, showDetails bool) *relayFixture {
+func newFixture(t *testing.T, suppressActivities bool) *relayFixture {
 	t.Helper()
 	f := &relayFixture{
 		push: &stubPush{}, verify: &stubVerifier{}, now: time.Unix(1800000000, 0).UTC(),
 		owner: requestFor(true),
 		guest: devicesRequest{
 			signedRequest: requestFor(false), Revision: 1, DeviceToken: strings.Repeat("ab", 32),
-			PushToStartToken: strings.Repeat("cd", 48), Kinds: []string{"sleep", "breast", "diaper"}, ShowDetails: showDetails,
+			PushToStartToken: strings.Repeat("cd", 48), Kinds: []string{"sleep", "breast", "diaper"}, SuppressActivities: suppressActivities,
 		},
 	}
 	f.server = &relay{
@@ -192,7 +192,7 @@ func (f *relayFixture) activityReport() activitiesRequest {
 }
 
 func TestTimerDeliveryOrdersAndCatchup(t *testing.T) {
-	f := newFixture(t, true)
+	f := newFixture(t, false)
 	update := f.event("breast", "updated", updateID, 0)
 	update.Side = "right"
 	post(t, f.server, "/v1/events", update, 1, 204)
@@ -290,8 +290,8 @@ func TestTimerDeliveryOrdersAndCatchup(t *testing.T) {
 	}
 }
 
-func TestAuthorizationRosterAndPrivacy(t *testing.T) {
-	f := newFixture(t, false)
+func TestAuthorizationRosterAndAlertFallback(t *testing.T) {
+	f := newFixture(t, true)
 	register := f.guest
 	register.WebAuthToken = "owner"
 	post(t, f.server, "/v1/devices", register, 2, 403)
@@ -309,11 +309,11 @@ func TestAuthorizationRosterAndPrivacy(t *testing.T) {
 	payload := push.payload
 	aps := payload["aps"].(map[string]any)
 	alert := aps["alert"].(map[string]string)
-	if push.pushType != "alert" || alert["body"] != "Новая запись в общем дневнике" ||
+	if push.pushType != "alert" || alert["body"] != "Сон начался" ||
 		aps["mutable-content"] != 1 || aps["content-available"] != nil ||
 		payload["partnerDiaryID"] != guestDiary ||
 		payload["partnerEventID"] != eventID || payload["partnerEventKind"] != "sleep" || push.expiration != 0 {
-		t.Fatalf("private alert payload: %v", payload)
+		t.Fatalf("timer fallback alert payload: %v", payload)
 	}
 	event.Start--
 	post(t, f.server, "/v1/events", event, 1, 400)
@@ -589,7 +589,7 @@ func TestFinishedCardsDoNotConsumeActiveIndexCapacity(t *testing.T) {
 }
 
 func TestAPNSTokenRotationAndRetries(t *testing.T) {
-	f := newFixture(t, true)
+	f := newFixture(t, false)
 	event := f.event("sleep", "created", createID, 0)
 	f.push.outcomes = []pushOutcome{pushRetry, pushInvalidToken}
 	post(t, f.server, "/v1/events", event, 1, 503)
@@ -642,9 +642,9 @@ func TestAPNSTokenRotationAndRetries(t *testing.T) {
 }
 
 func TestAccessChangesDismissExistingCardsWithoutSendingDiaryData(t *testing.T) {
-	for _, change := range []string{"privacy", "activity authorization", "roster", "unregister"} {
+	for _, change := range []string{"activity authorization", "roster", "unregister"} {
 		t.Run(change, func(t *testing.T) {
-			f := newFixture(t, true)
+			f := newFixture(t, false)
 			created := f.event("breast", "created", createID, 0)
 			created.Side = "right"
 			post(t, f.server, "/v1/events", created, 1, 204)
@@ -656,11 +656,10 @@ func TestAccessChangesDismissExistingCardsWithoutSendingDiaryData(t *testing.T) 
 			f.push.outcomes = []pushOutcome{pushRetry, pushAccepted}
 			for _, status := range []int{503, 204, 204} {
 				switch change {
-				case "privacy", "activity authorization":
+				case "activity authorization":
 					registration := f.guest
 					registration.Revision++
-					registration.ShowDetails = change != "privacy"
-					registration.SuppressActivities = change == "activity authorization"
+					registration.SuppressActivities = true
 					post(t, f.server, "/v1/devices", registration, 2, status)
 				case "roster":
 					f.verify.removed = true
@@ -696,13 +695,13 @@ func TestAccessChangesDismissExistingCardsWithoutSendingDiaryData(t *testing.T) 
 	}
 }
 
-func TestFirstTokenAfterPrivacyChangeOnlyDismisses(t *testing.T) {
-	f := newFixture(t, true)
+func TestFirstTokenAfterActivityAuthorizationChangeOnlyDismisses(t *testing.T) {
+	f := newFixture(t, false)
 	post(t, f.server, "/v1/events", f.event("breast", "created", createID, 0), 1, 204)
 	token := f.activityReport()
 	registration := f.guest
 	registration.Revision++
-	registration.ShowDetails = false
+	registration.SuppressActivities = true
 	post(t, f.server, "/v1/devices", registration, 2, 204)
 	post(t, f.server, "/v1/activities", token, 2, 204)
 	post(t, f.server, "/v1/activities", token, 2, 204)
@@ -812,7 +811,7 @@ func TestUnknownInstallationsCannotBypassLimitsByChangingSource(t *testing.T) {
 }
 
 func TestDeletedTimerDismissesWithoutEndedAlert(t *testing.T) {
-	f := newFixture(t, true)
+	f := newFixture(t, false)
 	created := f.event("sleep", "created", createID, 0)
 	post(t, f.server, "/v1/events", created, 1, 204)
 	token := f.activityReport()
@@ -852,7 +851,7 @@ func (v delayedRegistrationVerifier) verify(ctx context.Context, req signedReque
 }
 
 func TestStaleRegistrationCannotRestorePreferencesOrTokens(t *testing.T) {
-	f := newFixture(t, true)
+	f := newFixture(t, false)
 	verifier := delayedRegistrationVerifier{entered: make(chan struct{}), resume: make(chan struct{})}
 	f.server.ck = verifier
 	old := f.guest
@@ -865,7 +864,7 @@ func TestStaleRegistrationCannotRestorePreferencesOrTokens(t *testing.T) {
 	<-verifier.entered
 	newer := f.guest
 	newer.Revision = old.Revision + 1
-	newer.ShowDetails = false
+	newer.SuppressActivities = true
 	newer.DeviceToken = strings.Repeat("ac", 32)
 	err := f.server.register(ctx, newer, auth)
 	close(verifier.resume)
@@ -876,19 +875,19 @@ func TestStaleRegistrationCannotRestorePreferencesOrTokens(t *testing.T) {
 		t.Fatalf("stale revision should be accepted as a no-op: %v", err)
 	}
 	conflicting := newer
-	conflicting.ShowDetails = true
+	conflicting.SuppressActivities = false
 	post(t, f.server, "/v1/devices", conflicting, 2, 400)
 
 	event := f.event("sleep", "created", createID, 0)
 	f.push.outcomes = []pushOutcome{pushInvalidToken}
 	post(t, f.server, "/v1/events", event, 1, 204)
 	if len(f.push.messages) != 1 {
-		t.Fatalf("new hidden settings should allow exactly one ordinary alert, got %d", len(f.push.messages))
+		t.Fatalf("system ActivityKit disablement should allow exactly one ordinary alert, got %d", len(f.push.messages))
 	}
 	push := f.push.messages[0]
 	body := push.payload["aps"].(map[string]any)["alert"].(map[string]string)["body"]
-	if push.token != newer.DeviceToken || body != "Новая запись в общем дневнике" {
-		t.Fatal("stale registration restored an obsolete token or private details")
+	if push.token != newer.DeviceToken || body != "Сон начался" {
+		t.Fatal("stale registration restored an obsolete token or ActivityKit eligibility")
 	}
 
 	post(t, f.server, "/v1/devices", newer, 2, 204)
@@ -925,7 +924,7 @@ func TestStaleRegistrationCannotRestorePreferencesOrTokens(t *testing.T) {
 }
 
 func TestActivityReportRevisionsFenceRotationAndTerminal(t *testing.T) {
-	f := newFixture(t, true)
+	f := newFixture(t, false)
 	created := f.event("sleep", "created", createID, 0)
 	post(t, f.server, "/v1/events", created, 1, 204)
 	current := f.activityReport()

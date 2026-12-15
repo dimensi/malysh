@@ -81,6 +81,7 @@ struct ContentView: View {
     }
 
     @Bindable var store: AppStore
+    private let pro = MalyshPro.shared
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var hasRevealedToday = !AppDesign.Motion.animationsEnabled
@@ -95,6 +96,7 @@ struct ContentView: View {
     @State private var showDiaper = false
     @State private var showWidgetSleep = false
     @State private var showSettings = false
+    @State private var showsShortcutPaywall = false
     @State private var inviteOnOpen = false
     @State private var todayObservationPath: [CareObservationRoute] = []
     @State private var childPath = NavigationPath()
@@ -123,6 +125,10 @@ struct ContentView: View {
     @State private var handledTodayActivityScrollRequest = 0
     @State private var visibleActiveIDs: Set<UUID> = []
 
+    private var hasCareDialog: Bool {
+        showFeed || showReminderFeed || showDiaper || showWidgetSleep || store.errorMessage != nil
+    }
+
     var body: some View {
         TabView(selection: $tab) {
             NavigationStack(path: $todayObservationPath) { today }
@@ -144,7 +150,7 @@ struct ContentView: View {
                     editingMeasurement: $editingMeasurement,
                     photoAddPresentationBusy: $profilePhotoAddBusy,
                     albumPresentationBusy: $albumPresentationBusy,
-                    onAlbumDismiss: resumeWidgetRouteAfterSheet,
+                    onAlbumDismiss: didDismissSheet,
                     showsHealth: !healthTabVisible
                 )
                 .navigationDestination(for: HealthProfileDestination.self) { _ in
@@ -171,7 +177,7 @@ struct ContentView: View {
                 .tag(4)
             }
         }
-        .sheet(item: $todayHealthEditor, onDismiss: resumeWidgetRouteAfterSheet, content: todayHealthSheet)
+        .sheet(item: $todayHealthEditor, onDismiss: didDismissSheet, content: todayHealthSheet)
         .environment(\.healthDraftPresented, $healthDraftPresented)
         .environment(\.healthVisitMeasurement, $editingMeasurement)
         .tint(AppDesign.Palette.accent)
@@ -180,7 +186,7 @@ struct ContentView: View {
                 familyConnectionStatus
             }
         }
-        .sheet(item: $editing, onDismiss: resumeWidgetRouteAfterSheet) { presentation in
+        .sheet(item: $editing, onDismiss: didDismissSheet) { presentation in
             let event = presentation.event
             if presentation.mode == .pendingDiaper {
                 let pending = store.isPendingPartnerEvent(event.id) ? store.selectedEvent(id: event.id) : nil
@@ -220,20 +226,41 @@ struct ContentView: View {
                     .id(event.id)
             }
         }
-        .sheet(item: $editingMeasurement, onDismiss: resumeWidgetRouteAfterSheet) { presentation in
+        .sheet(item: $editingMeasurement, onDismiss: didDismissSheet) { presentation in
             MeasurementEditor(store: store, measurement: presentation.measurement, isNew: presentation.isNew)
         }
         .sheet(isPresented: $showSettings, onDismiss: {
             inviteOnOpen = false
-            resumeWidgetRouteAfterSheet()
+            didDismissSheet()
         }) {
             SettingsView(store: store, inviteOnOpen: inviteOnOpen)
         }
-        .sheet(isPresented: $showPhotos, onDismiss: resumeWidgetRouteAfterSheet) {
+        .sheet(isPresented: $showPhotos, onDismiss: didDismissSheet) {
             NavigationStack {
                 PhotoGalleryView(store: store, isPresentedModally: true, isPresenting: .constant(false))
             }
             .presentationSizing(.page)
+        }
+        .fullScreenCover(isPresented: $showsShortcutPaywall, onDismiss: {
+            pro.showsShortcutPaywall = false
+            openPendingWidgetRoute()
+            openPendingHealthLink()
+        }) {
+            NavigationStack { MalyshProPaywall(pro: pro, isPresentedModally: true) }
+        }
+        .onChange(of: pro.showsShortcutPaywall, initial: true) {
+            presentShortcutPaywallIfNeeded()
+        }
+        .onChange(of: pro.access.allowsAutomation) { _, allowsAutomation in
+            if allowsAutomation {
+                pro.showsShortcutPaywall = false
+                showsShortcutPaywall = false
+            }
+        }
+        .onChange(of: hasCareDialog) { _, isPresented in
+            if !isPresented {
+                presentShortcutPaywallIfNeeded()
+            }
         }
         .task(id: savedConfirmationTimeoutID) {
             guard savedConfirmationTimeoutID != nil else { return }
@@ -295,6 +322,9 @@ struct ContentView: View {
         .onChange(of: healthDraftPresented) {
             updateHealthTab()
             openPendingHealthLink()
+            if !healthDraftPresented {
+                presentShortcutPaywallIfNeeded()
+            }
         }
         .onChange(of: store.health.epoch) { todayHealthEditor = nil }
         .onChange(of: widgetRouteInbox.pendingHealth, initial: true) { openPendingHealthLink() }
@@ -715,7 +745,7 @@ struct ContentView: View {
             PhotoAddButton(
                 store: store,
                 isPresenting: $photoPresentationBusy,
-                onDismiss: resumeWidgetRouteAfterSheet,
+                onDismiss: didDismissSheet,
                 handlesServiceErrors: true
             )
         }
@@ -759,9 +789,7 @@ struct ContentView: View {
     }
 
     private var currentCareSummary: some View {
-        let completedFeeds = store.events.filter { event in
-            event.kind == .bottle || (event.kind == .breast && event.end != nil)
-        }
+        let includesBreastfeeding = store.feedingReminders.includesBreastfeeding
         let wakeTimes = store.events.filter { $0.kind == .sleep }.compactMap(\.end)
         let active = store.active
         let sleep = active.filter { $0.kind == .sleep }
@@ -769,11 +797,8 @@ struct ContentView: View {
 
         return TimelineView(.everyMinute) { _ in
             let now = Date()
-            let latestFeed = completedFeeds.lazy.filter { $0.feedingReferenceDate <= now }.max {
-                let lhs = $0.feedingReferenceDate
-                let rhs = $1.feedingReferenceDate
-                return lhs == rhs ? $0.id.uuidString < $1.id.uuidString : lhs < rhs
-            }
+            let latestFeed = CareEvent.latestFeedingAnchor(in: store.events, at: now,
+                                                           includesBreastfeeding: includesBreastfeeding)
             let lastFeed = latestFeed?.feedingReferenceDate
             let wakeTime = wakeTimes.lazy.filter { $0 <= now }.max()
             let dueAt = breast.isEmpty
@@ -851,8 +876,13 @@ struct ContentView: View {
                     }
 
                     if !hasSleep, !hasFeeding {
-                        Label("Пока нет записей о сне и кормлении", systemImage: "heart.fill")
-                            .font(.headline)
+                        Label(
+                            includesBreastfeeding
+                                ? "Пока нет записей о сне и кормлении"
+                                : "Пока нет записей о сне и кормлении из бутылочки",
+                            systemImage: "heart.fill"
+                        )
+                        .font(.headline)
                     }
                 }
                 .background {
@@ -1191,7 +1221,7 @@ struct ContentView: View {
         guard store.ready, !healthDraftPresented, todayHealthEditor == nil, editing == nil, editingMeasurement == nil,
               !showSettings, !showPhotos, !photoPresentationBusy, !profilePhotoAddBusy,
               !albumPresentationBusy, !showFeed, !showReminderFeed, !showDiaper,
-              !showWidgetSleep, !widgetRouteAwaitsSheetDismissal else { return false }
+              !showWidgetSleep, !widgetRouteAwaitsSheetDismissal, !showsShortcutPaywall else { return false }
         guard let link = widgetRouteInbox.pendingHealth, link.babyID == store.baby?.id else { return true }
         guard !store.healthAccessPending else { return false }
         guard store.health.babyID == link.babyID, link.route != nil else { return true }
@@ -1224,7 +1254,7 @@ struct ContentView: View {
     }
 
     private func openPendingWidgetRoute() {
-        guard store.ready, todayHealthEditor == nil, !widgetRouteAwaitsSheetDismissal,
+        guard store.ready, todayHealthEditor == nil, !widgetRouteAwaitsSheetDismissal, !showsShortcutPaywall,
               let route = pendingWidgetRoute else { return }
         guard route.destination == .activity || route.babyID == nil || route.babyID == store.baby?.id else {
             pendingWidgetRoute = nil
@@ -1369,9 +1399,23 @@ struct ContentView: View {
         }
     }
 
-    private func resumeWidgetRouteAfterSheet() {
+    private func didDismissSheet() {
         widgetRouteAwaitsSheetDismissal = false
         openPendingWidgetRoute()
+        presentShortcutPaywallIfNeeded()
+    }
+
+    private func presentShortcutPaywallIfNeeded() {
+        guard pro.showsShortcutPaywall else { return }
+        if pro.access.allowsAutomation {
+            pro.showsShortcutPaywall = false
+            return
+        }
+        guard !hasCareDialog, editing == nil, editingMeasurement == nil, !showSettings, !showPhotos,
+              !photoPresentationBusy, !profilePhotoAddBusy, !albumPresentationBusy,
+              !healthDraftPresented, todayHealthEditor == nil else { return }
+
+        showsShortcutPaywall = true
     }
 
     private func addManual(_ kind: EventKind, bottleType: BottleType = .formula, diaperType: DiaperType = .wet) {

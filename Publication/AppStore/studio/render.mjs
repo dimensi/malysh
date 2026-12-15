@@ -166,7 +166,7 @@ async function renderOne(
       const copy = document.querySelector(".copy");
       const copyRect = copy?.getBoundingClientRect();
       const deviceRects = [
-        ...document.querySelectorAll(".device,.report-page"),
+        ...document.querySelectorAll(".device,.report-page,.widget-preview"),
       ].map((element) => element.getBoundingClientRect());
       return {
         font: document.fonts.check("700 40px Manrope", "Малыш"),
@@ -183,8 +183,14 @@ async function renderOne(
                 copyRect.top < rect.bottom - 1,
             ),
         ),
+        overlappingDevices: deviceRects.some((rect, index) =>
+          deviceRects.slice(index + 1).some((other) =>
+            rect.left < other.right && rect.right > other.left &&
+            rect.top < other.bottom && rect.bottom > other.top
+          ),
+        ),
         clippedDevices: [
-          ...document.querySelectorAll(".device,.report-page,.device-label"),
+          ...document.querySelectorAll(".device,.report-page,.widget-preview,.device-label"),
         ].filter((element) => {
           const rect = element.getBoundingClientRect();
           return (
@@ -201,6 +207,7 @@ async function renderOne(
       !audit.font ||
       audit.overflowing ||
       audit.clippedDevices ||
+      audit.overlappingDevices ||
       errors.length
     )
       throw new Error(
@@ -282,10 +289,11 @@ async function renderOne(
               source: frames[key].source,
               model: frames[key].model,
               frameSHA256: frames[key].frameSHA256,
-              originalSHA256:
-                mockupSources.devices?.[key]?.sha256 || frames[key].sha256,
-              originalURL: mockupSources.devices?.[key]?.url,
-              license: mockupSources.license,
+              originalSHA256: frames[key].official
+                ? frames[key].frameSHA256
+                : mockupSources.devices?.[key]?.sha256 || frames[key].sha256,
+              originalURL: frames[key].originalURL || mockupSources.devices?.[key]?.url,
+              license: frames[key].license || mockupSources.license,
               screen: frames[key].screen,
               screenshotFit: "contain",
             })),

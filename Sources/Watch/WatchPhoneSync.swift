@@ -72,7 +72,8 @@ final class WatchPhoneSync {
             }
             let events = freshEvents ?? store.projectedEvents(babyID: baby.id)
             var diary = WatchDiary(id: baby.id, name: baby.name, canWrite: canWrite, events: events,
-                                   supportsStoolDetails: true, birthDay: baby.watchBirthDay)
+                                   supportsStoolDetails: true, birthDay: baby.watchBirthDay,
+                                   includesBreastfeeding: store.feedingReminders.includesBreastfeeding)
             let completedFeed = diary.latestCompletedFeeding(at: now)
             if store.feedingReminders.showsInterval {
                 diary.feedingInterval = .init(
@@ -124,7 +125,8 @@ final class WatchPhoneSync {
         }
         if let lastSnapshot, !refresh, lastSnapshot.staleAt > .now,
            lastSnapshot.diaries == diaries, lastSnapshot.selectedID == selectedID,
-           lastSnapshot.resolvingDiaryIDs == resolvingDiaryIDs
+           lastSnapshot.resolvingDiaryIDs == resolvingDiaryIDs,
+           lastSnapshot.lastBottleVolume == store.lastBottleVolume
         {
             return lastSnapshot
         }
@@ -144,7 +146,8 @@ final class WatchPhoneSync {
             generatedAt: now,
             selectedID: selectedID,
             diaries: diaries,
-            resolvingDiaryIDs: resolvingDiaryIDs
+            resolvingDiaryIDs: resolvingDiaryIDs,
+            lastBottleVolume: store.lastBottleVolume
         )
         try write(stream, to: streamURL)
         lastSnapshot = snapshot
@@ -290,7 +293,7 @@ final class WatchPhoneSync {
         return sharedAccess(record.objectID, persistence)
     }
 
-    private static func checkSharedAccess(_ objectID: NSManagedObjectID, persistence: Persistence) -> DiaryAccess {
+    static func checkSharedAccess(_ objectID: NSManagedObjectID, persistence: Persistence) -> DiaryAccess {
         // The cached shared SQLite can also be open without CloudKit mirroring.
         guard persistence.cloudEnabled else {
             return persistence.cloudStartupError == nil ? .unavailable : .resolving

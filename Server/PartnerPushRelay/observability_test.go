@@ -60,7 +60,7 @@ func (d *recordedDelivery) find(stage, deliveryID string) deliveryRow {
 }
 
 func TestDeliveryObservationPrivacyAndFailOpen(t *testing.T) {
-	f := newFixture(t, true)
+	f := newFixture(t, false)
 	post(t, f.server, "/v1/acks", struct{}{}, 2, http.StatusNotFound)
 	data, err := json.Marshal(f.guest)
 	if err != nil {
@@ -182,7 +182,7 @@ func TestDeliveryObservationPrivacyAndFailOpen(t *testing.T) {
 }
 
 func TestUnverifiedDeliveryBudgetSurvivesFreshRelay(t *testing.T) {
-	f := newFixture(t, false)
+	f := newFixture(t, true)
 	log := &recordedDelivery{}
 	event := f.event("sleep", "created", createID, 0)
 	request := func() {
@@ -237,7 +237,7 @@ func TestDeliveryBulkUpsertRetryBudget(t *testing.T) {
 }
 
 func TestAckAuthorizationAndRetry(t *testing.T) {
-	f := newFixture(t, false)
+	f := newFixture(t, true)
 	log := &recordedDelivery{}
 	f.server.deliveryLog = log
 	// No CloudKit and no stored APNs attempt: the observation can arrive first.

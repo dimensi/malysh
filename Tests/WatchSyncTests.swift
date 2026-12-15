@@ -284,7 +284,14 @@ final class WatchSyncTests: XCTestCase {
     func testPhoneRejectsLateTimerEditsAndValidatesBottleVolume() async throws {
         let directory = try temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
-        let store = AppStore(persistence: Persistence(directory: directory))
+        let suite = "feeding-reminder-watch-tests." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let reminders = FeedingReminderService(defaults: defaults, scheduler: IsolatedFeedingReminderScheduler(
+            authorization: .unavailable, liveActivitiesEnabled: false
+        ))
+        let store = AppStore(persistence: Persistence(directory: directory), feedingReminders: reminders,
+                             lastBottleVolumeDefaults: defaults)
         defer { closeStores(store.persistence) }
         await store.load(checkCloudAccount: false)
         try store.createFirstDiary(name: "Малыш", birthDate: nil)
@@ -340,9 +347,20 @@ final class WatchSyncTests: XCTestCase {
         XCTAssertEqual(snapshot.diaries.first?.nextFeedingAt, finish.date.addingTimeInterval(180 * 60))
         XCTAssertEqual(snapshot.diaries.first?.statistics(at: snapshot.generatedAt),
                        DailyStatistics(events: store.events, day: snapshot.generatedAt, now: snapshot.generatedAt))
+        // AW: before the first new bottle nothing is remembered on the phone or in its snapshot.
+        XCTAssertNil(store.lastBottleVolumeML)
+        XCTAssertNil(snapshot.lastBottleVolume)
         let wire = try XCTUnwrap(String(bytes: JSONEncoder().encode(snapshot), encoding: .utf8))
         XCTAssertFalse(wire.contains("Private"))
         XCTAssertFalse(wire.contains("\"stoolDetails\""))
+
+        // AW: the compact snapshot keeps nursing for history/totals but has no interval anchor without a bottle.
+        store.feedingReminders.setIncludesBreastfeeding(false)
+        let withoutBottle = try XCTUnwrap(sync.snapshot().diaries.first)
+        XCTAssertFalse(withoutBottle.includesBreastfeeding)
+        XCTAssertEqual(withoutBottle.latestFeeding?.id, breast.id)
+        XCTAssertNil(withoutBottle.latestCompletedFeeding)
+        XCTAssertNil(withoutBottle.nextFeedingAt)
 
         var local = WatchLocalState()
         local.receive(snapshot)
@@ -364,6 +382,64 @@ final class WatchSyncTests: XCTestCase {
         let saved = try XCTUnwrap(store.events.first { $0.id == bottle.id })
         XCTAssertEqual(saved.bottleType, .expressed)
         XCTAssertEqual(saved.volumeML, 80)
+
+        // AW: a new bottle is remembered by the phone and returned in the receipt; editing
+        // the saved bottle keeps the remembered volume, which survives reopening the store.
+        XCTAssertEqual(store.lastBottleVolumeML, 80)
+        XCTAssertEqual(accepted.snapshot.lastBottleVolume?.volumeML, 80)
+        var edited = saved
+        edited.volumeML = 30
+        try store.save(edited)
+        XCTAssertEqual(store.lastBottleVolumeML, 80)
+        let reopenedDirectory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: reopenedDirectory) }
+        let reopened = AppStore(persistence: Persistence(directory: reopenedDirectory),
+                                feedingReminders: reminders, lastBottleVolumeDefaults: defaults)
+        defer { closeStores(reopened.persistence) }
+        XCTAssertEqual(reopened.lastBottleVolumeML, 80)
+
+        let bottleOnlySnapshot = try JSONDecoder().decode(
+            WatchSnapshot.self,
+            from: JSONEncoder().encode(accepted.snapshot)
+        )
+        var bottleOnly = WatchLocalState()
+        bottleOnly.receive(bottleOnlySnapshot)
+        let due = bottle.date.addingTimeInterval(180 * 60)
+        XCTAssertEqual(bottleOnly.selectedDiary?.nextFeedingAt, due)
+        let offlineBreast = WatchOperation(babyID: baby.id, action: .startBreast(.left))
+        try bottleOnly.enqueue(offlineBreast)
+        let offlineTimer = try XCTUnwrap(bottleOnly.selectedDiary?.active(.breast))
+        XCTAssertEqual(bottleOnly.selectedDiary?.nextFeedingAt, due)
+        let offlineFinish = WatchOperation(babyID: baby.id, eventID: offlineBreast.id,
+                                           action: .finish(expected: WatchTimerVersion(offlineTimer)))
+        try bottleOnly.enqueue(offlineFinish)
+        XCTAssertEqual(bottleOnly.selectedDiary?.latestFeeding?.id, offlineBreast.id)
+        XCTAssertEqual(bottleOnly.selectedDiary?.latestCompletedFeeding?.id, bottle.id)
+        XCTAssertEqual(bottleOnly.selectedDiary?.nextFeedingAt, due)
+
+        // AW: the snapshot carries the remembered volume to the Watch, and the fresher choice
+        // wins: an offline Watch save survives older phone snapshots and adopts a newer one.
+        XCTAssertEqual(bottleOnly.lastBottleVolume?.volumeML, 80)
+        var offlineChoice = WatchLocalState()
+        offlineChoice.rememberBottleVolume(.init(volumeML: 150, updatedAt: Date().addingTimeInterval(600)))
+        offlineChoice.receive(snapshot)
+        offlineChoice.receive(bottleOnlySnapshot)
+        XCTAssertEqual(offlineChoice.lastBottleVolume?.volumeML, 150)
+        let newerPhone = WatchSnapshot(
+            streamID: bottleOnlySnapshot.streamID, revision: bottleOnlySnapshot.revision + 1, generatedAt: Date(),
+            selectedID: bottleOnlySnapshot.selectedID, diaries: bottleOnlySnapshot.diaries,
+            resolvingDiaryIDs: bottleOnlySnapshot.resolvingDiaryIDs,
+            lastBottleVolume: .init(volumeML: 110, updatedAt: Date().addingTimeInterval(1200))
+        )
+        offlineChoice.receive(newerPhone)
+        XCTAssertEqual(offlineChoice.lastBottleVolume?.volumeML, 110)
+
+        // Older state files decode without the volume; a rewritten file keeps it.
+        let stateURL = directory.appending(path: "WatchDiary.json")
+        try Data(#"{"retiredStreams":[],"pending":[]}"#.utf8).write(to: stateURL)
+        XCTAssertNil(try WatchLocalState.read(from: stateURL).lastBottleVolume)
+        try offlineChoice.write(to: stateURL)
+        XCTAssertEqual(try WatchLocalState.read(from: stateURL).lastBottleVolume?.volumeML, 110)
     }
 
     // PR: a partner timer known only from a card or alert marker rejects the same-kind start.
@@ -580,6 +656,12 @@ final class WatchSyncTests: XCTestCase {
 
         let shared = try await insertCachedSharedDiary(in: store)
         XCTAssertTrue(store.visibleBabies.contains { $0.id == shared.id })
+
+        // SI: UI selection does not authorize shortcuts to use a cached shared diary with iCloud off.
+        try store.selectAndReload(shared.id)
+        XCTAssertFalse(store.canUseCareShortcuts(for: shared.id, generation: persistence.generation, writing: true))
+        XCTAssertFalse(store.canUseCareShortcuts(for: shared.id, generation: persistence.generation, writing: false))
+        try store.selectAndReload(privateID)
 
         let sync = WatchPhoneSync(store: store, directory: directory.appending(path: "receipts"))
         let pendingShared = WatchOperation(babyID: shared.id, action: .diaper(.mixed))

@@ -9,6 +9,12 @@ for test in json.loads((attachments / "manifest.json").read_text()):
         match = re.match(r"^(\d+[a-z]?-[a-z-]+)(?=[_.]|$)", item["suggestedHumanReadableName"])
         if match and item["exportedFileName"].lower().endswith(".png"):
             target = output / (match[1] + ".png")
+            if target.name == "19-pro-paywall.png":
+                target = capture.parent / ".cache" / "private" / target.name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(attachments / item["exportedFileName"], target)
+                print(target)
+                continue
             temporary = target.with_suffix(".capturing")
             shutil.copyfile(attachments / item["exportedFileName"], temporary)
             temporary.replace(target)

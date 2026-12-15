@@ -108,6 +108,12 @@
             try event(.breast, at: now.addingTimeInterval(-55 * 60), minutes: 15, author: lena, side: .right, recent: true)
             try event(.diaper, at: now.addingTimeInterval(-18 * 60), author: misha, recent: true)
 
+            if ProcessInfo.processInfo.arguments.contains("--storefront-partner-timer") {
+                let timer = CareEvent(babyID: baby.id, kind: .sleep, start: now.addingTimeInterval(-43 * 60),
+                                      createdAt: now.addingTimeInterval(-43 * 60), createdBy: misha)
+                try persistence.saveEvent(timer)
+            }
+
             if reminderCapture {
                 try event(.bottle, at: reminderBottle, author: misha, volume: 120, recent: true)
             }
