@@ -103,6 +103,17 @@ final class DiaryExportIntentTests: XCTestCase {
         XCTAssertEqual(recorded.first?.httpStatus, 204)
         XCTAssertEqual(recorded.first?.range, try DiaryExportPeriod.today.resolve(now: cutoff, calendar: .current))
         XCTAssertNil(recorded.first?.failure)
+
+        try await shortcut.send(profileID: chosenProfile.id, period: .last3Hours)
+        let readsAfterRepeat = await state.reads
+        XCTAssertEqual(readsAfterRepeat, [chosen, chosen])
+        let repeatedHistory = try await service.history(for: chosen)
+        let repeated = try XCTUnwrap(repeatedHistory.first)
+        XCTAssertEqual(repeated.source, .shortcut)
+        XCTAssertEqual(repeated.httpStatus, 204)
+        XCTAssertEqual(repeated.range, try DiaryExportPeriod.last3Hours.resolve(now: cutoff, calendar: .current))
+        XCTAssertNil(repeated.failure)
+
         let shownHistory = try await service.history(for: shown)
         XCTAssertEqual(shownHistory.map(\.source), [.shortcut, .test])
         let rejected = try XCTUnwrap(shownHistory.first)

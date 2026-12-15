@@ -19,7 +19,6 @@ struct DiaryAutoExportView: View {
     @State private var replacesHeaders = false
     @State private var headers: [Header] = []
     @State private var period: DiaryExportPeriod = .yesterday
-    @State private var minimumIntervalHours = 0
     @State private var job: Job?
     @State private var confirmation: DiaryAutoExportProfile?
     @State private var deletion: DiaryAutoExportProfile?
@@ -43,7 +42,7 @@ struct DiaryAutoExportView: View {
     }
 
     private enum Action {
-        case save(String, DiaryAutoExportTokenChange, DiaryExportPeriod, DiaryHTTPMethod, [String: String]?, Int)
+        case save(String, DiaryAutoExportTokenChange, DiaryExportPeriod, DiaryHTTPMethod, [String: String]?)
         case test(UUID)
         case enable(Bool, UUID)
         case remove(UUID)
@@ -163,7 +162,7 @@ struct DiaryAutoExportView: View {
         guard let profile else { return false }
 
         return isSavedAddress && profile.period == period && profile.method == method
-            && profile.minimumIntervalHours == minimumIntervalHours && !replacesHeaders && headers.isEmpty
+            && !replacesHeaders && headers.isEmpty
     }
 
     private var headerNames: [String] {
@@ -220,6 +219,8 @@ struct DiaryAutoExportView: View {
                 }
             }
             automation(load)
+            Button("Как настроить отправку в «Командах»") { showsGuide = true }
+                .accessibilityIdentifier("diary.auto.guide")
         }
         .navigationTitle("Расширенный экспорт")
         .navigationBarTitleDisplayMode(.inline)
@@ -257,7 +258,6 @@ struct DiaryAutoExportView: View {
                 lockedRow("Сервер", id: "diary.auto.locked.server")
                 lockedRow("Период и отправка", id: "diary.auto.locked.delivery")
             }
-            schedule(nil, locked: true)
             Section {
                 lockedRow("Журнал отправок", id: "diary.auto.locked.log")
             }
@@ -270,11 +270,8 @@ struct DiaryAutoExportView: View {
                         .disabled(job != nil)
                 }
             }
-            schedule(nil)
             localControlsOrRemovalStatus
-        } else if loadedRevision != load.revision || load.isBackground {
-            schedule(nil)
-        } else {
+        } else if loadedRevision == load.revision, !load.isBackground {
             automationSettings
         }
     }
@@ -283,7 +280,6 @@ struct DiaryAutoExportView: View {
     private var automationSettings: some View {
         receiver
         headerEditor
-        schedule(profile, editable: true)
         receiverActions
         if let profile {
             if profile.isEnabled {
@@ -380,40 +376,6 @@ struct DiaryAutoExportView: View {
                     """)
                 }
             actionStatus(.consent, progress: "Подтверждаем…")
-        }
-    }
-
-    private func schedule(
-        _ profile: DiaryAutoExportProfile?, locked: Bool = false, editable: Bool = false
-    ) -> some View {
-        Section {
-            if locked {
-                lockedRow("Настроить расписание", id: "diary.auto.locked.schedule")
-            }
-            if editable {
-                Picker("Отправлять", selection: $minimumIntervalHours) {
-                    ForEach(DiaryAutoExportProfile.supportedMinimumIntervalHours, id: \.self) { hours in
-                        if hours == 0 {
-                            Text("При каждом запуске").tag(hours)
-                        } else {
-                            Text("Не чаще раза в \(hours) ч").tag(hours)
-                        }
-                    }
-                }
-                .pickerStyle(.menu)
-                .disabled(job != nil)
-            }
-            if let profile {
-                Text("Код профиля: \(String(profile.id.uuidString.prefix(8)))")
-            }
-            Button("Как настроить") { showsGuide = true }
-                .accessibilityIdentifier("diary.auto.guide")
-        } header: {
-            Text("Расписание")
-        } footer: {
-            Text(
-                "Время запуска задают «Команды». Интервал только ограничивает отправку при их запуске и сам её не запускает."
-            )
         }
     }
 
@@ -517,7 +479,7 @@ struct DiaryAutoExportView: View {
     }
 
     private var receiver: some View {
-        Section("Автоэкспорт") {
+        Section {
             Picker("Метод HTTP", selection: $method) {
                 ForEach(DiaryHTTPMethod.allCases, id: \.self) { value in
                     Text(value.rawValue.uppercased()).tag(value)
@@ -550,6 +512,12 @@ struct DiaryAutoExportView: View {
                     .font(AppDesign.Typography.detail)
                     .foregroundStyle(.secondary)
             }
+        } header: {
+            Text("Автоэкспорт")
+        } footer: {
+            if let profile {
+                Text("Код профиля: \(String(profile.id.uuidString.prefix(8)))")
+            }
         }
     }
 
@@ -560,7 +528,7 @@ struct DiaryAutoExportView: View {
                 let replacement = replacesHeaders ? Dictionary(
                     uniqueKeysWithValues: zip(headerNames, headers.map(\.value))
                 ) : nil
-                begin(.save(address, change, period, method, replacement, minimumIntervalHours))
+                begin(.save(address, change, period, method, replacement))
             }
             .disabled(!canEdit || draftMatches || address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             .disabled(hasDuplicateHeaders || hasIncompleteHeaders)
@@ -627,8 +595,6 @@ struct DiaryAutoExportView: View {
                 }
                 if hasDuplicateHeaders {
                     Text("Имена заголовков не должны повторяться.").foregroundStyle(.secondary)
-                } else if hasIncompleteHeaders {
-                    Text("Введите имя и полное значение каждого заголовка.").foregroundStyle(.secondary)
                 }
                 Menu("Добавить заголовок") {
                     Button("Bearer") { addHeader(name: "Authorization", prefix: "Bearer") }
@@ -831,10 +797,9 @@ struct DiaryAutoExportView: View {
 
     private func run(_ job: Job, for current: DiaryAutoExportBinding) async throws {
         switch job.action {
-        case let .save(address, token, period, method, headers, minimumIntervalHours):
+        case let .save(address, token, period, method, headers):
             let saved = try await service.save(
-                for: current, url: address, token: token, period: period, method: method, headers: headers,
-                minimumIntervalHours: minimumIntervalHours
+                for: current, url: address, token: token, period: period, method: method, headers: headers
             )
             try check(job)
             hasLocalProfile = true
@@ -895,7 +860,6 @@ struct DiaryAutoExportView: View {
             resetSecrets()
             period = saved?.period ?? .yesterday
             method = saved?.method ?? .post
-            minimumIntervalHours = saved?.minimumIntervalHours ?? 0
         }
     }
 

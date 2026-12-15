@@ -20,10 +20,6 @@ final class DiaryAutoExportRuntime {
             validateAccess: { binding, authorize in
                 try await Self.shared.validate(binding, authorize: authorize)
             },
-            prepareShortcut: {
-                // A background command may run without a scene to refresh the session.
-                await MalyshPro.shared.refreshAccess()
-            },
             read: { binding, range, asOf in
                 try await Self.shared.read(binding, range: range, asOf: asOf)
             }

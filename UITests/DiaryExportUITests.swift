@@ -39,10 +39,7 @@ final class DiaryExportUITests: XCTestCase {
             app.swipeUp()
         }
         save.tap()
-        let filesSave = app.buttons.matching(NSPredicate(
-            format: "identifier == %@ OR label IN %@",
-            "DOCPicker.actionButton", ["Save", "Сохранить"]
-        )).firstMatch
+        let filesSave = app.buttons["DOCPicker.actionButton"].firstMatch
         if !filesSave.waitUntilEnabled(timeout: 10) {
             let localStorage = app.descendants(matching: .any).matching(NSPredicate(
                 format: "label IN %@", ["On My iPhone", "На iPhone", "На моём iPhone"]

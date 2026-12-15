@@ -20,8 +20,6 @@ struct DiaryAutoExportBinding: Codable, Hashable, Sendable {
 }
 
 struct DiaryAutoExportProfile: Equatable, Sendable {
-    static let supportedMinimumIntervalHours = [0, 1, 2, 3, 4, 5, 6, 8, 10, 12, 24]
-
     let id: UUID
     let revision: UUID
     let url: URL
@@ -31,7 +29,6 @@ struct DiaryAutoExportProfile: Equatable, Sendable {
     let isEnabled: Bool
     let hasToken: Bool
     let hasSuccessfulTest: Bool
-    let minimumIntervalHours: Int
 }
 
 enum DiaryAutoExportTokenChange: Sendable {
@@ -59,7 +56,6 @@ enum DiaryAutoExportError: String, Error, Codable, LocalizedError, Sendable, Equ
     case notEntitled, diaryUnavailable, protectedDataUnavailable, cancelled
     case invalidURL, invalidToken, invalidHeaders, invalidPeriod, profileChanged, notEnabled, testRequired,
          alreadySending
-    case invalidMinimumInterval, shortcutTooSoon
     case retryUnavailable, storageUnavailable, network, offline, tls, timedOut, redirect, http
     case badRequest, unauthorized, receiverNotFound, payloadTooLarge, rateLimited, serverError
 
@@ -77,8 +73,6 @@ enum DiaryAutoExportError: String, Error, Codable, LocalizedError, Sendable, Equ
         case .notEnabled: "Подтвердите отправку данных дневника получателю."
         case .testRequired: "Сначала успешно проверьте подключение к получателю."
         case .alreadySending: "Выгрузка для этого дневника уже выполняется."
-        case .invalidMinimumInterval: "Выберите доступный интервал запуска из «Команд»."
-        case .shortcutTooSoon: "Отправка пропущена: ещё не прошёл минимальный интервал после предыдущей отправки из «Команд»."
         case .retryUnavailable: "Эту выгрузку нельзя повторить."
         case .storageUnavailable: "Не удалось получить доступ к настройкам выгрузки."
         case .network: "Не удалось связаться с получателем."
@@ -106,8 +100,6 @@ struct DiaryAutoExportConfiguration: Codable {
     let token: String?
     let method: DiaryHTTPMethod
     let headers: [String: String]
-    let minimumIntervalHours: Int
-    var lastSuccessfulShortcutAt: Date?
     var isEnabled: Bool
     var hasSuccessfulTest: Bool
     var history: [DiaryAutoExportAttempt]
@@ -116,8 +108,7 @@ struct DiaryAutoExportConfiguration: Codable {
         DiaryAutoExportProfile(
             id: id, revision: revision, url: url, period: period, method: method,
             headerNames: headers.keys.sorted(), isEnabled: isEnabled,
-            hasToken: token != nil, hasSuccessfulTest: hasSuccessfulTest,
-            minimumIntervalHours: minimumIntervalHours
+            hasToken: token != nil, hasSuccessfulTest: hasSuccessfulTest
         )
     }
 }
@@ -133,8 +124,6 @@ extension DiaryAutoExportConfiguration {
         token = try values.decodeIfPresent(String.self, forKey: .token)
         method = try values.decodeIfPresent(DiaryHTTPMethod.self, forKey: .method) ?? .post
         headers = try values.decodeIfPresent([String: String].self, forKey: .headers) ?? [:]
-        minimumIntervalHours = try values.decodeIfPresent(Int.self, forKey: .minimumIntervalHours) ?? 0
-        lastSuccessfulShortcutAt = try values.decodeIfPresent(Date.self, forKey: .lastSuccessfulShortcutAt)
         isEnabled = try values.decode(Bool.self, forKey: .isEnabled)
         hasSuccessfulTest = try values.decode(Bool.self, forKey: .hasSuccessfulTest)
         history = try values.decode([DiaryAutoExportAttempt].self, forKey: .history)

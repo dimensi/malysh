@@ -9,7 +9,6 @@ final class DiaryAutoExportTests: XCTestCase {
         let receiver = try DiaryAutoExportStub.Receiver()
         let fixture = makeFixture()
         let clock = Mutex(Date(timeIntervalSince1970: 1_800_000_000))
-        let exportDelay = Mutex<TimeInterval>(0)
         let volume = Mutex(120)
         let exports = Mutex<[Data]>([])
         let exporter = fixture.exporter(now: { clock.withLock { $0 } }, read: { binding, range, cutoff in
@@ -22,7 +21,6 @@ final class DiaryAutoExportTests: XCTestCase {
             let event = try XCTUnwrap(CompactDiaryBody.Event(bottle, range: range, asOf: cutoff))
             let payload = try CompactDiaryBody(range: range, asOf: cutoff, events: [event], measurements: []).encoded()
             exports.withLock { $0.append(payload.data) }
-            clock.withLock { $0 = $0.addingTimeInterval(exportDelay.withLock { $0 }) }
 
             return payload
         })
@@ -36,7 +34,6 @@ final class DiaryAutoExportTests: XCTestCase {
         )
         XCTAssertEqual(profile.method, .put)
         XCTAssertEqual(profile.headerNames, ["X-Receiver-Key"])
-        XCTAssertEqual(profile.minimumIntervalHours, 0)
         await expect(.testRequired) { _ = try await exporter.setEnabled(
             true,
             for: fixture.binding,
@@ -100,72 +97,12 @@ final class DiaryAutoExportTests: XCTestCase {
             XCTAssertFalse(journalText.contains(forbidden))
         }
 
-        let limited = try await exporter.save(
-            for: fixture.binding, url: receiver.url.absoluteString, token: .keep, period: .today, method: .put,
-            minimumIntervalHours: 1
-        )
-        XCTAssertEqual(limited.minimumIntervalHours, 1)
-        XCTAssertNotEqual(limited.revision, enabled.revision)
-        await expect(.notEnabled) {
-            _ = try await exporter.send(for: fixture.binding, profileID: limited.id, source: .shortcut)
-        }
-        _ = try await exporter.testConnection(for: fixture.binding, revision: limited.revision)
-        let enabledLimit = try await exporter.setEnabled(true, for: fixture.binding, revision: limited.revision)
-
-        receiver.reply(.status(503))
-        let failedShortcut = try await exporter.send(
-            for: fixture.binding, profileID: enabledLimit.id, source: .shortcut
-        )
-        XCTAssertEqual(failedShortcut.failure, .serverError)
-        receiver.reply(.status(202))
-        exportDelay.withLock { $0 = 1 }
-        let sentShortcut = try await exporter.send(for: fixture.binding, profileID: enabledLimit.id, source: .shortcut)
-        XCTAssertNil(sentShortcut.failure)
-        exportDelay.withLock { $0 = 0 }
-        clock.withLock { $0 = sentShortcut.attemptedAt.addingTimeInterval(3599) }
-        for _ in 0 ..< 20 {
-            let manual = try await exporter.send(for: fixture.binding, profileID: enabledLimit.id, source: .manual)
-            XCTAssertNil(manual.failure)
-        }
-        let evictedJournal = try await exporter.history(for: fixture.binding)
-        XCTAssertFalse(evictedJournal.contains { $0.id == sentShortcut.id })
-
-        let requestCount = receiver.requests.count
-        let unexpectedWork = Mutex(false)
-        let reopened = DiaryAutoExport(
-            authorize: {
-                unexpectedWork.withLock { $0 = true }
-                return false
-            },
-            validateAccess: { _, _ in unexpectedWork.withLock { $0 = true } },
-            prepareShortcut: { unexpectedWork.withLock { $0 = true } },
-            read: { _, _, _ in
-                unexpectedWork.withLock { $0 = true }
-                throw DiaryAutoExportError.diaryUnavailable
-            },
-            keychainService: fixture.service,
-            protocolClasses: [DiaryAutoExportStub.self],
-            now: { clock.withLock { $0 } }
-        )
-        await expect(.shortcutTooSoon) {
-            _ = try await reopened.send(for: fixture.binding, profileID: enabledLimit.id, source: .shortcut)
-        }
-        let unchangedJournal = try await reopened.history(for: fixture.binding)
-        XCTAssertEqual(unchangedJournal.map(\.id), evictedJournal.map(\.id))
-        XCTAssertEqual(receiver.requests.count, requestCount)
-        XCTAssertFalse(unexpectedWork.withLock { $0 })
-        clock.withLock { $0 = $0.addingTimeInterval(1) }
-        let nextShortcut = try await exporter.send(for: fixture.binding, profileID: enabledLimit.id, source: .shortcut)
-        XCTAssertNil(nextShortcut.failure)
-        XCTAssertEqual(nextShortcut.attemptedAt.timeIntervalSince(sentShortcut.attemptedAt), 3600)
-
         let edited = try await exporter.save(
             for: fixture.binding,
             url: receiver.url.absoluteString,
             token: .keep,
             period: .today,
-            method: .patch,
-            minimumIntervalHours: 1
+            method: .patch
         )
         XCTAssertEqual(edited.id, enabled.id)
         XCTAssertNotEqual(edited.revision, enabled.revision)

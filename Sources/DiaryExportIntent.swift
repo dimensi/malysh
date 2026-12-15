@@ -14,18 +14,15 @@ struct DiaryExportIntent: AppIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult & ProvidesDialog {
-        let dialog: IntentDialog
         do {
+            // A background command may run without a scene to refresh the session.
+            await MalyshPro.shared.refreshAccess()
             try Task.checkCancellation()
             try await DiaryExportShortcut.current.send(profileID: profile.id, period: period?.exportPeriod)
-            dialog = "Дневник отправлен."
-        } catch DiaryAutoExportError.shortcutTooSoon {
-            dialog = "\(DiaryAutoExportError.shortcutTooSoon.localizedDescription)"
         } catch let error as DiaryAutoExportError {
             throw AppIntentError(wrapping: error)
         }
-
-        return .result(dialog: dialog)
+        return .result(dialog: "Дневник отправлен.")
     }
 }
 
