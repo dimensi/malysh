@@ -6,6 +6,9 @@ struct WatchOperation: Codable, Equatable, Sendable {
     let eventID: UUID
     let date: Date
     let action: WatchAction
+    /// For a bottle, when Save was pressed as stamped on the Watch (`LastBottleVolume.updatedAt`).
+    /// `date` keeps the wall-clock event time; older Watch apps omit it.
+    var volumeChosenAt: Date?
 
     init(id: UUID = UUID(), babyID: UUID, eventID: UUID? = nil, date: Date = Date(), action: WatchAction) {
         self.id = id
@@ -280,6 +283,20 @@ struct WatchDiary: Codable, Equatable, Identifiable, Sendable {
 struct LastBottleVolume: Codable, Equatable, Sendable {
     let volumeML: Int
     let updatedAt: Date
+}
+
+extension LastBottleVolume {
+    /// A save on this device is the latest choice, even after a clock correction moved
+    /// the clock behind a value received from the other device.
+    static func local(volumeML: Int, now: Date = Date(), replacing current: LastBottleVolume?) -> LastBottleVolume {
+        LastBottleVolume(volumeML: volumeML,
+                         updatedAt: max(now, (current?.updatedAt ?? .distantPast).addingTimeInterval(1)))
+    }
+
+    /// The fresher choice wins: an offline Watch save survives an older phone snapshot.
+    static func newest(_ candidate: LastBottleVolume, _ current: LastBottleVolume?) -> LastBottleVolume? {
+        candidate.updatedAt > (current?.updatedAt ?? .distantPast) ? candidate : current
+    }
 }
 
 struct WatchSnapshot: Codable, Equatable, Sendable {

@@ -1042,7 +1042,6 @@ private struct WatchBottleView: View {
                     guard !didSave, store.selectedID == diaryID else { return }
                     didSave = store.record(.bottle(type, volumeML), eventID: eventID)
                     if didSave {
-                        store.rememberBottleVolume(volumeML)
                         dismiss()
                     }
                 } label: {

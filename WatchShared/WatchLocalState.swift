@@ -109,11 +109,13 @@ struct WatchLocalState: Codable, Equatable, Sendable {
         rejectionSource = nil
     }
 
-    /// The fresher choice wins: an offline Watch save survives an older phone snapshot.
-    mutating func rememberBottleVolume(_ volume: LastBottleVolume) {
-        if volume.updatedAt > (lastBottleVolume?.updatedAt ?? .distantPast) {
-            lastBottleVolume = volume
-        }
+    /// Returns the remembered choice so a queued Watch command can carry the same stamp.
+    @discardableResult
+    mutating func rememberBottleVolume(_ volumeML: Int, now: Date = Date()) -> LastBottleVolume {
+        let choice = LastBottleVolume.local(volumeML: volumeML, now: now, replacing: lastBottleVolume)
+        lastBottleVolume = choice
+
+        return choice
     }
 
     mutating func receive(_ snapshot: WatchSnapshot) {
@@ -137,7 +139,10 @@ struct WatchLocalState: Codable, Equatable, Sendable {
             }
         }
         if let volume = snapshot.lastBottleVolume {
-            rememberBottleVolume(volume)
+            // Saves on both devices after a clock correction can share a stamp; the phone's
+            // choice wins that tie so both converge on one volume.
+            lastBottleVolume = volume.updatedAt == lastBottleVolume?.updatedAt
+                ? volume : .newest(volume, lastBottleVolume)
         }
         self.snapshot = snapshot
     }

@@ -421,7 +421,7 @@ final class WatchSyncTests: XCTestCase {
         // wins: an offline Watch save survives older phone snapshots and adopts a newer one.
         XCTAssertEqual(bottleOnly.lastBottleVolume?.volumeML, 80)
         var offlineChoice = WatchLocalState()
-        offlineChoice.rememberBottleVolume(.init(volumeML: 150, updatedAt: Date().addingTimeInterval(600)))
+        offlineChoice.rememberBottleVolume(150, now: Date().addingTimeInterval(600))
         offlineChoice.receive(snapshot)
         offlineChoice.receive(bottleOnlySnapshot)
         XCTAssertEqual(offlineChoice.lastBottleVolume?.volumeML, 150)
@@ -440,6 +440,71 @@ final class WatchSyncTests: XCTestCase {
         XCTAssertNil(try WatchLocalState.read(from: stateURL).lastBottleVolume)
         try offlineChoice.write(to: stateURL)
         XCTAssertEqual(try WatchLocalState.read(from: stateURL).lastBottleVolume?.volumeML, 110)
+
+        // AW: a Watch save is remembered by the time it was made on the Watch, so a delayed
+        // delivery cannot replace a newer iPhone choice; the diary event is still saved.
+        let newerChoice = CareEvent(babyID: baby.id, kind: .bottle, start: Date(), end: Date(), volumeML: 120)
+        try store.save(newerChoice)
+        XCTAssertEqual(store.lastBottleVolumeML, 120)
+        let delayed = WatchOperation(babyID: baby.id, date: Date().addingTimeInterval(-600),
+                                     action: .bottle(.formula, 60))
+        let delayedReceipt = try sync.receive(delayed)
+        XCTAssertNil(delayedReceipt.rejection)
+        XCTAssertTrue(store.events.contains { $0.id == delayed.id })
+        XCTAssertEqual(store.lastBottleVolumeML, 120)
+        XCTAssertEqual(delayedReceipt.snapshot.lastBottleVolume?.volumeML, 120)
+
+        // The Watch that made the older offline choice adopts the newer iPhone choice, and a
+        // local save stays the latest even when its clock moved behind the received value.
+        var delayedWatch = WatchLocalState()
+        delayedWatch.rememberBottleVolume(60, now: delayed.date)
+        XCTAssertEqual(delayedWatch.lastBottleVolume?.volumeML, 60)
+        delayedWatch.receive(delayedReceipt.snapshot)
+        XCTAssertEqual(delayedWatch.lastBottleVolume?.volumeML, 120)
+        delayedWatch.rememberBottleVolume(90, now: delayed.date)
+        XCTAssertEqual(delayedWatch.lastBottleVolume?.volumeML, 90)
+        XCTAssertEqual(delayedWatch.lastBottleVolume?.updatedAt,
+                       delayedReceipt.snapshot.lastBottleVolume?.updatedAt.addingTimeInterval(1))
+
+        // AW: a Watch command carries the adjusted choice time next to the event date, so after
+        // a clock correction the phone accepts the newer Watch choice and both compare the same
+        // version; commands from older Watch apps fall back to the event date.
+        var corrected = WatchOperation(babyID: baby.id, date: delayed.date, action: .bottle(.formula, 90))
+        corrected.volumeChosenAt = delayedWatch.lastBottleVolume?.updatedAt
+        XCTAssertGreaterThan(try XCTUnwrap(corrected.volumeChosenAt),
+                             try XCTUnwrap(delayedReceipt.snapshot.lastBottleVolume?.updatedAt))
+        let correctedReceipt = try sync.receive(corrected)
+        XCTAssertNil(correctedReceipt.rejection)
+        XCTAssertEqual(store.lastBottleVolumeML, 90)
+        XCTAssertEqual(correctedReceipt.snapshot.lastBottleVolume?.updatedAt, corrected.volumeChosenAt)
+        delayedWatch.receive(correctedReceipt.snapshot)
+        XCTAssertEqual(delayedWatch.lastBottleVolume?.volumeML, 90)
+        let decoded = try JSONDecoder().decode(WatchOperation.self, from: JSONEncoder().encode(corrected))
+        XCTAssertEqual(decoded.volumeChosenAt, corrected.volumeChosenAt)
+        let legacy = try JSONDecoder().decode(WatchOperation.self, from: JSONEncoder().encode(
+            WatchOperation(babyID: baby.id, date: delayed.date, action: .bottle(.formula, 90))
+        ))
+        XCTAssertNil(legacy.volumeChosenAt)
+
+        // AW: saves on both devices after a clock correction can carry the same adjusted stamp;
+        // the phone's choice then wins on the Watch too, so both converge on one volume.
+        let adjustedStamp = try XCTUnwrap(corrected.volumeChosenAt)
+        var tied = WatchOperation(babyID: baby.id, date: delayed.date, action: .bottle(.formula, 150))
+        tied.volumeChosenAt = adjustedStamp.addingTimeInterval(1)
+        let tiedReceipt = try sync.receive(tied)
+        XCTAssertNil(tiedReceipt.rejection)
+        XCTAssertEqual(store.lastBottleVolumeML, 150)
+        var tiedWatch = delayedWatch
+        tiedWatch.rememberBottleVolume(160, now: delayed.date)
+        XCTAssertEqual(tiedWatch.lastBottleVolume?.volumeML, 160)
+        XCTAssertEqual(tiedWatch.lastBottleVolume?.updatedAt, tied.volumeChosenAt)
+        var tiedWatchCommand = WatchOperation(babyID: baby.id, date: delayed.date, action: .bottle(.formula, 160))
+        tiedWatchCommand.volumeChosenAt = tiedWatch.lastBottleVolume?.updatedAt
+        XCTAssertNil(try sync.receive(tiedWatchCommand).rejection)
+        XCTAssertEqual(store.lastBottleVolumeML, 150)
+        tiedWatch.receive(tiedReceipt.snapshot)
+        XCTAssertEqual(tiedWatch.lastBottleVolume?.volumeML, 150)
+        XCTAssertEqual(tiedWatch.lastBottleVolume?.updatedAt, tied.volumeChosenAt)
     }
 
     // PR: a partner timer known only from a card or alert marker rejects the same-kind start.
