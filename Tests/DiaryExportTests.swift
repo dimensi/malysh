@@ -330,6 +330,7 @@ final class DiaryExportTests: XCTestCase {
         let baby = Baby(name: "Дневник с таймерами")
         addTeardownBlock { UserDefaults.standard.removeObject(forKey: "widgetCommands.\(baby.id.uuidString)") }
         let start = Date(timeIntervalSince1970: 1_704_067_200.125)
+        let concurrentSleepStart = start.addingTimeInterval(5)
         let breastStart = start.addingTimeInterval(10)
         let switchTime = breastStart.addingTimeInterval(30)
         let finishTime = switchTime.addingTimeInterval(45)
@@ -345,21 +346,21 @@ final class DiaryExportTests: XCTestCase {
             try store.recordWidgetAction(.startBreastLeft, babyID: baby.id, commandID: UUID(), at: breastStart)
             let breast = try XCTUnwrap(store.active.first { $0.kind == .breast })
             try store.switchSide(eventID: breast.id, babyID: baby.id, to: .right, at: switchTime)
+            // Model the persisted result of two parents starting sleep while offline.
+            try store.save(CareEvent(babyID: baby.id, kind: .sleep, start: concurrentSleepStart))
             originalTimers = store.active
 
             let document = try await persistence.exportDiary(id: baby.id)
             copy = try DiarySnapshot.importedCopy(from: document.data)
             XCTAssertEqual(copy.activeTimerKinds, [.sleep, .breast])
+            XCTAssertEqual(copy.events.filter { $0.kind == .sleep }.count, 2)
 
             var archive = try XCTUnwrap(JSONSerialization.jsonObject(with: document.data) as? [String: Any])
             let events = try XCTUnwrap(archive["events"] as? [[String: Any]])
-            for kind in [EventKind.sleep, .breast] {
-                var duplicate = try XCTUnwrap(events.first { $0["kind"] as? String == kind.rawValue })
-                duplicate["id"] = UUID().uuidString
-                archive["events"] = events + [duplicate]
-                let invalid = try JSONSerialization.data(withJSONObject: archive)
-                XCTAssertThrowsError(try DiarySnapshot.importedCopy(from: invalid), "Duplicate active \(kind) timers.")
-            }
+            let duplicate = try XCTUnwrap(events.first { $0["kind"] as? String == EventKind.sleep.rawValue })
+            archive["events"] = events + [duplicate]
+            let duplicateID = try JSONSerialization.data(withJSONObject: archive)
+            XCTAssertThrowsError(try DiarySnapshot.importedCopy(from: duplicateID), "Duplicate event UUID.")
 
             var invalidEvents = events
             let breastIndex = try XCTUnwrap(events.firstIndex { $0["kind"] as? String == EventKind.breast.rawValue })
@@ -380,16 +381,22 @@ final class DiaryExportTests: XCTestCase {
         await store.load(checkCloudAccount: false)
         try store.selectAndReload(copy.baby.id)
         XCTAssertEqual(Set(store.active.map(\.id)), Set(copy.events.map(\.id)))
-        let sleep = try XCTUnwrap(store.active.first { $0.kind == .sleep })
+        let sleep = try XCTUnwrap(store.active.first { $0.kind == .sleep && $0.start == start })
+        let concurrentSleep = try XCTUnwrap(store.active
+            .first { $0.kind == .sleep && $0.start == concurrentSleepStart })
         let breast = try XCTUnwrap(store.active.first { $0.kind == .breast })
-        XCTAssertEqual(sleep.start, start)
         XCTAssertEqual(breast.start, breastStart)
         XCTAssertEqual(breast.side, .right)
         XCTAssertEqual(breast.sideStartedAt, switchTime)
         XCTAssertEqual(breast.leftSeconds, 30)
         XCTAssertEqual(breast.rightSeconds, 0)
 
-        for timer in [sleep, breast] {
+        try store.finish(eventID: sleep.id, babyID: copy.baby.id, at: finishTime)
+        XCTAssertEqual(try reopened.event(id: sleep.id, babyID: copy.baby.id)?.end, finishTime)
+        XCTAssertTrue(store.active.contains(concurrentSleep))
+        XCTAssertEqual(try reopened.event(id: concurrentSleep.id, babyID: copy.baby.id), concurrentSleep)
+
+        for timer in [concurrentSleep, breast] {
             try store.finish(eventID: timer.id, babyID: copy.baby.id, at: finishTime)
             XCTAssertEqual(try reopened.event(id: timer.id, babyID: copy.baby.id)?.end, finishTime)
         }
