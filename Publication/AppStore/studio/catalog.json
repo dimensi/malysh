@@ -27,7 +27,11 @@
     "familyAccess": "raw/07-family.png",
     "watchToday": "raw/watch/04-watch-today.png",
     "widgetLight": "raw/widget-light.webp",
-    "widgetDark": "raw/widget-dark.webp"
+    "widgetDark": "raw/widget-dark.webp",
+    "widgetNow": "raw/widget-now-light.png",
+    "widgetFeeding": "raw/widget-feeding-dark.png",
+    "widgetSleep": "raw/widget-sleep-dark.png",
+    "widgetDashboard": "raw/widget-dashboard-dark.png"
   },
   "slides": [
     {
@@ -59,8 +63,10 @@
       "layout": "widgets",
       "tone": "lilac",
       "screens": [
-        "widgetLight",
-        "widgetDark"
+        "widgetNow",
+        "widgetFeeding",
+        "widgetSleep",
+        "widgetDashboard"
       ]
     },
     {
@@ -183,7 +189,17 @@
       "title": "День\nза днём",
       "description": "История и подробности рядом",
       "tone": "cream",
-      "filename": "04-history.png"
+      "filename": "04-history.png",
+      "outer": {
+        "id": "02-widgets",
+        "title": "Виджеты днём\nи ночью",
+        "description": "Размер XL на внешнем экране iPhone Duo",
+        "layout": "widgets",
+        "screens": [
+          "widgetLight",
+          "widgetDark"
+        ]
+      }
     },
     {
       "id": "03-statistics",

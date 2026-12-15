@@ -582,7 +582,8 @@
       "dimensions": [
         728,
         1190
-      ]
+      ],
+      "family": ".systemExtraLargePortrait"
     },
     "raw/widget-dark.webp": {
       "commit": "2bce461559eb086ffeb3702a49144bff84d017a7",
@@ -592,7 +593,84 @@
       "dimensions": [
         728,
         1190
-      ]
+      ],
+      "family": ".systemExtraLargePortrait"
+    },
+    "raw/widget-now-light.png": {
+      "release": "v1.25.2",
+      "commit": "9ae5320728f515e8f60fe25d4d9414cb6ca19f0b",
+      "device": "iPhone 18 Pro Max",
+      "runtime": "iOS 27.2",
+      "method": "SwiftUI ImageRenderer in temporary iOS capture app using the release widget source, SceneBackground and release Assets.car. The capture app supplies the iPhone canvas, theme and rounded outer mask. These are standalone widget previews, not SpringBoard screenshots.",
+      "scale": 3,
+      "syntheticData": true,
+      "title": "Сейчас",
+      "view": "CurrentCareWidget",
+      "family": ".systemMedium",
+      "appearance": "light",
+      "dimensions": [
+        1092,
+        510
+      ],
+      "sha256": "5853362d3568ec5b4a140b5ae1a3e6b306a897fceda352a5d2ea22a0483d9442",
+      "capturedAt": "2026-12-15T21:33:49.930695+00:00"
+    },
+    "raw/widget-feeding-dark.png": {
+      "release": "v1.25.2",
+      "commit": "9ae5320728f515e8f60fe25d4d9414cb6ca19f0b",
+      "device": "iPhone 18 Pro Max",
+      "runtime": "iOS 27.2",
+      "method": "SwiftUI ImageRenderer in temporary iOS capture app using the release widget source, SceneBackground and release Assets.car. The capture app supplies the iPhone canvas, theme and rounded outer mask. These are standalone widget previews, not SpringBoard screenshots.",
+      "scale": 3,
+      "syntheticData": true,
+      "title": "Кормление с бутылочкой",
+      "view": "SmallCareWidget / .feedingScene",
+      "family": ".systemSmall",
+      "appearance": "dark",
+      "dimensions": [
+        510,
+        510
+      ],
+      "sha256": "e11c6d26e908c0e52bc596e411d168e4cbb1920de9d2317f0a0c72e54c9bb0bb",
+      "capturedAt": "2026-12-15T21:33:49.928357+00:00"
+    },
+    "raw/widget-sleep-dark.png": {
+      "release": "v1.25.2",
+      "commit": "9ae5320728f515e8f60fe25d4d9414cb6ca19f0b",
+      "device": "iPhone 18 Pro Max",
+      "runtime": "iOS 27.2",
+      "method": "SwiftUI ImageRenderer in temporary iOS capture app using the release widget source, SceneBackground and release Assets.car. The capture app supplies the iPhone canvas, theme and rounded outer mask. These are standalone widget previews, not SpringBoard screenshots.",
+      "scale": 3,
+      "syntheticData": true,
+      "title": "Сон на облаках",
+      "view": "SmallCareWidget / .sleepScene",
+      "family": ".systemSmall",
+      "appearance": "dark",
+      "dimensions": [
+        510,
+        510
+      ],
+      "sha256": "7a8a699c32717077c988f24b4471064dae61dfa103bce9833706c575d2d1114e",
+      "capturedAt": "2026-12-15T21:33:49.931423+00:00"
+    },
+    "raw/widget-dashboard-dark.png": {
+      "release": "v1.25.2",
+      "commit": "9ae5320728f515e8f60fe25d4d9414cb6ca19f0b",
+      "device": "iPhone 18 Pro Max",
+      "runtime": "iOS 27.2",
+      "method": "SwiftUI ImageRenderer in temporary iOS capture app using the release widget source, SceneBackground and release Assets.car. The capture app supplies the iPhone canvas, theme and rounded outer mask. These are standalone widget previews, not SpringBoard screenshots.",
+      "scale": 3,
+      "syntheticData": true,
+      "title": "Дневник и действия",
+      "view": "DashboardCareWidget",
+      "family": ".systemLarge",
+      "appearance": "dark",
+      "dimensions": [
+        1092,
+        1146
+      ],
+      "sha256": "983526f716fc87e817cbd0c426d40f1253e8b4c64595a3252e67f976e32bb3bb",
+      "capturedAt": "2026-12-15T21:33:49.925246+00:00"
     }
   },
   "release": "28f0fc8",
