@@ -2,6 +2,8 @@ import Foundation
 
 enum DiaryExportPeriod: String, CaseIterable, Codable, Sendable, Identifiable {
     case today, yesterday, last3Days, last7Days, last30Days, custom
+    case last1Hour, last2Hours, last3Hours, last4Hours, last5Hours, last6Hours
+    case last8Hours, last10Hours, last12Hours, last24Hours
 
     var id: String {
         rawValue
@@ -9,6 +11,16 @@ enum DiaryExportPeriod: String, CaseIterable, Codable, Sendable, Identifiable {
 
     var label: String {
         switch self {
+        case .last1Hour: "Последний час"
+        case .last2Hours: "Последние 2 часа"
+        case .last3Hours: "Последние 3 часа"
+        case .last4Hours: "Последние 4 часа"
+        case .last5Hours: "Последние 5 часов"
+        case .last6Hours: "Последние 6 часов"
+        case .last8Hours: "Последние 8 часов"
+        case .last10Hours: "Последние 10 часов"
+        case .last12Hours: "Последние 12 часов"
+        case .last24Hours: "Последние 24 часа"
         case .today: "Сегодня"
         case .yesterday: "Вчера"
         case .last3Days: "Последние 3 дня"
@@ -18,9 +30,33 @@ enum DiaryExportPeriod: String, CaseIterable, Codable, Sendable, Identifiable {
         }
     }
 
+    var hourCount: Int? {
+        switch self {
+        case .last1Hour: 1
+        case .last2Hours: 2
+        case .last3Hours: 3
+        case .last4Hours: 4
+        case .last5Hours: 5
+        case .last6Hours: 6
+        case .last8Hours: 8
+        case .last10Hours: 10
+        case .last12Hours: 12
+        case .last24Hours: 24
+        case .today, .yesterday, .last3Days, .last7Days, .last30Days, .custom: nil
+        }
+    }
+
     func resolve(now: Date, calendar: Calendar, customStart: CivilDay? = nil,
                  customEnd: CivilDay? = nil) throws -> DiaryExportRange
     {
+        if let hourCount {
+            return DiaryExportRange(
+                start: now.addingTimeInterval(-TimeInterval(hourCount * 3600)),
+                endExclusive: now,
+                timeZone: calendar.timeZone.identifier
+            )
+        }
+
         var gregorian = Calendar(identifier: .gregorian)
         gregorian.timeZone = calendar.timeZone
         let start: Date
@@ -37,11 +73,11 @@ enum DiaryExportPeriod: String, CaseIterable, Codable, Sendable, Identifiable {
             lastDay = last
         } else {
             let offset: Int = switch self {
-            case .today, .custom: 0
             case .yesterday: -1
             case .last3Days: -2
             case .last7Days: -6
             case .last30Days: -29
+            default: 0
             }
             guard let first = gregorian.date(byAdding: .day, value: offset, to: now) else {
                 throw DiaryExportPeriodError.invalidRange

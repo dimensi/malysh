@@ -6,7 +6,7 @@ final class DiaryExportUITests: XCTestCase {
         continueAfterFailure = false
     }
 
-    // UI/E: switching the preset must replace the preview and hand off the selected report to Files.
+    // UI/E: the inline report must replace its preview when the preset changes and open Files.
     func testPeriodPreviewOpensNativeFilesExporter() {
         let app = launch("--pro-unlocked")
         app.buttons["action.diaper"].tap()
@@ -16,13 +16,13 @@ final class DiaryExportUITests: XCTestCase {
         wet.tap()
 
         openAdvancedExport(app)
-        let report = app.buttons["diary.export.periods"]
-        XCTAssertTrue(report.waitUntilHittable())
-        report.tap()
+        XCTAssertTrue(app.navigationBars["Расширенный экспорт"].waitUntilExists())
+        XCTAssertFalse(app.buttons["diary.export.periods"].exists)
         let preview = app.staticTexts["diary.periods.summary"]
         XCTAssertTrue(preview.waitUntilExists(timeout: 10))
         XCTAssertTrue(preview.label.contains("Записей ухода: 1."))
         let period = app.buttons["diary.periods.period"]
+        XCTAssertTrue(period.waitUntilHittable())
         period.tap()
         let yesterday = app.buttons["Вчера"].firstMatch
         XCTAssertTrue(yesterday.waitUntilExists(timeout: 5))
@@ -32,7 +32,6 @@ final class DiaryExportUITests: XCTestCase {
             object: preview
         )
         XCTAssertEqual(XCTWaiter.wait(for: [empty], timeout: 5), .completed)
-        XCTAssertTrue(app.staticTexts["Файл будет без записей, но его всё равно можно сохранить."].exists)
 
         let save = app.buttons["diary.periods.save"]
         XCTAssertTrue(save.waitUntilEnabled())

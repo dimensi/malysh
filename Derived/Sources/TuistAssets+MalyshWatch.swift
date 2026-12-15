@@ -41,6 +41,8 @@ public enum MalyshWatchAsset: Sendable {
   public static let feeding = MalyshWatchColors(name: "Feeding")
   public static let feedingReminderSnooze = MalyshWatchImages(name: "FeedingReminderSnooze")
   public static let onAccent = MalyshWatchColors(name: "OnAccent")
+  public static let proDiary = MalyshWatchImages(name: "ProDiary")
+  public static let proSchedule = MalyshWatchImages(name: "ProSchedule")
   public static let sharingThumbnail = MalyshWatchImages(name: "SharingThumbnail")
   public static let sleep = MalyshWatchColors(name: "Sleep")
   public static let stoolConsistencyFirm = MalyshWatchImages(name: "StoolConsistency-firm")

@@ -15,12 +15,11 @@ struct DiaryAutoExportView: View {
     @State private var loadError: String?
     @State private var loadRetry = 0
     @State private var address = ""
-    @State private var token = ""
-    @State private var removesToken = false
     @State private var method: DiaryHTTPMethod = .post
     @State private var replacesHeaders = false
     @State private var headers: [Header] = []
     @State private var period: DiaryExportPeriod = .yesterday
+    @State private var minimumIntervalHours = 0
     @State private var job: Job?
     @State private var confirmation: DiaryAutoExportProfile?
     @State private var deletion: DiaryAutoExportProfile?
@@ -34,6 +33,8 @@ struct DiaryAutoExportView: View {
         let id = UUID()
         var name = ""
         var value = ""
+        var prefix = ""
+        var showsValue = false
     }
 
     private enum Location: Equatable {
@@ -42,7 +43,7 @@ struct DiaryAutoExportView: View {
     }
 
     private enum Action {
-        case save(String, DiaryAutoExportTokenChange, DiaryExportPeriod, DiaryHTTPMethod, [String: String]?)
+        case save(String, DiaryAutoExportTokenChange, DiaryExportPeriod, DiaryHTTPMethod, [String: String]?, Int)
         case test(UUID)
         case enable(Bool, UUID)
         case remove(UUID)
@@ -161,8 +162,8 @@ struct DiaryAutoExportView: View {
     private var draftMatches: Bool {
         guard let profile else { return false }
 
-        return profile.url.absoluteString == address && profile.period == period && profile.method == method
-            && token.isEmpty && !removesToken && !replacesHeaders
+        return isSavedAddress && profile.period == period && profile.method == method
+            && profile.minimumIntervalHours == minimumIntervalHours && !replacesHeaders && headers.isEmpty
     }
 
     private var headerNames: [String] {
@@ -171,6 +172,19 @@ struct DiaryAutoExportView: View {
 
     private var hasDuplicateHeaders: Bool {
         Set(headerNames.map { $0.lowercased() }).count != headerNames.count
+    }
+
+    private var hasIncompleteHeaders: Bool {
+        zip(headerNames, headers).contains { name, header in
+            let value = header.value.trimmingCharacters(in: .whitespacesAndNewlines)
+            return name.isEmpty || value.isEmpty
+                || (!header.prefix.isEmpty && value.lowercased() == header.prefix.lowercased())
+                || (name.lowercased() == "authorization" && ["bearer", "basic"].contains(value.lowercased()))
+        }
+    }
+
+    private var isSavedAddress: Bool {
+        profile?.url.absoluteString == address.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private var destinationAddress: Binding<String> {
@@ -198,13 +212,10 @@ struct DiaryAutoExportView: View {
             nil
         }
         Form {
-            Section {
-                if load.allowsAutomation {
-                    NavigationLink("Отчёт за период") {
-                        DiaryPeriodExportView(store: store, diaryID: diaryID, generation: generation)
-                    }
-                    .accessibilityIdentifier("diary.export.periods")
-                } else {
+            if load.allowsAutomation {
+                DiaryPeriodExportView(store: store, diaryID: diaryID, generation: generation)
+            } else {
+                Section {
                     lockedRow("Отчёт за период", id: "diary.export.periods")
                 }
             }
@@ -231,7 +242,7 @@ struct DiaryAutoExportView: View {
                 clearSensitiveState()
             }
         }
-        .sheet(isPresented: $showsUpgrade) {
+        .fullScreenCover(isPresented: $showsUpgrade) {
             NavigationStack { MalyshProPaywall(pro: pro, isPresentedModally: true) }
         }
         .sheet(isPresented: $showsGuide) {
@@ -271,6 +282,9 @@ struct DiaryAutoExportView: View {
     @ViewBuilder
     private var automationSettings: some View {
         receiver
+        headerEditor
+        schedule(profile, editable: true)
+        receiverActions
         if let profile {
             if profile.isEnabled {
                 delivery(profile)
@@ -281,7 +295,6 @@ struct DiaryAutoExportView: View {
                 }
             }
         }
-        schedule(profile)
         if let profile {
             log(profile)
         }
@@ -370,18 +383,37 @@ struct DiaryAutoExportView: View {
         }
     }
 
-    private func schedule(_ profile: DiaryAutoExportProfile?, locked: Bool = false) -> some View {
-        Section("Расписание") {
+    private func schedule(
+        _ profile: DiaryAutoExportProfile?, locked: Bool = false, editable: Bool = false
+    ) -> some View {
+        Section {
             if locked {
                 lockedRow("Настроить расписание", id: "diary.auto.locked.schedule")
             }
-            Text("Время и частоту отправки задаёт автоматизация в приложении „Команды“.")
-                .foregroundStyle(.secondary)
+            if editable {
+                Picker("Отправлять", selection: $minimumIntervalHours) {
+                    ForEach(DiaryAutoExportProfile.supportedMinimumIntervalHours, id: \.self) { hours in
+                        if hours == 0 {
+                            Text("При каждом запуске").tag(hours)
+                        } else {
+                            Text("Не чаще раза в \(hours) ч").tag(hours)
+                        }
+                    }
+                }
+                .pickerStyle(.menu)
+                .disabled(job != nil)
+            }
             if let profile {
                 Text("Код профиля: \(String(profile.id.uuidString.prefix(8)))")
             }
             Button("Как настроить") { showsGuide = true }
                 .accessibilityIdentifier("diary.auto.guide")
+        } header: {
+            Text("Расписание")
+        } footer: {
+            Text(
+                "Время запуска задают «Команды». Интервал только ограничивает отправку при их запуске и сам её не запускает."
+            )
         }
     }
 
@@ -420,11 +452,7 @@ struct DiaryAutoExportView: View {
                         Text(attempt.attemptedAt.formatted(date: .abbreviated, time: .shortened)).font(.headline)
                         Text(sourceLabel(attempt.source))
                         if let range = attempt.range, attempt.source != .test {
-                            let zone = TimeZone(identifier: range.timeZone) ?? .gmt
-                            let style = Date.FormatStyle(date: .abbreviated, time: .omitted, timeZone: zone)
-                            Text(
-                                "\(range.start.formatted(style)) — \(range.endExclusive.addingTimeInterval(-1).formatted(style)) (\(range.timeZone))"
-                            )
+                            Text(rangeLabel(range))
                         }
                         if let events = attempt.eventCount, let measurements = attempt.measurementCount {
                             Text("Записей ухода: \(events). Измерений: \(measurements).")
@@ -434,7 +462,7 @@ struct DiaryAutoExportView: View {
                             Text("HTTP \(status)")
                         }
                         if attempt.failure != nil, attempt.range != nil, attempt.source != .test {
-                            Text("Повтор использует текущие записи за те же даты.")
+                            Text("Повтор использует текущие записи за тот же период.")
                                 .font(AppDesign.Typography.detail)
                                 .foregroundStyle(.secondary)
                             Button("Повторить за тот же период") { begin(.retry(attempt.id, profile.revision)) }
@@ -445,6 +473,19 @@ struct DiaryAutoExportView: View {
                 }
             }
         }
+    }
+
+    private func rangeLabel(_ range: DiaryExportRange) -> String {
+        let zone = TimeZone(identifier: range.timeZone) ?? .gmt
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = zone
+
+        let isCalendarRange = calendar.startOfDay(for: range.start) == range.start
+            && calendar.startOfDay(for: range.endExclusive) == range.endExclusive
+        let style = Date.FormatStyle(date: .abbreviated, time: isCalendarRange ? .omitted : .shortened, timeZone: zone)
+        let end = isCalendarRange ? range.endExclusive.addingTimeInterval(-1) : range.endExclusive
+
+        return "\(range.start.formatted(style)) — \(end.formatted(style)) (\(range.timeZone))"
     }
 
     @ViewBuilder
@@ -477,69 +518,54 @@ struct DiaryAutoExportView: View {
 
     private var receiver: some View {
         Section("Автоэкспорт") {
-            if pro.access.allowsAutomation {
-                VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
-                    Text("Адрес HTTPS").accessibilityHidden(true)
-                    TextField("Адрес HTTPS", text: destinationAddress, prompt: Text("https://…"))
-                        .keyboardType(.URL)
-                        .textContentType(.URL)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .accessibilityLabel("Адрес HTTPS")
-                        .accessibilityIdentifier("diary.auto.address")
-                        .disabled(job != nil)
+            Picker("Метод HTTP", selection: $method) {
+                ForEach(DiaryHTTPMethod.allCases, id: \.self) { value in
+                    Text(value.rawValue.uppercased()).tag(value)
                 }
-                Picker("Метод HTTP", selection: $method) {
-                    ForEach(DiaryHTTPMethod.allCases, id: \.self) { value in
-                        Text(value.rawValue.uppercased()).tag(value)
-                    }
-                }
-                .accessibilityIdentifier("diary.auto.method")
-                .disabled(job != nil)
-                if let profile, address.trimmingCharacters(in: .whitespacesAndNewlines) != profile.url.absoluteString {
-                    Text("При смене адреса старые токен и заголовки не переносятся. Введите новые при необходимости.")
-                        .font(AppDesign.Typography.detail)
-                        .foregroundStyle(.secondary)
-                }
-                VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
-                    Text("Токен").accessibilityHidden(true)
-                    SecureField("Токен", text: $token, prompt: Text("Ввести"))
-                        .accessibilityLabel("Токен")
-                        .accessibilityIdentifier("diary.auto.token")
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .disabled(job != nil || removesToken)
-                    Text(hasSavedToken ? "Токен сохранён. Введите новый для замены." : "Необязательно.")
-                        .font(AppDesign.Typography.detail)
-                        .foregroundStyle(.secondary)
-                }
-                if hasSavedToken {
-                    Toggle("Удалить сохранённый токен", isOn: $removesToken)
-                        .disabled(job != nil)
-                }
-                headerEditor
-                Picker("Период по умолчанию", selection: $period) {
-                    ForEach(DiaryExportPeriod.allCases.filter { $0 != .custom }) { value in
-                        Text(value.label).tag(value)
-                    }
-                }
-                .pickerStyle(.navigationLink)
-                .accessibilityIdentifier("diary.auto.period")
-                .disabled(job != nil)
-                Button("Сохранить") {
-                    let change: DiaryAutoExportTokenChange = removesToken ? .remove : token
-                        .isEmpty ? .keep : .replace(token)
-                    guard !hasDuplicateHeaders else { return }
-                    let replacement = replacesHeaders ? Dictionary(
-                        uniqueKeysWithValues: zip(headerNames, headers.map(\.value))
-                    ) : nil
-                    begin(.save(address, change, period, method, replacement))
-                }
-                .disabled(!canEdit || draftMatches || address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                .disabled(replacesHeaders && (hasDuplicateHeaders || headerNames.contains("")))
-                .accessibilityIdentifier("diary.auto.save")
-                actionStatus(.receiver, progress: "Сохраняем…")
             }
+            .pickerStyle(.menu)
+            .accessibilityIdentifier("diary.auto.method")
+            .disabled(job != nil)
+            VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
+                Text("Адрес HTTPS").accessibilityHidden(true)
+                TextField("Адрес HTTPS", text: destinationAddress, prompt: Text("https://…"))
+                    .keyboardType(.URL)
+                    .textContentType(.URL)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .accessibilityLabel("Адрес HTTPS")
+                    .accessibilityIdentifier("diary.auto.address")
+                    .disabled(job != nil)
+            }
+            Picker("Период", selection: $period) {
+                ForEach(DiaryExportPeriod.allCases.filter { $0 != .custom }) { value in
+                    Text(value.label).tag(value)
+                }
+            }
+            .pickerStyle(.menu)
+            .accessibilityIdentifier("diary.auto.period")
+            .disabled(job != nil)
+            if profile != nil, !isSavedAddress {
+                Text("При смене адреса сохранённые заголовки не переносятся. Введите новые при необходимости.")
+                    .font(AppDesign.Typography.detail)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private var receiverActions: some View {
+        Section {
+            Button("Сохранить") {
+                let change: DiaryAutoExportTokenChange = replacesHeaders ? .remove : .keep
+                let replacement = replacesHeaders ? Dictionary(
+                    uniqueKeysWithValues: zip(headerNames, headers.map(\.value))
+                ) : nil
+                begin(.save(address, change, period, method, replacement, minimumIntervalHours))
+            }
+            .disabled(!canEdit || draftMatches || address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            .disabled(hasDuplicateHeaders || hasIncompleteHeaders)
+            .accessibilityIdentifier("diary.auto.save")
+            actionStatus(.receiver, progress: "Сохраняем…")
             if let profile {
                 if !pro.access.allowsAutomation || !draftMatches {
                     if pro.access.allowsAutomation {
@@ -567,64 +593,97 @@ struct DiaryAutoExportView: View {
         }
     }
 
-    private var hasSavedToken: Bool {
-        profile?.hasToken == true && profile?.url.absoluteString == address
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+    private var savedHeaderNames: [String] {
+        guard let profile, isSavedAddress else { return [] }
+
+        return profile.headerNames + (profile.hasToken ? ["Authorization"] : [])
     }
 
-    @ViewBuilder
     private var headerEditor: some View {
-        if let profile, profile.url.absoluteString == address.trimmingCharacters(in: .whitespacesAndNewlines),
-           !profile.headerNames.isEmpty
-        {
-            Text("Сохранённые заголовки: \(profile.headerNames.joined(separator: ", "))")
-                .font(AppDesign.Typography.detail)
-                .foregroundStyle(.secondary)
-        }
-        let hasSavedHeaders = profile?.url.absoluteString == address.trimmingCharacters(in: .whitespacesAndNewlines)
-            && profile?.headerNames.isEmpty == false
-        if hasSavedHeaders {
-            Toggle("Заменить HTTP-заголовки", isOn: $replacesHeaders)
-                .accessibilityIdentifier("diary.auto.headers.replace")
-                .onChange(of: replacesHeaders) { _, replaces in
-                    if !replaces {
-                        headers = []
-                    }
-                }
-                .disabled(job != nil)
-            if replacesHeaders {
-                Text("Введите весь новый набор. Пустой список удалит сохранённые заголовки.")
+        let savedNames = savedHeaderNames
+
+        return Section("HTTP-заголовки") {
+            if !savedNames.isEmpty {
+                Text("Сохранённые заголовки: \(savedNames.joined(separator: ", "))")
                     .font(AppDesign.Typography.detail)
                     .foregroundStyle(.secondary)
-            }
-        }
-        if replacesHeaders || !hasSavedHeaders {
-            ForEach($headers) { $header in
-                VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
-                    TextField("Имя заголовка", text: $header.name)
-                        .accessibilityIdentifier("diary.auto.headers.name")
-                    SecureField("Значение заголовка", text: $header.value)
-                        .accessibilityIdentifier("diary.auto.headers.value")
-                    Button("Удалить заголовок", role: .destructive) {
-                        headers.removeAll { $0.id == header.id }
+                Toggle("Заменить HTTP-заголовки", isOn: $replacesHeaders)
+                    .accessibilityIdentifier("diary.auto.headers.replace")
+                    .onChange(of: replacesHeaders) { _, replaces in
+                        if !replaces {
+                            headers = []
+                        }
                     }
-                    .buttonStyle(.borderless)
-                    .accessibilityIdentifier("diary.auto.headers.remove")
+                    .disabled(job != nil)
+                if replacesHeaders {
+                    Text("Введите весь новый набор. Пустой список удалит сохранённые заголовки.")
+                        .font(AppDesign.Typography.detail)
+                        .foregroundStyle(.secondary)
                 }
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
+            }
+            if replacesHeaders || savedNames.isEmpty {
+                ForEach($headers) { header in
+                    headerFields(header)
+                }
+                if hasDuplicateHeaders {
+                    Text("Имена заголовков не должны повторяться.").foregroundStyle(.secondary)
+                } else if hasIncompleteHeaders {
+                    Text("Введите имя и полное значение каждого заголовка.").foregroundStyle(.secondary)
+                }
+                Menu("Добавить заголовок") {
+                    Button("Bearer") { addHeader(name: "Authorization", prefix: "Bearer") }
+                    Button("Basic") { addHeader(name: "Authorization", prefix: "Basic") }
+                    Button("X-API-Key") { addHeader(name: "X-API-Key") }
+                    Button("Свой заголовок") { addHeader() }
+                }
+                .accessibilityIdentifier("diary.auto.headers.add")
                 .disabled(job != nil)
             }
-            if hasDuplicateHeaders {
-                Text("Имена заголовков не должны повторяться.").foregroundStyle(.secondary)
-            }
-            Button("Добавить заголовок") {
-                replacesHeaders = true
-                headers.append(Header())
-            }
-            .disabled(job != nil)
-            .accessibilityIdentifier("diary.auto.headers.add")
         }
+    }
+
+    private func headerFields(_ header: Binding<Header>) -> some View {
+        let showsValue = header.wrappedValue.showsValue
+        let id = header.wrappedValue.id
+
+        return VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
+            TextField("Имя заголовка", text: header.name)
+                .accessibilityIdentifier("diary.auto.headers.name")
+            HStack {
+                Group {
+                    if showsValue {
+                        TextField("Значение заголовка", text: header.value)
+                    } else {
+                        SecureField("Значение заголовка", text: header.value)
+                    }
+                }
+                .accessibilityIdentifier("diary.auto.headers.value")
+                Button {
+                    header.wrappedValue.showsValue.toggle()
+                } label: {
+                    Image(systemName: showsValue ? "eye.slash" : "eye")
+                        .frame(minWidth: AppDesign.Metrics.minimumTouch, minHeight: AppDesign.Metrics.minimumTouch)
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel(showsValue ? "Скрыть значение" : "Показать значение")
+            }
+            Button("Удалить заголовок", role: .destructive) {
+                headers.removeAll { $0.id == id }
+                if headers.isEmpty, savedHeaderNames.isEmpty {
+                    replacesHeaders = false
+                }
+            }
+            .buttonStyle(.borderless)
+            .accessibilityIdentifier("diary.auto.headers.remove")
+        }
+        .textInputAutocapitalization(.never)
+        .autocorrectionDisabled()
+        .disabled(job != nil)
+    }
+
+    private func addHeader(name: String = "", prefix: String = "") {
+        replacesHeaders = true
+        headers.append(Header(name: name, value: prefix.isEmpty ? "" : "\(prefix) ", prefix: prefix))
     }
 
     private func reload(_ request: LoadRequest) async {
@@ -772,9 +831,10 @@ struct DiaryAutoExportView: View {
 
     private func run(_ job: Job, for current: DiaryAutoExportBinding) async throws {
         switch job.action {
-        case let .save(address, token, period, method, headers):
+        case let .save(address, token, period, method, headers, minimumIntervalHours):
             let saved = try await service.save(
-                for: current, url: address, token: token, period: period, method: method, headers: headers
+                for: current, url: address, token: token, period: period, method: method, headers: headers,
+                minimumIntervalHours: minimumIntervalHours
             )
             try check(job)
             hasLocalProfile = true
@@ -835,12 +895,11 @@ struct DiaryAutoExportView: View {
             resetSecrets()
             period = saved?.period ?? .yesterday
             method = saved?.method ?? .post
+            minimumIntervalHours = saved?.minimumIntervalHours ?? 0
         }
     }
 
     private func resetSecrets() {
-        token = ""
-        removesToken = false
         replacesHeaders = false
         headers = []
     }

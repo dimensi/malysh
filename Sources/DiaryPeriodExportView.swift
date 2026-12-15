@@ -20,12 +20,11 @@ extension AppStore {
 @MainActor
 struct DiaryPeriodExportView: View {
     let store: AppStore
+    let diaryID: UUID
+    let generation: UUID
 
-    @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.scenePhase) private var scenePhase
-    @State private var generation: UUID
-    @State private var diaryID: UUID
     @State private var period: DiaryExportPeriod = .last7Days
     @State private var start: Date
     @State private var end: Date
@@ -45,6 +44,7 @@ struct DiaryPeriodExportView: View {
 
     private struct Request: Equatable {
         let diaryID: UUID
+        let generation: UUID
         let range: DiaryExportRange
         let retry: Int
         let accessRevision: UUID
@@ -58,6 +58,8 @@ struct DiaryPeriodExportView: View {
     private struct ExportJob: Equatable {
         let id = UUID()
         let request: Request
+        let range: DiaryExportRange
+        let asOf: Date
         let delivery: Delivery
     }
 
@@ -74,8 +76,8 @@ struct DiaryPeriodExportView: View {
 
     init(store: AppStore, diaryID: UUID, generation: UUID) {
         self.store = store
-        _generation = State(initialValue: generation)
-        _diaryID = State(initialValue: diaryID)
+        self.generation = generation
+        self.diaryID = diaryID
         let today = Self.pickerDay(.now)
         _start = State(initialValue: Self.pickerCalendar.date(byAdding: .day, value: -6, to: today) ?? today)
         _end = State(initialValue: today)
@@ -90,77 +92,44 @@ struct DiaryPeriodExportView: View {
     }
 
     private var request: Request? {
-        guard hasProAccess, hasAccess else { return nil }
+        guard hasProAccess, hasAccess, let range = range(at: now) else { return nil }
+
+        return Request(
+            diaryID: diaryID, generation: generation, range: range, retry: retry,
+            accessRevision: store.autoExportAccessRevision
+        )
+    }
+
+    private func range(at now: Date) -> DiaryExportRange? {
         if period == .custom, end > Self.pickerDay(now) {
             return nil
         }
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = .current
-        guard let range = try? period.resolve(
+        return try? period.resolve(
             now: now, calendar: calendar, customStart: CivilDay(date: start, timeZone: .gmt),
             customEnd: CivilDay(date: end, timeZone: .gmt)
-        ) else { return nil }
-
-        return Request(diaryID: diaryID, range: range, retry: retry, accessRevision: store.autoExportAccessRevision)
+        )
     }
 
     var body: some View {
         let current = request
         let job = exportJob
-        Form {
-            Section {
-                if store.visibleBabies.count > 1 {
-                    Picker("Дневник", selection: $diaryID) {
-                        if !store.visibleBabies.contains(where: { $0.id == diaryID }) {
-                            Text("Дневник недоступен").tag(diaryID)
-                        }
-                        ForEach(store.visibleBabies) { baby in
-                            Text(store.diaryExportDisplayName(for: baby.id)).tag(baby.id)
-                        }
-                    }
-                    .accessibilityIdentifier("diary.periods.diary")
-                } else if hasAccess {
-                    Text(store.diaryExportDisplayName(for: diaryID))
-                        .accessibilityIdentifier("diary.periods.diary")
-                } else {
-                    Text("Дневник недоступен")
-                }
+        Section {
+            if !hasProAccess || !hasAccess {
+                Text(hasProAccess ? "Дневник недоступен." : "Отчёт доступен с Малыш Pro.")
+            } else {
                 periodControl
                     .accessibilityIdentifier("diary.periods.period")
                 if period == .custom {
                     DatePicker("Начало", selection: $start, in: ...Self.pickerDay(now), displayedComponents: .date)
+                        .environment(\.calendar, Self.pickerCalendar)
+                        .environment(\.timeZone, .gmt)
                     DatePicker("Конец", selection: $end, in: ...Self.pickerDay(now), displayedComponents: .date)
+                        .environment(\.calendar, Self.pickerCalendar)
+                        .environment(\.timeZone, .gmt)
                 }
-            }
-            .environment(\.calendar, Self.pickerCalendar)
-            .environment(\.timeZone, .gmt)
-
-            Section {
-                if !hasAccess {
-                    Text("Дневник недоступен.")
-                } else if let current {
-                    if let preview, preview.request == current {
-                        if let summary = preview.summary {
-                            VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
-                                Text("Записей ухода: \(summary.eventCount). Измерений: \(summary.measurementCount).")
-                                    .accessibilityIdentifier("diary.periods.summary")
-                                if summary.eventCount == 0, summary.measurementCount == 0 {
-                                    Text("Файл будет без записей, но его всё равно можно сохранить.")
-                                        .font(AppDesign.Typography.detail)
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
-                        } else {
-                            Text("Не удалось прочитать дневник.")
-                            Button("Попробовать снова") { retry += 1 }
-                        }
-                    } else {
-                        ProgressView("Читаем дневник…")
-                    }
-                } else {
-                    Text("Выберите корректные даты периода. Начало должно быть не позже конца.")
-                        .foregroundStyle(AppDesign.Palette.error)
-                }
+                summaryRow(current)
                 Button("Сохранить в «Файлы»", systemImage: "folder") { beginExport(.save) }
                     .disabled(!canDeliver(current))
                     .accessibilityIdentifier("diary.periods.save")
@@ -170,17 +139,12 @@ struct DiaryPeriodExportView: View {
                 if exportJob != nil {
                     ProgressView("Готовим файл…")
                 }
-            } header: {
-                Text("Отчёт JSON")
-            } footer: {
-                Text("""
-                Это не полный архив: только записи ухода и измерения за выбранные даты, без имён, заметок и фото. \
-                В отчёте есть чувствительные данные: делитесь им только с теми, кому доверяете.
-                """)
             }
+        } header: {
+            Text("Отчёт за период")
+        } footer: {
+            Text("JSON без имён, заметок и фото. Делитесь данными ухода и измерениями только с теми, кому доверяете.")
         }
-        .navigationTitle("Отчёт за период")
-        .navigationBarTitleDisplayMode(.inline)
         .task(id: current) {
             if let current {
                 await loadPreview(current)
@@ -198,12 +162,20 @@ struct DiaryPeriodExportView: View {
             if !hasProAccess {
                 clearDelivery()
                 exportError = nil
-                dismiss()
             }
         }
         .onChange(of: scenePhase) {
-            if scenePhase == .active {
+            if scenePhase == .active, !isDelivering {
                 now = .now
+            }
+        }
+        .task(id: period.hourCount != nil && scenePhase == .active && hasProAccess && hasAccess) {
+            guard period.hourCount != nil, scenePhase == .active, hasProAccess, hasAccess else { return }
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(60))
+                if !Task.isCancelled, !isDelivering {
+                    now = .now
+                }
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in
@@ -248,6 +220,26 @@ struct DiaryPeriodExportView: View {
         }
     }
 
+    @ViewBuilder private func summaryRow(_ current: Request?) -> some View {
+        if let current {
+            if let preview, preview.request == current {
+                if let summary = preview.summary {
+                    Text("Записей ухода: \(summary.eventCount). Измерений: \(summary.measurementCount).")
+                        .foregroundStyle(.secondary)
+                        .accessibilityIdentifier("diary.periods.summary")
+                } else {
+                    Text("Не удалось прочитать дневник.")
+                    Button("Попробовать снова") { retry += 1 }
+                }
+            } else {
+                ProgressView("Читаем дневник…")
+            }
+        } else {
+            Text("Начало должно быть не позже конца.")
+                .foregroundStyle(AppDesign.Palette.error)
+        }
+    }
+
     @ViewBuilder private var periodControl: some View {
         if dynamicTypeSize.isAccessibilitySize {
             Menu {
@@ -268,18 +260,26 @@ struct DiaryPeriodExportView: View {
             .accessibilityValue(period.label)
         } else {
             periodPicker
+                .pickerStyle(.menu)
         }
     }
 
     private var periodPicker: some View {
-        Picker("Период", selection: $period) {
+        Picker("Период", selection: Binding(get: { period }, set: {
+            now = .now
+            period = $0
+        })) {
             ForEach(DiaryExportPeriod.allCases) { value in Text(value.label).tag(value) }
         }
     }
 
     private func canDeliver(_ current: Request?) -> Bool {
         current != nil && preview?.request == current && preview?.summary != nil
-            && exportJob == nil && !showsExporter && sharedFile == nil
+            && !isDelivering
+    }
+
+    private var isDelivering: Bool {
+        exportJob != nil || showsExporter || sharedFile != nil
     }
 
     private func clearDelivery() {
@@ -292,9 +292,12 @@ struct DiaryPeriodExportView: View {
     }
 
     private func beginExport(_ delivery: Delivery) {
-        now = .now
-        guard let request, canDeliver(request) else { return }
-        exportJob = ExportJob(request: request, delivery: delivery)
+        let asOf = Date.now
+        if period.hourCount == nil {
+            now = asOf
+        }
+        guard let request, canDeliver(request), let range = range(at: asOf) else { return }
+        exportJob = ExportJob(request: request, range: range, asOf: asOf, delivery: delivery)
     }
 
     private func loadPreview(_ current: Request) async {
@@ -327,7 +330,7 @@ struct DiaryPeriodExportView: View {
             let result = try await store.photoGallery.withExclusiveAccess {
                 try check(job.request, job: job)
                 return try await store.persistence.exportCompactDiary(
-                    id: job.request.diaryID, range: job.request.range, asOf: .now
+                    id: job.request.diaryID, range: job.range, asOf: job.asOf
                 )
             }
             try check(job.request, job: job)
@@ -355,7 +358,9 @@ struct DiaryPeriodExportView: View {
 
     private func check(_ current: Request, job: ExportJob? = nil) throws {
         try Task.checkCancellation()
-        now = .now
+        if period.hourCount == nil {
+            now = .now
+        }
         guard current == request, job == nil || job == exportJob else { throw CancellationError() }
     }
 }

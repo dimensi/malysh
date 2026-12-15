@@ -18,6 +18,41 @@ final class CompactDiaryExportTests: XCTestCase {
             try DiaryExportPeriod.custom.resolve(now: now, calendar: calendar, customStart: day, customEnd: day),
             yesterday
         )
+
+        let rollingNow = try date("2024-03-10T12:00:00Z").addingTimeInterval(0.1255)
+        let hourlyPeriods = DiaryExportPeriod.allCases.compactMap(\.hourCount)
+        XCTAssertEqual(hourlyPeriods, [1, 2, 3, 4, 5, 6, 8, 10, 12, 24])
+        for period in DiaryExportPeriod.allCases {
+            guard let hours = period.hourCount else { continue }
+            let range = try period.resolve(now: rollingNow, calendar: calendar)
+            XCTAssertEqual(range.endExclusive, rollingNow)
+            XCTAssertEqual(range.endExclusive.timeIntervalSince(range.start), TimeInterval(hours * 3600))
+            XCTAssertEqual(range.timeZone, zone.identifier)
+        }
+
+        let rolling = try DiaryExportPeriod.last24Hours.resolve(now: rollingNow, calendar: calendar)
+        XCTAssertEqual(rolling.start, try date("2024-03-09T12:00:00Z").addingTimeInterval(0.1255))
+        let babyID = UUID()
+        let points = [
+            (rolling.start.addingTimeInterval(-0.001), false),
+            (rolling.start, true),
+            (rolling.endExclusive.addingTimeInterval(-0.001), true),
+            (rolling.endExclusive, false),
+            (rolling.endExclusive.addingTimeInterval(0.001), false),
+        ]
+        for (point, included) in points {
+            let event = CareEvent(babyID: babyID, kind: .bottle, start: point, volumeML: 90, bottleType: .expressed)
+            XCTAssertEqual(CompactDiaryBody.Event(event, range: rolling, asOf: rollingNow) != nil, included)
+            XCTAssertEqual(rolling.contains(point, asOf: rollingNow), included)
+        }
+        let report = try CompactDiaryBody(range: rolling, asOf: rollingNow, events: [], measurements: []).encoded()
+        let wire = try object(report)
+        XCTAssertEqual(wire["period"] as? [String: String], [
+            "start": "2024-03-09T12:00:00.125Z",
+            "endExclusive": "2024-03-10T12:00:00.125Z",
+        ])
+        XCTAssertEqual(wire["asOf"] as? String, "2024-03-10T12:00:00.125Z")
+
         calendar.timeZone = .gmt
         let moved = try DiaryExportPeriod.custom.resolve(now: now, calendar: calendar, customStart: day, customEnd: day)
         XCTAssertEqual(moved.start, try date("2024-03-10T00:00:00Z"))

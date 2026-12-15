@@ -7,7 +7,6 @@ struct MalyshProPaywall: View {
     var isPresentedModally = false
 
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var action: Action?
 
     private enum Action: Equatable {
@@ -22,45 +21,41 @@ struct MalyshProPaywall: View {
     var body: some View {
         let action = action
         ScrollView {
-            VStack(alignment: .leading, spacing: AppDesign.Spacing.section) {
-                VStack(alignment: .leading, spacing: AppDesign.Spacing.row) {
-                    Group {
-                        if dynamicTypeSize.isAccessibilitySize {
-                            Text("Расширенный экспорт")
-                        } else {
-                            Label("Расширенный экспорт", systemImage: "arrow.up.circle")
-                        }
-                    }
-                    .font(.title2.bold())
-                    .accessibilityAddTraits(.isHeader)
-                    Text("Сохраняйте отчёты за выбранный период и отправляйте их по расписанию через «Команды».")
-                    Text("Свой HTTPS-сервер нужен только для отправки.")
-                        .font(AppDesign.Typography.detail)
-                        .foregroundStyle(.secondary)
+            VStack(spacing: AppDesign.Spacing.section) {
+                VStack(spacing: AppDesign.Spacing.row) {
+                    Image("ProDiary")
+                        .resizable()
+                        .aspectRatio(3.0 / 2.0, contentMode: .fit)
+                        .frame(maxWidth: 360)
+                        .accessibilityHidden(true)
+
+                    Text("Малыш Про")
+                        .font(.largeTitle.bold())
+                        .accessibilityAddTraits(.isHeader)
                 }
-                .diaryCard(color: AppDesign.Palette.cardBackground)
+
+                VStack(alignment: .leading, spacing: AppDesign.Spacing.row) {
+                    Label("Отчёт за нужный период", systemImage: "calendar")
+                    Label("Отправка на свой HTTPS-сервер через «Команды»", systemImage: "clock")
+                }
+                .font(AppDesign.Typography.itemTitle)
+                .multilineTextAlignment(.leading)
 
                 if pro.access == .checking {
                     ProgressView("Проверяем доступ…")
                 } else if pro.isSimulatingLocked {
                     #if DEBUG
                         if MalyshPro.showsDebugPicker {
-                            VStack(alignment: .leading, spacing: AppDesign.Spacing.row) {
-                                Button {
+                            VStack(spacing: AppDesign.Spacing.group) {
+                                primaryButton("Открыть для теста") {
                                     pro.setDebugMode(.unlocked)
-                                } label: {
-                                    Text("Открыть для теста")
-                                        .frame(maxWidth: .infinity, minHeight: AppDesign.Metrics.minimumTouch)
                                 }
-                                .buttonStyle(.borderedProminent)
-                                .tint(AppDesign.Palette.accent)
-                                .foregroundStyle(AppDesign.Palette.onAccent)
 
                                 Text("Тестовый режим. Деньги не спишутся.")
                                 Text("Чтобы вернуть блокировку: «Настройки» → «Тестирование» → «Без покупки».")
-                                    .font(AppDesign.Typography.detail)
-                                    .foregroundStyle(.secondary)
                             }
+                            .font(AppDesign.Typography.detail)
+                            .foregroundStyle(.secondary)
                         }
                     #endif
                 } else if !pro.access.allowsAutomation {
@@ -71,10 +66,12 @@ struct MalyshProPaywall: View {
                     .font(AppDesign.Typography.detail)
                     .foregroundStyle(.secondary)
             }
+            .multilineTextAlignment(.center)
+            .frame(maxWidth: 440)
             .padding(AppDesign.Spacing.contentInset)
+            .frame(maxWidth: .infinity)
         }
         .background(AppDesign.Palette.groupedBackground)
-        .navigationTitle("Малыш Про")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             if isPresentedModally {
@@ -100,8 +97,19 @@ struct MalyshProPaywall: View {
         }
     }
 
+    private func primaryButton(_ title: LocalizedStringKey, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .frame(maxWidth: .infinity, minHeight: AppDesign.Metrics.minimumTouch)
+        }
+        .buttonStyle(.borderedProminent)
+        .tint(AppDesign.Palette.accent)
+        .foregroundStyle(AppDesign.Palette.onAccent)
+        .disabled(busy)
+    }
+
     private var purchaseOptions: some View {
-        VStack(alignment: .leading, spacing: AppDesign.Spacing.row) {
+        VStack(spacing: AppDesign.Spacing.row) {
             if pro.access == .revoked {
                 Text("Доступ по прошлой покупке больше не действует.")
             }
@@ -115,31 +123,20 @@ struct MalyshProPaywall: View {
                 } else {
                     "Купить за \(product.displayPrice)"
                 }
-                VStack(spacing: AppDesign.Spacing.group) {
-                    Button {
-                        action = .purchase(storefrontID: storefrontID)
-                    } label: {
-                        Text(purchaseTitle)
-                            .frame(maxWidth: .infinity, minHeight: AppDesign.Metrics.minimumTouch)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(AppDesign.Palette.accent)
-                    .foregroundStyle(AppDesign.Palette.onAccent)
-                    .disabled(busy)
-                    .accessibilityIdentifier("diary.pro.buy")
-
-                    Text("Разовая покупка, без подписки.")
-                        .font(AppDesign.Typography.detail)
-                        .foregroundStyle(.secondary)
+                primaryButton(purchaseTitle) {
+                    action = .purchase(storefrontID: storefrontID)
                 }
+                .accessibilityIdentifier("diary.pro.buy")
             } else if pro.productState == .unavailable {
                 Text("Не удалось загрузить покупку из App Store.")
-                Button("Попробовать снова") { action = .reload }
-                    .controlSize(.large)
-                    .disabled(busy)
+                    .foregroundStyle(.secondary)
+                primaryButton("Попробовать снова") { action = .reload }
             } else {
                 ProgressView("Загружаем цену…")
             }
+            Text("Разовая покупка, без подписки.")
+                .font(AppDesign.Typography.detail)
+                .foregroundStyle(.secondary)
             purchaseStatus
             Button {
                 action = .restore
@@ -176,6 +173,13 @@ struct DiaryAutomationGuide: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: AppDesign.Spacing.section) {
+                    Image("ProSchedule")
+                        .resizable()
+                        .aspectRatio(3.0 / 2.0, contentMode: .fit)
+                        .frame(maxWidth: 300)
+                        .frame(maxWidth: .infinity)
+                        .accessibilityHidden(true)
+
                     VStack(alignment: .leading, spacing: AppDesign.Spacing.group) {
                         Text("Отправка по расписанию")
                             .font(.largeTitle.bold())
@@ -194,15 +198,15 @@ struct DiaryAutomationGuide: View {
                             "2. Создайте команду", symbol: "square.stack",
                             detail: """
                             В приложении «Команды» создайте команду и добавьте действие «Отправить дневник на сервер». \
-                            Выберите профиль и период «Вчера».
+                            Выберите профиль и период: например, «Вчера» для утренней сводки или «Последние 3 часа» для частых отправок.
                             """
                         )
                         step(
                             "3. Задайте расписание", symbol: "clock",
                             detail: """
-                            Создайте автоматизацию «Время суток» и задайте расписание, например ежедневно в 08:00. \
-                            Выберите «Запускать немедленно» и укажите созданную команду. \
-                            Расписание задаётся в iOS; без него отправка сама не запускается.
+                            В «Командах» настройте автоматизацию «Время суток» на нужные часы: \
+                            выберите свою команду и «Запускать немедленно». Для частых отправок добавьте отдельные запуски. \
+                            Минимальный интервал в Малыше только пропускает лишние запуски, а не задаёт расписание.
                             """
                         )
                     }

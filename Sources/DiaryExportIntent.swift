@@ -14,15 +14,18 @@ struct DiaryExportIntent: AppIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult & ProvidesDialog {
+        let dialog: IntentDialog
         do {
-            // A background command may run without a scene to refresh the session.
-            await MalyshPro.shared.refreshAccess()
             try Task.checkCancellation()
             try await DiaryExportShortcut.current.send(profileID: profile.id, period: period?.exportPeriod)
+            dialog = "Дневник отправлен."
+        } catch DiaryAutoExportError.shortcutTooSoon {
+            dialog = "\(DiaryAutoExportError.shortcutTooSoon.localizedDescription)"
         } catch let error as DiaryAutoExportError {
             throw AppIntentError(wrapping: error)
         }
-        return .result(dialog: "Дневник отправлен.")
+
+        return .result(dialog: dialog)
     }
 }
 
@@ -34,15 +37,31 @@ extension DiaryAutoExportError: CustomLocalizedStringResourceConvertible {
 
 enum DiaryExportShortcutPeriod: String, AppEnum {
     case today, yesterday, last3Days, last7Days, last30Days
+    case last1Hour, last2Hours, last3Hours, last4Hours, last5Hours, last6Hours
+    case last8Hours, last10Hours, last12Hours, last24Hours
 
     static let typeDisplayRepresentation: TypeDisplayRepresentation = "Период выгрузки"
     static let caseDisplayRepresentations: [Self: DisplayRepresentation] = [
         .today: "Сегодня", .yesterday: "Вчера", .last3Days: "Последние 3 дня",
         .last7Days: "Последние 7 дней", .last30Days: "Последние 30 дней",
+        .last1Hour: "Последний час", .last2Hours: "Последние 2 часа", .last3Hours: "Последние 3 часа",
+        .last4Hours: "Последние 4 часа", .last5Hours: "Последние 5 часов", .last6Hours: "Последние 6 часов",
+        .last8Hours: "Последние 8 часов", .last10Hours: "Последние 10 часов",
+        .last12Hours: "Последние 12 часов", .last24Hours: "Последние 24 часа",
     ]
 
     var exportPeriod: DiaryExportPeriod {
         switch self {
+        case .last1Hour: .last1Hour
+        case .last2Hours: .last2Hours
+        case .last3Hours: .last3Hours
+        case .last4Hours: .last4Hours
+        case .last5Hours: .last5Hours
+        case .last6Hours: .last6Hours
+        case .last8Hours: .last8Hours
+        case .last10Hours: .last10Hours
+        case .last12Hours: .last12Hours
+        case .last24Hours: .last24Hours
         case .today: .today
         case .yesterday: .yesterday
         case .last3Days: .last3Days

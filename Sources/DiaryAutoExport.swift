@@ -19,6 +19,7 @@ actor DiaryAutoExport {
     private let protocolClasses: [AnyClass]?
     private let now: @Sendable () -> Date
     private let authorize: Authorization
+    private let prepareShortcut: @Sendable () async -> Void
     private let validateAccess: AccessValidation
     private let read: @Sendable (DiaryAutoExportBinding, DiaryExportRange, Date) async throws -> CompactDiaryExport
     private var flights: [UUID: Flight] = [:]
@@ -46,6 +47,7 @@ actor DiaryAutoExport {
     init(
         authorize: @escaping Authorization,
         validateAccess: @escaping AccessValidation,
+        prepareShortcut: @escaping @Sendable () async -> Void = {},
         read: @escaping @Sendable (DiaryAutoExportBinding, DiaryExportRange, Date) async throws -> CompactDiaryExport,
         keychainService: String = "\(Bundle.main.bundleIdentifier ?? "dev.dimensi.malysh").diary-auto-export",
         protocolClasses: [AnyClass]? = nil,
@@ -55,6 +57,7 @@ actor DiaryAutoExport {
         self.protocolClasses = protocolClasses
         self.now = now
         self.authorize = authorize
+        self.prepareShortcut = prepareShortcut
         self.validateAccess = validateAccess
         self.read = read
     }
@@ -81,7 +84,8 @@ actor DiaryAutoExport {
         token change: DiaryAutoExportTokenChange,
         period: DiaryExportPeriod,
         method: DiaryHTTPMethod = .post,
-        headers: [String: String]? = nil
+        headers: [String: String]? = nil,
+        minimumIntervalHours: Int = 0
     ) throws -> DiaryAutoExportProfile {
         guard let url = URL(
                   string: address.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -94,6 +98,8 @@ actor DiaryAutoExport {
               components.rangeOfPort == nil || components.port.map({ (1 ... 65535).contains($0) }) == true
         else { throw DiaryAutoExportError.invalidURL }
         guard period != .custom else { throw DiaryAutoExportError.invalidPeriod }
+        guard DiaryAutoExportProfile.supportedMinimumIntervalHours.contains(minimumIntervalHours)
+        else { throw DiaryAutoExportError.invalidMinimumInterval }
 
         let previous = try configuration(for: binding)
         let sameReceiver = previous?.url == url
@@ -110,13 +116,15 @@ actor DiaryAutoExport {
         try DiaryAutoExportTransport.validateHeaders(headers, hasToken: token != nil)
 
         if let previous, sameReceiver, previous.period == period, previous.token == token,
-           previous.method == method, previous.headers == headers
+           previous.method == method, previous.headers == headers, previous.minimumIntervalHours == minimumIntervalHours
         {
             return previous.profile
         }
         let configuration = DiaryAutoExportConfiguration(
             binding: binding, id: (sameReceiver ? previous?.id : nil) ?? UUID(), revision: UUID(),
             url: url, period: period, token: token, method: method, headers: headers,
+            minimumIntervalHours: minimumIntervalHours,
+            lastSuccessfulShortcutAt: sameReceiver ? previous?.lastSuccessfulShortcutAt : nil,
             isEnabled: false, hasSuccessfulTest: false,
             history: sameReceiver ? previous?.history ?? [] : []
         )
@@ -293,6 +301,7 @@ actor DiaryAutoExport {
         let journalRange = source == .test ? nil : range
         guard flights[diaryID] == nil else { throw DiaryAutoExportError.alreadySending }
         guard source == .test || configuration.isEnabled else { throw DiaryAutoExportError.notEnabled }
+        try checkShortcutInterval(configuration, source: source, cutoff: cutoff)
         flights[diaryID] = Flight(identity: DeliveryIdentity(id: id, expectedRecordURI: binding.expectedRecordURI))
         deliveryStarts.withLock { $0[diaryID] = id }
         defer {
@@ -323,6 +332,10 @@ actor DiaryAutoExport {
             }
         }
 
+        if source == .shortcut {
+            await prepareShortcut()
+            _ = try checkFlight(id, configuration: configuration)
+        }
         try await checkDeliveryAccess()
         _ = try checkFlight(id, configuration: configuration)
         let payload: CompactDiaryExport
@@ -453,6 +466,18 @@ actor DiaryAutoExport {
         }
     }
 
+    private func checkShortcutInterval(
+        _ configuration: DiaryAutoExportConfiguration, source: DiaryAutoExportSource, cutoff: Date
+    ) throws {
+        if source == .shortcut, configuration.minimumIntervalHours > 0,
+           let lastSuccess = configuration.lastSuccessfulShortcutAt,
+           cutoff.timeIntervalSince(lastSuccess) < TimeInterval(configuration.minimumIntervalHours * 3600)
+        {
+            try checkCancellation()
+            throw DiaryAutoExportError.shortcutTooSoon
+        }
+    }
+
     private func checkAccess(to binding: DiaryAutoExportBinding) async throws {
         guard await authorize() else { throw DiaryAutoExportError.notEntitled }
         do {
@@ -479,6 +504,8 @@ actor DiaryAutoExport {
         var current = current
         if attempt.source == .test, attempt.failure == nil {
             current.hasSuccessfulTest = true
+        } else if attempt.source == .shortcut, attempt.failure == nil {
+            current.lastSuccessfulShortcutAt = attempt.attemptedAt
         }
         current.history = Array(([attempt] + current.history).prefix(20))
         if attempt.source == .test, attempt.failure == nil {
