@@ -82,12 +82,12 @@
     },
     {
       "id": "06-watch",
-      "title": "Записи\nс запястья",
-      "description": "Кормления, сон и подгузники на Apple Watch",
+      "title": "Таймер кормления\nна запястье",
+      "description": "Видно, сколько прошло времени и с какой стороны кормите",
       "layout": "watch",
       "tone": "night",
       "screens": [
-        "watchDiary"
+        "watchFeeding"
       ]
     },
     {
