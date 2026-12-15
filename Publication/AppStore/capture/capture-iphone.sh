@@ -136,7 +136,7 @@ run xcrun simctl ui "$udid" appearance light
 result="$(mktemp -d "$build/results.XXXXXX")"
 extra=()
 if [[ "$selection" == "MalyshUITests/StorefrontScenes" ]]; then
-    extra=(-skip-testing:MalyshUITests/StorefrontScenes/testToday -skip-testing:MalyshUITests/StorefrontScenes/testDuoScreens -skip-testing:MalyshUITests/StorefrontScenes/testSupportLinksAtAccessibilitySize)
+    extra=(-skip-testing:MalyshUITests/StorefrontScenes/testToday -skip-testing:MalyshUITests/StorefrontScenes/testDuoScreens -skip-testing:MalyshUITests/StorefrontScenes/testSupportLinksAtAccessibilitySize -skip-testing:MalyshUITests/StorefrontScenes/testPrivatePaywall)
 fi
 for additional in "${@:4}"; do
     extra+=("-only-testing:$additional")

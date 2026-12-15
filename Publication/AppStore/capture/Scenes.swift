@@ -1,4 +1,6 @@
 
+import StoreKitTest
+
 /// Screenshot driver included only in a temporary source checkout.
 @MainActor
 final class StorefrontScenes: XCTestCase {
@@ -46,7 +48,7 @@ final class StorefrontScenes: XCTestCase {
         shot("17-partner-timer")
     }
 
-    func testSiriAndPrivatePaywall() {
+    func testSiri() {
         let app = launch(appearance: ["--light-mode", "--pro-locked"])
         tap(app.buttons["settings.open"])
         let shortcuts = app.buttons["diary.shortcuts"].firstMatch
@@ -56,8 +58,30 @@ final class StorefrontScenes: XCTestCase {
         tap(shortcuts)
         tap(app.navigationBars["Команды Siri"], open: false)
         shot("18-siri")
-        tap(app.buttons["diary.shortcuts.upgrade"])
+    }
+
+    func testPrivatePaywall() throws {
+        let configuration = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("Resources/Malysh.storekit")
+        let session = try SKTestSession(contentsOf: configuration)
+        session.resetToDefaultState()
+        session.clearTransactions()
+        session.disableDialogs = true
+        defer { session.resetToDefaultState() }
+
+        let app = launch()
+        tap(app.buttons["settings.open"])
+        let advanced = app.buttons["diary.export.auto"].firstMatch
+        for _ in 0 ..< 6 where !advanced.isHittable {
+            app.swipeUp()
+        }
+        tap(advanced)
+        tap(app.buttons["diary.export.periods"])
         tap(app.buttons["diary.pro.dismiss"], open: false)
+        XCTAssertTrue(app.buttons["diary.pro.buy"].firstMatch.waitForExistence(timeout: 20), app.debugDescription)
+        XCTAssertTrue(app.buttons["diary.pro.restore"].exists, app.debugDescription)
         shot("19-pro-paywall")
     }
 
