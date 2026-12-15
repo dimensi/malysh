@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import sharp from "sharp";
 import { buildJobs } from "./jobs.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -44,8 +45,14 @@ try {
       ),
       bytes,
     );
+  for (const key of ["widgetNow", "widgetFeeding", "widgetSleep"]) {
+    const input = catalog.sources[key];
+    await sharp(path.join(root, input))
+      .webp({ quality: 93, alphaQuality: 100, effort: 6 })
+      .toFile(path.join(website, "screens", path.basename(input, ".png") + ".webp"));
+  }
   console.log(
-    `Скопировано ${files.length} изображений в ${website}. Публикация выполняется отдельно.`,
+    `Подготовлено ${files.length} изображений и три виджета в ${website}. Публикация выполняется отдельно.`,
   );
 } catch (error) {
   console.error(error.message);
