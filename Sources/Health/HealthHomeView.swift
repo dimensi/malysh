@@ -38,6 +38,16 @@ struct HealthHomeView: View {
                 attention(projection)
                 if let projection {
                     categoryGrid
+                    if store.documentArchiveAccess(epoch: store.epoch) != nil {
+                        Section {
+                            NavigationLink {
+                                MedicalArchiveRoute(store: store, babyID: baby.id, epoch: store.epoch)
+                            } label: {
+                                Label("Медицинский архив", systemImage: "folder")
+                            }
+                            .accessibilityIdentifier("health.home.archive")
+                        }
+                    }
                     upcoming(projection)
                 } else if store.isReady || store.error == nil {
                     ProgressView("Загрузка записей")
