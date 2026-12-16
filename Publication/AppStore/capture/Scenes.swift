@@ -49,7 +49,7 @@ final class StorefrontScenes: XCTestCase {
     }
 
     func testSiri() {
-        let app = launch(appearance: ["--light-mode", "--pro-locked"])
+        let app = launch()
         tap(app.buttons["settings.open"])
         let shortcuts = app.buttons["diary.shortcuts"].firstMatch
         for _ in 0 ..< 6 where !shortcuts.isHittable {
@@ -57,9 +57,11 @@ final class StorefrontScenes: XCTestCase {
         }
         tap(shortcuts)
         tap(app.navigationBars["Команды Siri"], open: false)
+        XCTAssertFalse(app.staticTexts["Малыш Про"].firstMatch.exists)
         shot("18-siri")
     }
 
+    // Private App Review capture for a paid release.
     func testPrivatePaywall() throws {
         let configuration = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
