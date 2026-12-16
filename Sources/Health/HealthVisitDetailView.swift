@@ -91,7 +91,10 @@ struct HealthVisitDetailView: View {
                 }
             }
             .disabled(operation != nil)
-            .sheet(item: $calendarSheet, onDismiss: { calendarDismissals += 1 }) { sheet in
+            .sheet(item: $calendarSheet, onDismiss: {
+                draftPresented.wrappedValue = false
+                calendarDismissals += 1
+            }) { sheet in
                 switch sheet {
                 case let .copy(visit, url, completion):
                     HealthCalendarCopyEditor(visit: visit, url: url, completion: completion)
@@ -246,7 +249,8 @@ struct HealthVisitDetailView: View {
         HealthCalendarIntegrationView(
             babyID: baby.id, visitID: id, title: visit.title, doctor: visit.doctor ?? "",
             facility: visit.facility?.facility.name ?? "", start: visit.start, durationMinutes: visit.durationMinutes,
-            timeZoneID: visit.timeZoneID, calendarSheet: $calendarSheet, calendarDismissals: calendarDismissals
+            timeZoneID: visit.timeZoneID, calendarSheet: calendarSheetBinding,
+            calendarDismissals: calendarDismissals
         ) { start, duration in
             var updated = visit
             updated.start = start
@@ -263,6 +267,18 @@ struct HealthVisitDetailView: View {
             replacement.body = .visit(updated)
             try await store.save([replacement], epoch: epoch)
         }
+    }
+
+    private var calendarSheetBinding: Binding<HealthCalendarIntegrationView.CalendarSheet?> {
+        Binding(
+            get: { calendarSheet },
+            set: { value in
+                if value != nil {
+                    draftPresented.wrappedValue = true
+                }
+                calendarSheet = value
+            }
+        )
     }
 
     private func show(_ value: Sheet) {

@@ -93,7 +93,7 @@ struct HealthHomeView: View {
     }
 
     private var profile: some View {
-        ChildHeader {
+        ChildHeader(diaryIsShared: appStore.isSharedDiary) {
             ChildPhotoAvatar(store: appStore)
                 .accessibilityHidden(true)
         } name: {

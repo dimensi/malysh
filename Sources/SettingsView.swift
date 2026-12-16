@@ -89,16 +89,17 @@ struct SettingsView: View {
                         HStack(spacing: AppDesign.Spacing.row) {
                             ChildPhotoAvatar(store: store)
                                 .accessibilityHidden(true)
-                            VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
-                                if let baby = store.baby {
+                            if let baby = store.baby {
+                                let isShared = store.isSharedDiary || store.cachedSettingsFamilyMembers != nil
+                                HStack(spacing: 6) {
                                     Text(store.diaryExportDisplayName(for: baby.id))
-                                    Text(store.isSharedDiary || store.cachedSettingsFamilyMembers != nil
-                                        ? "Общий дневник" : "Личный дневник")
-                                        .font(.subheadline)
+                                    Image(systemName: isShared ? "person.2.fill" : "person.fill")
+                                        .font(.caption)
                                         .foregroundStyle(.secondary)
-                                } else {
-                                    Text("Дневники")
+                                        .accessibilityLabel(isShared ? "Семейный дневник" : "Личный дневник")
                                 }
+                            } else {
+                                Text("Дневники")
                             }
                         }
                         .accessibilityElement(children: .combine)
@@ -167,10 +168,17 @@ struct SettingsView: View {
                             showsSettingsUpgrade = true
                         }
                     } label: {
-                        settingsLabel(
-                            "Здоровье", symbol: "heart.fill", color: .pink,
-                            showsProBadge: store.healthProAccess == .locked || store.healthProAccess == .revoked
-                        )
+                        HStack(spacing: AppDesign.Spacing.group) {
+                            settingsLabel(
+                                "Здоровье", symbol: "heart.fill", color: .pink,
+                                showsProBadge: store.healthProAccess == .locked || store.healthProAccess == .revoked
+                            )
+                            Spacer(minLength: 0)
+                            Image(systemName: "chevron.right")
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                                .accessibilityHidden(true)
+                        }
                     }
                     .tint(.primary)
                     .disabled(store.healthProAccess == .checking)
@@ -947,7 +955,7 @@ struct SettingsView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     Label(
                         isShared ? "Общий дневник" : "Дневник на этом iPhone",
-                        systemImage: isShared ? "person.2.fill" : "iphone"
+                        systemImage: isShared ? "person.2.fill" : "person.fill"
                     )
                     .font(.headline)
                     .accessibilityIdentifier("family.status")

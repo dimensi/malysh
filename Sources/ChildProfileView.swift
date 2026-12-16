@@ -213,7 +213,7 @@ struct ChildProfileView: View {
     }
 
     private func header(_ baby: Baby) -> some View {
-        ChildHeader {
+        ChildHeader(diaryIsShared: store.isSharedDiary) {
             NavigationLink(value: Destination.photos) {
                 ChildPhotoAvatar(store: store)
             }
@@ -234,7 +234,6 @@ struct ChildProfileView: View {
                     Text("Дата рождения не указана")
                 }
             }
-            Text(store.isSharedDiary ? "Семейный дневник" : "Личный дневник")
         } trailing: {
             EmptyView()
         }

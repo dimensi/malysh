@@ -108,7 +108,7 @@ struct ChildHeader<Avatar: View, Name: View, Details: View, Trailing: View>: Vie
         let action: () -> Void
     }
 
-    var showsFamilyBadge = false
+    var diaryIsShared: Bool
     var identityAction: IdentityAction?
     @ViewBuilder let avatar: () -> Avatar
     @ViewBuilder let name: () -> Name
@@ -143,13 +143,11 @@ struct ChildHeader<Avatar: View, Name: View, Details: View, Trailing: View>: Vie
         VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
             HStack(spacing: 6) {
                 name().font(.title3.bold())
-                if showsFamilyBadge {
-                    Image(systemName: "person.2.fill")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .accessibilityLabel("Семейный дневник")
-                        .accessibilityIdentifier("family.header")
-                }
+                Image(systemName: diaryIsShared ? "person.2.fill" : "person.fill")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .accessibilityLabel(diaryIsShared ? "Семейный дневник" : "Личный дневник")
+                    .accessibilityIdentifier("family.header")
             }
             details()
                 .font(AppDesign.Typography.detail)

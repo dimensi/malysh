@@ -755,7 +755,7 @@ struct ContentView: View {
 
     private var todayHeader: some View {
         ChildHeader(
-            showsFamilyBadge: store.isSharedDiary,
+            diaryIsShared: store.isSharedDiary,
             identityAction: .init(identifier: "child.profile.open", hint: "Открывает профиль ребёнка и измерения",
                                   action: openChildProfile)
         ) {
