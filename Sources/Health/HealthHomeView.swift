@@ -23,7 +23,10 @@ struct HealthHomeView: View {
     private func homeList(_ projection: HealthProjection?) -> some View {
         List {
             if store.babyID == baby.id {
-                profile
+                Section {
+                    profile
+                }
+                .listSectionMargins(.horizontal, 0)
                 if let error = store.error {
                     Section {
                         Label(error, systemImage: "exclamationmark.circle")
@@ -45,6 +48,7 @@ struct HealthHomeView: View {
             }
         }
         .listSectionSpacing(.compact)
+        .contentMargins(.horizontal, AppDesign.Spacing.contentInset, for: .scrollContent)
         .toolbar {
             if store.isReady, store.babyID == baby.id {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -106,9 +110,10 @@ struct HealthHomeView: View {
                 }
             }
         }
-        // The system section leaves 16 pt to the screen edge; the row completes it to `Spacing.contentInset`
-        // and starts one inset below the list top, like the content of «Сегодня» and «Малыш».
-        .listRowInsets(EdgeInsets(top: AppDesign.Spacing.contentInset, leading: 4, bottom: 0, trailing: 4))
+        // The full-width section keeps the avatar outside the section's rounded clip, while the row
+        // starts one inset below the list top and at `Spacing.contentInset` from the screen edge.
+        .listRowInsets(EdgeInsets(top: AppDesign.Spacing.contentInset, leading: AppDesign.Spacing.contentInset,
+                                  bottom: 0, trailing: AppDesign.Spacing.contentInset))
         .listRowBackground(Color.clear)
         .listRowSeparator(.hidden)
     }
