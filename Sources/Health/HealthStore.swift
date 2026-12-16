@@ -16,6 +16,14 @@ final class HealthStore {
     @ObservationIgnored private var syncStates: [String: HealthSyncState] = [:]
     @ObservationIgnored var didWrite: (() -> Void)?
     @ObservationIgnored var syncNow: (() -> Void)?
+    @ObservationIgnored var hasActiveHealthSync: (() -> Bool)?
+
+    var optionalVaccinationNotice: String {
+        if hasActiveHealthSync?() == true {
+            return "Для этого дневника активна семейная синхронизация здоровья. Дополнительные курсы пока несовместимы с ней. Можно записать обычную прививку вручную."
+        }
+        return "Дополнительные прививки хранятся локально. После сохранения включить семейную синхронизацию здоровья для этого дневника пока нельзя, даже если выключить курс."
+    }
     @ObservationIgnored var currentAuthor: (() -> String?)?
 
     init(inMemory: Bool = false, testing: Bool = ProcessInfo.processInfo.arguments.contains("--ui-testing"),
@@ -198,6 +206,18 @@ final class HealthStore {
         let access = try readyAccess(epoch: epoch)
         let storage = storage
         try await enqueueWrite { [weak self] in
+            // Recheck on the serialized write queue, including imports and drafts opened before joining.
+            if self?.hasActiveHealthSync?() == true,
+               self?.records.contains(where: \.hasOptionalVaccinationData) == false {
+                let incoming: [HealthRecord] = switch write {
+                case let .commit(creating, updating): creating + updating
+                case let .restore(records): records
+                case .delete: []
+                }
+                if incoming.contains(where: \.hasOptionalVaccinationData) {
+                    throw HealthStorageError.incompatibleSharedCalendar
+                }
+            }
             let changed = try await storage.write(write, access: access)
             guard let self, self.access === access else { return }
             let affected: Set<UUID> = if case let .delete(record) = write {

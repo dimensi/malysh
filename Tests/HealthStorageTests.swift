@@ -5,6 +5,25 @@ import XCTest
 
 @MainActor
 final class HealthStorageTests: XCTestCase {
+    func testActiveHealthSyncRejectsFirstOptionalWriteOrRestoreWithoutLosingHistory() async throws {
+        let store = HealthStore(inMemory: true)
+        let id = UUID()
+        store.bind(babyID: id, scope: "local")
+        await store.waitForLoad()
+        store.hasActiveHealthSync = { true }
+        let ordinary = HealthRecord(babyID: id, body: .plan(HealthPlanItem(title: "План", kind: .exam)))
+        try await store.create([ordinary], epoch: store.epoch)
+        let before = store.records
+        let course = HealthRecord(babyID: id, body: .vaccinationCourse(.init(direction: .acwy, enabled: true)))
+        await assertError(.incompatibleSharedCalendar) {
+            try await store.create([course], epoch: store.epoch)
+        }
+        await assertError(.incompatibleSharedCalendar) {
+            try await store.restore([course], epoch: store.epoch)
+        }
+        XCTAssertEqual(store.records, before)
+    }
+
     // HE-S: direction is a per-diary singleton even with stale or parallel editors.
     func testOptionalCourseSingletonIsScopedAndUsesCAS() async throws {
         let store = HealthStore(inMemory: true)

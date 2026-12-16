@@ -248,7 +248,7 @@ private struct HealthVaccinationCourseEditor: View {
         }
         .safeAreaInset(edge: .bottom) {
             if course.enabled && record == nil {
-                Text("Курс хранится на этом устройстве. После сохранения семейная синхронизация раздела «Здоровье» для этого дневника приостановится даже при последующем отключении курса.")
+                Text(store.optionalVaccinationNotice)
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .padding()
@@ -341,7 +341,8 @@ private struct HealthManualVaccinePicker: View {
                 .disabled(productID == nil)
                 .accessibilityIdentifier("health.optionalVaccines.manualContinue")
             } footer: {
-                Text("Ручная запись сохранится в истории. Она не подтверждает расчётную схему. После сохранения семейная синхронизация раздела «Здоровье» для этого дневника приостановится.")
+                Text("Ручная запись сохранится в истории. Она не подтверждает расчётную схему.")
+                Text(store.optionalVaccinationNotice)
             }
         }
         .navigationTitle(direction.title)

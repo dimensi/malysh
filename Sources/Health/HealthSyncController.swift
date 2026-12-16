@@ -143,6 +143,7 @@ final class HealthSyncController {
 
         invalidate()
         self.store?.syncNow = nil
+        self.store?.hasActiveHealthSync = nil
         self.store = store
         epoch = store.epoch
         self.context = context
@@ -152,6 +153,10 @@ final class HealthSyncController {
         guard let context else { return }
 
         store.syncNow = { [weak self] in self?.scheduleSync() }
+        store.hasActiveHealthSync = { [weak self] in
+            guard let self, self.epoch == self.store?.epoch else { return false }
+            return self.connected || self.operation != nil || self.rotating || self.hasConflict
+        }
         do {
             key = try keys.load(context.channel)
             rotating = try keys.load(context.channel + ".rotation") != nil
