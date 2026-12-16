@@ -187,6 +187,13 @@ final class ProfileUITests: XCTestCase {
         XCTAssertTrue(app.buttons["diary.export"].isEnabled)
         XCTAssertTrue(settings.exists)
 
+        let gift = app.descendants(matching: .any)["settings.authorGift"].firstMatch
+        for _ in 0 ..< 4 where !gift.exists || !gift.isHittable {
+            app.swipeUp()
+        }
+        XCTAssertTrue(gift.waitUntilHittable())
+        XCTAssertTrue(gift.isEnabled)
+
         XCTAssertFalse(app.buttons["settings.child.open"].exists)
         XCTAssertFalse(app.textFields["baby-name"].exists)
         let family = app.buttons["settings.family"]
