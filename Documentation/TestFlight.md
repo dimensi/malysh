@@ -72,11 +72,11 @@ Pull request в `main`, меняющий workflow, выбор симулятор
 
 ## Production Health Sync
 
-Пока **не задавайте** GitHub Actions Variable `MALYSH_HEALTH_PRODUCTION_URL`. Без неё Fastlane передаёт пустой `MALYSH_HEALTH_SYNC_URL` при сборке `Release`; адрес релея уведомлений не используется как запасной.
+GitHub Actions Variable `MALYSH_HEALTH_PRODUCTION_URL` задана как `https://functions.yandexcloud.net/d4es3fsu5lgkajrrtks9?tag=live`; Fastlane передаёт её в `MALYSH_HEALTH_SYNC_URL` при сборке `Release`. Production-функция развёрнута отдельно с YDB `malysh-health-sync-production`, сервисным аккаунтом `malysh-health-sync-production` и бакетом `malysh-health-production-d4es3fsu5lgkajrrtks9`; ресурсы sandbox и push-релея не используются. Health Sync в Release остаётся явным opt-in; без явного включения сетевого обмена нет. Без переменной сборка снова станет локальной, но для production-выпуска с синхронизацией она должна быть задана.
 
-Отдельные production-базу данных, runtime и сервисный аккаунт (SA) создавайте только по явному разрешению. После согласования и проверки production-окружения переменная может содержать только `https://functions.yandexcloud.net/<function-id>?tag=live`, где ID состоит ровно из 20 строчных ASCII-букв или цифр и не совпадает с ID sandbox, push или настроенного релея. Некорректное значение останавливает выпуск до сборки и подписи приложения.
+Переменная должна содержать только `https://functions.yandexcloud.net/<function-id>?tag=live`, где ID состоит ровно из 20 строчных ASCII-букв или цифр и не совпадает с ID sandbox, push или настроенного релея. Некорректное значение останавливает выпуск до сборки и подписи приложения.
 
-Перед загрузкой Fastlane сверяет в архиве Health Sync environment (`production`) и URL (в том числе пустой), а также production bundle ID, контейнер CloudKit и App Group.
+Перед загрузкой Fastlane сверяет в архиве Health Sync environment (`production`) и URL, а также production bundle ID, контейнер CloudKit и App Group.
 
 ## Результаты и ограничения
 

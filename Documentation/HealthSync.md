@@ -4,7 +4,7 @@
 
 - **Dev:** только явный opt-in и только отдельная песочница Yandex Cloud. `Scripts/deploy-health-sandbox.sh` до любых записей сверяет имя, фиксированный ID и DSN sandbox-базы; функция и сервисный аккаунт также закреплены в скрипте.
 - **Debug:** Health Sync не обращается к сети; локальный раздел «Здоровье» доступен.
-- **Release:** пока только локальный Health, без сетевой синхронизации. Для будущего включения `MALYSH_HEALTH_PRODUCTION_URL` должен иметь строго вид `https://functions.yandexcloud.net/<id>?tag=live`, где `<id>` — ровно 20 символов `[a-z0-9]`. Нужны отдельная production-функция, отдельные ключи, YDB и сервисный аккаунт: не переиспользовать ресурсы песочницы или сервиса партнёрских уведомлений.
+- **Release:** только явный opt-in и отдельная production-функция Yandex Cloud `d4es3fsu5lgkajrrtks9` с URL `https://functions.yandexcloud.net/d4es3fsu5lgkajrrtks9?tag=live`. У неё отдельные YDB `malysh-health-sync-production`, сервисный аккаунт `malysh-health-sync-production` и бакет `malysh-health-production-d4es3fsu5lgkajrrtks9`; ресурсы песочницы и сервиса партнёрских уведомлений не переиспользуются. В production сервер проверяет доступ к общему дневнику через CloudKit `CKShare`, а sandbox-roster и `revoke` относятся только к песочнице.
 
 Для Health Sync покупка не нужна; ограничения среды, доступ к общему дневнику и явное подключение остаются обязательными. Обычная синхронизация дневника не включает Health Sync; медицинское содержимое не записывается в CloudKit. Сервис отклоняет запросы другой среды до обращения к CloudKit и YDB.
 
