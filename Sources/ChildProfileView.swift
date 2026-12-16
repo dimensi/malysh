@@ -102,52 +102,48 @@ struct ChildProfileView: View {
             let layout = isExpanded
                 ? AnyLayout(HStackLayout(alignment: .top, spacing: AppDesign.Spacing.section))
                 : AnyLayout(VStackLayout(alignment: .leading, spacing: AppDesign.Spacing.section))
-            ScrollView {
+            DiaryRootScroll {
                 if let baby = store.baby {
-                    VStack(alignment: .leading, spacing: AppDesign.Spacing.section) {
-                        header(baby)
-                        if showsHealth, store.healthProAccess != .checking {
-                            Button(action: openHealth) {
-                                profileCardLabel(
-                                    "Здоровье",
-                                    subtitle: "Прививки, осмотры и визиты",
-                                    symbol: "cross.case",
-                                    showsChevron: false,
-                                    showsProBadge: !store.healthProAccess.allowsHealth
-                                )
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityIdentifier("health.profile")
-                        } else {
-                            Divider()
+                    header(baby)
+                    if showsHealth, store.healthProAccess != .checking {
+                        Button(action: openHealth) {
+                            profileCardLabel(
+                                "Здоровье",
+                                subtitle: "Прививки, осмотры и визиты",
+                                symbol: "cross.case",
+                                showsChevron: false,
+                                showsProBadge: !store.healthProAccess.allowsHealth
+                            )
                         }
-                        // Change the arrangement without remounting the photo import button.
-                        layout {
-                            VStack(alignment: .leading, spacing: AppDesign.Spacing.section) {
-                                measurements(babyID: baby.id)
-                                if isExpanded {
-                                    reportLink(babyID: baby.id)
-                                }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("health.profile")
+                    } else {
+                        Divider()
+                    }
+                    // Change the arrangement without remounting the photo import button.
+                    layout {
+                        VStack(alignment: .leading, spacing: AppDesign.Spacing.section) {
+                            measurements(babyID: baby.id)
+                            if isExpanded {
+                                reportLink(babyID: baby.id)
                             }
-                            .accessibilityElement(children: .contain)
-                            .accessibilitySortPriority(1)
-                            if !isExpanded {
-                                Divider()
-                            }
-                            album(babyID: baby.id)
-                                .accessibilityElement(children: .contain)
                         }
+                        .accessibilityElement(children: .contain)
+                        .accessibilitySortPriority(1)
                         if !isExpanded {
                             Divider()
-                            reportLink(babyID: baby.id)
                         }
-                        holdingGuideSection()
+                        album(babyID: baby.id)
+                            .accessibilityElement(children: .contain)
                     }
-                    .padding(AppDesign.Spacing.contentInset)
+                    if !isExpanded {
+                        Divider()
+                        reportLink(babyID: baby.id)
+                    }
+                    holdingGuideSection()
                 }
             }
         }
-        .background(AppDesign.Palette.groupedBackground)
     }
 
     private func reportLink(babyID: UUID) -> some View {
@@ -217,7 +213,7 @@ struct ChildProfileView: View {
     }
 
     private func header(_ baby: Baby) -> some View {
-        HStack(alignment: .top, spacing: AppDesign.Spacing.row) {
+        ChildHeader {
             NavigationLink(value: Destination.photos) {
                 ChildPhotoAvatar(store: store)
             }
@@ -225,25 +221,22 @@ struct ChildProfileView: View {
             .accessibilityLabel("Фотографии малыша")
             .accessibilityIdentifier("child.profile.avatar")
             .accessibilityValue(ChildPhotoAvatar.accessibilityValue(for: store))
-            VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
-                Text(baby.name).font(.title3.bold())
-                    .accessibilityAddTraits(.isHeader)
-                    .accessibilityIdentifier("child.profile.name")
-                TimelineView(.everyMinute) { context in
-                    if let age = baby.ageLabel(now: context.date) {
-                        Text(age)
-                            .accessibilityIdentifier("child.profile.age")
-                    } else {
-                        Text("Дата рождения не указана")
-                    }
+        } name: {
+            Text(baby.name)
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityIdentifier("child.profile.name")
+        } details: {
+            TimelineView(.everyMinute) { context in
+                if let age = baby.ageLabel(now: context.date) {
+                    Text(age)
+                        .accessibilityIdentifier("child.profile.age")
+                } else {
+                    Text("Дата рождения не указана")
                 }
-                .font(AppDesign.Typography.detail)
-                .foregroundStyle(.secondary)
-                Text(store.isSharedDiary ? "Семейный дневник" : "Личный дневник")
-                    .font(AppDesign.Typography.detail)
-                    .foregroundStyle(.secondary)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            Text(store.isSharedDiary ? "Семейный дневник" : "Личный дневник")
+        } trailing: {
+            EmptyView()
         }
     }
 

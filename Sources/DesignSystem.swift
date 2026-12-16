@@ -100,7 +100,8 @@ enum AppDesign {
         static let brandMarkSize: CGFloat = 48
         static let brandMarkCornerRadius: CGFloat = 14
         static let minimumTouch: CGFloat = 44
-        static let actionMinimumHeight: CGFloat = 112
+        static let actionMinimumHeight: CGFloat = 78
+        static let actionTwoColumnMinimumWidth: CGFloat = 2 * 140 + Spacing.row
     }
 
     enum Typography {

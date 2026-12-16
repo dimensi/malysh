@@ -10,18 +10,151 @@ struct ActionTile: View {
 
     var body: some View {
         Button(action: action) {
-            VStack(alignment: .leading, spacing: AppDesign.Spacing.cardContent) {
-                Image(systemName: symbol).font(.title2).accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
-                    Text(title).font(AppDesign.Typography.itemTitle)
-                    Text(subtitle).font(AppDesign.Typography.note).fixedSize(horizontal: false, vertical: true)
+            ActionTileLabel(title: Text(title), subtitle: Text(subtitle), symbol: symbol,
+                            palette: .filled(background: color))
+        }.buttonStyle(CardPressStyle()).accessibilityIdentifier(id)
+    }
+}
+
+struct ActionTileLabel: View {
+    enum Palette {
+        case filled(background: Color)
+        case neutral(icon: Color)
+
+        var background: Color {
+            switch self {
+            case let .filled(background): background
+            case .neutral: AppDesign.Palette.cardBackground
+            }
+        }
+
+        var icon: Color {
+            switch self {
+            case .filled: AppDesign.Palette.primaryText
+            case let .neutral(icon): icon
+            }
+        }
+
+        var subtitle: Color {
+            switch self {
+            case .filled: AppDesign.Palette.primaryText
+            case .neutral: .secondary
+            }
+        }
+    }
+
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    let title: Text
+    let subtitle: Text
+    let symbol: String
+    let palette: Palette
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
+            Image(systemName: symbol)
+                .font(.title3)
+                .foregroundStyle(palette.icon)
+                .accessibilityHidden(true)
+            title.font(AppDesign.Typography.itemTitle)
+                .foregroundStyle(AppDesign.Palette.primaryText)
+            subtitle.font(AppDesign.Typography.note)
+                .foregroundStyle(palette.subtitle)
+        }
+        .frame(maxWidth: .infinity,
+               minHeight: dynamicTypeSize.isAccessibilitySize ? AppDesign.Metrics.minimumTouch
+                   : AppDesign.Metrics.actionMinimumHeight,
+               alignment: .topLeading)
+        .diaryCard(color: palette.background, inset: AppDesign.Spacing.actionInset)
+        .contentShape(.interaction, RoundedRectangle(cornerRadius: AppDesign.Radius.card))
+    }
+}
+
+struct ActionTileGrid<Content: View>: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @State private var fitsTwoColumns = true
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        let column = GridItem(.flexible(), spacing: AppDesign.Spacing.row, alignment: .top)
+        LazyVGrid(
+            columns: Array(repeating: column, count: dynamicTypeSize.isAccessibilitySize || !fitsTwoColumns ? 1 : 2),
+            spacing: AppDesign.Spacing.row,
+            content: content
+        )
+        .onGeometryChange(for: Bool.self) { $0.size.width >= AppDesign.Metrics.actionTwoColumnMinimumWidth
+        } action: {
+            fitsTwoColumns = $0
+        }
+    }
+}
+
+struct DiaryRootScroll<Content: View>: View {
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: AppDesign.Spacing.section, content: content)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(AppDesign.Spacing.contentInset)
+        }
+        .background(AppDesign.Palette.groupedBackground)
+    }
+}
+
+struct ChildHeader<Avatar: View, Name: View, Details: View, Trailing: View>: View {
+    struct IdentityAction {
+        let identifier: String
+        let hint: LocalizedStringKey
+        let action: () -> Void
+    }
+
+    var showsFamilyBadge = false
+    var identityAction: IdentityAction?
+    @ViewBuilder let avatar: () -> Avatar
+    @ViewBuilder let name: () -> Name
+    @ViewBuilder let details: () -> Details
+    @ViewBuilder let trailing: () -> Trailing
+
+    var body: some View {
+        HStack(spacing: AppDesign.Spacing.row) {
+            HStack(alignment: .top, spacing: AppDesign.Spacing.row) {
+                avatar()
+                Group {
+                    if let identityAction {
+                        Button(action: identityAction.action) {
+                            identity
+                                .frame(minHeight: AppDesign.Metrics.minimumTouch, alignment: .topLeading)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier(identityAction.identifier)
+                        .accessibilityHint(Text(identityAction.hint))
+                    } else {
+                        identity
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            trailing()
+        }
+    }
+
+    private var identity: some View {
+        VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
+            HStack(spacing: 6) {
+                name().font(.title3.bold())
+                if showsFamilyBadge {
+                    Image(systemName: "person.2.fill")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .accessibilityLabel("Семейный дневник")
+                        .accessibilityIdentifier("family.header")
                 }
             }
-            .frame(maxWidth: .infinity, minHeight: AppDesign.Metrics.actionMinimumHeight, alignment: .leading)
-            .foregroundStyle(AppDesign.Palette.primaryText)
-            .diaryCard(color: color, inset: AppDesign.Spacing.actionInset)
-            .contentShape(RoundedRectangle(cornerRadius: AppDesign.Radius.card))
-        }.buttonStyle(CardPressStyle()).accessibilityIdentifier(id)
+            details()
+                .font(AppDesign.Typography.detail)
+                .foregroundStyle(.secondary)
+        }
     }
 }
 

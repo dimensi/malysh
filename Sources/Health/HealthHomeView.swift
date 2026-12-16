@@ -15,40 +15,39 @@ struct HealthHomeView: View {
 
     var body: some View {
         HealthTodayProjectionView(store: store, baby: baby) { projection in
-            homeList(projection)
+            home(projection)
         }
         .onAppear(perform: sync.refreshIfNeeded)
     }
 
-    private func homeList(_ projection: HealthProjection?) -> some View {
-        List {
-            if store.babyID == baby.id {
-                Section {
+    private func home(_ projection: HealthProjection?) -> some View {
+        DiaryAdaptiveLayout(paneInset: AppDesign.Spacing.contentInset) { isExpanded in
+            let layout = isExpanded
+                ? AnyLayout(HStackLayout(alignment: .top, spacing: AppDesign.Spacing.section))
+                : AnyLayout(VStackLayout(alignment: .leading, spacing: AppDesign.Spacing.section))
+            DiaryRootScroll {
+                if store.babyID == baby.id {
                     profile
-                }
-                .listSectionMargins(.horizontal, 0)
-                if let error = store.error {
-                    Section {
-                        Label(error, systemImage: "exclamationmark.circle")
-                        if !store.isReady {
-                            Button("Повторить") { store.retry() }
-                        }
+                    if let error = store.error {
+                        errorCard(error)
                     }
+                    attention(projection)
+                    if let projection {
+                        layout {
+                            categoryGrid
+                                .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+                            upcoming(projection)
+                                .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+                        }
+                    } else if store.isReady || store.error == nil {
+                        ProgressView("Загрузка записей")
+                    }
+                } else {
+                    Text("Записи здоровья недоступны для этого дневника.")
+                        .foregroundStyle(.secondary)
                 }
-                attention(projection)
-                if let projection {
-                    categoryGrid
-                    upcoming(projection)
-                } else if store.isReady || store.error == nil {
-                    ProgressView("Загрузка записей")
-                }
-            } else {
-                Text("Записи здоровья недоступны для этого дневника.")
-                    .foregroundStyle(.secondary)
             }
         }
-        .listSectionSpacing(.compact)
-        .contentMargins(.horizontal, AppDesign.Spacing.contentInset, for: .scrollContent)
         .toolbar {
             if store.isReady, store.babyID == baby.id {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -94,35 +93,42 @@ struct HealthHomeView: View {
     }
 
     private var profile: some View {
-        HStack(alignment: .top, spacing: AppDesign.Spacing.row) {
+        ChildHeader {
             ChildPhotoAvatar(store: appStore)
                 .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
-                Text(baby.name)
-                    .font(.title3.bold())
-                    .accessibilityAddTraits(.isHeader)
-                TimelineView(.everyMinute) { context in
-                    if let age = baby.ageLabel(now: context.date) {
-                        Text(age)
-                            .font(AppDesign.Typography.detail)
-                            .foregroundStyle(.secondary)
-                    }
+        } name: {
+            Text(baby.name)
+                .accessibilityAddTraits(.isHeader)
+        } details: {
+            TimelineView(.everyMinute) { context in
+                if let age = baby.ageLabel(now: context.date) {
+                    Text(age)
                 }
             }
+        } trailing: {
+            EmptyView()
         }
-        // The full-width section keeps the avatar outside the section's rounded clip, while the row
-        // starts one inset below the list top and at `Spacing.contentInset` from the screen edge.
-        .listRowInsets(EdgeInsets(top: AppDesign.Spacing.contentInset, leading: AppDesign.Spacing.contentInset,
-                                  bottom: 0, trailing: AppDesign.Spacing.contentInset))
-        .listRowBackground(Color.clear)
-        .listRowSeparator(.hidden)
+    }
+
+    private func errorCard(_ error: String) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Label(error, systemImage: "exclamationmark.circle")
+                .padding(.vertical, AppDesign.Spacing.actionInset)
+                .frame(minHeight: AppDesign.Metrics.minimumTouch)
+                .padding(.horizontal, AppDesign.Spacing.contentInset)
+            if !store.isReady {
+                Divider()
+                cardButton("Повторить", action: store.retry)
+            }
+        }
+        .diaryCard(color: AppDesign.Palette.cardBackground, inset: 0)
     }
 
     @ViewBuilder
     private func attention(_ projection: HealthProjection?) -> some View {
-        let outcomes = projection?.attention.compactMap { action -> HealthRecord? in
-            guard case let .postVisit(record) = action else { return nil }
-            return record
+        let outcomes = projection?.attention.compactMap { action -> (id: UUID, visit: MedicalVisit)? in
+            guard case let .postVisit(record) = action, let visit = record.healthLinkedVisit else { return nil }
+            return (record.id, visit)
         } ?? []
         let hasRecordConflict = projection?.conflict == true
         let hasVisitConflict = projection.map { snapshot in
@@ -132,43 +138,47 @@ struct HealthHomeView: View {
             snapshot.facts.contains { snapshot.conflicts.contains($0.id) }
         } ?? false
         if !outcomes.isEmpty || hasRecordConflict || sync.hasConflict {
-            Section("Требует внимания") {
-                ForEach(outcomes) { record in
-                    if let visit = record.healthLinkedVisit {
-                        NavigationLink(value: HealthRoute.visit(record.id)) {
-                            HealthHomeRow(
-                                title: visit.title, detail: "Записать итог · \(healthHomeVisitDate(visit))",
-                                icon: .visit
-                            )
-                        }
+            cardSection("Требует внимания") {
+                ForEach(outcomes, id: \.id) { outcome in
+                    rowDivider(if: outcome.id != outcomes.first?.id)
+                    NavigationLink(value: HealthRoute.visit(outcome.id)) {
+                        rowLabel(HealthHomeRow(
+                            title: outcome.visit.title, detail: "Записать итог · \(healthHomeVisitDate(outcome.visit))",
+                            icon: .visit
+                        ))
                     }
                 }
                 if hasVisitConflict {
+                    rowDivider(if: !outcomes.isEmpty)
                     NavigationLink(value: HealthHomeRoute.page(.visits)) {
-                        HealthHomeRow(
+                        rowLabel(HealthHomeRow(
                             title: "Проверить конфликты",
                             detail: "Визиты: совпадение времени или разные версии записи",
                             icon: .conflict
-                        )
+                        ))
                     }
                 }
                 if hasFactConflict {
+                    rowDivider(if: !outcomes.isEmpty || hasVisitConflict)
                     NavigationLink(value: HealthHomeRoute.page(.history)) {
-                        HealthHomeRow(
+                        rowLabel(HealthHomeRow(
                             title: "Проверить конфликты", detail: "История: конфликтующие записи о выполненном",
                             icon: .conflict
-                        )
+                        ))
                     }
                 }
                 if hasRecordConflict, !hasVisitConflict, !hasFactConflict {
-                    HealthHomeRow(title: "У некоторых записей есть разные версии.", detail: nil, icon: .conflict)
+                    rowDivider(if: !outcomes.isEmpty)
+                    rowLabel(HealthHomeRow(title: "У некоторых записей есть разные версии.", detail: nil,
+                                           icon: .conflict), showsChevron: false)
                 }
                 if sync.hasConflict {
+                    rowDivider(if: !outcomes.isEmpty || hasRecordConflict || hasVisitConflict || hasFactConflict)
                     Button(action: openSettings) {
-                        HealthHomeRow(
+                        rowLabel(HealthHomeRow(
                             title: "Конфликт синхронизации", detail: "Семейная синхронизация",
                             icon: .conflict
-                        )
+                        ), showsChevron: false)
                     }
                 }
             }
@@ -178,29 +188,92 @@ struct HealthHomeView: View {
     private func upcoming(_ projection: HealthProjection) -> some View {
         let events = upcomingEvents(projection, now: Date())
 
-        return Section {
-            if events.isEmpty {
-                Text("Нет предстоящих событий.")
+        return VStack(alignment: .leading, spacing: AppDesign.Spacing.group) {
+            cardSection("Предстоящие события") {
+                if events.isEmpty {
+                    Text("Нет предстоящих событий.")
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, AppDesign.Spacing.contentInset)
+                        .padding(.vertical, AppDesign.Spacing.actionInset)
+                } else {
+                    ForEach(events.prefix(showsAllUpcoming ? events.count : 5)) { event in
+                        rowDivider(if: event.id != events.first?.id)
+                        upcomingLink(event)
+                    }
+                }
+                if events.count > 5 {
+                    rowDivider
+                    cardButton(showsAllUpcoming ? "Свернуть" : "Показать больше") {
+                        showsAllUpcoming.toggle()
+                    }
+                }
+            }
+            upcomingFooter(projection)
+                .font(AppDesign.Typography.note)
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, AppDesign.Spacing.contentInset)
+        }
+    }
+
+    private func cardSection(_ title: LocalizedStringKey, @ViewBuilder rows: () -> some View) -> some View {
+        VStack(alignment: .leading, spacing: AppDesign.Spacing.group) {
+            Text(title)
+                .font(.title3.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .accessibilityAddTraits(.isHeader)
+                .padding(.horizontal, AppDesign.Spacing.contentInset)
+            VStack(alignment: .leading, spacing: 0, content: rows)
+                .buttonStyle(.plain)
+                .diaryCard(color: AppDesign.Palette.cardBackground, inset: 0)
+        }
+    }
+
+    private var rowDivider: some View {
+        Divider()
+            .padding(.leading, AppDesign.Spacing.contentInset + (dynamicTypeSize.isAccessibilitySize
+                    ? 0 : 36 + AppDesign.Spacing.row))
+    }
+
+    @ViewBuilder
+    private func rowDivider(if hasPreviousRow: Bool) -> some View {
+        if hasPreviousRow {
+            rowDivider
+        }
+    }
+
+    private func rowLabel(_ row: HealthHomeRow, showsChevron: Bool = true) -> some View {
+        HStack(spacing: AppDesign.Spacing.row) {
+            row.frame(maxWidth: .infinity, alignment: .leading)
+            if showsChevron {
+                Image(systemName: "chevron.right")
+                    .font(.footnote.weight(.semibold))
                     .foregroundStyle(.secondary)
-            } else {
-                ForEach(events.prefix(showsAllUpcoming ? events.count : 5)) { event in
-                    upcomingLink(event)
-                }
+                    .accessibilityHidden(true)
             }
-            if events.count > 5 {
-                Button(showsAllUpcoming ? "Свернуть" : "Показать больше") {
-                    showsAllUpcoming.toggle()
-                }
+        }
+        .padding(.horizontal, AppDesign.Spacing.contentInset)
+        .padding(.vertical, AppDesign.Spacing.actionInset)
+        .contentShape(Rectangle())
+    }
+
+    private func cardButton(_ title: LocalizedStringKey, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
                 .frame(minHeight: AppDesign.Metrics.minimumTouch)
-            }
-        } header: {
-            Text("Предстоящие события")
-        } footer: {
-            if projection.calendarMode == .off {
-                Text("Возрастной календарь выключен.")
-            } else if !baby.healthHomeHasBirthDay {
-                Text("Подтвердите дату рождения в профиле малыша для рекомендаций по возрасту.")
-            }
+                .padding(.horizontal, AppDesign.Spacing.contentInset)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(AppDesign.Palette.accent)
+    }
+
+    @ViewBuilder
+    private func upcomingFooter(_ projection: HealthProjection) -> some View {
+        if projection.calendarMode == .off {
+            Text("Возрастной календарь выключен.")
+        } else if !baby.healthHomeHasBirthDay {
+            Text("Подтвердите дату рождения в профиле малыша для рекомендаций по возрасту.")
         }
     }
 
@@ -254,7 +327,7 @@ struct HealthHomeView: View {
             NavigationLink(value: HealthRoute.visit(id)) {
                 let detail = [healthHomeVisitDate(visit), visit.facility?.facility.name]
                     .compactMap(\.self).joined(separator: " · ")
-                HealthHomeRow(title: visit.title, detail: detail, icon: .visit)
+                rowLabel(HealthHomeRow(title: visit.title, detail: detail, icon: .visit))
             }
         case let .plan(item):
             NavigationLink(value: HealthRoute.plan(item.key)) {
@@ -265,40 +338,32 @@ struct HealthHomeView: View {
                 let date = item.recommended?.healthDate
                 let detail = date.map { healthHomeDateRange($0, item.recommendedUntil?.healthDate) }
                     ?? item.age ?? "Дата не указана"
-                HealthHomeRow(title: title, detail: detail, icon: .kind(item.kind),
-                              spokenTitle: [name, dose].compactMap(\.self).joined(separator: " · "))
+                rowLabel(HealthHomeRow(title: title, detail: detail, icon: .kind(item.kind),
+                                       spokenTitle: [name, dose].compactMap(\.self).joined(separator: " · ")))
             }
         case let .stage(age, date, end):
             NavigationLink(value: HealthHomeRoute.page(.stage(age))) {
-                HealthHomeRow(title: "Осмотры и обследования в \(age)", detail: healthHomeDateRange(date, end),
-                              icon: .kind(.doctor))
+                rowLabel(HealthHomeRow(title: "Осмотры и обследования в \(age)", detail: healthHomeDateRange(date, end),
+                                       icon: .kind(.doctor)))
             }
         }
     }
 
     private var categoryGrid: some View {
-        Section {
-            let column = GridItem(.flexible(), spacing: AppDesign.Spacing.row, alignment: .top)
-            LazyVGrid(columns: Array(repeating: column, count: dynamicTypeSize.isAccessibilitySize ? 1 : 2),
-                      spacing: AppDesign.Spacing.row)
-            {
-                tile(
-                    .kind(.vaccine),
-                    subtitle: "План и выполненное",
-                    symbol: "syringe",
-                    color: .mint,
-                    id: "health.home.vaccine"
-                )
-                tile(.kind(.doctor), subtitle: "Осмотры и приёмы", symbol: "stethoscope",
-                     color: AppDesign.Palette.diaperInk, id: "health.home.doctor")
-                tile(.kind(.exam), subtitle: "УЗИ и анализы", symbol: "list.clipboard",
-                     color: AppDesign.Palette.sleepInk, id: "health.home.exam")
-                tile(.history, subtitle: "Визиты и результаты", symbol: "clock.arrow.circlepath",
-                     color: AppDesign.Palette.feedingInk, id: "health.home.history")
-            }
-            .listRowInsets(EdgeInsets())
-            .listRowBackground(Color.clear)
-            .listRowSeparator(.hidden)
+        ActionTileGrid {
+            tile(
+                .kind(.vaccine),
+                subtitle: "План и выполненное",
+                symbol: "syringe",
+                color: .mint,
+                id: "health.home.vaccine"
+            )
+            tile(.kind(.doctor), subtitle: "Осмотры и приёмы", symbol: "stethoscope",
+                 color: AppDesign.Palette.diaperInk, id: "health.home.doctor")
+            tile(.kind(.exam), subtitle: "УЗИ и анализы", symbol: "list.clipboard",
+                 color: AppDesign.Palette.sleepInk, id: "health.home.exam")
+            tile(.history, subtitle: "Визиты и результаты", symbol: "clock.arrow.circlepath",
+                 color: AppDesign.Palette.feedingInk, id: "health.home.history")
         }
     }
 
@@ -308,21 +373,8 @@ struct HealthHomeView: View {
         Button {
             path.append(HealthHomeRoute.page(page))
         } label: {
-            VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
-                Image(systemName: symbol)
-                    .font(.title3)
-                    .foregroundStyle(color)
-                    .accessibilityHidden(true)
-                Text(page.title)
-                    .font(AppDesign.Typography.itemTitle)
-                Text(subtitle)
-                    .font(AppDesign.Typography.note)
-                    .foregroundStyle(.secondary)
-            }
-            .frame(minHeight: dynamicTypeSize.isAccessibilitySize ? AppDesign.Metrics.minimumTouch : 78,
-                   alignment: .topLeading)
-            .diaryCard(color: AppDesign.Palette.cardBackground, inset: AppDesign.Spacing.actionInset)
-            .contentShape(.interaction, RoundedRectangle(cornerRadius: AppDesign.Radius.card))
+            ActionTileLabel(title: Text(page.title), subtitle: Text(subtitle), symbol: symbol,
+                            palette: .neutral(icon: color))
         }
         .buttonStyle(.plain)
         .accessibilityLabel(Text(page.title))
