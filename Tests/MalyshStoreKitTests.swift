@@ -9,7 +9,7 @@ final class MalyshStoreKitTests: XCTestCase {
         // PL: cold launch and Restore must recover a purchase; a refund must close access without a relaunch.
         let session = try await makeSession()
         defer { cleanUp(session) }
-        let pro = MalyshPro()
+        let pro = MalyshPro(monetizationEnabled: true)
         await pro.restore()
         XCTAssertEqual(pro.purchaseState, .nothingToRestore)
 
@@ -28,7 +28,7 @@ final class MalyshStoreKitTests: XCTestCase {
             XCTFail("Purchase was granted but not finished")
         }
 
-        let cold = MalyshPro()
+        let cold = MalyshPro(monetizationEnabled: true)
         let access = await cold.refreshAccess()
         XCTAssertEqual(access, .purchased)
         XCTAssertEqual(cold.productState, .idle)
@@ -52,7 +52,7 @@ final class MalyshStoreKitTests: XCTestCase {
         // PL: cancellation is not a purchase error, and neither state grants an entitlement.
         let session = try await makeSession()
         defer { cleanUp(session) }
-        let pro = MalyshPro()
+        let pro = MalyshPro(monetizationEnabled: true)
         await pro.loadProduct()
         XCTAssertEqual(pro.productState, .available)
 
@@ -76,7 +76,7 @@ final class MalyshStoreKitTests: XCTestCase {
         // PL: a product lookup failure must not expose a price or grant access; retry must recover.
         let session = try await makeSession()
         defer { cleanUp(session) }
-        let pro = MalyshPro()
+        let pro = MalyshPro(monetizationEnabled: true)
 
         try await session.setSimulatedError(
             .generic(.networkError(URLError(.notConnectedToInternet))),
@@ -105,7 +105,7 @@ final class MalyshStoreKitTests: XCTestCase {
         // PL: switching to RUS must not grant access, and switching away must not remove a verified purchase.
         let session = try await makeSession()
         defer { cleanUp(session) }
-        let pro = MalyshPro()
+        let pro = MalyshPro(monetizationEnabled: true)
         let access = await pro.refreshAccess()
         XCTAssertEqual(access, .locked)
         await pro.loadProduct()
@@ -132,7 +132,7 @@ final class MalyshStoreKitTests: XCTestCase {
         let session = try await makeSession()
         defer { cleanUp(session) }
         session.askToBuyEnabled = true
-        let pro = MalyshPro()
+        let pro = MalyshPro(monetizationEnabled: true)
         await pro.loadProduct()
         _ = try XCTUnwrap(pro.product, "The StoreKit SKU could not be associated with a current storefront")
         await pro.purchase()

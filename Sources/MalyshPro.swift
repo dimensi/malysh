@@ -9,10 +9,10 @@ import Synchronization
 @Observable
 final class MalyshPro {
     enum Access: Equatable, Sendable {
-        case checking, purchased, locked, revoked
+        case free, checking, purchased, locked, revoked
 
         var allowsAutomation: Bool {
-            self == .purchased
+            self == .free || self == .purchased
         }
 
         static func resolve(hasEntitlement: Bool, hasRevocation: Bool) -> Self {
@@ -31,16 +31,18 @@ final class MalyshPro {
         case idle, purchasing, pending, restoring, cancelled, failed(String), nothingToRestore
     }
 
-    static let shared = MalyshPro(useDebugMode: true)
+    // Re-enable only after the Paid Apps Agreement and sandbox purchase are verified.
+    static let shared = MalyshPro(monetizationEnabled: false, useDebugMode: true)
+    let monetizationEnabled: Bool
     nonisolated static let productID = "dev.dimensi.malysh.pro"
 
     var showsShortcutPaywall = false
 
     var access: Access {
         #if DEBUG
-            debugMode.access ?? storeKitAccess
+            debugMode.access ?? (monetizationEnabled ? storeKitAccess : .free)
         #else
-            storeKitAccess
+            monetizationEnabled ? storeKitAccess : .free
         #endif
     }
 
@@ -93,7 +95,7 @@ final class MalyshPro {
         private(set) var debugMode: DebugMode = .storeKit
 
         func setDebugMode(_ mode: DebugMode) {
-            guard Self.showsDebugPicker, debugMode != mode else { return }
+            guard monetizationEnabled, Self.showsDebugPicker, debugMode != mode else { return }
             let previous = access
             debugMode = mode
             UserDefaults.standard.set(mode.rawValue, forKey: Self.debugModeKey)
@@ -121,7 +123,8 @@ final class MalyshPro {
     @ObservationIgnored private var appliedRead = 0
     @ObservationIgnored private var storefrontRevision = 0
 
-    init(useDebugMode: Bool = false) {
+    init(monetizationEnabled: Bool, useDebugMode: Bool = false) {
+        self.monetizationEnabled = monetizationEnabled
         #if DEBUG
             if useDebugMode, ProcessInfo.processInfo.environment["MALYSH_STOREKIT_TESTS"] != "1" {
                 let arguments = ProcessInfo.processInfo.arguments
@@ -131,11 +134,14 @@ final class MalyshPro {
                     } else if arguments.contains("--pro-unlocked") {
                         debugMode = .unlocked
                     }
-                } else if Self.showsDebugPicker, let saved = UserDefaults.standard.string(forKey: Self.debugModeKey) {
+                } else if monetizationEnabled, Self.showsDebugPicker,
+                          let saved = UserDefaults.standard.string(forKey: Self.debugModeKey)
+                {
                     debugMode = DebugMode(rawValue: saved) ?? .storeKit
                 }
             }
         #endif
+        guard monetizationEnabled else { return }
         // Register updates early: StoreKit also delivers unfinished transactions on launch.
         let transactions = StoreKit.Transaction.updates
         transactionListener = Task { [weak self] in
@@ -172,6 +178,7 @@ final class MalyshPro {
                 return simulated
             }
         #endif
+        guard monetizationEnabled else { return access }
         if let sessionCheck {
             await sessionCheck.value
         } else if access == .checking {
@@ -188,6 +195,7 @@ final class MalyshPro {
                 return simulated
             }
         #endif
+        guard monetizationEnabled else { return access }
         await entitlementCheck().value
         return Task.isCancelled ? .checking : access
     }
@@ -252,6 +260,7 @@ final class MalyshPro {
     }
 
     func loadProduct() async {
+        guard monetizationEnabled else { return }
         #if DEBUG
             guard debugMode == .storeKit else { return }
         #endif
@@ -289,6 +298,7 @@ final class MalyshPro {
     }
 
     func purchase(expectedStorefrontID: String? = nil) async {
+        guard monetizationEnabled else { return }
         #if DEBUG
             guard debugMode == .storeKit else { return }
         #endif
@@ -370,6 +380,7 @@ final class MalyshPro {
     }
 
     func restore() async {
+        guard monetizationEnabled else { return }
         #if DEBUG
             guard debugMode == .storeKit else { return }
         #endif
