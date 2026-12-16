@@ -1,9 +1,83 @@
+import CloudKit
 import CoreData
 @testable import Malysh
 import XCTest
 
 @MainActor
 final class AppStoreTests: XCTestCase {
+    #if DEBUG
+        // HE-SYNC: a delayed roster ACK cannot erase a revoke queued after CloudKit succeeds.
+        func testHealthAccessRevocationRetriesAfterRelaunchOnlyForOwner() async throws {
+            let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: directory) }
+            let configuration = try PartnerPushConfiguration(
+                endpoint: XCTUnwrap(URL(string: "https://example.invalid")), environment: "sandbox"
+            )
+            let owner = "owner"
+            let diary = PartnerPushDiary(id: UUID().uuidString, shareRecordName: "share", zoneName: "zone",
+                                         ownerRecordName: owner, isOwner: true)
+            let context = HealthSyncContext(
+                membership: PartnerPushMembership(diary: diary, account: owner, roster: nil),
+                configuration: configuration, container: CKContainer(identifier: AppConfiguration.cloudKitContainer)
+            )
+            let key = Data(repeating: 42, count: 32)
+            let staleKey = Data(repeating: 41, count: 32)
+            let loadKey: (String) throws -> Data? = { $0 == context.channel + ".start" ? key : nil }
+            let rosterStarted = AsyncStream<Void>.makeStream()
+            let rosterAck = AsyncStream<Void>.makeStream()
+            var attempts: [Bool] = []
+            var queue: HealthAccessUpdates? = HealthAccessUpdates(
+                configuration: configuration, directory: directory, loadKey: loadKey
+            ) { _, _, revoke in
+                attempts.append(revoke)
+                if revoke {
+                    throw HealthSyncError.network
+                }
+                rosterStarted.continuation.finish()
+                for await _ in rosterAck.stream {}
+            }
+            queue?.enqueue([context], revoke: false)
+            await queue?.waitForIdle()
+            XCTAssertTrue(attempts.isEmpty)
+
+            queue?.setAccount(owner)
+            for await _ in rosterStarted.stream {}
+            queue?.enqueue([context], revoke: true)
+            queue?.enqueue([context], revoke: false)
+            rosterAck.continuation.finish()
+            await queue?.waitForIdle()
+            XCTAssertEqual(attempts, [false, true])
+            queue = nil
+
+            var triedKeys: [Data] = []
+            let relaunched = HealthAccessUpdates(configuration: configuration, directory: directory) { channel in
+                switch channel {
+                case context.channel: staleKey
+                case context.channel + ".rotation": key
+                default: nil
+                }
+            } updateAccess: { context, loadedKey, revoke in
+                XCTAssertEqual(context.membership.account, owner)
+                triedKeys.append(loadedKey)
+                if loadedKey == staleKey {
+                    throw HealthSyncError.code
+                }
+                attempts.append(revoke)
+            }
+            relaunched.setAccount(owner)
+            relaunched.setAccount("different-owner")
+            await relaunched.waitForIdle()
+            XCTAssertEqual(attempts, [false, true])
+            relaunched.setAccount(owner)
+            await relaunched.waitForIdle()
+            XCTAssertEqual(attempts, [false, true, true])
+            XCTAssertEqual(triedKeys, [staleKey, key])
+            relaunched.setActive(true)
+            await relaunched.waitForIdle()
+            XCTAssertEqual(attempts, [false, true, true])
+        }
+    #endif
+
     // H: a cold bootstrap can read the share before its participants are available.
     func testSameAccountVerificationRefreshesFamilyAfterBootstrap() async throws {
         let persistence = Persistence(inMemory: true)
@@ -889,6 +963,112 @@ final class AppStoreTests: XCTestCase {
     }
 
     #if DEBUG
+        // HE-T: changing the Today visit in a large history must not reload the care diary,
+        // and starting another timer must preserve its existing active timer and history.
+        // HE-V/PL: revocation must close an open editor without removing its saved visit.
+        func testHealthVisitEditAndTimerStartDoNotRereadLargeDiary() async throws {
+            let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: directory) }
+            let persistence = Persistence(directory: directory)
+            let store = AppStore(persistence: persistence)
+            await store.load(checkCloudAccount: false)
+            try store.createFirstDiary(name: "Малыш", birthDate: nil)
+            let baby = try XCTUnwrap(store.baby)
+            XCTAssertEqual(store.healthProAccess, .free)
+            XCTAssertEqual(store.health.babyID, baby.id)
+            let now = Date()
+            let context = persistence.container.viewContext
+            let babyRow = try XCTUnwrap(persistence.babyObject(id: baby.id))
+            let privateStore = try XCTUnwrap(persistence.privateStore)
+            let encoder = JSONEncoder()
+            let historyCount = 10000
+            for index in 0 ..< historyCount {
+                let start = now.addingTimeInterval(Double(-60 * (index + 1)))
+                let event = CareEvent(babyID: baby.id, kind: .diaper, start: start, end: start)
+                let row = NSEntityDescription.insertNewObject(forEntityName: "EventRecord", into: context)
+                context.assign(row, to: privateStore)
+                row.setValue(1, forKey: "schemaVersion")
+                row.setValue(event.id, forKey: "id")
+                row.setValue(event.babyID, forKey: "babyID")
+                row.setValue(event.start, forKey: "start")
+                row.setValue(event.modifiedAt, forKey: "modifiedAt")
+                row.setValue(event.scalarFields.kind, forKey: "kind")
+                row.setValue(event.scalarFields.endAt, forKey: "endAt")
+                try row.setValue(encoder.encode(event), forKey: "payload")
+                row.setValue(babyRow, forKey: "baby")
+            }
+            try context.save()
+            try await store.refresh()
+            let sleep = CareEvent(babyID: baby.id, kind: .sleep, start: now)
+            try store.save(sleep)
+            try await store.refresh()
+
+            let health = store.health
+            await health.waitForLoad()
+            let pastVisits = (1 ... 1000).map { index in
+                let start = now.addingTimeInterval(Double(-3600 * index))
+                return HealthRecord(babyID: baby.id, body: .visit(MedicalVisit(
+                    title: "Прошлый визит", start: start, status: .completed
+                )))
+            }
+            var visit = MedicalVisit(title: "Запланированный визит", start: now.addingTimeInterval(3600))
+            let planned = HealthRecord(babyID: baby.id, body: .visit(visit))
+            try await health.create(pastVisits + [planned], epoch: health.epoch)
+            var edited = try XCTUnwrap(health.records.first { $0.id == planned.id })
+            func today() -> HealthProjection.Attention? {
+                HealthProjection(baby: baby, records: health.records, now: now, schedule: nil).today
+            }
+
+            XCTAssertEqual(today(), .imminent(edited))
+            let originalEvents = store.events
+            XCTAssertEqual(originalEvents.count, historyCount + 1)
+            let reader = try XCTUnwrap(persistence.diaryReader)
+            let before = await reader.decodedRows()
+            visit.status = .cancelled
+            edited.body = .visit(visit)
+            try await health.save([edited])
+
+            XCTAssertNil(today())
+            XCTAssertEqual(health.records.count, pastVisits.count + 1)
+            XCTAssertEqual(store.active.map(\.id), [sleep.id])
+            XCTAssertEqual(store.events, originalEvents)
+            let afterEdit = await reader.decodedRows()
+            XCTAssertEqual(afterEdit, before)
+
+            await store.start(.breast)
+            XCTAssertNil(store.errorMessage)
+            XCTAssertNil(store.readFailure)
+            let breast = try XCTUnwrap(store.active.first { $0.kind == .breast })
+            try await store.refresh()
+            let afterStart = await reader.decodedRows()
+            // A history drain and in-flight write reconciliation can both decode
+            // addressed rows. Keep a fixed budget independent of the diary size.
+            XCTAssertLessThanOrEqual(afterStart - afterEdit, 32)
+            XCTAssertEqual(Set(store.active.map(\.id)), [sleep.id, breast.id])
+            XCTAssertEqual(store.events.filter { $0.id != breast.id }, originalEvents)
+            XCTAssertEqual(health.records.count, pastVisits.count + 1)
+            XCTAssertNil(today())
+
+            let savedVisit = try XCTUnwrap(health.records.first { $0.id == planned.id })
+            store.setHealthProAccess(.purchased)
+            let editorEpoch = health.epoch
+            store.setHealthProAccess(.revoked)
+            XCTAssertNil(health.babyID)
+            XCTAssertFalse(health.isReady)
+            XCTAssertTrue(health.records.isEmpty)
+            XCTAssertNotEqual(health.epoch, editorEpoch)
+
+            store.setHealthProAccess(.purchased)
+            await health.waitForLoad()
+            XCTAssertEqual(health.babyID, baby.id)
+            XCTAssertEqual(health.records.count, pastVisits.count + 1)
+            XCTAssertEqual(health.records.first { $0.id == planned.id }, savedVisit)
+            do {
+                try await health.save([savedVisit], epoch: editorEpoch)
+                XCTFail("An editor opened before revocation must not write after access returns.")
+            } catch HealthStorageError.contextChanged {}
+        }
+
         // H: The read already captured a remote edit when a newer local edit
         // commits; applying that result must not undo the local write.
         func testLocalWriteSurvivesInFlightRefresh() async throws {

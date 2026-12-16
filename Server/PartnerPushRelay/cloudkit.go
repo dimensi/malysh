@@ -28,6 +28,7 @@ type cloudKit struct {
 	// identityClient cannot transparently retry a request, so the single-use
 	// web auth token of the public identity call is spent at most once.
 	identityClient *http.Client
+	healthChecks   bool
 }
 
 // cloudKitFailure keeps the sentinel HTTP semantics of errUnavailable and
@@ -74,6 +75,14 @@ type ckShare struct {
 }
 
 func (ck cloudKit) verify(ctx context.Context, input signedRequest) (shareAccess, error) {
+	access, err := ck.lookupShare(ctx, input)
+	if failure, ok := err.(cloudKitFailure); ok && !ck.healthChecks {
+		return access, failure.err
+	}
+	return access, err
+}
+
+func (ck cloudKit) lookupShare(ctx context.Context, input signedRequest) (shareAccess, error) {
 	token := ck.apiTokens[input.Environment]
 	if token == "" {
 		return shareAccess{}, errUnavailable
@@ -121,7 +130,20 @@ func (ck cloudKit) verify(ctx context.Context, input signedRequest) (shareAccess
 		return shareAccess{}, errUnavailable
 	}
 	if res.StatusCode != http.StatusOK {
-		return shareAccess{}, errForbidden
+		if !ck.healthChecks {
+			return shareAccess{}, errForbidden
+		}
+		// The body only classifies the denial; it never changes the HTTP outcome.
+		const limit = 8 * 1024
+		var failure struct {
+			ErrorCode string `json:"serverErrorCode"`
+		}
+		data, err := io.ReadAll(io.LimitReader(res.Body, limit+1))
+		check := "cloud_http"
+		if err == nil && len(data) <= limit && json.Unmarshal(data, &failure) == nil {
+			check = cloudKitCheck(failure.ErrorCode, check)
+		}
+		return shareAccess{}, cloudKitFailure{stage: check, err: errForbidden}
 	}
 	var lookup struct {
 		Records   []ckShare `json:"records"`
@@ -132,16 +154,29 @@ func (ck cloudKit) verify(ctx context.Context, input signedRequest) (shareAccess
 		return shareAccess{}, errUnavailable
 	}
 	if lookup.ErrorCode != "" {
-		return shareAccess{}, cloudKitError(lookup.ErrorCode)
+		return shareAccess{}, cloudKitFailure{stage: cloudKitCheck(lookup.ErrorCode, "cloud_record"), err: cloudKitError(lookup.ErrorCode)}
 	}
 	if len(lookup.Records) != 1 {
-		return shareAccess{}, errForbidden
+		return shareAccess{}, cloudKitFailure{stage: "share_shape", err: errForbidden}
 	}
 	share := lookup.Records[0]
 	if share.ErrorCode != "" {
-		return shareAccess{}, cloudKitError(share.ErrorCode)
+		return shareAccess{}, cloudKitFailure{stage: cloudKitCheck(share.ErrorCode, "cloud_record"), err: cloudKitError(share.ErrorCode)}
 	}
 	return share.access(input)
+}
+
+func cloudKitCheck(code, fallback string) string {
+	switch code {
+	case "ACCESS_DENIED":
+		return "cloud_access"
+	case "UNKNOWN_ITEM", "ZONE_NOT_FOUND":
+		return "cloud_missing"
+	case "BAD_REQUEST", "INVALID_ARGUMENTS":
+		return "cloud_request"
+	default:
+		return fallback
+	}
 }
 
 func cloudKitError(code string) error {
@@ -228,20 +263,26 @@ func (ck cloudKit) publicIdentity(ctx context.Context, environment, webAuthToken
 func (s ckShare) access(input signedRequest) (shareAccess, error) {
 	diary := input.Diary
 	if s.Name != diary.ShareRecordName || s.Type != "cloudKit.share" || s.Deleted ||
-		s.Permission != "NONE" || !s.Owner.acceptedPrivate() || s.Owner.Type != "OWNER" ||
-		s.Owner.Identity.RecordName != diary.OwnerRecordName || !s.Current.acceptedPrivate() ||
+		s.Permission != "NONE" {
+		return shareAccess{}, cloudKitFailure{stage: "share_shape", err: errForbidden}
+	}
+	if !s.Owner.acceptedPrivate() || s.Owner.Type != "OWNER" ||
+		s.Owner.Identity.RecordName != diary.OwnerRecordName {
+		return shareAccess{}, cloudKitFailure{stage: "share_owner", err: errForbidden}
+	}
+	if !s.Current.acceptedPrivate() ||
 		(s.Current.Type == "OWNER") != *diary.IsOwner {
-		return shareAccess{}, errForbidden
+		return shareAccess{}, cloudKitFailure{stage: "share_actor", err: errForbidden}
 	}
 	// Lookup targets the requested zone. When the response carries a zone
 	// echo, require it to agree (private lookups may use the default owner).
 	if s.Zone != nil && (s.Zone.Name != diary.ZoneName || (s.Zone.Owner != diary.OwnerRecordName &&
 		(!*diary.IsOwner || (s.Zone.Owner != "__defaultOwner__" && s.Zone.Owner != "")))) {
-		return shareAccess{}, errForbidden
+		return shareAccess{}, cloudKitFailure{stage: "share_zone", err: errForbidden}
 	}
 	actor := s.Current.Identity.RecordName
 	if (actor == s.Owner.Identity.RecordName) != *diary.IsOwner {
-		return shareAccess{}, errForbidden
+		return shareAccess{}, cloudKitFailure{stage: "share_actor", err: errForbidden}
 	}
 	accepted := make(map[string]bool)
 	seen := make(map[string]bool)
@@ -251,19 +292,19 @@ func (s ckShare) access(input signedRequest) (shareAccess, error) {
 			continue
 		}
 		if seen[name] {
-			return shareAccess{}, errForbidden
+			return shareAccess{}, cloudKitFailure{stage: "share_roster", err: errForbidden}
 		}
 		seen[name] = true
 		if participant.acceptedPrivate() && (participant.Type == "OWNER") == (name == s.Owner.Identity.RecordName) {
 			accepted[digest(input.Environment, name)] = true
 		}
 		if name == actor && (participant.Type != s.Current.Type || participant.Permission != s.Current.Permission) {
-			return shareAccess{}, errForbidden
+			return shareAccess{}, cloudKitFailure{stage: "share_roster", err: errForbidden}
 		}
 	}
 	current := digest(input.Environment, actor)
 	if !accepted[current] || !accepted[digest(input.Environment, s.Owner.Identity.RecordName)] {
-		return shareAccess{}, errForbidden
+		return shareAccess{}, cloudKitFailure{stage: "share_roster", err: errForbidden}
 	}
 	return shareAccess{
 		Family:   digest(input.Environment, s.Owner.Identity.RecordName, diary.ZoneName, s.Name),

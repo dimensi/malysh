@@ -298,6 +298,7 @@ final class DiaryExportTests: XCTestCase {
             XCTAssertEqual(try Data(contentsOf: journalURL), originalJournal)
         }
 
+        try await assertHealthPreventsDiaryReplacement(store: store, snapshot: imported, target: target.id)
         try await store.importDiary(imported, replacing: target.id)
         let movedJournal = try JSONDecoder().decode(PhotoImportJournal.self, from: Data(contentsOf: journalURL))
         XCTAssertEqual(movedJournal.imports, [imported.baby.id.uuidString + ":" + hash: photoID])
@@ -333,6 +334,34 @@ final class DiaryExportTests: XCTestCase {
 
     private struct PhotoImportJournal: Decodable {
         let imports: [String: UUID]
+    }
+
+    // E: replacing a diary changes its UUID; stored Health data must not be orphaned, even after revocation.
+    private func assertHealthPreventsDiaryReplacement(
+        store: AppStore,
+        snapshot: DiarySnapshot,
+        target: UUID
+    ) async throws {
+        let health = store.health
+        await health.waitForLoad()
+        let record = HealthRecord(babyID: target, body: .visit(MedicalVisit(title: "Визит", start: Date())))
+        try await health.create([record], epoch: health.epoch)
+        for access in [MalyshPro.Access.free, .revoked] {
+            store.setHealthProAccess(access)
+            do {
+                try await store.importDiary(snapshot, replacing: target)
+                XCTFail("Replacement must not orphan Health records with access \(access).")
+            } catch AppStore.DiaryReplacementFailure.containsHealthRecords {}
+            XCTAssertEqual(store.selectedID, target)
+            XCTAssertNotNil(try store.persistence.baby(id: target))
+            XCTAssertNil(try store.persistence.baby(id: snapshot.baby.id))
+        }
+
+        store.setHealthProAccess(.free)
+        await health.waitForLoad()
+        let saved = try XCTUnwrap(health.records.first)
+        XCTAssertEqual(saved.id, record.id)
+        try await health.delete(saved)
     }
 
     // E: ongoing timers must survive export, import and restart without changing the original timers.

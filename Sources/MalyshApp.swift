@@ -10,13 +10,15 @@ import UserNotifications
 struct MalyshApp: App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @State private var store = CareActivityRuntime.shared.store
+    @State private var healthOutputs = DiaryOutputCoordinator()
     @State private var didStartProSession = false
     @Environment(\.scenePhase) private var scenePhase
+    private var healthReminderSettings = HealthReminderSettings()
 
     init() {
         _ = HoldingGuideCatalogLoader.bundled
         if Self.shouldBootstrapPro {
-            _ = MalyshPro.shared
+            CareActivityRuntime.shared.store.setHealthProAccess(MalyshPro.shared.access)
         }
     }
 
@@ -51,13 +53,41 @@ struct MalyshApp: App {
                         _ = await MalyshPro.shared.sessionAccess()
                     }
                 }
+                .onChange(of: Self.shouldBootstrapPro ? MalyshPro.shared.access : nil, initial: true) { _, access in
+                    guard Self.shouldBootstrapPro, let access else { return }
+                    store.setHealthProAccess(access)
+                }
                 .onChange(of: store.cloudMirroringEnabled, initial: true) { _, enabled in
                     if enabled {
                         delegate.registerForCloudNotifications()
                     }
                 }
+                .onChange(of: healthReminderInput, initial: true) { _, input in
+                    if let input {
+                        healthOutputs.scheduleHealthReminders(input)
+                    }
+                }
+                .onChange(of: store.health.isReady, initial: true) { _, _ in
+                    store.updateHealthSyncBinding()
+                }
+                .onChange(of: store.health.epoch) { _, _ in
+                    store.updateHealthSyncBinding()
+                }
+                .onChange(of: scenePhase, initial: true) { _, phase in
+                    store.healthSync.setActive(phase == .active)
+                    store.setHealthAccessUpdatesActive(phase == .active)
+                }
+                .onReceive(NotificationCenter.default.publisher(for: .NSSystemTimeZoneDidChange)
+                    .merge(with: NotificationCenter.default
+                        .publisher(for: UIApplication.significantTimeChangeNotification))
+                    .merge(with: NotificationCenter.default
+                        .publisher(for: HealthReminderNotification.authorizationChanged)))
+                { _ in
+                    refreshHealthReminders()
+                }
                 .onChange(of: scenePhase) { _, phase in
                     if phase == .active {
+                        refreshHealthReminders()
                         delegate.clearWatchFallbackHints()
                         PartnerPushClient.shared?.refreshActivityAcknowledgements()
                         PartnerPushAcknowledgements.submit(scanFallbacks: true)
@@ -75,6 +105,37 @@ struct MalyshApp: App {
                         }
                     }
                 }
+        }
+    }
+
+    private var healthReminderInput: HealthReminderInput? {
+        switch store.healthProAccess {
+        case .checking:
+            return nil
+        case .locked, .revoked:
+            return HealthReminderInput(
+                baby: nil, records: nil, preferences: healthReminderSettings.preferences, timeZone: .current,
+                accessPending: false
+            )
+        case .free, .purchased:
+            break
+        }
+
+        // Do not erase the selected diary's notifications before its access is known on cold launch.
+        guard store.ready || store.cloudSwitchInProgress else { return nil }
+        let health = store.health
+        let baby = store.baby.flatMap { $0.id == health.babyID ? $0 : nil }
+
+        return HealthReminderInput(
+            baby: baby, records: health.isReady ? health.records : nil,
+            preferences: healthReminderSettings.preferences, timeZone: .current,
+            accessPending: store.healthAccessPending
+        )
+    }
+
+    private func refreshHealthReminders() {
+        if let input = healthReminderInput {
+            healthOutputs.scheduleHealthReminders(input)
         }
     }
 
@@ -238,6 +299,10 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         withCompletionHandler completionHandler: @escaping @Sendable (UNNotificationPresentationOptions) -> Void
     ) {
         let request = notification.request
+        if HealthReminderNotification.route(from: request) != nil {
+            completionHandler([.banner, .list, .sound])
+            return
+        }
         if let payload = PartnerPushDelivery.payload(request.content.userInfo) {
             let acknowledgement = payload.acknowledgement(.appForeground)
             let identifier = PartnerPushDelivery.identifier(eventID: payload.eventID, transition: payload.transition)
@@ -277,6 +342,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         didReceive response: UNNotificationResponse,
         withCompletionHandler completionHandler: @escaping @Sendable () -> Void
     ) {
+        let healthRoute = HealthReminderNotification.route(from: response.notification.request)
         let payload = Self.reminderPayload(response.notification.request)
         let partnerRoute = PartnerEventNotification.route(from: response.notification.request)
         let action = response.actionIdentifier
@@ -287,6 +353,10 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         Task { @MainActor in
             // iOS can update scene restoration as part of this completion.
             defer { completionHandler() }
+            if let healthRoute, action == UNNotificationDefaultActionIdentifier {
+                WidgetRouteInbox.shared.receive(healthRoute)
+                return
+            }
             if let partnerRoute, action == UNNotificationDefaultActionIdentifier {
                 if let fallback {
                     PartnerPushAcknowledgements.submit(fallback.acks, fallbackGeneration: fallback.generation)

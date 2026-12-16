@@ -15,10 +15,13 @@ struct ChildProfileView: View {
     @Binding var photoAddPresentationBusy: Bool
     @Binding var albumPresentationBusy: Bool
     let onAlbumDismiss: () -> Void
+    let showsHealth: Bool
+    let openHealth: () -> Void
 
     var body: some View {
         overview
             .navigationTitle("Малыш")
+            .navigationBarTitleDisplayMode(.large)
             .navigationDestination(for: Destination.self, destination: destination)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -99,64 +102,98 @@ struct ChildProfileView: View {
             let layout = isExpanded
                 ? AnyLayout(HStackLayout(alignment: .top, spacing: AppDesign.Spacing.section))
                 : AnyLayout(VStackLayout(alignment: .leading, spacing: AppDesign.Spacing.section))
-            ScrollView {
+            DiaryRootScroll {
                 if let baby = store.baby {
-                    VStack(alignment: .leading, spacing: AppDesign.Spacing.section) {
-                        header(baby)
-                        Divider()
-                        // Change the arrangement without remounting the photo import button.
-                        layout {
-                            VStack(alignment: .leading, spacing: AppDesign.Spacing.section) {
-                                measurements(babyID: baby.id)
-                                if isExpanded {
-                                    reportLink(babyID: baby.id)
-                                }
-                            }
-                            .accessibilityElement(children: .contain)
-                            .accessibilitySortPriority(1)
-                            if !isExpanded {
-                                Divider()
-                            }
-                            album(babyID: baby.id)
-                                .accessibilityElement(children: .contain)
+                    header(baby)
+                    if showsHealth, store.healthProAccess != .checking {
+                        Button(action: openHealth) {
+                            profileCardLabel(
+                                "Здоровье",
+                                subtitle: "Прививки, осмотры и визиты",
+                                symbol: "cross.case",
+                                showsChevron: false,
+                                showsProBadge: !store.healthProAccess.allowsHealth
+                            )
                         }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("health.profile")
+                    } else {
+                        Divider()
+                    }
+                    // Change the arrangement without remounting the photo import button.
+                    layout {
+                        VStack(alignment: .leading, spacing: AppDesign.Spacing.section) {
+                            measurements(babyID: baby.id)
+                            if isExpanded {
+                                reportLink(babyID: baby.id)
+                            }
+                        }
+                        .accessibilityElement(children: .contain)
+                        .accessibilitySortPriority(1)
                         if !isExpanded {
                             Divider()
-                            reportLink(babyID: baby.id)
                         }
-                        holdingGuideSection()
+                        album(babyID: baby.id)
+                            .accessibilityElement(children: .contain)
                     }
-                    .padding(AppDesign.Spacing.contentInset)
+                    if !isExpanded {
+                        Divider()
+                        reportLink(babyID: baby.id)
+                    }
+                    holdingGuideSection()
                 }
             }
         }
-        .background(AppDesign.Palette.groupedBackground)
     }
 
     private func reportLink(babyID: UUID) -> some View {
         NavigationLink(value: Destination.report(babyID, generation: store.persistence.generation)) {
-            HStack(spacing: AppDesign.Spacing.row) {
-                Image(systemName: "doc.text")
-                    .foregroundStyle(.secondary)
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
-                    Text("Отчёт для педиатра").font(AppDesign.Typography.itemTitle)
-                    Text("Кормления, подгузники, сон и измерения в PDF")
-                        .font(AppDesign.Typography.detail)
-                        .foregroundStyle(.secondary)
-                }
-                Spacer(minLength: 0)
-                Image(systemName: "chevron.right").font(.footnote).foregroundStyle(.secondary)
-                    .accessibilityHidden(true)
-            }
-            .frame(minHeight: AppDesign.Metrics.minimumTouch)
-            .foregroundStyle(AppDesign.Palette.primaryText)
-            .diaryCard(color: AppDesign.Palette.cardBackground, inset: AppDesign.Spacing.row)
-            .contentShape(RoundedRectangle(cornerRadius: AppDesign.Radius.card))
+            profileCardLabel(
+                "Отчёт для педиатра",
+                subtitle: "Кормления, подгузники, сон и измерения в PDF",
+                symbol: "doc.text"
+            )
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("child.profile.report")
         .disabled(store.cloudSwitchInProgress || store.diaryRemovalInProgress)
+    }
+
+    private func profileCardLabel(
+        _ title: LocalizedStringKey,
+        subtitle: LocalizedStringKey,
+        symbol: String,
+        showsChevron: Bool = true,
+        showsProBadge: Bool = false
+    ) -> some View {
+        HStack(spacing: AppDesign.Spacing.row) {
+            Image(systemName: symbol)
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
+                Text(title).font(AppDesign.Typography.itemTitle)
+                Text(subtitle)
+                    .font(AppDesign.Typography.detail)
+                    .foregroundStyle(.secondary)
+            }
+            if showsProBadge {
+                Spacer(minLength: AppDesign.Spacing.related)
+                Text("Про")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(AppDesign.Palette.accent)
+                    .padding(.horizontal, AppDesign.Spacing.group)
+                    .padding(.vertical, AppDesign.Spacing.related)
+                    .background(AppDesign.Palette.accent.opacity(0.12), in: Capsule())
+            } else if showsChevron {
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right").font(.footnote).foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+            }
+        }
+        .frame(minHeight: AppDesign.Metrics.minimumTouch)
+        .foregroundStyle(AppDesign.Palette.primaryText)
+        .diaryCard(color: AppDesign.Palette.cardBackground, inset: AppDesign.Spacing.row)
+        .contentShape(RoundedRectangle(cornerRadius: AppDesign.Radius.card))
     }
 
     @ViewBuilder
@@ -167,24 +204,7 @@ struct ChildProfileView: View {
                     .font(.title3.bold())
                     .accessibilityAddTraits(.isHeader)
                 NavigationLink(value: Destination.holdingGuide) {
-                    HStack(spacing: AppDesign.Spacing.row) {
-                        Image(systemName: "book.closed")
-                            .foregroundStyle(.secondary)
-                            .accessibilityHidden(true)
-                        VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
-                            Text("Как держать малыша").font(AppDesign.Typography.itemTitle)
-                            Text("Позы ношения на руках")
-                                .font(AppDesign.Typography.detail)
-                                .foregroundStyle(.secondary)
-                        }
-                        Spacer(minLength: 0)
-                        Image(systemName: "chevron.right").font(.footnote).foregroundStyle(.secondary)
-                            .accessibilityHidden(true)
-                    }
-                    .frame(minHeight: AppDesign.Metrics.minimumTouch)
-                    .foregroundStyle(AppDesign.Palette.primaryText)
-                    .diaryCard(color: AppDesign.Palette.cardBackground, inset: AppDesign.Spacing.row)
-                    .contentShape(RoundedRectangle(cornerRadius: AppDesign.Radius.card))
+                    profileCardLabel("Как держать малыша", subtitle: "Позы ношения на руках", symbol: "book.closed")
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("child.profile.holdingGuide")
@@ -193,7 +213,7 @@ struct ChildProfileView: View {
     }
 
     private func header(_ baby: Baby) -> some View {
-        HStack(alignment: .top, spacing: AppDesign.Spacing.row) {
+        ChildHeader(diaryIsShared: store.isSharedDiary) {
             NavigationLink(value: Destination.photos) {
                 ChildPhotoAvatar(store: store)
             }
@@ -201,25 +221,21 @@ struct ChildProfileView: View {
             .accessibilityLabel("Фотографии малыша")
             .accessibilityIdentifier("child.profile.avatar")
             .accessibilityValue(ChildPhotoAvatar.accessibilityValue(for: store))
-            VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
-                Text(baby.name).font(.title2.bold())
-                    .accessibilityAddTraits(.isHeader)
-                    .accessibilityIdentifier("child.profile.name")
-                TimelineView(.everyMinute) { context in
-                    if let age = baby.ageLabel(now: context.date) {
-                        Text(age)
-                            .accessibilityIdentifier("child.profile.age")
-                    } else {
-                        Text("Дата рождения не указана")
-                    }
+        } name: {
+            Text(baby.name)
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityIdentifier("child.profile.name")
+        } details: {
+            TimelineView(.everyMinute) { context in
+                if let age = baby.ageLabel(now: context.date) {
+                    Text(age)
+                        .accessibilityIdentifier("child.profile.age")
+                } else {
+                    Text("Дата рождения не указана")
                 }
-                .font(AppDesign.Typography.detail)
-                .foregroundStyle(.secondary)
-                Text(store.isSharedDiary ? "Семейный дневник" : "Личный дневник")
-                    .font(AppDesign.Typography.detail)
-                    .foregroundStyle(.secondary)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+        } trailing: {
+            EmptyView()
         }
     }
 

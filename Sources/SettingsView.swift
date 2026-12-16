@@ -18,6 +18,9 @@ struct SettingsView: View {
     var inviteOnOpen = false
     private let pro = MalyshPro.shared
     @State private var showsSettingsUpgrade = false
+    @State private var opensHealthAfterUpgrade = false
+    @State private var showsHealthOnboarding = false
+    @AppStorage(healthOnboardingCompletedKey) private var healthOnboardingCompleted = false
     @State private var showsShortcutUpgrade = false
     @State private var invitedOnOpen = false
     @State private var path: [Destination] = []
@@ -55,6 +58,7 @@ struct SettingsView: View {
     private enum Destination: Hashable {
         case family
         case cloud
+        case health
     }
 
     private struct ImportTarget {
@@ -85,16 +89,17 @@ struct SettingsView: View {
                         HStack(spacing: AppDesign.Spacing.row) {
                             ChildPhotoAvatar(store: store)
                                 .accessibilityHidden(true)
-                            VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
-                                if let baby = store.baby {
+                            if let baby = store.baby {
+                                let isShared = store.isSharedDiary || store.cachedSettingsFamilyMembers != nil
+                                HStack(spacing: 6) {
                                     Text(store.diaryExportDisplayName(for: baby.id))
-                                    Text(store.isSharedDiary || store.cachedSettingsFamilyMembers != nil
-                                        ? "Общий дневник" : "Личный дневник")
-                                        .font(.subheadline)
+                                    Image(systemName: isShared ? "person.2.fill" : "person.fill")
+                                        .font(.caption)
                                         .foregroundStyle(.secondary)
-                                } else {
-                                    Text("Дневники")
+                                        .accessibilityLabel(isShared ? "Семейный дневник" : "Личный дневник")
                                 }
+                            } else {
+                                Text("Дневники")
                             }
                         }
                         .accessibilityElement(children: .combine)
@@ -151,6 +156,33 @@ struct SettingsView: View {
                             }
                         }
                     }
+                }
+                Section {
+                    Button {
+                        guard !opensHealthAfterUpgrade else { return }
+                        if healthOnboardingCompleted, store.healthProAccess.allowsHealth {
+                            path.append(.health)
+                        } else {
+                            opensHealthAfterUpgrade = true
+                            showsHealthOnboarding = !healthOnboardingCompleted
+                            showsSettingsUpgrade = true
+                        }
+                    } label: {
+                        HStack(spacing: AppDesign.Spacing.group) {
+                            settingsLabel(
+                                "Здоровье", symbol: "heart.fill", color: .pink,
+                                showsProBadge: store.healthProAccess == .locked || store.healthProAccess == .revoked
+                            )
+                            Spacer(minLength: 0)
+                            Image(systemName: "chevron.right")
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                                .accessibilityHidden(true)
+                        }
+                    }
+                    .tint(.primary)
+                    .disabled(store.healthProAccess == .checking)
+                    .accessibilityIdentifier("health.settings")
                 }
                 Section {
                     if pro.monetizationEnabled {
@@ -221,18 +253,10 @@ struct SettingsView: View {
                             .toolbar { closeSettingsButton }
                         }
                     } label: {
-                        HStack {
-                            settingsLabel("Расширенный экспорт", symbol: "arrow.up.circle", color: .indigo)
-                            if !pro.access.allowsAutomation {
-                                Spacer(minLength: AppDesign.Spacing.related)
-                                Text("Про")
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(AppDesign.Palette.accent)
-                                    .padding(.horizontal, AppDesign.Spacing.group)
-                                    .padding(.vertical, AppDesign.Spacing.related)
-                                    .background(AppDesign.Palette.accent.opacity(0.12), in: Capsule())
-                            }
-                        }
+                        settingsLabel(
+                            "Расширенный экспорт", symbol: "arrow.up.circle", color: .indigo,
+                            showsProBadge: !pro.access.allowsAutomation
+                        )
                     }
                     .disabled(store.selectedID == nil || archiveInProgress
                         || store.cloudSwitchInProgress || store.diaryRemovalInProgress)
@@ -279,6 +303,9 @@ struct SettingsView: View {
                 switch destination {
                 case .family: familySettings
                 case .cloud: cloudSettings
+                case .health:
+                    HealthSettingsView(store: store, title: "Здоровье")
+                        .toolbar { closeSettingsButton }
                 }
             }
             .fileExporter(
@@ -391,16 +418,42 @@ struct SettingsView: View {
                 path = [.cloud]
             }
         }
-        .fullScreenCover(isPresented: $showsSettingsUpgrade) {
-            NavigationStack { MalyshProPaywall(pro: pro, isPresentedModally: true) }
+        .fullScreenCover(isPresented: $showsSettingsUpgrade, onDismiss: {
+            let shouldContinueHealth = !showsHealthOnboarding || healthOnboardingCompleted
+            if opensHealthAfterUpgrade, shouldContinueHealth, store.healthProAccess.allowsHealth {
+                path.append(.health)
+            }
+            opensHealthAfterUpgrade = false
+            showsHealthOnboarding = false
+        }) {
+            HealthEntryCover(
+                pro: pro,
+                store: store,
+                showsOnboarding: $showsHealthOnboarding,
+                onFinish: {
+                    guard showsSettingsUpgrade else { return }
+                    healthOnboardingCompleted = true
+                    if store.healthProAccess.allowsHealth {
+                        showsSettingsUpgrade = false
+                    } else {
+                        showsHealthOnboarding = false
+                    }
+                },
+                onClose: { showsSettingsUpgrade = false }
+            )
         }
         .onChange(of: pro.access.allowsAutomation) { _, allowsAutomation in
-            if allowsAutomation {
+            if allowsAutomation, !opensHealthAfterUpgrade {
+                showsSettingsUpgrade = false
+            }
+        }
+        .onChange(of: store.healthProAccess.allowsHealth) { _, allowsHealth in
+            if allowsHealth, opensHealthAfterUpgrade, !showsHealthOnboarding {
                 showsSettingsUpgrade = false
             }
         }
         .task(id: store.cloudSharingReady) {
-            if inviteOnOpen, !invitedOnOpen, store.cloudSharingReady {
+            if inviteOnOpen, !invitedOnOpen, !store.cloudBusy, store.pendingShare == nil, store.cloudSharingReady {
                 invitedOnOpen = true
                 await store.invite()
             }
@@ -443,12 +496,17 @@ struct SettingsView: View {
             }
         )) {
             if let share = store.pendingShare {
+                let healthContext = store.pendingHealthShareContext
                 ShareSheet(
                     share: share,
                     container: CKContainer(identifier: Persistence.containerIdentifier),
                     onStopSharing: { share in
+                        store.enqueueHealthAccessUpdate(healthContext, revoke: true)
                         store.clearStoppedSharingFromSettings()
                         store.revokePartnerRoster(share: share)
+                    },
+                    onSaveShare: {
+                        store.enqueueHealthAccessUpdate(healthContext, revoke: false)
                     }
                 ) { error in
                     store.errorMessage = CloudFailure.message(for: error)
@@ -469,7 +527,8 @@ struct SettingsView: View {
         _ title: LocalizedStringKey,
         symbol: String,
         color: Color,
-        detail: String? = nil
+        detail: String? = nil,
+        showsProBadge: Bool = false
     ) -> some View {
         Label {
             if let detail {
@@ -494,6 +553,21 @@ struct SettingsView: View {
                         stacked
                     }
                 }
+            } else if showsProBadge {
+                let layout = dynamicTypeSize.isAccessibilitySize
+                    ? AnyLayout(VStackLayout(alignment: .leading, spacing: AppDesign.Spacing.related))
+                    : AnyLayout(HStackLayout(spacing: AppDesign.Spacing.group))
+                layout {
+                    Text(title)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Text("Про")
+                        .font(AppDesign.Typography.note.weight(.semibold))
+                        .foregroundStyle(AppDesign.Palette.accent)
+                        .padding(.horizontal, AppDesign.Spacing.group)
+                        .padding(.vertical, AppDesign.Spacing.related)
+                        .background(AppDesign.Palette.accent.opacity(0.12), in: Capsule())
+                }
+                .accessibilityElement(children: .combine)
             } else {
                 Text(title)
             }
@@ -573,7 +647,14 @@ struct SettingsView: View {
                     }
                 }
             } footer: {
-                Text("Дневник хранится на этом iPhone. iCloud синхронизирует его между устройствами.")
+                if store.showsHealthSyncSettings {
+                    Text(
+                        "iCloud синхронизирует дневник между устройствами. "
+                            + "Для «Здоровья» синхронизация настраивается отдельно."
+                    )
+                } else {
+                    Text("iCloud синхронизирует дневник между устройствами. Данные «Здоровья» остаются на этом iPhone.")
+                }
             }
         }
         .navigationTitle("iCloud")
@@ -821,7 +902,8 @@ struct SettingsView: View {
     }
 
     private var replacementMessage: String {
-        let message = "Профиль, записи и замеры будут заменены. Фото сохранятся. Автоэкспорт нужно настроить заново."
+        let message = "Профиль, записи и замеры будут заменены. Фото сохранятся. Автоэкспорт нужно настроить заново.\n\n"
+            + "Записи «Здоровья» не входят в JSON."
         if store.persistence.cloudEnabled {
             return message + " Изменения синхронизируются через iCloud."
         }
@@ -873,7 +955,7 @@ struct SettingsView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     Label(
                         isShared ? "Общий дневник" : "Дневник на этом iPhone",
-                        systemImage: isShared ? "person.2.fill" : "iphone"
+                        systemImage: isShared ? "person.2.fill" : "person.fill"
                     )
                     .font(.headline)
                     .accessibilityIdentifier("family.status")
@@ -909,23 +991,26 @@ struct SettingsView: View {
                         .accessibilityIdentifier("family.loading")
                 }
                 Button {
-                    Task { await store.invite() }
+                    Task {
+                        guard store.pendingShare == nil else { return }
+                        await store.invite()
+                    }
                 } label: {
-                    HStack {
-                        Label(
-                            isShared ? "Управлять доступом" : "Пригласить второго родителя",
-                            systemImage: isShared ? "person.2.badge.gearshape" : "person.badge.plus"
-                        )
-                        .fixedSize(horizontal: false, vertical: true)
-                        Spacer(minLength: 8)
+                    Group {
                         if store.cloudBusy {
-                            ProgressView()
+                            ProgressView("Готовим приглашение…")
+                        } else {
+                            Label(
+                                isShared ? "Управлять доступом" : "Пригласить второго родителя",
+                                systemImage: isShared ? "person.2.badge.gearshape" : "person.badge.plus"
+                            )
+                            .fixedSize(horizontal: false, vertical: true)
                         }
                     }
                     .frame(minHeight: AppDesign.Metrics.minimumTouch)
                 }
                 .disabled(!store.cloudSharingReady || !cloudEnabled || !store.canChangeCloudMode || store.baby == nil)
-                .disabled(isShared && store.family == nil)
+                .disabled(store.cloudBusy || store.pendingShare != nil || (isShared && store.family == nil))
                 .accessibilityIdentifier("invite-family")
                 if !store.redundantBabies.isEmpty {
                     Button("Удалить лишний «Малыш»", role: .destructive) {
@@ -987,6 +1072,96 @@ struct SettingsView: View {
         .frame(minHeight: 44, alignment: .leading)
         .fixedSize(horizontal: false, vertical: true)
         .accessibilityElement(children: .combine)
+    }
+}
+
+@MainActor
+struct HealthSettingsView: View {
+    let store: AppStore
+    var title: LocalizedStringKey = "Настройки здоровья"
+
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @AppStorage("health.separateTab") private var separateTab = false
+    @AppStorage("health.showToday") private var showToday = true
+    @State private var presentsIntro = false
+
+    var body: some View {
+        HealthBackupView(store: store.health, title: title, allowsAccess: store.healthProAccess.allowsHealth) {
+            Section {
+                Toggle(isOn: $separateTab) {
+                    Label {
+                        Text(dynamicTypeSize.isAccessibilitySize ? "Отдельная вкладка" : "Отдельная вкладка «Здоровье»")
+                    } icon: {
+                        SettingsIcon(symbol: "rectangle.bottomthird.inset.filled", color: .pink)
+                    }
+                }
+                .accessibilityLabel("Отдельная вкладка «Здоровье»")
+                .accessibilityIdentifier("health.separateTab")
+                Toggle(isOn: $showToday) {
+                    Label {
+                        Text(dynamicTypeSize.isAccessibilitySize
+                            ? "На экране „Сегодня“" : "Показывать здоровье на экране «Сегодня»")
+                    } icon: {
+                        SettingsIcon(symbol: "calendar", color: .blue)
+                    }
+                }
+                .accessibilityLabel("Показывать здоровье на экране «Сегодня»")
+            } header: {
+                Text("Отображение")
+            }
+            if store.showsHealthSyncSettings {
+                Section {
+                    NavigationLink {
+                        HealthSyncView(store: store)
+                            .id(store.healthSyncRevision)
+                    } label: {
+                        Label {
+                            VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
+                                Text("Семейная синхронизация")
+                                if store.healthSync.connected || store.healthSync.hasConflict {
+                                    Text(store.healthSync.status)
+                                        .font(AppDesign.Typography.detail)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                        } icon: {
+                            SettingsIcon(symbol: "person.2.fill", color: .indigo)
+                        }
+                    }
+                }
+            }
+
+            HealthHomeSourcesView(store: store.health, baby: store.baby)
+            HealthReminderSettingsView()
+
+            Section {
+                Button {
+                    presentsIntro = true
+                } label: {
+                    Label {
+                        Text("Знакомство со «Здоровьем»")
+                    } icon: {
+                        SettingsIcon(symbol: "heart.text.square", color: .pink)
+                    }
+                }
+                .accessibilityIdentifier("health.intro.replay")
+            }
+        }
+        .navigationBarTitleDisplayMode(.inline)
+        .fullScreenCover(isPresented: $presentsIntro) {
+            HealthOnboardingView(
+                unlocked: store.healthProAccess.allowsHealth,
+                onFinish: { presentsIntro = false },
+                onClose: { presentsIntro = false }
+            )
+        }
+        .overlay {
+            if store.healthProAccess == .checking {
+                ProgressView()
+            } else if !store.healthProAccess.allowsHealth {
+                ContentUnavailableView("Здоровье доступно в «Малыш Про»", systemImage: "heart")
+            }
+        }
     }
 }
 
@@ -1322,6 +1497,11 @@ private struct FeedingReminderIntervalWheels: UIViewRepresentable {
     }
 }
 
+private let diaryRemovalHealthWarning = """
+\n\nЕсли включали семейную синхронизацию, сначала удалите копию в настройках здоровья. \
+После удаления дневника сделать это не получится.
+"""
+
 @MainActor
 private struct DiaryManagementView: View {
     let store: AppStore
@@ -1338,6 +1518,9 @@ private struct DiaryManagementView: View {
     }
 
     var body: some View {
+        let invitedDiaryIDs = Set(store.babies.lazy.map(\.id).filter { store.persistence.isInvitedDiary(id: $0) })
+        let warnsOnReset = store.showsHealthSyncSettings && invitedDiaryIDs.count < store.babies.count
+
         List {
             if store.visibleBabies.count > 1 {
                 Section {
@@ -1359,9 +1542,12 @@ private struct DiaryManagementView: View {
             }
             Section {
                 ForEach(store.babies) { baby in
-                    DiaryRemovalRow(baby: baby, invited: store.persistence.isInvitedDiary(id: baby.id)) {
-                        remove($0)
-                    }
+                    DiaryRemovalRow(
+                        baby: baby,
+                        invited: invitedDiaryIDs.contains(baby.id),
+                        showsHealthSyncSettings: store.showsHealthSyncSettings,
+                        remove: remove
+                    )
                 }
             }
             .disabled(!canRemove || store.diaryRemovalInProgress)
@@ -1374,11 +1560,12 @@ private struct DiaryManagementView: View {
                             .accessibilityIdentifier("diary.reset.confirm")
                         Button("Отмена", role: .cancel) {}
                     } message: {
-                        Text(cloudEnabled
+                        let message = cloudEnabled
                             ? "Ваши дневники и их содержимое будут удалены из iCloud для всех участников. "
                             + "Вы выйдете из чужих дневников. После сброса откроется первоначальная настройка."
                             : "Дневники будут удалены с этого iPhone. Для сброса данных в iCloud сначала включите "
-                            + "синхронизацию. После сброса откроется первоначальная настройка.")
+                            + "синхронизацию. После сброса откроется первоначальная настройка."
+                        Text(message + (warnsOnReset ? diaryRemovalHealthWarning : ""))
                     }
             } footer: {
                 if !canRemove {
@@ -1434,6 +1621,7 @@ private struct DiaryManagementView: View {
 private struct DiaryRemovalRow: View {
     let baby: Baby
     let invited: Bool
+    let showsHealthSyncSettings: Bool
     let remove: (AppStore.DiaryRemoval) -> Void
     @State private var confirmsRemoval = false
 
@@ -1472,7 +1660,8 @@ private struct DiaryRemovalRow: View {
         } message: {
             Text(invited
                 ? "Дневник «\(baby.name)» останется у владельца и других участников."
-                : "Дневник «\(baby.name)» и всё его содержимое будут удалены. Участники потеряют доступ.")
+                : "Дневник «\(baby.name)» и всё его содержимое будут удалены. Участники потеряют доступ."
+                + (showsHealthSyncSettings ? diaryRemovalHealthWarning : ""))
         }
     }
 }

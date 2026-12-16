@@ -7,14 +7,21 @@ import Observation
 final class WidgetRouteInbox {
     static let shared = WidgetRouteInbox()
     private(set) var pending: WidgetRoute?
+    private(set) var pendingHealth: HealthLink?
 
     func receive(_ url: URL) {
+        if let link = HealthLink(url: url) {
+            pending = nil
+            pendingHealth = link
+            return
+        }
         guard let route = WidgetRoute(url: url) else { return }
         receive(route)
     }
 
     func receive(_ route: WidgetRoute) {
         // Navigation follows the latest user request while startup is in flight.
+        pendingHealth = nil
         pending = route
     }
 
@@ -22,5 +29,9 @@ final class WidgetRouteInbox {
         let route = pending
         pending = nil
         return route
+    }
+
+    func clearHealth() {
+        pendingHealth = nil
     }
 }

@@ -224,11 +224,14 @@ extension Persistence {
         })
     }
 
-    /// Only unwrap Core Data's local share metadata on the app side. The relay
-    /// independently verifies current membership using a fresh CloudKit token;
-    /// for the owner it additionally receives the locally accepted roster.
     func partnerPushMemberships(_ ids: Set<UUID>) -> [UUID: PartnerPushMembership] {
-        guard cloudEnabled, isLoaded, PartnerPushConfiguration.current != nil else { return [:] }
+        guard PartnerPushConfiguration.current != nil else { return [:] }
+        return cloudShareMemberships(ids, includeOwnerRoster: true)
+    }
+
+    /// Unwraps Core Data's local share metadata; remote services independently verify access.
+    func cloudShareMemberships(_ ids: Set<UUID>, includeOwnerRoster: Bool) -> [UUID: PartnerPushMembership] {
+        guard cloudEnabled, isLoaded else { return [:] }
         let records = ids.compactMap { id in
             (try? babyObject(id: id)).map { ($0.objectID, id) }
         }
@@ -237,30 +240,41 @@ extension Persistence {
         return records.reduce(into: [:]) { result, record in
             let (objectID, id) = record
             guard let share = shares[objectID] else { return }
-            let isOwner = objectID.persistentStore == privateStore
-            let current = isOwner ? share.owner : share.currentUserParticipant
-            guard let current, current.acceptanceStatus == .accepted,
-                  current.permission != CKShare.ParticipantPermission.none,
-                  let names = FamilyMember.relayRecordNames(
-                      isOwner: isOwner,
-                      ownerRecordName: share.owner.userIdentity.userRecordID?.recordName,
-                      currentParticipantRecordName: current.userIdentity.userRecordID?.recordName,
-                      currentUserRecordName: currentUserRecordName
-                  )
-            else { return }
-            let diary = PartnerPushDiary(id: id.uuidString.lowercased(),
-                                         shareRecordName: share.recordID.recordName,
-                                         zoneName: share.recordID.zoneID.zoneName,
-                                         ownerRecordName: names.owner, isOwner: isOwner)
-            // Only the owner's device knows the full accepted participant list
-            // and may publish it; guests are authorized by the stored roster.
-            let roster = isOwner
-                ? PartnerPushRosterBuilder.build(diary: diary, ownerRecordName: names.owner,
-                                                 participants: rosterParticipants(share, ownerRecordName: names.owner),
-                                                 sourceModifiedAt: Self.shareModifiedAt(share))
-                : nil
-            result[id] = PartnerPushMembership(diary: diary, account: names.account, roster: roster)
+            result[id] = cloudShareMembership(
+                babyID: id, share: share, isOwner: objectID.persistentStore == privateStore,
+                includeOwnerRoster: includeOwnerRoster
+            )
         }
+    }
+
+    /// Projects already-resolved metadata without a fetch. `isOwner` comes from the
+    /// diary's store scope (as returned by `shareWithStoreScope`), not from the UI.
+    /// After suspension, the caller must verify the diary, account and store generation.
+    func cloudShareMembership(
+        babyID: UUID, share: CKShare, isOwner: Bool, includeOwnerRoster: Bool
+    ) -> PartnerPushMembership? {
+        let current = isOwner ? share.owner : share.currentUserParticipant
+        guard let current, current.acceptanceStatus == .accepted,
+              current.permission != CKShare.ParticipantPermission.none,
+              let names = FamilyMember.relayRecordNames(
+                  isOwner: isOwner,
+                  ownerRecordName: share.owner.userIdentity.userRecordID?.recordName,
+                  currentParticipantRecordName: current.userIdentity.userRecordID?.recordName,
+                  currentUserRecordName: currentUserRecordName
+              )
+        else { return nil }
+        let diary = PartnerPushDiary(id: babyID.uuidString.lowercased(),
+                                     shareRecordName: share.recordID.recordName,
+                                     zoneName: share.recordID.zoneID.zoneName,
+                                     ownerRecordName: names.owner, isOwner: isOwner)
+        // Only the owner's device knows the full accepted participant list
+        // and may publish it; guests are authorized by the stored roster.
+        let roster = isOwner && includeOwnerRoster
+            ? PartnerPushRosterBuilder.build(diary: diary, ownerRecordName: names.owner,
+                                             participants: rosterParticipants(share, ownerRecordName: names.owner),
+                                             sourceModifiedAt: Self.shareModifiedAt(share))
+            : nil
+        return PartnerPushMembership(diary: diary, account: names.account, roster: roster)
     }
 
     private static func shareModifiedAt(_ share: CKShare) -> Int64? {
@@ -453,36 +467,107 @@ extension Persistence {
     }
 
     func share(babyID: UUID) async throws -> CKShare {
+        try await shareWithStoreScope(babyID: babyID).share
+    }
+
+    /// Also returns the resolved store scope for consumers of the same share metadata.
+    func shareWithStoreScope(babyID: UUID) async throws -> (share: CKShare, isOwner: Bool) {
         guard cloudEnabled else { throw Failure.cloudDisabled }
-        guard let baby = try babyObject(id: babyID) else { throw Failure.missingBaby }
-        guard let store = baby.objectID.persistentStore else { throw Failure.missingStore }
-        let thumbnailKey = CKShare.SystemFieldKey.thumbnailImageData
-        if let existing = try container.fetchShares(matching: [baby.objectID])[baby.objectID] {
-            guard store == privateStore, let data = SharingThumbnail.data,
-                  existing[thumbnailKey] as? Data != data, let updated = existing.copy() as? CKShare
-            else { return existing }
-            updated[thumbnailKey] = data as CKRecordValue
-            // Keep the existing share usable if CloudKit cannot save the cosmetic update.
-            let saved = try? await persist(share: updated, in: store)
-            return saved ?? existing
+        guard isLoaded else { throw Failure.notLoaded }
+        let result = try await Self.archivedShare(
+            babyID: babyID, container: container,
+            privateStoreIdentity: privateStore.map(ObjectIdentifier.init),
+            thumbnail: SharingThumbnail.data
+        )
+        guard let share = try NSKeyedUnarchiver.unarchivedObject(ofClass: CKShare.self, from: result.archive) else {
+            throw CocoaError(.coderReadCorrupt)
         }
-        let share: CKShare = try await withCheckedThrowingContinuation { continuation in
-            container.share([baby], to: nil) { _, share, _, error in
-                if let error {
+        return (share, result.isOwner)
+    }
+
+    private nonisolated static func archivedShare(
+        babyID: UUID, container: NSPersistentCloudKitContainer, privateStoreIdentity: ObjectIdentifier?,
+        thumbnail: Data?
+    ) async throws -> (archive: Data, isOwner: Bool) {
+        let context = container.newBackgroundContext()
+
+        return try await withCheckedThrowingContinuation { continuation in
+            context.perform {
+                do {
+                    let request = NSFetchRequest<NSManagedObject>(entityName: "BabyRecord")
+                    request.predicate = NSPredicate(format: "id == %@", babyID as NSUUID)
+                    request.fetchLimit = 1
+                    guard let baby = try context.fetch(request).first else { throw Failure.missingBaby }
+                    let objectID = baby.objectID
+                    guard let store = objectID.persistentStore else { throw Failure.missingStore }
+                    let storeIdentity = ObjectIdentifier(store)
+                    let isOwner = storeIdentity == privateStoreIdentity
+                    let thumbnailKey = CKShare.SystemFieldKey.thumbnailImageData
+
+                    @Sendable func finish(_ share: CKShare) {
+                        let archive = Result {
+                            try NSKeyedArchiver.archivedData(withRootObject: share, requiringSecureCoding: true)
+                        }
+                        continuation.resume(with: archive.map { ($0, isOwner) })
+                    }
+
+                    @Sendable func persist(_ share: CKShare, fallback: CKShare? = nil) {
+                        context.perform {
+                            @Sendable func complete(_ savedShare: CKShare?, _ error: (any Error)?) {
+                                if let error {
+                                    if let fallback {
+                                        finish(fallback)
+                                    } else {
+                                        continuation.resume(throwing: error)
+                                    }
+                                } else {
+                                    finish(savedShare ?? share)
+                                }
+                            }
+
+                            let store = context.persistentStoreCoordinator?.persistentStores.first {
+                                ObjectIdentifier($0) == storeIdentity
+                            }
+                            guard let store else {
+                                complete(nil, Failure.missingStore)
+                                return
+                            }
+                            container.persistUpdatedShare(share, in: store, completion: complete)
+                        }
+                    }
+
+                    if let existing = try container.fetchShares(matching: [objectID])[objectID] {
+                        guard isOwner, let thumbnail, existing[thumbnailKey] as? Data != thumbnail,
+                              let updated = existing.copy() as? CKShare
+                        else {
+                            finish(existing)
+                            return
+                        }
+                        updated[thumbnailKey] = thumbnail as CKRecordValue
+                        // A cosmetic update must not make the existing share unusable.
+                        persist(updated, fallback: existing)
+                        return
+                    }
+
+                    container.share([baby], to: nil) { _, share, _, error in
+                        if let error {
+                            continuation.resume(throwing: error)
+                        } else if let share {
+                            share.publicPermission = .none
+                            share[CKShare.SystemFieldKey.title] = "Малыш" as CKRecordValue
+                            if let thumbnail {
+                                share[thumbnailKey] = thumbnail as CKRecordValue
+                            }
+                            persist(share)
+                        } else {
+                            continuation.resume(throwing: Failure.missingStore)
+                        }
+                    }
+                } catch {
                     continuation.resume(throwing: error)
-                } else if let share {
-                    continuation.resume(returning: share)
-                } else {
-                    continuation.resume(throwing: Failure.missingStore)
                 }
             }
         }
-        share.publicPermission = .none
-        share[CKShare.SystemFieldKey.title] = "Малыш" as CKRecordValue
-        if let data = SharingThumbnail.data {
-            share[thumbnailKey] = data as CKRecordValue
-        }
-        return try await persist(share: share, in: store)
     }
 
     /// Acceptance registers the share locally before its diary records finish importing.
@@ -501,18 +586,6 @@ extension Persistence {
                     continuation.resume(throwing: error)
                 } else {
                     continuation.resume()
-                }
-            }
-        }
-    }
-
-    private func persist(share: CKShare, in store: NSPersistentStore) async throws -> CKShare {
-        try await withCheckedThrowingContinuation { continuation in
-            container.persistUpdatedShare(share, in: store) { savedShare, error in
-                if let error {
-                    continuation.resume(throwing: error)
-                } else {
-                    continuation.resume(returning: savedShare ?? share)
                 }
             }
         }
@@ -542,10 +615,11 @@ struct ShareSheet: UIViewControllerRepresentable {
     let share: CKShare
     let container: CKContainer
     var onStopSharing: @MainActor (CKShare) -> Void = { _ in }
+    var onSaveShare: @MainActor () -> Void = {}
     var onError: @MainActor (Error) -> Void = { _ in }
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(share: share, onStopSharing: onStopSharing, onError: onError)
+        Coordinator(share: share, onStopSharing: onStopSharing, onSaveShare: onSaveShare, onError: onError)
     }
 
     func makeUIViewController(context: Context) -> UICloudSharingController {
@@ -561,12 +635,15 @@ struct ShareSheet: UIViewControllerRepresentable {
     final class Coordinator: NSObject, UICloudSharingControllerDelegate {
         let share: CKShare
         let onStopSharing: @MainActor (CKShare) -> Void
+        let onSaveShare: @MainActor () -> Void
         let onError: @MainActor (Error) -> Void
         init(share: CKShare, onStopSharing: @escaping @MainActor (CKShare) -> Void,
+             onSaveShare: @escaping @MainActor () -> Void,
              onError: @escaping @MainActor (Error) -> Void)
         {
             self.share = share
             self.onStopSharing = onStopSharing
+            self.onSaveShare = onSaveShare
             self.onError = onError
         }
 
@@ -594,6 +671,7 @@ struct ShareSheet: UIViewControllerRepresentable {
         func cloudSharingControllerDidSaveShare(_: UICloudSharingController) {
             // iOS 16.4+ Core Data already observes and imports system sharing UI saves.
             // Do not schedule a second export of the system UI's share changes.
+            onSaveShare()
             NotificationCenter.default.post(name: .malyshSharingChanged, object: nil)
         }
     }

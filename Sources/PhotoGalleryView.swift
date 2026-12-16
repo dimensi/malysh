@@ -64,7 +64,7 @@ struct PhotoAddButton: View {
                 if isImporting {
                     ProgressView("Загружаем фотографии")
                 } else {
-                    Label("Добавить фотографию", systemImage: "camera")
+                    Label("Добавить фотографию", systemImage: "camera.fill")
                 }
             }
             .font(.headline)
@@ -77,7 +77,7 @@ struct PhotoAddButton: View {
             ProgressView().accessibilityLabel("Загружаем фотографии")
                 .frame(minWidth: AppDesign.Metrics.minimumTouch, minHeight: AppDesign.Metrics.minimumTouch)
         } else {
-            Image(systemName: "camera")
+            Image(systemName: "camera.fill")
                 .frame(minWidth: AppDesign.Metrics.minimumTouch, minHeight: AppDesign.Metrics.minimumTouch)
         }
     }
@@ -420,7 +420,7 @@ struct PhotoGalleryView: View {
                     }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("Сфотографировать", systemImage: "camera", action: actions.openCamera)
+                    Button("Сфотографировать", systemImage: "camera.fill", action: actions.openCamera)
                         .accessibilityIdentifier("photo.source.camera")
                         .disabled(actions.isImporting)
                 }

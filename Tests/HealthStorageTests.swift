@@ -1,0 +1,455 @@
+import CoreData
+import Foundation
+@testable import Malysh
+import XCTest
+
+@MainActor
+final class HealthStorageTests: XCTestCase {
+    // HE-S: a stale visit change or sync snapshot must not overwrite the
+    // winner, leave orphan facts, or advance the sync base.
+    func testVisitOutcomeCommitRollsBackOnStaleRevision() async throws {
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let babyID = UUID()
+        let access = HealthAccess(babyID: babyID, scope: "local")
+        let store = HealthStore(directory: directory)
+        store.bind(babyID: babyID, scope: access.scope)
+        await store.waitForLoad()
+        XCTAssertTrue(store.isReady)
+
+        var syncRequests = 0
+        var writes = 0
+        store.syncNow = { syncRequests += 1 }
+        store.didWrite = { writes += 1 }
+        let date = Date()
+        let visit = HealthRecord(babyID: babyID, body: .visit(MedicalVisit(title: "Visit", start: date)))
+        try await store.applySync(channel: "channel", epoch: store.epoch, expected: [], records: [visit], version: 1)
+        XCTAssertEqual(store.records, [visit])
+        XCTAssertEqual(writes, 1)
+        XCTAssertEqual(syncRequests, 0)
+        var completed = try XCTUnwrap(store.records.first)
+        let stale = completed
+        completed.body = .visit(MedicalVisit(title: "Visit", start: date, status: .partial))
+        let fact = HealthRecord(babyID: babyID, body: .fact(HealthFact(
+            title: "Completed item", kind: .vaccine, day: CivilDay(date: date), visitID: visit.id
+        )))
+        try await store.commit(creating: [fact], updating: [completed], epoch: store.epoch)
+        let saved = try XCTUnwrap(store.records.first { $0.id == visit.id })
+        XCTAssertNotEqual(saved.revision, stale.revision)
+        XCTAssertEqual(saved.body, completed.body)
+        XCTAssertEqual(syncRequests, 1)
+
+        let orphan = HealthRecord(babyID: babyID, body: fact.body)
+        await assertError(.conflict) {
+            try await store.commit(creating: [orphan], updating: [stale], epoch: store.epoch)
+        }
+        await assertError(.conflict) {
+            try await store.applySync(channel: "channel", epoch: store.epoch,
+                                      expected: [stale], records: [orphan], version: 2)
+        }
+        let currentSync = try await store.syncState(channel: "channel", epoch: store.epoch)
+        XCTAssertEqual(currentSync.version, 1)
+        XCTAssertEqual(currentSync.base, [visit])
+        try await store.applySync(channel: "channel", epoch: store.epoch, expected: currentSync.local,
+                                  records: Array(currentSync.local.reversed()), version: 2)
+        XCTAssertEqual(writes, 2)
+        XCTAssertEqual(syncRequests, 1)
+        let reopened = HealthStorage(inMemory: false, testing: false, directory: directory)
+        let persisted = try await reopened.read(access)
+        XCTAssertEqual(Set(persisted.records.map(\.id)), [visit.id, fact.id])
+        XCTAssertEqual(persisted.records.first { $0.id == visit.id }, saved)
+
+        try await store.delete(saved, epoch: store.epoch)
+        await assertError(.conflict) {
+            try await store.save([saved], epoch: store.epoch)
+        }
+    }
+
+    // HE-S: reselecting the same diary does not reactivate an old editor;
+    // losing access purges that diary without touching others, reset purges all.
+    func testSelectionRevocationAndResetRemainIsolatedOnDisk() async throws {
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let storage = HealthStorage(inMemory: false, testing: false, directory: directory)
+        let first = HealthAccess(babyID: UUID(), scope: "account:first")
+        let second = HealthAccess(babyID: UUID(), scope: first.scope)
+        let other = HealthAccess(babyID: first.babyID, scope: "account:other")
+        let record = HealthRecord(babyID: first.babyID, body: .calendar("RU"))
+        let otherDiaryRecord = HealthRecord(babyID: second.babyID, body: .calendar("RU"))
+        _ = try await storage.write(.restore([record]), access: first)
+        let repeated = try await storage.write(.restore([record]), access: first)
+        XCTAssertTrue(repeated.isEmpty)
+        _ = try await storage.write(.restore([otherDiaryRecord]), access: second)
+        let otherScope = try await storage.read(other)
+        XCTAssertTrue(otherScope.records.isEmpty)
+        await assertError(.conflict) {
+            _ = try await storage.write(.restore([record]), access: second)
+        }
+
+        let store = HealthStore(directory: directory)
+        store.bind(babyID: first.babyID, scope: first.scope)
+        await store.waitForLoad()
+        let epoch = store.epoch
+        let old = try XCTUnwrap(store.records.first)
+        store.bind(babyID: second.babyID, scope: second.scope)
+        XCTAssertTrue(store.records.isEmpty)
+        await store.waitForLoad()
+        XCTAssertEqual(store.records.map(\.id), [otherDiaryRecord.id])
+        store.bind(babyID: first.babyID, scope: first.scope)
+        await store.waitForLoad()
+        await assertError(.contextChanged) {
+            try await store.save([old], epoch: epoch)
+        }
+        await assertError(.contextChanged) {
+            try await store.applySync(channel: "channel", epoch: epoch, expected: [old], records: [], version: 1)
+        }
+
+        let revokedEpoch = store.epoch
+        try await store.purge([first.babyID], scopes: [first.scope])
+        XCTAssertNil(store.babyID)
+        XCTAssertTrue(store.records.isEmpty)
+        first.invalidate()
+        await assertError(.contextChanged) {
+            _ = try await storage.read(first)
+        }
+        await assertError(.contextChanged) {
+            try await store.create([record], epoch: revokedEpoch)
+        }
+        let reopened = HealthStorage(inMemory: false, testing: false, directory: directory)
+        let occupiedAfterRevoke = try await reopened.occupiedDiaries([first.babyID, second.babyID])
+        XCTAssertEqual(occupiedAfterRevoke, [second.babyID])
+        try await store.purge(scopes: [first.scope])
+        let occupiedAfterReset = try await reopened.occupiedDiaries([first.babyID, second.babyID])
+        XCTAssertTrue(occupiedAfterReset.isEmpty)
+    }
+
+    // HE-S: damaged rows are isolated in protected SQLite; malformed rows cannot
+    // be exported through sync or silently replaced by restore.
+    func testDamagedPayloadIsIsolatedInProtectedSQLite() async throws {
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let access = HealthAccess(babyID: UUID(), scope: "local")
+        let good = HealthRecord(babyID: access.babyID, body: .calendar("RU"))
+        let bad = HealthRecord(babyID: access.babyID, body: .calendar("RU"))
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let url = directory.appendingPathComponent("Health.sqlite")
+        try insertRows([(good, JSONEncoder().encode(good)), (bad, Data([0xFF]))], scope: access.scope, at: url)
+        let reopened = HealthStorage(inMemory: false, testing: false, directory: directory)
+        let snapshot = try await reopened.read(access)
+        XCTAssertTrue(snapshot.hasDamage)
+        XCTAssertEqual(snapshot.records, [good])
+        let values = try directory.resourceValues(forKeys: [.isExcludedFromBackupKey])
+        XCTAssertEqual(values.isExcludedFromBackup, true)
+        // Check the option passed to Core Data, not whether the simulator
+        // preserves it on the opened store.
+        XCTAssertEqual(HealthStorage.sqliteOptions[NSPersistentStoreFileProtectionKey] as? String,
+                       FileProtectionType.complete.rawValue)
+        #if !targetEnvironment(simulator)
+            let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
+            XCTAssertEqual(attributes[.protectionKey] as? String, FileProtectionType.complete.rawValue)
+        #endif
+
+        await assertError(.damagedRecords) {
+            _ = try await reopened.syncState(channel: "channel", access: access)
+        }
+        await assertError(.conflict) {
+            _ = try await reopened.write(.restore([bad]), access: access)
+        }
+    }
+
+    // HE-S: rejoining a shared diary under another Apple ID imports the same
+    // record UUIDs without colliding with the previous account's isolated rows.
+    func testAccountSwitchReimportsSameRecordIdentityWithoutTouchingPreviousAccount() async throws {
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let babyID = UUID()
+        let first = HealthAccess(babyID: babyID, scope: "account:first")
+        let second = HealthAccess(babyID: babyID, scope: "account:second")
+        let storage = HealthStorage(inMemory: false, testing: false, directory: directory)
+        let original = HealthRecord(babyID: babyID, body: .calendar("RU"))
+        let firstRecords = try await storage.write(.restore([original]), access: first)
+        let firstRecord = try XCTUnwrap(firstRecords.first)
+
+        let imported = try await storage.applySync(
+            channel: "family", access: second, expected: [], records: firstRecords, version: 1
+        )
+        XCTAssertTrue(imported)
+        let firstAfterImport = try await storage.read(first).records
+        XCTAssertEqual(firstAfterImport, [firstRecord])
+        let secondRecords = try await storage.read(second).records
+        XCTAssertEqual(secondRecords, [firstRecord])
+
+        var edited = try XCTUnwrap(secondRecords.first)
+        edited.body = .calendar("KZ")
+        let updated = try await storage.write(.commit(creating: [], updating: [edited]), access: second)
+        let firstAfterEdit = try await storage.read(first).records
+        let secondAfterEdit = try await storage.read(second).records
+        XCTAssertEqual(firstAfterEdit, [firstRecord])
+        XCTAssertEqual(secondAfterEdit, updated)
+        _ = try await storage.write(.delete(XCTUnwrap(updated.first)), access: second)
+        let firstAfterDelete = try await storage.read(first).records
+        let secondAfterDelete = try await storage.read(second).records
+        XCTAssertEqual(firstAfterDelete, [firstRecord])
+        XCTAssertTrue(secondAfterDelete.isEmpty)
+    }
+
+    // HE-S: first confirmed owner gets the existing local records, never a
+    // second account, even after the first account deletes its last record.
+    func testFirstConfirmedOwnerAtomicallyAdoptsLocalRows() async throws {
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let babyID = UUID()
+        let local = HealthAccess(babyID: babyID, scope: "local")
+        let owner = HealthAccess(babyID: babyID, scope: "account:first", promoteLocal: true)
+        let other = HealthAccess(babyID: babyID, scope: "account:other", promoteLocal: true)
+        let storage = HealthStorage(inMemory: false, testing: false, directory: directory)
+        let record = HealthRecord(babyID: babyID, body: .calendar("RU"))
+        let initial = try await storage.write(.restore([record]), access: local)
+        let migrated = try await storage.read(owner)
+        XCTAssertEqual(migrated.records, initial)
+        let repeated = try await storage.write(.restore([record]), access: owner)
+        XCTAssertTrue(repeated.isEmpty)
+        let source = try await storage.read(local)
+        XCTAssertTrue(source.records.isEmpty)
+
+        let saved = try XCTUnwrap(migrated.records.first)
+        _ = try await storage.write(.delete(saved), access: owner)
+        let offline = HealthRecord(babyID: babyID, body: .calendar("RU"))
+        _ = try await storage.write(.restore([offline]), access: local)
+        let reopened = HealthStorage(inMemory: false, testing: false, directory: directory)
+        let foreign = try await reopened.read(other)
+        XCTAssertTrue(foreign.records.isEmpty)
+        let remaining = try await reopened.read(local)
+        XCTAssertEqual(remaining.records.map(\.id), [offline.id])
+    }
+
+    func testFirstOwnerBindingDoesNotPartiallyMoveConflictingLocalRows() async throws {
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let babyID = UUID()
+        let local = HealthAccess(babyID: babyID, scope: "local")
+        let account = HealthAccess(babyID: babyID, scope: "account:owner")
+        let confirmed = HealthAccess(babyID: babyID, scope: account.scope, promoteLocal: true)
+        let storage = HealthStorage(inMemory: false, testing: false, directory: directory)
+        let calendar = HealthRecord(babyID: babyID, body: .calendar("RU"))
+        let facility = HealthRecord(babyID: babyID, body: .facility(MedicalFacility(name: "Local")))
+        let conflict = HealthRecord(babyID: babyID, body: .calendar("RU"))
+        let source = try await storage.write(.restore([calendar, facility]), access: local)
+        let target = try await storage.write(.restore([conflict]), access: account)
+        await assertError(.conflict) {
+            _ = try await storage.read(confirmed)
+        }
+        let unchangedSource = try await storage.read(local)
+        let unchangedTarget = try await storage.read(account)
+        XCTAssertEqual(Set(unchangedSource.records.map(\.id)), Set(source.map(\.id)))
+        XCTAssertEqual(unchangedTarget.records, target)
+    }
+
+    // HE-S: losing an upload ACK and reopening after a local deletion
+    // preserves the sent snapshot without restoring the deleted record.
+    func testPendingSnapshotSurvivesLocalDeletionAndReopen() async throws {
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let babyID = UUID()
+        let scope = "account:owner"
+        let channel = "channel"
+        let store = HealthStore(directory: directory)
+        store.bind(babyID: babyID, scope: scope)
+        await store.waitForLoad()
+
+        let record = HealthRecord(babyID: babyID, body: .calendar("RU"))
+        try await store.create([record], epoch: store.epoch)
+        let beforeMark = try await store.syncState(channel: channel, epoch: store.epoch)
+        XCTAssertNil(beforeMark.pending)
+        let sent = beforeMark.local
+        try await store.markSyncPending(channel: channel, epoch: store.epoch, expected: sent, records: sent, version: 1)
+        let afterMark = try await store.syncState(channel: channel, epoch: store.epoch)
+        XCTAssertEqual(afterMark.pending?.version, 1)
+        try await store.delete(XCTUnwrap(sent.first), epoch: store.epoch)
+        let afterDelete = try await store.syncState(channel: channel, epoch: store.epoch)
+        XCTAssertTrue(afterDelete.local.isEmpty)
+        await assertError(.conflict) {
+            try await store.markSyncPending(channel: channel, epoch: store.epoch,
+                                            expected: sent, records: sent, version: 2)
+        }
+        await assertError(.conflict) {
+            try await store.applySync(channel: channel, epoch: store.epoch, expected: sent, records: sent, version: 1)
+        }
+
+        let reopened = HealthStore(directory: directory)
+        reopened.bind(babyID: babyID, scope: scope)
+        await reopened.waitForLoad()
+        let recovered = try await reopened.syncState(channel: channel, epoch: reopened.epoch)
+        XCTAssertEqual(recovered.version, 0)
+        XCTAssertTrue(recovered.base.isEmpty)
+        XCTAssertTrue(recovered.local.isEmpty)
+        let pending = try XCTUnwrap(recovered.pending)
+        XCTAssertEqual(pending.version, 1)
+        XCTAssertEqual(pending.expected, sent)
+        XCTAssertEqual(pending.records, sent)
+
+        try await reopened.applySync(channel: channel, epoch: reopened.epoch, expected: [], records: [], version: 2)
+        let synced = try await reopened.syncState(channel: channel, epoch: reopened.epoch)
+        XCTAssertEqual(synced.version, 2)
+        XCTAssertTrue(synced.local.isEmpty)
+        XCTAssertNil(synced.pending)
+    }
+
+    // HE-S: switching iCloud off moves the owner's base with their records.
+    // A deletion remains pending after reopen; scoped purge drops the base.
+    func testConfirmedOwnerRoundTripsThroughLocalModeAcrossReopen() async throws {
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let babyID = UUID()
+        let local = HealthAccess(babyID: babyID, scope: "local")
+        let online = HealthAccess(babyID: babyID, scope: "account:owner", promoteLocal: true)
+        let offline = HealthAccess(babyID: babyID, scope: online.scope, localMode: true)
+        let guest = HealthAccess(babyID: babyID, scope: "account:guest")
+        let storage = HealthStorage(inMemory: false, testing: false, directory: directory)
+        let original = HealthRecord(babyID: babyID, body: .calendar("RU"))
+        let ownerRows = try await storage.write(.restore([original]), access: local)
+        _ = try await storage.read(online)
+        let channel = "channel"
+        let initialSync = try await storage.syncState(channel: channel, access: online)
+        XCTAssertEqual(initialSync.version, 0)
+        XCTAssertTrue(initialSync.base.isEmpty)
+        XCTAssertEqual(initialSync.local, ownerRows)
+        _ = try await storage.applySync(channel: channel, access: online,
+                                        expected: ownerRows, records: ownerRows, version: 1)
+        let guestRows = try await storage.write(.restore([
+            HealthRecord(babyID: babyID, body: original.body),
+        ]), access: guest)
+        let movedOffline = try await storage.read(offline)
+        XCTAssertEqual(movedOffline.records, ownerRows)
+        _ = try await storage.write(.delete(XCTUnwrap(ownerRows.first)), access: offline)
+        let rawOnline = HealthAccess(babyID: babyID, scope: online.scope)
+        let afterMove = try await storage.syncState(channel: channel, access: rawOnline)
+        XCTAssertTrue(afterMove.local.isEmpty)
+        XCTAssertEqual(afterMove.version, 0)
+
+        let reopened = HealthStorage(inMemory: false, testing: false, directory: directory)
+        let unverified = HealthAccess(babyID: babyID, scope: "local", localMode: true)
+        await assertError(.unavailable) { _ = try await reopened.read(unverified) }
+        let changedAccount = HealthAccess(babyID: babyID, scope: "account:other", localMode: true)
+        let changedSnapshot = try await reopened.read(changedAccount)
+        XCTAssertTrue(changedSnapshot.records.isEmpty)
+        let backOnline = try await reopened.syncState(channel: channel, access: online)
+        XCTAssertEqual(backOnline.version, 1)
+        XCTAssertEqual(backOnline.base, ownerRows)
+        XCTAssertTrue(backOnline.local.isEmpty)
+        let guestSnapshot = try await reopened.syncState(channel: channel, access: guest)
+        XCTAssertEqual(guestSnapshot.local, guestRows)
+        XCTAssertEqual(guestSnapshot.version, 0)
+
+        try await reopened.purge([babyID], scopes: [online.scope, "offline:" + online.scope])
+        let afterPurge = try await reopened.syncState(channel: channel, access: online)
+        XCTAssertEqual(afterPurge.version, 0)
+        XCTAssertTrue(afterPurge.base.isEmpty)
+    }
+
+    // HE-S: both addressed removal and "start over" apply to the account,
+    // including its offline rows, not to a foreign row with the same baby ID.
+    func testScopedDeletionAndResetPreserveOtherAccount() async throws {
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let babyID = UUID()
+        let otherBabyID = UUID()
+        let owner = HealthAccess(babyID: babyID, scope: "account:owner", promoteLocal: true)
+        let offline = HealthAccess(babyID: babyID, scope: owner.scope, localMode: true)
+        let otherDiary = HealthAccess(babyID: otherBabyID, scope: owner.scope)
+        let foreign = HealthAccess(babyID: babyID, scope: "account:foreign")
+        let unbound = HealthAccess(babyID: UUID(), scope: "local")
+        let unrelated = HealthAccess(babyID: UUID(), scope: "local")
+        let foreignSameUUID = HealthAccess(babyID: unbound.babyID, scope: foreign.scope)
+        let storage = HealthStorage(inMemory: false, testing: false, directory: directory)
+        _ = try await storage.read(owner)
+        for access in [offline, otherDiary, foreign, unbound, unrelated, foreignSameUUID] {
+            _ = try await storage.write(.restore([
+                HealthRecord(babyID: access.babyID, body: .calendar("RU")),
+            ]), access: access)
+        }
+        let scopes: Set<String> = [owner.scope, "offline:" + owner.scope]
+        let removedIDs = try await storage.purge([babyID], scopes: scopes)
+        let removed = try await storage.read(offline)
+        let kept = try await storage.read(otherDiary)
+        XCTAssertEqual(removedIDs[babyID]?.count, 1)
+        XCTAssertEqual(Set(removedIDs.keys), [babyID])
+        XCTAssertTrue(removed.records.isEmpty)
+        XCTAssertEqual(kept.records.count, 1)
+
+        try await storage.purge(nil, scopes: scopes, unboundLocalDiaries: [unbound.babyID])
+        let afterReset = try await storage.read(otherDiary)
+        let foreignAfterReset = try await storage.read(foreign)
+        let unboundAfterReset = try await storage.read(unbound)
+        let unrelatedAfterReset = try await storage.read(unrelated)
+        let sameUUIDAfterReset = try await storage.read(foreignSameUUID)
+        XCTAssertTrue(afterReset.records.isEmpty)
+        XCTAssertEqual(foreignAfterReset.records.count, 1)
+        XCTAssertTrue(unboundAfterReset.records.isEmpty)
+        XCTAssertEqual(unrelatedAfterReset.records.count, 1)
+        XCTAssertEqual(sameUUIDAfterReset.records.count, 1)
+    }
+
+    // HE-S: a later write can occupy a semantic key after import preview.
+    // Storage rejects that conflict, including duplicates within one batch.
+    func testPlanAndCalendarKeysAreUniquePerDiaryAndScope() async throws {
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let access = HealthAccess(babyID: UUID(), scope: "local")
+        let storage = HealthStorage(inMemory: false, testing: false, directory: directory)
+        let store = HealthStore(directory: directory)
+        store.bind(babyID: access.babyID, scope: access.scope)
+        await store.waitForLoad()
+
+        let plan = HealthBody.plan(HealthPlanItem(key: "dose-1", title: "Dose", kind: .vaccine))
+        for body in [plan, .calendar("RU")] {
+            let winner = HealthRecord(babyID: access.babyID, body: body)
+            let duplicate = HealthRecord(babyID: access.babyID, body: body)
+            await assertError(.conflict) {
+                try await store.create([winner, duplicate], epoch: store.epoch)
+            }
+            let afterRollback = try await storage.read(access)
+            XCTAssertFalse(afterRollback.records.contains { $0.id == winner.id || $0.id == duplicate.id })
+            try await store.create([winner], epoch: store.epoch)
+            await assertError(.conflict) {
+                try await store.restore([duplicate], epoch: store.epoch)
+            }
+            let other = HealthAccess(babyID: access.babyID, scope: "account:other")
+            _ = try await storage.write(.restore([duplicate]), access: other)
+        }
+    }
+
+    private func insertRows(_ records: [(HealthRecord, Data)], scope: String, at url: URL) throws {
+        let coordinator = NSPersistentStoreCoordinator(managedObjectModel: HealthStorage.model())
+        let store = try coordinator.addPersistentStore(ofType: NSSQLiteStoreType, configurationName: nil, at: url,
+                                                       options: HealthStorage.sqliteOptions)
+        let context = NSManagedObjectContext(concurrencyType: .privateQueueConcurrencyType)
+        context.persistentStoreCoordinator = coordinator
+        try context.performAndWait {
+            for (record, payload) in records {
+                let row = NSEntityDescription.insertNewObject(forEntityName: "HealthRow", into: context)
+                row.setValue(record.id, forKey: "id")
+                row.setValue(record.babyID, forKey: "babyID")
+                row.setValue(scope, forKey: "scope")
+                row.setValue(payload, forKey: "payload")
+            }
+            try context.save()
+        }
+        try coordinator.remove(store)
+    }
+
+    private func assertError(_ expected: HealthStorageError, file: StaticString = #filePath, line: UInt = #line,
+                             _ operation: () async throws -> Void) async
+    {
+        do {
+            try await operation()
+            XCTFail("Expected \(expected)", file: file, line: line)
+        } catch {
+            XCTAssertEqual(error as? HealthStorageError, expected, file: file, line: line)
+        }
+    }
+
+    private func temporaryDirectory() -> URL {
+        FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    }
+}

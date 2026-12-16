@@ -1,6 +1,6 @@
 # Малыш Pro: StoreKit, проверка и публикация
 
-В 1.25.5 все функции бесплатны. В `Sources/MalyshPro.swift` у `MalyshPro.shared` выключен `monetizationEnabled`. Режим `.free` открывает функции без транзакции и обращений к StoreKit. Проверки доступа к дневнику и согласия на отправку данных остаются в силе. Локальные тесты StoreKit используют отдельные экземпляры с включённой монетизацией.
+Все функции, включая весь раздел [«Здоровье»](Health.md), бесплатны. В `Sources/MalyshPro.swift` у `MalyshPro.shared` выключен `monetizationEnabled`. Режим `.free` даёт тот же функциональный доступ, что `.purchased`, без транзакции, экрана покупки и обращений к StoreKit. Проверки доступа к дневнику и согласия на отправку данных остаются в силе. Локальные тесты StoreKit используют отдельные экземпляры с включённой монетизацией.
 
 ## На случай возврата покупок
 
@@ -20,6 +20,8 @@ Apple ID существующего товара в App Store Connect: **6847313
 
 В разовую покупку входят [15 действий](DiaryExportShortcuts.md): одно для отправки на сервер и 14 действий ухода в Siri и «Командах». Действия ухода открывают экраны кормления, подгузника, сна и истории, управляют таймерами кормления грудью и сна, записывают мокрый подгузник и бутылочку с объёмом в мл, показывают последнее кормление, сон за сегодня и сводку за период. Список доступен в **Настройки → Команды Siri**. Эти 14 действий используют выбранный в приложении дневник, требуют локальной аутентификации и не требуют сервера или профиля выгрузки. Право на Pro проверяется при каждом запуске действия. Виджеты остаются бесплатными.
 
+В режиме монетизации покупка открывает весь раздел [«Здоровье»](Health.md): прививки, осмотры и визиты, историю, настройки, зашифрованные копии, ссылки на визиты, напоминания и фоновые операции, включая синхронизацию там, где она доступна. Отзыв покупки закрывает доступ и сохранение из открытых редакторов, останавливает фоновые операции и снимает запланированные напоминания, но не удаляет сохранённую историю. Обычный импорт и экспорт дневника и PDF не требуют «Малыш Про».
+
 В разделе **Настройки → Данные дневника** экспорт и импорт полного JSON бесплатны, как и PDF-отчёт в профиле ребёнка. **Расширенный экспорт** (`diary.export.auto`) открывает экран, на котором сразу доступны настройки компактного отчёта и автоэкспорта: отдельного экрана отчёта нет. Помимо календарных дат можно выбрать скользящие последние 1, 2, 3, 4, 5, 6, 8, 10, 12 или 24 часа. Без Pro обе возможности скрыты за кликабельными замками. Нажатие открывает модальный экран Pro (`.sheet`), крестик `diary.pro.dismiss` возвращает на экран расширенного экспорта. Кнопка справки `diary.auto.guide` открывает знакомство с автоэкспортом.
 
 Отправку по расписанию запускает только [автоматизация iOS в «Командах»](DiaryExportShortcuts.md). У действия «Отправить дневник на сервер» два обязательных параметра: «Дневник» из настроенных дневников с включённым автоэкспортом и «Период» без значения по умолчанию. Для автоматизации оба параметра задают заранее. Вариант «Весь дневник» отправляет тот же компактный JSON со всеми записями и замерами, что и ручная кнопка «Выгрузить весь дневник»; отправку можно повторять без ограничения числа выгрузок. Ручная кнопка «Отправить сейчас» использует период из блока «Отчёт за период» (по умолчанию «Последние 7 дней», можно задать свои даты). С версии 1.25.1 [компактный JSON](DiaryExportAPI.md) включает заметки к записям и замерам за любой период, в том числе в ручных отправках и ранее настроенных автоматизациях. Отдельного переключателя для заметок нет. Исходный архив и фотографии не отправляются.
@@ -30,7 +32,7 @@ Apple ID существующего товара в App Store Connect: **6847313
 
 ## Проверка PL
 
-В Dev: **Настройки → Тестирование → StoreKit / Без покупки / С доступом**. Два последних режима проверяют интерфейс без покупки; для проверки транзакций используйте StoreKit. UI-тесты выбирают состояние при запуске через `--ui-testing` с `--pro-locked` или `--pro-unlocked`.
+В Dev с включённой монетизацией: **Настройки → Тестирование → StoreKit / Без покупки / С доступом**. Два последних режима проверяют интерфейс без покупки; для проверки транзакций используйте StoreKit. Для UI-тестов `--ui-testing` без флагов Pro оставляет обычное состояние `.free`; `--pro-locked` и `--pro-unlocked` явно подменяют его для проверки платного интерфейса.
 
 Обычная схема проверяет таблицу доступа в `MalyshProTests`. Для локальной интеграции после штатной генерации выберите схему `MalyshStoreKit`. Run использует `Resources/Malysh.storekit`, а Test передаёт `MALYSH_STOREKIT_TESTS=1` в существующий `MalyshTests`, где `SKTestSession` открывает тот же файл из тестового bundle. Без флага интеграционные тесты пропускаются, в `Malysh.app` файла нет.
 
@@ -59,7 +61,7 @@ Apple: [StoreKit Testing in Xcode](https://developer.apple.com/documentation/xco
 
 [HIG: Apple In-App Purchase](https://developer.apple.com/design/human-interface-guidelines/apple-in-app-purchase) · [App Review Guidelines (3.1, 4.10, 5.1)](https://developer.apple.com/app-store/review/guidelines/).
 
-Экран «Малыш Про» объясняет пользу расширенного экспорта и заранее сообщает, что для автоэкспорта нужен свой HTTPS-получатель. Главная кнопка показывает локализованную цену StoreKit; рядом указано, что покупка разовая, без подписки. «Восстановить покупку» — вторичное действие. См. [Apple HIG: Buttons](https://developer.apple.com/design/human-interface-guidelines/buttons).
+Экран «Малыш Про» перечисляет преимущества, в том числе «Здоровье: прививки, осмотры и визиты», и заранее сообщает, что для автоэкспорта нужен свой HTTPS-получатель. Главная кнопка показывает локализованную цену StoreKit; рядом указано, что покупка разовая, без подписки. «Восстановить покупку» — вторичное действие. См. [Apple HIG: Buttons](https://developer.apple.com/design/human-interface-guidelines/buttons).
 
 Покупку подтверждает системное окно StoreKit, без дополнительного диалога приложения. Ожидание, отмена и ошибки отображаются на самом экране, не прерывая навигацию. Подтверждённым доступом и восстановлением по-прежнему управляет `MalyshPro`: когда доступ появляется, можно перейти к настройке получателя. См. [Apple HIG: Alerts](https://developer.apple.com/design/human-interface-guidelines/alerts).
 
@@ -73,7 +75,7 @@ Apple: [StoreKit Testing in Xcode](https://developer.apple.com/documentation/xco
 
 **Перед отправкой на ревью:** владелец продукта предоставляет действующий приватный HTTPS URL тестового получателя и, если нужны, тестовые заголовки. Проверьте, что URL доступен ревьюеру и принимает синтетическую проверку и выгрузку из демонстрационного дневника с `2xx`. Подставьте рабочий URL, метод и необходимые инструкции доступа в приватные Review Notes. Не отправляйте шаблон с нерабочим URL.
 
-> Malysh Pro (`dev.dimensi.malysh.pro`) is a one-time, non-consumable In-App Purchase for Malysh’s compact JSON reports for a selected period, one server export action in Shortcuts, and 14 care actions in Siri and Shortcuts. Full JSON export and import, PDF reports, and widgets are free. Siri and Shortcuts invoke Malysh features; the purchase does not unlock Siri, Shortcuts, or any built-in Apple capability (Guideline 4.10).
+> Malysh Pro (`dev.dimensi.malysh.pro`) is a one-time, non-consumable In-App Purchase for Malysh’s Health section (vaccinations, checkups, and visits), compact JSON reports for a selected period, one server export action in Shortcuts, and 14 care actions in Siri and Shortcuts. Full JSON export and import, PDF reports, and widgets are free. Siri and Shortcuts invoke Malysh features; the purchase does not unlock Siri, Shortcuts, or any built-in Apple capability (Guideline 4.10).
 >
 > Open Settings → Diary Data → Advanced Export (Настройки → Данные дневника → Расширенный экспорт). Tap either locked feature to open the Pro sheet with the StoreKit price, purchase and Restore Purchases. Use the close button to return to Advanced Export. Access always requires a verified StoreKit entitlement, even if the configured price is zero. There are no external payments, purchase links, or other purchase mechanisms.
 >

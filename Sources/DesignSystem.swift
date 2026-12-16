@@ -27,10 +27,13 @@ enum AppDesign {
         static let chartSleep = Color.purple
 
         #if os(iOS)
+            static let health = Color("Health")
+
             /// High-contrast text counterparts of the pastel care fills.
             static let feedingInk = appColorPair(0x885300, 0xFFDC91)
             static let diaperInk = appColorPair(0x075FB9, 0x78D7FF)
             static let sleepInk = appColorPair(0x6835A7, 0xD6B3FF)
+            static let healthInk = appColorPair(0x146450, 0xA9F1D9)
         #endif
     }
 
@@ -97,7 +100,8 @@ enum AppDesign {
         static let brandMarkSize: CGFloat = 48
         static let brandMarkCornerRadius: CGFloat = 14
         static let minimumTouch: CGFloat = 44
-        static let actionMinimumHeight: CGFloat = 112
+        static let actionMinimumHeight: CGFloat = 78
+        static let actionTwoColumnMinimumWidth: CGFloat = 2 * 140 + Spacing.row
     }
 
     enum Typography {

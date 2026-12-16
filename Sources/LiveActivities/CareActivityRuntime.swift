@@ -154,7 +154,11 @@ final class CareActivityRuntime {
         // An intent may have opened the local diary before the scene exists.
         // Finish the postponed account check when foreground code first asks,
         // including callers that awaited the same background load task.
-        guard checkCloudAccount, store.ready, store.persistence.cloudEnabled else { return }
+        guard checkCloudAccount, store.ready else { return }
+        if !store.persistence.cloudEnabled {
+            store.resolveCurrentUserIdentityIfNeeded()
+            return
+        }
         if let cloudAccountReadiness {
             await cloudAccountReadiness.value
         } else if deferredCloudAccountCheck {

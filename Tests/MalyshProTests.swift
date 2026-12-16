@@ -16,6 +16,7 @@ final class MalyshProTests: XCTestCase {
         let session = await free.sessionAccess()
         let refreshed = await free.refreshAccess()
         XCTAssertTrue(session.allowsAutomation)
+        XCTAssertTrue(session.allowsHealth)
         XCTAssertEqual(refreshed, .free)
         await free.loadProduct()
         await free.restore()
@@ -33,7 +34,9 @@ final class MalyshProTests: XCTestCase {
             let access = MalyshPro.Access.resolve(hasEntitlement: entry.entitled, hasRevocation: entry.revoked)
             XCTAssertEqual(access, entry.expected)
             XCTAssertEqual(access.allowsAutomation, entry.entitled)
+            XCTAssertEqual(access.allowsHealth, entry.entitled)
         }
         XCTAssertFalse(MalyshPro.Access.checking.allowsAutomation)
+        XCTAssertFalse(MalyshPro.Access.checking.allowsHealth)
     }
 }
