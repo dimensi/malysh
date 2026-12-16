@@ -106,8 +106,9 @@ struct HealthHomeView: View {
                 }
             }
         }
-        // The inset-grouped section already keeps the row `Spacing.contentInset` from the screen edge.
-        .listRowInsets(EdgeInsets())
+        // The system section leaves 16 pt to the screen edge; the row completes it to `Spacing.contentInset`
+        // and starts one inset below the list top, like the content of «Сегодня» and «Малыш».
+        .listRowInsets(EdgeInsets(top: AppDesign.Spacing.contentInset, leading: 4, bottom: 0, trailing: 4))
         .listRowBackground(Color.clear)
         .listRowSeparator(.hidden)
     }

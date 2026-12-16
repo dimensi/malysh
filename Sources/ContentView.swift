@@ -190,7 +190,7 @@ struct ContentView: View {
                 .tag(4)
             }
         }
-        .sheet(item: $todayHealthEditor, onDismiss: didDismissHealthPlacementSheet, content: todayHealthSheet)
+        .sheet(item: $todayHealthEditor, onDismiss: { didDismissHealthPlacementSheet() }, content: todayHealthSheet)
         .environment(\.healthDraftPresented, $healthDraftPresented)
         .environment(\.healthVisitMeasurement, healthVisitMeasurement)
         .tint(AppDesign.Palette.accent)
@@ -254,12 +254,12 @@ struct ContentView: View {
         }
         .sheet(isPresented: $showSettings, onDismiss: {
             inviteOnOpen = false
-            didDismissSheet()
+            didDismissHealthPlacementSheet()
         }) {
             SettingsView(store: store, inviteOnOpen: inviteOnOpen)
         }
         .sheet(isPresented: $showHealthSettings, onDismiss: {
-            didDismissSheet()
+            didDismissHealthPlacementSheet(fromHealthSettings: true)
             openPendingHealthLink()
         }) {
             NavigationStack {
@@ -1276,7 +1276,7 @@ struct ContentView: View {
         }
     }
 
-    private func updateHealthTab() {
+    private func updateHealthTab(fromHealthSettings: Bool = false) {
         let allowsHealth = store.healthProAccess.allowsHealth
         let hasHealthMeasurement = healthMeasurementID != nil && editingMeasurement?.id == healthMeasurementID
         if !allowsHealth {
@@ -1295,11 +1295,12 @@ struct ContentView: View {
             showsProPaywall = false
         }
         if allowsHealth {
-            guard healthTabVisible != showsTab, !healthDraftPresented, todayHealthEditor == nil,
+            guard !showSettings, !showHealthSettings, healthTabVisible != showsTab,
+                  !healthDraftPresented, todayHealthEditor == nil,
                   !hasHealthMeasurement else { return }
         }
 
-        let staysOnHealth = allowsHealth && showHealthSettings && tab == (healthTabVisible ? 4 : 3)
+        let staysOnHealth = allowsHealth && fromHealthSettings && tab == (healthTabVisible ? 4 : 3)
         if let parent = profileHealthParentPath {
             childPath = parent
             profileHealthParentPath = nil
@@ -1580,9 +1581,9 @@ struct ContentView: View {
         }
     }
 
-    private func didDismissHealthPlacementSheet() {
+    private func didDismissHealthPlacementSheet(fromHealthSettings: Bool = false) {
         if store.healthProAccess.allowsHealth {
-            updateHealthTab()
+            updateHealthTab(fromHealthSettings: fromHealthSettings)
         }
         didDismissSheet()
     }
