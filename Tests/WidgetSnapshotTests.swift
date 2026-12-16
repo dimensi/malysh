@@ -345,6 +345,27 @@ final class WidgetSnapshotTests: XCTestCase {
         XCTAssertEqual(combined.summary().lastFeeding?.id, breast.id)
         XCTAssertEqual(combined.summary().day, bottleOnly.summary().day)
         XCTAssertEqual(combined.nextFeedingAt, breast.feedingReferenceDate.addingTimeInterval(120 * 60))
+
+        // W: a feed excluded from reminders leaves the interval and the last-feed anchor on the
+        // previous feed while the snapshot keeps the row for history and totals; clearing the
+        // flag restores the same deadline.
+        var excluded = try XCTUnwrap(relaunched.selectedEvent(id: breast.id))
+        excluded.excludedFromReminders = true
+        try relaunched.save(excluded)
+        await relaunched.flushWidgetSnapshot()
+        let withSnack = try XCTUnwrap(cache.read())
+        XCTAssertEqual(withSnack.summary().lastFeeding?.id, feed.id)
+        XCTAssertEqual(withSnack.nextFeedingAt, start.addingTimeInterval(120 * 60))
+        XCTAssertEqual(withSnack.summary().day, combined.summary().day)
+        XCTAssertEqual(withSnack.events.first { $0.id == breast.id }?.excludedFromReminders, true)
+        XCTAssertNil(withSnack.events.first { $0.id == feed.id }?.excludedFromReminders)
+
+        excluded.excludedFromReminders = false
+        try relaunched.save(excluded)
+        await relaunched.flushWidgetSnapshot()
+        let restored = try XCTUnwrap(cache.read())
+        XCTAssertEqual(restored.summary().lastFeeding?.id, breast.id)
+        XCTAssertEqual(restored.nextFeedingAt, combined.nextFeedingAt)
     }
 
     @MainActor

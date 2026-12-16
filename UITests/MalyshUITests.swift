@@ -267,6 +267,65 @@ final class MalyshUITests: XCTestCase {
 
         tap(app, id: "action.feed")
         XCTAssertTrue(app.buttons["feed.left"].waitUntilExists(timeout: 5))
+        verifyLoneSnackExcludedFromRemindersKeepsHistoryAndDropsAnchor()
+    }
+
+    /// FR: a lone snack excluded from reminders stays in the diary but leaves «Сегодня» without
+    /// a feeding anchor; the saved switch survives a relaunch and clearing it restores the anchor.
+    private func verifyLoneSnackExcludedFromRemindersKeepsHistoryAndDropsAnchor() {
+        let excludedOnly = "Пока нет записей о сне и кормлении, учитываемом для интервала"
+        func bottleRow(in app: XCUIApplication) -> XCUIElement {
+            app.buttons.matching(NSPredicate(
+                format: "identifier BEGINSWITH %@ AND label CONTAINS %@", "event.", "30 мл"
+            )).firstMatch
+        }
+        func lastFeed(in app: XCUIApplication) -> XCUIElement {
+            app.descendants(matching: .any).matching(identifier: "today.feeding.last").firstMatch
+        }
+
+        let app = launch(appearance: ["--light-mode"])
+        tap(app, id: "action.feed")
+        tap(app, id: "feed.bottle", label: "Бутылочка: смесь")
+        let volume = app.textFields["editor.volume"]
+        XCTAssertTrue(volume.waitUntilExists(timeout: 5))
+        XCTAssertTrue(app.keyboards.firstMatch.waitUntilExists(timeout: 5))
+        volume.typeText("30")
+        let excluded = app.switches["editor.reminder.excluded"]
+        reveal(excluded, in: app)
+        XCTAssertTrue(excluded.waitUntilHittable(timeout: 5))
+        XCTAssertEqual(excluded.value as? String, "0")
+        tapReminderToggle(excluded)
+        XCTAssertEqual(excluded.value as? String, "1")
+        captureScreen(name: "Бутылочка — не учитывать для напоминаний, светлая тема")
+        tap(app, id: "editor.save")
+
+        XCTAssertTrue(bottleRow(in: app).waitUntilExists(timeout: 5))
+        XCTAssertFalse(lastFeed(in: app).exists)
+        XCTAssertTrue(app.staticTexts[excludedOnly].waitUntilExists(timeout: 5))
+
+        let restored = launch(reset: false, appearance: ["--dark-mode", "--large-text"])
+        openTab(restored, "История")
+        let savedBottle = bottleRow(in: restored)
+        reveal(savedBottle, in: restored)
+        XCTAssertTrue(savedBottle.waitUntilHittable(timeout: 5))
+        savedBottle.tap()
+        if restored.buttons["event.detail.edit"].exists {
+            tap(restored, id: "event.detail.edit")
+        }
+        // At accessibility sizes the row sits below the fold and is not instantiated until scrolled.
+        let savedExcluded = restored.switches["editor.reminder.excluded"]
+        reveal(savedExcluded, in: restored)
+        XCTAssertTrue(savedExcluded.waitUntilHittable(timeout: 5))
+        XCTAssertEqual(savedExcluded.value as? String, "1")
+        captureScreen(name: "Бутылочка — не учитывать для напоминаний, тёмная тема и крупный текст")
+        tapReminderToggle(savedExcluded)
+        XCTAssertEqual(savedExcluded.value as? String, "0")
+        tap(restored, id: "editor.save")
+        XCTAssertTrue(restored.buttons["editor.save"].waitUntilGone(timeout: 5))
+
+        openTab(restored, "Сегодня")
+        XCTAssertTrue(lastFeed(in: restored).waitUntilExists(timeout: 5))
+        XCTAssertFalse(restored.staticTexts[excludedOnly].exists)
     }
 
     func testCareObservationsOptInInspectAndHide() throws {

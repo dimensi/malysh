@@ -56,7 +56,8 @@ extension PartnerPendingEvent {
             volumeML: volume,
             bottleType: bottle,
             diaperType: diaper,
-            note: ""
+            note: "",
+            excludedFromReminders: excludedFromReminders == true
         )
     }
 

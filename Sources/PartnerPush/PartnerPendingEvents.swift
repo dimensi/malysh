@@ -24,6 +24,8 @@ struct PartnerPendingEvent: Codable, Equatable, Sendable {
     /// mother/father/parent.
     let actorRole: String?
     let deleted: Bool?
+    /// `true` only for a feed excluded from reminders; absent in pushes from older relays.
+    let excludedFromReminders: Bool?
     /// Accumulated breast-feeding seconds per side.
     let leftSeconds: Double?
     let rightSeconds: Double?
@@ -36,7 +38,8 @@ struct PartnerPendingEvent: Codable, Equatable, Sendable {
     init(eventID: UUID, diaryID: UUID, kind: String, start: Int64, end: Int64? = nil, side: String? = nil,
          bottleType: String? = nil, volumeML: Int? = nil, diaperType: String? = nil, actorRole: String? = nil,
          deleted: Bool? = nil, leftSeconds: Double? = nil, rightSeconds: Double? = nil,
-         sideStartedAt: Int64? = nil, occurredAt: Int64, receivedAt: Date = Date())
+         sideStartedAt: Int64? = nil, occurredAt: Int64, receivedAt: Date = Date(),
+         excludedFromReminders: Bool? = nil)
     {
         self.eventID = eventID
         self.diaryID = diaryID
@@ -54,11 +57,12 @@ struct PartnerPendingEvent: Codable, Equatable, Sendable {
         self.sideStartedAt = sideStartedAt
         self.occurredAt = occurredAt
         self.receivedAt = receivedAt
+        self.excludedFromReminders = excludedFromReminders
     }
 
     private enum CodingKeys: String, CodingKey {
         case eventID, diaryID, kind, start, end, side, bottleType, volumeML, diaperType, actorRole, deleted,
-             leftSeconds, rightSeconds, sideStartedAt, occurredAt, receivedAt
+             leftSeconds, rightSeconds, sideStartedAt, occurredAt, receivedAt, excludedFromReminders
     }
 
     /// Milliseconds since 1970: the revision clock the relay pushes and the
@@ -84,6 +88,7 @@ struct PartnerPendingEvent: Codable, Equatable, Sendable {
         rightSeconds = try values.decodeIfPresent(Double.self, forKey: .rightSeconds)
         sideStartedAt = try values.decodeIfPresent(Int64.self, forKey: .sideStartedAt)
         occurredAt = try values.decode(Int64.self, forKey: .occurredAt)
+        excludedFromReminders = try values.decodeIfPresent(Bool.self, forKey: .excludedFromReminders)
         // A push payload never carries receivedAt; the store writes it.
         receivedAt = try values.decodeIfPresent(Date.self, forKey: .receivedAt) ?? Date()
     }

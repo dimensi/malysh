@@ -93,7 +93,8 @@ final class AppStoreTests: XCTestCase {
     }
 
     // SO: an open editor must not overwrite imported stool details or recreate a deleted diaper.
-    func testDiaperEditRejectsImportedChangesAndDeletion() async throws {
+    // FR: the same guard keeps the reminder exclusion of a stored feed.
+    func testStoredEditRejectsImportedChangesAndDeletion() async throws {
         let persistence = Persistence(inMemory: true)
         let store = AppStore(persistence: persistence)
         await store.load()
@@ -141,6 +142,46 @@ final class AppStoreTests: XCTestCase {
             XCTAssertEqual($0 as? ChildProfileError, .conflict)
         }
         XCTAssertNil(try persistence.event(id: event.id, babyID: baby.id))
+
+        // FR: an imported exclusion moves the interval off the feed, a stale editor cannot undo it
+        // or resurrect the deleted feed, and a fresh edit clears the flag again.
+        let snack = CareEvent(babyID: baby.id, kind: .bottle, start: Date().addingTimeInterval(-60), volumeML: 30)
+        try store.save(snack)
+        let opened = try XCTUnwrap(store.selectedEvent(id: snack.id))
+        var importedSnack = opened
+        importedSnack.excludedFromReminders = true
+        importedSnack.lastEditedBy = partner
+        try persistence.saveEvent(importedSnack)
+        try await store.refresh()
+        XCTAssertEqual(store.feedingReminders.target(babyID: baby.id, events: store.events), .inactive(.noFeeding))
+        var staleDraft = opened
+        staleDraft.note = "Устаревшая правка"
+        XCTAssertThrowsError(try store.save(staleDraft, replacing: opened)) {
+            XCTAssertEqual($0 as? ChildProfileError, .conflict)
+        }
+        XCTAssertEqual(try persistence.event(id: snack.id, babyID: baby.id), importedSnack)
+
+        let fresh = try XCTUnwrap(store.selectedEvent(id: snack.id))
+        XCTAssertTrue(fresh.excludedFromReminders)
+        var cleared = fresh
+        cleared.excludedFromReminders = false
+        try store.save(cleared, replacing: fresh)
+        let savedSnack = try XCTUnwrap(store.selectedEvent(id: snack.id))
+        XCTAssertEqual(store.feedingReminders.target(babyID: baby.id, events: store.events), .feeding(
+            .init(babyID: baby.id, eventID: savedSnack.id, kind: .bottle,
+                  completedAt: savedSnack.feedingReferenceDate, modifiedAt: savedSnack.modifiedAt)
+        ))
+
+        let removed = try XCTUnwrap(store.selectedEvent(id: snack.id))
+        var deletedDraft = removed
+        deletedDraft.note = "Правка удалённой записи"
+        try persistence.deleteEvent(id: snack.id)
+        try await store.refresh()
+        XCTAssertNil(store.selectedEvent(id: snack.id))
+        XCTAssertThrowsError(try store.save(deletedDraft, replacing: removed)) {
+            XCTAssertEqual($0 as? ChildProfileError, .conflict)
+        }
+        XCTAssertNil(try persistence.event(id: snack.id, babyID: baby.id))
     }
 
     func testTimerCompletionAuthorSurvivesLaterEdit() async throws {

@@ -559,6 +559,20 @@ func TestEventDetailsValidation(t *testing.T) {
 			}
 		})
 	}
+
+	// The reminder exclusion belongs to feeds only; old clients never send it.
+	for _, tc := range []struct {
+		kind string
+		want bool
+	}{{"bottle", true}, {"breast", true}, {"diaper", false}, {"sleep", false}} {
+		event := eventInput{
+			EventID: eventID, MutationID: createID, Transition: "created", Kind: tc.kind,
+			OccurredAt: occurred, Start: occurred - 1000, ExcludedFromReminders: true,
+		}
+		if got := event.valid(now); got != tc.want {
+			t.Fatalf("excluded %s valid() = %v, want %v", tc.kind, got, tc.want)
+		}
+	}
 }
 
 func TestFinishedCardsDoNotConsumeActiveIndexCapacity(t *testing.T) {

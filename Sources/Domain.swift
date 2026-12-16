@@ -379,6 +379,22 @@ public struct CareEvent: Identifiable, Codable, Sendable, Equatable {
     }
 
     public var note: String
+    /// `true` only for a feed excluded from reminders, so the payload carries the key
+    /// only when set and older readers ignore it.
+    private var excludedFromRemindersMarker: Bool?
+
+    private enum CodingKeys: String, CodingKey {
+        case id, babyID, start, end, createdAt, modifiedAt, createdBy, lastEditedBy, endedBy
+        case kind, side, sideStartedAt, leftSeconds, rightSeconds, volumeML, bottleType, diaperType, note, stoolDetails
+        case excludedFromRemindersMarker = "excludedFromReminders"
+    }
+
+    /// A feed that stays in the diary, statistics and reports but does not anchor the
+    /// feeding interval or its reminder. Absent in legacy payloads.
+    public var excludedFromReminders: Bool {
+        get { excludedFromRemindersMarker == true }
+        set { excludedFromRemindersMarker = newValue ? true : nil }
+    }
 
     public init(id: UUID = UUID(), babyID: UUID, kind: EventKind, start: Date = Date(),
                 end: Date? = nil, createdAt: Date? = nil, modifiedAt: Date? = nil,
@@ -386,7 +402,8 @@ public struct CareEvent: Identifiable, Codable, Sendable, Equatable {
                 leftSeconds: TimeInterval = 0, rightSeconds: TimeInterval = 0,
                 volumeML: Int = 60, bottleType: BottleType = .formula,
                 diaperType: DiaperType = .wet, stoolDetails: StoolDetails? = nil, note: String = "",
-                createdBy: EventAuthor? = nil, lastEditedBy: EventAuthor? = nil, endedBy: EventAuthor? = nil)
+                createdBy: EventAuthor? = nil, lastEditedBy: EventAuthor? = nil, endedBy: EventAuthor? = nil,
+                excludedFromReminders: Bool = false)
     {
         self.id = id
         self.babyID = babyID
@@ -407,6 +424,7 @@ public struct CareEvent: Identifiable, Codable, Sendable, Equatable {
         self.diaperType = diaperType
         self.note = note
         self.stoolDetails = eligibleStoolDetails(stoolDetails)
+        excludedFromRemindersMarker = excludedFromReminders ? true : nil
     }
 
     public init(from decoder: Decoder) throws {
@@ -432,6 +450,9 @@ public struct CareEvent: Identifiable, Codable, Sendable, Equatable {
         if allowsStoolDetails {
             stoolDetails = try eligibleStoolDetails(values.decodeIfPresent(StoolDetails.self, forKey: .stoolDetails))
         }
+        // Only `true` is kept: a payload carrying `false` then compares equal to an unflagged one.
+        let excluded = try values.decodeIfPresent(Bool.self, forKey: .excludedFromRemindersMarker)
+        excludedFromRemindersMarker = excluded == true ? true : nil
     }
 
     private var allowsStoolDetails: Bool {
@@ -448,7 +469,7 @@ public struct CareEvent: Identifiable, Codable, Sendable, Equatable {
 
     func isFeedingAnchor(at date: Date, includesBreastfeeding: Bool) -> Bool {
         (kind == .bottle || (includesBreastfeeding && kind == .breast && end != nil))
-            && feedingReferenceDate <= date
+            && feedingReferenceDate <= date && !excludedFromReminders
     }
 
     static func latestFeedingAnchor(in events: [CareEvent], at date: Date,

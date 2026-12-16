@@ -67,7 +67,7 @@ struct ContentView: View {
     }
 
     private enum EventPresentationMode {
-        case standard, newDiaper, storedDiaper, pendingDiaper
+        case standard, newDiaper, stored, pendingRecord
     }
 
     private struct EventPresentation: Identifiable {
@@ -162,7 +162,7 @@ struct ContentView: View {
         }
         .sheet(item: $editing, onDismiss: didDismissSheet) { presentation in
             let event = presentation.event
-            if presentation.mode == .pendingDiaper {
+            if presentation.mode == .pendingRecord {
                 let pending = store.isPendingPartnerEvent(event.id) ? store.selectedEvent(id: event.id) : nil
                 ZStack {
                     if let pending {
@@ -178,9 +178,9 @@ struct ContentView: View {
             } else if event.babyID == store.selectedID, store.isPendingPartnerEvent(event.id) {
                 pendingEventDetail(store.selectedEvent(id: event.id) ?? event)
             } else if event.babyID == store.selectedID {
-                let isStored = presentation.mode == .storedDiaper ||
+                let isStored = presentation.mode == .stored ||
                     (presentation.mode == .standard && store.selectedEvent(id: event.id) != nil)
-                let original = presentation.mode == .storedDiaper ? event : nil
+                let original = presentation.mode == .stored ? event : nil
                 EventEditor(event: event,
                             isNew: !isStored,
                             opensStoolDetails: presentation.opensStoolDetails,
@@ -582,7 +582,7 @@ struct ContentView: View {
                             Button {
                                 guard let event = stoolEventForConfirmation else { return }
                                 clearStoolConfirmation()
-                                editing = EventPresentation(event: event, mode: .storedDiaper, opensStoolDetails: true)
+                                editing = EventPresentation(event: event, mode: .stored, opensStoolDetails: true)
                             } label: {
                                 Text("Указать подробности")
                                     .frame(minWidth: AppDesign.Metrics.minimumTouch,
@@ -749,6 +749,7 @@ struct ContentView: View {
         let active = store.active
         let sleep = active.filter { $0.kind == .sleep }
         let breast = active.filter { $0.kind == .breast }
+        let hasExcludedFeeding = store.events.contains { $0.excludedFromReminders }
 
         return TimelineView(.everyMinute) { _ in
             let now = Date()
@@ -831,13 +832,15 @@ struct ContentView: View {
                     }
 
                     if !hasSleep, !hasFeeding {
-                        Label(
-                            includesBreastfeeding
-                                ? "Пока нет записей о сне и кормлении"
-                                : "Пока нет записей о сне и кормлении из бутылочки",
-                            systemImage: "heart.fill"
-                        )
-                        .font(.headline)
+                        let emptySummary = if hasExcludedFeeding {
+                            "Пока нет записей о сне и кормлении, учитываемом для интервала"
+                        } else if includesBreastfeeding {
+                            "Пока нет записей о сне и кормлении"
+                        } else {
+                            "Пока нет записей о сне и кормлении из бутылочки"
+                        }
+                        Label(emptySummary, systemImage: "heart.fill")
+                            .font(.headline)
                     }
                 }
                 .background {
@@ -1242,16 +1245,20 @@ struct ContentView: View {
         clearStoolConfirmation()
         // A pending overlay has no local row: editing would fabricate one, so the
         // sheet routes it to the read-only pending detail instead. An active
-        // pending timer also lands there, never on the activity card route.
+        // pending timer also lands there, never on the activity card route. A pending
+        // diaper or feeding closes on import rather than reopening the push snapshot
+        // in the editor over the imported row.
         if store.isPendingPartnerEvent(event.id) {
-            editing = EventPresentation(event: event, mode: event.kind == .diaper ? .pendingDiaper : .standard)
+            editing = EventPresentation(event: event, mode: event.kind == .sleep ? .standard : .pendingRecord)
             return
         }
         if event.isActive {
             showActivity(event)
             return
         }
-        editing = EventPresentation(event: event, mode: event.kind == .diaper ? .storedDiaper : .standard)
+        // Diaper and feeding edits keep the copy the editor opened: an imported change
+        // or deletion then rejects the save instead of being overwritten or resurrected.
+        editing = EventPresentation(event: event, mode: event.kind == .sleep ? .standard : .stored)
     }
 
     /// The sheet content for a pending event: a read-only detail instead of the

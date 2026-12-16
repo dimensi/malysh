@@ -143,10 +143,15 @@ struct WidgetSnapshot: Codable, Equatable, Sendable {
     func summary(at date: Date = Date(), calendar: Calendar = .current) -> WidgetSummary {
         let completed = events.filter { $0.end <= date && $0.start <= date }
             .sorted { $0.start == $1.start ? $0.id.uuidString < $1.id.uuidString : $0.start > $1.start }
-        let lastFeeding = completed.lazy.filter { $0.kind == .bottle || (includesBreastfeeding && $0.kind == .breast) }
-            .max {
-                Self.earlier($0.end, $0.id, than: $1.end, $1.id)
-            }
+        // The interval follows the last feed that counts for reminders; the plots, totals
+        // and recent list below keep every feed.
+        let lastFeeding = completed.lazy.filter {
+            $0.excludedFromReminders != true
+                && ($0.kind == .bottle || (includesBreastfeeding && $0.kind == .breast))
+        }
+        .max {
+            Self.earlier($0.end, $0.id, than: $1.end, $1.id)
+        }
         let activeSleepStart = earliestAdditionalActiveSleepStart ?? activeEvents.first { $0.kind == .sleep }?.start
         let day = WidgetDayProjection(completed: completed, activeSleepStart: activeSleepStart,
                                       date: date, calendar: calendar)
@@ -179,6 +184,8 @@ struct WidgetSnapshotEvent: Codable, Equatable, Identifiable, Sendable {
     let volumeML: Int
     let diaperType: DiaperType
     let side: BreastSide?
+    /// `true` only for a feed excluded from reminders; nil in older snapshots.
+    let excludedFromReminders: Bool?
 
     init(_ event: CareEvent) {
         id = event.id
@@ -188,6 +195,7 @@ struct WidgetSnapshotEvent: Codable, Equatable, Identifiable, Sendable {
         volumeML = event.kind == .bottle ? event.volumeML : 0
         diaperType = event.kind == .diaper ? event.diaperType : .wet
         side = event.kind == .breast ? event.side : nil
+        excludedFromReminders = event.excludedFromReminders ? true : nil
     }
 }
 

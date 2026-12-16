@@ -397,6 +397,18 @@ final class PartnerPushTests: XCTestCase {
         XCTAssertEqual(activeMutation.leftSeconds, 0)
         XCTAssertNil(bottleMutation.leftSeconds)
         XCTAssertNil(bottleMutation.sideStartedAt)
+
+        // A feed excluded from reminders carries its flag; other feeds and events omit the key,
+        // so relay builds that do not know it keep accepting the payload.
+        var snack = bottle
+        snack.excludedFromReminders = true
+        let snackMutation = try XCTUnwrap(PartnerPushMutation(event: snack, previous: nil, date: date))
+        let snackJSON = try XCTUnwrap(String(data: JSONEncoder().encode(snackMutation), encoding: .utf8))
+        XCTAssertTrue(snackJSON.contains("\"excludedFromReminders\":true"))
+        let decodedSnack = try JSONDecoder().decode(PartnerPushMutation.self, from: Data(snackJSON.utf8))
+        XCTAssertEqual(decodedSnack.excludedFromReminders, true)
+        XCTAssertFalse(bottleJSON.contains("excludedFromReminders"))
+        XCTAssertFalse(endedJSON.contains("excludedFromReminders"))
     }
 
     func testPendingPushCacheRejectsOutOfOrderCreated() {
@@ -742,5 +754,28 @@ final class PartnerPushTests: XCTestCase {
         let diaper = try XCTUnwrap(PartnerPendingEvent.fromPush(diaperUserInfo)?.careEvent())
         XCTAssertEqual(diaper.kind, .diaper)
         XCTAssertEqual(diaper.diaperType, .dirty)
+
+        // A snack excluded from reminders carries its flag through the push and the shared
+        // cache, so the overlay never anchors the interval to it; pushes without the key stay eligible.
+        let snackUserInfo: [AnyHashable: Any] = [
+            "partnerEvent": [
+                "eventID": UUID().uuidString,
+                "diaryID": diaryID.uuidString,
+                "kind": "bottle",
+                "start": start,
+                "volumeML": 30,
+                "bottleType": "formula",
+                "occurredAt": start + 60000,
+                "excludedFromReminders": true,
+            ] as [String: Any],
+        ]
+        let pushedSnack = try XCTUnwrap(PartnerPendingEvent.fromPush(snackUserInfo))
+        XCTAssertTrue(try XCTUnwrap(pushedSnack.careEvent()).excludedFromReminders)
+        XCTAssertFalse(bottle.excludedFromReminders)
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        XCTAssertTrue(PartnerPendingEventStore.upsert(pushedSnack, directory: directory))
+        let cachedSnack = try XCTUnwrap(PartnerPendingEventStore.all(directory: directory).first)
+        XCTAssertTrue(try XCTUnwrap(cachedSnack.careEvent()).excludedFromReminders)
     }
 }

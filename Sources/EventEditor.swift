@@ -138,6 +138,17 @@ struct EventEditor: View {
                     }
                 }
 
+                if draft.kind == .bottle || draft.kind == .breast {
+                    Section {
+                        Toggle("Не учитывать для напоминаний", isOn: $draft.excludedFromReminders)
+                            .accessibilityIdentifier("editor.reminder.excluded")
+                    } footer: {
+                        Text(
+                            "Запись останется в истории и статистике. Отсчёт продолжится от последнего учтённого кормления."
+                        )
+                    }
+                }
+
                 Section("Заметка") {
                     TextField("Необязательно", text: $draft.note, axis: .vertical)
                         .lineLimit(3 ... 8)
