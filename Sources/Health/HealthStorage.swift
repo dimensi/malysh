@@ -178,7 +178,8 @@ actor HealthStorage {
             }
             for record in records where current[record.id] == nil {
                 let request = Self.rows()
-                request.predicate = NSPredicate(format: "id == %@", record.id as NSUUID)
+                request.predicate = NSPredicate(format: "id == %@ AND scope == %@",
+                                                record.id as NSUUID, scope)
                 request.fetchLimit = 1
                 guard try context.fetch(request).isEmpty else { throw HealthStorageError.conflict }
                 let row = NSEntityDescription.insertNewObject(forEntityName: "HealthRow", into: context)
@@ -409,7 +410,8 @@ actor HealthStorage {
         encoder: JSONEncoder
     ) throws -> HealthRecord? {
         let request = rows()
-        request.predicate = NSPredicate(format: "id == %@", record.id as NSUUID)
+        request.predicate = NSPredicate(format: "id == %@ AND scope == %@",
+                                        record.id as NSUUID, scope)
         request.fetchLimit = 1
         let existing = try context.fetch(request).first
         try checkAccess(to: existing, babyID: record.babyID, scope: scope)
@@ -518,7 +520,7 @@ actor HealthStorage {
         if let context {
             return context
         }
-        let model = Self.modelV2()
+        let model = Self.modelV3()
         let container = NSPersistentContainer(name: "Health", managedObjectModel: model)
         let coordinator = container.persistentStoreCoordinator
         if inMemory {
@@ -541,7 +543,7 @@ actor HealthStorage {
             try directory.setResourceValues(values)
             let url = directory.appendingPathComponent("Health.sqlite")
             if files.fileExists(atPath: url.path) {
-                try Self.migrateV1(at: url, to: model, coordinator: coordinator)
+                try Self.migrate(at: url, to: model, coordinator: coordinator)
             }
             try coordinator.addPersistentStore(ofType: NSSQLiteStoreType, configurationName: nil, at: url,
                                                options: Self.sqliteOptions)
@@ -561,15 +563,19 @@ actor HealthStorage {
         ]
     }
 
-    private static func migrateV1(
+    private static func migrate(
         at url: URL, to model: NSManagedObjectModel, coordinator: NSPersistentStoreCoordinator
     ) throws {
         let metadata = try NSPersistentStoreCoordinator.metadataForPersistentStore(
             ofType: NSSQLiteStoreType, at: url, options: sqliteOptions
         )
         guard !model.isConfiguration(withName: nil, compatibleWithStoreMetadata: metadata) else { return }
-        let source = modelV1()
-        guard source.isConfiguration(withName: nil, compatibleWithStoreMetadata: metadata) else {
+        let source: NSManagedObjectModel
+        if modelV1().isConfiguration(withName: nil, compatibleWithStoreMetadata: metadata) {
+            source = modelV1()
+        } else if modelV2().isConfiguration(withName: nil, compatibleWithStoreMetadata: metadata) {
+            source = modelV2()
+        } else {
             throw HealthStorageError.unavailable
         }
         let mapping = try NSMappingModel.inferredMappingModel(forSourceModel: source, destinationModel: model)
@@ -659,6 +665,14 @@ actor HealthStorage {
         base.uniquenessConstraints = [["babyID", "scope", "channel"]]
         model.entities += [base]
         model.versionIdentifiers = ["HealthV2"]
+
+        return model
+    }
+
+    static func modelV3() -> NSManagedObjectModel {
+        let model = modelV2()
+        model.entities.first { $0.name == "HealthRow" }?.uniquenessConstraints = [["id", "scope"]]
+        model.versionIdentifiers = ["HealthV3"]
 
         return model
     }

@@ -145,6 +145,10 @@ final class HealthStorageTests: XCTestCase {
             withName: nil,
             compatibleWithStoreMetadata: beforeMigration
         ))
+        XCTAssertFalse(HealthStorage.modelV3().isConfiguration(
+            withName: nil,
+            compatibleWithStoreMetadata: beforeMigration
+        ))
         let reopened = HealthStorage(inMemory: false, testing: false, directory: directory)
         let snapshot = try await reopened.read(access)
         XCTAssertTrue(snapshot.hasDamage)
@@ -152,7 +156,11 @@ final class HealthStorageTests: XCTestCase {
         let afterMigration = try NSPersistentStoreCoordinator.metadataForPersistentStore(
             ofType: NSSQLiteStoreType, at: url, options: HealthStorage.sqliteOptions
         )
-        XCTAssertTrue(HealthStorage.modelV2().isConfiguration(
+        XCTAssertTrue(HealthStorage.modelV3().isConfiguration(
+            withName: nil,
+            compatibleWithStoreMetadata: afterMigration
+        ))
+        XCTAssertFalse(HealthStorage.modelV2().isConfiguration(
             withName: nil,
             compatibleWithStoreMetadata: afterMigration
         ))
@@ -173,6 +181,79 @@ final class HealthStorageTests: XCTestCase {
         await assertError(.conflict) {
             _ = try await reopened.write(.restore([bad]), access: access)
         }
+    }
+
+    // HE-S: a legacy V2 store migrates without losing records or sync state.
+    func testLegacyV2StoreMigratesRowsAndSyncBase() async throws {
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let access = HealthAccess(babyID: UUID(), scope: "account:owner")
+        let record = HealthRecord(babyID: access.babyID, body: .calendar("RU"))
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let url = directory.appendingPathComponent("Health.sqlite")
+        let base = LegacySyncBase(channel: "family", version: 2, records: [record])
+        try insertLegacyV2([record], base: base, access: access, at: url)
+        let beforeMigration = try NSPersistentStoreCoordinator.metadataForPersistentStore(
+            ofType: NSSQLiteStoreType, at: url, options: HealthStorage.sqliteOptions
+        )
+        XCTAssertTrue(HealthStorage.modelV2().isConfiguration(
+            withName: nil,
+            compatibleWithStoreMetadata: beforeMigration
+        ))
+        XCTAssertFalse(HealthStorage.modelV3().isConfiguration(
+            withName: nil,
+            compatibleWithStoreMetadata: beforeMigration
+        ))
+
+        let reopened = HealthStorage(inMemory: false, testing: false, directory: directory)
+        let snapshot = try await reopened.read(access)
+        XCTAssertEqual(snapshot.records, [record])
+        let state = try await reopened.syncState(channel: "family", access: access)
+        XCTAssertEqual(state.version, 2)
+        XCTAssertEqual(state.base, [record])
+        let afterMigration = try NSPersistentStoreCoordinator.metadataForPersistentStore(
+            ofType: NSSQLiteStoreType, at: url, options: HealthStorage.sqliteOptions
+        )
+        XCTAssertTrue(HealthStorage.modelV3().isConfiguration(
+            withName: nil,
+            compatibleWithStoreMetadata: afterMigration
+        ))
+    }
+
+    // HE-S: rejoining a shared diary under another Apple ID imports the same
+    // record UUIDs without colliding with the previous account's isolated rows.
+    func testAccountSwitchReimportsSameRecordIdentityWithoutTouchingPreviousAccount() async throws {
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let babyID = UUID()
+        let first = HealthAccess(babyID: babyID, scope: "account:first")
+        let second = HealthAccess(babyID: babyID, scope: "account:second")
+        let storage = HealthStorage(inMemory: false, testing: false, directory: directory)
+        let original = HealthRecord(babyID: babyID, body: .calendar("RU"))
+        let firstRecords = try await storage.write(.restore([original]), access: first)
+        let firstRecord = try XCTUnwrap(firstRecords.first)
+
+        let imported = try await storage.applySync(
+            channel: "family", access: second, expected: [], records: firstRecords, version: 1
+        )
+        XCTAssertTrue(imported)
+        let firstAfterImport = try await storage.read(first).records
+        XCTAssertEqual(firstAfterImport, [firstRecord])
+        let secondRecords = try await storage.read(second).records
+        XCTAssertEqual(secondRecords, [firstRecord])
+
+        var edited = try XCTUnwrap(secondRecords.first)
+        edited.body = .calendar("KZ")
+        let updated = try await storage.write(.commit(creating: [], updating: [edited]), access: second)
+        let firstAfterEdit = try await storage.read(first).records
+        let secondAfterEdit = try await storage.read(second).records
+        XCTAssertEqual(firstAfterEdit, [firstRecord])
+        XCTAssertEqual(secondAfterEdit, updated)
+        _ = try await storage.write(.delete(XCTUnwrap(updated.first)), access: second)
+        let firstAfterDelete = try await storage.read(first).records
+        let secondAfterDelete = try await storage.read(second).records
+        XCTAssertEqual(firstAfterDelete, [firstRecord])
+        XCTAssertTrue(secondAfterDelete.isEmpty)
     }
 
     // HE-S: first confirmed owner gets the existing local records, never a
@@ -399,6 +480,40 @@ final class HealthStorageTests: XCTestCase {
             let other = HealthAccess(babyID: access.babyID, scope: "account:other")
             _ = try await storage.write(.restore([duplicate]), access: other)
         }
+    }
+
+    private struct LegacySyncBase {
+        let channel: String
+        let version: Int64
+        let records: [HealthRecord]
+    }
+
+    private func insertLegacyV2(
+        _ records: [HealthRecord], base: LegacySyncBase, access: HealthAccess, at url: URL
+    ) throws {
+        let coordinator = NSPersistentStoreCoordinator(managedObjectModel: HealthStorage.modelV2())
+        let store = try coordinator.addPersistentStore(ofType: NSSQLiteStoreType, configurationName: nil, at: url,
+                                                       options: HealthStorage.sqliteOptions)
+        let context = NSManagedObjectContext(concurrencyType: .privateQueueConcurrencyType)
+        context.persistentStoreCoordinator = coordinator
+        try context.performAndWait {
+            let encoder = JSONEncoder()
+            for record in records {
+                let row = NSEntityDescription.insertNewObject(forEntityName: "HealthRow", into: context)
+                row.setValue(record.id, forKey: "id")
+                row.setValue(record.babyID, forKey: "babyID")
+                row.setValue(access.scope, forKey: "scope")
+                try row.setValue(encoder.encode(record), forKey: "payload")
+            }
+            let baseRow = NSEntityDescription.insertNewObject(forEntityName: "HealthSyncBase", into: context)
+            baseRow.setValue(access.babyID, forKey: "babyID")
+            baseRow.setValue(access.scope, forKey: "scope")
+            baseRow.setValue(base.channel, forKey: "channel")
+            baseRow.setValue(base.version, forKey: "version")
+            try baseRow.setValue(encoder.encode(base.records), forKey: "payload")
+            try context.save()
+        }
+        try coordinator.remove(store)
     }
 
     private func insertRows(_ records: [(HealthRecord, Data)], scope: String, at url: URL) throws {
