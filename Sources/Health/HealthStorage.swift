@@ -520,7 +520,7 @@ actor HealthStorage {
         if let context {
             return context
         }
-        let model = Self.modelV3()
+        let model = Self.model()
         let container = NSPersistentContainer(name: "Health", managedObjectModel: model)
         let coordinator = container.persistentStoreCoordinator
         if inMemory {
@@ -542,8 +542,15 @@ actor HealthStorage {
             values.isExcludedFromBackup = true
             try directory.setResourceValues(values)
             let url = directory.appendingPathComponent("Health.sqlite")
-            if files.fileExists(atPath: url.path) {
-                try Self.migrate(at: url, to: model, coordinator: coordinator)
+            if files.fileExists(atPath: url.path),
+               let metadata = try? NSPersistentStoreCoordinator.metadataForPersistentStore(
+                   ofType: NSSQLiteStoreType, at: url, options: Self.sqliteOptions
+               ),
+               !model.isConfiguration(withName: nil, compatibleWithStoreMetadata: metadata)
+            {
+                // Health has not shipped yet, so there is no production schema
+                // history to migrate; replace an incompatible local development store.
+                try? coordinator.destroyPersistentStore(at: url, ofType: NSSQLiteStoreType, options: Self.sqliteOptions)
             }
             try coordinator.addPersistentStore(ofType: NSSQLiteStoreType, configurationName: nil, at: url,
                                                options: Self.sqliteOptions)
@@ -561,34 +568,6 @@ actor HealthStorage {
             NSMigratePersistentStoresAutomaticallyOption: NSNumber(value: true),
             NSInferMappingModelAutomaticallyOption: NSNumber(value: true),
         ]
-    }
-
-    private static func migrate(
-        at url: URL, to model: NSManagedObjectModel, coordinator: NSPersistentStoreCoordinator
-    ) throws {
-        let metadata = try NSPersistentStoreCoordinator.metadataForPersistentStore(
-            ofType: NSSQLiteStoreType, at: url, options: sqliteOptions
-        )
-        guard !model.isConfiguration(withName: nil, compatibleWithStoreMetadata: metadata) else { return }
-        let source: NSManagedObjectModel
-        if modelV1().isConfiguration(withName: nil, compatibleWithStoreMetadata: metadata) {
-            source = modelV1()
-        } else if modelV2().isConfiguration(withName: nil, compatibleWithStoreMetadata: metadata) {
-            source = modelV2()
-        } else {
-            throw HealthStorageError.unavailable
-        }
-        let mapping = try NSMappingModel.inferredMappingModel(forSourceModel: source, destinationModel: model)
-        let temporary = url.deletingLastPathComponent().appendingPathComponent(UUID().uuidString + ".sqlite")
-        defer { try? coordinator.destroyPersistentStore(at: temporary, ofType: NSSQLiteStoreType, options: nil) }
-        try NSMigrationManager(sourceModel: source, destinationModel: model).migrateStore(
-            from: url, sourceType: NSSQLiteStoreType, options: sqliteOptions,
-            with: mapping, toDestinationURL: temporary, destinationType: NSSQLiteStoreType,
-            destinationOptions: sqliteOptions
-        )
-        try coordinator.replacePersistentStore(at: url, destinationOptions: sqliteOptions,
-                                               withPersistentStoreFrom: temporary, sourceOptions: sqliteOptions,
-                                               ofType: NSSQLiteStoreType)
     }
 
     private static func rows() -> NSFetchRequest<NSManagedObject> {
@@ -609,22 +588,17 @@ actor HealthStorage {
         return record
     }
 
-    static func modelV1() -> NSManagedObjectModel {
-        let entity = NSEntityDescription()
-        entity.name = "HealthRow"
-        entity.managedObjectClassName = NSStringFromClass(NSManagedObject.self)
-        let fields: [(String, NSAttributeType)] = [
+    static func model() -> NSManagedObjectModel {
+        let row = NSEntityDescription()
+        row.name = "HealthRow"
+        row.managedObjectClassName = NSStringFromClass(NSManagedObject.self)
+        let rowFields: [(String, NSAttributeType)] = [
             ("id", .UUIDAttributeType), ("babyID", .UUIDAttributeType),
             ("scope", .stringAttributeType), ("payload", .binaryDataAttributeType),
         ]
-        entity.properties = fields.map { name, type in
-            let attribute = NSAttributeDescription()
-            attribute.name = name
-            attribute.attributeType = type
-            attribute.isOptional = false
-            return attribute
-        }
-        entity.uniquenessConstraints = [["id"]]
+        row.properties = rowFields.map(attribute)
+        row.uniquenessConstraints = [["id", "scope"]]
+
         let binding = NSEntityDescription()
         binding.name = "HealthAccountBinding"
         binding.managedObjectClassName = NSStringFromClass(NSManagedObject.self)
@@ -634,46 +608,36 @@ actor HealthStorage {
         babyID.isOptional = false
         binding.properties = [babyID]
         binding.uniquenessConstraints = [["babyID"]]
+
+        let base = NSEntityDescription()
+        base.name = "HealthSyncBase"
+        base.managedObjectClassName = NSStringFromClass(NSManagedObject.self)
+        let baseFields: [(String, NSAttributeType)] = [
+            ("babyID", .UUIDAttributeType), ("scope", .stringAttributeType), ("channel", .stringAttributeType),
+            ("version", .integer64AttributeType), ("payload", .binaryDataAttributeType),
+        ]
+        base.properties = baseFields.map(attribute) + [{
+            let pending = NSAttributeDescription()
+            pending.name = "pending"
+            pending.attributeType = .binaryDataAttributeType
+            pending.isOptional = true
+            return pending
+        }()]
+        base.uniquenessConstraints = [["babyID", "scope", "channel"]]
+
         let model = NSManagedObjectModel()
-        model.entities = [entity, binding]
+        model.entities = [row, binding, base]
         model.versionIdentifiers = ["HealthV1"]
 
         return model
     }
 
-    static func modelV2() -> NSManagedObjectModel {
-        let model = modelV1()
-        let base = NSEntityDescription()
-        base.name = "HealthSyncBase"
-        base.managedObjectClassName = NSStringFromClass(NSManagedObject.self)
-        let fields: [(String, NSAttributeType)] = [
-            ("babyID", .UUIDAttributeType), ("scope", .stringAttributeType), ("channel", .stringAttributeType),
-            ("version", .integer64AttributeType), ("payload", .binaryDataAttributeType),
-        ]
-        base.properties = fields.map { name, type in
-            let attribute = NSAttributeDescription()
-            attribute.name = name
-            attribute.attributeType = type
-            attribute.isOptional = false
-            return attribute
-        }
-        let pending = NSAttributeDescription()
-        pending.name = "pending"
-        pending.attributeType = .binaryDataAttributeType
-        pending.isOptional = true
-        base.properties += [pending]
-        base.uniquenessConstraints = [["babyID", "scope", "channel"]]
-        model.entities += [base]
-        model.versionIdentifiers = ["HealthV2"]
+    private static func attribute(_ name: String, _ type: NSAttributeType) -> NSAttributeDescription {
+        let attribute = NSAttributeDescription()
+        attribute.name = name
+        attribute.attributeType = type
+        attribute.isOptional = false
 
-        return model
-    }
-
-    static func modelV3() -> NSManagedObjectModel {
-        let model = modelV2()
-        model.entities.first { $0.name == "HealthRow" }?.uniquenessConstraints = [["id", "scope"]]
-        model.versionIdentifiers = ["HealthV3"]
-
-        return model
+        return attribute
     }
 }
