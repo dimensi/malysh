@@ -2626,7 +2626,8 @@ final class AppStore {
                 ? healthAccessContexts(for: [id]) : []
             try await persistence.removeDiary(id: id, invited: invited)
             healthAccessUpdates?.enqueue(healthRevocations, revoke: true)
-            let cleanup = await cleanupHealth([id], scopes: scopes)
+            let unboundLocalDiaries: Set<UUID> = invited ? [] : [id]
+            let cleanup = await cleanupHealth([id], scopes: scopes, unboundLocalDiaries: unboundLocalDiaries)
             await cleanUpAutoExportProfiles(for: [id])
             diaryRemovalInProgress = false
             commitRemovedDiaries([id])
