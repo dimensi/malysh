@@ -362,6 +362,26 @@ final class WatchSyncTests: XCTestCase {
         XCTAssertNil(withoutBottle.latestCompletedFeeding)
         XCTAssertNil(withoutBottle.nextFeedingAt)
 
+        // AW: behind a later nursing, the newest bottle excluded from reminders is still the
+        // Watch's last feeding, while the interval keeps the counted bottle and the day totals
+        // count every feed once. The rows arrive like an import: saving the snack in the app
+        // would also make it the phone's remembered bottle volume.
+        let counted = CareEvent(babyID: baby.id, kind: .bottle, start: start.addingTimeInterval(10),
+                                end: start.addingTimeInterval(10))
+        var snack = CareEvent(babyID: baby.id, kind: .bottle, start: start.addingTimeInterval(20),
+                              end: start.addingTimeInterval(20), volumeML: 30)
+        snack.excludedFromReminders = true
+        try store.persistence.saveEvent(counted)
+        try store.persistence.saveEvent(snack)
+        try await store.refresh()
+        let withSnack = try XCTUnwrap(sync.snapshot().diaries.first)
+        XCTAssertEqual(withSnack.latestFeeding?.id, breast.id)
+        XCTAssertEqual(withSnack.lastFeeding(at: .now)?.id, snack.id)
+        XCTAssertEqual(withSnack.latestCompletedFeeding?.id, counted.id)
+        XCTAssertEqual(withSnack.nextFeedingAt, counted.start.addingTimeInterval(180 * 60))
+        XCTAssertEqual(withSnack.statistics(at: .now),
+                       DailyStatistics(events: store.events, day: .now, now: .now))
+
         var local = WatchLocalState()
         local.receive(snapshot)
         let bottle = WatchOperation(babyID: baby.id, action: .bottle(.expressed, 80))
@@ -569,7 +589,13 @@ final class WatchSyncTests: XCTestCase {
     func testConflictReceiptReplacesStaleTimerRowWithPendingOverlay() async throws {
         let directory = try temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
-        let store = AppStore(persistence: Persistence(directory: directory))
+        let suite = "feeding-reminder-watch-tests." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let reminders = FeedingReminderService(defaults: defaults, scheduler: IsolatedFeedingReminderScheduler(
+            authorization: .unavailable, liveActivitiesEnabled: false
+        ))
+        let store = AppStore(persistence: Persistence(directory: directory), feedingReminders: reminders)
         defer { closeStores(store.persistence) }
         await store.load(checkCloudAccount: false)
         try store.createFirstDiary(name: "Малыш", birthDate: nil)
@@ -580,6 +606,16 @@ final class WatchSyncTests: XCTestCase {
         try await store.refresh()
         var ended = timer
         ended.finish(at: timer.start.addingTimeInterval(120))
+        let endedAt = try XCTUnwrap(ended.end)
+
+        // PR/AW: a partner snack excluded from reminders arrives by push before its import: it
+        // becomes the latest feeding for history, while the interval stays on the ended breast.
+        store.feedingReminders.setShowsInterval(true)
+        let snackStart = endedAt.addingTimeInterval(60)
+        var snack = CareEvent(babyID: baby.id, kind: .bottle, start: snackStart, end: snackStart, volumeML: 30)
+        snack.excludedFromReminders = true
+        store.pendingPartnerEventsLoader = { [snack] }
+        await store.refreshPendingPartnerEvents()
         store.applyPendingPartnerEnd(ended)
 
         // The Watch saw a side the persisted row never had: the expected
@@ -594,7 +630,22 @@ final class WatchSyncTests: XCTestCase {
         let rejectedDiary = try XCTUnwrap(receipt.snapshot.diaries.first)
         XCTAssertNil(rejectedDiary.active(.breast))
         XCTAssertEqual(rejectedDiary.latestCompletedFeeding?.id, ended.id)
-        XCTAssertEqual(rejectedDiary.pendingEventIDs, [ended.id])
+        XCTAssertEqual(rejectedDiary.pendingEventIDs, [ended.id, snack.id])
+        XCTAssertEqual(rejectedDiary.latestFeeding?.id, snack.id)
+        XCTAssertEqual(rejectedDiary.lastFeeding(at: .now)?.id, snack.id)
+        XCTAssertEqual(rejectedDiary.nextFeedingAt, endedAt.addingTimeInterval(180 * 60))
+
+        // The flag rides the wire only for the excluded feed; the Watch side keeps the same anchor.
+        let decoded = try JSONDecoder().decode(WatchSnapshot.self, from: JSONEncoder().encode(receipt.snapshot))
+        let decodedDiary = try XCTUnwrap(decoded.diaries.first)
+        XCTAssertEqual(decodedDiary.events.first { $0.id == snack.id }?.excludedFromReminders, true)
+        XCTAssertEqual(decodedDiary.events.first { $0.id == ended.id }?.excludedFromReminders, false)
+        var watch = WatchLocalState()
+        watch.receive(decoded)
+        XCTAssertEqual(watch.selectedDiary?.latestFeeding?.id, snack.id)
+        XCTAssertEqual(watch.selectedDiary?.lastFeeding(at: .now)?.id, snack.id)
+        XCTAssertEqual(watch.selectedDiary?.latestCompletedFeeding?.id, ended.id)
+        XCTAssertEqual(watch.selectedDiary?.nextFeedingAt, endedAt.addingTimeInterval(180 * 60))
     }
 
     // AW: the runtime coalesces only overlapping pending-overlay reads; a push

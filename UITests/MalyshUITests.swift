@@ -63,6 +63,27 @@ final class MalyshUITests: XCTestCase {
         }
     }
 
+    /// Scrolls the editor form to `element` with drags that start in the part of the form left
+    /// visible above the keyboard. A swipe from the screen centre lands on the number pad at
+    /// accessibility sizes and never reaches the form.
+    private func revealEditorRow(_ element: XCUIElement, in app: XCUIApplication) {
+        let form = app.collectionViews.containing(.datePicker, identifier: "editor.start").firstMatch
+        XCTAssertTrue(form.waitUntilExists(timeout: 5), "Не найдена прокручиваемая форма редактора")
+        for _ in 0 ..< 8 where !element.isHittable {
+            let frame = form.frame
+            let keyboardTop = app.keyboards.firstMatch.exists ? app.keyboards.firstMatch.frame.minY : frame.maxY
+            let visible = min(frame.maxY, keyboardTop) - frame.minY
+            guard visible > 80 else {
+                XCTFail("Над клавиатурой не осталось видимой части формы редактора")
+                return
+            }
+            // The drag runs in the gutter of the form, clear of its controls.
+            let start = form.coordinate(withNormalizedOffset: CGVector(dx: 0.04, dy: (visible * 0.85) / frame.height))
+            let end = form.coordinate(withNormalizedOffset: CGVector(dx: 0.04, dy: (visible * 0.15) / frame.height))
+            start.press(forDuration: 0.05, thenDragTo: end)
+        }
+    }
+
     private func openTab(_ app: XCUIApplication, _ label: String) {
         let tabBarItem = app.tabBars.buttons[label]
         if tabBarItem.exists {
@@ -267,6 +288,85 @@ final class MalyshUITests: XCTestCase {
 
         tap(app, id: "action.feed")
         XCTAssertTrue(app.buttons["feed.left"].waitUntilExists(timeout: 5))
+    }
+
+    /// FR: a lone snack excluded from reminders is still the last feed on «Сегодня» but leaves
+    /// no countdown; the saved switch survives a relaunch, and clearing it brings the countdown back.
+    func testSnackExcludedFromRemindersKeepsLastFeedWithoutCountdown() {
+        func snackRow(in app: XCUIApplication) -> XCUIElement {
+            app.buttons.matching(NSPredicate(
+                format: "identifier BEGINSWITH %@ AND label CONTAINS %@", "event.", "30 мл"
+            )).firstMatch
+        }
+        func todaySummary(_ id: String, in app: XCUIApplication) -> XCUIElement {
+            app.descendants(matching: .any).matching(identifier: id).firstMatch
+        }
+        let lastFeed = "today.feeding.last"
+        let countdown = "today.feeding.countdown"
+
+        // The countdown follows only the feeds that count for reminders.
+        let app = launch(appearance: ["--light-mode"])
+        tap(app, id: "settings.open")
+        tapSettingsRow(app, id: "settings.feeding")
+        let showsInterval = app.switches["feeding-reminder.shows-interval"]
+        revealReminderRow(showsInterval, in: app)
+        XCTAssertTrue(showsInterval.waitUntilExists(timeout: 5))
+        XCTAssertEqual(showsInterval.value as? String, "0")
+        tapReminderToggle(showsInterval)
+        XCTAssertEqual(showsInterval.value as? String, "1")
+        returnToSettingsRoot(app, from: "Кормление")
+        dismissSettings(app)
+
+        tap(app, id: "action.feed")
+        tap(app, id: "feed.bottle", label: "Бутылочка: смесь")
+        let volume = app.textFields["editor.volume"]
+        XCTAssertTrue(volume.waitUntilExists(timeout: 5))
+        XCTAssertTrue(app.keyboards.firstMatch.waitUntilExists(timeout: 5))
+        volume.typeText("30")
+        let excluded = app.switches["editor.reminder.excluded"]
+        revealEditorRow(excluded, in: app)
+        XCTAssertTrue(excluded.waitUntilHittable(timeout: 5))
+        XCTAssertEqual(excluded.value as? String, "0")
+        tapReminderToggle(excluded)
+        XCTAssertEqual(excluded.value as? String, "1")
+        captureScreen(name: "Бутылочка — не учитывать для напоминаний, светлая тема")
+        tap(app, id: "editor.save")
+
+        let lastFeedSummary = todaySummary(lastFeed, in: app)
+        if !lastFeedSummary.exists {
+            app.swipeDown()
+        }
+        XCTAssertTrue(lastFeedSummary.waitUntilExists(timeout: 5))
+        XCTAssertFalse(todaySummary(countdown, in: app).exists)
+        let todaySnack = snackRow(in: app)
+        reveal(todaySnack, in: app)
+        XCTAssertTrue(todaySnack.waitUntilHittable(timeout: 5))
+
+        let restored = launch(reset: false, appearance: ["--dark-mode"])
+        openTab(restored, "История")
+        let savedSnack = snackRow(in: restored)
+        reveal(savedSnack, in: restored)
+        XCTAssertTrue(savedSnack.waitUntilHittable(timeout: 5))
+        savedSnack.tap()
+        if restored.buttons["event.detail.edit"].exists {
+            tap(restored, id: "event.detail.edit")
+        }
+        let savedExcluded = restored.switches["editor.reminder.excluded"]
+        revealEditorRow(savedExcluded, in: restored)
+        XCTAssertTrue(savedExcluded.waitUntilHittable(timeout: 5))
+        XCTAssertEqual(savedExcluded.value as? String, "1")
+        captureScreen(name: "Бутылочка — не учитывать для напоминаний, тёмная тема")
+        tapReminderToggle(savedExcluded)
+        XCTAssertEqual(savedExcluded.value as? String, "0")
+        tap(restored, id: "editor.save")
+        XCTAssertTrue(restored.buttons["editor.save"].waitUntilGone(timeout: 5))
+
+        openTab(restored, "Сегодня")
+        let restoredCountdown = todaySummary(countdown, in: restored)
+        if !restoredCountdown.exists {
+            restored.swipeDown()
+        }
+        XCTAssertTrue(restoredCountdown.waitUntilExists(timeout: 5))
     }
 
     func testCareObservationsOptInInspectAndHide() throws {

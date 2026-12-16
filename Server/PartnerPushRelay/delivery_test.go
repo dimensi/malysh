@@ -323,6 +323,22 @@ func TestAlertPayloadCarriesPartnerEvent(t *testing.T) {
 		"start": fed.Start, "end": *fed.End, "occurredAt": fed.OccurredAt,
 		"leftSeconds": 420.5, "rightSeconds": 90,
 	})
+
+	// A feed excluded from reminders carries its flag, so the recipient's interval
+	// keeps its previous anchor until the CloudKit import.
+	f.now = f.now.Add(time.Second)
+	snack := f.event("bottle", "created", "30000000-0000-4000-8000-000000000027", 0)
+	snack.EventID = "30000000-0000-4000-8000-000000000028"
+	snack.BottleType, snack.VolumeML, snack.ExcludedFromReminders = "formula", 30, true
+	post(t, f.server, "/v1/events", snack, 1, 204)
+	if got := len(f.push.messages); got != 6 {
+		t.Fatalf("excluded bottle submitted %d pushes, want one more alert", got)
+	}
+	assertPartnerEvent(t, f.push.messages[5], map[string]any{
+		"eventID": snack.EventID, "diaryID": guestDiary, "kind": "bottle",
+		"start": snack.Start, "occurredAt": snack.OccurredAt,
+		"bottleType": "formula", "volumeML": 30, "excludedFromReminders": true,
+	})
 }
 
 func assertPartnerEvent(t *testing.T, push notification, want map[string]any) {

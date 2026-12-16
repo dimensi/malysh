@@ -67,7 +67,7 @@ struct ContentView: View {
     }
 
     private enum EventPresentationMode {
-        case standard, newDiaper, storedDiaper, pendingDiaper
+        case standard, newDiaper, stored, pendingRecord
     }
 
     private struct EventPresentation: Identifiable {
@@ -162,7 +162,7 @@ struct ContentView: View {
         }
         .sheet(item: $editing, onDismiss: didDismissSheet) { presentation in
             let event = presentation.event
-            if presentation.mode == .pendingDiaper {
+            if presentation.mode == .pendingRecord {
                 let pending = store.isPendingPartnerEvent(event.id) ? store.selectedEvent(id: event.id) : nil
                 ZStack {
                     if let pending {
@@ -178,9 +178,9 @@ struct ContentView: View {
             } else if event.babyID == store.selectedID, store.isPendingPartnerEvent(event.id) {
                 pendingEventDetail(store.selectedEvent(id: event.id) ?? event)
             } else if event.babyID == store.selectedID {
-                let isStored = presentation.mode == .storedDiaper ||
+                let isStored = presentation.mode == .stored ||
                     (presentation.mode == .standard && store.selectedEvent(id: event.id) != nil)
-                let original = presentation.mode == .storedDiaper ? event : nil
+                let original = presentation.mode == .stored ? event : nil
                 EventEditor(event: event,
                             isNew: !isStored,
                             opensStoolDetails: presentation.opensStoolDetails,
@@ -582,7 +582,7 @@ struct ContentView: View {
                             Button {
                                 guard let event = stoolEventForConfirmation else { return }
                                 clearStoolConfirmation()
-                                editing = EventPresentation(event: event, mode: .storedDiaper, opensStoolDetails: true)
+                                editing = EventPresentation(event: event, mode: .stored, opensStoolDetails: true)
                             } label: {
                                 Text("Указать подробности")
                                     .frame(minWidth: AppDesign.Metrics.minimumTouch,
@@ -754,14 +754,25 @@ struct ContentView: View {
             let now = Date()
             let latestFeed = CareEvent.latestFeedingAnchor(in: store.events, at: now,
                                                            includesBreastfeeding: includesBreastfeeding)
-            let lastFeed = latestFeed?.feedingReferenceDate
+            // «Последнее кормление» reports the latest feed, excluded from reminders or not;
+            // only the countdown and the overdue line follow the last feed that counts.
+            let lastFeeding = store.events.lazy.filter {
+                ($0.kind == .bottle || (includesBreastfeeding && $0.kind == .breast && $0.end != nil))
+                    && $0.feedingReferenceDate <= now
+            }.map(\.feedingReferenceDate).max()
+            let interval: (anchor: Date, dueAt: Date)? = if breast.isEmpty, let latestFeed {
+                store.feedingReminders.displayDueAt(for: latestFeed).map { dueAt in
+                    (anchor: latestFeed.feedingReferenceDate, dueAt: dueAt)
+                }
+            } else {
+                nil
+            }
             let wakeTime = wakeTimes.lazy.filter { $0 <= now }.max()
-            let dueAt = breast.isEmpty
-                ? latestFeed.flatMap { store.feedingReminders.displayDueAt(for: $0) } : nil
+            let dueAt = interval?.dueAt
             let remaining = dueAt?.timeIntervalSince(now)
             let balanced = remaining.map { $0 >= 30 * 60 && $0 <= 90 * 60 } ?? false
             let hasSleep = !sleep.isEmpty || wakeTime != nil
-            let hasFeeding = !breast.isEmpty || lastFeed != nil
+            let hasFeeding = !breast.isEmpty || lastFeeding != nil
             let split = balanced && hasSleep && sleep.count <= 1
             let feedingPrimary = !breast.isEmpty || (remaining.map { $0 < 30 * 60 } ?? false)
             let columns = split && actionGridFitsTwoColumns && dynamicTypeSize <= .large
@@ -813,10 +824,10 @@ struct ContentView: View {
                                 ForEach(breast) { event in
                                     activeTimer(event)
                                 }
-                            } else if let lastFeed {
+                            } else if let lastFeeding {
                                 feedingSummary(
-                                    lastFeed: lastFeed,
-                                    dueAt: dueAt,
+                                    interval: interval,
+                                    lastFeeding: lastFeeding,
                                     now: now,
                                     balanced: split,
                                     emphasized: feedingPrimary || !hasSleep
@@ -855,8 +866,8 @@ struct ContentView: View {
                         TimerFinishButton(event: event, compact: false, fullWidth: true) { finishTimer(event) }
                     }
                 }
-                if split, let lastFeed {
-                    Text("Последнее кормление \(durationText(now.timeIntervalSince(lastFeed))) назад")
+                if split, let lastFeeding {
+                    Text("Последнее кормление \(durationText(now.timeIntervalSince(lastFeeding))) назад")
                         .font(.subheadline)
                         .foregroundStyle(todaySummaryMetadataColor)
                         .padding(.horizontal, fieldInset)
@@ -899,15 +910,16 @@ struct ContentView: View {
     }
 
     private func feedingSummary(
-        lastFeed: Date, dueAt: Date?, now: Date, balanced: Bool, emphasized: Bool
+        interval: (anchor: Date, dueAt: Date)?, lastFeeding: Date, now: Date, balanced: Bool, emphasized: Bool
     ) -> some View {
-        let elapsed = durationText(now.timeIntervalSince(lastFeed))
+        let dueAt = interval?.dueAt
+        let elapsed = durationText(now.timeIntervalSince(lastFeeding))
 
         return VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
-            if let dueAt, dueAt <= now {
+            if let interval, interval.dueAt <= now {
                 Label("Время кормления", systemImage: "bell.fill")
                     .font(.title2.bold())
-                Text("После кормления прошло \(elapsed)")
+                Text("После кормления прошло \(durationText(now.timeIntervalSince(interval.anchor)))")
                     .foregroundStyle(todaySummaryMetadataColor)
                 Button {
                     clearStoolConfirmation()
@@ -1242,16 +1254,20 @@ struct ContentView: View {
         clearStoolConfirmation()
         // A pending overlay has no local row: editing would fabricate one, so the
         // sheet routes it to the read-only pending detail instead. An active
-        // pending timer also lands there, never on the activity card route.
+        // pending timer also lands there, never on the activity card route. A pending
+        // diaper or feeding closes on import rather than reopening the push snapshot
+        // in the editor over the imported row.
         if store.isPendingPartnerEvent(event.id) {
-            editing = EventPresentation(event: event, mode: event.kind == .diaper ? .pendingDiaper : .standard)
+            editing = EventPresentation(event: event, mode: event.kind == .sleep ? .standard : .pendingRecord)
             return
         }
         if event.isActive {
             showActivity(event)
             return
         }
-        editing = EventPresentation(event: event, mode: event.kind == .diaper ? .storedDiaper : .standard)
+        // Diaper and feeding edits keep the copy the editor opened: an imported change
+        // or deletion then rejects the save instead of being overwritten or resurrected.
+        editing = EventPresentation(event: event, mode: event.kind == .sleep ? .standard : .stored)
     }
 
     /// The sheet content for a pending event: a read-only detail instead of the

@@ -75,6 +75,8 @@ private struct DiaryExport: Encodable {
         let bottleType: BottleType?
         let diaperType: DiaperType?
         let stoolDetails: StoolDetails?
+        /// `true` only for a feed excluded from reminders; absent in older archives.
+        let excludedFromReminders: Bool?
         let note: String
 
         init(_ event: CareEvent) {
@@ -94,6 +96,7 @@ private struct DiaryExport: Encodable {
             bottleType = event.kind == .bottle ? event.bottleType : nil
             diaperType = event.kind == .diaper ? event.diaperType : nil
             stoolDetails = event.kind == .diaper ? event.stoolDetails : nil
+            excludedFromReminders = event.excludedFromReminders ? true : nil
             note = event.note
         }
     }
@@ -258,7 +261,8 @@ extension DiaryExport.Event: Decodable {
             side: side ?? .left, sideStartedAt: sideStartedAt, leftSeconds: leftSeconds ?? 0,
             rightSeconds: rightSeconds ?? 0, volumeML: volumeML ?? 60, bottleType: bottleType ?? .formula,
             diaperType: diaperType ?? .wet, stoolDetails: stoolDetails, note: note,
-            createdBy: createdBy?.importedCopy, lastEditedBy: lastEditedBy?.importedCopy
+            createdBy: createdBy?.importedCopy, lastEditedBy: lastEditedBy?.importedCopy,
+            excludedFromReminders: excludedFromReminders == true
         )
         // The initializer supplies a start for a new breast timer; restore the exported value instead.
         event.sideStartedAt = sideStartedAt

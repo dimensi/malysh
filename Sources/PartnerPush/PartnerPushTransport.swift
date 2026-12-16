@@ -177,6 +177,8 @@ struct PartnerPushMutation: Codable, Sendable {
     let diaperType: DiaperType?
     let actorRole: ParentRole?
     let deleted: Bool?
+    /// `true` only for a feed excluded from reminders; nil for other feeds and events.
+    let excludedFromReminders: Bool?
     /// Accumulated breast-feeding seconds per side; nil outside `breast`.
     let leftSeconds: Double?
     let rightSeconds: Double?
@@ -217,6 +219,7 @@ struct PartnerPushMutation: Codable, Sendable {
         diaperType = event.kind == .diaper ? event.diaperType : nil
         self.actorRole = actorRole
         deleted = deleting ? true : nil
+        excludedFromReminders = event.excludedFromReminders ? true : nil
         leftSeconds = event.kind == .breast ? event.leftSeconds : nil
         rightSeconds = event.kind == .breast ? event.rightSeconds : nil
         sideStartedAt = event.kind == .breast ? event.sideStartedAt.map(Self.milliseconds) : nil

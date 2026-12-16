@@ -415,7 +415,7 @@ private struct WatchDiaryView: View {
                     Label("Сейчас", systemImage: "fork.knife")
                         .accessibilityLabel("Время кормления")
                 }
-            } else if let latest = diary.latestCompletedFeeding {
+            } else if let latest = diary.lastFeeding(at: now) {
                 let elapsed = now.timeIntervalSince(latest.feedingReferenceDate)
                 Label("\(watchMinutes(elapsed, compact: true)) назад", systemImage: "fork.knife")
                     .accessibilityLabel("Кормили \(watchMinutes(elapsed)) назад")
@@ -755,7 +755,7 @@ private struct WatchFeedingStatus: View {
                             .font(.headline)
                             .foregroundStyle(.primary)
                     }
-                } else if let latest = diary.latestCompletedFeeding {
+                } else if let latest = diary.lastFeeding(at: now) {
                     Image(systemName: "fork.knife")
                         .foregroundStyle(AppDesign.Palette.feeding)
                         .accessibilityLabel("Последнее кормление")
@@ -818,7 +818,7 @@ private struct WatchFeedingContext: View {
                         .redacted(reason: isLuminanceReduced ? .privacy : [])
                 }
             }
-        } else if let latest = diary.latestCompletedFeeding {
+        } else if let latest = diary.lastFeeding(at: now) {
             let elapsed = now.timeIntervalSince(latest.feedingReferenceDate)
             Text("Кормили \(watchMinutes(elapsed)) назад")
         } else {

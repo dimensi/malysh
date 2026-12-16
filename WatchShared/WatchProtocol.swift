@@ -217,10 +217,22 @@ struct WatchDiary: Codable, Equatable, Identifiable, Sendable {
         pendingEventIDs?.contains(id) == true
     }
 
+    /// The latest feed of any kind, a running breast included. The phone snapshot keeps it
+    /// for history and totals.
     var latestFeeding: CareEvent? {
         events.filter { $0.kind == .breast || $0.kind == .bottle }.max(by: Self.earlierFeeding)
     }
 
+    /// The latest completed feed of the source the interval counts, whether or not it is
+    /// excluded from reminders: the last feeding the Watch reports.
+    func lastFeeding(at date: Date) -> CareEvent? {
+        events.filter {
+            ($0.kind == .bottle || (includesBreastfeeding && $0.kind == .breast && $0.end != nil))
+                && $0.feedingReferenceDate <= date
+        }.max(by: Self.earlierFeeding)
+    }
+
+    /// The last feed that counts for reminders: it anchors the interval.
     var latestCompletedFeeding: CareEvent? {
         latestCompletedFeeding(at: .now)
     }

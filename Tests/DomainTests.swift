@@ -17,6 +17,20 @@ final class DomainTests: XCTestCase {
         XCTAssertEqual(durations.right, 30)
         XCTAssertEqual(event.elapsed(now: origin.addingTimeInterval(300)), 120)
         try event.validate(now: origin.addingTimeInterval(300))
+
+        // An editor save that leaves the start and both minute fields alone keeps the end of a
+        // legacy feed without per-side seconds; a new duration or start recomputes it as before.
+        let legacy = CareEvent(babyID: babyID, kind: .breast, start: origin, end: origin.addingTimeInterval(1200))
+        var edited = legacy
+        edited.excludedFromReminders = true
+        edited.applyBreastEditorTiming(openedStart: legacy.start, left: legacy.leftSeconds, right: legacy.rightSeconds)
+        XCTAssertEqual(edited.end, legacy.end)
+
+        edited.applyBreastEditorTiming(openedStart: legacy.start, left: 300, right: 0)
+        XCTAssertEqual(edited.end, origin.addingTimeInterval(300))
+        edited.start = origin.addingTimeInterval(60)
+        edited.applyBreastEditorTiming(openedStart: legacy.start, left: 0, right: 0)
+        XCTAssertEqual(edited.end, edited.start)
     }
 
     func testMidnightClippingOverlapAndFutureEvents() throws {
