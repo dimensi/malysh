@@ -71,4 +71,31 @@ final class MedicalArchiveTests: XCTestCase {
         XCTAssertTrue(removed.isEmpty)
         XCTAssertEqual(retained.count, 1)
     }
+
+    func testLocalArchiveIsPerDiaryAndEmptyExportDoesNotSucceed() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let archive = MedicalArchive(root: root.appendingPathComponent("archive"))
+        let first = HealthAccess(babyID: UUID(), scope: "local", localMode: true)
+        let second = HealthAccess(babyID: UUID(), scope: "local", localMode: true)
+        let fixture = root.appendingPathComponent("Fixture.pdf")
+        try UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 100, height: 100))
+            .pdfData { context in context.beginPage() }.write(to: fixture)
+        try await archive.importFile(fixture, access: first)
+        let firstItems = try await archive.items(first)
+        let secondItems = try await archive.items(second)
+        XCTAssertEqual(firstItems.count, 1)
+        XCTAssertTrue(secondItems.isEmpty)
+        do {
+            try await archive.export(to: root, access: second)
+            XCTFail("Empty copies cannot announce success")
+        } catch MedicalArchive.Failure.emptyExport {}
+        try await archive.importFile(fixture, access: second)
+        try await archive.purge([first.babyID], scopes: ["local"])
+        let firstAfterPurge = try await archive.items(first)
+        let secondAfterPurge = try await archive.items(second)
+        XCTAssertTrue(firstAfterPurge.isEmpty)
+        XCTAssertEqual(secondAfterPurge.count, 1)
+    }
 }

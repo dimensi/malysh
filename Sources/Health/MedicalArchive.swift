@@ -36,7 +36,7 @@ struct MedicalArchiveItem: Codable, Identifiable, Sendable {
 actor MedicalArchive {
     static let shared = MedicalArchive()
     static let maxBytes = 15 * 1_024 * 1_024
-    enum Failure: Error { case tooLarge, invalid, duplicate }
+    enum Failure: Error { case tooLarge, invalid, duplicate, emptyExport }
 
     private let root: URL?
     init(root: URL? = nil) { self.root = root }
@@ -187,7 +187,7 @@ actor MedicalArchive {
 extension MedicalArchive {
     func export(to destination: URL, access: HealthAccess) throws {
         let entries = try items(access)
-        guard !entries.isEmpty else { return }
+        guard !entries.isEmpty else { throw Failure.emptyExport }
         let temp = try baseDirectory().appendingPathComponent(".export-\(UUID().uuidString)", isDirectory: true)
         let manager = FileManager.default
         try manager.createDirectory(at: temp, withIntermediateDirectories: false,
@@ -216,8 +216,11 @@ extension MedicalArchive {
                         guard try Data(contentsOf: to) == expected else { throw Failure.invalid }
                     }
                     try access.check()
-                    try manager.copyItem(at: temp.appendingPathComponent("manifest.json"),
-                                         to: target.appendingPathComponent("manifest.json"))
+                    let sourceManifest = temp.appendingPathComponent("manifest.json")
+                    let copiedManifest = target.appendingPathComponent("manifest.json")
+                    try manager.copyItem(at: sourceManifest, to: copiedManifest)
+                    guard try Data(contentsOf: copiedManifest) == Data(contentsOf: sourceManifest)
+                    else { throw Failure.invalid }
                 } catch {
                     // Never remove the selected location or any older archive.
                     try? manager.removeItem(at: target)
@@ -477,8 +480,11 @@ private struct MedicalArchiveView: View {
             failure = "Такой файл уже в архиве."
         } catch MedicalArchive.Failure.tooLarge {
             failure = "Выберите файл не больше 15 МБ."
+        } catch MedicalArchive.Failure.emptyExport {
+            failure = "В архиве больше нет документов для экспорта."
+            items = []
         } catch MedicalArchive.Failure.invalid {
-            failure = "Не удалось прочитать файл. Выберите изображение или PDF без пароля."
+            failure = choosingExportFolder ? "Не удалось создать копию в выбранной папке." : "Не удалось прочитать файл. Выберите изображение или PDF без пароля."
         } catch {
             failure = "Не удалось открыть архив или сохранить документ."
         }
