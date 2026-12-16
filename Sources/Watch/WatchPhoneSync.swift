@@ -85,6 +85,7 @@ final class WatchPhoneSync {
             var included = Set<UUID>()
             diary.events = [
                 diary.latestFeeding,
+                diary.lastFeeding(at: now),
                 completedFeed,
                 diary.active(.breast),
                 diary.active(.sleep),

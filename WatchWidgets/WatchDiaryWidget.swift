@@ -66,7 +66,10 @@ private struct WatchComplicationEntry: TimelineEntry {
     /// sleep surface, or sleep as the feeding rectangular fallback.
     let active: CareEvent?
     let sleepFallback: Bool
+    /// The latest feed, excluded from reminders or not.
     let lastFeeding: Date?
+    /// The feed the interval counts from: it drives the ring, `lastFeeding` only the elapsed time.
+    let feedingAnchor: Date?
     let nextFeedingAt: Date?
     let lastSleepEnd: Date?
     let isStale: Bool
@@ -86,7 +89,7 @@ private struct WatchComplicationEntry: TimelineEntry {
             }
             if let nextFeedingAt {
                 guard date < nextFeedingAt else { return .due(at: nextFeedingAt) }
-                return .remaining(since: lastFeeding ?? nextFeedingAt, due: nextFeedingAt)
+                return .remaining(since: feedingAnchor ?? nextFeedingAt, due: nextFeedingAt)
             }
             if let lastFeeding {
                 return .elapsed(since: lastFeeding)
@@ -147,6 +150,7 @@ private struct WatchComplicationEntry: TimelineEntry {
             active: active,
             sleepFallback: sleepFallback,
             lastFeeding: lastFeeding,
+            feedingAnchor: feedingAnchor,
             nextFeedingAt: nextFeedingAt,
             lastSleepEnd: lastSleepEnd,
             isStale: !localTimer && staleAt.map { $0 <= date } == true
@@ -339,6 +343,7 @@ private extension WatchComplicationEntry {
                 active: nil,
                 sleepFallback: false,
                 lastFeeding: date.addingTimeInterval(-35 * 60),
+                feedingAnchor: date.addingTimeInterval(-35 * 60),
                 nextFeedingAt: date.addingTimeInterval(85 * 60),
                 lastSleepEnd: nil,
                 isStale: false
@@ -352,6 +357,7 @@ private extension WatchComplicationEntry {
                 active: CareEvent(babyID: id, kind: .sleep, start: date.addingTimeInterval(-45 * 60)),
                 sleepFallback: false,
                 lastFeeding: nil,
+                feedingAnchor: nil,
                 nextFeedingAt: nil,
                 lastSleepEnd: nil,
                 isStale: false
@@ -481,7 +487,8 @@ private struct WatchComplicationTimeline: TimelineProvider {
             name: diary?.name,
             active: active,
             sleepFallback: surface == .feeding && active?.kind == .sleep,
-            lastFeeding: diary?.latestCompletedFeeding?.feedingReferenceDate,
+            lastFeeding: diary?.lastFeeding(at: date)?.feedingReferenceDate,
+            feedingAnchor: diary?.latestCompletedFeeding?.feedingReferenceDate,
             nextFeedingAt: diary?.nextFeedingAt,
             lastSleepEnd: diary?.latestCompletedSleep.map { $0.end ?? $0.start },
             isStale: !localTimer && staleAt.map { $0 <= date } == true

@@ -362,6 +362,26 @@ final class WatchSyncTests: XCTestCase {
         XCTAssertNil(withoutBottle.latestCompletedFeeding)
         XCTAssertNil(withoutBottle.nextFeedingAt)
 
+        // AW: behind a later nursing, the newest bottle excluded from reminders is still the
+        // Watch's last feeding, while the interval keeps the counted bottle and the day totals
+        // count every feed once. The rows arrive like an import: saving the snack in the app
+        // would also make it the phone's remembered bottle volume.
+        let counted = CareEvent(babyID: baby.id, kind: .bottle, start: start.addingTimeInterval(10),
+                                end: start.addingTimeInterval(10))
+        var snack = CareEvent(babyID: baby.id, kind: .bottle, start: start.addingTimeInterval(20),
+                              end: start.addingTimeInterval(20), volumeML: 30)
+        snack.excludedFromReminders = true
+        try store.persistence.saveEvent(counted)
+        try store.persistence.saveEvent(snack)
+        try await store.refresh()
+        let withSnack = try XCTUnwrap(sync.snapshot().diaries.first)
+        XCTAssertEqual(withSnack.latestFeeding?.id, breast.id)
+        XCTAssertEqual(withSnack.lastFeeding(at: .now)?.id, snack.id)
+        XCTAssertEqual(withSnack.latestCompletedFeeding?.id, counted.id)
+        XCTAssertEqual(withSnack.nextFeedingAt, counted.start.addingTimeInterval(180 * 60))
+        XCTAssertEqual(withSnack.statistics(at: .now),
+                       DailyStatistics(events: store.events, day: .now, now: .now))
+
         var local = WatchLocalState()
         local.receive(snapshot)
         let bottle = WatchOperation(babyID: baby.id, action: .bottle(.expressed, 80))
@@ -612,6 +632,7 @@ final class WatchSyncTests: XCTestCase {
         XCTAssertEqual(rejectedDiary.latestCompletedFeeding?.id, ended.id)
         XCTAssertEqual(rejectedDiary.pendingEventIDs, [ended.id, snack.id])
         XCTAssertEqual(rejectedDiary.latestFeeding?.id, snack.id)
+        XCTAssertEqual(rejectedDiary.lastFeeding(at: .now)?.id, snack.id)
         XCTAssertEqual(rejectedDiary.nextFeedingAt, endedAt.addingTimeInterval(180 * 60))
 
         // The flag rides the wire only for the excluded feed; the Watch side keeps the same anchor.
@@ -622,6 +643,7 @@ final class WatchSyncTests: XCTestCase {
         var watch = WatchLocalState()
         watch.receive(decoded)
         XCTAssertEqual(watch.selectedDiary?.latestFeeding?.id, snack.id)
+        XCTAssertEqual(watch.selectedDiary?.lastFeeding(at: .now)?.id, snack.id)
         XCTAssertEqual(watch.selectedDiary?.latestCompletedFeeding?.id, ended.id)
         XCTAssertEqual(watch.selectedDiary?.nextFeedingAt, endedAt.addingTimeInterval(180 * 60))
     }

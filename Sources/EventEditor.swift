@@ -15,6 +15,7 @@ struct EventEditor: View {
 
     private let isNew: Bool
     private let store: AppStore
+    private let openedStart: Date
     private let creatorLabel: String?
     private let lastEditorLabel: String?
     private let onSave: (CareEvent) throws -> Void
@@ -40,6 +41,7 @@ struct EventEditor: View {
             State(initialValue: isNew ? (store.lastBottleVolumeML.map(String.init) ?? "") : String(event.volumeML))
         self.isNew = isNew
         self.store = store
+        openedStart = event.start
         self.creatorLabel = creatorLabel
         self.lastEditorLabel = lastEditorLabel
         self.onSave = onSave
@@ -223,8 +225,10 @@ struct EventEditor: View {
                     }
                 }
             }
+            // Only sleep edits its end in place. A finished breast keeps the stored end while
+            // the start is only tried and moved back; save decides from the timing then.
             .onChange(of: draft.start) { _, newStart in
-                if let end = draft.end, end < newStart {
+                if draft.kind == .sleep, let end = draft.end, end < newStart {
                     draft.end = newStart
                 }
             }
@@ -325,10 +329,7 @@ struct EventEditor: View {
                 errorMessage = "Длительность кормления каждой груди должна быть от 0 до 240 минут."
                 return
             }
-            event.leftSeconds = left
-            event.rightSeconds = right
-            event.end = event.start.addingTimeInterval(left + right)
-            event.sideStartedAt = nil
+            event.applyBreastEditorTiming(openedStart: openedStart, left: left, right: right)
         } else if event.kind == .bottle {
             guard let volume = Int(volumeText.trimmingCharacters(in: .whitespaces)) else {
                 errorMessage = EventValidationError.invalidVolume.localizedDescription

@@ -79,6 +79,11 @@ struct WidgetSnapshot: Codable, Equatable, Sendable {
         }.sorted { $0.start == $1.start ? $0.id.uuidString < $1.id.uuidString : $0.start > $1.start }
         let cutoff = generatedAt.addingTimeInterval(-8 * 86400)
         let anchors = Array(completed.prefix(3)) + [
+            // The reported last feed keeps its row in a quiet diary even when it is excluded
+            // from reminders and newer unrelated records have pushed it out of the prefix.
+            completed.lazy.filter { $0.kind.isFeed(includesBreastfeeding: includesBreastfeeding) }.max {
+                Self.earlier($0.end!, $0.id, than: $1.end!, $1.id)
+            },
             CareEvent.latestFeedingAnchor(in: completed, at: generatedAt, includesBreastfeeding: true),
             includesBreastfeeding ? nil : CareEvent.latestFeedingAnchor(in: completed, at: generatedAt,
                                                                         includesBreastfeeding: false),
@@ -143,23 +148,23 @@ struct WidgetSnapshot: Codable, Equatable, Sendable {
     func summary(at date: Date = Date(), calendar: Calendar = .current) -> WidgetSummary {
         let completed = events.filter { $0.end <= date && $0.start <= date }
             .sorted { $0.start == $1.start ? $0.id.uuidString < $1.id.uuidString : $0.start > $1.start }
-        // The interval follows the last feed that counts for reminders; the plots, totals
-        // and recent list below keep every feed.
-        let lastFeeding = completed.lazy.filter {
-            $0.excludedFromReminders != true
-                && ($0.kind == .bottle || (includesBreastfeeding && $0.kind == .breast))
+        // «Последнее кормление» reports the latest feed of the chosen source, excluded from
+        // reminders or not. Only the interval follows the last feed that counts for them;
+        // the plots, totals and recent list below keep every feed.
+        let lastFeeding = completed.lazy.filter { $0.kind.isFeed(includesBreastfeeding: includesBreastfeeding) }
+            .max { Self.earlier($0.end, $0.id, than: $1.end, $1.id) }
+        let feedingAnchor = completed.lazy.filter {
+            $0.excludedFromReminders != true && $0.kind.isFeed(includesBreastfeeding: includesBreastfeeding)
         }
-        .max {
-            Self.earlier($0.end, $0.id, than: $1.end, $1.id)
-        }
+        .max { Self.earlier($0.end, $0.id, than: $1.end, $1.id) }
         let activeSleepStart = earliestAdditionalActiveSleepStart ?? activeEvents.first { $0.kind == .sleep }?.start
         let day = WidgetDayProjection(completed: completed, activeSleepStart: activeSleepStart,
                                       date: date, calendar: calendar)
-        let feedingProgress: Double? = if let nextFeedingAt, let lastFeeding, nextFeedingAt > lastFeeding.end,
+        let feedingProgress: Double? = if let nextFeedingAt, let feedingAnchor, nextFeedingAt > feedingAnchor.end,
                                           !activeEvents.contains(where: { $0.kind == .breast })
         {
-            min(1, max(0, date.timeIntervalSince(lastFeeding.end) /
-                    nextFeedingAt.timeIntervalSince(lastFeeding.end)))
+            min(1, max(0, date.timeIntervalSince(feedingAnchor.end) /
+                    nextFeedingAt.timeIntervalSince(feedingAnchor.end)))
         } else {
             nil
         }
@@ -330,5 +335,13 @@ struct WidgetActiveEvent: Codable, Equatable, Identifiable, Sendable {
         leftSeconds = event.leftSeconds
         rightSeconds = event.rightSeconds
         self.pending = pending ? true : nil
+    }
+}
+
+private extension EventKind {
+    /// A feed of the source the interval counts. The per-event reminder exclusion is not
+    /// applied: the last feeding is reported either way, only the interval skips it.
+    func isFeed(includesBreastfeeding: Bool) -> Bool {
+        self == .bottle || (includesBreastfeeding && self == .breast)
     }
 }

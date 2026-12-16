@@ -749,20 +749,30 @@ struct ContentView: View {
         let active = store.active
         let sleep = active.filter { $0.kind == .sleep }
         let breast = active.filter { $0.kind == .breast }
-        let hasExcludedFeeding = store.events.contains { $0.excludedFromReminders }
 
         return TimelineView(.everyMinute) { _ in
             let now = Date()
             let latestFeed = CareEvent.latestFeedingAnchor(in: store.events, at: now,
                                                            includesBreastfeeding: includesBreastfeeding)
-            let lastFeed = latestFeed?.feedingReferenceDate
+            // «Последнее кормление» reports the latest feed, excluded from reminders or not;
+            // only the countdown and the overdue line follow the last feed that counts.
+            let lastFeeding = store.events.lazy.filter {
+                ($0.kind == .bottle || (includesBreastfeeding && $0.kind == .breast && $0.end != nil))
+                    && $0.feedingReferenceDate <= now
+            }.map(\.feedingReferenceDate).max()
+            let interval: (anchor: Date, dueAt: Date)? = if breast.isEmpty, let latestFeed {
+                store.feedingReminders.displayDueAt(for: latestFeed).map { dueAt in
+                    (anchor: latestFeed.feedingReferenceDate, dueAt: dueAt)
+                }
+            } else {
+                nil
+            }
             let wakeTime = wakeTimes.lazy.filter { $0 <= now }.max()
-            let dueAt = breast.isEmpty
-                ? latestFeed.flatMap { store.feedingReminders.displayDueAt(for: $0) } : nil
+            let dueAt = interval?.dueAt
             let remaining = dueAt?.timeIntervalSince(now)
             let balanced = remaining.map { $0 >= 30 * 60 && $0 <= 90 * 60 } ?? false
             let hasSleep = !sleep.isEmpty || wakeTime != nil
-            let hasFeeding = !breast.isEmpty || lastFeed != nil
+            let hasFeeding = !breast.isEmpty || lastFeeding != nil
             let split = balanced && hasSleep && sleep.count <= 1
             let feedingPrimary = !breast.isEmpty || (remaining.map { $0 < 30 * 60 } ?? false)
             let columns = split && actionGridFitsTwoColumns && dynamicTypeSize <= .large
@@ -814,10 +824,10 @@ struct ContentView: View {
                                 ForEach(breast) { event in
                                     activeTimer(event)
                                 }
-                            } else if let lastFeed {
+                            } else if let lastFeeding {
                                 feedingSummary(
-                                    lastFeed: lastFeed,
-                                    dueAt: dueAt,
+                                    interval: interval,
+                                    lastFeeding: lastFeeding,
                                     now: now,
                                     balanced: split,
                                     emphasized: feedingPrimary || !hasSleep
@@ -832,15 +842,13 @@ struct ContentView: View {
                     }
 
                     if !hasSleep, !hasFeeding {
-                        let emptySummary = if hasExcludedFeeding {
-                            "Пока нет записей о сне и кормлении, учитываемом для интервала"
-                        } else if includesBreastfeeding {
-                            "Пока нет записей о сне и кормлении"
-                        } else {
-                            "Пока нет записей о сне и кормлении из бутылочки"
-                        }
-                        Label(emptySummary, systemImage: "heart.fill")
-                            .font(.headline)
+                        Label(
+                            includesBreastfeeding
+                                ? "Пока нет записей о сне и кормлении"
+                                : "Пока нет записей о сне и кормлении из бутылочки",
+                            systemImage: "heart.fill"
+                        )
+                        .font(.headline)
                     }
                 }
                 .background {
@@ -858,8 +866,8 @@ struct ContentView: View {
                         TimerFinishButton(event: event, compact: false, fullWidth: true) { finishTimer(event) }
                     }
                 }
-                if split, let lastFeed {
-                    Text("Последнее кормление \(durationText(now.timeIntervalSince(lastFeed))) назад")
+                if split, let lastFeeding {
+                    Text("Последнее кормление \(durationText(now.timeIntervalSince(lastFeeding))) назад")
                         .font(.subheadline)
                         .foregroundStyle(todaySummaryMetadataColor)
                         .padding(.horizontal, fieldInset)
@@ -902,15 +910,16 @@ struct ContentView: View {
     }
 
     private func feedingSummary(
-        lastFeed: Date, dueAt: Date?, now: Date, balanced: Bool, emphasized: Bool
+        interval: (anchor: Date, dueAt: Date)?, lastFeeding: Date, now: Date, balanced: Bool, emphasized: Bool
     ) -> some View {
-        let elapsed = durationText(now.timeIntervalSince(lastFeed))
+        let dueAt = interval?.dueAt
+        let elapsed = durationText(now.timeIntervalSince(lastFeeding))
 
         return VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
-            if let dueAt, dueAt <= now {
+            if let interval, interval.dueAt <= now {
                 Label("Время кормления", systemImage: "bell.fill")
                     .font(.title2.bold())
-                Text("После кормления прошло \(elapsed)")
+                Text("После кормления прошло \(durationText(now.timeIntervalSince(interval.anchor)))")
                     .foregroundStyle(todaySummaryMetadataColor)
                 Button {
                     clearStoolConfirmation()
