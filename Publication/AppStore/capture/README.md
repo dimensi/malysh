@@ -37,11 +37,14 @@ xcrun simctl shutdown "$CAPTURE_UDID"
 
 Третий и последующие аргументы задают XCTest selection. Например, `MalyshUITests/StorefrontScenes/testToday` переснимает только главный экран. Размеры симуляторов: iPhone 18 Pro Max — 1320 × 2868; iPhone 18 Pro — 1206 × 2622. Для нового ref нужен осознанный просмотр результатов: драйвер не меняет production UI при изменении accessibility identifiers.
 
-Для съёмки инструкций Siri выберите `MalyshUITests/StorefrontScenes/testSiri`. Кадр сохраняется в
-`raw/18-siri.png`. Для приватного App Review отдельно запустите
+Для съёмки инструкций Siri с ревизии, где команды открыты всем, выберите
+`MalyshUITests/StorefrontScenes/testSiri`. Кадр сохраняется в `raw/18-siri.png`.
+Перед рендером проверьте новый кадр и его запись в `capture/provenance.json`.
+
+Для приватного App Review платного выпуска отдельно запустите
 `MalyshUITests/StorefrontScenes/testPrivatePaywall` на выделенном симуляторе. Сценарий использует
 локальный `Resources/Malysh.storekit`, ждёт цену и обе кнопки и сохраняет кадр в игнорируемом
-`.cache/private/19-pro-paywall.png` без публикации в каталоге.
+`.cache/private/19-pro-paywall.png` вне публичного каталога.
 
 ## Apple Watch
 

@@ -8,7 +8,7 @@ final class DiaryExportUITests: XCTestCase {
 
     // UI/E: the inline report must replace its preview when the preset changes and open Files.
     func testPeriodPreviewOpensNativeFilesExporter() {
-        let app = launch("--pro-unlocked")
+        let app = launch()
         app.buttons["action.diaper"].tap()
         let wet = app.buttons.matching(NSPredicate(format: "identifier == %@ OR label == %@", "diaper.wet", "Мокрый"))
             .firstMatch
@@ -54,7 +54,7 @@ final class DiaryExportUITests: XCTestCase {
 
     // UI: a locked report opens a dismissible paywall, not the report or recipient editor.
     func testLockedAdvancedExportPresentsDismissibleProPaywall() {
-        let app = launch("--pro-locked")
+        let app = launch(locked: true)
         openAdvancedExport(app)
 
         let report = app.buttons["diary.export.periods"]
@@ -79,9 +79,12 @@ final class DiaryExportUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Отправка по расписанию"].waitUntilExists())
     }
 
-    private func launch(_ proAccess: String) -> XCUIApplication {
+    private func launch(locked: Bool = false) -> XCUIApplication {
         let app = XCUIApplication()
-        app.launchArguments = ["--ui-testing", "--reset-data", proAccess]
+        app.launchArguments = ["--ui-testing", "--reset-data"]
+        if locked {
+            app.launchArguments.append("--pro-locked")
+        }
         app.launch()
         XCTAssertTrue(app.buttons["action.diaper"].waitUntilExists(timeout: 10))
 
