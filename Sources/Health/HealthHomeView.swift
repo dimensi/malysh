@@ -6,6 +6,7 @@ struct HealthHomeView: View {
     let sync: HealthSyncController
     let appStore: AppStore
     @Binding var path: NavigationPath
+    let openSettings: () -> Void
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var editor: HealthHomeEditor?
@@ -44,15 +45,14 @@ struct HealthHomeView: View {
             }
         }
         .listSectionSpacing(.compact)
-        .navigationDestination(for: HealthHomeRoute.self, destination: destination)
         .toolbar {
             if store.isReady, store.babyID == baby.id {
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
                         menuPage(.page(.visits), "Мои визиты", symbol: "calendar.badge.clock")
-                        menuPage(.page(.manualPlans), "Ручные назначения", symbol: "list.clipboard")
+                        menuPage(.page(.manualPlans), "Назначения врача", symbol: "list.clipboard")
                         menuPage(.facilities, "Клиники", symbol: "cross.case")
-                        menuPage(.settings, "Настройки здоровья", symbol: "gearshape")
+                        Button("Настройки здоровья", systemImage: "gearshape", action: openSettings)
                     } label: {
                         Label("Ещё", systemImage: "ellipsis.circle")
                             .labelStyle(.iconOnly)
@@ -61,12 +61,10 @@ struct HealthHomeView: View {
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
-                        Button("Визит", systemImage: "calendar.badge.plus") { editor = .visit }
+                        Button("Запланировать визит", systemImage: "calendar.badge.plus") { editor = .visit }
                         Button("Прививка", systemImage: "syringe") { editor = .fact(.vaccine) }
-                        Menu("Осмотр / исследование", systemImage: "stethoscope") {
-                            Button("Осмотр врача") { editor = .fact(.doctor) }
-                            Button("Исследование") { editor = .fact(.exam) }
-                        }
+                        Button("Осмотр врача", systemImage: "stethoscope") { editor = .fact(.doctor) }
+                        Button("Обследование", systemImage: "list.clipboard") { editor = .fact(.exam) }
                     } label: {
                         Label("Добавить", systemImage: "plus")
                             .labelStyle(.iconOnly)
@@ -76,7 +74,7 @@ struct HealthHomeView: View {
             }
         }
         .navigationTitle("Здоровье")
-        .navigationBarTitleDisplayMode(.inline)
+        .navigationBarTitleDisplayMode(.large)
         .accessibilityIdentifier("health.home")
         .sheet(item: $editor, onDismiss: openCreatedVisit) { editor in
             HealthHomeEditorSheet(store: store, baby: baby, editor: editor) { id in
@@ -92,18 +90,24 @@ struct HealthHomeView: View {
     }
 
     private var profile: some View {
-        VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
-            Text(baby.name)
-                .font(.title2.bold())
-                .accessibilityAddTraits(.isHeader)
-            TimelineView(.everyMinute) { context in
-                if let age = baby.ageLabel(now: context.date) {
-                    Text(age)
-                        .font(AppDesign.Typography.detail)
-                        .foregroundStyle(.secondary)
+        HStack(alignment: .top, spacing: AppDesign.Spacing.row) {
+            ChildPhotoAvatar(store: appStore)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
+                Text(baby.name)
+                    .font(.title3.bold())
+                    .accessibilityAddTraits(.isHeader)
+                TimelineView(.everyMinute) { context in
+                    if let age = baby.ageLabel(now: context.date) {
+                        Text(age)
+                            .font(AppDesign.Typography.detail)
+                            .foregroundStyle(.secondary)
+                    }
                 }
             }
         }
+        // The inset-grouped section already keeps the row `Spacing.contentInset` from the screen edge.
+        .listRowInsets(EdgeInsets())
         .listRowBackground(Color.clear)
         .listRowSeparator(.hidden)
     }
@@ -126,38 +130,38 @@ struct HealthHomeView: View {
                 ForEach(outcomes) { record in
                     if let visit = record.healthLinkedVisit {
                         NavigationLink(value: HealthRoute.visit(record.id)) {
-                            HealthUpcomingRow(
-                                title: visit.title, detail: "Отметить итог · \(healthHomeVisitDate(visit))",
-                                symbol: "checklist", color: AppDesign.Palette.feedingInk
+                            HealthHomeRow(
+                                title: visit.title, detail: "Записать итог · \(healthHomeVisitDate(visit))",
+                                icon: .visit
                             )
                         }
                     }
                 }
                 if hasVisitConflict {
                     NavigationLink(value: HealthHomeRoute.page(.visits)) {
-                        HealthUpcomingRow(
+                        HealthHomeRow(
                             title: "Проверить конфликты",
                             detail: "Визиты: совпадение времени или разные версии записи",
-                            symbol: "exclamationmark.triangle", color: AppDesign.Palette.error
+                            icon: .conflict
                         )
                     }
                 }
                 if hasFactConflict {
                     NavigationLink(value: HealthHomeRoute.page(.history)) {
-                        HealthUpcomingRow(
+                        HealthHomeRow(
                             title: "Проверить конфликты", detail: "История: конфликтующие записи о выполненном",
-                            symbol: "exclamationmark.triangle", color: AppDesign.Palette.error
+                            icon: .conflict
                         )
                     }
                 }
                 if hasRecordConflict, !hasVisitConflict, !hasFactConflict {
-                    Label("У некоторых записей есть разные версии.", systemImage: "exclamationmark.triangle")
+                    HealthHomeRow(title: "У некоторых записей есть разные версии.", detail: nil, icon: .conflict)
                 }
                 if sync.hasConflict {
-                    NavigationLink(value: HealthHomeRoute.settings) {
-                        HealthUpcomingRow(
+                    Button(action: openSettings) {
+                        HealthHomeRow(
                             title: "Конфликт синхронизации", detail: "Семейная синхронизация",
-                            symbol: "exclamationmark.triangle", color: AppDesign.Palette.error
+                            icon: .conflict
                         )
                     }
                 }
@@ -244,8 +248,7 @@ struct HealthHomeView: View {
             NavigationLink(value: HealthRoute.visit(id)) {
                 let detail = [healthHomeVisitDate(visit), visit.facility?.facility.name]
                     .compactMap(\.self).joined(separator: " · ")
-                HealthUpcomingRow(title: visit.title, detail: detail, symbol: "calendar",
-                                  color: AppDesign.Palette.diaperInk)
+                HealthHomeRow(title: visit.title, detail: detail, icon: .visit)
             }
         case let .plan(item):
             NavigationLink(value: HealthRoute.plan(item.key)) {
@@ -256,23 +259,14 @@ struct HealthHomeView: View {
                 let date = item.recommended?.healthDate
                 let detail = date.map { healthHomeDateRange($0, item.recommendedUntil?.healthDate) }
                     ?? item.age ?? "Дата не указана"
-                HealthUpcomingRow(title: title, detail: detail, symbol: item.kind.healthHomeSymbol,
-                                  color: upcomingColor(item.kind),
-                                  spokenTitle: [name, dose].compactMap(\.self).joined(separator: " · "))
+                HealthHomeRow(title: title, detail: detail, icon: .kind(item.kind),
+                              spokenTitle: [name, dose].compactMap(\.self).joined(separator: " · "))
             }
         case let .stage(age, date, end):
             NavigationLink(value: HealthHomeRoute.page(.stage(age))) {
-                HealthUpcomingRow(title: "Осмотры и обследования в \(age)", detail: healthHomeDateRange(date, end),
-                                  symbol: "stethoscope", color: AppDesign.Palette.diaperInk)
+                HealthHomeRow(title: "Осмотры и обследования в \(age)", detail: healthHomeDateRange(date, end),
+                              icon: .kind(.doctor))
             }
-        }
-    }
-
-    private func upcomingColor(_ kind: HealthKind) -> Color {
-        switch kind {
-        case .vaccine: .mint
-        case .doctor: AppDesign.Palette.diaperInk
-        case .exam: AppDesign.Palette.sleepInk
         }
     }
 
@@ -337,23 +331,6 @@ struct HealthHomeView: View {
             Label(title, systemImage: symbol)
         }
     }
-
-    @ViewBuilder
-    private func destination(_ route: HealthHomeRoute) -> some View {
-        switch route {
-        case let .page(page):
-            HealthHomeListView(store: store, baby: baby, page: page, title: page.title)
-        case .facilities:
-            HealthFacilitiesView(store: store)
-        case .settings:
-            HealthSettingsView(store: appStore)
-        }
-    }
-}
-
-private enum HealthHomeRoute: Hashable {
-    case page(HealthHomePage)
-    case facilities, settings
 }
 
 private enum HealthUpcomingEvent: Identifiable {
@@ -393,16 +370,29 @@ struct HealthDestinationView: View {
     let store: HealthStore
     let baby: Baby
     let route: HealthRoute
+    let ancestors: Set<HealthRoute>
+
+    init(store: HealthStore, baby: Baby, route: HealthRoute, ancestors: Set<HealthRoute> = []) {
+        self.store = store
+        self.baby = baby
+        self.route = route
+        self.ancestors = ancestors
+    }
 
     var body: some View {
-        switch route {
-        case let .visit(id):
-            HealthVisitDetailView(store: store, baby: baby, id: id)
-        case let .fact(id):
-            HealthFactDetailView(store: store, baby: baby, id: id)
-        case let .plan(key):
-            HealthPlanDetailView(store: store, baby: baby, key: key)
+        let path = ancestors.union([route])
+        Group {
+            switch route {
+            case let .visit(id):
+                HealthVisitDetailView(store: store, baby: baby, id: id, path: path)
+            case let .fact(id):
+                HealthFactDetailView(store: store, baby: baby, id: id, path: path)
+            case let .plan(key):
+                HealthPlanDetailView(store: store, baby: baby, key: key, path: path)
+            }
         }
+        // `.automatic` would inherit the root's large title; pushed Health screens stay inline.
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
 
@@ -433,39 +423,5 @@ struct HealthHomeEditorSheet: View {
                 HealthFactEditor(store: store, baby: baby, kind: kind, items: [])
             }
         }
-    }
-}
-
-private struct HealthUpcomingRow: View {
-    let title: String
-    let detail: String?
-    let symbol: String
-    let color: Color
-    var spokenTitle: String?
-
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-
-    var body: some View {
-        HStack(alignment: .top, spacing: AppDesign.Spacing.row) {
-            if !dynamicTypeSize.isAccessibilitySize {
-                Image(systemName: symbol)
-                    .font(.body)
-                    .foregroundStyle(color)
-                    .frame(width: 36, height: 36)
-                    .background(color.opacity(0.15), in: RoundedRectangle(cornerRadius: 10))
-                    .accessibilityHidden(true)
-            }
-            VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
-                Text(title)
-                    .font(AppDesign.Typography.itemTitle)
-                    .accessibilityLabel(Text(spokenTitle ?? title))
-                if let detail {
-                    Text(detail)
-                        .font(AppDesign.Typography.detail)
-                        .foregroundStyle(.secondary)
-                }
-            }
-        }
-        .frame(minHeight: AppDesign.Metrics.minimumTouch, alignment: .leading)
     }
 }

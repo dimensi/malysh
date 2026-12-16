@@ -36,30 +36,34 @@ type healthSnapshot struct {
 
 type healthRepository interface {
 	// A missing row is a zero snapshot. An erased row keeps its version.
-	Load(ctx context.Context, family string) (healthSnapshot, error)
+	Load(ctx context.Context, family string, auth healthAuthorization) (healthSnapshot, error)
 	// Changes returns an ascending page within (after, head], bounded by
 	// 1,900,000 decoded bytes, with at least the first change if present.
-	Changes(ctx context.Context, family string, after int64, head int64) ([]healthSnapshot, error)
-	CAS(ctx context.Context, family string, expected int64, next healthSnapshot) error
+	Changes(ctx context.Context, family string, after int64, head int64, auth healthAuthorization) ([]healthSnapshot, error)
+	CAS(ctx context.Context, family string, expected int64, next healthSnapshot, auth healthAuthorization) error
+	UpdateRoster(ctx context.Context, family, capability string, roster *storedRoster) (version int64, found bool, err error)
 }
+
+type healthAuthorize func(http.ResponseWriter, context.Context, healthRequest, signedRequest) (string, bool, healthAuthorization)
 
 type healthHandler struct {
 	environment string
 	apiToken    string
-	ck          shareVerifier
+	authorize   healthAuthorize
 	open        func(context.Context) (healthRepository, func(), error)
 }
 
 type healthRequest struct {
-	Environment   string   `json:"environment"`
-	Account       string   `json:"account"`
-	Diary         diaryRef `json:"diary"`
-	WebAuthToken  string   `json:"webAuthToken"`
-	Action        string   `json:"action"`
-	Version       *int64   `json:"version"`
-	Capability    string   `json:"capability"`
-	Blob          *string  `json:"blob"`
-	NewCapability *string  `json:"newCapability"`
+	Environment   string         `json:"environment"`
+	Account       string         `json:"account"`
+	Diary         diaryRef       `json:"diary"`
+	WebAuthToken  string         `json:"webAuthToken"`
+	Action        string         `json:"action"`
+	Version       *int64         `json:"version"`
+	Capability    string         `json:"capability"`
+	Blob          *string        `json:"blob"`
+	NewCapability *string        `json:"newCapability"`
+	Roster        *partnerRoster `json:"roster"`
 }
 
 func healthInvocation(ctx context.Context, call invocation, env string) response {
@@ -86,9 +90,9 @@ func healthInvocation(ctx context.Context, call invocation, env string) response
 		return response{Status: http.StatusBadRequest}
 	}
 	token := os.Getenv("CLOUDKIT_" + strings.ToUpper(env) + "_API_TOKEN")
+	ck := cloudKit{client: healthCloudClient, apiTokens: map[string]string{env: token}}
 	handler := healthHandler{
-		environment: env, apiToken: token,
-		ck:   cloudKit{client: healthCloudClient, apiTokens: map[string]string{env: token}},
+		environment: env, apiToken: token, authorize: healthCloudAuthorization(env, ck),
 		open: openHealthRepository,
 	}
 	w := httptest.NewRecorder()
@@ -121,7 +125,11 @@ func (h healthHandler) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	}
 	if h.apiToken == "" {
 		if path == "/v1/health" {
-			writeHealthError(w, http.StatusServiceUnavailable, "share_unavailable")
+			code := "share_unavailable"
+			if h.environment == "sandbox" {
+				code = "identity_unavailable"
+			}
+			writeHealthError(w, http.StatusServiceUnavailable, code)
 		} else {
 			w.WriteHeader(http.StatusServiceUnavailable)
 		}
@@ -141,7 +149,7 @@ func (h healthHandler) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		}
 		defer closeRepo()
 		// Family keys are nonempty CloudKit digests; this probes the health table without reading a family's data.
-		if _, err := repo.Load(ctx, ""); err != nil {
+		if _, err := repo.Load(ctx, "", healthAuthorization{}); err != nil {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
 		}
@@ -190,28 +198,23 @@ func (h healthHandler) sync(w http.ResponseWriter, req *http.Request) {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
+	case "roster", "revoke":
+		if h.environment != "sandbox" || *input.Version != 0 || input.Blob != nil || input.NewCapability != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
 	default:
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
 
 	ctx := req.Context()
-	access, err := h.ck.verify(ctx, signed)
-	if err != nil {
-		if errors.Is(err, errForbidden) {
-			writeHealthError(w, http.StatusForbidden, "share_denied")
-		} else {
-			writeHealthError(w, http.StatusServiceUnavailable, "share_unavailable")
-		}
+	family, owner, auth := h.authorize(w, ctx, input, signed)
+	if family == "" {
 		return
 	}
-	if access.Family == "" || access.Current != digest(input.Environment, input.Account) || !access.Accepted[access.Current] {
-		writeHealthError(w, http.StatusForbidden, "membership")
-		return
-	}
-	owner := *input.Diary.IsOwner && access.Current == digest(input.Environment, input.Diary.OwnerRecordName)
-	if (!owner && (input.Action == "erase" || input.Action == "compact" || input.NewCapability != nil)) ||
-		(input.Action == "push" && !owner && !access.CanWrite) {
+	if !owner && (input.Action == "erase" || input.Action == "compact" || input.NewCapability != nil ||
+		input.Action == "roster" || input.Action == "revoke") {
 		writeHealthError(w, http.StatusForbidden, "permission")
 		return
 	}
@@ -221,11 +224,22 @@ func (h healthHandler) sync(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	defer closeRepo()
-	// CloudKit authenticates the share, not the caller-supplied Diary.ID.
-	// Keying by that UUID would let a share owner create unbounded histories.
-	current, err := repo.Load(ctx, access.Family)
+	if input.Action == "roster" || input.Action == "revoke" {
+		version, found, err := repo.UpdateRoster(ctx, family, input.Capability, auth.roster)
+		if err != nil {
+			writeHealthRepositoryError(w, err)
+			return
+		}
+		status := http.StatusOK
+		if !found {
+			status = http.StatusNotFound
+		}
+		writeHealthJSON(w, status, healthResult{Version: version})
+		return
+	}
+	current, err := repo.Load(ctx, family, auth)
 	if err != nil {
-		writeHealthError(w, http.StatusServiceUnavailable, "storage")
+		writeHealthRepositoryError(w, err)
 		return
 	}
 
@@ -259,7 +273,7 @@ func (h healthHandler) sync(w http.ResponseWriter, req *http.Request) {
 				return
 			}
 		}
-	} else if subtle.ConstantTimeCompare([]byte(input.Capability), []byte(current.Capability)) != 1 {
+	} else if !matchesHealthCapability(input.Capability, current.Capability) {
 		writeHealthError(w, http.StatusForbidden, "code")
 		return
 	}
@@ -269,17 +283,13 @@ func (h healthHandler) sync(w http.ResponseWriter, req *http.Request) {
 			return
 		}
 		result := healthPullResult{Version: current.Version, Changes: []healthChange{}}
-		if version < current.Version {
-			changes, err := repo.Changes(ctx, access.Family, version, current.Version)
-			if errors.Is(err, errHealthConflict) {
-				w.WriteHeader(http.StatusConflict)
-				return
-			}
+		if version < current.Version || auth.usesRoster() {
+			changes, err := repo.Changes(ctx, family, version, current.Version, auth)
 			if err != nil {
-				writeHealthError(w, http.StatusServiceUnavailable, "storage")
+				writeHealthRepositoryError(w, err)
 				return
 			}
-			if len(changes) == 0 {
+			if version < current.Version && len(changes) == 0 {
 				// A concurrent reset or erase may have cleared the observed history.
 				w.WriteHeader(http.StatusConflict)
 				return
@@ -289,7 +299,7 @@ func (h healthHandler) sync(w http.ResponseWriter, req *http.Request) {
 					Version: change.Version, Blob: change.Blob, Reset: change.Reset,
 				})
 			}
-			result.More = changes[len(changes)-1].Version < current.Version
+			result.More = len(changes) > 0 && changes[len(changes)-1].Version < current.Version
 		}
 		writeHealthJSON(w, http.StatusOK, result)
 		return
@@ -307,14 +317,15 @@ func (h healthHandler) sync(w http.ResponseWriter, req *http.Request) {
 			next.Capability = *input.NewCapability
 		}
 	}
-	switch err := repo.CAS(ctx, access.Family, version, next); {
-	case errors.Is(err, errHealthConflict):
-		w.WriteHeader(http.StatusConflict)
-	case err != nil:
-		writeHealthError(w, http.StatusServiceUnavailable, "storage")
-	default:
-		writeHealthJSON(w, http.StatusOK, healthResult{Version: next.Version})
+	if err := repo.CAS(ctx, family, version, next, auth); err != nil {
+		writeHealthRepositoryError(w, err)
+		return
 	}
+	writeHealthJSON(w, http.StatusOK, healthResult{Version: next.Version})
+}
+
+func matchesHealthCapability(candidate, current string) bool {
+	return subtle.ConstantTimeCompare([]byte(candidate), []byte(current)) == 1
 }
 
 type healthResult struct {

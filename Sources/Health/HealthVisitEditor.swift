@@ -94,6 +94,8 @@ struct HealthVisitEditor: View {
             } footer: {
                 if durationMinutes == nil {
                     Text("Конец должен быть позже начала. Максимальная длительность — 24 часа.")
+                } else if record == nil, !rescheduling, !items.isEmpty {
+                    Text("Сначала запишитесь в клинике, затем укажите здесь дату и время приёма.")
                 }
             }
 

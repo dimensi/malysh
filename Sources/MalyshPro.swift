@@ -15,6 +15,10 @@ final class MalyshPro {
             self == .free || self == .purchased
         }
 
+        var allowsHealth: Bool {
+            self == .free || self == .purchased
+        }
+
         static func resolve(hasEntitlement: Bool, hasRevocation: Bool) -> Self {
             if hasEntitlement {
                 return .purchased

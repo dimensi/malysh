@@ -25,8 +25,8 @@ enum HealthReminderNotification {
     }
 
     static func request(id: String, components: DateComponents, babyID: UUID, visitID: UUID?) -> UNNotificationRequest {
-        let path = visitID.map { "/visits/\($0.uuidString)" } ?? "/"
-        let route = "\(AppConfiguration.widgetURLScheme)://health\(path)?baby=\(babyID.uuidString)"
+        let route = visitID.map { HealthLink.visitURL(babyID: babyID, visitID: $0).absoluteString }
+            ?? "\(AppConfiguration.widgetURLScheme)://health/?baby=\(babyID.uuidString)"
 
         let content = UNMutableNotificationContent()
         content.title = "Напоминание"

@@ -133,7 +133,7 @@ struct HealthFactEditor: View {
             operation?.cancel()
             draftPresented.wrappedValue = false
         }
-        .alert("Не удалось сохранить факт", isPresented: .healthError($error)) {
+        .alert("Не удалось сохранить запись", isPresented: .healthError($error)) {
             Button("OK", role: .cancel) {}
         } message: {
             Text(error ?? "")
@@ -145,7 +145,7 @@ struct HealthFactEditor: View {
             return record == nil ? "Новая прививка" : "Изменить прививку"
         }
 
-        return record == nil ? "Добавить факт" : "Изменить факт"
+        return record == nil ? "Добавить запись" : "Изменить запись"
     }
 
     private var resolvedTitle: String? {
@@ -250,7 +250,7 @@ struct HealthFactEditor: View {
                         "Справочные пункты не закрываются. Дополнительную дозу можно сохранить без привязки к плану."
                     )
                 } else {
-                    Text("Факт закрывает только выбранные пункты.")
+                    Text("Только выбранные пункты будут отмечены как выполненные.")
                 }
             }
         }

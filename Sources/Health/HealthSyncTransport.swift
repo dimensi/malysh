@@ -59,16 +59,33 @@ struct HealthSyncReply: Sendable {
     }
 }
 
-enum HealthSyncError: Error {
+enum HealthSyncError: Error, Equatable {
     case denied, stale, unavailable, damaged, tooLarge
     case shareDenied, shareUnavailable, membership, permission, code, storage
+    case shareCheckDenied(HealthShareCheck)
+    case rosterExpired, identityDenied, identityUnavailable, revoked, shareMissing
     case configuration, webAuthentication, network
+}
+
+enum HealthShareCheck: String, CaseIterable, Sendable {
+    case cloudAccess = "cloud_access"
+    case cloudMissing = "cloud_missing"
+    case cloudRequest = "cloud_request"
+    case cloudHTTP = "cloud_http"
+    case cloudRecord = "cloud_record"
+    case shareShape = "share_shape"
+    case shareOwner = "share_owner"
+    case shareActor = "share_actor"
+    case shareZone = "share_zone"
+    case shareRoster = "share_roster"
 }
 
 struct HealthSyncTransport: Sendable {
     let context: HealthSyncContext
     private let session: URLSession
     private let webAuthToken: @Sendable () async throws -> String
+    private let freshMembership: @Sendable () async throws -> HealthSyncMembership
+    private let verifyAccount: @Sendable () async throws -> Void
     private static let apiTokens = HealthSyncAPITokens()
 
     private static let productionSession: URLSession = {
@@ -81,6 +98,8 @@ struct HealthSyncTransport: Sendable {
     init(context: HealthSyncContext) {
         self.context = context
         session = Self.productionSession
+        freshMembership = { try await HealthSyncMembership.fetch(context) }
+        verifyAccount = { _ = try await HealthSyncMembership.verifyAccount(context) }
         webAuthToken = {
             let transport = PartnerPushTransport(configuration: context.configuration, container: context.container)
             let apiToken: String
@@ -106,13 +125,25 @@ struct HealthSyncTransport: Sendable {
         init(
             context: HealthSyncContext,
             session: URLSession,
+            freshMembership: @escaping @Sendable () async throws -> HealthSyncMembership,
+            verifyAccount: @escaping @Sendable () async throws -> Void = { throw HealthSyncError.identityDenied },
             webAuthToken: @escaping @Sendable () async throws -> String
         ) {
             self.context = context
             self.session = session
+            self.freshMembership = freshMembership
+            self.verifyAccount = verifyAccount
             self.webAuthToken = webAuthToken
         }
     #endif
+
+    func updateAccess(key: Data, revoke: Bool) async throws {
+        guard context.configuration.environment == "sandbox", context.membership.diary.isOwner
+        else { throw HealthSyncError.permission }
+        let capability = try HealthSyncCrypto.capability(for: key)
+        _ = try await post(revoke ? "revoke" : "roster", version: 0, capability: capability,
+                           newCapability: nil, blob: nil, headOnly: true)
+    }
 
     func exchange(
         action: String, version: Int64, key: Data, records: [HealthRecord]? = nil, newKey: Data? = nil,
@@ -213,6 +244,21 @@ struct HealthSyncTransport: Sendable {
         headOnly: Bool = false
     ) async throws -> (Response, Bool) {
         try Task.checkCancellation()
+        let access: HealthSyncMembership?
+        if action == "revoke" {
+            try await verifyAccount()
+            access = nil
+        } else {
+            access = context.configuration.environment == "sandbox" ? try await freshMembership() : nil
+        }
+        try Task.checkCancellation()
+        if let access, !access.canWrite, action != "pull" {
+            throw HealthSyncError.permission
+        }
+        let roster = context.membership.diary.isOwner ? access?.roster : nil
+        if action == "roster", roster == nil {
+            throw HealthSyncError.shareDenied
+        }
         var request = URLRequest(url: context.configuration.url(for: "/v1/health"))
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -227,7 +273,7 @@ struct HealthSyncTransport: Sendable {
             request.httpBody = try encoder.encode(Request(
                 environment: context.configuration.environment, account: context.membership.account,
                 diary: context.membership.diary, webAuthToken: token, action: action, version: version,
-                capability: capability, newCapability: newCapability, blob: blob
+                capability: capability, newCapability: newCapability, blob: blob, roster: roster
             ))
             (data, response) = try await session.data(for: request)
         } catch let error as URLError {
@@ -248,16 +294,15 @@ struct HealthSyncTransport: Sendable {
             await Self.apiTokens.remove(for: context.configuration)
             try Task.checkCancellation()
         }
-        return try decodeReply(data, status: status, reason: http?.value(forHTTPHeaderField: "X-Health-Error"),
-                               headOnly: headOnly)
+        return try decodeReply(data, http: http, headOnly: headOnly)
     }
 
-    private func decodeReply(_ data: Data, status: Int?, reason: String?, headOnly: Bool) throws -> (Response, Bool) {
+    private func decodeReply(_ data: Data, http: HTTPURLResponse?, headOnly: Bool) throws -> (Response, Bool) {
         let missing: Bool
-        switch status {
+        switch http?.statusCode {
         case 200: missing = false
         case 404: missing = true
-        case 401, 403, 503: throw Self.rejection(status: status, reason: reason)
+        case 401, 403, 503: throw rejection(http)
         case 409: throw HealthSyncError.stale
         default: throw HealthSyncError.unavailable
         }
@@ -272,16 +317,33 @@ struct HealthSyncTransport: Sendable {
         return (reply, missing)
     }
 
-    private static func rejection(status: Int?, reason: String?) -> HealthSyncError {
-        switch (status, reason) {
-        case (403, "share_denied"): .shareDenied
-        case (503, "share_unavailable"): .shareUnavailable
-        case (403, "membership"): .membership
-        case (403, "permission"): .permission
-        case (403, "code"): .code
-        case (503, "storage"): .storage
-        case (401, _), (403, _): .denied
-        default: .unavailable
+    private func rejection(_ http: HTTPURLResponse?) -> HealthSyncError {
+        if context.configuration.environment == "sandbox", let error = sandboxRejection(http) {
+            return error
+        }
+        switch (http?.statusCode, http?.value(forHTTPHeaderField: "X-Health-Error")) {
+        case (403, "share_denied"): return .shareDenied
+        case (503, "share_unavailable"): return .shareUnavailable
+        case (403, "membership"): return .membership
+        case (403, "permission"): return .permission
+        case (403, "code"): return .code
+        case (503, "storage"): return .storage
+        case (401, _), (403, _): return .denied
+        default: return .unavailable
+        }
+    }
+
+    private func sandboxRejection(_ http: HTTPURLResponse?) -> HealthSyncError? {
+        switch (http?.statusCode, http?.value(forHTTPHeaderField: "X-Health-Error")) {
+        case (403, "roster_expired"): return .rosterExpired
+        case (403, "identity_denied"): return .identityDenied
+        case (503, "identity_unavailable"): return .identityUnavailable
+        case (403, "revoked"): return .revoked
+        case (403, "share_denied"):
+            let value = http?.value(forHTTPHeaderField: "X-Health-Check")
+            let check = value.flatMap(HealthShareCheck.init(rawValue:))
+            return check.map(HealthSyncError.shareCheckDenied)
+        default: return nil
         }
     }
 
@@ -318,6 +380,7 @@ struct HealthSyncTransport: Sendable {
         let capability: String
         let newCapability: String?
         let blob: Data?
+        let roster: PartnerPushRoster?
     }
 
     private struct Response: Decodable {

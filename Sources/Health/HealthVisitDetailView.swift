@@ -4,6 +4,7 @@ struct HealthVisitDetailView: View {
     let store: HealthStore
     let baby: Baby
     let id: UUID
+    let path: Set<HealthRoute>
     @Environment(\.healthDraftPresented) private var draftPresented
     @Environment(\.healthVisitMeasurement) private var visitMeasurement
     @State private var epoch: UUID
@@ -23,10 +24,11 @@ struct HealthVisitDetailView: View {
         }
     }
 
-    init(store: HealthStore, baby: Baby, id: UUID) {
+    init(store: HealthStore, baby: Baby, id: UUID, path: Set<HealthRoute>) {
         self.store = store
         self.baby = baby
         self.id = id
+        self.path = path
         _epoch = State(initialValue: store.epoch)
     }
 
@@ -56,24 +58,25 @@ struct HealthVisitDetailView: View {
                             .font(.headline)
                     }
                 }
+                if !facts.isEmpty {
+                    Section("Что сделали") {
+                        ForEach(facts) { record in
+                            if case let .fact(fact) = record.body {
+                                HealthDetailLink(store: store, baby: baby, route: .fact(record.id), path: path) {
+                                    LabeledContent(fact.title, value: fact.kind.healthResultLabel)
+                                }
+                            }
+                        }
+                    }
+                }
                 summary(visit)
                 calendar(record, visit: visit)
                 if !visit.items.isEmpty {
                     Section("Пункты плана") {
                         ForEach(visit.items) { item in
-                            NavigationLink(value: HealthRoute.plan(item.key)) {
+                            HealthDetailLink(store: store, baby: baby, route: .plan(item.key), path: path) {
                                 Text(item.title)
-                            }
-                        }
-                    }
-                }
-                if !facts.isEmpty {
-                    Section("Записанные результаты") {
-                        ForEach(facts) { record in
-                            if case let .fact(fact) = record.body {
-                                NavigationLink(value: HealthRoute.fact(record.id)) {
-                                    Text(fact.title)
-                                }
+                                    .accessibilityIdentifier("health.visit.plan.\(item.key)")
                             }
                         }
                     }
@@ -90,8 +93,8 @@ struct HealthVisitDetailView: View {
             .disabled(operation != nil)
             .sheet(item: $calendarSheet, onDismiss: { calendarDismissals += 1 }) { sheet in
                 switch sheet {
-                case let .copy(visit, completion):
-                    HealthCalendarCopyEditor(visit: visit, completion: completion)
+                case let .copy(visit, url, completion):
+                    HealthCalendarCopyEditor(visit: visit, url: url, completion: completion)
                 case let .picker(visit, link):
                     HealthCalendarEventPicker(visit: visit, link: link)
                 }
@@ -131,7 +134,7 @@ struct HealthVisitDetailView: View {
             }
             .healthCalendarCard(color: .accentColor)
             LabeledContent("Статус") {
-                Text(status(visit)).foregroundStyle(.primary)
+                Text(visit.healthHomeStatus(at: Date())).foregroundStyle(.primary)
             }
             LabeledContent("Часовой пояс", value: zoneLabel(zone, at: visit.start))
             LabeledContent("Длительность", value: "\(visit.durationMinutes) мин")
@@ -269,22 +272,6 @@ struct HealthVisitDetailView: View {
 
     private func awaitsOutcome(_ visit: MedicalVisit) -> Bool {
         visit.status == .awaiting || (visit.status.hasScheduledTime && visit.end <= Date())
-    }
-
-    private func status(_ visit: MedicalVisit) -> String {
-        if awaitsOutcome(visit) {
-            return "Ожидает подтверждения"
-        }
-
-        return switch visit.status {
-        case .planned: "Запланирован"
-        case .awaiting: "Ожидает подтверждения"
-        case .completed: "Завершён"
-        case .partial: "Выполнен частично"
-        case .cancelled: "Отменён"
-        case .rescheduled: "Перенесён"
-        case .needsPlanning: "Нужна запись"
-        }
     }
 
     private func change(_ record: HealthRecord, visit: MedicalVisit, update: (inout MedicalVisit) -> Void) {

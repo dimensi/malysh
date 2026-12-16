@@ -50,7 +50,7 @@ struct HealthPlanChoices: View {
                 stageGroup(stage, excluding: selectedKeys, open: stage.id == nearest?.id)
             }
             if !manual.isEmpty {
-                DisclosureGroup("Ручные назначения", isExpanded: expanded("manual", default: true)) {
+                DisclosureGroup("Назначения врача", isExpanded: expanded("manual", default: true)) {
                     rows(manual, showDates: true)
                 }
             }

@@ -27,6 +27,13 @@ final class AppStore {
     let persistence: Persistence
     let health: HealthStore
     let healthSync = HealthSyncController()
+    @ObservationIgnored private lazy var healthAccessUpdates: HealthAccessUpdates? = {
+        guard storesPreferences, let configuration = Self.healthSyncConfiguration,
+              configuration.environment == "sandbox" else { return nil }
+        return HealthAccessUpdates(configuration: configuration)
+    }()
+
+    private(set) var healthProAccess: MalyshPro.Access = .free
     private var healthSyncAccount: String?
     private(set) var healthSyncRevision = UUID()
     @ObservationIgnored private var healthSyncMembership: PartnerPushMembership?
@@ -205,7 +212,15 @@ final class AppStore {
     private var cloudAccountAvailable = false
     @ObservationIgnored private var didRecoverAuthors = false
     @ObservationIgnored private var authorBackfillAccountToken: UUID?
-    var pendingShare: CKShare?
+    var pendingShare: CKShare? {
+        didSet {
+            if pendingShare == nil {
+                pendingHealthShareContext = nil
+            }
+        }
+    }
+
+    private(set) var pendingHealthShareContext: HealthSyncContext?
     #if DEBUG
         var testingFamily: FamilySnapshot?
     #endif
@@ -448,11 +463,9 @@ final class AppStore {
         health = HealthStore(inMemory: injectedPersistence != nil, testing: testing)
         let observationKey = testing ? "debug.careObservationPreferences" : "careObservationPreferences"
         let observationDefaults = careObservationDefaults ?? (injectedPersistence == nil ? .standard : nil)
-        if testing, arguments.contains("--reset-data") {
-            observationDefaults?.removeObject(forKey: observationKey)
-            UserDefaults.standard.set(false, forKey: "health.separateTab")
-            UserDefaults.standard.set(true, forKey: "health.showToday")
-        }
+        Self.resetCareObservationTestingPreferences(
+            observationDefaults, key: observationKey, reset: testing && arguments.contains("--reset-data")
+        )
         self.careObservationDefaults = observationDefaults
         careObservationPreferenceKey = observationKey
         if let data = observationDefaults?.data(forKey: observationKey) {
@@ -537,6 +550,14 @@ final class AppStore {
         observeCalendarChanges()
         observeFeedingIntervalChanges()
         partnerEventNotifier.registrationChanged = { [weak self] in self?.publishPartnerPushRegistration() }
+    }
+
+    private static func resetCareObservationTestingPreferences(_ defaults: UserDefaults?, key: String, reset: Bool) {
+        guard reset else { return }
+        defaults?.removeObject(forKey: key)
+        UserDefaults.standard.set(false, forKey: "health.separateTab")
+        UserDefaults.standard.set(true, forKey: "health.showToday")
+        UserDefaults.standard.removeObject(forKey: healthOnboardingCompletedKey)
     }
 
     private func configureFamilyRosterCache(testDirectory: URL?) {
@@ -1273,16 +1294,7 @@ final class AppStore {
     private func removeRecord(_ key: DiaryRecord.Key, replacing: Bool, bulk: Bool) -> Bool {
         switch key.entity {
         case "BabyRecord":
-            guard babies.contains(where: { $0.id == key.id }) else { return false }
-            if !replacing, replacingDiaryID != key.id {
-                queueHealthDeletion(key.id, shared: sharedDiaryIDs.contains(key.id))
-            }
-            babies.removeAll { $0.id == key.id }
-            sharedDiaryIDs.remove(key.id)
-            if !replacing {
-                invalidateAutoExport(for: key.id)
-            }
-            return true
+            return removeBabyRecord(key.id, replacing: replacing)
         case "MeasurementRecord": return measurementsByID.removeValue(forKey: key.id) != nil
         case "PhotoRecord":
             guard photosByID.removeValue(forKey: key.id) != nil else { return false }
@@ -1309,6 +1321,19 @@ final class AppStore {
             return true
         default: return false
         }
+    }
+
+    private func removeBabyRecord(_ id: UUID, replacing: Bool) -> Bool {
+        guard babies.contains(where: { $0.id == id }) else { return false }
+        if !replacing, replacingDiaryID != id {
+            queueHealthDeletion(id, shared: sharedDiaryIDs.contains(id))
+        }
+        babies.removeAll { $0.id == id }
+        sharedDiaryIDs.remove(id)
+        if !replacing {
+            invalidateAutoExport(for: id)
+        }
+        return true
     }
 
     private func upsertRecord(_ record: DiaryRecord, bulk: Bool) -> Bool {
@@ -1740,6 +1765,7 @@ final class AppStore {
     }
 
     func handleCloudAccountChange() {
+        healthAccessUpdates?.setAccount(nil)
         healthSyncAccount = nil
         healthAccountBlocked = persistence.cloudEnabled
         verifiedHealthAccount = nil
@@ -1825,26 +1851,26 @@ final class AppStore {
         }
     }
 
+    enum DiaryReplacementFailure: LocalizedError {
+        case containsHealthRecords
+
+        var errorDescription: String? {
+            "В этом дневнике есть записи „Здоровья“. Импортируйте архив как новый дневник, чтобы сохранить их."
+        }
+    }
+
     func importDiary(_ snapshot: DiarySnapshot, replacing target: UUID? = nil) async throws {
         guard canChangeCloudMode, persistence.isLoaded else { throw ActivityActionFailure.unavailable }
         if let target, target != selectedID || !canReplaceSelectedDiary {
             throw Persistence.Failure.diaryChanged
         }
         let targetObjectID = try target.map { try persistence.replaceableDiaryObjectID($0) }
-        // The old diary can disappear from the projection before the writer resumes.
-        // Its Health cleanup must use the account scope captured before the replacement.
-        let healthScopes = target.map { _ in healthPurgeScopes(shared: false) }
         importingDiary = true
         replacingDiaryID = target
-        defer {
-            replacingDiaryID = nil
-            importingDiary = false
-            let shouldSwitchCloud = cloudSwitchDeferredByImport && cloudRequested != persistence.cloudEnabled
-            cloudSwitchDeferredByImport = false
-            if shouldSwitchCloud {
-                scheduleCloudSwitch()
-            }
+        if target != nil {
+            bindHealth()
         }
+        defer { finishDiaryImport() }
 
         let generation = persistence.generation
         let accessRevision = autoExportAccessRevision
@@ -1856,6 +1882,7 @@ final class AppStore {
         }
         let imported: (Baby, [BabyPhoto]) = if let target {
             try await photoGallery.withExclusiveAccess {
+                try await requireEmptyHealthForReplacement(target)
                 guard selectedID == target, generation == persistence.generation,
                       accessRevision == autoExportAccessRevision,
                       accountToken == persistence.authorBackfillAccountToken,
@@ -1889,10 +1916,31 @@ final class AppStore {
         if alreadyProjected {
             select(baby.id)
         }
-        if let target, let healthScopes {
-            pendingHealthRevocations.insert(HealthDeletion(babyID: target, scopes: healthScopes))
-            scheduleHealthRevocationCleanup()
+        if let target {
             await cleanUpAutoExportProfiles(for: [target])
+        }
+    }
+
+    private func requireEmptyHealthForReplacement(_ target: UUID) async throws {
+        // With the old epoch invalidated, the serialized read sees any write
+        // that passed its final access check before the replacement began.
+        guard try await health.occupiedDiaries([target]).isEmpty else {
+            throw DiaryReplacementFailure.containsHealthRecords
+        }
+    }
+
+    private func finishDiaryImport() {
+        let wasReplacing = replacingDiaryID != nil
+        replacingDiaryID = nil
+        importingDiary = false
+        if wasReplacing {
+            bindHealth()
+        }
+
+        let shouldSwitchCloud = cloudSwitchDeferredByImport && cloudRequested != persistence.cloudEnabled
+        cloudSwitchDeferredByImport = false
+        if shouldSwitchCloud {
+            scheduleCloudSwitch()
         }
     }
 
@@ -1966,6 +2014,7 @@ final class AppStore {
                 : error.localizedDescription
         }
         if persistence.generation != previousGeneration || !persistence.isLoaded {
+            healthAccessUpdates?.setAccount(nil)
             healthSyncAccount = nil
             if !persistence.cloudEnabled {
                 healthAccountBlocked = false
@@ -2170,10 +2219,18 @@ final class AppStore {
         }
     #endif
 
+    func setHealthProAccess(_ access: MalyshPro.Access) {
+        guard healthProAccess != access else { return }
+        healthProAccess = access
+        bindHealth()
+    }
+
     private func bindHealth() {
         defer { updateHealthSyncBinding() }
-        guard ready, persistence.isLoaded, !cloudSwitchInProgress, !diaryRemovalInProgress,
-              !healthAccountBlocked, let selectedID, !revokedDiaryIDs.contains(selectedID),
+        guard healthProAccess.allowsHealth,
+              ready, persistence.isLoaded, !cloudSwitchInProgress, !diaryRemovalInProgress,
+              !healthAccountBlocked, let selectedID, selectedID != replacingDiaryID,
+              !revokedDiaryIDs.contains(selectedID),
               !pendingHealthRevocations.contains(where: { $0.babyID == selectedID }),
               visibleBabies.contains(where: { $0.id == selectedID })
         else {
@@ -2262,8 +2319,8 @@ final class AppStore {
             guard healthSync.available else {
                 return """
                 Не удалось подтвердить доступ к общему дневнику. Если вы владелец и ещё не открывали общий доступ, \
-                выберите «Настройки» → «Семья» → «Пригласить второго родителя». Для включения синхронизации \
-                не нужно ждать принятия приглашения. Если доступ уже открыт, проверьте его в разделе «Семья». \
+                выберите «Настройки» → «Семья и доступ» → «Пригласить второго родителя». Для включения синхронизации \
+                не нужно ждать принятия приглашения. Если доступ уже открыт, проверьте его в разделе «Семья и доступ». \
                 Если вас пригласили, примите приглашение и выберите общий дневник.
                 """
             }
@@ -2277,12 +2334,39 @@ final class AppStore {
         }
     }
 
+    func setHealthAccessUpdatesActive(_ active: Bool) {
+        healthAccessUpdates?.setActive(active)
+    }
+
+    private func healthAccessContext(_ membership: PartnerPushMembership) -> HealthSyncContext? {
+        guard storesPreferences, persistence.cloudEnabled, let configuration = Self.healthSyncConfiguration,
+              configuration.environment == "sandbox", membership.diary.isOwner,
+              membership.diary.ownerRecordName == membership.account
+        else { return nil }
+        return HealthSyncContext(
+            membership: membership, configuration: configuration,
+            container: CKContainer(identifier: AppConfiguration.cloudKitContainer)
+        )
+    }
+
+    func enqueueHealthAccessUpdate(_ context: HealthSyncContext?, revoke: Bool) {
+        guard let context else { return }
+        healthAccessUpdates?.enqueue([context], revoke: revoke)
+    }
+
+    private func healthAccessContexts(for ids: Set<UUID>) -> [HealthSyncContext] {
+        guard healthAccessUpdates != nil else { return [] }
+        return persistence.cloudShareMemberships(ids, includeOwnerRoster: false).values.compactMap {
+            healthAccessContext($0)
+        }
+    }
+
     private func updateHealthSyncBinding(resolveMembership: (UUID) -> PartnerPushMembership?) {
-        guard storesPreferences, let configuration = Self.healthSyncConfiguration,
+        guard healthProAccess.allowsHealth, storesPreferences, let configuration = Self.healthSyncConfiguration,
               persistence.cloudEnabled, cloudAccountAvailable,
               ready, persistence.isLoaded, !cloudSwitchInProgress, !diaryRemovalInProgress,
               let account = confirmedHealthAccount, account == healthSyncAccount,
-              let selectedID, !revokedDiaryIDs.contains(selectedID),
+              let selectedID, selectedID != replacingDiaryID, !revokedDiaryIDs.contains(selectedID),
               !pendingHealthRevocations.contains(where: { $0.babyID == selectedID }),
               visibleBabies.contains(where: { $0.id == selectedID }),
               health.isReady, health.babyID == selectedID,
@@ -2523,21 +2607,10 @@ final class AppStore {
                 scheduleCloudSwitch()
             }
         }
-        if storesPreferences {
-            let accountToken = persistence.authorBackfillAccountToken
-            let service = DiaryAutoExportRuntime.shared.service
-            switch removal {
-            case let .one(id, _):
-                service.invalidateDeliveryStart(for: id)
-                await service.invalidateInFlight(for: id)
-            case .all:
-                service.invalidateDeliveryStart()
-                await service.invalidateInFlight()
-            }
-            guard accountToken == persistence.authorBackfillAccountToken else { throw Persistence.Failure.diaryChanged }
-        }
+        try await stopAutoExportForRemoval(removal)
         switch removal {
         case let .one(id, invited):
+            let accountToken = persistence.authorBackfillAccountToken
             let scopes = healthPurgeScopes(shared: invited)
             // The owned diary's roster must be revoked before its share and
             // zone are purged; the worker queues the revocation durably, so
@@ -2549,7 +2622,10 @@ final class AppStore {
                     await client.revokePartnerRoster(diaryID: id.uuidString.lowercased())
                 }
             }
+            let healthRevocations = !invited && accountToken == persistence.authorBackfillAccountToken
+                ? healthAccessContexts(for: [id]) : []
             try await persistence.removeDiary(id: id, invited: invited)
+            healthAccessUpdates?.enqueue(healthRevocations, revoke: true)
             let cleanup = await cleanupHealth([id], scopes: scopes)
             await cleanUpAutoExportProfiles(for: [id])
             diaryRemovalInProgress = false
@@ -2565,8 +2641,11 @@ final class AppStore {
                 await client.revokeAllPartnerRosters()
             }
             guard account == confirmedHealthAccount else { throw Persistence.Failure.diaryChanged }
-            let unboundLocalDiaries = try privateHealthDiaryIDsForCloudReset()
+            let privateDiaryIDs = try privateHealthDiaryIDsForCloudReset()
+            let unboundLocalDiaries = account == nil ? [] : privateDiaryIDs
+            let healthRevocations = healthAccessContexts(for: privateDiaryIDs)
             try await resetDiariesWithAutoExportCleanup()
+            healthAccessUpdates?.enqueue(healthRevocations, revoke: true)
             let cleanup = await cleanupHealth(nil, scopes: scopes, unboundLocalDiaries: unboundLocalDiaries)
             await cleanUpAutoExportProfiles()
             familyRosterCache?.replace(with: nil)
@@ -2579,8 +2658,23 @@ final class AppStore {
         }
     }
 
+    private func stopAutoExportForRemoval(_ removal: DiaryRemoval) async throws {
+        guard storesPreferences else { return }
+        let accountToken = persistence.authorBackfillAccountToken
+        let service = DiaryAutoExportRuntime.shared.service
+        switch removal {
+        case let .one(id, _):
+            service.invalidateDeliveryStart(for: id)
+            await service.invalidateInFlight(for: id)
+        case .all:
+            service.invalidateDeliveryStart()
+            await service.invalidateInFlight()
+        }
+        guard accountToken == persistence.authorBackfillAccountToken else { throw Persistence.Failure.diaryChanged }
+    }
+
     private func privateHealthDiaryIDsForCloudReset() throws -> Set<UUID> {
-        guard persistence.cloudEnabled, confirmedHealthAccount != nil,
+        guard persistence.cloudEnabled, confirmedHealthAccount != nil || healthAccessUpdates != nil,
               let privateStore = persistence.privateStore else { return [] }
         let request = NSFetchRequest<NSDictionary>(entityName: "BabyRecord")
         request.affectedStores = [privateStore]
@@ -3166,6 +3260,7 @@ final class AppStore {
             cloudAccountAvailable = status == .available
             cloudAccountFailure = cloudAccountAvailable ? nil : "Войдите в iCloud в настройках iPhone."
             if status == .noAccount || status == .restricted {
+                healthAccessUpdates?.setAccount(nil)
                 healthAccountBlocked = true
                 verifiedHealthAccount = nil
                 bindHealth()
@@ -3193,6 +3288,7 @@ final class AppStore {
         healthSyncAccount = account
         healthAccountBlocked = false
         verifiedHealthAccount = account
+        healthAccessUpdates?.setAccount(persistence.cloudEnabled ? account : nil)
         rememberHealthAccount()
         let discardedRoster = familyRosterCache?.discardForAccountChange(to: account) == true
         if discardedRoster || (previous != nil && previous != account) {
@@ -3382,6 +3478,9 @@ final class AppStore {
         do {
             let (share, isOwner) = try await persistence.shareWithStoreScope(babyID: baby.id)
             guard canPresentShare() else { return }
+            pendingHealthShareContext = persistence.cloudShareMembership(
+                babyID: baby.id, share: share, isOwner: isOwner, includeOwnerRoster: false
+            ).flatMap { healthAccessContext($0) }
             pendingShare = share
             updateHealthSyncBinding { id in
                 persistence.cloudShareMembership(

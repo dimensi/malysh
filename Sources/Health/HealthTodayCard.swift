@@ -2,80 +2,246 @@ import SwiftUI
 import UIKit
 
 struct HealthTodayContextCard: View {
-    let attention: HealthProjection.Attention
+    let projection: HealthProjection
     let openVisit: (UUID) -> Void
+    let openStage: (String) -> Void
     let openEditor: (HealthTodayEditor) -> Void
 
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
     var body: some View {
-        VStack(alignment: .leading, spacing: AppDesign.Spacing.group) {
-            Label("Здоровье", systemImage: "heart.text.square")
-                .font(AppDesign.Typography.itemTitle)
-
-            switch attention {
-            case let .postVisit(record):
-                if case let .visit(visit) = record.body {
-                    Text("Сходили на визит?")
-                        .font(AppDesign.Typography.itemTitle)
-                    visitSummary(visit)
-                    actionButton("Перенести") { openEditor(.reschedule(record)) }
-                    actionButton("Да, сходили") { openEditor(.outcome(record, visit)) }
+        switch projection.today {
+        case let .booking(item):
+            bookingCard(item)
+        case let .upcoming(record):
+            if case let .visit(visit) = record.body {
+                visitCard(record, visit: visit, now: Date(), presentation: .upcoming)
+            }
+        case let .imminent(record):
+            if case let .visit(visit) = record.body {
+                TimelineView(.periodic(from: visit.start.addingTimeInterval(-86400), by: 60)) { context in
+                    visitCard(record, visit: visit, now: context.date, presentation: .imminent)
                 }
-            case let .imminent(record), let .upcoming(record):
-                upcomingVisit(record)
-            case let .booking(item):
-                Text("Нужно договориться о записи")
-                    .font(AppDesign.Typography.itemTitle)
-                Text(item.title)
-                    .font(AppDesign.Typography.detail)
-                Text(item.healthIsManualPlan
-                    ? "Ручное назначение. Сохраните дату и время после записи в клинике."
-                    : "Рекомендация по возрасту. Сохраните дату и время после записи в клинике.")
-                    .font(AppDesign.Typography.note)
-                    .foregroundStyle(.secondary)
-                actionButton("Запланировать визит") { openEditor(.book(item)) }
             }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .diaryCard(color: AppDesign.Palette.cardBackground)
-    }
-
-    @ViewBuilder
-    private func upcomingVisit(_ record: HealthRecord) -> some View {
-        if case let .visit(visit) = record.body {
-            Text("Запись на приём").font(AppDesign.Typography.itemTitle)
-            visitSummary(visit)
-
-            if let facility = visit.facility?.facility {
-                HealthFacilityRouteButton(facility: facility)
+        case let .postVisit(record):
+            if case let .visit(visit) = record.body {
+                visitCard(record, visit: visit, now: Date(), presentation: .postVisit)
             }
-
-            actionButton("Открыть визит") { openVisit(record.id) }
+        case nil:
+            EmptyView()
         }
     }
 
     @ViewBuilder
-    private func visitSummary(_ visit: MedicalVisit) -> some View {
-        Text(visit.title).font(AppDesign.Typography.detail)
+    private func bookingCard(_ item: HealthPlanItem) -> some View {
+        let count = specialistCount(for: item)
+        if let age = item.age, count > 1 {
+            card(
+                "Плановый осмотр",
+                subtitle: "\(agePhrase(age).capitalizingFirst) · \(count) \(specialistWord(count))"
+            ) {
+                actionButton("Посмотреть список", symbol: "arrow.right", trailingSymbol: true) { openStage(age) }
+            }
+        } else {
+            card(item.title, subtitle: bookingSubtitle(item), symbol: symbol(for: item.kind)) {
+                if dynamicTypeSize.isAccessibilitySize {
+                    actionButton("Запись на визит", accessibilityTitle: "Запланировать визит") {
+                        openEditor(.book(item))
+                    }
+                } else {
+                    actionButton("Запланировать визит", symbol: "plus") { openEditor(.book(item)) }
+                }
+            }
+        }
+    }
 
+    private func specialistCount(for item: HealthPlanItem) -> Int {
+        guard item.kind == .doctor, item.source == "ru-checkups", let age = item.age,
+              let day = item.recommended, !projection.explicitlyDeferredKeys.contains(item.key)
+        else { return 0 }
+
+        return Set(projection.attention.compactMap { attention -> String? in
+            guard case let .booking(candidate) = attention, candidate.kind == .doctor,
+                  candidate.source == "ru-checkups", candidate.age == age, candidate.recommended == day,
+                  !projection.explicitlyDeferredKeys.contains(candidate.key)
+            else { return nil }
+
+            return candidate.title
+        }).count
+    }
+
+    private func specialistWord(_ count: Int) -> String {
+        if (11 ... 14).contains(count % 100) {
+            return "специалистов"
+        }
+
+        return switch count % 10 {
+        case 1: "специалист"
+        case 2 ... 4: "специалиста"
+        default: "специалистов"
+        }
+    }
+
+    private func bookingSubtitle(_ item: HealthPlanItem) -> String {
+        if item.healthIsManualPlan {
+            return "Назначение врача"
+        }
+        if projection.explicitlyDeferredKeys.contains(item.key) {
+            return "Перенесено"
+        }
+
+        let category = switch item.kind {
+        case .doctor: "Плановый осмотр"
+        case .vaccine: "Вакцинация"
+        case .exam: "Плановое обследование"
+        }
+
+        return item.age.map { "\(category) \(agePhrase($0))" } ?? category
+    }
+
+    private func agePhrase(_ age: String) -> String {
+        switch age {
+        case "Первые 24 часа жизни": "в первые 24 часа жизни"
+        case "Первые 28 дней": "в первые 28 дней"
+        case "3–7-й день жизни": "на 3–7-й день жизни"
+        default:
+            if age.first?.isNumber == true {
+                "в \(age)"
+            } else {
+                age.lowercased()
+            }
+        }
+    }
+
+    private func symbol(for kind: HealthKind) -> String {
+        switch kind {
+        case .doctor: "stethoscope"
+        case .vaccine: "syringe"
+        case .exam: "list.clipboard"
+        }
+    }
+
+    private enum VisitPresentation {
+        case upcoming, imminent, postVisit
+    }
+
+    private func visitCard(
+        _ record: HealthRecord, visit: MedicalVisit, now: Date, presentation: VisitPresentation
+    ) -> some View {
         let zone = TimeZone(identifier: visit.timeZoneID) ?? .current
-        Text(visit.start.formatted(
-            Date.FormatStyle(date: .abbreviated, time: .shortened, timeZone: zone)
-                .timeZone(.specificName(.short))
-        ))
-        .font(AppDesign.Typography.note)
-        .foregroundStyle(.secondary)
+        let format = Date.FormatStyle(locale: Locale(identifier: "ru_RU"), timeZone: zone)
+        let timeFormat = format.hour(.twoDigits(amPM: .omitted)).minute(.twoDigits)
+        let time = visit.start.formatted(zone == .current ? timeFormat : timeFormat.timeZone(.specificName(.short)))
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = zone
+        let dayFormat = format.day().month(.wide)
+        let sameYear = calendar.isDate(visit.start, equalTo: now, toGranularity: .year)
+        let day = visit.start.formatted(sameYear ? dayFormat : dayFormat.year())
 
-        if let facility = visit.facility?.facility {
-            Text(facility.name)
-                .font(AppDesign.Typography.detail)
+        let title = presentation == .imminent ? countdown(to: visit.start, now: now) : visit.title
+        let subtitle = switch presentation {
+        case .upcoming: "\(day) в \(time)"
+        case .imminent: "\(visit.title) · \(time)"
+        case .postVisit: "\(calendar.isDate(visit.start, inSameDayAs: now) ? "Сегодня" : day) в \(time)"
+        }
+
+        return card(title, subtitle: subtitle) {
+            let layout = dynamicTypeSize.isAccessibilitySize
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: AppDesign.Spacing.related))
+                : AnyLayout(HStackLayout(spacing: AppDesign.Spacing.group))
+            layout {
+                if presentation == .postVisit {
+                    actionButton("Отметить посещение") { openEditor(.outcome(record, visit)) }
+                } else {
+                    actionButton("Подробнее") { openVisit(record.id) }
+                }
+                Menu {
+                    Button("Перенести", systemImage: "calendar") { openEditor(.reschedule(record)) }
+                    if let facility = visit.facility?.facility {
+                        HealthFacilityRouteButton(facility: facility)
+                    }
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .frame(minWidth: AppDesign.Metrics.minimumTouch, minHeight: AppDesign.Metrics.minimumTouch)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel("Действия с визитом")
+            }
         }
     }
 
-    private func actionButton(_ title: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title)
-                .frame(minHeight: AppDesign.Metrics.minimumTouch)
+    private func countdown(to start: Date, now: Date) -> String {
+        let remaining = start.timeIntervalSince(now)
+        guard remaining > 0 else { return "Приём начался" }
+
+        let minutes = Int((remaining / 60).rounded(.up))
+        let hours = minutes / 60
+        let remainder = minutes % 60
+        let hourWord = switch hours {
+        case 1, 21: "час"
+        case 2 ... 4, 22 ... 24: "часа"
+        default: "часов"
         }
+        let minuteWord = switch remainder {
+        case 1, 21, 31, 41, 51: "минуту"
+        case 2 ... 4, 22 ... 24, 32 ... 34, 42 ... 44, 52 ... 54: "минуты"
+        default: "минут"
+        }
+
+        if hours == 0 {
+            return "Через \(remainder) \(minuteWord)"
+        }
+        if remainder == 0 {
+            return "Через \(hours) \(hourWord)"
+        }
+
+        return "Через \(hours) \(hourWord) \(remainder) \(minuteWord)"
+    }
+
+    private func card(
+        _ title: String, subtitle: String, symbol: String = "stethoscope", @ViewBuilder actions: () -> some View
+    ) -> some View {
+        VStack(alignment: .leading, spacing: AppDesign.Spacing.group) {
+            Label(title, systemImage: symbol)
+                .font(.title3.bold())
+            Text(subtitle)
+                .font(.subheadline)
+                .foregroundStyle(.primary.opacity(0.75))
+            actions()
+        }
+        .diaryCard(color: AppDesign.Palette.health, inset: AppDesign.Spacing.actionInset)
+        .tint(AppDesign.Palette.healthInk)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("health.today.card")
+    }
+
+    private func actionButton(
+        _ title: String, symbol: String? = nil, trailingSymbol: Bool = false, accessibilityTitle: String? = nil,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Group {
+                if let symbol, !trailingSymbol {
+                    Label(title, systemImage: symbol)
+                } else if let symbol {
+                    Text("\(title) \(Image(systemName: symbol))")
+                } else {
+                    Text(title)
+                }
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: dynamicTypeSize.isAccessibilitySize ? .infinity : nil)
+        }
+        .buttonStyle(.bordered)
+        .buttonBorderShape(.capsule)
+        .controlSize(.large)
+        .accessibilityLabel(Text(accessibilityTitle ?? title))
+    }
+}
+
+private extension String {
+    var capitalizingFirst: String {
+        prefix(1).uppercased() + dropFirst()
     }
 }
 

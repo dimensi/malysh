@@ -1,9 +1,83 @@
+import CloudKit
 import CoreData
 @testable import Malysh
 import XCTest
 
 @MainActor
 final class AppStoreTests: XCTestCase {
+    #if DEBUG
+        // HE-SYNC: a delayed roster ACK cannot erase a revoke queued after CloudKit succeeds.
+        func testHealthAccessRevocationRetriesAfterRelaunchOnlyForOwner() async throws {
+            let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: directory) }
+            let configuration = try PartnerPushConfiguration(
+                endpoint: XCTUnwrap(URL(string: "https://example.invalid")), environment: "sandbox"
+            )
+            let owner = "owner"
+            let diary = PartnerPushDiary(id: UUID().uuidString, shareRecordName: "share", zoneName: "zone",
+                                         ownerRecordName: owner, isOwner: true)
+            let context = HealthSyncContext(
+                membership: PartnerPushMembership(diary: diary, account: owner, roster: nil),
+                configuration: configuration, container: CKContainer(identifier: AppConfiguration.cloudKitContainer)
+            )
+            let key = Data(repeating: 42, count: 32)
+            let staleKey = Data(repeating: 41, count: 32)
+            let loadKey: (String) throws -> Data? = { $0 == context.channel + ".start" ? key : nil }
+            let rosterStarted = AsyncStream<Void>.makeStream()
+            let rosterAck = AsyncStream<Void>.makeStream()
+            var attempts: [Bool] = []
+            var queue: HealthAccessUpdates? = HealthAccessUpdates(
+                configuration: configuration, directory: directory, loadKey: loadKey
+            ) { _, _, revoke in
+                attempts.append(revoke)
+                if revoke {
+                    throw HealthSyncError.network
+                }
+                rosterStarted.continuation.finish()
+                for await _ in rosterAck.stream {}
+            }
+            queue?.enqueue([context], revoke: false)
+            await queue?.waitForIdle()
+            XCTAssertTrue(attempts.isEmpty)
+
+            queue?.setAccount(owner)
+            for await _ in rosterStarted.stream {}
+            queue?.enqueue([context], revoke: true)
+            queue?.enqueue([context], revoke: false)
+            rosterAck.continuation.finish()
+            await queue?.waitForIdle()
+            XCTAssertEqual(attempts, [false, true])
+            queue = nil
+
+            var triedKeys: [Data] = []
+            let relaunched = HealthAccessUpdates(configuration: configuration, directory: directory) { channel in
+                switch channel {
+                case context.channel: staleKey
+                case context.channel + ".rotation": key
+                default: nil
+                }
+            } updateAccess: { context, loadedKey, revoke in
+                XCTAssertEqual(context.membership.account, owner)
+                triedKeys.append(loadedKey)
+                if loadedKey == staleKey {
+                    throw HealthSyncError.code
+                }
+                attempts.append(revoke)
+            }
+            relaunched.setAccount(owner)
+            relaunched.setAccount("different-owner")
+            await relaunched.waitForIdle()
+            XCTAssertEqual(attempts, [false, true])
+            relaunched.setAccount(owner)
+            await relaunched.waitForIdle()
+            XCTAssertEqual(attempts, [false, true, true])
+            XCTAssertEqual(triedKeys, [staleKey, key])
+            relaunched.setActive(true)
+            await relaunched.waitForIdle()
+            XCTAssertEqual(attempts, [false, true, true])
+        }
+    #endif
+
     // H: a cold bootstrap can read the share before its participants are available.
     func testSameAccountVerificationRefreshesFamilyAfterBootstrap() async throws {
         let persistence = Persistence(inMemory: true)
@@ -850,6 +924,7 @@ final class AppStoreTests: XCTestCase {
     #if DEBUG
         // HE-T: changing the Today visit in a large history must not reload the care diary,
         // and starting another timer must preserve its existing active timer and history.
+        // HE-V/PL: revocation must close an open editor without removing its saved visit.
         func testHealthVisitEditAndTimerStartDoNotRereadLargeDiary() async throws {
             let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             defer { try? FileManager.default.removeItem(at: directory) }
@@ -858,6 +933,8 @@ final class AppStoreTests: XCTestCase {
             await store.load(checkCloudAccount: false)
             try store.createFirstDiary(name: "Малыш", birthDate: nil)
             let baby = try XCTUnwrap(store.baby)
+            XCTAssertEqual(store.healthProAccess, .free)
+            XCTAssertEqual(store.health.babyID, baby.id)
             let now = Date()
             let context = persistence.container.viewContext
             let babyRow = try XCTUnwrap(persistence.babyObject(id: baby.id))
@@ -930,6 +1007,25 @@ final class AppStoreTests: XCTestCase {
             XCTAssertEqual(store.events.filter { $0.id != breast.id }, originalEvents)
             XCTAssertEqual(health.records.count, pastVisits.count + 1)
             XCTAssertNil(today())
+
+            let savedVisit = try XCTUnwrap(health.records.first { $0.id == planned.id })
+            store.setHealthProAccess(.purchased)
+            let editorEpoch = health.epoch
+            store.setHealthProAccess(.revoked)
+            XCTAssertNil(health.babyID)
+            XCTAssertFalse(health.isReady)
+            XCTAssertTrue(health.records.isEmpty)
+            XCTAssertNotEqual(health.epoch, editorEpoch)
+
+            store.setHealthProAccess(.purchased)
+            await health.waitForLoad()
+            XCTAssertEqual(health.babyID, baby.id)
+            XCTAssertEqual(health.records.count, pastVisits.count + 1)
+            XCTAssertEqual(health.records.first { $0.id == planned.id }, savedVisit)
+            do {
+                try await health.save([savedVisit], epoch: editorEpoch)
+                XCTFail("An editor opened before revocation must not write after access returns.")
+            } catch HealthStorageError.contextChanged {}
         }
 
         // H: The read already captured a remote edit when a newer local edit

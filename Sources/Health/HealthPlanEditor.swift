@@ -116,7 +116,7 @@ struct HealthPlanEditor: View {
             }
         }
         .disabled(operation != nil)
-        .navigationTitle(isIndividualCreation ? "Ручное назначение" : "Изменить план")
+        .navigationTitle(isIndividualCreation ? "Новое назначение" : "Изменить план")
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
                 Button("Отмена") { dismiss() }.disabled(operation != nil)

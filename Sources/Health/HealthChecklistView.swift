@@ -191,8 +191,9 @@ struct HealthChecklistSections: View {
             if item.key == "doctor-pediatrician-0m", item.disposition == .normal, !completed {
                 NavigationLink(value: HealthRoute.plan(item.key)) {
                     HealthHomeRow(title: item.title, detail: "Профилактический осмотр в первые 28 дней жизни.",
-                                  symbol: item.kind.healthHomeSymbol)
+                                  icon: .kind(item.kind))
                 }
+                .listRowInsets(.vertical, AppDesign.Spacing.related)
             } else {
                 let actualDay = projection.facts.lazy.compactMap { record -> CivilDay? in
                     guard case let .fact(fact) = record.body,
@@ -291,7 +292,7 @@ private struct HealthChecklistPlanLink: View {
     }
 
     var body: some View {
-        HStack(spacing: AppDesign.Spacing.group) {
+        HStack(spacing: 0) {
             if canToggle {
                 Button(action: toggle) { marker }
                     .buttonStyle(.borderless)
@@ -311,11 +312,14 @@ private struct HealthChecklistPlanLink: View {
                             .foregroundStyle(.secondary)
                     }
                 }
+                .fixedSize(horizontal: false, vertical: true)
                 .frame(minHeight: AppDesign.Metrics.minimumTouch, alignment: .leading)
             }
             .accessibilityLabel(item.title)
             .accessibilityValue(detail.isEmpty && !item.isReferenceOnly ? "Не выполнено" : detail)
         }
+        .listRowInsets(.vertical, AppDesign.Spacing.related)
+        .listRowInsets(.leading, AppDesign.Spacing.related)
     }
 }
 

@@ -116,20 +116,33 @@ import XCTest
             await assertError(.code) {
                 _ = try await large.exchange(action: "head", version: 0, key: self.wrongKey)
             }
-            // HE-SYNC: authorization/service failures must not be mistaken for a rejected code.
+            // HE-SYNC: keep access failures distinct from a rejected code; only Dev 403 share_denied accepts a check.
             let failures: [(HealthRelayProtocol.Fault, HealthSyncError)] = [
-                (.reject(403, nil), .denied),
+                (.reject(403, nil, check: "cloud_access"), .denied),
+                (.reject(401, "share_denied", check: "cloud_access"), .denied),
                 (.reject(403, "share_denied"), .shareDenied),
-                (.reject(503, "share_unavailable"), .shareUnavailable),
+                (.reject(403, "share_denied", check: "unknown"), .shareDenied),
+                (.reject(503, "share_unavailable", check: "cloud_access"), .shareUnavailable),
                 (.reject(403, "membership"), .membership),
                 (.reject(403, "permission"), .permission),
+                (.reject(403, "roster_expired"), .rosterExpired),
+                (.reject(403, "revoked"), .revoked),
+                (.reject(403, "identity_denied"), .identityDenied),
+                (.reject(503, "identity_unavailable"), .identityUnavailable),
                 (.reject(503, "storage"), .storage),
-            ]
+            ] + HealthShareCheck.allCases.map {
+                (.reject(403, "share_denied", check: $0.rawValue), .shareCheckDenied($0))
+            }
             for (fault, error) in failures {
                 HealthRelayProtocol.simulate(largeID, fault: fault)
                 await assertError(error) {
                     _ = try await large.exchange(action: "pull", version: 0, key: self.key)
                 }
+            }
+            let production = transport(diary: largeID, endpoint: endpoint, session: session, environment: "production")
+            HealthRelayProtocol.simulate(largeID, fault: .reject(403, "share_denied", check: "cloud_access"))
+            await assertError(.shareDenied) {
+                _ = try await production.exchange(action: "pull", version: 0, key: self.key)
             }
             HealthRelayProtocol.simulate(largeID, fault: .ignoreCapability)
             await assertError(.damaged) {
@@ -152,6 +165,77 @@ import XCTest
             XCTAssertTrue(missing.missing)
 
             try await assertConflictAfterLostAcknowledgement(endpoint: endpoint, session: session)
+        }
+
+        // HE-SYNC: check membership even between pull pages; losing access must stop the next POST.
+        func testFreshMembershipGatesEveryPost() async throws {
+            let configuration = URLSessionConfiguration.ephemeral
+            configuration.protocolClasses = [HealthRelayProtocol.self]
+            let session = URLSession(configuration: configuration)
+            let diary = UUID()
+            defer {
+                session.invalidateAndCancel()
+                HealthRelayProtocol.remove(diary)
+            }
+
+            let endpoint = try XCTUnwrap(URL(string: "https://health-sync.invalid"))
+            let ownerName = "_health-sync-owner"
+            let owner = transport(diary: diary, endpoint: endpoint, session: session)
+            try await seedAndEdit(owner, records: records(diary: diary, count: 3))
+            let roster = try XCTUnwrap(HealthRelayProtocol.lastRoster(diary))
+            XCTAssertEqual(roster.diaryID, diary.uuidString.lowercased())
+            XCTAssertEqual(roster.ownerRecordName, ownerName)
+
+            let guest = PartnerPushDiary(id: diary.uuidString.lowercased(), shareRecordName: "health-sync-share",
+                                         zoneName: "health-sync-zone", ownerRecordName: ownerName, isOwner: false)
+            let checks = OSAllocatedUnfairLock(initialState: 0)
+            let reader = transport(reference: guest, account: "_reader", token: "reader-token",
+                                   endpoint: endpoint, session: session, freshMembership: {
+                                       let count = checks.withLock {
+                                           $0 += 1
+                                           return $0
+                                       }
+                                       if count == 3 {
+                                           throw HealthSyncError.shareDenied
+                                       }
+                                       return HealthSyncMembership(canWrite: false, roster: nil)
+                                   })
+            let posts = HealthRelayProtocol.postCount(diary)
+            await assertError(.permission) {
+                _ = try await reader.exchange(action: "push", version: 2, key: self.key, records: [])
+            }
+            XCTAssertEqual(HealthRelayProtocol.postCount(diary), posts)
+
+            HealthRelayProtocol.simulate(diary, fault: .paginate)
+            await assertError(.shareDenied) {
+                _ = try await reader.exchange(action: "pull", version: 0, key: self.key)
+            }
+            XCTAssertEqual(checks.withLock { $0 }, 3)
+            XCTAssertEqual(HealthRelayProtocol.postCount(diary), posts + 1)
+            XCTAssertNil(HealthRelayProtocol.lastRoster(diary))
+
+            try await owner.updateAccess(key: key, revoke: false)
+            XCTAssertEqual(HealthRelayProtocol.lastRoster(diary), roster)
+            await assertError(.permission) {
+                try await reader.updateAccess(key: self.key, revoke: true)
+            }
+            XCTAssertEqual(checks.withLock { $0 }, 3)
+
+            let ownerChecks = OSAllocatedUnfairLock(initialState: 0)
+            let stoppedSharing = transport(
+                reference: owner.context.membership.diary, account: ownerName, token: "owner-token",
+                endpoint: endpoint, session: session,
+                freshMembership: { throw HealthSyncError.shareMissing },
+                verifyAccount: { ownerChecks.withLock { $0 += 1 } }
+            )
+            await assertError(.shareMissing) {
+                try await stoppedSharing.updateAccess(key: self.key, revoke: false)
+            }
+            XCTAssertEqual(HealthRelayProtocol.postCount(diary), posts + 2)
+            try await stoppedSharing.updateAccess(key: key, revoke: true)
+            XCTAssertEqual(ownerChecks.withLock { $0 }, 1)
+            XCTAssertEqual(HealthRelayProtocol.postCount(diary), posts + 3)
+            XCTAssertNil(HealthRelayProtocol.lastRoster(diary))
         }
 
         // HE-SYNC: a lost push acknowledgement must not hide a subsequent edit/delete conflict.
@@ -249,13 +333,21 @@ import XCTest
             XCTAssertEqual(afterErase.version, erased.version)
         }
 
-        private func transport(diary: UUID, endpoint: URL, session: URLSession) -> HealthSyncTransport {
+        private func transport(
+            diary: UUID, endpoint: URL, session: URLSession, environment: String = "sandbox"
+        ) -> HealthSyncTransport {
             let account = "_health-sync-owner"
             let reference = PartnerPushDiary(id: diary.uuidString.lowercased(), shareRecordName: "health-sync-share",
                                              zoneName: "health-sync-zone", ownerRecordName: account, isOwner: true)
 
             return transport(reference: reference, account: account, token: "health-sync-test-token",
-                             endpoint: endpoint, session: session)
+                             endpoint: endpoint, session: session, environment: environment, freshMembership: {
+                                 let roster = PartnerPushRoster(
+                                     version: 1, diaryID: reference.id, ownerRecordName: account, issuedAt: 1000,
+                                     participants: [.init(recordName: account, permission: "owner")], revoked: nil
+                                 )
+                                 return HealthSyncMembership(canWrite: true, roster: roster)
+                             })
         }
 
         private func stubTransport(_ role: String, diary: UUID, endpoint: URL,
@@ -270,13 +362,20 @@ import XCTest
         }
 
         private func transport(
-            reference: PartnerPushDiary, account: String, token: String, endpoint: URL, session: URLSession
+            reference: PartnerPushDiary, account: String, token: String, endpoint: URL, session: URLSession,
+            environment: String = "sandbox",
+            freshMembership: @escaping @Sendable () async throws -> HealthSyncMembership = {
+                HealthSyncMembership(canWrite: true, roster: nil)
+            },
+            verifyAccount: @escaping @Sendable () async throws -> Void = { throw HealthSyncError.identityDenied }
         ) -> HealthSyncTransport {
             let membership = PartnerPushMembership(diary: reference, account: account, roster: nil)
-            let configuration = PartnerPushConfiguration(endpoint: endpoint, environment: "sandbox")
+            let configuration = PartnerPushConfiguration(endpoint: endpoint, environment: environment)
             let context = HealthSyncContext(membership: membership, configuration: configuration, container: .default())
 
-            return HealthSyncTransport(context: context, session: session) { token }
+            return HealthSyncTransport(
+                context: context, session: session, freshMembership: freshMembership, verifyAccount: verifyAccount
+            ) { token }
         }
 
         private func records(diary: UUID, count: Int) -> [HealthRecord] {
@@ -375,9 +474,10 @@ import XCTest
     private final class HealthRelayProtocol: URLProtocol {
         enum Fault: Equatable, Sendable {
             case ignoreCapability
-            case reject(Int, String?)
+            case reject(Int, String?, check: String? = nil)
             case skipVersion(Int64)
             case losePushAcknowledgement
+            case paginate
         }
 
         private struct Request: Decodable {
@@ -385,7 +485,9 @@ import XCTest
             let action: String
             let version: Int64
             let capability: String
+            let newCapability: String?
             let blob: Data?
+            let roster: PartnerPushRoster?
         }
 
         private struct Change: Encodable, Sendable {
@@ -397,18 +499,20 @@ import XCTest
         private struct Response: Encodable {
             let version: Int64
             let changes: [Change]?
-            let more = false
+            var more = false
         }
 
         private struct Reply {
             let status: Int
             let body: Data
             let reason: String?
+            let check: String?
 
-            init(_ status: Int, body: Data = Data(), reason: String? = nil) {
+            init(_ status: Int, body: Data = Data(), reason: String? = nil, check: String? = nil) {
                 self.status = status
                 self.body = body
                 self.reason = reason
+                self.check = check
             }
         }
 
@@ -417,12 +521,22 @@ import XCTest
             var changes: [Change] = []
             var fault: Fault?
             var erasedVersion: Int64 = 0
+            var posts = 0
+            var roster: PartnerPushRoster?
         }
 
         private static let diaries = OSAllocatedUnfairLock(initialState: [UUID: Diary]())
 
         static func patchSize(_ diary: UUID, version: Int64) -> Int? {
             diaries.withLock { $0[diary]?.changes.first { $0.version == version }?.blob.count }
+        }
+
+        static func postCount(_ diary: UUID) -> Int {
+            diaries.withLock { $0[diary]?.posts ?? 0 }
+        }
+
+        static func lastRoster(_ diary: UUID) -> PartnerPushRoster? {
+            diaries.withLock { $0[diary]?.roster }
         }
 
         static func remove(_ diary: UUID) {
@@ -447,6 +561,7 @@ import XCTest
                 let reply = try Self.respond(to: input)
                 var headers = ["Content-Type": "application/json"]
                 headers["X-Health-Error"] = reply.reason
+                headers["X-Health-Check"] = reply.check
                 guard let url = request.url, let response = HTTPURLResponse(
                     url: url, statusCode: reply.status, httpVersion: nil, headerFields: headers
                 ) else { throw URLError(.badServerResponse) }
@@ -483,6 +598,11 @@ import XCTest
             let changes = diary.capability.map { _ in
                 diary.changes.filter { $0.version > request.version && diary.fault != .skipVersion($0.version) }
             }
+            if diary.fault == .paginate, let changes, changes.count > 1 {
+                return try Reply(200, body: JSONEncoder().encode(
+                    Response(version: head, changes: Array(changes.prefix(1)), more: true)
+                ))
+            }
             return try Reply(diary.capability == nil ? 404 : 200,
                              body: JSONEncoder().encode(Response(version: head, changes: changes)))
         }
@@ -494,13 +614,28 @@ import XCTest
             return try Reply(200, body: JSONEncoder().encode(Response(version: next, changes: nil)))
         }
 
+        private static func push(_ request: Request, head: Int64, diary: inout Diary) throws -> Reply {
+            guard request.version == head else { return Reply(409) }
+            guard let blob = request.blob else { return Reply(400) }
+            let next = head + 1
+            diary.capability = request.capability
+            diary.changes.append(Change(version: next, blob: blob, reset: head == 0))
+            if diary.fault == .losePushAcknowledgement {
+                diary.fault = nil
+                throw URLError(.networkConnectionLost)
+            }
+            return try Reply(200, body: JSONEncoder().encode(Response(version: next, changes: nil)))
+        }
+
         private static func respond(to request: Request) throws -> Reply {
             guard let id = UUID(uuidString: request.diary.id) else { throw URLError(.badURL) }
             return try diaries.withLock { diaries in
+                diaries[id, default: Diary()].posts += 1
+                diaries[id]?.roster = request.roster
                 let diary = diaries[id, default: Diary()]
                 let head = diary.changes.last?.version ?? diary.erasedVersion
-                if case let .reject(status, reason) = diary.fault {
-                    return Reply(status, reason: reason)
+                if case let .reject(status, reason, check) = diary.fault {
+                    return Reply(status, reason: reason, check: check)
                 }
                 if let capability = diary.capability, capability != request.capability,
                    diary.fault != .ignoreCapability
@@ -509,20 +644,17 @@ import XCTest
                 }
                 switch request.action {
                 case "push":
-                    guard request.version == head else { return Reply(409) }
-                    guard let blob = request.blob else { return Reply(400) }
-                    let next = head + 1
-                    diaries[id, default: Diary()].capability = request.capability
-                    diaries[id, default: Diary()].changes.append(Change(version: next, blob: blob, reset: head == 0))
-                    if diary.fault == .losePushAcknowledgement {
-                        diaries[id]?.fault = nil
-                        throw URLError(.networkConnectionLost)
-                    }
-                    return try Reply(200, body: JSONEncoder().encode(Response(version: next, changes: nil)))
+                    return try push(request, head: head, diary: &diaries[id, default: Diary()])
                 case "pull":
                     return try pull(request, diary: diary, head: head)
                 case "erase":
                     return try erase(request, head: head, diary: &diaries[id])
+                case "roster", "revoke":
+                    guard request.version == 0, request.blob == nil, request.newCapability == nil,
+                          (request.roster != nil) == (request.action == "roster")
+                    else { return Reply(400) }
+                    return try Reply(request.action == "roster" ? 200 : 404,
+                                     body: JSONEncoder().encode(Response(version: head, changes: nil)))
                 default:
                     return Reply(400)
                 }

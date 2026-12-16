@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"strings"
@@ -64,9 +65,12 @@ func readHealthHead(ctx context.Context, tx table.TransactionActor, family strin
 	return head, result.Err()
 }
 
-func (r ydbHealthRepository) Load(ctx context.Context, family string) (healthSnapshot, error) {
+func (r ydbHealthRepository) Load(ctx context.Context, family string, auth healthAuthorization) (healthSnapshot, error) {
 	var head healthSnapshot
 	err := r.transact(ctx, func(ctx context.Context, tx table.TransactionActor) error {
+		if err := checkHealthGuest(ctx, tx, family, auth); err != nil {
+			return err
+		}
 		var err error
 		head, err = readHealthHead(ctx, tx, family)
 		return err
@@ -78,12 +82,15 @@ func (r ydbHealthRepository) Load(ctx context.Context, family string) (healthSna
 	return head, nil
 }
 
-func (r ydbHealthRepository) CAS(ctx context.Context, family string, expected int64, next healthSnapshot) error {
+func (r ydbHealthRepository) CAS(ctx context.Context, family string, expected int64, next healthSnapshot, auth healthAuthorization) error {
 	if len(next.Blob) > healthBlobLimit {
 		return errors.New("health patch too large")
 	}
 
 	return r.transact(ctx, func(ctx context.Context, tx table.TransactionActor) error {
+		if err := checkHealthGuest(ctx, tx, family, auth); err != nil {
+			return err
+		}
 		head, err := readHealthHead(ctx, tx, family)
 		if err != nil {
 			return err
@@ -94,6 +101,11 @@ func (r ydbHealthRepository) CAS(ctx context.Context, family string, expected in
 
 		reset := next.Reset || head.Capability != next.Capability
 		erase := next.Capability == ""
+		if auth.roster != nil {
+			if err := confirmHealthRoster(ctx, tx, family, auth.roster, erase, false); err != nil {
+				return err
+			}
+		}
 		familyParam := table.ValueParam("$family", types.UTF8Value(family))
 		if reset || erase {
 			if err := executeHealthWrite(ctx, tx, `
@@ -140,10 +152,13 @@ func executeHealthWrite(ctx context.Context, tx table.TransactionActor, query st
 	return result.Close()
 }
 
-func (r ydbHealthRepository) Changes(ctx context.Context, family string, after, head int64) ([]healthSnapshot, error) {
+func (r ydbHealthRepository) Changes(ctx context.Context, family string, after, head int64, auth healthAuthorization) ([]healthSnapshot, error) {
 	var patches []healthSnapshot
 	err := r.transact(ctx, func(ctx context.Context, tx table.TransactionActor) error {
 		patches = nil
+		if err := checkHealthGuest(ctx, tx, family, auth); err != nil {
+			return err
+		}
 		current, err := readHealthHead(ctx, tx, family)
 		if err != nil {
 			return err
@@ -151,47 +166,143 @@ func (r ydbHealthRepository) Changes(ctx context.Context, family string, after, 
 		if current.Version != head {
 			return errHealthConflict
 		}
-		if current.Capability == "" || after >= head {
+		if current.Capability == "" {
 			return nil
 		}
-
-		last, err := healthPageEnd(ctx, tx, family, after, head)
-		if err != nil || last == after {
-			return err
-		}
-		result, err := tx.Execute(ctx, `
-			DECLARE $family AS Utf8;
-			DECLARE $after AS Int64;
-			DECLARE $last AS Int64;
-			SELECT version, reset, blob FROM health_patches
-			WHERE family = $family AND version > $after AND version <= $last
-			ORDER BY version;
-		`, table.NewQueryParameters(
-			table.ValueParam("$family", types.UTF8Value(family)),
-			table.ValueParam("$after", types.Int64Value(after)),
-			table.ValueParam("$last", types.Int64Value(last)),
-		))
-		if err != nil {
-			return err
-		}
-		defer result.Close()
-		if result.NextResultSet(ctx) {
-			for result.NextRow() {
-				var patch healthSnapshot
-				if err := result.ScanWithDefaults(&patch.Version, &patch.Reset, &patch.Blob); err != nil {
-					return err
-				}
-				patches = append(patches, patch)
+		if after < head {
+			patches, err = readHealthPage(ctx, tx, family, after, head)
+			if err != nil || len(patches) == 0 {
+				return err
 			}
 		}
-
-		return result.Err()
+		if auth.roster != nil {
+			return confirmHealthRoster(ctx, tx, family, auth.roster, false, false)
+		}
+		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
 
 	return patches, nil
+}
+
+func readHealthPage(ctx context.Context, tx table.TransactionActor, family string, after, head int64) ([]healthSnapshot, error) {
+	last, err := healthPageEnd(ctx, tx, family, after, head)
+	if err != nil || last == after {
+		return nil, err
+	}
+	result, err := tx.Execute(ctx, `
+			DECLARE $family AS Utf8;
+			DECLARE $after AS Int64;
+			DECLARE $last AS Int64;
+			SELECT version, reset, blob FROM health_patches
+			WHERE family = $family AND version > $after AND version <= $last
+			ORDER BY version;
+	`, table.NewQueryParameters(
+		table.ValueParam("$family", types.UTF8Value(family)),
+		table.ValueParam("$after", types.Int64Value(after)),
+		table.ValueParam("$last", types.Int64Value(last)),
+	))
+	if err != nil {
+		return nil, err
+	}
+	defer result.Close()
+
+	var patches []healthSnapshot
+	if result.NextResultSet(ctx) {
+		for result.NextRow() {
+			var patch healthSnapshot
+			if err := result.ScanWithDefaults(&patch.Version, &patch.Reset, &patch.Blob); err != nil {
+				return nil, err
+			}
+			patches = append(patches, patch)
+		}
+	}
+	return patches, result.Err()
+}
+
+func (r ydbHealthRepository) UpdateRoster(ctx context.Context, family, capability string, roster *storedRoster) (int64, bool, error) {
+	var head healthSnapshot
+	err := r.transact(ctx, func(ctx context.Context, tx table.TransactionActor) error {
+		var err error
+		head, err = readHealthHead(ctx, tx, family)
+		if err != nil || head.Capability == "" {
+			return err
+		}
+		if !matchesHealthCapability(capability, head.Capability) {
+			return healthWrongCode
+		}
+		return confirmHealthRoster(ctx, tx, family, roster, false, true)
+	})
+	return head.Version, head.Capability != "", err
+}
+
+func readHealthRoster(ctx context.Context, tx table.TransactionActor, family string) (healthRosterState, error) {
+	result, err := tx.Execute(ctx, `
+		DECLARE $family AS Utf8;
+		SELECT expires_at, roster FROM health_rosters WHERE family = $family;
+	`, table.NewQueryParameters(table.ValueParam("$family", types.UTF8Value(family))))
+	if err != nil {
+		return healthRosterState{}, err
+	}
+	defer result.Close()
+
+	var state healthRosterState
+	if result.NextResultSet(ctx) && result.NextRow() {
+		var body []byte
+		if err := result.ScanWithDefaults(&state.ExpiresAt, &body); err != nil {
+			return healthRosterState{}, err
+		}
+		if err := json.Unmarshal(body, &state.storedRoster); err != nil {
+			return healthRosterState{}, err
+		}
+	}
+	return state, result.Err()
+}
+
+func checkHealthGuest(ctx context.Context, tx table.TransactionActor, family string, auth healthAuthorization) error {
+	if auth.guest == "" {
+		return nil
+	}
+	state, err := readHealthRoster(ctx, tx, family)
+	if err != nil {
+		return err
+	}
+	return auth.checkGuest(state, time.Now())
+}
+
+func confirmHealthRoster(ctx context.Context, tx table.TransactionActor, family string, incoming *storedRoster, erase, explicit bool) error {
+	current, err := readHealthRoster(ctx, tx, family)
+	if err != nil {
+		return err
+	}
+	// A tombstone blocks publication, not the owner's access to the backup.
+	if current.Revoked && !explicit {
+		return nil
+	}
+	next, err := current.confirm(incoming, time.Now(), erase)
+	if err != nil {
+		return err
+	}
+	if current.IssuedAt == next.IssuedAt && current.ExpiresAt == next.ExpiresAt &&
+		sameParticipants(current.storedRoster, next.storedRoster) {
+		return nil
+	}
+	body, err := json.Marshal(next.storedRoster)
+	if err != nil {
+		return err
+	}
+	return executeHealthWrite(ctx, tx, `
+		DECLARE $family AS Utf8;
+		DECLARE $expires AS Int64;
+		DECLARE $roster AS String;
+		UPSERT INTO health_rosters (family, expires_at, roster) VALUES ($family, $expires, $roster);
+	`, table.NewQueryParameters(
+		table.ValueParam("$family", types.UTF8Value(family)),
+		table.ValueParam("$expires", types.Int64Value(next.ExpiresAt)),
+		table.ValueParam("$roster", types.BytesValue(body)),
+	))
 }
 
 func healthPageEnd(ctx context.Context, tx table.TransactionActor, family string, after, head int64) (int64, error) {

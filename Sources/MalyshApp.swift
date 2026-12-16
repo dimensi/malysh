@@ -18,7 +18,7 @@ struct MalyshApp: App {
     init() {
         _ = HoldingGuideCatalogLoader.bundled
         if Self.shouldBootstrapPro {
-            _ = MalyshPro.shared
+            CareActivityRuntime.shared.store.setHealthProAccess(MalyshPro.shared.access)
         }
     }
 
@@ -53,6 +53,10 @@ struct MalyshApp: App {
                         _ = await MalyshPro.shared.sessionAccess()
                     }
                 }
+                .onChange(of: Self.shouldBootstrapPro ? MalyshPro.shared.access : nil, initial: true) { _, access in
+                    guard Self.shouldBootstrapPro, let access else { return }
+                    store.setHealthProAccess(access)
+                }
                 .onChange(of: store.cloudMirroringEnabled, initial: true) { _, enabled in
                     if enabled {
                         delegate.registerForCloudNotifications()
@@ -71,6 +75,7 @@ struct MalyshApp: App {
                 }
                 .onChange(of: scenePhase, initial: true) { _, phase in
                     store.healthSync.setActive(phase == .active)
+                    store.setHealthAccessUpdatesActive(phase == .active)
                 }
                 .onReceive(NotificationCenter.default.publisher(for: .NSSystemTimeZoneDidChange)
                     .merge(with: NotificationCenter.default
@@ -104,6 +109,18 @@ struct MalyshApp: App {
     }
 
     private var healthReminderInput: HealthReminderInput? {
+        switch store.healthProAccess {
+        case .checking:
+            return nil
+        case .locked, .revoked:
+            return HealthReminderInput(
+                baby: nil, records: nil, preferences: healthReminderSettings.preferences, timeZone: .current,
+                accessPending: false
+            )
+        case .free, .purchased:
+            break
+        }
+
         // Do not erase the selected diary's notifications before its access is known on cold launch.
         guard store.ready || store.cloudSwitchInProgress else { return nil }
         let health = store.health

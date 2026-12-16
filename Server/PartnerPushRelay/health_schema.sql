@@ -12,3 +12,10 @@ CREATE TABLE IF NOT EXISTS health_patches (
     blob String NOT NULL,
     PRIMARY KEY (family, version)
 );
+
+CREATE TABLE IF NOT EXISTS health_rosters (
+    family Utf8 NOT NULL,
+    expires_at Int64 NOT NULL,
+    roster String NOT NULL,
+    PRIMARY KEY (family)
+);

@@ -27,7 +27,7 @@ struct HealthCalendarIntegrationView: View {
     private let store = HealthCalendarIntegrationStore.shared
 
     enum CalendarSheet: Identifiable {
-        case copy(HealthCalendarIntegrationStore.Visit, (Bool) -> Void)
+        case copy(HealthCalendarIntegrationStore.Visit, URL, (Bool) -> Void)
         case picker(HealthCalendarIntegrationStore.Visit, (HealthCalendarIntegrationStore.Event) async throws -> Void)
 
         var id: String {
@@ -49,14 +49,23 @@ struct HealthCalendarIntegrationView: View {
         )
     }
 
+    private var copied: Bool {
+        savedCopy || record?.copied == true
+    }
+
+    private var canAddCopy: Bool {
+        if case .unavailable = resolution {
+            return true
+        }
+
+        return copied || record?.link == nil
+    }
+
     var body: some View {
         Section {
-            if savedCopy || record?.copied == true {
-                Text("Событие сохранено отдельно в Apple Календаре.")
-                    .foregroundStyle(.secondary)
-            } else if record?.link == nil {
+            if canAddCopy {
                 Button {
-                    calendarSheet = .copy(visit) { saved in
+                    calendarSheet = .copy(visit, HealthLink.visitURL(babyID: babyID, visitID: visitID)) { saved in
                         calendarSheet = nil
                         guard saved else { return }
                         savedCopy = true
@@ -65,7 +74,10 @@ struct HealthCalendarIntegrationView: View {
                         }
                     }
                 } label: {
-                    Label("Добавить в Календарь", systemImage: "calendar.badge.plus")
+                    Label(
+                        copied ? "Добавить в Календарь ещё раз" : "Добавить в Календарь",
+                        systemImage: "calendar.badge.plus"
+                    )
                 }
             }
 
@@ -93,13 +105,12 @@ struct HealthCalendarIntegrationView: View {
             Text("Apple Календарь")
         } footer: {
             Text(
-                "Новое событие появится в Apple Календаре только после сохранения в системном окне. " +
-                    "Связь с существующим событием локальная: изменения не переносятся автоматически."
+                "Событие со ссылкой на визит появится после сохранения в Календаре. Изменения не синхронизируются. " +
+                    "Связь с существующим событием сохраняется только на этом устройстве."
             )
         }
         .disabled(applyingTime)
         .onChange(of: calendarDismissals) {
-            resolution = nil
             refresh += 1
         }
         .task(id: refresh) {

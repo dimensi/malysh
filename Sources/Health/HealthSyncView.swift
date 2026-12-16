@@ -7,10 +7,41 @@ struct HealthSyncView: View {
         case backup, enable, starting, share
     }
 
+    private enum Detail: Hashable {
+        case code, management
+    }
+
+    private enum ManagementAction {
+        case replaceCode, manageCopy
+    }
+
+    private enum OnboardingScreen {
+        case unavailable, welcome, enable, join, share
+
+        var title: String {
+            switch self {
+            case .unavailable: "Нет доступа"
+            case .welcome: "Здоровье малыша — вместе"
+            case .enable: "Защита данных"
+            case .join: "Секретный код"
+            case .share: "Код для семьи"
+            }
+        }
+    }
+
     let store: AppStore
 
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.isSceneCaptured) private var isSceneCaptured
+    @Environment(\.calendar) private var calendar
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @ScaledMetric(relativeTo: .body) private var syncIconSize = 22
     @State private var setupStep: SetupStep = .backup
+    @State private var detail: Detail?
+    @State private var manuallySyncing = false
+    @State private var managementAction: ManagementAction?
+    @State private var sharesCode = false
     @State private var consentsToReplace = false
     @State private var joining = false
     @State private var joinCode = ""
@@ -25,44 +56,46 @@ struct HealthSyncView: View {
     }
 
     var body: some View {
-        Form {
-            if !sync.connected || setupStep == .starting || setupStep == .share {
-                intro
-            }
-            syncFeedback
-
-            if sync.available {
-                if setupStep == .starting, sync.busy {
-                    setupControls
-                } else if sync.connected {
-                    connectedControls
-                } else {
-                    connectionControls
-                }
+        Group {
+            if let screen = onboardingScreen {
+                onboarding(screen)
+            } else {
+                connectedForm
             }
         }
         .navigationTitle("Семейная синхронизация")
         .navigationBarTitleDisplayMode(.inline)
+        .navigationDestination(item: $detail) { detail in
+            switch detail {
+            case .code:
+                onboarding(.share)
+                    .navigationBarTitleDisplayMode(.inline)
+            case .management:
+                managementForm
+            }
+        }
         .onAppear { store.updateHealthSyncBinding() }
-        .onChange(of: scenePhase) { _, phase in
-            if phase != .active {
-                clearSecrets()
+        .onChange(of: showsSecrets) { _, visible in
+            if !visible {
+                joinCode = ""
+                consentsToReplace = false
+                sharesCode = false
             }
         }
         .onChange(of: sync.connected) { _, connected in
             if !connected {
                 resetSetup()
-            } else {
-                clearSecrets()
             }
         }
         .onChange(of: sync.busy) { _, busy in
             guard !busy else { return }
 
+            manuallySyncing = false
             if setupStep == .starting, sync.connected {
                 setupStep = sync.status == "Синхронизировано" ? .share : .backup
             } else if joining, sync.connected,
-                      sync.status == "Синхронизировано" || sync.status == "Есть конфликт изменений"
+                      sync.status == "Синхронизировано" || sync.status == "Есть конфликт изменений" ||
+                      sync.status == "Синхронизация: только чтение"
             {
                 clearSecrets()
             }
@@ -73,35 +106,124 @@ struct HealthSyncView: View {
         .onChange(of: store.health.epoch) { _, _ in
             resetSetup()
         }
+        .onChange(of: sync.isOwner) { _, isOwner in
+            guard !isOwner else { return }
+
+            if detail == .code {
+                detail = nil
+            }
+            sharesCode = false
+        }
+        .onChange(of: detail) { previous, current in
+            if previous == .management, current == nil {
+                clearSecrets()
+                clearManagementDialogs()
+            }
+        }
         .onDisappear {
             clearSecrets()
         }
     }
 
-    private var intro: some View {
-        Section {
-            VStack(spacing: AppDesign.Spacing.row) {
-                if let illustration = UIImage(named: "HealthFamily") {
-                    Image(uiImage: illustration)
-                        .resizable()
-                        .scaledToFit()
-                        .frame(maxWidth: 108, maxHeight: 108)
-                        .accessibilityHidden(true)
-                } else {
-                    Image(systemName: "person.2.badge.key")
-                        .font(.largeTitle)
-                        .foregroundStyle(AppDesign.Palette.accent)
-                        .accessibilityHidden(true)
+    private var showsSecrets: Bool {
+        scenePhase == .active && !isSceneCaptured
+    }
+
+    private var onboardingScreen: OnboardingScreen? {
+        if !sync.available {
+            return .unavailable
+        }
+        if setupStep == .starting, sync.busy {
+            return .enable
+        }
+        if joining, sync.busy, detail == nil {
+            return .join
+        }
+        if sync.connected {
+            return setupStep == .share && sync.isOwner && !sync.hasConflict ? .share : nil
+        }
+        if !sync.isOwner || joining {
+            return .join
+        }
+
+        return setupStep == .backup ? .welcome : .enable
+    }
+
+    private func onboarding(_ screen: OnboardingScreen) -> some View {
+        let illustrationSize: CGFloat = dynamicTypeSize.isAccessibilitySize ? 72 : 104
+
+        return GeometryReader { geometry in
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(spacing: 0) {
+                        VStack(spacing: AppDesign.Spacing.section) {
+                            VStack(spacing: AppDesign.Spacing.section) {
+                                Image("HealthFamily")
+                                    .resizable()
+                                    .scaledToFit()
+                                    .frame(width: illustrationSize, height: illustrationSize)
+                                    .accessibilityHidden(true)
+                                VStack(spacing: AppDesign.Spacing.row) {
+                                    Text(screen.title)
+                                        .font(.title.bold())
+                                        .accessibilityAddTraits(.isHeader)
+                                    onboardingDescription(screen)
+                                        .foregroundStyle(.secondary)
+                                }
+                                .multilineTextAlignment(.center)
+                                .id(screen)
+                                .transition(.opacity)
+                            }
+                            .animation(reduceMotion ? nil : AppDesign.Motion.state, value: screen)
+                            if screen != .unavailable, screen != .share {
+                                syncFeedback
+                            }
+                            onboardingDetails(screen)
+                        }
+                        Spacer(minLength: AppDesign.Spacing.section)
+                        onboardingActions(screen)
+                    }
+                    .frame(maxWidth: 480)
+                    .padding([.top, .horizontal], AppDesign.Spacing.contentInset)
+                    .padding(.bottom, max(AppDesign.Spacing.group,
+                                          AppDesign.Spacing.contentInset - geometry.safeAreaInsets.bottom))
+                    .frame(maxWidth: .infinity, minHeight: geometry.size.height, alignment: .top)
+                    .id("onboardingTop")
                 }
-                Text("Здоровье малыша — вместе")
-                    .font(.title2.bold())
-                    .accessibilityAddTraits(.isHeader)
-                Text("Обновляйте записи раздела «Здоровье» с двух iPhone, не пересылая их друг другу.")
-                    .foregroundStyle(.secondary)
+                .scrollDismissesKeyboard(.interactively)
+                .onChange(of: screen) { _, _ in
+                    proxy.scrollTo("onboardingTop", anchor: .top)
+                }
             }
-            .multilineTextAlignment(.center)
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, AppDesign.Spacing.row)
+        }
+        .background(AppDesign.Palette.groupedBackground.ignoresSafeArea())
+    }
+
+    @ViewBuilder
+    private func onboardingDescription(_ screen: OnboardingScreen) -> some View {
+        switch screen {
+        case .unavailable:
+            Text(
+                store.healthSyncUnavailableReason
+                    ?? "Проверьте доступ к дневнику: «Настройки» → «Семья и доступ»."
+            )
+        case .welcome:
+            Text("""
+            Включите синхронизацию на iPhone владельца дневника. После включения появится секретный код — \
+            передайте его второму родителю. Если семейная копия уже есть, восстановите подключение по её коду.
+            """)
+        case .enable:
+            Text("""
+            После включения нажмите «Поделиться кодом», чтобы отправить его второму родителю.
+            Нажимая кнопку включения, вы соглашаетесь на передачу данных. \(transferDetails)
+            """)
+        case .join:
+            Text("""
+            Попросите владельца общего дневника iCloud открыть «Настройки здоровья» → «Семейная синхронизация» \
+            и нажать «Поделиться кодом» или «Скопировать код».
+            """)
+        case .share:
+            Text(codeInstructions)
         }
     }
 
@@ -116,149 +238,303 @@ struct HealthSyncView: View {
 
     @ViewBuilder
     private var syncFeedback: some View {
-        if !sync.available {
-            Section {
-                Text(store.healthSyncUnavailableReason ?? "Проверьте доступ к общему дневнику в разделе «Семья».")
-                #if !targetEnvironment(simulator)
-                    Button("Проверить доступ снова") { store.updateHealthSyncBinding() }
-                #endif
-            }
-        } else if sync.busy, setupStep != .starting {
-            Section {
-                ProgressView(joining ? "Проверяем код подключения" : "Выполняем запрос")
-            }
+        if sync.busy, setupStep != .starting {
+            ProgressView(joining || onboardingScreen == .join ? "Проверяем код подключения" : "Выполняем запрос")
         } else if !sync.busy, let syncIssue {
-            Section {
+            if syncIssue == "Синхронизация: только чтение" {
                 Text(syncIssue)
-                if syncIssue == "Неверный код подключения" {
-                    Text("Попросите владельца прислать действующий код и введите его снова.")
+            } else {
+                let tint = AppDesign.Palette.error
+
+                HStack(alignment: .top, spacing: AppDesign.Spacing.group) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.title2)
+                        .foregroundStyle(tint)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
+                        Text(syncIssue)
+                            .font(.headline)
+                        if let detail = syncIssueDetail(syncIssue) {
+                            Text(detail)
+                                .font(AppDesign.Typography.detail)
+                        }
+                    }
+                    .foregroundStyle(Color.primary)
+                }
+                .multilineTextAlignment(.leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(AppDesign.Spacing.row)
+                .background(tint.opacity(0.12), in: RoundedRectangle(cornerRadius: AppDesign.Radius.card))
+                .accessibilityElement(children: .combine)
+            }
+        }
+    }
+
+    private func syncIssueDetail(_ issue: String) -> String? {
+        switch issue {
+        case "Неверный код подключения":
+            "Попросите владельца прислать действующий код и введите его снова."
+        case "Не удалось прочитать данные синхронизации.":
+            "Проверьте, что используете действующий код, и повторите попытку."
+        case "Облачная копия слишком большая.":
+            "Повторите попытку позже. Если ошибка останется, обратитесь в поддержку."
+        case "Облачная копия удалена":
+            sync.isOwner
+                ? "Чтобы создать новую семейную копию, включите синхронизацию снова."
+                : "Попросите владельца настроить синхронизацию и прислать новый код."
+        default:
+            nil
+        }
+    }
+
+    @ViewBuilder
+    private func onboardingDetails(_ screen: OnboardingScreen) -> some View {
+        switch screen {
+        case .welcome:
+            if !store.health.records.isEmpty {
+                VStack(spacing: AppDesign.Spacing.group) {
+                    Text("Локальная зашифрованная копия необязательна. Храните ключ отдельно от файла.")
+                        .font(.subheadline)
                         .foregroundStyle(.secondary)
-                } else if syncIssue == "Не удалось прочитать данные синхронизации." {
-                    Text("Проверьте, что используете действующий код, и повторите попытку.")
-                        .foregroundStyle(.secondary)
-                } else if syncIssue == "Облачная копия слишком большая." {
-                    Text("Повторите попытку позже. Если ошибка останется, обратитесь в поддержку.")
-                        .foregroundStyle(.secondary)
-                } else if syncIssue == "Облачная копия удалена" {
-                    Text(sync.isOwner
-                        ? "Чтобы создать новую семейную копию, включите синхронизацию снова."
-                        : "Попросите владельца настроить синхронизацию и прислать новый код.")
-                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                    NavigationLink {
+                        HealthBackupView(store: store.health, exportOnly: true)
+                    } label: {
+                        secondaryLabel("Создать зашифрованную копию")
+                    }
+                    .buttonStyle(.borderless)
+                    .disabled(sync.busy)
                 }
             }
-        }
-    }
-
-    @ViewBuilder
-    private var connectionControls: some View {
-        if sync.isOwner, !joining {
-            setupControls
-        }
-
-        Section {
-            if joining, scenePhase == .active {
-                joinEditor(replacing: false)
-            } else if sync.isOwner {
-                Button("Восстановить подключение по коду", action: beginJoining)
-                    .disabled(sync.busy)
-            } else {
-                Button("Ввести секретный код", action: beginJoining)
-                    .buttonStyle(.borderedProminent)
-                    .disabled(sync.busy)
-            }
-        } footer: {
-            if joining {
+        case .join:
+            VStack(spacing: AppDesign.Spacing.row) {
+                codeField
+                    .textFieldStyle(.roundedBorder)
+                    .controlSize(.large)
                 Text("Нажимая «Подключить», вы соглашаетесь на передачу данных. \(transferDetails)")
-            } else if sync.isOwner {
-                Text("Если семейная копия уже есть, используйте её действующий код.")
-            } else {
-                Text("Попросите код у владельца того же общего дневника iCloud.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
             }
-        }
-    }
-
-    private func beginJoining() {
-        if setupStep == .starting {
-            setupStep = .enable
-        }
-        joining = true
-    }
-
-    @ViewBuilder
-    private var setupControls: some View {
-        if setupStep == .backup {
-            Section {
-                if store.health.records.isEmpty {
-                    Text("В разделе «Здоровье» пока нет записей для копии.")
-                } else {
-                    NavigationLink("Создать зашифрованную копию") {
-                        HealthBackupView(store: store.health, exportOnly: true)
+        case .share:
+            shareCard
+                .sheet(isPresented: $sharesCode) {
+                    if showsSecrets, sync.isOwner, let code = sync.code {
+                        HealthSyncCodeShareSheet(code: code)
+                            .privacySensitive()
                     }
                 }
-                Button("Продолжить") { setupStep = .enable }
-                    .buttonStyle(.borderedProminent)
-            } header: {
-                Text("Шаг 1 из 3 — Резервная копия")
-            } footer: {
-                if !store.health.records.isEmpty {
-                    Text(
-                        "Перед включением можно сохранить зашифрованную копию. Храните ключ отдельно от файла. Можно продолжить без копии."
-                    )
+                .onDisappear { sharesCode = false }
+        case .unavailable, .enable:
+            EmptyView()
+        }
+    }
+
+    private func onboardingActions(_ screen: OnboardingScreen) -> some View {
+        VStack(spacing: AppDesign.Spacing.row) {
+            switch screen {
+            case .unavailable:
+                #if !targetEnvironment(simulator)
+                    primary("Проверить доступ снова") { store.updateHealthSyncBinding() }
+                #endif
+            case .welcome:
+                primary("Продолжить") { setupStep = .enable }
+                    .disabled(sync.busy)
+                Button {
+                    joining = true
+                } label: {
+                    secondaryLabel("Восстановить подключение по коду")
                 }
-            }
-            .disabled(sync.busy)
-        } else {
-            Section {
+                .buttonStyle(.borderless)
+                .disabled(sync.busy)
+            case .enable:
                 if sync.busy {
                     ProgressView("Включаем семейную синхронизацию")
                 } else {
-                    Button(setupStep == .starting ? "Повторить включение" : "Включить синхронизацию") {
+                    primary(setupStep == .starting ? "Повторить включение" : "Включить синхронизацию") {
                         setupStep = .starting
                         sync.start()
                     }
-                    .buttonStyle(.borderedProminent)
-                    Button("Назад к резервной копии") { setupStep = .backup }
+                    Button {
+                        setupStep = .backup
+                    } label: {
+                        secondaryLabel("Назад")
+                    }
+                    .buttonStyle(.borderless)
                 }
-            } header: {
-                Text("Шаг 2 из 3 — Включение")
-            } footer: {
-                Text("Нажимая кнопку включения, вы соглашаетесь на передачу данных. \(transferDetails)")
+            case .join:
+                let code = joinCode.trimmingCharacters(in: .whitespacesAndNewlines)
+
+                primary("Подключить") { sync.join(code) }
+                    .disabled(!showsSecrets || sync.busy || code.isEmpty)
+                if sync.isOwner {
+                    Button(role: .cancel, action: clearSecrets) {
+                        secondaryLabel("Отмена")
+                    }
+                    .buttonStyle(.borderless)
+                    .disabled(sync.busy)
+                }
+            case .share:
+                primary("Готово") {
+                    detail = nil
+                    setupStep = .backup
+                }
             }
-            .disabled(sync.busy)
         }
+    }
+
+    private func secondaryLabel(_ title: String) -> some View {
+        Text(title)
+            .padding(.vertical, AppDesign.Spacing.group)
+            .frame(minHeight: AppDesign.Metrics.minimumTouch)
+            .contentShape(Rectangle())
+    }
+
+    private func primary(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.headline)
+                .frame(maxWidth: .infinity, minHeight: AppDesign.Metrics.minimumTouch)
+        }
+        .buttonStyle(.borderedProminent)
+        .tint(AppDesign.Palette.accent)
+        .foregroundStyle(AppDesign.Palette.onAccent)
     }
 
     private var transferDetails: String {
         """
-        Записи «Здоровья» шифруются на iPhone до отправки. В Yandex Cloud передаются зашифрованные \
-        записи и служебные данные: идентификаторы дневника и аккаунта, данные проверки доступа и версии копии.
+        Записи «Здоровья» шифруются на iPhone до отправки. В сервис «Малыш» в Yandex Cloud передаются \
+        зашифрованные записи, идентификаторы дневника и аккаунта, данные проверки доступа и версии копии.
         """
     }
 
-    @ViewBuilder
-    private func joinEditor(replacing: Bool) -> some View {
-        let code = joinCode.trimmingCharacters(in: .whitespacesAndNewlines)
-
-        SecureField("Секретный код", text: $joinCode)
+    private var codeField: some View {
+        TextField("Секретный код", text: showsSecrets ? $joinCode : .constant(""))
             .textInputAutocapitalization(.never)
             .autocorrectionDisabled()
+            .multilineTextAlignment(.leading)
             .privacySensitive()
-            .disabled(sync.busy)
-        Button(replacing ? "Заменить код и подключиться" : "Подключить") {
+            .disabled(!showsSecrets || sync.busy)
+            .opacity(showsSecrets ? 1 : 0)
+            .accessibilityHidden(!showsSecrets)
+    }
+
+    @ViewBuilder
+    private var replacementEditor: some View {
+        let code = joinCode.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        codeField
+        Button("Заменить код и подключиться") {
+            managementAction = .replaceCode
             sync.join(code)
         }
         .buttonStyle(.borderedProminent)
-        .disabled((replacing && !consentsToReplace) || sync.busy || code.isEmpty)
+        .disabled(!showsSecrets || !consentsToReplace || sync.busy || code.isEmpty)
         Button("Отмена", role: .cancel, action: clearSecrets)
             .disabled(sync.busy)
     }
 
-    @ViewBuilder
-    private var connectedControls: some View {
-        if let code = sync.code, !sync.busy, !joining, scenePhase == .active {
-            codeControls(code)
+    private var connectedForm: some View {
+        Form {
+            Section {
+                if sync.hasConflict, sync.status != "Есть конфликт изменений" {
+                    statusLabel("Есть конфликт изменений")
+                }
+                statusLabel(sync.status)
+                LabeledContent("Последнее обновление") {
+                    if let date = sync.lastSuccessfulSync {
+                        if calendar.isDateInToday(date) {
+                            Text("Сегодня, \(date.formatted(.dateTime.hour().minute()))")
+                        } else {
+                            Text(date, format: .dateTime.day().month().year().hour().minute())
+                        }
+                    } else {
+                        Text("—")
+                    }
+                }
+                Button {
+                    guard !sync.busy else { return }
+
+                    sync.retry()
+                    manuallySyncing = sync.busy
+                } label: {
+                    HStack {
+                        Text(dynamicTypeSize.isAccessibilitySize ? "Обновить сейчас" : "Синхронизировать сейчас")
+                        Spacer()
+                        ZStack {
+                            Image(systemName: "arrow.clockwise")
+                                .opacity(manuallySyncing ? 0 : 1)
+                            if manuallySyncing {
+                                ProgressView()
+                                    .controlSize(.small)
+                            }
+                        }
+                        .frame(width: syncIconSize, height: syncIconSize)
+                        .accessibilityHidden(true)
+                    }
+                }
+                .disabled(sync.hasConflict || (sync.busy && !manuallySyncing))
+                .accessibilityLabel("Синхронизировать сейчас")
+                .accessibilityValue(manuallySyncing ? "Выполняется" : "")
+            } header: {
+                Text("Статус")
+            }
+
+            conflictControls
+
+            Section {
+                if sync.isOwner {
+                    detailLink("Код для семьи", to: .code)
+                        .disabled(sync.code == nil)
+                }
+                detailLink("Управление подключением", to: .management)
+            }
+        }
+    }
+
+    private func detailLink(_ title: String, to destination: Detail) -> some View {
+        Button {
+            detail = destination
+        } label: {
+            HStack {
+                Text(title)
+                    .foregroundStyle(.primary)
+                Spacer()
+                Image(systemName: "chevron.forward")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+                    .accessibilityHidden(true)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func statusLabel(_ status: String) -> some View {
+        let (symbol, tint): (String, Color) = switch status {
+        case "Синхронизировано": ("checkmark.circle.fill", AppDesign.Palette.success)
+        case "Синхронизация: только чтение": ("lock.circle", .secondary)
+        case "Есть конфликт изменений": ("exclamationmark.circle", AppDesign.Palette.error)
+        default: ("exclamationmark.triangle", AppDesign.Palette.error)
         }
 
+        return Label {
+            VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
+                Text(status == "Синхронизировано" && dynamicTypeSize.isAccessibilitySize ? "Обновлено" : status)
+                if let detail = syncIssueDetail(status) {
+                    Text(detail)
+                        .font(AppDesign.Typography.detail)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        } icon: {
+            Image(systemName: symbol)
+                .foregroundStyle(tint)
+                .accessibilityHidden(true)
+        }
+    }
+
+    @ViewBuilder
+    private var conflictControls: some View {
         if sync.hasConflict {
             Section("Выбор записей") {
                 Text("Выбор касается только спорных записей. Все остальные записи сохранятся.")
@@ -283,47 +559,49 @@ struct HealthSyncView: View {
             }
             .disabled(sync.busy)
         }
+    }
 
-        if setupStep != .starting, setupStep != .share {
-            if !sync.hasConflict, !joining {
-                Section {
-                    Button(syncIssue == nil ? "Синхронизировать сейчас" : "Повторить синхронизацию") { sync.retry() }
-                        .disabled(sync.busy)
-                }
-            }
+    private var managementForm: some View {
+        Form {
             managementControls
         }
+        .navigationTitle("Управление подключением")
+        .navigationBarTitleDisplayMode(.inline)
     }
 
     @ViewBuilder
     private var managementControls: some View {
         Section {
-            if joining, scenePhase == .active {
+            managementIssue(for: .replaceCode)
+            if joining {
                 Toggle("Согласен заменить код и продолжить синхронизацию", isOn: $consentsToReplace)
                     .disabled(sync.busy)
-                joinEditor(replacing: true)
+                replacementEditor
             } else {
                 Button("Ввести новый код") {
+                    managementAction = nil
                     consentsToReplace = false
                     joining = true
                 }
-                .disabled(sync.busy)
+                .disabled(sync.busy || !showsSecrets)
             }
         } footer: {
             if joining {
                 Text(
-                    "Код на этом iPhone будет заменён после проверки. Зашифрованная синхронизация через Yandex Cloud продолжится."
+                    "Код на этом iPhone будет заменён после проверки. Синхронизация с семейной копией продолжится."
                 )
             }
         }
 
         Section {
+            managementIssue(for: .manageCopy)
             if sync.isOwner {
                 Button("Сменить секретный код") { confirmsRotation = true }
                     .confirmationDialog("Сменить секретный код?", isPresented: $confirmsRotation,
                                         titleVisibility: .visible)
                     {
                         Button("Сменить код") {
+                            managementAction = .manageCopy
                             clearSecrets()
                             sync.rotate()
                         }
@@ -336,12 +614,13 @@ struct HealthSyncView: View {
                                         titleVisibility: .visible)
                     {
                         Button("Удалить копию", role: .destructive) {
+                            managementAction = .manageCopy
                             clearSecrets()
                             sync.erase()
                         }
                         Button("Отмена", role: .cancel) {}
                     } message: {
-                        Text("Копия в Yandex Cloud будет удалена для всех участников. Записи на iPhone останутся.")
+                        Text("Семейная копия будет удалена для всех участников. Записи на iPhone останутся.")
                     }
             }
             Button("Отключить этот iPhone", role: .destructive) { confirmsDisconnect = true }
@@ -351,6 +630,7 @@ struct HealthSyncView: View {
                     titleVisibility: .visible
                 ) {
                     Button("Отключить", role: .destructive) {
+                        managementAction = .manageCopy
                         clearSecrets()
                         sync.disconnect()
                     }
@@ -369,37 +649,89 @@ struct HealthSyncView: View {
         .disabled(sync.busy)
     }
 
-    private func codeControls(_ code: String) -> some View {
-        Section {
-            HealthSecretField(value: code, label: "Код подключения", copyTitle: "Скопировать код")
-            ShareLink(item: code) {
-                Label("Поделиться кодом", systemImage: "square.and.arrow.up")
-            }
-            .privacySensitive()
-            if setupStep == .share {
-                Button("Готово") {
-                    resetSetup()
-                }
-                .buttonStyle(.borderedProminent)
-            }
-        } header: {
-            Text(setupStep == .share ? "Шаг 3 из 3 — Передача кода" : "Подключение устройств")
-        } footer: {
-            Text("""
-            Передавайте код только тому, кому доверяете. \
-            Партнёру нужно открыть тот же общий дневник iCloud и ввести код в настройках семейной синхронизации.
-            """)
+    @ViewBuilder
+    private func managementIssue(for action: ManagementAction) -> some View {
+        if managementAction == action, !sync.busy, let syncIssue {
+            statusLabel(syncIssue)
         }
+    }
+
+    private var shareCard: some View {
+        let code = showsSecrets ? sync.code : nil
+        // The base64 representation of a 32-byte key occupies 44 monospaced characters.
+        let placeholder = String(repeating: "A", count: 43) + "="
+        let notice = isSceneCaptured
+            ? "Код скрыт во время записи или трансляции экрана"
+            : "Код пока недоступен"
+        let showsNotice = code == nil && (isSceneCaptured || scenePhase == .active)
+
+        return ZStack {
+            VStack(alignment: .leading, spacing: 0) {
+                codeText(code ?? placeholder)
+                    .padding(.bottom, AppDesign.Spacing.row)
+                Divider()
+                HealthSecretCopyButton(value: code ?? "", title: "Скопировать код")
+                    .id(code != nil)
+                Divider()
+                Button {
+                    sharesCode = true
+                } label: {
+                    Label("Поделиться кодом", systemImage: "square.and.arrow.up")
+                        .frame(maxWidth: .infinity, minHeight: AppDesign.Metrics.minimumTouch, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+            }
+            .buttonStyle(.borderless)
+            .disabled(code == nil)
+            .opacity(code == nil ? 0 : 1)
+            .accessibilityHidden(code == nil)
+
+            Text(notice)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .opacity(showsNotice ? 1 : 0)
+                .accessibilityHidden(!showsNotice)
+        }
+        .diaryCard(color: AppDesign.Palette.cardBackground)
+    }
+
+    private func codeText(_ code: String) -> some View {
+        let wrappedCode = code.enumerated().map { index, character in
+            index > 0 && index.isMultiple(of: 4) ? "\u{200B}\(character)" : String(character)
+        }.joined()
+
+        return Text(verbatim: wrappedCode)
+            .font(.system(.body, design: .monospaced))
+            .multilineTextAlignment(.leading)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityLabel(Text(verbatim: code))
+            .privacySensitive()
+    }
+
+    private var codeInstructions: String {
+        """
+        Передавайте код только тому, кому доверяете. \
+        Партнёру нужно открыть тот же общий дневник iCloud и ввести код в настройках семейной синхронизации.
+        """
     }
 
     private func resetSetup() {
         setupStep = .backup
-        confirmsRotation = false
-        confirmsDisconnect = false
-        confirmsErase = false
+        detail = nil
+        manuallySyncing = false
+        sharesCode = false
+        clearManagementDialogs()
         confirmsLocalResolution = false
         confirmsFamilyResolution = false
         clearSecrets()
+    }
+
+    private func clearManagementDialogs() {
+        managementAction = nil
+        confirmsRotation = false
+        confirmsDisconnect = false
+        confirmsErase = false
     }
 
     private func clearSecrets() {
@@ -407,4 +739,14 @@ struct HealthSyncView: View {
         joining = false
         joinCode = ""
     }
+}
+
+private struct HealthSyncCodeShareSheet: UIViewControllerRepresentable {
+    let code: String
+
+    func makeUIViewController(context _: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: [code], applicationActivities: nil)
+    }
+
+    func updateUIViewController(_: UIActivityViewController, context _: Context) {}
 }

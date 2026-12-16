@@ -16,10 +16,12 @@ struct ChildProfileView: View {
     @Binding var albumPresentationBusy: Bool
     let onAlbumDismiss: () -> Void
     let showsHealth: Bool
+    let openHealth: () -> Void
 
     var body: some View {
         overview
             .navigationTitle("Малыш")
+            .navigationBarTitleDisplayMode(.large)
             .navigationDestination(for: Destination.self, destination: destination)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -104,13 +106,14 @@ struct ChildProfileView: View {
                 if let baby = store.baby {
                     VStack(alignment: .leading, spacing: AppDesign.Spacing.section) {
                         header(baby)
-                        if showsHealth {
-                            NavigationLink(value: HealthProfileDestination.home) {
+                        if showsHealth, store.healthProAccess != .checking {
+                            Button(action: openHealth) {
                                 profileCardLabel(
                                     "Здоровье",
                                     subtitle: "Прививки, осмотры и визиты",
                                     symbol: "cross.case",
-                                    showsChevron: false
+                                    showsChevron: false,
+                                    showsProBadge: !store.healthProAccess.allowsHealth
                                 )
                             }
                             .buttonStyle(.plain)
@@ -164,7 +167,8 @@ struct ChildProfileView: View {
         _ title: LocalizedStringKey,
         subtitle: LocalizedStringKey,
         symbol: String,
-        showsChevron: Bool = true
+        showsChevron: Bool = true,
+        showsProBadge: Bool = false
     ) -> some View {
         HStack(spacing: AppDesign.Spacing.row) {
             Image(systemName: symbol)
@@ -176,7 +180,15 @@ struct ChildProfileView: View {
                     .font(AppDesign.Typography.detail)
                     .foregroundStyle(.secondary)
             }
-            if showsChevron {
+            if showsProBadge {
+                Spacer(minLength: AppDesign.Spacing.related)
+                Text("Про")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(AppDesign.Palette.accent)
+                    .padding(.horizontal, AppDesign.Spacing.group)
+                    .padding(.vertical, AppDesign.Spacing.related)
+                    .background(AppDesign.Palette.accent.opacity(0.12), in: Capsule())
+            } else if showsChevron {
                 Spacer(minLength: 0)
                 Image(systemName: "chevron.right").font(.footnote).foregroundStyle(.secondary)
                     .accessibilityHidden(true)
@@ -214,7 +226,7 @@ struct ChildProfileView: View {
             .accessibilityIdentifier("child.profile.avatar")
             .accessibilityValue(ChildPhotoAvatar.accessibilityValue(for: store))
             VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
-                Text(baby.name).font(.title2.bold())
+                Text(baby.name).font(.title3.bold())
                     .accessibilityAddTraits(.isHeader)
                     .accessibilityIdentifier("child.profile.name")
                 TimelineView(.everyMinute) { context in

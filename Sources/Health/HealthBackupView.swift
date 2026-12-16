@@ -3,15 +3,19 @@ import UIKit
 import UniformTypeIdentifiers
 
 @MainActor
-struct HealthBackupView: View {
+struct HealthBackupView<Content: View>: View {
     private struct Scope: Equatable {
         let babyID: UUID
         let epoch: UUID
     }
 
-    let store: HealthStore
-    var exportOnly = false
+    private let store: HealthStore
+    private let title: LocalizedStringKey
+    private let exportOnly: Bool
+    private let allowsAccess: Bool
+    private let content: Content
 
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var backup = HealthBackup()
     @State private var operation: Task<Void, Never>?
     @State private var presentsExport = false
@@ -25,8 +29,22 @@ struct HealthBackupView: View {
     @State private var message: String?
     @State private var failure: String?
 
+    init(
+        store: HealthStore,
+        title: LocalizedStringKey,
+        exportOnly: Bool = false,
+        allowsAccess: Bool = true,
+        @ViewBuilder content: () -> Content
+    ) {
+        self.store = store
+        self.title = title
+        self.exportOnly = exportOnly
+        self.allowsAccess = allowsAccess
+        self.content = content()
+    }
+
     private var scope: Scope? {
-        guard store.isReady, store.error == nil, let babyID = store.babyID else { return nil }
+        guard allowsAccess, store.isReady, store.error == nil, let babyID = store.babyID else { return nil }
         return Scope(babyID: babyID, epoch: store.epoch)
     }
 
@@ -35,26 +53,45 @@ struct HealthBackupView: View {
     }
 
     var body: some View {
+        Group {
+            if allowsAccess {
+                backupForm
+            } else {
+                Color.clear
+            }
+        }
+        .navigationTitle(title)
+        .onChange(of: scope) { _, _ in reset() }
+    }
+
+    private var backupForm: some View {
         Form {
+            content
+
             Section {
-                Button("Создать зашифрованную копию", action: prepareExport)
-                    .disabled(!canStart || store.records.isEmpty)
+                Button(action: prepareExport) {
+                    Label {
+                        Text(dynamicTypeSize.isAccessibilitySize ? "Создать копию" : "Создать зашифрованную копию")
+                    } icon: {
+                        SettingsIcon(symbol: "lock.document", color: .blue)
+                    }
+                }
+                .accessibilityLabel("Создать зашифрованную копию")
+                .disabled(!canStart || store.records.isEmpty)
                 if let exportedKey {
                     HealthSecretField(value: exportedKey, label: "Ключ копии", copyTitle: "Скопировать ключ")
                 }
-            } header: {
-                Text("Экспорт")
-            } footer: {
-                Text("""
-                В «Файлах» выберите «На моём iPhone», не iCloud Drive. Копия содержит только медицинские записи. \
-                Передайте файл и ключ отдельно: без ключа копию не открыть.
-                """)
-            }
 
-            if !exportOnly {
-                Section {
-                    Button("Выбрать зашифрованную копию", action: chooseImport)
-                        .disabled(!canStart)
+                if !exportOnly {
+                    Button(action: chooseImport) {
+                        Label {
+                            Text(dynamicTypeSize.isAccessibilitySize ? "Выбрать копию" : "Выбрать зашифрованную копию")
+                        } icon: {
+                            SettingsIcon(symbol: "square.and.arrow.down", color: .teal)
+                        }
+                    }
+                    .accessibilityLabel("Выбрать зашифрованную копию")
+                    .disabled(!canStart)
                     if let importURL, let importScope {
                         SecureField("Ключ копии", text: $importKey)
                             .textInputAutocapitalization(.never)
@@ -66,14 +103,14 @@ struct HealthBackupView: View {
                         Button("Отменить", role: .cancel, action: discardImport)
                             .disabled(operation != nil)
                     }
-                } header: {
-                    Text("Импорт")
-                } footer: {
-                    Text("""
-                    Выберите файл из «На моём iPhone». Интернет не нужен: \
-                    импорт доступен в том же дневнике ребёнка, в том числе у другого участника общего дневника.
-                    """)
                 }
+            } header: {
+                Text(exportOnly ? "Экспорт" : "Резервная копия")
+            } footer: {
+                let note = "Копия зашифрована и содержит только записи «Здоровья». "
+                    + "Сохраните файл в «На моём iPhone», не в iCloud Drive. "
+                    + "Храните и передавайте ключ отдельно."
+                Text(exportOnly ? note : note + " Восстановить записи можно только в тот же дневник.")
             }
 
             if let preview {
@@ -98,7 +135,6 @@ struct HealthBackupView: View {
                 Text(error)
             }
         }
-        .navigationTitle("Медицинская копия")
         .fileExporter(
             isPresented: $presentsExport,
             document: pendingExport.map { BackupDocument(data: $0.file.data) },
@@ -126,7 +162,6 @@ struct HealthBackupView: View {
         } message: {
             Text(failure ?? "")
         }
-        .onChange(of: scope) { _, _ in reset() }
         .onDisappear {
             // The system exporter can cover the form before calling its completion handler.
             guard pendingExport == nil else { return }
@@ -249,6 +284,47 @@ struct HealthBackupView: View {
     }
 }
 
+extension HealthBackupView where Content == EmptyView {
+    init(store: HealthStore, exportOnly: Bool) {
+        self.init(store: store, title: exportOnly ? "Резервная копия" : "Настройки здоровья", exportOnly: exportOnly) {
+            EmptyView()
+        }
+    }
+}
+
+struct HealthSecretCopyButton: View {
+    let value: String
+    let title: String
+
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var copied = false
+
+    var body: some View {
+        Button(action: copyValue) {
+            Label(copied ? "Скопировано" : title, systemImage: copied ? "checkmark" : "document.on.document")
+                .frame(maxWidth: .infinity, minHeight: AppDesign.Metrics.minimumTouch, alignment: .leading)
+                .contentShape(Rectangle())
+        }
+        .onChange(of: value) { _, _ in copied = false }
+        .onChange(of: scenePhase) { _, phase in
+            if phase != .active {
+                copied = false
+            }
+        }
+        .onDisappear { copied = false }
+    }
+
+    private func copyValue() {
+        UIPasteboard.general.setItems(
+            [[UTType.plainText.identifier: value]],
+            options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(120)]
+        )
+        copied = true
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+        AccessibilityNotification.Announcement("Скопировано").post()
+    }
+}
+
 struct HealthSecretField: View {
     let value: String
     let label: String
@@ -256,7 +332,6 @@ struct HealthSecretField: View {
 
     @Environment(\.scenePhase) private var scenePhase
     @State private var revealed = false
-    @State private var copied = false
 
     private var showsValue: Bool {
         revealed && scenePhase == .active
@@ -282,10 +357,7 @@ struct HealthSecretField: View {
                 }
                 .accessibilityLabel(visibilityTitle)
             }
-            Button(action: copyValue) {
-                Label(copied ? "Скопировано" : copyTitle, systemImage: copied ? "checkmark" : "document.on.document")
-                    .frame(minHeight: AppDesign.Metrics.minimumTouch)
-            }
+            HealthSecretCopyButton(value: value, title: copyTitle)
         }
         .buttonStyle(.borderless)
         .onChange(of: value) { _, _ in conceal() }
@@ -297,19 +369,8 @@ struct HealthSecretField: View {
         .onDisappear(perform: conceal)
     }
 
-    private func copyValue() {
-        UIPasteboard.general.setItems(
-            [[UTType.plainText.identifier: value]],
-            options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(120)]
-        )
-        copied = true
-        UINotificationFeedbackGenerator().notificationOccurred(.success)
-        AccessibilityNotification.Announcement("Скопировано").post()
-    }
-
     private func conceal() {
         revealed = false
-        copied = false
     }
 
     private struct ReadOnlyField: UIViewRepresentable {

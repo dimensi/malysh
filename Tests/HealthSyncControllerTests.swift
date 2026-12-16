@@ -61,6 +61,10 @@ import XCTest
         func testLocalEditsContinueWhilePushAckIsHeldAndSurviveItsLoss() async throws {
             let pair = try await makeClients(firstActive: true)
             defer { pair.stop() }
+            try await until("initial sync records a successful time") {
+                pair.first.controller.lastSuccessfulSync != nil
+            }
+            let lastSuccessfulSync = try XCTUnwrap(pair.first.controller.lastSuccessfulSync)
             let ack = AsyncStream<Void>.makeStream()
             defer { ack.continuation.finish() }
             await pair.server.holdNextAck(until: ack.stream, loseResponse: true)
@@ -75,6 +79,8 @@ import XCTest
             try await until("automatic push reaches the server and waits for ACK") {
                 await pair.server.ackIsHeld
             }
+            XCTAssertFalse(pair.first.controller.busy)
+            XCTAssertEqual(pair.first.controller.lastSuccessfulSync, lastSuccessfulSync)
             let firstPushVersions = await pair.server.pushVersions
             XCTAssertEqual(firstPushVersions, [1])
             let pullsBeforeFirstPush = await pair.server.pullCount
@@ -110,6 +116,7 @@ import XCTest
             try await until("controller observes the lost response") {
                 pair.first.controller.status == "Не удалось синхронизировать. Повторите позже."
             }
+            XCTAssertEqual(pair.first.controller.lastSuccessfulSync, lastSuccessfulSync)
             await pair.server.advanceBeforeNextPush()
             pair.first.controller.retry()
             try await waitForCheckpoint(pair.first, version: 5, records: expected)
@@ -164,6 +171,26 @@ import XCTest
             await pair.server.setReadOnly(account: nil)
             pair.second.controller.retry()
             try await waitForCheckpoint(pair.second, version: 5, records: [ownerUpdate, unsent])
+
+            await pair.server.rejectPartner(with: .rosterExpired)
+            pair.second.controller.setActive(true)
+            try await until("automatic refresh observes an expired roster without disconnecting") {
+                pair.second.controller.status.contains("Попросите владельца")
+            }
+            XCTAssertTrue(pair.second.controller.connected)
+            XCTAssertFalse(pair.second.controller.busy)
+
+            await pair.server.rejectPartner(with: .revoked)
+            pair.second.controller.retry()
+            try await until("confirmed revocation disconnects the guest") {
+                pair.second.controller.status == "Доступ к синхронизации здоровья отозван."
+            }
+            XCTAssertFalse(pair.second.controller.connected)
+            XCTAssertEqual(HealthSyncMerge.ordered(pair.second.store.records),
+                           HealthSyncMerge.ordered([ownerUpdate, unsent]))
+            pair.second.controller.bind(store: pair.second.store, context: nil)
+            pair.second.controller.bind(store: pair.second.store, context: pair.second.context)
+            XCTAssertFalse(pair.second.controller.connected, "Confirmed revocation removes the persisted key")
         }
 
         private struct Client {
@@ -295,6 +322,7 @@ import XCTest
         private var records: [HealthRecord]?
         private var revisions: [Int64: [HealthRecord]] = [:]
         private var readOnlyAccount: String?
+        private var partnerError: HealthSyncError?
         private var advanceBeforePush = false
         private var pendingAck: (release: AsyncStream<Void>, loseResponse: Bool)?
         private(set) var ackIsHeld = false
@@ -315,6 +343,10 @@ import XCTest
             readOnlyAccount = account
         }
 
+        func rejectPartner(with error: HealthSyncError) {
+            partnerError = error
+        }
+
         func advanceBeforeNextPush() {
             advanceBeforePush = true
         }
@@ -323,6 +355,9 @@ import XCTest
             action: String, cursor: (version: Int64, replay: Int64?), records draft: [HealthRecord]?,
             base: [HealthRecord], account: String
         ) async throws -> HealthSyncReply {
+            if account == "partner", let partnerError {
+                throw partnerError
+            }
             let requested = cursor.version
             if action == "head" {
                 return HealthSyncReply(version: version, records: nil, missing: records == nil)

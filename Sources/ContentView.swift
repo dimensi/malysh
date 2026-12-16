@@ -66,6 +66,10 @@ struct ContentView: View {
         case tile, reminder
     }
 
+    private enum ProPaywallSource {
+        case shortcut, healthProfile, healthTab, healthLink
+    }
+
     private enum EventPresentationMode {
         case standard, newDiaper, storedDiaper, pendingDiaper
     }
@@ -96,18 +100,24 @@ struct ContentView: View {
     @State private var showDiaper = false
     @State private var showWidgetSleep = false
     @State private var showSettings = false
-    @State private var showsShortcutPaywall = false
+    @State private var showHealthSettings = false
+    @State private var showsProPaywall = false
+    @State private var proPaywallSource: ProPaywallSource?
+    @State private var didUnlockHealthPaywall = false
+    @State private var showsHealthOnboarding = false
     @State private var inviteOnOpen = false
     @State private var todayObservationPath: [CareObservationRoute] = []
     @State private var childPath = NavigationPath()
     @AppStorage("health.separateTab") private var healthSeparateTab = false
     @AppStorage("health.showToday") private var healthShowToday = true
+    @AppStorage(healthOnboardingCompletedKey) private var healthOnboardingCompleted = false
     @State private var healthTabVisible = false
     @State private var healthPath = NavigationPath()
     @State private var profileHealthParentPath: NavigationPath?
     @State private var healthDraftPresented = false
     @State private var todayHealthEditor: TodayHealthPresentation?
     @State private var editingMeasurement: MeasurementPresentation?
+    @State private var healthMeasurementID: UUID?
     @State private var showPhotos = false
     @State private var photoPresentationBusy = false
     @State private var profilePhotoAddBusy = false
@@ -130,7 +140,7 @@ struct ContentView: View {
     }
 
     var body: some View {
-        TabView(selection: $tab) {
+        TabView(selection: manualTabSelection) {
             NavigationStack(path: $todayObservationPath) { today }
                 .tabItem { Label("Сегодня", systemImage: "sun.max.fill") }.tag(0)
             NavigationStack {
@@ -151,11 +161,13 @@ struct ContentView: View {
                     photoAddPresentationBusy: $profilePhotoAddBusy,
                     albumPresentationBusy: $albumPresentationBusy,
                     onAlbumDismiss: didDismissSheet,
-                    showsHealth: !healthTabVisible
+                    showsHealth: !healthTabVisible,
+                    openHealth: openHealthFromProfile
                 )
                 .navigationDestination(for: HealthProfileDestination.self) { _ in
                     healthHome(path: childNavigationPath)
                 }
+                .navigationDestination(for: HealthHomeRoute.self, destination: healthHomeDestination)
                 .navigationDestination(for: HealthRoute.self, destination: healthDestination)
             }
             .tabItem {
@@ -165,9 +177,10 @@ struct ContentView: View {
                     Image("BabyBear").renderingMode(.template)
                 }
             }.tag(3)
-            if healthTabVisible {
+            if healthTabVisible, store.healthProAccess.allowsHealth {
                 NavigationStack(path: $healthPath) {
                     healthHome(path: $healthPath)
+                        .navigationDestination(for: HealthHomeRoute.self, destination: healthHomeDestination)
                         .navigationDestination(for: HealthRoute.self, destination: healthDestination)
                 }
                 .tabItem {
@@ -177,9 +190,9 @@ struct ContentView: View {
                 .tag(4)
             }
         }
-        .sheet(item: $todayHealthEditor, onDismiss: didDismissSheet, content: todayHealthSheet)
+        .sheet(item: $todayHealthEditor, onDismiss: didDismissHealthPlacementSheet, content: todayHealthSheet)
         .environment(\.healthDraftPresented, $healthDraftPresented)
-        .environment(\.healthVisitMeasurement, $editingMeasurement)
+        .environment(\.healthVisitMeasurement, healthVisitMeasurement)
         .tint(AppDesign.Palette.accent)
         .safeAreaInset(edge: .top, spacing: 0) {
             if store.invitation != nil {
@@ -226,8 +239,18 @@ struct ContentView: View {
                     .id(event.id)
             }
         }
-        .sheet(item: $editingMeasurement, onDismiss: didDismissSheet) { presentation in
-            MeasurementEditor(store: store, measurement: presentation.measurement, isNew: presentation.isNew)
+        .sheet(item: $editingMeasurement, onDismiss: {
+            let wasHealthMeasurement = healthMeasurementID != nil
+            healthMeasurementID = nil
+            if wasHealthMeasurement {
+                didDismissHealthPlacementSheet()
+            } else {
+                didDismissSheet()
+            }
+        }) { presentation in
+            if presentation.id != healthMeasurementID || store.healthProAccess.allowsHealth {
+                MeasurementEditor(store: store, measurement: presentation.measurement, isNew: presentation.isNew)
+            }
         }
         .sheet(isPresented: $showSettings, onDismiss: {
             inviteOnOpen = false
@@ -235,18 +258,34 @@ struct ContentView: View {
         }) {
             SettingsView(store: store, inviteOnOpen: inviteOnOpen)
         }
+        .sheet(isPresented: $showHealthSettings, onDismiss: {
+            didDismissSheet()
+            openPendingHealthLink()
+        }) {
+            NavigationStack {
+                HealthSettingsView(store: store)
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("Готово") { showHealthSettings = false }
+                                .accessibilityIdentifier("health.settings.done")
+                        }
+                    }
+            }
+        }
         .sheet(isPresented: $showPhotos, onDismiss: didDismissSheet) {
             NavigationStack {
                 PhotoGalleryView(store: store, isPresentedModally: true, isPresenting: .constant(false))
             }
             .presentationSizing(.page)
         }
-        .fullScreenCover(isPresented: $showsShortcutPaywall, onDismiss: {
-            pro.showsShortcutPaywall = false
-            openPendingWidgetRoute()
-            openPendingHealthLink()
-        }) {
-            NavigationStack { MalyshProPaywall(pro: pro, isPresentedModally: true) }
+        .fullScreenCover(isPresented: $showsProPaywall, onDismiss: didDismissProPaywall) {
+            HealthEntryCover(
+                pro: pro,
+                store: store,
+                showsOnboarding: $showsHealthOnboarding,
+                onFinish: finishHealthOnboarding,
+                onClose: { showsProPaywall = false }
+            )
         }
         .onChange(of: pro.showsShortcutPaywall, initial: true) {
             presentShortcutPaywallIfNeeded()
@@ -254,7 +293,9 @@ struct ContentView: View {
         .onChange(of: pro.access.allowsAutomation) { _, allowsAutomation in
             if allowsAutomation {
                 pro.showsShortcutPaywall = false
-                showsShortcutPaywall = false
+                if proPaywallSource == .shortcut {
+                    showsProPaywall = false
+                }
             }
         }
         .onChange(of: hasCareDialog) { _, isPresented in
@@ -295,6 +336,7 @@ struct ContentView: View {
             healthPath = NavigationPath()
             healthDraftPresented = false
             todayHealthEditor = nil
+            showHealthSettings = false
             editing = nil
             editingMeasurement = nil
             showPhotos = false
@@ -319,6 +361,16 @@ struct ContentView: View {
         }
         .onChange(of: widgetRouteInbox.pending) { receiveWidgetRoute() }
         .onChange(of: healthSeparateTab, initial: true) { updateHealthTab() }
+        .onChange(of: store.healthProAccess, initial: true) {
+            updateHealthTab()
+            if store.healthProAccess.allowsHealth, showsProPaywall, !showsHealthOnboarding,
+               proPaywallSource == .healthProfile || proPaywallSource == .healthLink
+            {
+                didUnlockHealthPaywall = true
+                showsProPaywall = false
+            }
+            openPendingHealthLink()
+        }
         .onChange(of: healthDraftPresented) {
             updateHealthTab()
             openPendingHealthLink()
@@ -373,6 +425,7 @@ struct ContentView: View {
             }
         }
         .navigationTitle("Сегодня")
+        .navigationBarTitleDisplayMode(.large)
         .navigationDestination(for: CareObservationRoute.self) { route in
             CareObservationDestination(store: store, route: route, edit: edit)
         }
@@ -395,7 +448,8 @@ struct ContentView: View {
 
     private func todayActions(isExpanded: Bool) -> some View {
         ScrollViewReader { scrollProxy in
-            HealthTodayProjectionView(store: store.health, baby: healthShowToday ? store.baby : nil) { health in
+            let healthBaby = healthShowToday && store.healthProAccess.allowsHealth ? store.baby : nil
+            HealthTodayProjectionView(store: store.health, baby: healthBaby) { health in
                 ScrollView {
                     VStack(alignment: .leading, spacing: AppDesign.Spacing.section) {
                         todayHeader
@@ -405,6 +459,7 @@ struct ContentView: View {
                                 .revealEffect(hasRevealedToday, delay: 0.04)
                         }
                         todayStatus
+                        healthTodayCard(health, aboveActions: true)
 
                         LazyVGrid(columns: dynamicTypeSize.isAccessibilitySize || !actionGridFitsTwoColumns
                             ? [GridItem(.flexible())]
@@ -492,7 +547,7 @@ struct ContentView: View {
                             ) { tab = 2 }
                                 .revealEffect(hasRevealedToday, delay: 0.28)
                         }
-                        healthTodayCard(health?.today)
+                        healthTodayCard(health, aboveActions: false)
                         if let observation = store.careObservationSnapshot.active.first {
                             CareObservationHomeCard(observation: observation)
                                 .revealEffect(hasRevealedToday, delay: 0.32)
@@ -707,40 +762,43 @@ struct ContentView: View {
 
     private var todayHeader: some View {
         HStack(spacing: AppDesign.Spacing.row) {
-            Button { showPhotos = true } label: {
-                ChildPhotoAvatar(store: store)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Фотографии малыша")
-            .accessibilityIdentifier("photo.gallery.open")
-            .accessibilityValue(ChildPhotoAvatar.accessibilityValue(for: store))
-            Button(action: openChildProfile) {
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 6) {
-                        Text(store.baby?.name ?? "Малыш").font(.title3.bold())
-                        if store.isSharedDiary {
-                            Image(systemName: "person.2.fill")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .accessibilityLabel("Семейный дневник")
-                                .accessibilityIdentifier("family.header")
-                        }
-                    }
-                    TimelineView(.everyMinute) { context in
-                        if let age = store.baby?.ageLabel(now: context.date) {
-                            Text(age).foregroundStyle(.secondary)
-                        } else {
-                            Text(context.date, format: .dateTime.day().month(.wide))
-                                .foregroundStyle(.secondary)
-                        }
-                    }
+            HStack(alignment: .top, spacing: AppDesign.Spacing.row) {
+                Button { showPhotos = true } label: {
+                    ChildPhotoAvatar(store: store)
                 }
-                .frame(minHeight: AppDesign.Metrics.minimumTouch, alignment: .leading)
-                .contentShape(Rectangle())
+                .buttonStyle(.plain)
+                .accessibilityLabel("Фотографии малыша")
+                .accessibilityIdentifier("photo.gallery.open")
+                .accessibilityValue(ChildPhotoAvatar.accessibilityValue(for: store))
+                Button(action: openChildProfile) {
+                    VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
+                        HStack(spacing: 6) {
+                            Text(store.baby?.name ?? "Малыш").font(.title3.bold())
+                            if store.isSharedDiary {
+                                Image(systemName: "person.2.fill")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .accessibilityLabel("Семейный дневник")
+                                    .accessibilityIdentifier("family.header")
+                            }
+                        }
+                        TimelineView(.everyMinute) { context in
+                            if let age = store.baby?.ageLabel(now: context.date) {
+                                Text(age).foregroundStyle(.secondary)
+                            } else {
+                                Text(context.date, format: .dateTime.day().month(.wide))
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .font(AppDesign.Typography.detail)
+                    }
+                    .frame(minHeight: AppDesign.Metrics.minimumTouch, alignment: .topLeading)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("child.profile.open")
+                .accessibilityHint("Открывает профиль ребёнка и измерения")
             }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("child.profile.open")
-            .accessibilityHint("Открывает профиль ребёнка и измерения")
             Spacer()
             PhotoAddButton(
                 store: store,
@@ -1094,16 +1152,8 @@ struct ContentView: View {
 
     private var childNavigationPath: Binding<NavigationPath> {
         Binding(get: { childPath }, set: { path, transaction in
-            if let parent = profileHealthParentPath {
-                if path.count <= parent.count {
-                    profileHealthParentPath = nil
-                }
-            } else if path.count == childPath.count + 1 {
-                var healthPath = childPath
-                healthPath.append(HealthProfileDestination.home)
-                if path == healthPath {
-                    profileHealthParentPath = childPath
-                }
+            if let parent = profileHealthParentPath, path.count <= parent.count {
+                profileHealthParentPath = nil
             }
 
             $childPath.transaction(transaction).wrappedValue = path
@@ -1121,17 +1171,49 @@ struct ContentView: View {
     }
 
     @ViewBuilder private func healthHome(path: Binding<NavigationPath>) -> some View {
-        if let baby = store.baby {
-            HealthHomeView(store: store.health, baby: baby, sync: store.healthSync, appStore: store, path: path)
-                .id(baby.id)
+        if store.healthProAccess.allowsHealth, let baby = store.baby {
+            HealthHomeView(store: store.health, baby: baby, sync: store.healthSync, appStore: store, path: path) {
+                showHealthSettings = true
+            }
+            .id(baby.id)
         }
     }
 
-    @ViewBuilder private func healthTodayCard(_ attention: HealthProjection.Attention?) -> some View {
-        if let attention, let baby = store.baby {
+    @ViewBuilder private func healthHomeDestination(_ route: HealthHomeRoute) -> some View {
+        if store.healthProAccess.allowsHealth, let baby = store.baby {
+            Group {
+                switch route {
+                case let .page(page):
+                    HealthHomeListView(store: store.health, baby: baby, page: page, title: page.title)
+                case .facilities:
+                    HealthFacilitiesView(store: store.health)
+                }
+            }
+            // `.automatic` would inherit the root's large title; pushed Health screens stay inline.
+            .navigationBarTitleDisplayMode(.inline)
+        }
+    }
+
+    private func isImminent(_ projection: HealthProjection) -> Bool {
+        if case .imminent = projection.today {
+            return true
+        }
+
+        return false
+    }
+
+    @ViewBuilder private func healthTodayCard(_ projection: HealthProjection?, aboveActions: Bool) -> some View {
+        if store.healthProAccess.allowsHealth, let projection, let baby = store.baby,
+           isImminent(projection) == aboveActions
+        {
             let epoch = store.health.epoch
-            HealthTodayContextCard(attention: attention, openVisit: { openHealth(.visit($0)) }) { editor in
-                guard !healthDraftPresented, todayHealthEditor == nil, store.selectedID == baby.id,
+            HealthTodayContextCard(
+                projection: projection,
+                openVisit: { openHealth(.visit($0)) },
+                openStage: { age in openHealth { $0.append(HealthHomeRoute.page(.stage(age))) } }
+            ) { editor in
+                guard store.healthProAccess.allowsHealth, !healthDraftPresented,
+                      todayHealthEditor == nil, store.selectedID == baby.id,
                       store.health.babyID == baby.id, store.health.epoch == epoch else { return }
                 todayHealthEditor = TodayHealthPresentation(baby: baby, epoch: epoch, editor: editor)
             }
@@ -1148,7 +1230,7 @@ struct ContentView: View {
     @ViewBuilder private func todayHealthSheet(_ presentation: TodayHealthPresentation) -> some View {
         let baby = presentation.baby
         let health = store.health
-        if store.selectedID == baby.id, health.epoch == presentation.epoch {
+        if store.healthProAccess.allowsHealth, store.selectedID == baby.id, health.epoch == presentation.epoch {
             NavigationStack {
                 switch presentation.editor {
                 case let .book(item):
@@ -1165,16 +1247,47 @@ struct ContentView: View {
         }
     }
 
+    private var healthVisitMeasurement: Binding<MeasurementPresentation?> {
+        Binding(get: {
+            editingMeasurement?.id == healthMeasurementID ? editingMeasurement : nil
+        }, set: { presentation in
+            guard store.healthProAccess.allowsHealth else { return }
+            healthMeasurementID = presentation?.id
+            editingMeasurement = presentation
+        })
+    }
+
     @ViewBuilder private func healthDestination(_ route: HealthRoute) -> some View {
-        if let baby = store.baby, store.health.babyID == baby.id {
+        if store.healthProAccess.allowsHealth, let baby = store.baby, store.health.babyID == baby.id {
             HealthDestinationView(store: store.health, baby: baby, route: route)
                 .id(baby.id)
         }
     }
 
     private func updateHealthTab() {
-        guard !healthDraftPresented, healthTabVisible != healthSeparateTab else { return }
+        let allowsHealth = store.healthProAccess.allowsHealth
+        let hasHealthMeasurement = healthMeasurementID != nil && editingMeasurement?.id == healthMeasurementID
+        if !allowsHealth {
+            if todayHealthEditor != nil || hasHealthMeasurement || showHealthSettings {
+                widgetRouteAwaitsSheetDismissal = true
+            }
+            todayHealthEditor = nil
+            showHealthSettings = false
+            if hasHealthMeasurement {
+                editingMeasurement = nil
+            }
+            healthDraftPresented = false
+        }
+        let showsTab = allowsHealth && healthSeparateTab
+        if !showsTab, proPaywallSource == .healthTab {
+            showsProPaywall = false
+        }
+        if allowsHealth {
+            guard healthTabVisible != showsTab, !healthDraftPresented, todayHealthEditor == nil,
+                  !hasHealthMeasurement else { return }
+        }
 
+        let staysOnHealth = allowsHealth && showHealthSettings && tab == (healthTabVisible ? 4 : 3)
         if let parent = profileHealthParentPath {
             childPath = parent
             profileHealthParentPath = nil
@@ -1183,11 +1296,60 @@ struct ContentView: View {
         if tab == 4 {
             tab = 3
         }
-        healthTabVisible = healthSeparateTab
+        healthTabVisible = showsTab
+        if staysOnHealth {
+            openHealth(nil)
+        }
+    }
+
+    private func openHealthFromProfile() {
+        guard proPaywallSource == nil else { return }
+        switch store.healthProAccess {
+        case .checking:
+            break
+        case .locked, .revoked:
+            presentProPaywall(.healthProfile, showsOnboarding: !healthOnboardingCompleted)
+        case .free, .purchased:
+            if healthOnboardingCompleted {
+                openHealth(nil)
+            } else {
+                presentProPaywall(.healthProfile, showsOnboarding: true)
+            }
+        }
+    }
+
+    private var manualTabSelection: Binding<Int> {
+        Binding(get: { tab }, set: { selection in
+            if selection == 4, tab != 4, !healthOnboardingCompleted {
+                guard healthTabVisible, store.healthProAccess.allowsHealth else { return }
+                presentProPaywall(.healthTab, showsOnboarding: true)
+            } else {
+                tab = selection
+            }
+        })
+    }
+
+    private func finishHealthOnboarding() {
+        guard showsProPaywall else { return }
+        healthOnboardingCompleted = true
+        if store.healthProAccess.allowsHealth {
+            didUnlockHealthPaywall = true
+            showsProPaywall = false
+        } else {
+            showsHealthOnboarding = false
+        }
     }
 
     private func openHealth(_ route: HealthRoute?) {
-        guard store.baby != nil else { return }
+        openHealth { path in
+            if let route {
+                path.append(route)
+            }
+        }
+    }
+
+    private func openHealth(appending append: (inout NavigationPath) -> Void) {
+        guard store.healthProAccess.allowsHealth, store.baby != nil else { return }
         if healthDraftPresented {
             tab = healthTabVisible ? 4 : 3
             return
@@ -1195,9 +1357,7 @@ struct ContentView: View {
 
         if healthTabVisible {
             var path = NavigationPath()
-            if let route {
-                path.append(route)
-            }
+            append(&path)
             if healthPath != path {
                 healthPath = path
             }
@@ -1206,9 +1366,7 @@ struct ContentView: View {
             let parent = profileHealthParentPath ?? childPath
             var path = parent
             path.append(HealthProfileDestination.home)
-            if let route {
-                path.append(route)
-            }
+            append(&path)
             profileHealthParentPath = parent
             if childPath != path {
                 childPath = path
@@ -1219,9 +1377,14 @@ struct ContentView: View {
 
     private var canHandleHealthLink: Bool {
         guard store.ready, !healthDraftPresented, todayHealthEditor == nil, editing == nil, editingMeasurement == nil,
-              !showSettings, !showPhotos, !photoPresentationBusy, !profilePhotoAddBusy,
-              !albumPresentationBusy, !showFeed, !showReminderFeed, !showDiaper,
-              !showWidgetSleep, !widgetRouteAwaitsSheetDismissal, !showsShortcutPaywall else { return false }
+              !showSettings, !showHealthSettings, !showPhotos, !photoPresentationBusy, !profilePhotoAddBusy,
+              !albumPresentationBusy, !hasCareDialog, !widgetRouteAwaitsSheetDismissal,
+              proPaywallSource == nil else { return false }
+        switch store.healthProAccess {
+        case .checking: return false
+        case .locked, .revoked: return true
+        case .free, .purchased: break
+        }
         guard let link = widgetRouteInbox.pendingHealth, link.babyID == store.baby?.id else { return true }
         guard !store.healthAccessPending else { return false }
         guard store.health.babyID == link.babyID, link.route != nil else { return true }
@@ -1231,6 +1394,11 @@ struct ContentView: View {
 
     private func openPendingHealthLink() {
         guard let link = widgetRouteInbox.pendingHealth, canHandleHealthLink else { return }
+        guard store.healthProAccess.allowsHealth else {
+            presentProPaywall(.healthLink)
+            return
+        }
+
         widgetRouteInbox.clearHealth()
         guard link.babyID == store.baby?.id,
               link.babyID == store.health.babyID,
@@ -1254,7 +1422,8 @@ struct ContentView: View {
     }
 
     private func openPendingWidgetRoute() {
-        guard store.ready, todayHealthEditor == nil, !widgetRouteAwaitsSheetDismissal, !showsShortcutPaywall,
+        guard store.ready, todayHealthEditor == nil, !showHealthSettings,
+              !widgetRouteAwaitsSheetDismissal, proPaywallSource == nil,
               let route = pendingWidgetRoute else { return }
         guard route.destination == .activity || route.babyID == nil || route.babyID == store.baby?.id else {
             pendingWidgetRoute = nil
@@ -1399,9 +1568,46 @@ struct ContentView: View {
         }
     }
 
+    private func didDismissHealthPlacementSheet() {
+        if store.healthProAccess.allowsHealth {
+            updateHealthTab()
+        }
+        didDismissSheet()
+    }
+
     private func didDismissSheet() {
         widgetRouteAwaitsSheetDismissal = false
         openPendingWidgetRoute()
+        presentShortcutPaywallIfNeeded()
+    }
+
+    private func presentProPaywall(_ source: ProPaywallSource, showsOnboarding: Bool = false) {
+        guard proPaywallSource == nil else { return }
+        proPaywallSource = source
+        showsHealthOnboarding = showsOnboarding
+        showsProPaywall = true
+    }
+
+    private func didDismissProPaywall() {
+        let source = proPaywallSource
+        let dismissedOnboarding = showsHealthOnboarding
+        let shouldContinueHealth = didUnlockHealthPaywall && store.healthProAccess.allowsHealth
+        proPaywallSource = nil
+        showsHealthOnboarding = false
+        didUnlockHealthPaywall = false
+        if source == .shortcut {
+            pro.showsShortcutPaywall = false
+        } else if !shouldContinueHealth, !dismissedOnboarding {
+            widgetRouteInbox.clearHealth()
+        } else if shouldContinueHealth, widgetRouteInbox.pendingHealth == nil, pendingWidgetRoute == nil {
+            if source == .healthProfile {
+                openHealth(nil)
+            } else if source == .healthTab, healthTabVisible, healthSeparateTab {
+                tab = 4
+            }
+        }
+        openPendingWidgetRoute()
+        openPendingHealthLink()
         presentShortcutPaywallIfNeeded()
     }
 
@@ -1411,11 +1617,11 @@ struct ContentView: View {
             pro.showsShortcutPaywall = false
             return
         }
-        guard !hasCareDialog, editing == nil, editingMeasurement == nil, !showSettings, !showPhotos,
-              !photoPresentationBusy, !profilePhotoAddBusy, !albumPresentationBusy,
-              !healthDraftPresented, todayHealthEditor == nil else { return }
+        guard !hasCareDialog, editing == nil, editingMeasurement == nil, !showSettings, !showHealthSettings,
+              !showPhotos, !photoPresentationBusy, !profilePhotoAddBusy, !albumPresentationBusy,
+              !healthDraftPresented, todayHealthEditor == nil, !widgetRouteAwaitsSheetDismissal else { return }
 
-        showsShortcutPaywall = true
+        presentProPaywall(.shortcut)
     }
 
     private func addManual(_ kind: EventKind, bottleType: BottleType = .formula, diaperType: DiaperType = .wet) {

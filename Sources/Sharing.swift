@@ -615,10 +615,11 @@ struct ShareSheet: UIViewControllerRepresentable {
     let share: CKShare
     let container: CKContainer
     var onStopSharing: @MainActor (CKShare) -> Void = { _ in }
+    var onSaveShare: @MainActor () -> Void = {}
     var onError: @MainActor (Error) -> Void = { _ in }
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(share: share, onStopSharing: onStopSharing, onError: onError)
+        Coordinator(share: share, onStopSharing: onStopSharing, onSaveShare: onSaveShare, onError: onError)
     }
 
     func makeUIViewController(context: Context) -> UICloudSharingController {
@@ -634,12 +635,15 @@ struct ShareSheet: UIViewControllerRepresentable {
     final class Coordinator: NSObject, UICloudSharingControllerDelegate {
         let share: CKShare
         let onStopSharing: @MainActor (CKShare) -> Void
+        let onSaveShare: @MainActor () -> Void
         let onError: @MainActor (Error) -> Void
         init(share: CKShare, onStopSharing: @escaping @MainActor (CKShare) -> Void,
+             onSaveShare: @escaping @MainActor () -> Void,
              onError: @escaping @MainActor (Error) -> Void)
         {
             self.share = share
             self.onStopSharing = onStopSharing
+            self.onSaveShare = onSaveShare
             self.onError = onError
         }
 
@@ -667,6 +671,7 @@ struct ShareSheet: UIViewControllerRepresentable {
         func cloudSharingControllerDidSaveShare(_: UICloudSharingController) {
             // iOS 16.4+ Core Data already observes and imports system sharing UI saves.
             // Do not schedule a second export of the system UI's share changes.
+            onSaveShare()
             NotificationCenter.default.post(name: .malyshSharingChanged, object: nil)
         }
     }

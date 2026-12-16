@@ -8,7 +8,7 @@ enum HealthHomePage: Hashable {
         case .history: "История"
         case .visits: "Мои визиты"
         case let .stage(age): LocalizedStringKey(age)
-        case .manualPlans: "Ручные назначения"
+        case .manualPlans: "Назначения врача"
         case .kind(.vaccine): "Прививки"
         case .kind(.doctor): "Врачи"
         case .kind(.exam): "Обследования"
@@ -28,17 +28,27 @@ struct HealthHomeListView: View {
     @State private var error: String?
 
     var body: some View {
+        let projection = store.isReady && store.babyID == baby.id
+            ? HealthProjection(baby: baby, records: store.records) : nil
+        let manualPlans = page == .manualPlans ? projection?.visiblePlanItems.filter(\.healthIsManualPlan) : nil
+
         List {
-            if store.isReady, store.babyID == baby.id {
-                let projection = HealthProjection(baby: baby, records: store.records)
+            if let projection {
                 switch page {
                 case .history:
                     history(projection)
                 case .visits:
                     visits(projection)
                 case .manualPlans:
-                    ForEach(projection.visiblePlanItems.filter(\.healthIsManualPlan)) { item in
-                        HealthManualPlanLink(item: item, completed: projection.completedKeys.contains(item.key))
+                    if let manualPlans, !manualPlans.isEmpty {
+                        Section {
+                            addManualPlan
+                        }
+                        Section {
+                            ForEach(manualPlans) { item in
+                                HealthManualPlanLink(item: item, completed: projection.completedKeys.contains(item.key))
+                            }
+                        }
                     }
                 case let .kind(kind):
                     categoryActions(kind)
@@ -55,13 +65,22 @@ struct HealthHomeListView: View {
                     .foregroundStyle(.secondary)
             }
         }
+        .listSectionSpacing(sectionSpacing)
+        .overlay {
+            if manualPlans?.isEmpty == true {
+                ContentUnavailableView {
+                    Label("Назначений пока нет", systemImage: "list.clipboard")
+                } description: {
+                    Text("Добавьте осмотр, обследование или прививку, которые рекомендовал врач.")
+                } actions: {
+                    addManualPlan
+                        .buttonStyle(.borderedProminent)
+                }
+            }
+        }
         .navigationTitle(title)
         .navigationDestination(item: $detailRoute) { route in
-            switch route {
-            case let .plan(key): HealthPlanDetailView(store: store, baby: baby, key: key)
-            case let .visit(id): HealthVisitDetailView(store: store, baby: baby, id: id)
-            case .fact: EmptyView()
-            }
+            HealthDestinationView(store: store, baby: baby, route: route)
         }
         .sheet(item: $editor) { editor in
             HealthHomeEditorSheet(store: store, baby: baby, editor: editor)
@@ -76,6 +95,23 @@ struct HealthHomeListView: View {
             operation?.cancel()
             detailRoute = nil
             error = nil
+        }
+    }
+
+    private var addManualPlan: some View {
+        Menu {
+            Button("Осмотр врача") { editor = .plan(.doctor) }
+            Button("Обследование") { editor = .plan(.exam) }
+            Button("Прививка") { editor = .plan(.vaccine) }
+        } label: {
+            Label("Добавить назначение", systemImage: "plus")
+        }
+    }
+
+    private var sectionSpacing: ListSectionSpacing {
+        switch page {
+        case .kind, .stage: .compact
+        case .history, .visits, .manualPlans: .default
         }
     }
 
@@ -138,7 +174,8 @@ struct HealthHomeListView: View {
             Section(healthHomeDayLabel(day)) {
                 ForEach(groups[day, default: []]) { entry in
                     NavigationLink(value: entry.id) {
-                        HealthHomeRow(title: entry.title, detail: entry.detail, symbol: entry.symbol)
+                        HealthHomeRow(title: entry.title, detail: entry.detail, icon: entry.icon,
+                                      resultsCount: entry.resultsCount)
                     }
                 }
             }
@@ -146,29 +183,58 @@ struct HealthHomeListView: View {
     }
 
     private func historyEntries(_ projection: HealthProjection, now: Date) -> [TimelineEntry] {
+        let facts = projection.facts.compactMap { record -> (id: UUID, fact: HealthFact)? in
+            guard case let .fact(fact) = record.body else { return nil }
+            return (record.id, fact)
+        }
+        let factsByVisit = Dictionary(grouping: facts, by: { $0.fact.visitID })
+        var groupedFactIDs: Set<UUID> = []
+
         let visits = projection.visits.compactMap { record -> TimelineEntry? in
             guard case let .visit(visit) = record.body, !visit.healthHomeIsUpcoming(at: now) else {
                 return nil
             }
             let zone = TimeZone(identifier: visit.timeZoneID) ?? .current
-            let day = visit.actualDay ?? CivilDay(date: visit.start, timeZone: zone)
+            let plannedDay = CivilDay(date: visit.start, timeZone: zone)
+            let day = visit.actualDay ?? plannedDay
             guard let date = day.healthDate else { return nil }
 
-            return TimelineEntry(id: .visit(record.id), day: date, title: visit.title,
-                                 detail: visitSummary(
-                                     visit,
-                                     conflict: projection.conflicts.contains(record.id),
-                                     now: now
-                                 ),
-                                 symbol: "calendar")
+            let today = CivilDay(date: now, timeZone: zone).healthDate ?? now
+            let canGroup = visit.status != .cancelled && visit.status != .needsPlanning
+                && date <= today && (visit.actualDay != nil || visit.start <= now)
+            let results = canGroup ? factsByVisit[record.id, default: []].filter { $0.fact.day == day } : []
+            groupedFactIDs.formUnion(results.map(\.id))
+
+            let time = visit.status != .needsPlanning && day == plannedDay ? visit.start.formatted(
+                Date.FormatStyle(date: .omitted, time: .shortened, locale: Locale(identifier: "ru_RU"), timeZone: zone)
+            ) : nil
+            let lowerTitle = visit.title.lowercased()
+            let firstWord = lowerTitle.split(whereSeparator: { $0.isWhitespace || $0 == ":" }).first
+            let hasVisitPrefix = firstWord == "визит"
+            let title = hasVisitPrefix ? visit.title : "Визит: \(visit.title)"
+            let detail = visitSummary(
+                visit,
+                dateOrTime: time,
+                conflict: projection.conflicts.contains(record.id),
+                now: now
+            )
+            return TimelineEntry(id: .visit(record.id), day: date, title: title, detail: detail,
+                                 icon: .visit, resultsCount: results.isEmpty ? nil : results.count)
         }
 
-        return visits + projection.facts.compactMap { record in
-            guard case let .fact(fact) = record.body, let day = fact.day.healthDate else { return nil }
+        return visits + facts.compactMap { entry in
+            let fact = entry.fact
+            guard !groupedFactIDs.contains(entry.id), let day = fact.day.healthDate else { return nil }
+            let kind = switch fact.kind {
+            case .doctor: "Осмотр врача"
+            case .exam: "Обследование"
+            case .vaccine: "Прививка"
+            }
+            let mark = fact.quickMark == true ? "Отмечено отдельно" : nil
             let clinic = fact.facility?.facility.name
-            return TimelineEntry(id: .fact(record.id), day: day, title: fact.title,
-                                 detail: ["Выполнено", clinic].compactMap(\.self).joined(separator: " · "),
-                                 symbol: fact.kind.healthHomeSymbol)
+            return TimelineEntry(id: .fact(entry.id), day: day, title: fact.title,
+                                 detail: [kind, mark, clinic].compactMap(\.self).joined(separator: " · "),
+                                 icon: .kind(fact.kind))
         }
     }
 
@@ -177,7 +243,8 @@ struct HealthHomeListView: View {
         let day: Date
         let title: String
         let detail: String
-        let symbol: String
+        let icon: HealthHomeIcon
+        var resultsCount: Int?
     }
 
     @ViewBuilder
@@ -229,18 +296,18 @@ struct HealthHomeListView: View {
                 NavigationLink(value: HealthRoute.visit(record.id)) {
                     HealthHomeRow(title: visit.title,
                                   detail: visitSummary(
-                                      visit,
+                                      visit, dateOrTime: healthHomeVisitDate(visit),
                                       conflict: projection.conflicts.contains(record.id),
                                       now: now
                                   ),
-                                  symbol: "calendar")
+                                  icon: .visit)
                 }
             }
         }
     }
 
-    private func visitSummary(_ visit: MedicalVisit, conflict: Bool, now: Date) -> String {
-        var parts = [healthHomeVisitDate(visit), visit.healthHomeStatus(at: now)]
+    private func visitSummary(_ visit: MedicalVisit, dateOrTime: String?, conflict: Bool, now: Date) -> String {
+        var parts = [dateOrTime, visit.healthHomeStatus(at: now)].compactMap(\.self)
         if let clinic = visit.facility?.facility.name {
             parts.append(clinic)
         }
@@ -275,7 +342,7 @@ struct HealthManualPlanLink: View {
             let status = completed ? "Выполнено" : item.disposition.healthDispositionLabel
             let detail = [status, item.recommended?.healthDate.map(healthHomeDayLabel)]
                 .compactMap(\.self).joined(separator: " · ")
-            HealthHomeRow(title: item.title, detail: detail, symbol: "list.clipboard")
+            HealthHomeRow(title: item.title, detail: detail, icon: .kind(item.kind))
         }
     }
 }
@@ -283,25 +350,30 @@ struct HealthManualPlanLink: View {
 struct HealthHomeRow: View {
     let title: String
     let detail: String?
-    let symbol: String
-    var prominentDetail = false
+    let icon: HealthHomeIcon
+    var spokenTitle: String?
+    var resultsCount: Int?
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
         HStack(alignment: .top, spacing: AppDesign.Spacing.row) {
             if !dynamicTypeSize.isAccessibilitySize {
-                Image(systemName: symbol)
-                    .foregroundStyle(AppDesign.Palette.accent)
-                    .accessibilityHidden(true)
+                icon
             }
             VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
                 Text(title)
                     .font(AppDesign.Typography.itemTitle)
+                    .accessibilityLabel(Text(spokenTitle ?? title))
                 if let detail {
                     Text(detail)
                         .font(AppDesign.Typography.detail)
-                        .foregroundStyle(prominentDetail ? .primary : .secondary)
+                        .foregroundStyle(.secondary)
+                }
+                if let resultsCount {
+                    Text("Результатов: \(resultsCount)")
+                        .font(AppDesign.Typography.note)
+                        .foregroundStyle(.secondary)
                 }
             }
         }
@@ -319,32 +391,54 @@ func healthHomeVisitDate(_ visit: MedicalVisit) -> String {
                                            timeZone: TimeZone(identifier: visit.timeZoneID) ?? .current))
 }
 
-extension HealthKind {
-    var healthHomeSymbol: String {
+enum HealthHomeIcon: View {
+    case kind(HealthKind), visit, conflict
+
+    private var symbol: String {
         switch self {
-        case .vaccine: "syringe"
-        case .doctor: "stethoscope"
-        case .exam: "list.clipboard"
+        case .kind(.vaccine): "syringe"
+        case .kind(.doctor): "stethoscope"
+        case .kind(.exam): "list.clipboard"
+        case .visit: "calendar"
+        case .conflict: "exclamationmark.triangle"
         }
+    }
+
+    private var color: Color {
+        switch self {
+        case .kind(.vaccine): .mint
+        case .kind(.doctor), .visit: AppDesign.Palette.diaperInk
+        case .kind(.exam): AppDesign.Palette.sleepInk
+        case .conflict: AppDesign.Palette.error
+        }
+    }
+
+    var body: some View {
+        Image(systemName: symbol)
+            .font(.body)
+            .foregroundStyle(color)
+            .frame(width: 36, height: 36)
+            .background(color.opacity(0.15), in: RoundedRectangle(cornerRadius: 10))
+            .accessibilityHidden(true)
     }
 }
 
-private extension MedicalVisit {
-    func healthHomeIsUpcoming(at now: Date) -> Bool {
+extension MedicalVisit {
+    fileprivate func healthHomeIsUpcoming(at now: Date) -> Bool {
         status.hasScheduledTime && end > now
     }
 
     func healthHomeStatus(at now: Date) -> String {
         if status.hasScheduledTime, end <= now {
-            return "Ждёт итога"
+            return "Итог не записан"
         }
 
         return switch status {
         case .planned: "Запись на приём"
-        case .awaiting: "Ждёт итога"
-        case .completed: "Завершён"
+        case .awaiting: "Итог не записан"
+        case .completed: "Визит состоялся"
         case .partial: "Частично выполнен"
-        case .cancelled: "Отменён"
+        case .cancelled: "Визит отменён"
         case .rescheduled: "Запись перенесена"
         case .needsPlanning: "Нужно запланировать"
         }

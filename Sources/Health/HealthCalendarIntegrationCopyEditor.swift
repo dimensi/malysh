@@ -4,6 +4,7 @@ import SwiftUI
 
 struct HealthCalendarCopyEditor: UIViewControllerRepresentable {
     let visit: HealthCalendarIntegrationStore.Visit
+    let url: URL
     let completion: (Bool) -> Void
 
     func makeCoordinator() -> Coordinator {
@@ -20,6 +21,7 @@ struct HealthCalendarCopyEditor: UIViewControllerRepresentable {
         event.startDate = visit.start
         event.endDate = visit.end
         event.timeZone = visit.timeZone
+        event.url = url
         editor.event = event
         editor.editViewDelegate = context.coordinator
 

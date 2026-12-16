@@ -4,6 +4,7 @@ struct HealthPlanDetailView: View {
     let store: HealthStore
     let baby: Baby
     let key: String
+    let path: Set<HealthRoute>
 
     private enum Editor: String, Identifiable {
         case plan, fact, newVisit, existingVisit
@@ -57,7 +58,7 @@ struct HealthPlanDetailView: View {
         }
         .navigationTitle("Пункт плана")
         .navigationDestination(item: $openedVisitID) { id in
-            HealthVisitDetailView(store: store, baby: baby, id: id)
+            HealthDestinationView(store: store, baby: baby, route: .visit(id), ancestors: path)
         }
     }
 
@@ -96,16 +97,14 @@ struct HealthPlanDetailView: View {
             }
             Section {
                 Text(item.title).font(.headline)
-                Text(item.healthIsManualPlan ? "Ручное назначение" : "По возрасту")
+                Text(item.healthIsManualPlan ? "Назначение врача" : "По возрасту")
                     .foregroundStyle(.secondary)
                 statusRows(item, completed: completed, completion: completion)
                 scheduleRows(item)
-                referenceRows(item, author: record?.author, sources: projection.scheduleSources)
+                referenceRows(item, author: record?.author)
             }
 
-            if let guidance = item.guidance {
-                Section("Справочная информация") { Text(guidance) }
-            }
+            guidanceSection(item, sources: projection.scheduleSources)
             if let note = item.note {
                 Section("Заметка") { Text(note) }
             }
@@ -123,11 +122,31 @@ struct HealthPlanDetailView: View {
     }
 
     @ViewBuilder
+    private func guidanceSection(_ item: HealthPlanItem, sources: [HealthSchedule.Source]) -> some View {
+        if item.guidance != nil || item.source != nil {
+            Section("Справочная информация") {
+                if let guidance = item.guidance {
+                    Text(guidance)
+                }
+                if let source = item.source {
+                    if let reference = sources.first(where: { $0.id == source }) {
+                        Link(destination: reference.url) {
+                            Label(reference.title, systemImage: "arrow.up.right.square")
+                        }
+                    } else {
+                        LabeledContent("Источник", value: source)
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
     private func statusRows(_ item: HealthPlanItem, completed: Bool, completion: HealthRecord?) -> some View {
         if item.annual == true {
             Text("Сезонная вакцинация").foregroundStyle(.secondary)
         } else if let completion, case let .fact(fact) = completion.body {
-            NavigationLink(value: HealthRoute.fact(completion.id)) {
+            HealthDetailLink(store: store, baby: baby, route: .fact(completion.id), path: path) {
                 LabeledContent("Выполнено", value: fact.day.healthDayLabel)
             }
         } else {
@@ -165,7 +184,7 @@ struct HealthPlanDetailView: View {
     }
 
     @ViewBuilder
-    private func referenceRows(_ item: HealthPlanItem, author: String?, sources: [HealthSchedule.Source]) -> some View {
+    private func referenceRows(_ item: HealthPlanItem, author: String?) -> some View {
         if let condition = item.condition {
             LabeledContent("Условие", value: condition)
         }
@@ -177,13 +196,6 @@ struct HealthPlanDetailView: View {
         }
         if let facility = item.facility {
             HealthSavedFacilityRows(snapshot: facility)
-        }
-        if let source = item.source {
-            if let reference = sources.first(where: { $0.id == source }) {
-                Link(reference.title, destination: reference.url)
-            } else {
-                LabeledContent("Источник", value: source)
-            }
         }
         if let author {
             LabeledContent("Автор записи", value: author)
@@ -214,7 +226,7 @@ struct HealthPlanDetailView: View {
         ForEach(visits) { record in
             if let visit = record.healthLinkedVisit {
                 let zone = TimeZone(identifier: visit.timeZoneID) ?? .current
-                NavigationLink(value: HealthRoute.visit(record.id)) {
+                HealthDetailLink(store: store, baby: baby, route: .visit(record.id), path: path) {
                     LabeledContent(
                         visit.title,
                         value: visit.start.formatted(
@@ -237,7 +249,7 @@ struct HealthPlanDetailView: View {
             Section("История выполнения") {
                 ForEach(facts) { record in
                     if case let .fact(fact) = record.body {
-                        NavigationLink(value: HealthRoute.fact(record.id)) {
+                        HealthDetailLink(store: store, baby: baby, route: .fact(record.id), path: path) {
                             LabeledContent(fact.title, value: fact.day.healthDayLabel)
                         }
                     }

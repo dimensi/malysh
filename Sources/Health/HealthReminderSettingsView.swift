@@ -29,28 +29,29 @@ struct HealthReminderSettings: DynamicProperty {
 }
 
 struct HealthReminderSettingsView: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.scenePhase) private var scenePhase
     @State private var authorization: UNAuthorizationStatus?
     private var settings = HealthReminderSettings()
 
     var body: some View {
-        Form {
-            preferencesSection
-        }
-        .navigationTitle("Напоминания о здоровье")
-        .task(id: scenePhase) {
-            guard scenePhase == .active else { return }
-            authorization = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
-        }
-        .onChange(of: settings.enabled) { _, enabled in
-            guard enabled else { return }
-            Task { await requestAuthorization() }
-        }
-    }
-
-    private var preferencesSection: some View {
         Section {
-            Toggle("Напоминания на этом iPhone", isOn: settings.$enabled)
+            Toggle(isOn: settings.$enabled) {
+                Label {
+                    Text(dynamicTypeSize.isAccessibilitySize ? "На этом iPhone" : "Напоминания на этом iPhone")
+                } icon: {
+                    SettingsIcon(symbol: "bell.fill", color: .orange)
+                }
+            }
+            .accessibilityLabel("Напоминания на этом iPhone")
+            .task(id: scenePhase) {
+                guard scenePhase == .active else { return }
+                authorization = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
+            }
+            .onChange(of: settings.enabled) { _, enabled in
+                guard enabled else { return }
+                Task { await requestAuthorization() }
+            }
 
             if settings.enabled {
                 Toggle("Напомнить записаться", isOn: settings.$booking)
@@ -68,12 +69,12 @@ struct HealthReminderSettingsView: View {
                 Toggle("После визита", isOn: settings.$afterVisit)
             }
         } header: {
-            Text("Напоминания о здоровье")
+            Text("Напоминания")
         } footer: {
             if settings.enabled, authorization == .denied {
                 Text("Разрешите уведомления для приложения в настройках iPhone.")
             } else {
-                Text("В уведомлениях нет имён, названий клиник и медицинских подробностей.")
+                Text("Уведомления не содержат личных и медицинских данных.")
             }
         }
     }

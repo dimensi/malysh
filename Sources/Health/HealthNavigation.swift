@@ -1,5 +1,23 @@
 import SwiftUI
 
+let healthOnboardingCompletedKey = "health.onboardingCompleted"
+
+struct HealthEntryCover: View {
+    let pro: MalyshPro
+    let store: AppStore
+    @Binding var showsOnboarding: Bool
+    let onFinish: () -> Void
+    let onClose: () -> Void
+
+    var body: some View {
+        if showsOnboarding {
+            HealthOnboardingView(unlocked: store.healthProAccess.allowsHealth, onFinish: onFinish, onClose: onClose)
+        } else {
+            NavigationStack { MalyshProPaywall(pro: pro, isPresentedModally: true) }
+        }
+    }
+}
+
 enum HealthRoute: Hashable {
     case visit(UUID)
     case fact(UUID)
@@ -17,9 +35,34 @@ enum HealthRoute: Hashable {
     }
 }
 
+struct HealthDetailLink<Label: View>: View {
+    let store: HealthStore
+    let baby: Baby
+    let route: HealthRoute
+    let path: Set<HealthRoute>
+    @ViewBuilder let label: () -> Label
+
+    var body: some View {
+        if path.contains(route) {
+            label()
+        } else {
+            NavigationLink(
+                destination: HealthDestinationView(store: store, baby: baby, route: route, ancestors: path),
+                label: label
+            )
+        }
+    }
+}
+
 struct HealthLink: Equatable {
     let babyID: UUID
     let route: HealthRoute?
+
+    static func visitURL(babyID: UUID, visitID: UUID) -> URL {
+        let path = "/visits/\(visitID.uuidString)"
+
+        return URL(string: "\(AppConfiguration.widgetURLScheme)://health\(path)?baby=\(babyID.uuidString)")!
+    }
 
     init?(url: URL) {
         guard let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
@@ -52,6 +95,11 @@ struct HealthLink: Equatable {
 
 enum HealthProfileDestination: Hashable {
     case home
+}
+
+enum HealthHomeRoute: Hashable {
+    case page(HealthHomePage)
+    case facilities
 }
 
 enum HealthTodayEditor {

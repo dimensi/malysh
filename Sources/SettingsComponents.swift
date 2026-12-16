@@ -88,7 +88,7 @@ struct SettingsProBanner: View {
         VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
             Text("Малыш Про")
                 .font(.title2.bold())
-            Text("Расширенный экспорт и команды Siri")
+            Text("Здоровье, расширенный экспорт и команды Siri")
                 .font(AppDesign.Typography.detail)
             Text("Открыть Малыш Про")
                 .font(AppDesign.Typography.detail.weight(.semibold))
@@ -110,26 +110,14 @@ struct SettingsProBanner: View {
 struct PartnerNotificationPreview: View {
     let kinds: [EventKind]
 
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.colorSchemeContrast) private var contrast
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-
     var body: some View {
         Group {
             if let kind = kinds.contains(.bottle) ? EventKind.bottle : kinds.first {
-                banner(
+                NotificationPreview(
                     title: "Малыш",
-                    message: sampleMessage(for: kind)
+                    message: sampleMessage(for: kind),
+                    time: "сейчас"
                 )
-                .padding(.horizontal, AppDesign.Spacing.row)
-                .padding(.vertical, AppDesign.Spacing.section)
-                .background {
-                    wallpaper
-                        .clipShape(RoundedRectangle(cornerRadius: AppDesign.Radius.card))
-                        .accessibilityHidden(true)
-                }
             } else {
                 Text("Не выбран ни один вид событий. Уведомления не будут приходить.")
                     .font(AppDesign.Typography.detail)
@@ -150,8 +138,31 @@ struct PartnerNotificationPreview: View {
         case .sleep: "Папа начал сон"
         }
     }
+}
 
-    private func banner(title: String, message: String) -> some View {
+struct NotificationPreview: View {
+    let title: String
+    let message: String
+    let time: String
+
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    var body: some View {
+        banner
+            .padding(.horizontal, AppDesign.Spacing.row)
+            .padding(.vertical, AppDesign.Spacing.section)
+            .background {
+                wallpaper
+                    .clipShape(RoundedRectangle(cornerRadius: AppDesign.Radius.card))
+                    .accessibilityHidden(true)
+            }
+    }
+
+    private var banner: some View {
         let shape = RoundedRectangle(cornerRadius: AppDesign.Radius.card)
         let layout = dynamicTypeSize.isAccessibilitySize
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: AppDesign.Spacing.related))
@@ -171,12 +182,14 @@ struct PartnerNotificationPreview: View {
                         .font(AppDesign.Typography.detail.weight(.semibold))
                         .contentTransition(.opacity)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                    Text("сейчас")
+                    Text(time)
                         .font(AppDesign.Typography.note)
                         .foregroundStyle(.secondary)
                 }
                 Text(message)
                     .font(AppDesign.Typography.detail)
+                    .lineLimit(nil)
+                    .fixedSize(horizontal: false, vertical: true)
                     .contentTransition(.opacity)
             }
         }

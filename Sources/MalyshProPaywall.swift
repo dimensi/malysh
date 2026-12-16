@@ -38,6 +38,7 @@ struct MalyshProPaywall: View {
                     Label("Отчёт за нужный период", systemImage: "calendar")
                     Label("Отправка на свой HTTPS-сервер через «Команды»", systemImage: "clock")
                     Label("Действия ухода и сводки через Siri и «Команды»", systemImage: "waveform")
+                    Label("Здоровье: прививки, осмотры и визиты", systemImage: "heart.text.square")
                 }
                 .font(AppDesign.Typography.itemTitle)
                 .multilineTextAlignment(.leading)

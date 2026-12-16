@@ -4,6 +4,7 @@ struct HealthFactDetailView: View {
     let store: HealthStore
     let baby: Baby
     let id: UUID
+    let path: Set<HealthRoute>
 
     @Environment(\.dismiss) private var dismiss
     @State private var editing: HealthRecord?
@@ -19,6 +20,7 @@ struct HealthFactDetailView: View {
                case let .fact(fact) = record.body
             {
                 details(fact, record: record)
+                    .navigationTitle(fact.kind == .doctor ? "Осмотр врача" : fact.kind.healthResultLabel)
                     .toolbar {
                         ToolbarItemGroup(placement: .topBarTrailing) {
                             Button("Изменить", systemImage: "pencil") { editing = record }
@@ -29,27 +31,27 @@ struct HealthFactDetailView: View {
                             } label: {
                                 Label("Удалить", systemImage: "trash")
                             }
-                            .alert("Удалить факт?", isPresented: $confirmDelete) {
+                            .alert("Удалить запись?", isPresented: $confirmDelete) {
                                 Button("Отмена", role: .cancel) {}
                                 Button("Удалить", role: .destructive, action: delete)
                             } message: {
-                                Text("Закрытые только этим фактом пункты снова появятся в плане.")
+                                Text("Пункты, выполненные только по этой записи, снова появятся в плане.")
                             }
                         }
                     }
             } else {
-                ContentUnavailableView("Факт недоступен", systemImage: "doc.text")
+                ContentUnavailableView("Запись недоступна", systemImage: "doc.text")
+                    .navigationTitle("Запись")
             }
         }
         .disabled(operation != nil)
-        .navigationTitle("Факт выполнения")
         .onDisappear { operation?.cancel() }
         .sheet(item: $editing) { record in
             if case let .fact(fact) = record.body {
                 NavigationStack { HealthFactEditor(store: store, baby: baby, fact: fact, record: record) }
             }
         }
-        .alert("Не удалось удалить факт", isPresented: .healthError($error)) {
+        .alert("Не удалось удалить запись", isPresented: .healthError($error)) {
             Button("OK", role: .cancel) {}
         } message: {
             Text(error ?? "")
@@ -74,7 +76,9 @@ struct HealthFactDetailView: View {
                    let visit = store.records.first(where: { $0.id == visitID && $0.babyID == baby.id })?
                        .healthLinkedVisit
                 {
-                    NavigationLink(value: HealthRoute.visit(visitID)) { Text(visit.title) }
+                    HealthDetailLink(store: store, baby: baby, route: .visit(visitID), path: path) {
+                        LabeledContent("Визит", value: visit.title)
+                    }
                 }
             }
             if fact.kind == .vaccine {
@@ -83,11 +87,14 @@ struct HealthFactDetailView: View {
             if !fact.items.isEmpty {
                 let keys = Set(HealthProjection(baby: baby, records: store.records).planItems.map(\.key))
                 Section(fact.items
-                    .contains { $0.annual == true } ? "Связанные пункты плана" : "Закрытые пункты плана")
+                    .contains { $0.annual == true } ? "Связанные пункты плана" : "Выполненные пункты плана")
                 {
                     ForEach(fact.items) { item in
                         if keys.contains(item.key) {
-                            NavigationLink(value: HealthRoute.plan(item.key)) { Text(item.title) }
+                            HealthDetailLink(store: store, baby: baby, route: .plan(item.key), path: path) {
+                                Text(item.title)
+                                    .accessibilityIdentifier("health.fact.plan.\(item.key)")
+                            }
                         } else {
                             Text(item.title)
                         }
@@ -136,6 +143,16 @@ struct HealthFactDetailView: View {
             } catch {
                 self.error = error.localizedDescription
             }
+        }
+    }
+}
+
+extension HealthKind {
+    var healthResultLabel: String {
+        switch self {
+        case .doctor: "Осмотр"
+        case .exam: "Обследование"
+        case .vaccine: "Прививка"
         }
     }
 }
