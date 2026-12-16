@@ -168,6 +168,30 @@ final class FeedingReminderServiceTests: XCTestCase {
         XCTAssertEqual(service.status, .noFeeding)
         XCTAssertNil(fixture.scheduler.pending)
 
+        // FR: a feed excluded from reminders keeps its row but not the deadline: the installed
+        // request stays, survives reopening, and only clearing the flag moves the anchor.
+        service.update(babyID: fixture.babyID, events: [bottle])
+        await service.flush()
+        let anchored = try XCTUnwrap(fixture.scheduler.pending)
+        var snack = fixture.event(startMinutes: -10)
+        snack.excludedFromReminders = true
+        service.update(babyID: fixture.babyID, events: [bottle, snack])
+        await service.flush()
+        XCTAssertEqual(service.status, .scheduled(anchored.due))
+        XCTAssertEqual(fixture.scheduler.pending, anchored)
+        XCTAssertNil(service.displayDueAt(for: snack))
+
+        let reopened = fixture.service()
+        reopened.update(babyID: fixture.babyID, events: [bottle, snack])
+        await reopened.flush()
+        XCTAssertEqual(fixture.scheduler.pending, anchored)
+
+        snack.excludedFromReminders = false
+        service.update(babyID: fixture.babyID, events: [bottle, snack])
+        await service.flush()
+        XCTAssertEqual(fixture.scheduler.pending?.due, fixture.now.addingTimeInterval(170 * 60))
+        XCTAssertNotEqual(fixture.scheduler.pending?.token, anchored.token)
+
         var editedBottle = bottle
         editedBottle.start = fixture.now.addingTimeInterval(-180 * 60)
         service.update(babyID: fixture.babyID, events: [editedBottle])

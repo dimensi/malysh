@@ -235,6 +235,11 @@ func partnerEventPayload(d registration, e eventInput) map[string]any {
 	if e.SideStartedAt != 0 {
 		event["sideStartedAt"] = e.SideStartedAt
 	}
+	// A feed excluded from reminders must not anchor the recipient's interval
+	// before its CloudKit import; every other event omits the key.
+	if e.ExcludedFromReminders {
+		event["excludedFromReminders"] = true
+	}
 	if e.ActorRole != "" {
 		event["actorRole"] = e.ActorRole
 	}

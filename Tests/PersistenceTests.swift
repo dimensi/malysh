@@ -385,6 +385,46 @@ final class PersistenceTests: XCTestCase {
         let readByOldClient = try decoder.decode(LegacyDiaperPayload.self, from: futureJSON)
         let rewrittenByOldClient = try encoder.encode(readByOldClient)
         XCTAssertEqual(try decoder.decode(CareEvent.self, from: rewrittenByOldClient), oldEvent)
+
+        // FR: the reminder exclusion is stored only while set, under its wire key and only on a
+        // feed: an unflagged payload gains no key, another kind ignores the flag, and an old
+        // reader still decodes the record, but drops the flag on rewrite.
+        func keys(_ data: Data) throws -> Set<String> {
+            try Set(XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any]).keys)
+        }
+
+        let bottle = CareEvent(babyID: UUID(), kind: .bottle, start: date)
+        let bottleJSON = try encoder.encode(bottle)
+        XCTAssertFalse(bottle.excludedFromReminders)
+        var snack = bottle
+        snack.excludedFromReminders = true
+        let snackJSON = try encoder.encode(snack)
+        XCTAssertEqual(try decoder.decode(CareEvent.self, from: snackJSON), snack)
+        XCTAssertTrue(try keys(snackJSON).contains("excludedFromReminders"))
+
+        snack.excludedFromReminders = false
+        let clearedJSON = try encoder.encode(snack)
+        XCTAssertEqual(try decoder.decode(CareEvent.self, from: clearedJSON), bottle)
+        XCTAssertEqual(try keys(clearedJSON), try keys(bottleJSON))
+
+        var explicitFalse = try XCTUnwrap(JSONSerialization.jsonObject(with: bottleJSON) as? [String: Any])
+        explicitFalse["excludedFromReminders"] = false
+        let explicitFalseJSON = try JSONSerialization.data(withJSONObject: explicitFalse)
+        XCTAssertEqual(try decoder.decode(CareEvent.self, from: explicitFalseJSON), bottle)
+
+        // The flag belongs to feeds only: a diaper ignores it in memory and on the wire.
+        var diaper = oldEvent
+        diaper.excludedFromReminders = true
+        XCTAssertEqual(diaper, oldEvent)
+        var flaggedDiaper = try XCTUnwrap(JSONSerialization.jsonObject(with: oldJSON) as? [String: Any])
+        flaggedDiaper["excludedFromReminders"] = true
+        let flaggedDiaperJSON = try JSONSerialization.data(withJSONObject: flaggedDiaper)
+        let decodedDiaper = try decoder.decode(CareEvent.self, from: flaggedDiaperJSON)
+        XCTAssertEqual(decodedDiaper, oldEvent)
+        XCTAssertFalse(try keys(encoder.encode(decodedDiaper)).contains("excludedFromReminders"))
+
+        let snackReadByOldClient = try encoder.encode(decoder.decode(LegacyDiaperPayload.self, from: snackJSON))
+        XCTAssertEqual(try decoder.decode(CareEvent.self, from: snackReadByOldClient), bottle)
     }
 
     func testEncodingFailureRollsBackInsertedAndUpdatedObjects() async throws {

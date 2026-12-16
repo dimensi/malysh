@@ -41,7 +41,8 @@ final class DiaryExportTests: XCTestCase {
             try persistence.saveEvent(CareEvent(
                 babyID: baby.id, kind: kind, start: start, end: end, side: .right,
                 volumeML: 90, bottleType: .expressed, diaperType: .mixed,
-                stoolDetails: kind == .diaper ? stoolDetails : nil, note: "Заметка", createdBy: author
+                stoolDetails: kind == .diaper ? stoolDetails : nil, note: "Заметка", createdBy: author,
+                excludedFromReminders: kind == .bottle
             ))
         }
         for type in MeasurementType.allCases {
@@ -86,6 +87,10 @@ final class DiaryExportTests: XCTestCase {
         XCTAssertEqual((breast["createdBy"] as? [String: String])?["name"], "Имя в момент записи")
         XCTAssertEqual(events[1]["volumeML"] as? Int, 90)
         XCTAssertEqual(events[1]["bottleType"] as? String, "expressed")
+        // E: only a feed excluded from reminders carries the optional flag; schemaVersion stays 1.
+        XCTAssertEqual(events[1]["excludedFromReminders"] as? Bool, true)
+        XCTAssertNil(events[0]["excludedFromReminders"])
+        XCTAssertNil(events[2]["excludedFromReminders"])
         XCTAssertEqual(events[2]["diaperType"] as? String, "mixed")
         let exportedStool = try XCTUnwrap(events[2]["stoolDetails"])
         let stoolJSON = try JSONSerialization.data(withJSONObject: exportedStool)
@@ -127,6 +132,10 @@ final class DiaryExportTests: XCTestCase {
         var baby = Baby(name: "Исходный дневник", birthDate: birthDate, birthDateConfirmed: true)
         baby.birthDay = birthDay
         let event = CareEvent(babyID: baby.id, kind: .sleep, start: start, end: end, note: "Дневной сон")
+        // E: a feed excluded from reminders keeps its flag through the archive, so a restored
+        // backup does not start counting the snack again.
+        var snack = CareEvent(babyID: baby.id, kind: .bottle, start: end, volumeML: 30, note: "Перекус")
+        snack.excludedFromReminders = true
         let measurement = ChildMeasurement(babyID: baby.id, type: .weight, measuredAt: start,
                                            value: 3600, note: "Утренний замер")
         let first: DiarySnapshot
@@ -136,6 +145,7 @@ final class DiaryExportTests: XCTestCase {
             try await persistence.load()
             try persistence.saveBaby(baby)
             try persistence.saveEvent(event)
+            try persistence.saveEvent(snack)
             try persistence.saveMeasurement(measurement)
 
             let store = AppStore(persistence: persistence)
@@ -163,12 +173,13 @@ final class DiaryExportTests: XCTestCase {
         await reopenedStore.load(checkCloudAccount: false)
         XCTAssertEqual(Set(reopenedStore.visibleBabies.map(\.id)), Set([baby.id, first.baby.id, second.baby.id]))
         XCTAssertEqual(Set([baby.id, first.baby.id, second.baby.id]).count, 3)
-        var eventIDs: Set<UUID> = [event.id]
+        var eventIDs: Set<UUID> = [event.id, snack.id]
         var measurementIDs: Set<UUID> = [measurement.id]
         for copy in [first, second] {
             try reopenedStore.selectAndReload(copy.baby.id)
             XCTAssertEqual(reopenedStore.selectedID, copy.baby.id)
-            XCTAssertEqual(reopenedStore.events, copy.events)
+            // The archive lists events oldest first; the projection shows the newest first.
+            XCTAssertEqual(reopenedStore.events, copy.events.sorted { $0.start > $1.start })
             XCTAssertEqual(reopenedStore.measurements, copy.measurements)
 
             let importedBaby = try XCTUnwrap(reopened.baby(id: copy.baby.id))
@@ -177,9 +188,10 @@ final class DiaryExportTests: XCTestCase {
             XCTAssertEqual(importedBaby.birthDay, birthDay)
             XCTAssertEqual(try reopened.events(babyID: copy.baby.id), copy.events)
             XCTAssertEqual(try reopened.measurements(babyID: copy.baby.id), copy.measurements)
-            XCTAssertEqual(copy.events.count, 1)
+            XCTAssertEqual(copy.events.count, 2)
             XCTAssertEqual(copy.measurements.count, 1)
-            let importedEvent = try XCTUnwrap(copy.events.first)
+            let importedEvent = try XCTUnwrap(copy.events.first { $0.kind == .sleep })
+            XCTAssertEqual(copy.events.first { $0.kind == .bottle }?.excludedFromReminders, true)
             let importedMeasurement = try XCTUnwrap(copy.measurements.first)
             XCTAssertTrue(eventIDs.insert(importedEvent.id).inserted)
             XCTAssertTrue(measurementIDs.insert(importedMeasurement.id).inserted)
@@ -196,7 +208,7 @@ final class DiaryExportTests: XCTestCase {
         }
 
         try reopenedStore.selectAndReload(baby.id)
-        XCTAssertEqual(reopenedStore.events, [event])
+        XCTAssertEqual(reopenedStore.events, [snack, event])
         XCTAssertEqual(reopenedStore.measurements, [measurement])
     }
 

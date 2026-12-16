@@ -5,6 +5,8 @@ import UniformTypeIdentifiers
 
 @MainActor
 struct SettingsView: View {
+    private static let authorGiftURL = URL(string: "https://malysh.dimensi.dev/donate")
+
     @Bindable var store: AppStore
     @Environment(\.dismiss) private var dismissSettings
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -267,6 +269,16 @@ struct SettingsView: View {
                     {
                         Link("Поддержка", destination: supportURL)
                         Link("Политика конфиденциальности", destination: privacyURL)
+                    }
+                }
+                if let url = Self.authorGiftURL {
+                    Section {
+                        Link(destination: url) {
+                            Label("Поддержать автора", systemImage: "heart")
+                        }
+                        .accessibilityIdentifier("settings.authorGift")
+                    } footer: {
+                        Text("Перевод разовый и добровольный. Все функции «Малыша» доступны бесплатно.")
                     }
                 }
                 #if DEBUG
@@ -1321,8 +1333,8 @@ private struct FeedingReminderSettings: View {
             return "Выберите дневник, чтобы получать напоминания."
         case .noFeeding:
             return reminders.includesBreastfeeding
-                ? "Напоминание появится после первого кормления."
-                : "Напоминание появится после первой бутылочки."
+                ? "Пока нет кормлений, которые учитываются для напоминаний."
+                : "Пока нет бутылочек, которые учитываются для напоминаний."
         case .feedingActive:
             return "Напоминание появится после завершения кормления."
         case .overdue:

@@ -190,6 +190,10 @@ type eventInput struct {
 	LeftSeconds   float64 `json:"leftSeconds,omitempty"`
 	RightSeconds  float64 `json:"rightSeconds,omitempty"`
 	SideStartedAt int64   `json:"sideStartedAt,omitempty"`
+	// ExcludedFromReminders marks a bottle or breast feed that must not anchor the
+	// recipient's feeding interval. Omitted when false, so older event rows and
+	// fingerprints stay byte-identical.
+	ExcludedFromReminders bool `json:"excludedFromReminders,omitempty"`
 }
 
 func (e eventInput) valid(now time.Time) bool {
@@ -233,7 +237,8 @@ func (e eventInput) isTimer() bool { return e.Kind == "sleep" || e.Kind == "brea
 // detailsValid checks the optional bottle and diaper fields. Old clients
 // send none of them, so an absent value stays valid; a provided value must
 // belong to the event's kind and its domain, and a value on the wrong kind
-// is rejected. Bottle and diaper events carry no end.
+// is rejected. Bottle and diaper events carry no end. Only a bottle or breast
+// feed may be excluded from reminders.
 func (e eventInput) detailsValid() bool {
 	if !e.isTimer() && e.End != nil {
 		return false
@@ -242,6 +247,9 @@ func (e eventInput) detailsValid() bool {
 		return false
 	}
 	if e.VolumeML != 0 && (e.Kind != "bottle" || e.VolumeML < 1 || e.VolumeML > 2000) {
+		return false
+	}
+	if e.ExcludedFromReminders && e.Kind != "bottle" && e.Kind != "breast" {
 		return false
 	}
 	return e.DiaperType == "" || (e.Kind == "diaper" && validDiaperType(e.DiaperType))

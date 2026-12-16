@@ -176,6 +176,8 @@ final class WatchStore: NSObject, WCSessionDelegate {
                 || previous?.id != next?.id || previous?.name != next?.name
                 || previous?.latestCompletedFeeding?.feedingReferenceDate
                 != next?.latestCompletedFeeding?.feedingReferenceDate
+                || previous?.lastFeeding(at: .now)?.feedingReferenceDate
+                != next?.lastFeeding(at: .now)?.feedingReferenceDate
                 || previous?.nextFeedingAt != next?.nextFeedingAt
                 || previous?.latestCompletedSleep?.end != next?.latestCompletedSleep?.end
             {

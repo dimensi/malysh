@@ -33,6 +33,21 @@ final class WidgetSnapshotTests: XCTestCase {
                                         generatedAt: now, includesBreastfeeding: false)
         XCTAssertEqual(bottleOnly.summary(at: now).lastFeeding?.id, oldBottle.id)
         XCTAssertTrue(bottleOnly.events.contains { $0.id == latestFeed.id })
+
+        // W: a feed excluded from reminders stays «Последнее кормление» in a quiet diary: the
+        // history cutoff and newer unrelated records must not evict it, and the interval
+        // follows the previous counted feed.
+        let snack = CareEvent(babyID: baby.id, kind: .bottle, start: old.addingTimeInterval(-1800), volumeML: 30)
+        var nursed = CareEvent(babyID: baby.id, kind: .breast, start: old.addingTimeInterval(-2400),
+                               end: old.addingTimeInterval(-900))
+        nursed.excludedFromReminders = true
+        let quiet = WidgetSnapshot(baby: baby, events: [wet, mixed, sleep, snack, nursed], generatedAt: now,
+                                   nextFeedingAt: snack.start.addingTimeInterval(2 * 3600))
+        let quietSummary = quiet.summary(at: old.addingTimeInterval(1800))
+        XCTAssertEqual(quietSummary.lastFeeding?.id, nursed.id)
+        XCTAssertEqual(quietSummary.lastFeeding?.excludedFromReminders, true)
+        let quietProgress = try XCTUnwrap(quietSummary.feedingProgress)
+        XCTAssertEqual(quietProgress, 0.5, accuracy: 0.001)
     }
 
     func testActiveTimersAndConfirmedBirthdayRoundTripAndLegacyDecode() throws {
@@ -345,6 +360,29 @@ final class WidgetSnapshotTests: XCTestCase {
         XCTAssertEqual(combined.summary().lastFeeding?.id, breast.id)
         XCTAssertEqual(combined.summary().day, bottleOnly.summary().day)
         XCTAssertEqual(combined.nextFeedingAt, breast.feedingReferenceDate.addingTimeInterval(120 * 60))
+
+        // W: a feed excluded from reminders stays «Последнее кормление» while the interval
+        // moves to the previous counted feed; the snapshot keeps the row for history and
+        // totals, and clearing the flag restores the same deadline.
+        var excluded = try XCTUnwrap(relaunched.selectedEvent(id: breast.id))
+        excluded.excludedFromReminders = true
+        try relaunched.save(excluded)
+        await relaunched.flushWidgetSnapshot()
+        let withSnack = try XCTUnwrap(cache.read())
+        XCTAssertEqual(withSnack.summary().lastFeeding?.id, breast.id)
+        XCTAssertEqual(withSnack.nextFeedingAt, start.addingTimeInterval(120 * 60))
+        let snackProgress = try XCTUnwrap(withSnack.summary(at: start.addingTimeInterval(60 * 60)).feedingProgress)
+        XCTAssertEqual(snackProgress, 0.5, accuracy: 0.001)
+        XCTAssertEqual(withSnack.summary().day, combined.summary().day)
+        XCTAssertEqual(withSnack.events.first { $0.id == breast.id }?.excludedFromReminders, true)
+        XCTAssertNil(withSnack.events.first { $0.id == feed.id }?.excludedFromReminders)
+
+        excluded.excludedFromReminders = false
+        try relaunched.save(excluded)
+        await relaunched.flushWidgetSnapshot()
+        let restored = try XCTUnwrap(cache.read())
+        XCTAssertEqual(restored.summary().lastFeeding?.id, breast.id)
+        XCTAssertEqual(restored.nextFeedingAt, combined.nextFeedingAt)
     }
 
     @MainActor

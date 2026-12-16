@@ -355,6 +355,9 @@ public struct CareEvent: Identifiable, Codable, Sendable, Equatable {
             if !allowsStoolDetails {
                 stoolDetails = nil
             }
+            if !allowsReminderExclusion {
+                excludedFromRemindersMarker = nil
+            }
         }
     }
 
@@ -379,6 +382,23 @@ public struct CareEvent: Identifiable, Codable, Sendable, Equatable {
     }
 
     public var note: String
+    /// `true` only for a bottle or breast feed excluded from reminders, so the payload carries
+    /// the key only while set and older readers ignore it.
+    private var excludedFromRemindersMarker: Bool?
+
+    private enum CodingKeys: String, CodingKey {
+        case id, babyID, start, end, createdAt, modifiedAt, createdBy, lastEditedBy, endedBy
+        case kind, side, sideStartedAt, leftSeconds, rightSeconds, volumeML, bottleType, diaperType, note, stoolDetails
+        case excludedFromRemindersMarker = "excludedFromReminders"
+    }
+
+    /// A feed that stays in the diary, statistics and reports but does not anchor the
+    /// feeding interval or its reminder. Only a bottle or breast feed keeps the flag;
+    /// other kinds ignore it. Absent in legacy payloads.
+    public var excludedFromReminders: Bool {
+        get { excludedFromRemindersMarker == true }
+        set { excludedFromRemindersMarker = newValue && allowsReminderExclusion ? true : nil }
+    }
 
     public init(id: UUID = UUID(), babyID: UUID, kind: EventKind, start: Date = Date(),
                 end: Date? = nil, createdAt: Date? = nil, modifiedAt: Date? = nil,
@@ -386,7 +406,8 @@ public struct CareEvent: Identifiable, Codable, Sendable, Equatable {
                 leftSeconds: TimeInterval = 0, rightSeconds: TimeInterval = 0,
                 volumeML: Int = 60, bottleType: BottleType = .formula,
                 diaperType: DiaperType = .wet, stoolDetails: StoolDetails? = nil, note: String = "",
-                createdBy: EventAuthor? = nil, lastEditedBy: EventAuthor? = nil, endedBy: EventAuthor? = nil)
+                createdBy: EventAuthor? = nil, lastEditedBy: EventAuthor? = nil, endedBy: EventAuthor? = nil,
+                excludedFromReminders: Bool = false)
     {
         self.id = id
         self.babyID = babyID
@@ -407,6 +428,7 @@ public struct CareEvent: Identifiable, Codable, Sendable, Equatable {
         self.diaperType = diaperType
         self.note = note
         self.stoolDetails = eligibleStoolDetails(stoolDetails)
+        excludedFromRemindersMarker = excludedFromReminders && allowsReminderExclusion ? true : nil
     }
 
     public init(from decoder: Decoder) throws {
@@ -432,10 +454,17 @@ public struct CareEvent: Identifiable, Codable, Sendable, Equatable {
         if allowsStoolDetails {
             stoolDetails = try eligibleStoolDetails(values.decodeIfPresent(StoolDetails.self, forKey: .stoolDetails))
         }
+        // Only a feed keeps `true`: an explicit `false`, another kind and a missing key all read as unflagged.
+        let excluded = try values.decodeIfPresent(Bool.self, forKey: .excludedFromRemindersMarker)
+        excludedFromRemindersMarker = excluded == true && allowsReminderExclusion ? true : nil
     }
 
     private var allowsStoolDetails: Bool {
         kind == .diaper && diaperType != .wet
+    }
+
+    private var allowsReminderExclusion: Bool {
+        kind == .bottle || kind == .breast
     }
 
     private func eligibleStoolDetails(_ details: StoolDetails?) -> StoolDetails? {
@@ -448,7 +477,7 @@ public struct CareEvent: Identifiable, Codable, Sendable, Equatable {
 
     func isFeedingAnchor(at date: Date, includesBreastfeeding: Bool) -> Bool {
         (kind == .bottle || (includesBreastfeeding && kind == .breast && end != nil))
-            && feedingReferenceDate <= date
+            && feedingReferenceDate <= date && !excludedFromReminders
     }
 
     static func latestFeedingAnchor(in events: [CareEvent], at date: Date,
@@ -499,6 +528,20 @@ public struct CareEvent: Identifiable, Codable, Sendable, Equatable {
         }
         end = date
         modifiedAt = date
+    }
+
+    /// Applies what the breast editor saves. An unchanged start and unchanged seconds per side
+    /// keep the stored end and side timing, so a legacy feed without per-side seconds does not
+    /// collapse onto its start; any change moves the end to the start plus the total duration.
+    mutating func applyBreastEditorTiming(openedStart: Date, left: TimeInterval, right: TimeInterval) {
+        let timingChanged = start != openedStart || left != leftSeconds || right != rightSeconds
+        leftSeconds = left
+        rightSeconds = right
+
+        if timingChanged {
+            end = start.addingTimeInterval(left + right)
+            sideStartedAt = nil
+        }
     }
 
     public func validate(now: Date = Date()) throws {
