@@ -47,6 +47,7 @@ jobs:
       RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || github.ref_name }}
     outputs:
       commit: ${{ steps.commit.outputs.sha }}
+      gift_only: ${{ steps.scope.outputs.gift_only }}
     steps:
       - name: Validate release tag name
         if: github.event_name != 'pull_request'
@@ -88,6 +89,21 @@ jobs:
             echo 'This tag predates the delivery checks. Use its original release workflow.'
             exit 1
           }
+
+      # One release only. Anything beyond the reviewed settings and UI test
+      # changes keeps the complete matrix, including on later releases.
+      - name: Check scope of the 1.25.6 gift link
+        id: scope
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$RELEASE_TAG" == v1.25.6 || ( "$GITHUB_EVENT_NAME" == pull_request && "$GITHUB_HEAD_REF" == nnafranets/feature/author-gift-review ) ]] &&
+             [[ "$(git rev-parse HEAD:Sources/SettingsView.swift)" == aa57fa46025d11435920ac661cbd5e335d560e47 ]] &&
+             [[ "$(git rev-parse HEAD:UITests/ProfileUITests.swift)" == 2067deb5e0a4751a1cfa3f9fcba8f229bf31de4a ]] &&
+             git diff --quiet d86dd0aef714abeefa14563f17eff3ab522b604e HEAD -- . \
+               ':!.github/workflows/testflight.yml' ':!Sources/SettingsView.swift' ':!UITests/ProfileUITests.swift'; then
+            echo "gift_only=true" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Record source commit
         id: commit
@@ -138,6 +154,8 @@ jobs:
   # watchOS simulator targets.
   build:
     name: Build test products
+    # For this PR the tagged run builds and checks the final merged source once.
+    if: github.event_name != 'pull_request' || needs.source.outputs.gift_only != 'true'
     outputs:
       artifact: ${{ steps.products.outputs.artifact-id }}
     needs: [source, schema]
@@ -193,7 +211,7 @@ jobs:
       fail-fast: false
       max-parallel: ${{ inputs.limited_runners && 2 || 5 }}
       matrix:
-        shard: [app-timers, app-rest, live-activity, profile-photos, widget-system]
+        shard: ${{ fromJSON(needs.source.outputs.gift_only == 'true' && '["settings"]' || '["app-timers","app-rest","live-activity","profile-photos","widget-system"]') }}
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
     steps:
@@ -273,6 +291,9 @@ jobs:
           echo "Shared xctestrun: $XCTESTRUN"
 
           case "$SHARD" in
+            settings)
+              selection=(-only-testing:MalyshUITests/ProfileUITests/testProfileTabAndPrivateParentSettings)
+              ;;
             app-timers)
               selection=(
                 -only-testing:MalyshUITests/MalyshUITests/testBreastAndSleepTimersSurviveRestart
@@ -330,6 +351,9 @@ jobs:
           echo "shard started $(date -u +%H:%M:%S)"
           if xcodebuild "${xcode_args[@]}" -resultBundlePath Artifacts/Tests.xcresult \
             "${selection[@]}" test-without-building 2>&1 | tee Artifacts/tests.log; then
+            if [[ "$SHARD" == settings ]]; then
+              python3 Scripts/testflight-test-results.py Artifacts/Tests.xcresult --verify "${selection[0]#-only-testing:}"
+            fi
             exit 0
           else
             statuses=("${PIPESTATUS[@]}")

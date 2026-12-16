@@ -5,6 +5,8 @@ import UniformTypeIdentifiers
 
 @MainActor
 struct SettingsView: View {
+    private static let authorGiftURL = URL(string: "https://t.tb.ru/pm_short/a8qR48lNWC")
+
     @Bindable var store: AppStore
     @Environment(\.dismiss) private var dismissSettings
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -251,6 +253,16 @@ struct SettingsView: View {
                     {
                         Link("Поддержка", destination: supportURL)
                         Link("Политика конфиденциальности", destination: privacyURL)
+                    }
+                }
+                if let url = Self.authorGiftURL {
+                    Section {
+                        Link(destination: url) {
+                            Label("Поддержать автора", systemImage: "heart")
+                        }
+                        .accessibilityIdentifier("settings.authorGift")
+                    } footer: {
+                        Text("Разовый перевод через Т-Банк — по желанию. Все функции «Малыша» доступны бесплатно.")
                     }
                 }
                 #if DEBUG
