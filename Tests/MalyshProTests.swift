@@ -9,7 +9,19 @@ final class MalyshProTests: XCTestCase {
     }
 
     @MainActor
-    func testOnlyAnActiveEntitlementGrantsAccess() {
+    func testOnlyAnActiveEntitlementGrantsAccess() async {
+        // PL: a free build must work on first launch without contacting the store.
+        let free = MalyshPro.shared
+        XCTAssertEqual(free.access, .free)
+        let session = await free.sessionAccess()
+        let refreshed = await free.refreshAccess()
+        XCTAssertTrue(session.allowsAutomation)
+        XCTAssertEqual(refreshed, .free)
+        await free.loadProduct()
+        await free.restore()
+        XCTAssertEqual(free.productState, .idle)
+        XCTAssertEqual(free.purchaseState, .idle)
+
         // PL: a missing or revoked entitlement must not grant paid access.
         let cases: [PolicyCase] = [
             .init(entitled: true, revoked: false, expected: .purchased),

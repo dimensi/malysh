@@ -2683,7 +2683,11 @@ final class AppStore {
         publishOutputsNow()
     }
 
-    func save(_ event: CareEvent, transactionAuthor: String? = nil, replacing original: CareEvent? = nil) throws {
+    /// A Watch command passes the time Save was pressed there, so a delayed delivery
+    /// cannot replace a newer choice made on the phone.
+    func save(_ event: CareEvent, transactionAuthor: String? = nil, replacing original: CareEvent? = nil,
+              chosenAt: Date? = nil) throws
+    {
         try requireWritableProjection(babyID: event.babyID)
         var normalized = event
         if normalized.kind == .bottle || normalized.kind == .diaper {
@@ -2721,7 +2725,7 @@ final class AppStore {
             try persistence.saveEvent(normalized, transactionAuthor: $0, replacing: expected)
         }
         if existing == nil, normalized.kind == .bottle {
-            rememberBottleVolume(normalized.volumeML)
+            rememberBottleVolume(normalized.volumeML, chosenAt: chosenAt)
         }
         commitProjection([.event(normalized, origin: eventOrigins[normalized.id])])
     }
@@ -2730,9 +2734,18 @@ final class AppStore {
         lastBottleVolume?.volumeML
     }
 
-    private func rememberBottleVolume(_ volumeML: Int) {
-        lastBottleVolume = LastBottleVolume(volumeML: volumeML, updatedAt: Date())
-        if let lastBottleVolumeDefaults, let data = try? JSONEncoder().encode(lastBottleVolume) {
+    /// A choice made on this device is always the latest one; a Watch save keeps the time
+    /// it was made there.
+    private func rememberBottleVolume(_ volumeML: Int, chosenAt: Date? = nil) {
+        let previous = lastBottleVolume
+        let next = if let chosenAt {
+            LastBottleVolume.newest(.init(volumeML: volumeML, updatedAt: chosenAt), previous)
+        } else {
+            LastBottleVolume.local(volumeML: volumeML, replacing: previous)
+        }
+        guard let next, next != previous else { return }
+        lastBottleVolume = next
+        if let lastBottleVolumeDefaults, let data = try? JSONEncoder().encode(next) {
             lastBottleVolumeDefaults.set(data, forKey: lastBottleVolumeKey)
         }
     }

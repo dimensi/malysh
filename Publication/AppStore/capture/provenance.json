@@ -543,13 +543,13 @@
       ]
     },
     "raw/18-siri.png": {
-      "release": "28f0fc8",
-      "commit": "28f0fc810b73299699ff169a807ca3a0239336d0",
+      "release": "815d2bf",
+      "commit": "815d2bf3bed685b83afc19765be28ed27893af04",
       "device": "iPhone 18 Pro Max",
       "runtime": "iOS-27-2",
       "scene": "18-siri",
-      "sha256": "b832e7c2477199bcf7aae193c87a704a11ec009150be60cc4b2ea2b05bd7bd73",
-      "exportedAt": "2026-12-15T20:05:26.726471+00:00",
+      "sha256": "13aa91be401bf31289da087dea7d56cf0f6f6f63628f6fdc6e0318ebf3a4a961",
+      "exportedAt": "2026-12-16T02:43:14.306322+00:00",
       "method": "native simulator screenshot",
       "fixture": "capture/Fixture.swift",
       "syntheticData": true,
@@ -673,8 +673,8 @@
       "capturedAt": "2026-12-15T21:33:49.925246+00:00"
     }
   },
-  "release": "28f0fc8",
-  "commit": "28f0fc810b73299699ff169a807ca3a0239336d0",
+  "release": "815d2bf",
+  "commit": "815d2bf3bed685b83afc19765be28ed27893af04",
   "fixtureDescription": {
     "baby": "Ванечка, 107 дней; полностью синтетические данные",
     "parents": [

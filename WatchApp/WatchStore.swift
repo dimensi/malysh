@@ -94,12 +94,17 @@ final class WatchStore: NSObject, WCSessionDelegate {
     func record(_ action: WatchAction, eventID: UUID? = nil) -> Bool {
         guard loadState(), let diary = selectedDiary else { return false }
         let operationID = (action.createsEvent ? eventID : nil) ?? UUID()
-        let operation = WatchOperation(id: operationID, babyID: diary.id, eventID: eventID, action: action)
+        var operation = WatchOperation(id: operationID, babyID: diary.id, eventID: eventID, action: action)
         if state.pending.contains(where: { $0.id == operationID }) {
             return true
         }
         var updated = state
         do {
+            if case let .bottle(_, volumeML) = action {
+                // The queued event and its remembered volume land in one durable write; the
+                // stamp travels with the command so the phone compares the same time.
+                operation.volumeChosenAt = updated.rememberBottleVolume(volumeML).updatedAt
+            }
             try updated.enqueue(operation)
         } catch let rejection as WatchRejection {
             actionRejection = rejection
@@ -112,13 +117,6 @@ final class WatchStore: NSObject, WCSessionDelegate {
         actionRejection = nil
         pump()
         return true
-    }
-
-    func rememberBottleVolume(_ volumeML: Int) {
-        guard loadState() else { return }
-        var updated = state
-        updated.rememberBottleVolume(.init(volumeML: volumeML, updatedAt: Date()))
-        persist(updated)
     }
 
     func refresh() {

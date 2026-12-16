@@ -151,9 +151,11 @@ struct SettingsView: View {
                     }
                 }
                 Section {
-                    SettingsProBanner(unlocked: pro.access.allowsAutomation, onUpgrade: {
-                        showsSettingsUpgrade = true
-                    })
+                    if pro.monetizationEnabled {
+                        SettingsProBanner(unlocked: pro.access.allowsAutomation, onUpgrade: {
+                            showsSettingsUpgrade = true
+                        })
+                    }
                     NavigationLink {
                         shortcutGuide
                             .toolbar { closeSettingsButton }
@@ -261,7 +263,7 @@ struct SettingsView: View {
                     }
                 }
                 #if DEBUG
-                    if Bundle.main.bundleIdentifier == "dev.dimensi.malysh.dev" {
+                    if pro.monetizationEnabled, MalyshPro.showsDebugPicker {
                         Section("Тестирование") {
                             MalyshProDebugPicker()
                         }
@@ -614,74 +616,76 @@ struct SettingsView: View {
 
     private var shortcutGuide: some View {
         List {
-            Section {
-                let description: LocalizedStringKey = pro.access.allowsAutomation
-                    ? "Все действия ниже доступны вам."
-                    : "Все действия ниже входят в разовую покупку."
+            if pro.monetizationEnabled {
+                Section {
+                    let description: LocalizedStringKey = pro.access.allowsAutomation
+                        ? "Все действия ниже доступны вам."
+                        : "Все действия ниже входят в разовую покупку."
 
-                let message = VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
-                    Text("Малыш Про")
-                        .font(.title2.bold())
-                    Text(description)
-                        .font(AppDesign.Typography.detail)
-                        .foregroundStyle(.primary)
-                        .frame(idealWidth: 165, alignment: .leading)
-                    if !pro.access.allowsAutomation {
-                        Text("Открыть Малыш Про")
-                            .font(AppDesign.Typography.detail.weight(.semibold))
-                            .foregroundStyle(AppDesign.Palette.accent)
-                    }
-                }
-                .fixedSize(horizontal: false, vertical: true)
-
-                let illustration = Image("ProSchedule")
-                    .resizable()
-                    .scaledToFit()
-                    .frame(width: 120)
-                    .accessibilityHidden(true)
-
-                let banner = ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 0) {
-                        message
-                            .padding(.trailing, AppDesign.Spacing.group)
-                        Spacer(minLength: 0)
-                        illustration
-                    }
-                    VStack(alignment: .leading, spacing: AppDesign.Spacing.group) {
-                        message
-                            .padding(.trailing, AppDesign.Spacing.actionInset)
-                        illustration
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.leading, AppDesign.Spacing.actionInset)
-                .padding(.vertical, AppDesign.Spacing.row)
-                .contentShape(Rectangle())
-                .accessibilityElement(children: .combine)
-
-                Group {
-                    if pro.access.allowsAutomation {
-                        banner
-                    } else {
-                        Button {
-                            showsShortcutUpgrade = true
-                        } label: {
-                            banner
+                    let message = VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
+                        Text("Малыш Про")
+                            .font(.title2.bold())
+                        Text(description)
+                            .font(AppDesign.Typography.detail)
+                            .foregroundStyle(.primary)
+                            .frame(idealWidth: 165, alignment: .leading)
+                        if !pro.access.allowsAutomation {
+                            Text("Открыть Малыш Про")
+                                .font(AppDesign.Typography.detail.weight(.semibold))
+                                .foregroundStyle(AppDesign.Palette.accent)
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityHint("Показывает условия покупки")
-                        .accessibilityIdentifier("diary.shortcuts.upgrade")
                     }
-                }
-                .listRowInsets(EdgeInsets())
-                .listRowBackground(
-                    LinearGradient(
-                        colors: [AppDesign.Palette.accent.opacity(0.10), AppDesign.Palette.accent.opacity(0.23)],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
+                    .fixedSize(horizontal: false, vertical: true)
+
+                    let illustration = Image("ProSchedule")
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: 120)
+                        .accessibilityHidden(true)
+
+                    let banner = ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 0) {
+                            message
+                                .padding(.trailing, AppDesign.Spacing.group)
+                            Spacer(minLength: 0)
+                            illustration
+                        }
+                        VStack(alignment: .leading, spacing: AppDesign.Spacing.group) {
+                            message
+                                .padding(.trailing, AppDesign.Spacing.actionInset)
+                            illustration
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.leading, AppDesign.Spacing.actionInset)
+                    .padding(.vertical, AppDesign.Spacing.row)
+                    .contentShape(Rectangle())
+                    .accessibilityElement(children: .combine)
+
+                    Group {
+                        if pro.access.allowsAutomation {
+                            banner
+                        } else {
+                            Button {
+                                showsShortcutUpgrade = true
+                            } label: {
+                                banner
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityHint("Показывает условия покупки")
+                            .accessibilityIdentifier("diary.shortcuts.upgrade")
+                        }
+                    }
+                    .listRowInsets(EdgeInsets())
+                    .listRowBackground(
+                        LinearGradient(
+                            colors: [AppDesign.Palette.accent.opacity(0.10), AppDesign.Palette.accent.opacity(0.23)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                        .background(AppDesign.Palette.cardBackground)
                     )
-                    .background(AppDesign.Palette.cardBackground)
-                )
+                }
             }
             Section {
                 Text("В приложении «Команды» создайте команду, нажмите «Добавить действие» и найдите «Малыш».")
