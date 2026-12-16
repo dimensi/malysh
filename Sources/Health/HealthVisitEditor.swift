@@ -56,7 +56,12 @@ struct HealthVisitEditor: View {
         let projection = HealthProjection(baby: baby, records: store.records)
 
         let snapshots = record?.healthLinkedVisit?.items ?? items
-        return (items + projection.visiblePlanItems + snapshots + visit.items).filter { seen.insert($0.key).inserted }
+        let existing = record?.healthLinkedVisit?.items ?? []
+        return (items + projection.visiblePlanItems + snapshots + visit.items).filter {
+            let candidate = $0
+            return (existing.contains(candidate) || projection.healthOptionalDoseIsActionable(candidate))
+                && seen.insert(candidate.key).inserted
+        }
     }
 
     var body: some View {
@@ -225,6 +230,15 @@ struct HealthVisitEditor: View {
 
     private func save() {
         guard let title, let durationMinutes else { return }
+        let projection = HealthProjection(baby: baby, records: store.records)
+        let previousItems = record?.healthLinkedVisit?.items ?? []
+        guard visit.items.allSatisfy({
+            (visit.start == originalStart && previousItems.contains($0))
+                || projection.healthOptionalDoseIsActionable($0, visitDate: visit.start, timeZone: timeZone)
+        }) else {
+            error = "Дата визита вне расчётного периода или доза больше не актуальна. Выберите другую дату либо отвяжите дозу."
+            return
+        }
         var value = visit
         value.title = title
         value.durationMinutes = durationMinutes

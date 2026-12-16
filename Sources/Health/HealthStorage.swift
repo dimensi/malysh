@@ -391,6 +391,7 @@ actor HealthStorage {
         switch body {
         case let .plan(item): "plan:" + item.key
         case .calendar: "calendar"
+        case let .vaccinationCourse(course): "optional-vaccine-course:" + course.direction.rawValue
         default: nil
         }
     }

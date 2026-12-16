@@ -53,6 +53,10 @@ enum HealthSyncCrypto {
     }
 
     private static func validate(_ patch: HealthSyncPatch, context: HealthSyncContext, reset: Bool) throws {
+        // Older clients cannot decode courses or preserve new metadata when editing a fact.
+        guard !patch.upserts.contains(where: \.hasOptionalVaccinationData) else {
+            throw HealthSyncError.optionalVaccinationUnsupported
+        }
         guard let babyID = UUID(uuidString: context.membership.diary.id), !reset || patch.deletes.isEmpty
         else { throw HealthSyncError.damaged }
         var ids = Set<UUID>()

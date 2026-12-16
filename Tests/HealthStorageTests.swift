@@ -5,6 +5,49 @@ import XCTest
 
 @MainActor
 final class HealthStorageTests: XCTestCase {
+    // HE-S: direction is a per-diary singleton even with stale or parallel editors.
+    func testOptionalCourseSingletonIsScopedAndUsesCAS() async throws {
+        let store = HealthStore(inMemory: true)
+        let first = UUID()
+        let second = UUID()
+        store.bind(babyID: first, scope: "local")
+        await store.waitForLoad()
+        let course = HealthVaccinationCourse(direction: .acwy, enabled: true)
+        let record = HealthRecord(babyID: first, body: .vaccinationCourse(course))
+        try await store.create([record], epoch: store.epoch)
+        let stored = try XCTUnwrap(store.records.first)
+        let beforeSync = try await store.syncState(channel: "fixture", epoch: store.epoch)
+        do {
+            try await store.markSyncPending(
+                channel: "fixture", epoch: store.epoch, expected: beforeSync.local,
+                records: beforeSync.local, version: beforeSync.version + 1
+            )
+            XCTFail("Incompatible payload must not be journaled")
+        } catch let error as HealthSyncError {
+            XCTAssertEqual(error, .optionalVaccinationUnsupported)
+        }
+        let afterSync = try await store.syncState(channel: "fixture", epoch: store.epoch)
+        XCTAssertNil(afterSync.pending)
+        let duplicate = HealthRecord(babyID: first, body: record.body)
+        await assertError(.conflict) {
+            try await store.create([duplicate], epoch: store.epoch)
+        }
+
+        var disabledCourse = course
+        disabledCourse.enabled = false
+        var disabled = stored
+        disabled.body = .vaccinationCourse(disabledCourse)
+        try await store.save([disabled], epoch: store.epoch)
+        await assertError(.conflict) {
+            try await store.save([stored], epoch: store.epoch)
+        }
+        store.bind(babyID: second, scope: "local")
+        await store.waitForLoad()
+        XCTAssertTrue(store.records.isEmpty)
+        try await store.create([HealthRecord(babyID: second, body: record.body)], epoch: store.epoch)
+        XCTAssertEqual(store.records.count, 1)
+    }
+
     // HE-S: a stale visit change or sync snapshot must not overwrite the
     // winner, leave orphan facts, or advance the sync base.
     func testVisitOutcomeCommitRollsBackOnStaleRevision() async throws {

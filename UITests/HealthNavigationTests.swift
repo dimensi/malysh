@@ -388,6 +388,78 @@ final class HealthNavigationTests: XCTestCase {
         XCTAssertTrue(age.waitUntilExists())
     }
 
+    func testOptionalVaccinationCourseIsOffByDefaultAndPersistsOptIn() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--ui-testing", "--reset-data", "--health-navigation-fixture"]
+        app.launch()
+        openHealthFromProfile(in: app, skipIntro: true)
+        scrollToAndTap(app.buttons["health.home.vaccine"], in: app)
+        scrollToAndTap(app.buttons["health.optionalVaccines"], in: app)
+        scrollToAndTap(app.buttons["health.optionalVaccines.rotavirus"], in: app)
+        let enabled = app.switches["health.optionalVaccines.enabled"]
+        XCTAssertTrue(enabled.waitUntilHittable())
+        XCTAssertEqual(enabled.value as? String, "0")
+        enabled.tap()
+        let preview = app.staticTexts["health.optionalVaccines.preview"]
+        for _ in 0 ..< 3 where !preview.exists {
+            app.swipeUp()
+        }
+        XCTAssertTrue(preview.waitUntilExists())
+        XCTAssertFalse(app.descendants(matching: .any)["health.optionalVaccines.nextDose"].exists)
+        let save = app.buttons["health.optionalVaccines.save"]
+        XCTAssertTrue(save.waitUntilHittable())
+        save.tap()
+        XCTAssertTrue(app.navigationBars["Дополнительные прививки"].waitUntilExists())
+
+        app.terminate()
+        app.launchArguments = ["--ui-testing"]
+        app.launch()
+        openHealthFromProfile(in: app)
+        scrollToAndTap(app.buttons["health.home.vaccine"], in: app)
+        scrollToAndTap(app.buttons["health.optionalVaccines"], in: app)
+        scrollToAndTap(app.buttons["health.optionalVaccines.rotavirus"], in: app)
+        XCTAssertTrue(enabled.waitUntilHittable())
+        XCTAssertEqual(enabled.value as? String, "1")
+        enabled.tap()
+        XCTAssertFalse(preview.exists)
+        XCTAssertTrue(save.waitUntilHittable())
+        save.tap()
+        XCTAssertTrue(app.navigationBars["Дополнительные прививки"].waitUntilExists())
+
+        scrollToAndTap(app.buttons["health.optionalVaccines.manualEntry"], in: app)
+        XCTAssertTrue(app.navigationBars["Новая прививка"].waitUntilExists())
+        XCTAssertTrue(app.textFields["Препарат"].exists)
+        app.navigationBars["Новая прививка"].buttons["Отмена"].tap()
+        scrollToAndTap(app.buttons["health.optionalVaccines.rotavirus"], in: app)
+        XCTAssertEqual(enabled.value as? String, "0")
+    }
+
+    func testOptionalManualBexseroDoseRemainsVisibleWithCourseOff() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--ui-testing", "--reset-data", "--health-navigation-fixture"]
+        app.launch()
+        openHealthFromProfile(in: app, skipIntro: true)
+        scrollToAndTap(app.buttons["health.home.vaccine"], in: app)
+        scrollToAndTap(app.buttons["health.optionalVaccines"], in: app)
+        scrollToAndTap(app.buttons["health.optionalVaccines.manual.menB"], in: app)
+        let product = app.buttons["health.optionalVaccines.manualProduct"]
+        XCTAssertTrue(product.waitUntilHittable())
+        product.tap()
+        scrollToAndTap(app.buttons["Бексеро"], in: app)
+        scrollToAndTap(app.buttons["health.optionalVaccines.manualContinue"], in: app)
+        let fact = app.navigationBars["Новая прививка"]
+        XCTAssertTrue(fact.waitUntilExists())
+        XCTAssertFalse(app.textFields["Препарат"].exists)
+        fact.buttons["Сохранить"].tap()
+        let picker = app.navigationBars["Менингококк B"]
+        XCTAssertTrue(picker.waitUntilExists())
+        picker.buttons["Отмена"].tap()
+        scrollToAndTap(app.buttons["health.optionalVaccines.history.menB"], in: app)
+        XCTAssertTrue(app.buttons["health.optionalVaccines.recordedDose.menB"].firstMatch.waitUntilExists())
+    }
+
     func testAddVaccinationFromHealthMenuAndDeleteItFromHistoryAfterRelaunch() {
         continueAfterFailure = false
         let app = XCUIApplication()

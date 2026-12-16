@@ -93,7 +93,7 @@ final class HealthStore {
                 var attributed = record
                 attributed.author = author
                 return attributed
-            case .facility, .calendar:
+            case .facility, .calendar, .vaccinationCourse:
                 return record
             }
         }
@@ -134,6 +134,10 @@ final class HealthStore {
         let access = try readyAccess(epoch: epoch)
         let storage = storage
         try await enqueueWrite {
+            guard !self.records.contains(where: \.hasOptionalVaccinationData),
+                  !records.contains(where: \.hasOptionalVaccinationData) else {
+                throw HealthSyncError.optionalVaccinationUnsupported
+            }
             try await storage.markSyncPending(
                 channel: channel, access: access, expected: expected, records: records, version: version
             )
