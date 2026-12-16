@@ -1,0 +1,33 @@
+name: Medical archive cloud smoke
+
+on:
+  push:
+    branches: [codex/medical-archive-cloud-smoke]
+    paths: [.github/workflows/medical-archive-cloud-smoke.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  archive:
+    runs-on: xcode-27
+    timeout-minutes: 18
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Smoke test the archive with synthetic records
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          simulator="$(xcrun simctl list devices available -j | python3 Scripts/simulator-id.py --ci)"
+          xcodebuild -workspace Malysh.xcworkspace -scheme Malysh \
+            -destination "platform=iOS Simulator,id=$simulator" \
+            -derivedDataPath DerivedData/ArchiveSmoke \
+            CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- \
+            ONLY_ACTIVE_ARCH=YES ARCHS=arm64 COMPILER_INDEX_STORE_ENABLE=NO \
+            -parallel-testing-enabled NO \
+            -only-testing:MalyshTests/MedicalArchiveTests test
