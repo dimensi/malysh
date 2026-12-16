@@ -184,6 +184,146 @@ actor MedicalArchive {
     }
 }
 
+extension MedicalArchive {
+    func export(to destination: URL, access: HealthAccess) throws {
+        let entries = try items(access)
+        guard !entries.isEmpty else { return }
+        let temp = try baseDirectory().appendingPathComponent(".export-\(UUID().uuidString)", isDirectory: true)
+        let manager = FileManager.default
+        try manager.createDirectory(at: temp, withIntermediateDirectories: false,
+                                    attributes: [.protectionKey: FileProtectionType.complete])
+        defer { try? manager.removeItem(at: temp) }
+        let paths = try MedicalArchivePortable.stage(entries, at: temp) { try original($0, access: access) }
+        guard destination.startAccessingSecurityScopedResource() else { throw Failure.invalid }
+        defer { destination.stopAccessingSecurityScopedResource() }
+        var coordinationError: NSError?
+        var result: Result<Void, Error>?
+        NSFileCoordinator().coordinate(writingItemAt: destination, options: [], error: &coordinationError) { folder in
+            result = Result {
+                try access.check()
+                let properties = try folder.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+                guard properties.isDirectory == true, properties.isSymbolicLink != true else { throw Failure.invalid }
+                let target = folder.appendingPathComponent("Malysh-medical-archive-\(UUID().uuidString)", isDirectory: true)
+                try manager.createDirectory(at: target, withIntermediateDirectories: false)
+                do {
+                    for path in paths {
+                        try access.check()
+                        let from = temp.appendingPathComponent(path)
+                        let to = target.appendingPathComponent(path)
+                        try manager.createDirectory(at: to.deletingLastPathComponent(), withIntermediateDirectories: true)
+                        try manager.copyItem(at: from, to: to)
+                        let expected = try Data(contentsOf: from)
+                        guard try Data(contentsOf: to) == expected else { throw Failure.invalid }
+                    }
+                    try access.check()
+                    try manager.copyItem(at: temp.appendingPathComponent("manifest.json"),
+                                         to: target.appendingPathComponent("manifest.json"))
+                } catch {
+                    // Never remove the selected location or any older archive.
+                    try? manager.removeItem(at: target)
+                    throw error
+                }
+            }
+        }
+        if let coordinationError { throw coordinationError }
+        guard let result else { throw Failure.invalid }
+        try result.get()
+    }
+}
+
+enum MedicalArchivePortable {
+    struct Manifest: Codable {
+        var format = "malysh.medical-archive"
+        var schemaVersion = 1
+        let createdAt: Date
+        let documents: [Document]
+    }
+
+    struct Document: Codable {
+        let id: UUID
+        let title: String
+        let category: MedicalArchiveCategory
+        let reviewed: Bool
+        let importedAt: Date
+        let original: Original
+    }
+
+    struct Original: Codable {
+        let path: String
+        let mimeType: String
+        let byteCount: Int
+        let sha256: String
+    }
+
+    static func stage(_ entries: [MedicalArchiveItem], at root: URL,
+                      read: (MedicalArchiveItem) throws -> Data) throws -> [String] {
+        let fm = FileManager.default
+        var paths = ["README.txt", "index.csv"]
+        var documents: [Document] = []
+        var rows = ["date,category,title,reviewed,path"]
+        for item in entries {
+            let data = try read(item)
+            let hash = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+            guard data.count <= MedicalArchive.maxBytes, hash == item.fingerprint else {
+                throw MedicalArchive.Failure.invalid
+            }
+            let type: UTType
+            if item.kind == .pdf {
+                type = .pdf
+            } else if let source = CGImageSourceCreateWithData(data as CFData, nil),
+                      let identifier = CGImageSourceGetType(source),
+                      let image = UTType(identifier as String), image.conforms(to: .image) {
+                type = image
+            } else {
+                throw MedicalArchive.Failure.invalid
+            }
+            guard let mime = type.preferredMIMEType, let ext = type.preferredFilenameExtension,
+                  !ext.isEmpty, ext.utf8.count <= 12,
+                  ext.utf8.allSatisfy({ (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) })
+            else { throw MedicalArchive.Failure.invalid }
+            let basename = safeBase(item.title)
+            let path = "documents/\(item.category.rawValue)/undated-\(basename)--\(item.id.uuidString.lowercased()).\(ext)"
+            guard !paths.contains(path) else { throw MedicalArchive.Failure.duplicate }
+            let file = root.appendingPathComponent(path)
+            try fm.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true,
+                                   attributes: [.protectionKey: FileProtectionType.complete])
+            try data.write(to: file, options: [.atomic, .completeFileProtection])
+            paths.append(path)
+            documents.append(Document(id: item.id, title: item.title, category: item.category,
+                reviewed: item.reviewed, importedAt: item.added,
+                original: Original(path: path, mimeType: mime, byteCount: data.count, sha256: hash)))
+            rows.append(["", item.category.label, item.title, item.reviewed ? "yes" : "no", path]
+                .map(csvCell).joined(separator: ","))
+        }
+        let readme = "Медицинский архив Малыша\\n\\nОригиналы находятся в documents. index.csv — список для чтения; manifest.json — метаданные и SHA-256. Копия содержит личные данные и не зашифрована самим приложением.\\n".replacingOccurrences(of: "\\n", with: "\n")
+        try Data(readme.utf8).write(to: root.appendingPathComponent("README.txt"),
+                                    options: [.atomic, .completeFileProtection])
+        try Data((rows.joined(separator: "\r\n") + "\r\n").utf8)
+            .write(to: root.appendingPathComponent("index.csv"), options: [.atomic, .completeFileProtection])
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        encoder.dateEncodingStrategy = .iso8601
+        try encoder.encode(Manifest(createdAt: Date(), documents: documents))
+            .write(to: root.appendingPathComponent("manifest.json"), options: [.atomic, .completeFileProtection])
+        return paths
+    }
+
+    private static func safeBase(_ title: String) -> String {
+        let scalars = title.precomposedStringWithCanonicalMapping.unicodeScalars.prefix(40)
+        let result = scalars.reduce(into: "") { value, scalar in
+            if CharacterSet.alphanumerics.contains(scalar) { value.unicodeScalars.append(scalar) }
+            else if !value.isEmpty, value.last != "-" { value.append("-") }
+        }.trimmingCharacters(in: CharacterSet(charactersIn: "-"))
+        return result.isEmpty ? "document" : result
+    }
+
+    private static func csvCell(_ string: String) -> String {
+        let visible = string.trimmingCharacters(in: .whitespacesAndNewlines)
+        let safe = (visible.first.map { "=+-@".contains($0) } == true ? "'" : "") + string
+        return "\"" + safe.replacingOccurrences(of: "\"", with: "\"\"") + "\""
+    }
+}
+
 private enum LocalMedicalDocumentRecognition {
     static func image(_ data: Data) -> CGImage? {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
@@ -239,6 +379,9 @@ private struct MedicalArchiveView: View {
     let access: HealthAccess
     @State private var items: [MedicalArchiveItem] = []
     @State private var picking = false
+    @State private var choosingExportFolder = false
+    @State private var confirmExport = false
+    @State private var exported = false
     @State private var working = false
     @State private var loaded = false
     @State private var failure: String?
@@ -255,8 +398,20 @@ private struct MedicalArchiveView: View {
             Section {
                 Text("Файлы хранятся только на этом устройстве и не входят в резервную копию. Не удаляйте исходники.")
                     .font(.footnote).foregroundStyle(.secondary)
-                Button("Добавить документ", systemImage: "doc.badge.plus") { picking = true }
+                Button("Добавить документ", systemImage: "doc.badge.plus") { choosingExportFolder = false; picking = true }
                     .disabled(working || !loaded)
+                Button("Экспортировать копию", systemImage: "folder.badge.plus") {
+                    confirmExport = true
+                }
+                .disabled(working || items.isEmpty)
+                .confirmationDialog("Создать копию в Файлах?", isPresented: $confirmExport, titleVisibility: .visible) {
+                    Button("Выбрать папку") {
+                        choosingExportFolder = true
+                        picking = true
+                    }
+                } message: {
+                    Text("В копии будут оригиналы и названия документов. Малыш не шифрует копию в выбранной папке. Не выбирайте общую папку, если не хотите раскрывать эти данные.")
+                }
             }
             if working, items.isEmpty { ProgressView() }
             if let failure { Text(failure).foregroundStyle(.secondary) }
@@ -272,12 +427,23 @@ private struct MedicalArchiveView: View {
         .privacySensitive()
         .accessibilityIdentifier("health.archive")
         .task { await perform {} }
-        .fileImporter(isPresented: $picking, allowedContentTypes: [.pdf, .image]) { result in
+        .fileImporter(isPresented: $picking, allowedContentTypes: choosingExportFolder ? [.folder] : [.pdf, .image]) { result in
+            let exporting = choosingExportFolder
             Task {
                 await perform {
-                    try await MedicalArchive.shared.importFile(result.get(), access: access)
+                    if exporting {
+                        try await MedicalArchive.shared.export(to: result.get(), access: access)
+                        exported = true
+                    } else {
+                        try await MedicalArchive.shared.importFile(result.get(), access: access)
+                    }
                 }
             }
+        }
+        .alert("Копия создана в выбранной папке", isPresented: $exported) {
+            Button("Готово", role: .cancel) {}
+        } message: {
+            Text("Если папка облачная, отправку копии завершает её приложение. Малыш не проверяет её загрузку.")
         }
     }
 

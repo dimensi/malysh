@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import UIKit
 import XCTest
@@ -39,6 +40,28 @@ final class MedicalArchiveTests: XCTestCase {
         XCTAssertEqual(reopened.first?.title, "Checked")
         XCTAssertEqual(reopened.first?.category, .exams)
         XCTAssertEqual(reopened.first?.reviewed, true)
+        let staged = root.appendingPathComponent("portable")
+        try FileManager.default.createDirectory(at: staged, withIntermediateDirectories: false)
+        var unsafeTitle = try XCTUnwrap(reopened.first)
+        unsafeTitle.title = "=../../Synthetic report"
+        let paths = try MedicalArchivePortable.stage([unsafeTitle], at: staged) { _ in data }
+        XCTAssertEqual(paths.count, 3)
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let manifest = try decoder.decode(MedicalArchivePortable.Manifest.self,
+            from: Data(contentsOf: staged.appendingPathComponent("manifest.json")))
+        let exported = try XCTUnwrap(manifest.documents.first)
+        XCTAssertEqual(manifest.schemaVersion, 1)
+        XCTAssertEqual(exported.title, unsafeTitle.title)
+        XCTAssertTrue(exported.original.path.hasPrefix("documents/exams/undated-Synthetic-report--"))
+        XCTAssertFalse(exported.original.path.contains(".."))
+        XCTAssertEqual(exported.original.mimeType, "application/pdf")
+        XCTAssertEqual(exported.original.byteCount, data.count)
+        let expectedHash = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        XCTAssertEqual(exported.original.sha256, expectedHash)
+        XCTAssertEqual(try Data(contentsOf: staged.appendingPathComponent(exported.original.path)), data)
+        XCTAssertTrue(try String(contentsOf: staged.appendingPathComponent("index.csv"), encoding: .utf8)
+            .contains("'=../../Synthetic report"))
         let isolated = try await archive.items(other)
         XCTAssertTrue(isolated.isEmpty)
         try await archive.importFile(fixture, access: other)
