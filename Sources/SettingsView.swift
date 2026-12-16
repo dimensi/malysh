@@ -5,7 +5,7 @@ import UniformTypeIdentifiers
 
 @MainActor
 struct SettingsView: View {
-    private static let authorGiftURL = URL(string: "https://t.tb.ru/pm_short/a8qR48lNWC")
+    private static let authorGiftURL = URL(string: "https://malysh.dimensi.dev/donate")
 
     @Bindable var store: AppStore
     @Environment(\.dismiss) private var dismissSettings
@@ -262,7 +262,7 @@ struct SettingsView: View {
                         }
                         .accessibilityIdentifier("settings.authorGift")
                     } footer: {
-                        Text("Разовый перевод через Т-Банк — по желанию. Все функции «Малыша» доступны бесплатно.")
+                        Text("Перевод разовый и добровольный. Все функции «Малыша» доступны бесплатно.")
                     }
                 }
                 #if DEBUG
