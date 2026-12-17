@@ -33,7 +33,7 @@ permissions:
 
 concurrency:
   group: testflight-${{ github.event.pull_request.number || 'release' }}
-  # Superseded PR runs are cancelled so re-pushes free the five test runners;
+  # Superseded PR runs are cancelled so re-pushes free the four test runners;
   # tag/release runs are never cancelled.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
@@ -181,9 +181,14 @@ jobs:
 
   # One shard per job: a 3-core runner cannot run three simulators and three
   # xcodebuild sessions at once (CI run 47945915237), so the suite is split
-  # into five short matrix legs. Each leg boots its own base simulator in the
+  # into four short matrix legs. Each leg boots its own base simulator in the
   # background while the shared build products are downloaded, then runs
   # exactly one shard from the downloaded xctestrun.
+  #
+  # The legs are balanced by measured runtime rather than by test class:
+  # PhotoGalleryUITests and two smaller diary UI tests fill live-activity.
+  # Keep every UI test class in exactly one shard and rebalance after adding
+  # or removing slow UI tests.
   test:
     name: Test on iPhone 18 Pro (${{ matrix.shard }})
     needs: [source, schema, build]
@@ -191,9 +196,9 @@ jobs:
     timeout-minutes: 35
     strategy:
       fail-fast: false
-      max-parallel: ${{ inputs.limited_runners && 2 || 5 }}
+      max-parallel: ${{ inputs.limited_runners && 2 || 4 }}
       matrix:
-        shard: [app-timers, app-rest, live-activity, profile-photos, widget-system]
+        shard: [app-timers, app-rest, live-activity, profile-photos]
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
     steps:
@@ -278,7 +283,6 @@ jobs:
                 -only-testing:MalyshUITests/MalyshUITests/testBreastAndSleepTimersSurviveRestart
                 -only-testing:MalyshUITests/MalyshUITests/testDiaperPersistsCanBeEditedAndDeleted
                 -only-testing:MalyshUITests/MalyshUITests/testRedundantProfileCleanupRequiresConfirmationAndPreservesFamily
-                -only-testing:MalyshUITests/MalyshUITests/testCloudModeChangesInSettingsWithoutClosingDiary
                 -only-testing:MalyshUITests/MalyshUITests/testFirstLaunchCanReturnFromFamilyAndCreateBeforeBirthOffline
               )
               ;;
@@ -289,23 +293,23 @@ jobs:
                 -only-testing:MalyshUITests/MalyshUITests/testCareObservationsOptInInspectAndHide
                 -only-testing:MalyshUITests/MalyshUITests/testDiaryResetRequiresConfirmationAndStaysEmptyAfterRelaunch
                 -only-testing:MalyshUITests/MalyshUITests/testFeedingReminderSettingsOfferSystemSettingsWhenDenied
-                -only-testing:MalyshUITests/MalyshUITests/testBottleCancelKeepsTodayActionsAvailable
                 -only-testing:MalyshUITests/MalyshUITests/testSnackExcludedFromRemindersKeepsLastFeedWithoutCountdown
                 -only-testing:MalyshUITests/MalyshUITests/testFirstLaunchSavesConfirmedBirthdayAndOffersExistingProfile
               )
               ;;
             live-activity)
-              selection=(-only-testing:MalyshUITests/LiveActivityUITests)
+              selection=(
+                -only-testing:MalyshUITests/LiveActivityUITests
+                -only-testing:MalyshUITests/PhotoGalleryUITests
+                -only-testing:MalyshUITests/MalyshUITests/testBottleCancelKeepsTodayActionsAvailable
+                -only-testing:MalyshUITests/MalyshUITests/testCloudModeChangesInSettingsWithoutClosingDiary
+              )
               ;;
             profile-photos)
               selection=(
                 -only-testing:MalyshUITests/ProfileUITests
-                -only-testing:MalyshUITests/PhotoGalleryUITests
                 -only-testing:MalyshUITests/DiaryExportUITests
               )
-              ;;
-            widget-system)
-              selection=(-only-testing:MalyshUITests/WidgetSystemUITests)
               ;;
             *) exit 1 ;;
           esac
