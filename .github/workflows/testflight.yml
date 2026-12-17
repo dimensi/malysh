@@ -189,6 +189,8 @@ jobs:
   # HealthNavigationTests fills app-timers, while PhotoGalleryUITests and two
   # smaller diary UI tests fill live-activity. Keep every UI test class in
   # exactly one shard and rebalance after adding or removing slow UI tests.
+  # Hosted runners can be several times slower than local simulators; the
+  # waits in HealthNavigationTests use that margin.
   test:
     name: Test on iPhone 18 Pro (${{ matrix.shard }})
     needs: [source, schema, build]
