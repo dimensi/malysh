@@ -358,6 +358,15 @@ final class AppReviewTests: XCTestCase {
             review.setDebugEnvironment(.debug)
             XCTAssertNil(defaults.string(forKey: AppReview.debugEnvironmentKey))
             XCTAssertEqual(review.environment, .debug)
+
+            let testFlightInstall = AppReview(
+                defaults: defaults, calendar: Self.utc, now: { now }, marketingVersion: { "2.0" },
+                environment: .testFlight
+            )
+            testFlightInstall.setDebugEnvironment(.debug)
+            XCTAssertEqual(
+                defaults.string(forKey: AppReview.debugEnvironmentKey), AppReviewEnvironment.debug.rawValue
+            )
         }
 
         func testDebugResetClearsStateAndRestartsClock() {
@@ -428,5 +437,8 @@ final class AppReviewTests: XCTestCase {
         XCTAssertFalse(AppReviewEnvironment.testFlight.allowsReview)
         XCTAssertTrue(AppReviewEnvironment.appStore.allowsReview)
         XCTAssertTrue(AppReviewEnvironment.debug.allowsReview)
+        XCTAssertTrue(AppReview.allowsReviewTestingTools(for: .testFlight))
+        XCTAssertFalse(AppReview.allowsReviewTestingTools(for: .appStore))
+        XCTAssertFalse(AppReview.allowsReviewTestingTools(for: .debug))
     }
 }

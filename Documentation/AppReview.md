@@ -31,17 +31,17 @@
 
 `https://apps.apple.com/app/id6830627364?action=write-review`
 
-Пункт не использует `requestReview()` и не зависит от условий автоматического запроса. В TestFlight он скрыт.
+Пункт не использует `requestReview()` и не зависит от условий автоматического запроса. В TestFlight по умолчанию он скрыт; на тестовой странице TestFlight можно переключить среду на App Store и проверить его появление.
 
 ## Среда распространения
 
 В Release среда определяется по системному чеку: `Bundle.main.appStoreReceiptURL?.lastPathComponent == "sandboxReceipt"` означает TestFlight, production-чек — App Store; отсутствующий чек также считается TestFlight, потому что iOS sandbox/TestFlight может не иметь чека до первой покупки. В Debug среда — `.debug` с теми же правилами запроса, что в App Store; отладочный экран позволяет переключить поведение интерфейса на App Store или TestFlight.
 
-В TestFlight механизм полностью отключён: `requestReview()` не вызывается, пункт настроек скрыт, новые записи не учитываются, дата и версия последней попытки не изменяются. В Debug-сборке этой среды нет.
+По умолчанию в TestFlight механизм отключён: `requestReview()` не вызывается, пункт настроек скрыт, новые записи не учитываются, дата и версия последней попытки не изменяются. TestFlight-сборка при этом показывает тестовую страницу (ниже), чтобы проверить условия и интерфейс с переключённой средой. Системное окно `requestReview()` в TestFlight Apple всё равно не показывает.
 
 ## Отладочные инструменты
 
-Раздел «Настройки → Тестирование → Оценка приложения» существует только при `#if DEBUG`:
+Раздел «Настройки → Тестирование → Оценка приложения» доступен в Debug-сборках и в TestFlight-сборках; в App Store он скрыт. В TestFlight экран открывает тестовую страницу, где можно переключить среду на App Store и проверить логику и интерфейс:
 
 - переключение среды Debug / App Store / TestFlight;
 - просмотр причин, по которым автоматический запрос сейчас недоступен;
@@ -52,6 +52,6 @@
 
 Автоматические сценарии находятся в `Tests/AppReviewTests.swift` и `ProfileUITests/testReviewSettingsFollowDebugDistribution`, строка **AR** в `Documentation/TestMatrix.md`. Они покрывают границы 7/30/120, время суток, активные таймеры, фон и презентацию, повторные запросы и смену версии, отмену задержки, подсчёт только новых локальных записей (правка, повторное сохранение, импорт, синхронизация), TestFlight без записи состояния, Debug-сброс/принудительный вызов и точный адрес ручной ссылки.
 
-На физическом устройстве в TestFlight нужно отдельно подтвердить: установленная бета-сборка не показывает «Оценить приложение», не вызывает системное окно оценки и не меняет дату/версию последней попытки; ручная ссылка из App Store открывает именно форму написания отзыва; системный `requestReview` показывается в Debug-режиме разработки и по правилам Apple в App Store. Поведение `requestReview` в TestFlight не проверяется через «принудительный вызов»: отладочная панель в релизной бете отсутствует.
+На физическом устройстве в TestFlight нужно отдельно подтвердить: тестовая страница «Настройки → Тестирование → Оценка приложения» доступна, переключение среды на App Store показывает ручной пункт и меняет причины недоступности, а системное окно `requestReview()` в TestFlight не появляется (ограничение Apple). В App Store тестовая страница должна отсутствовать; ручная ссылка открывает именно форму написания отзыва, системный `requestReview` показывается по правилам Apple. В Debug-сборке системный `requestReview` доступен через принудительный вызов.
 
 Источники Apple: [`requestReview`](https://developer.apple.com/documentation/swiftui/environmentvalues/requestreview), [`RequestReviewAction`](https://developer.apple.com/documentation/storekit/requestreviewaction), [`appStoreReceiptURL`](https://developer.apple.com/documentation/foundation/bundle/appstorereceipturl), [Human Interface Guidelines: Ratings and Reviews](https://developer.apple.com/design/human-interface-guidelines/ratings-and-reviews).
