@@ -143,6 +143,7 @@ final class HealthSyncController {
 
         invalidate()
         self.store?.syncNow = nil
+        self.store?.hasActiveHealthSync = nil
         self.store = store
         epoch = store.epoch
         self.context = context
@@ -152,6 +153,10 @@ final class HealthSyncController {
         guard let context else { return }
 
         store.syncNow = { [weak self] in self?.scheduleSync() }
+        store.hasActiveHealthSync = { [weak self] in
+            guard let self, self.epoch == self.store?.epoch else { return false }
+            return self.connected || self.operation != nil || self.rotating || self.hasConflict
+        }
         do {
             key = try keys.load(context.channel)
             rotating = try keys.load(context.channel + ".rotation") != nil
@@ -216,6 +221,7 @@ final class HealthSyncController {
     func start() {
         guard isOwner, !connected else { return }
         run(setup: .start) { controller, session in
+            try controller.checkOptionalVaccinationCompatibility(session)
             let key = try controller.keys.load(session.startChannel) ?? controller.keys.generate()
             let reply = try await controller.request(session, "pull", version: 0, key: key)
             if reply.missing {
@@ -245,6 +251,7 @@ final class HealthSyncController {
             return
         }
         run(setup: .join) { controller, session in
+            try controller.checkOptionalVaccinationCompatibility(session)
             let state = try await controller.read(session)
             let reply = try await controller.request(
                 session, "pull", version: 0, key: key, replayVersion: state.pending?.version
@@ -264,6 +271,7 @@ final class HealthSyncController {
     func rotate() {
         guard isOwner, connected else { return }
         run { controller, session in
+            try controller.checkOptionalVaccinationCompatibility(session)
             guard let key = controller.key else { return false }
             if try controller.keys.load(session.rotationChannel) == nil {
                 try controller.keys.save(controller.keys.generate(), session.rotationChannel)
@@ -299,6 +307,7 @@ final class HealthSyncController {
 
     private func synchronize(optimistic: Bool, automatic: Bool = false) {
         run(automatic: automatic, setup: connected ? nil : .start) { controller, session in
+            try controller.checkOptionalVaccinationCompatibility(session)
             if !controller.connected {
                 guard let candidate = try controller.keys.load(session.startChannel) else { return false }
                 let reply = try await controller.request(session, "pull", version: 0, key: candidate)
@@ -488,7 +497,10 @@ final class HealthSyncController {
     ) async throws -> HealthSyncReply {
         let (version, overflow) = draft.version.addingReportingOverflow(1)
         guard !overflow else { throw HealthSyncError.damaged }
-        try check(session)
+        try checkOptionalVaccinationCompatibility(session)
+        guard !draft.records.contains(where: \.hasOptionalVaccinationData) else {
+            throw HealthSyncError.optionalVaccinationUnsupported
+        }
         try await session.store.markSyncPending(
             channel: session.channel, epoch: session.epoch, expected: state.local, records: draft.records,
             version: version
@@ -517,9 +529,17 @@ final class HealthSyncController {
         status = readOnly ? "Синхронизация: только чтение" : "Синхронизировано"
     }
 
+    private func checkOptionalVaccinationCompatibility(_ session: Session) throws {
+        try check(session)
+        guard !session.store.records.contains(where: \.hasOptionalVaccinationData) else {
+            throw HealthSyncError.optionalVaccinationUnsupported
+        }
+    }
+
     private func sync(
         _ session: Session, optimistic: Bool = false, decision: (Conflict, Bool)? = nil
     ) async throws -> Bool {
+        try checkOptionalVaccinationCompatibility(session)
         guard let existing = key else { return false }
         let wasRotating = rotating
         try await recoverRotation(session, key: existing)
@@ -729,6 +749,8 @@ final class HealthSyncController {
         case JoinError.missingCopy:
             "Облачная копия не найдена. Попросите владельца дневника включить синхронизацию здоровья."
         case HealthSyncError.stale: "Данные изменились. Повторите попытку."
+        case HealthSyncError.optionalVaccinationUnsupported:
+            "Синхронизация приостановлена: дополнительные прививки хранятся на этом устройстве."
         case HealthSyncError.damaged: "Не удалось прочитать данные синхронизации."
         case HealthSyncError.tooLarge: "Облачная копия слишком большая."
         case HealthSyncError.code:

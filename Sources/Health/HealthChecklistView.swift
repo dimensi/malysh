@@ -39,8 +39,8 @@ struct HealthChecklistSections: View {
 
     @ViewBuilder
     private func category(_ kind: HealthKind) -> some View {
-        let visible = projection.visiblePlanItems.filter { $0.kind == kind }
-        let all = projection.planItems.filter { $0.kind == kind }
+        let visible = projection.visiblePlanItems.filter { $0.kind == kind && !$0.key.hasPrefix("optional-vaccine:") }
+        let all = projection.planItems.filter { $0.kind == kind && !$0.key.hasPrefix("optional-vaccine:") }
         let items = showMore ? all : visible
         let byAge = Dictionary(grouping: items.filter { $0.source != nil && $0.age != nil && !$0.isReferenceOnly },
                                by: { $0.age ?? "" })

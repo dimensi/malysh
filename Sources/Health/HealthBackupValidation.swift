@@ -12,8 +12,11 @@ enum HealthBackupValidation {
         case let .visit(visit): return isValid(visit)
         case let .fact(fact):
             return isValid(fact.day) && fact.items.allSatisfy(isValid) && isValid(fact.facility?.facility)
+                && (fact.vaccineDose.map(isValid) ?? true)
         case let .facility(facility): return isValid(facility)
         case let .calendar(value): return HealthCalendarMode(rawValue: value) != nil
+        case let .vaccinationCourse(course):
+            return course.rulesVersion > 0 && (course.plannedStart.map(isValid) ?? true)
         }
     }
 
@@ -35,6 +38,11 @@ enum HealthBackupValidation {
         (item.recommended.map(isValid) ?? true)
             && (item.recommendedUntil.map(isValid) ?? true)
             && isValid(item.facility?.facility)
+            && (item.vaccineDose.map(isValid) ?? true)
+    }
+
+    private static func isValid(_ dose: HealthVaccineDose) -> Bool {
+        !dose.productID.isEmpty && !dose.schemeID.isEmpty && dose.ordinal > 0 && dose.rulesVersion > 0
     }
 
     private static func isValid(_ day: CivilDay) -> Bool {

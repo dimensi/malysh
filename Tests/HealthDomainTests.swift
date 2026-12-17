@@ -6,6 +6,37 @@ import XCTest
 final class HealthDomainTests: XCTestCase {
     private let utc = TimeZone(secondsFromGMT: 0)!
 
+    // HE-D: unknown and disabled optional courses never generate bookings or remove actual history.
+    func testOptionalCoursesStayOutOfDefaultPlanAndKeepHistoricalFact() throws {
+        let child = baby(2024, 1, 1)
+        let birthday = day(2024, 1, 1)
+        let today = date(2024, 3, 1)
+        let standard = try XCTUnwrap(HealthSchedule.russian)
+        let historical = HealthRecord(babyID: child.id, body: .fact(HealthFact(
+            title: "Ротавирус", kind: .vaccine, day: birthday, vaccine: "Ручная запись"
+        )))
+        let baseline = HealthProjection(baby: child, records: [historical], now: today, timeZone: utc, schedule: standard)
+        let stale = HealthRecord(babyID: child.id, body: .plan(HealthPlanItem(
+            key: "optional-vaccine:rotavirus:rota-v-aid:old:1", title: "Старый автоплан",
+            kind: .vaccine, recommended: CivilDay(date: today, timeZone: utc)
+        )))
+        for (owner, direction, enabled) in [
+            (child.id, HealthVaccineDirection.rotavirus, false),
+            (child.id, HealthVaccineDirection.rotavirus, true),
+            (UUID(), HealthVaccineDirection.menB, true),
+        ] {
+            let record = HealthRecord(
+                babyID: owner, body: .vaccinationCourse(HealthVaccinationCourse(direction: direction, enabled: enabled))
+            )
+            let projected = HealthProjection(
+                baby: child, records: [historical, record, stale], now: today, timeZone: utc, schedule: standard
+            )
+            XCTAssertEqual(projected.planItems, baseline.planItems)
+            XCTAssertEqual(projected.facts, [historical])
+            XCTAssertEqual(projected.attention, baseline.attention)
+        }
+    }
+
     // HE-D: catch shifted civil dates, crowded infant plans, and missing next stages in sparse plans.
     func testRussianCalendarUsesConfirmedCivilBirthDay() throws {
         let birth = baby(2024, 1, 31)

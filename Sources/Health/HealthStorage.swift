@@ -22,10 +22,11 @@ struct HealthSyncPending: Codable, Sendable {
 }
 
 enum HealthStorageError: LocalizedError, Equatable {
-    case unavailable, contextChanged, conflict, damagedRecords
+    case unavailable, contextChanged, conflict, damagedRecords, incompatibleSharedCalendar
 
     var errorDescription: String? {
         switch self {
+        case .incompatibleSharedCalendar: "Дополнительные курсы пока несовместимы с семейной синхронизацией здоровья. Данные не изменены."
         case .unavailable: "Локальное здоровье недоступно."
         case .contextChanged: "Дневник изменился. Откройте форму заново."
         case .conflict: "Запись уже изменилась или удалена. Откройте её заново."
@@ -392,6 +393,7 @@ actor HealthStorage {
         switch body {
         case let .plan(item): "plan:" + item.key
         case .calendar: "calendar"
+        case let .vaccinationCourse(course): "optional-vaccine-course:" + course.direction.rawValue
         default: nil
         }
     }
