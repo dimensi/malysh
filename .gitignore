@@ -1,5 +1,5 @@
 # Local builds, databases and reports
-DerivedData/
+DerivedData*/
 DeviceValidation/
 DeviceReleaseValidation/
 DeviceProductionValidation/
