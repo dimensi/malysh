@@ -31,7 +31,7 @@ struct HealthPlanDetailView: View {
                 details(item, record: record, projection: projection)
                     .toolbar {
                         ToolbarItem(placement: .topBarTrailing) {
-                            if item.annual != true {
+                            if item.annual != true && item.vaccineDose == nil {
                                 Button("Изменить", systemImage: "pencil") { editor = .plan }
                             }
                         }
@@ -113,7 +113,7 @@ struct HealthPlanDetailView: View {
                 Section {
                     Button("Записать прививку") { editor = .fact }
                 }
-            } else if !completed {
+            } else if !completed && projection.healthOptionalDoseIsActionable(item) {
                 actions(item, visits: projection.visits, hasActiveVisit: !activeVisits.isEmpty)
             }
 
@@ -133,6 +133,10 @@ struct HealthPlanDetailView: View {
                         Link(destination: reference.url) {
                             Label(reference.title, systemImage: "arrow.up.right.square")
                         }
+                    } else if let dose = item.vaccineDose,
+                              let trustedSource = HealthOptionalVaccineCatalog.russian?.product(id: dose.productID)?.source,
+                              let url = URL(string: trustedSource), url.scheme == "https" {
+                        Link("Инструкция к препарату", destination: url)
                     } else {
                         LabeledContent("Источник", value: source)
                     }
@@ -166,7 +170,8 @@ struct HealthPlanDetailView: View {
     @ViewBuilder
     private func scheduleRows(_ item: HealthPlanItem) -> some View {
         if item.annual != true, !item.hasOnlyNewbornAge, let start = item.recommended {
-            let label = item.disposition == .deferred ? "Новая дата" : "Рекомендуемая дата"
+            let label = item.vaccineDose != nil ? "Не раньше"
+                : (item.disposition == .deferred ? "Новая дата" : "Рекомендуемая дата")
             LabeledContent(label, value: start.healthDayLabel)
         }
         if item.annual != true, !item.hasOnlyNewbornAge, let end = item.recommendedUntil {
@@ -285,8 +290,12 @@ private struct HealthPlanVisitPicker: View {
     }
 
     var body: some View {
-        let visits = HealthProjection(baby: baby, records: store.records).visits.filter {
-            $0.healthCanAttachPlan(item.key)
+        let projection = HealthProjection(baby: baby, records: store.records)
+        let visits = projection.visits.filter {
+            guard let visit = $0.healthLinkedVisit else { return false }
+            return $0.healthCanAttachPlan(item.key)
+                && projection.healthOptionalDoseIsActionable(item, visitDate: visit.start,
+                                                                timeZone: TimeZone(identifier: visit.timeZoneID) ?? .current)
         }
         List(visits) { record in
             if let visit = record.healthLinkedVisit {
@@ -323,6 +332,10 @@ private struct HealthPlanVisitPicker: View {
     }
 
     private func attach(_ record: HealthRecord, visit: MedicalVisit) {
+        guard HealthProjection(baby: baby, records: store.records)
+            .healthOptionalDoseIsActionable(item, visitDate: visit.start,
+                                           timeZone: TimeZone(identifier: visit.timeZoneID) ?? .current)
+        else { return }
         var updatedVisit = visit
         updatedVisit.items.append(item)
         var updated = record
@@ -340,5 +353,22 @@ private struct HealthPlanVisitPicker: View {
                 self.error = error.localizedDescription
             }
         }
+    }
+}
+
+extension HealthProjection {
+    func healthOptionalDoseIsActionable(_ item: HealthPlanItem, visitDate: Date? = nil,
+                                        timeZone: TimeZone = .current) -> Bool {
+        guard item.vaccineDose != nil || item.key.hasPrefix("optional-vaccine:") else { return true }
+        guard let dose = item.vaccineDose, item.approximate != true,
+              let latest = visiblePlanItems.first(where: { $0.key == item.key }),
+              latest.vaccineDose == dose, latest.approximate != true,
+              latest.disposition == .normal || latest.disposition == .deferred,
+              !completedKeys.contains(item.key)
+        else { return false }
+        guard let visitDate else { return true }
+        let day = CivilDay(date: visitDate, timeZone: timeZone).healthPickerDate
+        return (latest.recommended.map { day >= $0.healthPickerDate } ?? false)
+            && (latest.recommendedUntil.map { day <= $0.healthPickerDate } ?? true)
     }
 }

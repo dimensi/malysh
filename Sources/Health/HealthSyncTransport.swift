@@ -64,7 +64,7 @@ enum HealthSyncError: Error, Equatable {
     case shareDenied, shareUnavailable, membership, permission, code, storage
     case shareCheckDenied(HealthShareCheck)
     case rosterExpired, identityDenied, identityUnavailable, revoked, shareMissing
-    case configuration, webAuthentication, network
+    case configuration, webAuthentication, network, optionalVaccinationUnsupported
 }
 
 enum HealthShareCheck: String, CaseIterable, Sendable {

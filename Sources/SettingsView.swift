@@ -1132,6 +1132,7 @@ struct HealthSettingsView: View {
             }
 
             HealthHomeSourcesView(store: store.health, baby: store.baby)
+            HealthOptionalVaccinesSection(store: store.health, baby: store.baby)
             HealthReminderSettingsView()
 
             Section {
