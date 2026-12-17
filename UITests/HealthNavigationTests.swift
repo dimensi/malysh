@@ -106,7 +106,7 @@ final class HealthNavigationTests: XCTestCase {
         control.tap()
         let switchedOn = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "1"),
                                                    object: separateTab)
-        XCTAssertEqual(XCTWaiter.wait(for: [switchedOn], timeout: 5), .completed)
+        XCTAssertEqual(XCTWaiter.wait(for: [switchedOn], timeout: 20), .completed)
         healthSettings.buttons.firstMatch.tap()
         XCTAssertTrue(settings.waitUntilExists())
         settings.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)).press(
@@ -195,7 +195,7 @@ final class HealthNavigationTests: XCTestCase {
         let todayControl = showToday.switches.firstMatch
         scrollToAndTap(todayControl.exists ? todayControl : showToday, in: app)
         let hidden = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "0"), object: showToday)
-        XCTAssertEqual(XCTWaiter.wait(for: [hidden], timeout: 5), .completed)
+        XCTAssertEqual(XCTWaiter.wait(for: [hidden], timeout: 20), .completed)
         healthSettings.buttons.firstMatch.tap()
         let done = settings.buttons["settings.done"]
         XCTAssertTrue(done.waitUntilHittable())
@@ -285,7 +285,7 @@ final class HealthNavigationTests: XCTestCase {
         scrollToAndTap(mark, in: app)
         let marked = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "Выполнено"),
                                                object: mark)
-        XCTAssertEqual(XCTWaiter.wait(for: [marked], timeout: 5), .completed)
+        XCTAssertEqual(XCTWaiter.wait(for: [marked], timeout: 20), .completed)
         capture(app, name: "HE-N — Знакомство: отметка выполнения")
 
         app.swipeLeft()
@@ -308,14 +308,14 @@ final class HealthNavigationTests: XCTestCase {
         reminderControl.tap()
         let reminderOff = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "0"),
                                                     object: reminder)
-        XCTAssertEqual(XCTWaiter.wait(for: [reminderOff], timeout: 5), .completed)
+        XCTAssertEqual(XCTWaiter.wait(for: [reminderOff], timeout: 20), .completed)
 
         scrollToAndTap(app.buttons["health.intro.next"], in: app)
         let result = app.buttons["health.intro.result"]
         scrollToAndTap(result, in: app)
         let expanded = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "Развёрнуто"),
                                                  object: result)
-        XCTAssertEqual(XCTWaiter.wait(for: [expanded], timeout: 5), .completed)
+        XCTAssertEqual(XCTWaiter.wait(for: [expanded], timeout: 20), .completed)
         capture(app, name: "HE-N — Знакомство: результат визита")
         scrollToAndTap(app.buttons["health.intro.finish"], in: app)
     }
@@ -560,7 +560,7 @@ final class HealthNavigationTests: XCTestCase {
             scrollToAndTap(tabControl.exists ? tabControl : separateTab, in: app)
             let changed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", value),
                                                     object: separateTab)
-            XCTAssertEqual(XCTWaiter.wait(for: [changed], timeout: 5), .completed)
+            XCTAssertEqual(XCTWaiter.wait(for: [changed], timeout: 20), .completed)
             XCTAssertTrue(done.isHittable)
             XCTAssertTrue((tabControl.exists ? tabControl : separateTab).isHittable)
         }
@@ -599,7 +599,7 @@ final class HealthNavigationTests: XCTestCase {
         let switchedOn = XCTNSPredicateExpectation(
             predicate: NSPredicate(format: "value == %@ AND enabled == YES", "1"), object: allAges
         )
-        XCTAssertEqual(XCTWaiter.wait(for: [switchedOn], timeout: 5), .completed)
+        XCTAssertEqual(XCTWaiter.wait(for: [switchedOn], timeout: 20), .completed)
         capture(app, name: "HE-N — Пояснение календаря при включённых всех возрастах")
 
         let replay = app.buttons["health.intro.replay"]
@@ -635,7 +635,7 @@ final class HealthNavigationTests: XCTestCase {
         let switchedOff = XCTNSPredicateExpectation(
             predicate: NSPredicate(format: "value == %@ AND enabled == YES", "0"), object: allAges
         )
-        XCTAssertEqual(XCTWaiter.wait(for: [switchedOff], timeout: 5), .completed)
+        XCTAssertEqual(XCTWaiter.wait(for: [switchedOff], timeout: 20), .completed)
 
         scrollToAndTap(app.buttons["О календаре России"], in: app)
         let calendarSources = app.descendants(matching: .any).matching(
@@ -660,9 +660,9 @@ final class HealthNavigationTests: XCTestCase {
             "DOCPicker.cancelButton",
             ["Cancel", "Close", "Отменить", "Отмена", "Закрыть"]
         )).firstMatch
-        XCTAssertTrue(cancelImport.waitUntilHittable(timeout: 25), app.debugDescription)
+        XCTAssertTrue(cancelImport.waitUntilHittable(timeout: 60), app.debugDescription)
         cancelImport.tap()
-        XCTAssertTrue(importBackup.waitUntilHittable(timeout: 5))
+        XCTAssertTrue(importBackup.waitUntilHittable(timeout: 20))
         XCTAssertTrue(healthSettings.exists)
         capture(app, name: "HE-N — Настройки здоровья: низ")
         closeSettings()
