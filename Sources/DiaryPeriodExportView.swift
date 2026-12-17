@@ -75,15 +75,23 @@ struct DiaryPeriodExportView: View {
         case save, share
     }
 
-    private struct Request: Equatable {
+    struct Request: Equatable {
         let diaryID: UUID
         let generation: UUID
         let range: DiaryExportRange
         let retry: Int
         let accessRevision: UUID
+
+        func allowsDelivery(from preview: Preview?, isDelivering: Bool) -> Bool {
+            preview?.request == self && preview?.summary != nil && !isDelivering
+        }
+
+        func isCurrent(_ current: Request?) -> Bool {
+            current == self
+        }
     }
 
-    private struct Preview {
+    struct Preview {
         let request: Request
         let summary: DiaryExportSummary?
     }
@@ -283,8 +291,7 @@ struct DiaryPeriodExportView: View {
     }
 
     private func canDeliver(_ current: Request?) -> Bool {
-        current != nil && preview?.request == current && preview?.summary != nil
-            && !isDelivering
+        current?.allowsDelivery(from: preview, isDelivering: isDelivering) ?? false
     }
 
     private var isDelivering: Bool {
@@ -370,7 +377,7 @@ struct DiaryPeriodExportView: View {
         if selection.period.hourCount == nil {
             now = .now
         }
-        guard current == request, job == nil || job == exportJob else { throw CancellationError() }
+        guard current.isCurrent(request), job == nil || job == exportJob else { throw CancellationError() }
     }
 }
 

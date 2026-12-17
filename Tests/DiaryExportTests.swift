@@ -448,6 +448,66 @@ final class DiaryExportTests: XCTestCase {
         XCTAssertEqual(store.active, originalTimers)
     }
 
+    // E/UI: a preview authorizes only the request it was read for; losing access stops delivery.
+    func testStalePreviewCannotAuthorizeExportOrContinueAfterAccessLoss() async throws {
+        let persistence = Persistence(inMemory: true)
+        try await persistence.load()
+        let baby = Baby(name: "Дневник")
+        let other = Baby(name: "Другой дневник")
+        try persistence.saveBaby(baby)
+        try persistence.saveBaby(other)
+        let now = Date()
+        try persistence.saveEvent(CareEvent(babyID: baby.id, kind: .diaper, start: now, diaperType: .wet))
+        let store = AppStore(persistence: persistence)
+        await store.load(checkCloudAccount: false)
+        let generation = persistence.generation
+        let accessRevision = store.autoExportAccessRevision
+        let today = try DiaryExportPeriod.today.resolve(now: now, calendar: .current)
+        let yesterday = try DiaryExportPeriod.yesterday.resolve(now: now, calendar: .current)
+        XCTAssertTrue(store.canExportDiary(baby.id, generation: generation))
+
+        let request = DiaryPeriodExportView.Request(
+            diaryID: baby.id, generation: generation, range: today, retry: 0, accessRevision: accessRevision
+        )
+        let summary = try await persistence.previewCompactDiary(id: baby.id, range: today, asOf: now)
+        let preview = DiaryPeriodExportView.Preview(request: request, summary: summary)
+        XCTAssertEqual(preview.summary?.eventCount, 1)
+        XCTAssertTrue(request.allowsDelivery(from: preview, isDelivering: false))
+        XCTAssertFalse(request.allowsDelivery(from: preview, isDelivering: true))
+        XCTAssertFalse(request.allowsDelivery(
+            from: DiaryPeriodExportView.Preview(request: request, summary: nil), isDelivering: false
+        ))
+
+        let staleRequests = [
+            DiaryPeriodExportView.Request(
+                diaryID: baby.id, generation: generation, range: yesterday,
+                retry: 0, accessRevision: accessRevision
+            ),
+            DiaryPeriodExportView.Request(
+                diaryID: other.id, generation: generation, range: today,
+                retry: 0, accessRevision: accessRevision
+            ),
+            DiaryPeriodExportView.Request(
+                diaryID: baby.id, generation: UUID(), range: today,
+                retry: 0, accessRevision: accessRevision
+            ),
+            DiaryPeriodExportView.Request(
+                diaryID: baby.id, generation: generation, range: today,
+                retry: 0, accessRevision: UUID()
+            ),
+        ]
+        for stale in staleRequests {
+            XCTAssertFalse(stale.allowsDelivery(from: preview, isDelivering: false))
+            XCTAssertFalse(stale.isCurrent(request))
+        }
+        XCTAssertTrue(request.isCurrent(request))
+
+        try await store.removeDiaries(.all)
+        XCTAssertNil(store.baby)
+        XCTAssertFalse(store.canExportDiary(baby.id, generation: persistence.generation))
+        XCTAssertFalse(request.isCurrent(nil))
+    }
+
     func testCorruptSelectedDiaryFailsInsteadOfProducingPartialExport() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         addTeardownBlock { try FileManager.default.removeItem(at: directory) }
