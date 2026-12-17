@@ -428,5 +428,8 @@ final class AppReviewTests: XCTestCase {
         XCTAssertFalse(AppReviewEnvironment.testFlight.allowsReview)
         XCTAssertTrue(AppReviewEnvironment.appStore.allowsReview)
         XCTAssertTrue(AppReviewEnvironment.debug.allowsReview)
+        XCTAssertTrue(AppReview.allowsReviewTestingTools(for: .testFlight))
+        XCTAssertFalse(AppReview.allowsReviewTestingTools(for: .appStore))
+        XCTAssertFalse(AppReview.allowsReviewTestingTools(for: .debug))
     }
 }
