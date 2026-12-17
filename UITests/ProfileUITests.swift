@@ -257,6 +257,58 @@ final class ProfileUITests: XCTestCase {
         XCTAssertEqual(toggle.value as? String, "1")
     }
 
+    func testReviewSettingsFollowDebugDistribution() {
+        let app = launch()
+        app.buttons["settings.open"].tap()
+        XCTAssertTrue(app.navigationBars["Настройки"].waitUntilExists(timeout: 5))
+
+        let review = app.buttons["settings.review"]
+        reveal(review, in: app)
+        XCTAssertTrue(review.exists)
+
+        let debugReview = app.buttons["review.debug.open"]
+        reveal(debugReview, in: app)
+        debugReview.tap()
+        XCTAssertTrue(app.navigationBars["Оценка приложения"].waitUntilExists(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Открыт экран, диалог или системное окно."].waitUntilExists(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Создано меньше 30 записей."].waitUntilExists(timeout: 5))
+
+        let environment = app.descendants(matching: .any)["review.debug.environment"].firstMatch
+        XCTAssertTrue(environment.waitUntilHittable(timeout: 5))
+        environment.tap()
+        let testFlight = app.buttons["TestFlight"].firstMatch
+        XCTAssertTrue(testFlight.waitUntilExists(timeout: 5), app.debugDescription)
+        testFlight.tap()
+        XCTAssertTrue(app.staticTexts["В TestFlight механизм оценки отключён."].waitUntilExists(timeout: 5))
+
+        let forceReview = app.buttons["review.debug.force"]
+        reveal(forceReview, in: app)
+        XCTAssertTrue(forceReview.exists)
+        let resetReview = app.buttons["review.debug.reset"]
+        reveal(resetReview, in: app)
+        XCTAssertTrue(resetReview.exists)
+
+        returnToSettingsRoot(app, from: "Оценка приложения")
+        XCTAssertFalse(app.buttons["settings.review"].exists)
+
+        let debugReviewAgain = app.buttons["review.debug.open"]
+        reveal(debugReviewAgain, in: app)
+        debugReviewAgain.tap()
+        XCTAssertTrue(app.navigationBars["Оценка приложения"].waitUntilExists(timeout: 5))
+        let environmentAgain = app.descendants(matching: .any)["review.debug.environment"].firstMatch
+        XCTAssertTrue(environmentAgain.waitUntilHittable(timeout: 5))
+        environmentAgain.tap()
+        let appStore = app.buttons["App Store"].firstMatch
+        XCTAssertTrue(appStore.waitUntilExists(timeout: 5), app.debugDescription)
+        appStore.tap()
+        XCTAssertFalse(app.staticTexts["В TestFlight механизм оценки отключён."].exists)
+
+        returnToSettingsRoot(app, from: "Оценка приложения")
+        let reviewAgain = app.buttons["settings.review"]
+        reveal(reviewAgain, in: app)
+        XCTAssertTrue(reviewAgain.exists)
+    }
+
     func testBirthMeasurementRequiresBirthdayAndCanBeEditedInHistory() {
         let app = launch()
         app.tabBars.buttons["Малыш"].tap()

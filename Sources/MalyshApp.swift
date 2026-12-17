@@ -35,6 +35,7 @@ struct MalyshApp: App {
     var body: some Scene {
         WindowGroup {
             configuredContent
+                .modifier(AppReviewPromptHost(store: store))
                 .task {
                     await CareActivityRuntime.shared.ensureReady(checkCloudAccount: false)
                     await store.resumeInvitation()

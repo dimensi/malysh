@@ -139,6 +139,17 @@ struct ContentView: View {
         showFeed || showReminderFeed || showDiaper || showWidgetSleep || store.errorMessage != nil
     }
 
+    private var hasReviewBlockingPresentation: Bool {
+        hasCareDialog || pendingBottle != nil
+            || showSettings || showHealthSettings || showsProPaywall || showsHealthOnboarding
+            || showPhotos || editing != nil || editingMeasurement != nil
+            || healthDraftPresented || todayHealthEditor != nil || healthMeasurementID != nil
+            || !todayObservationPath.isEmpty || childPath.count > 0 || !healthPath.isEmpty
+            || (profileHealthParentPath?.count ?? 0) > 0
+            || todayEventID != nil
+            || photoPresentationBusy || profilePhotoAddBusy || albumPresentationBusy
+    }
+
     var body: some View {
         TabView(selection: manualTabSelection) {
             NavigationStack(path: $todayObservationPath) { today }
@@ -303,6 +314,9 @@ struct ContentView: View {
                 presentShortcutPaywallIfNeeded()
             }
         }
+        .onChange(of: hasReviewBlockingPresentation, initial: true) { _, isPresented in
+            store.appReview.setReviewBlockingPresentation(isPresented)
+        }
         .task(id: savedConfirmationTimeoutID) {
             guard savedConfirmationTimeoutID != nil else { return }
             try? await Task.sleep(for: .seconds(5))
@@ -312,6 +326,7 @@ struct ContentView: View {
             }
         }
         .onChange(of: tab) {
+            store.appReview.cancelScheduledRequest()
             if tab != 0 {
                 clearStoolConfirmation()
             }
@@ -325,6 +340,7 @@ struct ContentView: View {
             schedulePendingManual(after: .reminder)
         }
         .onChange(of: store.selectedID) {
+            store.appReview.cancelScheduledRequest()
             savedConfirmation = nil
             pendingBottle = nil
             visibleActiveIDs.removeAll()
@@ -1403,6 +1419,7 @@ struct ContentView: View {
 
     private func receiveWidgetRoute() {
         guard let route = widgetRouteInbox.take() else { return }
+        store.appReview.cancelScheduledRequest()
         activityScrollTarget = nil
         activityScrollRequest += 1
         activityRouteTask?.cancel()
