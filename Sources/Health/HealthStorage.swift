@@ -467,6 +467,14 @@ actor HealthStorage {
         }
     }
 
+    // Archive files can exist even if the diary has no Health database rows.
+    func unboundArchiveDiaries(_ candidates: Set<UUID>) throws -> Set<UUID> {
+        guard !candidates.isEmpty else { return [] }
+        return try transaction { context in
+            try candidates.filter { try !Self.isAccountBound($0, in: context) }
+        }
+    }
+
     @discardableResult
     func purge(
         _ ids: Set<UUID>?, scopes: Set<String>, unboundLocalDiaries: Set<UUID> = []

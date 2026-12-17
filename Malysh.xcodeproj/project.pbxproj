@@ -52,6 +52,11 @@
 		29B09284F403904F8FBA5BAA /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 3EC1589C84F4006C41A0DDA4 /* Assets.xcassets */; };
 		2C28050B3A28A67196C363D5 /* DiaryExportIntent.swift in Sources */ = {isa = PBXBuildFile; fileRef = 641E30E6435D2D20508EC2D6 /* DiaryExportIntent.swift */; };
 		2DD63CCD8204FBDB411BD434 /* HealthHomeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F2DF5298ECF0847F9B37776E /* HealthHomeView.swift */; };
+		A1C001030001353535350010 /* MedicalArchiveCamera.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1C001030001353535350009 /* MedicalArchiveCamera.swift */; };
+		A1C001030001353535350008 /* MedicalArchiveView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1C001030001353535350007 /* MedicalArchiveView.swift */; };
+		A1C001030001353535350006 /* MedicalArchiveRecognition.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1C001030001353535350005 /* MedicalArchiveRecognition.swift */; };
+		A1C001030001353535350004 /* MedicalArchivePortable.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1C001030001353535350003 /* MedicalArchivePortable.swift */; };
+		A1C001030001353535350002 /* MedicalArchive.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1C001030001353535350001 /* MedicalArchive.swift */; };
 		30033DA4FB8A71FE93713753 /* HealthBackup.swift in Sources */ = {isa = PBXBuildFile; fileRef = C07914868BEBC6B74DA7EE69 /* HealthBackup.swift */; };
 		31F737DE35052C43A10DDBBF /* HealthVisitOutcomeEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 74809C859E4445811BA1C22F /* HealthVisitOutcomeEditor.swift */; };
 		33597B5E20B804B71A8FC5A9 /* WidgetRoute.swift in Sources */ = {isa = PBXBuildFile; fileRef = 54B5885ACCC409989C1F4056 /* WidgetRoute.swift */; };
@@ -87,6 +92,7 @@
 		50E0BD32F36425B148CBFD84 /* WidgetSnapshotStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 17EE10751315B4204C1A49AB /* WidgetSnapshotStore.swift */; };
 		513658F5BAC00A7AB1D61FA8 /* HealthSyncTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4084AC601D4D670F1FBE3B38 /* HealthSyncTests.swift */; };
 		517560C3EA4996E003DA6884 /* HealthBackupTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DC11361F8F1A5280A31FF253 /* HealthBackupTests.swift */; };
+		A1C001030001353535350012 /* MedicalArchiveTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1C001030001353535350011 /* MedicalArchiveTests.swift */; };
 		524A5D584CB7E44BBB006A03 /* EventAuthorCache.swift in Sources */ = {isa = PBXBuildFile; fileRef = 52397D5545338436E2A4363B /* EventAuthorCache.swift */; };
 		5283EF92DFE6EDA6E90F4952 /* TuistBundle+MalyshWatchWidgets.swift in Sources */ = {isa = PBXBuildFile; fileRef = BFF0A8A3ED7197B8FC7F5CB9 /* TuistBundle+MalyshWatchWidgets.swift */; };
 		5314AFA4BEA4A575383A87F4 /* EventScalarBackfill.swift in Sources */ = {isa = PBXBuildFile; fileRef = 52CAB8CBA45AC2F7AECC498C /* EventScalarBackfill.swift */; };
@@ -620,6 +626,7 @@
 		D67E3DEDBAD33A546149E2D0 /* HealthStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HealthStore.swift; sourceTree = "<group>"; };
 		DB02FB22D050C16A042C78BB /* PartnerEventNotifierTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PartnerEventNotifierTests.swift; sourceTree = "<group>"; };
 		DC11361F8F1A5280A31FF253 /* HealthBackupTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HealthBackupTests.swift; sourceTree = "<group>"; };
+		A1C001030001353535350011 /* MedicalArchiveTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MedicalArchiveTests.swift; sourceTree = "<group>"; };
 		DC71C0046663BA6EAA105E59 /* HealthPlanEditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HealthPlanEditor.swift; sourceTree = "<group>"; };
 		DCC1BA4C1A6CEDCDDD0897BD /* Domain.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Domain.swift; sourceTree = "<group>"; };
 		DE06E172B8606ADF4B80930F /* HealthFacilityWebsite.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HealthFacilityWebsite.swift; sourceTree = "<group>"; };
@@ -643,6 +650,11 @@
 		EED3BCB25AD453FD0D8FE150 /* CareActivityActionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CareActivityActionTests.swift; sourceTree = "<group>"; };
 		F19FAA65C4E3391782CA0E63 /* DiaryPeriodExportView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiaryPeriodExportView.swift; sourceTree = "<group>"; };
 		F2DF5298ECF0847F9B37776E /* HealthHomeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HealthHomeView.swift; sourceTree = "<group>"; };
+		A1C001030001353535350009 /* MedicalArchiveCamera.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MedicalArchiveCamera.swift; sourceTree = "<group>"; };
+		A1C001030001353535350007 /* MedicalArchiveView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MedicalArchiveView.swift; sourceTree = "<group>"; };
+		A1C001030001353535350005 /* MedicalArchiveRecognition.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MedicalArchiveRecognition.swift; sourceTree = "<group>"; };
+		A1C001030001353535350003 /* MedicalArchivePortable.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MedicalArchivePortable.swift; sourceTree = "<group>"; };
+		A1C001030001353535350001 /* MedicalArchive.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MedicalArchive.swift; sourceTree = "<group>"; };
 		F3A6F0DC05D193F04F0B12B0 /* WidgetScene.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WidgetScene.swift; sourceTree = "<group>"; };
 		F7E2A44719FA646047434379 /* DiaryPDFRenderer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiaryPDFRenderer.swift; sourceTree = "<group>"; };
 		F977BB4322C33F798653AE45 /* ParentProfileTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ParentProfileTests.swift; sourceTree = "<group>"; };
@@ -857,6 +869,7 @@
 				FD34A9F6DBDFE454C66BE51B /* EventAuthorTests.swift */,
 				DE40B113EE3AD2B436F3D23C /* FeedingReminderServiceTests.swift */,
 				DC11361F8F1A5280A31FF253 /* HealthBackupTests.swift */,
+				A1C001030001353535350011 /* MedicalArchiveTests.swift */,
 				AD09BB5359A5950FFD908DC4 /* HealthCalendarIntegrationTests.swift */,
 				8C4AD947EDA3C44CF643C741 /* HealthDomainTests.swift */,
 				5CD889F66F45040C01D7AEAA /* HealthReminderTests.swift */,
@@ -902,6 +915,11 @@
 				55CE33A7B2372E4E4C47BEB8 /* HealthHomeListView.swift */,
 				1248A9014A1661710EC52A12 /* HealthHomeSourcesView.swift */,
 				F2DF5298ECF0847F9B37776E /* HealthHomeView.swift */,
+				A1C001030001353535350009 /* MedicalArchiveCamera.swift */,
+				A1C001030001353535350007 /* MedicalArchiveView.swift */,
+				A1C001030001353535350005 /* MedicalArchiveRecognition.swift */,
+				A1C001030001353535350003 /* MedicalArchivePortable.swift */,
+				A1C001030001353535350001 /* MedicalArchive.swift */,
 				CE73C498ACCFF227E045645B /* HealthNavigation.swift */,
 				2A2DB809AB658F504A7EB6B4 /* HealthOnboardingView.swift */,
 				CABB0151F1F091FEFA5139E1 /* HealthPlanDetailView.swift */,
@@ -1482,6 +1500,11 @@
 				48FC629528C52E6E84208631 /* HealthHomeListView.swift in Sources */,
 				046879E149022EBAD35CA560 /* HealthHomeSourcesView.swift in Sources */,
 				2DD63CCD8204FBDB411BD434 /* HealthHomeView.swift in Sources */,
+				A1C001030001353535350010 /* MedicalArchiveCamera.swift in Sources */,
+				A1C001030001353535350008 /* MedicalArchiveView.swift in Sources */,
+				A1C001030001353535350006 /* MedicalArchiveRecognition.swift in Sources */,
+				A1C001030001353535350004 /* MedicalArchivePortable.swift in Sources */,
+				A1C001030001353535350002 /* MedicalArchive.swift in Sources */,
 				FD90ECB6A10234E8612DBD33 /* HealthNavigation.swift in Sources */,
 				C618CC64DD4256E4ACA0F1C8 /* HealthOnboardingView.swift in Sources */,
 				A63B79D57971384BC09C0904 /* HealthPlanDetailView.swift in Sources */,
@@ -1597,6 +1620,7 @@
 				EFBF5AC48A18D9C974746757 /* EventAuthorTests.swift in Sources */,
 				1FB104A19B8B190029825570 /* FeedingReminderServiceTests.swift in Sources */,
 				517560C3EA4996E003DA6884 /* HealthBackupTests.swift in Sources */,
+				A1C001030001353535350012 /* MedicalArchiveTests.swift in Sources */,
 				AFF3EEAE6D402CD25D1C0B04 /* HealthCalendarIntegrationTests.swift in Sources */,
 				C7A2DDD90EBD37451877E35F /* HealthDomainTests.swift in Sources */,
 				D36D585E13AAA03852FF0BD4 /* HealthReminderTests.swift in Sources */,

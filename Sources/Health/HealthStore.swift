@@ -179,7 +179,14 @@ final class HealthStore {
         let storage = storage
         let operation = queueOperation {
             defer { self.syncStates.removeAll() }
-            return try await storage.purge(ids, scopes: scopes, unboundLocalDiaries: unboundLocalDiaries)
+            let localCandidates = ids.map { unboundLocalDiaries.intersection($0) } ?? unboundLocalDiaries
+            let unbound = try await storage.unboundArchiveDiaries(localCandidates)
+            let removed = try await storage.purge(ids, scopes: scopes, unboundLocalDiaries: unboundLocalDiaries)
+            try await MedicalArchive.shared.purge(ids, scopes: scopes)
+            if !unbound.isEmpty, !scopes.contains("local") {
+                try await MedicalArchive.shared.purge(unbound, scopes: ["local"])
+            }
+            return removed
         }
         return try await operation.value
     }
@@ -207,6 +214,10 @@ final class HealthStore {
             didWrite?()
             syncNow?()
         }
+    }
+
+    func documentArchiveAccess(epoch: UUID) -> HealthAccess? {
+        try? readyAccess(epoch: epoch)
     }
 
     private func readyAccess(epoch: UUID) throws -> HealthAccess {

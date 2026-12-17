@@ -33,6 +33,16 @@ struct HealthHomeView: View {
                     }
                     attention(projection)
                     if let projection {
+                        if store.documentArchiveAccess(epoch: store.epoch) != nil {
+                            NavigationLink {
+                                MedicalArchiveRoute(store: store, babyID: baby.id, epoch: store.epoch)
+                            } label: {
+                                Label("Медицинский архив", systemImage: "folder")
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                            .buttonStyle(.bordered)
+                            .accessibilityIdentifier("health.home.archive")
+                        }
                         layout {
                             categoryGrid
                                 .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
