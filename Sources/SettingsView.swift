@@ -298,11 +298,13 @@ struct SettingsView: View {
                         Text("Перевод разовый и добровольный. Все функции «Малыша» доступны бесплатно.")
                     }
                 }
-                #if DEBUG
+                if store.appReview.allowsReviewTestingTools {
                     Section("Тестирование") {
-                        if pro.monetizationEnabled, MalyshPro.showsDebugPicker {
-                            MalyshProDebugPicker()
-                        }
+                        #if DEBUG
+                            if pro.monetizationEnabled, MalyshPro.showsDebugPicker {
+                                MalyshProDebugPicker()
+                            }
+                        #endif
                         NavigationLink {
                             AppReviewDebugView(store: store)
                                 .toolbar { closeSettingsButton }
@@ -311,7 +313,7 @@ struct SettingsView: View {
                         }
                         .accessibilityIdentifier("review.debug.open")
                     }
-                #endif
+                }
             }
             .navigationTitle("Настройки")
             .toolbar { closeSettingsButton }

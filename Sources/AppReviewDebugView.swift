@@ -1,116 +1,120 @@
-#if DEBUG
-    import StoreKit
-    import SwiftUI
+import StoreKit
+import SwiftUI
 
-    @MainActor
-    struct AppReviewDebugView: View {
-        let store: AppStore
-        @Environment(\.requestReview) private var requestReview
+@MainActor
+struct AppReviewDebugView: View {
+    let store: AppStore
+    @Environment(\.requestReview) private var requestReview
 
-        private var environmentBinding: Binding<AppReviewEnvironment> {
-            Binding(
-                get: { store.appReview.environment },
-                set: { store.appReview.setDebugEnvironment($0) }
-            )
-        }
+    private var environmentBinding: Binding<AppReviewEnvironment> {
+        Binding(
+            get: { store.appReview.environment },
+            set: { store.appReview.setDebugEnvironment($0) }
+        )
+    }
 
-        private var blockReasons: [AppReviewBlockReason] {
-            store.appReview.blockReasons(
-                now: Date(),
-                isAppActive: store.appReview.isAppActive,
-                hasActiveTimers: !store.activeEvents.isEmpty,
-                hasSystemPresentation: AppReviewPresentation.hasOpenSystemPresentation()
-            )
-        }
+    private var blockReasons: [AppReviewBlockReason] {
+        store.appReview.blockReasons(
+            now: Date(),
+            isAppActive: store.appReview.isAppActive,
+            hasActiveTimers: !store.activeEvents.isEmpty,
+            hasSystemPresentation: AppReviewPresentation.hasOpenSystemPresentation()
+        )
+    }
 
-        var body: some View {
-            Form {
-                Section {
-                    Picker("Среда", selection: environmentBinding) {
-                        Text("Debug").tag(AppReviewEnvironment.debug)
-                        Text("App Store").tag(AppReviewEnvironment.appStore)
-                        Text("TestFlight").tag(AppReviewEnvironment.testFlight)
-                    }
-                    .accessibilityIdentifier("review.debug.environment")
-                } header: {
-                    Text("Среда")
-                } footer: {
-                    Text(environmentDescription)
+    var body: some View {
+        Form {
+            Section {
+                Picker("Среда", selection: environmentBinding) {
+                    Text("Debug").tag(AppReviewEnvironment.debug)
+                    Text("App Store").tag(AppReviewEnvironment.appStore)
+                    Text("TestFlight").tag(AppReviewEnvironment.testFlight)
                 }
-
-                Section("Локальное состояние") {
-                    LabeledContent("Первый запуск", value: dateLabel(store.appReview.firstLaunchDate))
-                    LabeledContent(
-                        "Создано записей",
-                        value: "\(store.appReview.createdEntryCount) из \(AppReview.minimumCreatedEntries)"
-                    )
-                    LabeledContent("Последняя попытка", value: dateLabel(store.appReview.lastAttemptDate))
-                    LabeledContent("Версия последней попытки", value: store.appReview.lastAttemptVersion ?? "—")
-                    LabeledContent(
-                        "Текущая маркетинговая версия",
-                        value: store.appReview.currentMarketingVersion ?? "—"
+                .accessibilityIdentifier("review.debug.environment")
+            } header: {
+                Text("Среда")
+            } footer: {
+                Text(environmentDescription)
+                if store.appReview.isTestFlightDistribution {
+                    Text(
+                        "Это TestFlight-сборка: системное окно оценки Apple здесь не показывает. "
+                            + "Переключите среду на App Store, чтобы проверить логику и интерфейс."
                     )
                 }
+            }
 
-                Section("Автоматический запрос") {
-                    if blockReasons.isEmpty {
-                        Label("Условия выполнены", systemImage: "checkmark.circle.fill")
-                            .foregroundStyle(.green)
-                            .accessibilityIdentifier("review.debug.eligible")
-                    } else {
-                        ForEach(blockReasons, id: \.self) { reason in
-                            Label(reason.message, systemImage: "xmark.circle")
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    if store.appReview.scheduledRequestID != nil {
-                        Text("Запрос запланирован и будет проверен через 2–3 секунды.")
+            Section("Локальное состояние") {
+                LabeledContent("Первый запуск", value: dateLabel(store.appReview.firstLaunchDate))
+                LabeledContent(
+                    "Создано записей",
+                    value: "\(store.appReview.createdEntryCount) из \(AppReview.minimumCreatedEntries)"
+                )
+                LabeledContent("Последняя попытка", value: dateLabel(store.appReview.lastAttemptDate))
+                LabeledContent("Версия последней попытки", value: store.appReview.lastAttemptVersion ?? "—")
+                LabeledContent(
+                    "Текущая маркетинговая версия",
+                    value: store.appReview.currentMarketingVersion ?? "—"
+                )
+            }
+
+            Section("Автоматический запрос") {
+                if blockReasons.isEmpty {
+                    Label("Условия выполнены", systemImage: "checkmark.circle.fill")
+                        .foregroundStyle(.green)
+                        .accessibilityIdentifier("review.debug.eligible")
+                } else {
+                    ForEach(blockReasons, id: \.self) { reason in
+                        Label(reason.message, systemImage: "xmark.circle")
                             .foregroundStyle(.secondary)
                     }
                 }
-
-                Section {
-                    Button {
-                        if store.appReview.recordForcedAttempt(at: Date()) {
-                            requestReview()
-                        }
-                    } label: {
-                        Label("Вызвать системное окно оценки", systemImage: "star.bubble")
-                    }
-                    .disabled(store.appReview.environment == .testFlight)
-                    .accessibilityIdentifier("review.debug.force")
-                    Button(role: .destructive) {
-                        store.appReview.resetForDebug()
-                    } label: {
-                        Label("Сбросить локальное состояние", systemImage: "arrow.counterclockwise")
-                    }
-                    .disabled(store.appReview.environment == .testFlight)
-                    .accessibilityIdentifier("review.debug.reset")
-                } footer: {
-                    Text(
-                        "Принудительный вызов записывает попытку текущей версии. "
-                            + "После сброса первый запуск считается сегодняшним днём, а счётчик записей — нулевым."
-                    )
+                if store.appReview.scheduledRequestID != nil {
+                    Text("Запрос запланирован и будет проверен через 2–3 секунды.")
+                        .foregroundStyle(.secondary)
                 }
             }
-            .navigationTitle("Оценка приложения")
-            .navigationBarTitleDisplayMode(.inline)
-        }
 
-        private var environmentDescription: String {
-            switch store.appReview.environment {
-            case .debug:
-                "Debug ведёт себя как App Store. Принудительный вызов доступен только в отладочной сборке."
-            case .appStore:
-                "App Store: автоматический запрос и ручной пункт настроек включены."
-            case .testFlight:
-                "TestFlight: requestReview не вызывается, пункт «Оценить приложение» скрыт, состояние не изменяется."
+            Section {
+                Button {
+                    if store.appReview.recordForcedAttempt(at: Date()) {
+                        requestReview()
+                    }
+                } label: {
+                    Label("Вызвать системное окно оценки", systemImage: "star.bubble")
+                }
+                .disabled(store.appReview.environment == .testFlight)
+                .accessibilityIdentifier("review.debug.force")
+                Button(role: .destructive) {
+                    store.appReview.resetForDebug()
+                } label: {
+                    Label("Сбросить локальное состояние", systemImage: "arrow.counterclockwise")
+                }
+                .disabled(store.appReview.environment == .testFlight)
+                .accessibilityIdentifier("review.debug.reset")
+            } footer: {
+                Text(
+                    "Принудительный вызов записывает попытку текущей версии. "
+                        + "После сброса первый запуск считается сегодняшним днём, а счётчик записей — нулевым."
+                )
             }
         }
+        .navigationTitle("Оценка приложения")
+        .navigationBarTitleDisplayMode(.inline)
+    }
 
-        private func dateLabel(_ date: Date?) -> String {
-            guard let date else { return "—" }
-            return date.formatted(date: .abbreviated, time: .shortened)
+    private var environmentDescription: String {
+        switch store.appReview.environment {
+        case .debug:
+            "Debug: механизм работает как в App Store."
+        case .appStore:
+            "App Store: автоматический запрос и ручной пункт настроек включены."
+        case .testFlight:
+            "TestFlight: requestReview не вызывается, пункт «Оценить приложение» скрыт, состояние не изменяется."
         }
     }
-#endif
+
+    private func dateLabel(_ date: Date?) -> String {
+        guard let date else { return "—" }
+        return date.formatted(date: .abbreviated, time: .shortened)
+    }
+}

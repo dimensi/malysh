@@ -86,10 +86,7 @@ final class AppReview {
     static let createdEntryCountKey = "appReview.createdEntryCount"
     static let lastAttemptDateKey = "appReview.lastAttemptDate"
     static let lastAttemptVersionKey = "appReview.lastAttemptVersion"
-
-    #if DEBUG
-        static let debugEnvironmentKey = "debug.appReview.environment"
-    #endif
+    static let debugEnvironmentKey = "debug.appReview.environment"
 
     @ObservationIgnored private let defaults: UserDefaults?
     @ObservationIgnored private let calendar: Calendar
@@ -108,6 +105,7 @@ final class AppReview {
     private(set) var scheduledRequestID: UUID?
     private(set) var isAppActive = false
     private(set) var hasReviewBlockingPresentation = false
+    let installedEnvironment: AppReviewEnvironment
 
     init(
         defaults: UserDefaults? = .standard,
@@ -136,8 +134,17 @@ final class AppReview {
             } else {
                 self.environment = .debug
             }
+            installedEnvironment = environment ?? .debug
         #else
-            self.environment = environment ?? .running
+            let installed = environment ?? .running
+            installedEnvironment = installed
+            if installed == .testFlight, let raw = defaults?.string(forKey: Self.debugEnvironmentKey),
+               let saved = AppReviewEnvironment(rawValue: raw)
+            {
+                self.environment = saved
+            } else {
+                self.environment = installed
+            }
         #endif
 
         let savedFirstLaunch = defaults?.object(forKey: Self.firstLaunchDateKey) as? Date
@@ -155,6 +162,24 @@ final class AppReview {
 
     var currentMarketingVersion: String? {
         marketingVersion()
+    }
+
+    /// TestFlight installs can open the review diagnostics page to preview the
+    /// App Store flow. App Store installs never see it.
+    var allowsReviewTestingTools: Bool {
+        #if DEBUG
+            true
+        #else
+            Self.allowsReviewTestingTools(for: installedEnvironment)
+        #endif
+    }
+
+    static func allowsReviewTestingTools(for distribution: AppReviewEnvironment) -> Bool {
+        distribution == .testFlight
+    }
+
+    var isTestFlightDistribution: Bool {
+        installedEnvironment == .testFlight
     }
 
     func setRequestReviewAction(_ action: (() -> Void)?) {
@@ -287,48 +312,53 @@ final class AppReview {
         requestReviewAction()
     }
 
-    #if DEBUG
-        func setDebugEnvironment(_ environment: AppReviewEnvironment) {
-            self.environment = environment
-            if environment == .debug {
-                defaults?.removeObject(forKey: Self.debugEnvironmentKey)
-            } else {
+    func setDebugEnvironment(_ environment: AppReviewEnvironment) {
+        guard allowsReviewTestingTools else { return }
+        self.environment = environment
+        if environment == .debug {
+            if installedEnvironment == .testFlight {
                 defaults?.set(environment.rawValue, forKey: Self.debugEnvironmentKey)
+            } else {
+                defaults?.removeObject(forKey: Self.debugEnvironmentKey)
             }
-            if !environment.allowsReview {
-                cancelScheduledRequest()
-            }
+        } else {
+            defaults?.set(environment.rawValue, forKey: Self.debugEnvironmentKey)
         }
-
-        func resetForDebug() {
-            guard environment.allowsReview else { return }
+        if !environment.allowsReview {
             cancelScheduledRequest()
-            let date = now()
-            firstLaunchDate = date
-            createdEntryCount = 0
-            lastAttemptDate = nil
-            lastAttemptVersion = nil
-            defaults?.set(date, forKey: Self.firstLaunchDateKey)
-            defaults?.set(0, forKey: Self.createdEntryCountKey)
-            defaults?.removeObject(forKey: Self.lastAttemptDateKey)
+        }
+    }
+
+    func resetForDebug() {
+        guard allowsReviewTestingTools, environment.allowsReview else { return }
+        cancelScheduledRequest()
+        let date = now()
+        firstLaunchDate = date
+        createdEntryCount = 0
+        lastAttemptDate = nil
+        lastAttemptVersion = nil
+        defaults?.set(date, forKey: Self.firstLaunchDateKey)
+        defaults?.set(0, forKey: Self.createdEntryCountKey)
+        defaults?.removeObject(forKey: Self.lastAttemptDateKey)
+        defaults?.removeObject(forKey: Self.lastAttemptVersionKey)
+    }
+
+    @discardableResult
+    func recordForcedAttempt(at date: Date = Date()) -> Bool {
+        guard allowsReviewTestingTools, environment.allowsReview else { return false }
+        cancelScheduledRequest()
+        lastAttemptDate = date
+        lastAttemptVersion = marketingVersion()
+        defaults?.set(date, forKey: Self.lastAttemptDateKey)
+        if let ver = lastAttemptVersion {
+            defaults?.set(ver, forKey: Self.lastAttemptVersionKey)
+        } else {
             defaults?.removeObject(forKey: Self.lastAttemptVersionKey)
         }
+        return true
+    }
 
-        @discardableResult
-        func recordForcedAttempt(at date: Date = Date()) -> Bool {
-            guard environment.allowsReview else { return false }
-            cancelScheduledRequest()
-            lastAttemptDate = date
-            lastAttemptVersion = marketingVersion()
-            defaults?.set(date, forKey: Self.lastAttemptDateKey)
-            if let ver = lastAttemptVersion {
-                defaults?.set(ver, forKey: Self.lastAttemptVersionKey)
-            } else {
-                defaults?.removeObject(forKey: Self.lastAttemptVersionKey)
-            }
-            return true
-        }
-
+    #if DEBUG
         func waitForScheduledRequest() async {
             await scheduledTask?.value
         }
