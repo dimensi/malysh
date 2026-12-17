@@ -54,7 +54,7 @@
 	<key>NSCalendarsFullAccessUsageDescription</key>
 	<string>Выбрать существующее событие календаря для связи с визитом в разделе «Здоровье».</string>
 	<key>NSCameraUsageDescription</key>
-	<string>Сфотографировать малыша и добавить снимок в семейный дневник.</string>
+	<string>Сканировать медицинские документы и фотографировать малыша для дневника.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>Сохранить оригинал снимка в Фото на этом iPhone.</string>
 	<key>NSSupportsLiveActivities</key>
