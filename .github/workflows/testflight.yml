@@ -184,6 +184,11 @@ jobs:
   # into five short matrix legs. Each leg boots its own base simulator in the
   # background while the shared build products are downloaded, then runs
   # exactly one shard from the downloaded xctestrun.
+  #
+  # The legs are balanced by measured runtime rather than by test class:
+  # HealthNavigationTests fills app-timers, while PhotoGalleryUITests and two
+  # smaller diary UI tests fill live-activity. Keep every UI test class in
+  # exactly one shard and rebalance after adding or removing slow UI tests.
   test:
     name: Test on iPhone 18 Pro (${{ matrix.shard }})
     needs: [source, schema, build]
@@ -278,8 +283,8 @@ jobs:
                 -only-testing:MalyshUITests/MalyshUITests/testBreastAndSleepTimersSurviveRestart
                 -only-testing:MalyshUITests/MalyshUITests/testDiaperPersistsCanBeEditedAndDeleted
                 -only-testing:MalyshUITests/MalyshUITests/testRedundantProfileCleanupRequiresConfirmationAndPreservesFamily
-                -only-testing:MalyshUITests/MalyshUITests/testCloudModeChangesInSettingsWithoutClosingDiary
                 -only-testing:MalyshUITests/MalyshUITests/testFirstLaunchCanReturnFromFamilyAndCreateBeforeBirthOffline
+                -only-testing:MalyshUITests/HealthNavigationTests
               )
               ;;
             app-rest)
@@ -289,18 +294,21 @@ jobs:
                 -only-testing:MalyshUITests/MalyshUITests/testCareObservationsOptInInspectAndHide
                 -only-testing:MalyshUITests/MalyshUITests/testDiaryResetRequiresConfirmationAndStaysEmptyAfterRelaunch
                 -only-testing:MalyshUITests/MalyshUITests/testFeedingReminderSettingsOfferSystemSettingsWhenDenied
-                -only-testing:MalyshUITests/MalyshUITests/testBottleCancelKeepsTodayActionsAvailable
                 -only-testing:MalyshUITests/MalyshUITests/testSnackExcludedFromRemindersKeepsLastFeedWithoutCountdown
                 -only-testing:MalyshUITests/MalyshUITests/testFirstLaunchSavesConfirmedBirthdayAndOffersExistingProfile
               )
               ;;
             live-activity)
-              selection=(-only-testing:MalyshUITests/LiveActivityUITests)
+              selection=(
+                -only-testing:MalyshUITests/LiveActivityUITests
+                -only-testing:MalyshUITests/PhotoGalleryUITests
+                -only-testing:MalyshUITests/MalyshUITests/testBottleCancelKeepsTodayActionsAvailable
+                -only-testing:MalyshUITests/MalyshUITests/testCloudModeChangesInSettingsWithoutClosingDiary
+              )
               ;;
             profile-photos)
               selection=(
                 -only-testing:MalyshUITests/ProfileUITests
-                -only-testing:MalyshUITests/PhotoGalleryUITests
                 -only-testing:MalyshUITests/DiaryExportUITests
               )
               ;;
