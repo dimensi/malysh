@@ -277,6 +277,18 @@ final class Persistence {
             .first { $0.url?.lastPathComponent == "Malysh-shared.sqlite" }
     }
 
+    /// The local SQLite stores are created on the first load. Their creation date is
+    /// the only pre-existing local evidence of how long this install has been used;
+    /// diary contents (which may be imported or synced) are deliberately not used.
+    var earliestStoreCreationDate: Date? {
+        guard !inMemory else { return nil }
+        let names = ["Malysh-private.sqlite", "Malysh-shared.sqlite"]
+        return names.compactMap { name in
+            let url = directory.appendingPathComponent(name)
+            return (try? url.resourceValues(forKeys: [.creationDateKey]))?.creationDate
+        }.min()
+    }
+
     func babies() throws -> [Baby] {
         try objects(entity: "BabyRecord", predicate: nil, sort: "birthDate").map(readBaby)
     }
