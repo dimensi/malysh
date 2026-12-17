@@ -419,6 +419,34 @@ final class HealthStorageTests: XCTestCase {
         }
     }
 
+    // HE-V: the vaccination the editor creates survives a store reopen; its deletion stays gone.
+    func testVaccinationSurvivesReopenAndStaysDeleted() async throws {
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let babyID = UUID()
+        let access = HealthAccess(babyID: babyID, scope: "local")
+        let store = HealthStore(directory: directory)
+        store.bind(babyID: babyID, scope: access.scope)
+        await store.waitForLoad()
+        let vaccination = HealthRecord(
+            babyID: babyID,
+            body: .fact(HealthFact(title: "Корь", kind: .vaccine, day: CivilDay(date: Date())))
+        )
+        try await store.create([vaccination], epoch: store.epoch)
+
+        let reopened = HealthStore(directory: directory)
+        reopened.bind(babyID: babyID, scope: access.scope)
+        await reopened.waitForLoad()
+        let saved = try XCTUnwrap(reopened.records.first { $0.id == vaccination.id })
+        XCTAssertEqual(saved.body, vaccination.body)
+        try await reopened.delete(saved, epoch: reopened.epoch)
+
+        let afterDelete = HealthStore(directory: directory)
+        afterDelete.bind(babyID: babyID, scope: access.scope)
+        await afterDelete.waitForLoad()
+        XCTAssertTrue(afterDelete.records.isEmpty)
+    }
+
     private func insertRows(_ records: [(HealthRecord, Data)], scope: String, at url: URL) throws {
         let coordinator = NSPersistentStoreCoordinator(managedObjectModel: HealthStorage.model())
         let store = try coordinator.addPersistentStore(ofType: NSSQLiteStoreType, configurationName: nil, at: url,

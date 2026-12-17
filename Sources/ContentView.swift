@@ -1381,40 +1381,38 @@ struct ContentView: View {
         }
     }
 
-    private var canHandleHealthLink: Bool {
-        guard store.ready, !healthDraftPresented, todayHealthEditor == nil, editing == nil, editingMeasurement == nil,
-              !showSettings, !showHealthSettings, !showPhotos, !photoPresentationBusy, !profilePhotoAddBusy,
-              !albumPresentationBusy, !hasCareDialog, !widgetRouteAwaitsSheetDismissal,
-              proPaywallSource == nil else { return false }
-        switch store.healthProAccess {
-        case .checking: return false
-        case .locked, .revoked: return true
-        case .free, .purchased: break
-        }
-        guard let link = widgetRouteInbox.pendingHealth, link.babyID == store.baby?.id else { return true }
-        guard !store.healthAccessPending else { return false }
-        guard store.health.babyID == link.babyID, link.route != nil else { return true }
+    private var healthLinkContext: HealthLinkContext {
+        HealthLinkContext(
+            access: store.healthProAccess,
+            storeReady: store.ready,
+            hasBlockingPresentation: healthDraftPresented || todayHealthEditor != nil || editing != nil
+                || editingMeasurement != nil || showSettings || showHealthSettings || showPhotos
+                || photoPresentationBusy || profilePhotoAddBusy || albumPresentationBusy || hasCareDialog
+                || widgetRouteAwaitsSheetDismissal || proPaywallSource != nil,
+            healthAccessPending: store.healthAccessPending,
+            selectedBabyID: store.baby?.id,
+            healthBabyID: store.health.babyID,
+            healthReady: store.health.isReady,
+            healthHasError: store.health.error != nil,
+            records: store.health.records
+        )
+    }
 
-        return store.health.isReady || store.health.error != nil
+    private var canHandleHealthLink: Bool {
+        HealthLinkResolver.resolve(widgetRouteInbox.pendingHealth, in: healthLinkContext) != .wait
     }
 
     private func openPendingHealthLink() {
-        guard let link = widgetRouteInbox.pendingHealth, canHandleHealthLink else { return }
-        guard store.healthProAccess.allowsHealth else {
+        switch HealthLinkResolver.consume(widgetRouteInbox, in: healthLinkContext) {
+        case .wait:
+            return
+        case .paywall:
             presentProPaywall(.healthLink)
-            return
-        }
-
-        widgetRouteInbox.clearHealth()
-        guard link.babyID == store.baby?.id,
-              link.babyID == store.health.babyID,
-              link.route == nil || (store.health.isReady && link.containsTarget(in: store.health.records))
-        else {
+        case .unavailable:
             store.errorMessage = "Эта запись о здоровье недоступна в текущем дневнике."
-            return
+        case let .open(route):
+            openHealth(route)
         }
-
-        openHealth(link.route)
     }
 
     private func receiveWidgetRoute() {
