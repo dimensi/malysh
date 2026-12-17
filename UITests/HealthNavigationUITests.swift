@@ -47,7 +47,9 @@ final class HealthNavigationUITests: XCTestCase {
         let more = app.navigationBars["Здоровье"].buttons["health.home.more"]
         XCTAssertTrue(more.waitUntilHittable())
         more.tap()
-        scrollToAndTap(app.buttons["Настройки здоровья"], in: app)
+        let healthSettingsLink = app.buttons["Настройки здоровья"]
+        XCTAssertTrue(healthSettingsLink.waitUntilHittable(timeout: 5))
+        healthSettingsLink.tap()
         let healthSettings = app.navigationBars["Настройки здоровья"]
         XCTAssertTrue(healthSettings.waitUntilExists())
         let separateSwitch = app.switches["health.separateTab"]
