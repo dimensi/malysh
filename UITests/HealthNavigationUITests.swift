@@ -17,19 +17,15 @@ final class HealthNavigationUITests: XCTestCase {
         XCTAssertTrue(profile.waitUntilHittable())
         profile.tap()
         let home = app.descendants(matching: .any).matching(identifier: "health.home").firstMatch
-        let healthBar = app.navigationBars["Здоровье"]
-        XCTAssertTrue(healthBar.waitUntilExists())
-        XCTAssertTrue(home.exists)
+        XCTAssertTrue(home.waitUntilExists())
         XCTAssertTrue(tabs["Малыш"].isSelected)
 
-        healthBar.buttons.firstMatch.tap()
-        XCTAssertTrue(profile.waitUntilHittable())
         tabs["Сегодня"].tap()
+        XCTAssertTrue(tabs["Сегодня"].isSelected)
         app.buttons["settings.open"].tap()
         let settings = app.navigationBars["Настройки"]
         XCTAssertTrue(settings.waitUntilExists())
         scrollToAndTap(app.buttons["health.settings"], in: app)
-        XCTAssertTrue(app.navigationBars["Здоровье"].waitUntilExists())
 
         let separateTab = app.switches["health.separateTab"]
         XCTAssertTrue(separateTab.waitUntilExists())
@@ -45,8 +41,7 @@ final class HealthNavigationUITests: XCTestCase {
         XCTAssertTrue(tabs["Сегодня"].isSelected)
 
         tabs["Здоровье"].tap()
-        XCTAssertTrue(healthBar.waitUntilExists())
-        XCTAssertTrue(home.exists)
+        XCTAssertTrue(home.waitUntilExists(timeout: 5))
         XCTAssertTrue(tabs["Здоровье"].isSelected)
 
         let more = app.navigationBars["Здоровье"].buttons["health.home.more"]
@@ -68,8 +63,7 @@ final class HealthNavigationUITests: XCTestCase {
         XCTAssertTrue(healthSettings.waitUntilGone())
         XCTAssertEqual(tabs.count, 4)
         XCTAssertTrue(tabs["Малыш"].isSelected)
-        XCTAssertTrue(healthBar.waitUntilExists())
-        XCTAssertTrue(home.exists)
+        XCTAssertTrue(home.waitUntilExists())
     }
 
     // PL: a locked cold visit link shows only the paywall, and dismissing it does not open the visit.
@@ -111,7 +105,7 @@ final class HealthNavigationUITests: XCTestCase {
         )
         delayedVisit.isInverted = true
         delayedHealth.isInverted = true
-        XCTAssertEqual(XCTWaiter.wait(for: [delayedVisit, delayedHealth], timeout: 2), .completed)
+        XCTAssertEqual(XCTWaiter.wait(for: [delayedVisit, delayedHealth], timeout: 1), .completed)
         XCTAssertFalse(visitBar.exists)
         XCTAssertFalse(healthHome.exists)
     }

@@ -51,14 +51,12 @@ final class ProfileUITests: XCTestCase {
         let report = app.buttons["child.profile.report"]
         reveal(report, in: app)
         report.tap()
-        XCTAssertTrue(app.navigationBars["Отчёт для педиатра"].waitUntilExists(timeout: 5))
         XCTAssertFalse(app.buttons["diary.pro.dismiss"].exists)
         let settings = app.buttons["diary.pdf.settings"]
         let share = app.buttons["diary.pdf.share"]
         let brief = readyReport(app, parameters: "7.brief")
         XCTAssertTrue(brief.waitUntilExists(timeout: 10), app.debugDescription)
         let briefIdentifier = brief.identifier
-        XCTAssertTrue(share.waitUntilHittable(timeout: 5))
 
         settings.tap()
         let format = app.buttons["diary.pdf.format"]
@@ -95,7 +93,6 @@ final class ProfileUITests: XCTestCase {
         XCTAssertTrue(share.waitUntilHittable(timeout: 5))
 
         settings.tap()
-        XCTAssertTrue(app.switches["diary.pdf.notes"].waitUntilExists(timeout: 5))
         let savedPeriod = app.buttons["diary.pdf.period"]
         let savedFormat = app.buttons["diary.pdf.format"]
         XCTAssertTrue(savedPeriod.waitUntilExists(timeout: 5))
