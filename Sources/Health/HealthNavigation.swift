@@ -117,9 +117,13 @@ struct HealthLinkContext: Equatable {
 enum HealthLinkResolver {
     static func resolve(_ link: HealthLink?, in context: HealthLinkContext) -> HealthLinkResolution {
         guard context.storeReady, !context.hasBlockingPresentation else { return .wait }
-        if context.access == .checking { return .wait }
+        if context.access == .checking {
+            return .wait
+        }
         guard let link else { return .wait }
-        if !context.access.allowsHealth { return .paywall }
+        if !context.access.allowsHealth {
+            return .paywall
+        }
         guard link.babyID == context.selectedBabyID else { return .unavailable }
         guard !context.healthAccessPending else { return .wait }
         return target(of: link, in: context)

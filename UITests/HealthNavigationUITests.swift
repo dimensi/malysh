@@ -102,6 +102,18 @@ final class HealthNavigationUITests: XCTestCase {
         XCTAssertFalse(visitTitle.exists)
         XCTAssertFalse(healthHome.exists)
         XCTAssertTrue(app.tabBars.buttons["Сегодня"].isSelected)
+
+        let delayedVisit = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "exists == true"), object: visitBar
+        )
+        let delayedHealth = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "exists == true"), object: healthHome
+        )
+        delayedVisit.isInverted = true
+        delayedHealth.isInverted = true
+        XCTAssertEqual(XCTWaiter.wait(for: [delayedVisit, delayedHealth], timeout: 2), .completed)
+        XCTAssertFalse(visitBar.exists)
+        XCTAssertFalse(healthHome.exists)
     }
 
     // HE-V: create a vaccination, find it in History, open it and delete it with confirmation.

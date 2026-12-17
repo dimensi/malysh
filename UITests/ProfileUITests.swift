@@ -67,6 +67,7 @@ final class ProfileUITests: XCTestCase {
         let detailed = app.buttons["Подробный"].firstMatch
         XCTAssertTrue(detailed.waitUntilExists(timeout: 5))
         detailed.tap()
+        XCTAssertTrue(app.switches["diary.pdf.notes"].waitUntilExists(timeout: 5))
         app.buttons["diary.pdf.settings.done"].tap()
         let detailedReport = readyReport(app, parameters: "7.detailed")
         XCTAssertTrue(detailedReport.waitUntilExists(timeout: 10), app.debugDescription)
@@ -82,6 +83,11 @@ final class ProfileUITests: XCTestCase {
         let threeDays = app.buttons["3 дня"].firstMatch
         XCTAssertTrue(threeDays.waitUntilExists(timeout: 5))
         threeDays.tap()
+        let periodSelected = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", "3 дня", "3 дня"),
+            object: period
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [periodSelected], timeout: 5), .completed)
         app.buttons["diary.pdf.settings.done"].tap()
         let periodReport = readyReport(app, parameters: "3.detailed")
         XCTAssertTrue(periodReport.waitUntilExists(timeout: 10), app.debugDescription)
@@ -363,6 +369,8 @@ final class ProfileUITests: XCTestCase {
         removeTime.tap()
         save.tap()
         XCTAssertTrue(edit.waitUntilExists(timeout: 5))
+        XCTAssertTrue(app.navigationBars["Изменить профиль"].waitUntilGone(timeout: 5))
+        XCTAssertTrue(edit.waitUntilHittable(timeout: 5))
         edit.tap()
         XCTAssertTrue(addTime.waitUntilExists(timeout: 5))
         XCTAssertFalse(removeTime.exists)

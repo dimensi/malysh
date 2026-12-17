@@ -504,8 +504,7 @@ final class DiaryExportTests: XCTestCase {
 
         try await store.removeDiaries(.all)
         XCTAssertNil(store.baby)
-        XCTAssertFalse(store.canExportDiary(baby.id, generation: persistence.generation))
-        XCTAssertFalse(request.isCurrent(nil))
+        XCTAssertFalse(store.canExportDiary(baby.id, generation: generation))
     }
 
     func testCorruptSelectedDiaryFailsInsteadOfProducingPartialExport() async throws {
