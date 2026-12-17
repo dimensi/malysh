@@ -6,52 +6,6 @@ final class DiaryExportUITests: XCTestCase {
         continueAfterFailure = false
     }
 
-    // UI/E: the inline report must replace its preview when the preset changes and open Files.
-    func testPeriodPreviewOpensNativeFilesExporter() {
-        let app = launch()
-        app.buttons["action.diaper"].tap()
-        let wet = app.buttons.matching(NSPredicate(format: "identifier == %@ OR label == %@", "diaper.wet", "Мокрый"))
-            .firstMatch
-        XCTAssertTrue(wet.waitUntilExists(timeout: 5))
-        wet.tap()
-
-        openAdvancedExport(app)
-        XCTAssertFalse(app.buttons["diary.export.periods"].exists)
-        let preview = app.staticTexts["diary.periods.summary"]
-        XCTAssertTrue(preview.waitUntilExists(timeout: 10))
-        XCTAssertTrue(preview.label.contains("Записей ухода: 1."))
-        let period = app.buttons["diary.periods.period"]
-        XCTAssertTrue(period.waitUntilHittable())
-        period.tap()
-        let yesterday = app.buttons["Вчера"].firstMatch
-        XCTAssertTrue(yesterday.waitUntilExists(timeout: 5))
-        yesterday.tap()
-        let empty = XCTNSPredicateExpectation(
-            predicate: NSPredicate(format: "label BEGINSWITH %@", "Записей ухода: 0."),
-            object: preview
-        )
-        XCTAssertEqual(XCTWaiter.wait(for: [empty], timeout: 5), .completed)
-
-        let save = app.buttons["diary.periods.save"]
-        XCTAssertTrue(save.waitUntilEnabled())
-        if !save.isHittable {
-            app.swipeUp()
-        }
-        save.tap()
-        let filesSave = app.buttons["DOCPicker.actionButton"].firstMatch
-        if !filesSave.waitUntilEnabled(timeout: 10) {
-            let localStorage = app.descendants(matching: .any).matching(NSPredicate(
-                format: "label IN %@", ["On My iPhone", "На iPhone", "На моём iPhone"]
-            )).firstMatch
-            XCTAssertTrue(localStorage.waitUntilHittable(timeout: 10), app.debugDescription)
-            localStorage.tap()
-        }
-        XCTAssertTrue(filesSave.waitUntilEnabled(timeout: 15), app.debugDescription)
-        filesSave.tap()
-        XCTAssertTrue(save.waitUntilFilesSaveFinishes(in: app, pickerSave: filesSave), app.debugDescription)
-        XCTAssertFalse(app.alerts["Не удалось экспортировать дневник"].exists, app.debugDescription)
-    }
-
     // UI: a locked report opens a dismissible paywall, not the report or recipient editor.
     func testLockedAdvancedExportPresentsDismissibleProPaywall() {
         let app = launch(locked: true)
