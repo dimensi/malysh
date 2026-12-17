@@ -134,7 +134,7 @@ final class AppReview {
             } else {
                 self.environment = .debug
             }
-            installedEnvironment = .debug
+            installedEnvironment = environment ?? .debug
         #else
             let installed = environment ?? .running
             installedEnvironment = installed
@@ -316,7 +316,11 @@ final class AppReview {
         guard allowsReviewTestingTools else { return }
         self.environment = environment
         if environment == .debug {
-            defaults?.removeObject(forKey: Self.debugEnvironmentKey)
+            if installedEnvironment == .testFlight {
+                defaults?.set(environment.rawValue, forKey: Self.debugEnvironmentKey)
+            } else {
+                defaults?.removeObject(forKey: Self.debugEnvironmentKey)
+            }
         } else {
             defaults?.set(environment.rawValue, forKey: Self.debugEnvironmentKey)
         }
