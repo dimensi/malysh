@@ -157,6 +157,86 @@ final class CareActivityActionTests: XCTestCase {
         }
     }
 
+    // W/I/S/L: Small sleep and Medium quick-actions submit WidgetCareIntent.startSleep and finish
+    // the captured UUID through FinishCareActivityIntent. Replay must not duplicate a timer or
+    // finish a newer one, and the snapshot plus coordinator must reconcile the completed sleep.
+    func testWidgetSleepIntentsReplayFinishAndReconcileTheSameEvent() async throws {
+        XCTAssertFalse(WidgetCareIntent.openAppWhenRun)
+        XCTAssertFalse(FinishCareActivityIntent.openAppWhenRun)
+
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let snapshotCache = WidgetSnapshotStore(directory: directory.appendingPathComponent("Widgets"))
+        let coordinator = RecordingCareCoordinator()
+        let runtime = CareActivityRuntime(
+            persistence: Persistence(directory: directory.appendingPathComponent("Database"), cloudEnabled: false),
+            coordinator: coordinator,
+            widgetSnapshotStore: snapshotCache
+        )
+        await runtime.ensureReady(checkCloudAccount: false)
+        try runtime.store.createFirstDiary(name: "Малыш", birthDate: nil)
+        let babyID = try XCTUnwrap(runtime.store.selectedID)
+        await runtime.store.flushWidgetSnapshot()
+        let initial = try XCTUnwrap(snapshotCache.read())
+        let startCommand = initial.commandID(for: .startSleep)
+        let start = WidgetCareIntent(babyID: babyID, commandID: startCommand, action: .startSleep)
+
+        try await CareActivityRuntime.$actionRuntime.withValue(runtime) {
+            _ = try await start.perform()
+            _ = try await start.perform()
+            _ = try await WidgetCareIntent(babyID: babyID, commandID: UUID(), action: .startSleep).perform()
+        }
+        let started = try runtime.store.persistence.events(babyID: babyID)
+        XCTAssertEqual(started.map(\.id), [startCommand])
+        XCTAssertEqual(started.first?.kind, .sleep)
+        XCTAssertNil(started.first?.end)
+        let activeSnapshot = try XCTUnwrap(snapshotCache.read())
+        XCTAssertEqual(activeSnapshot.activeEvents.map(\.id), [startCommand])
+        XCTAssertEqual(activeSnapshot.summary().activeEvents.map(\.id), [startCommand])
+        XCTAssertEqual(coordinator.events.filter { $0.id == startCommand && $0.end == nil }.count, 1)
+
+        let sleepID = try XCTUnwrap(activeSnapshot.activeEvents.first { $0.kind == .sleep }?.id)
+        XCTAssertEqual(sleepID, startCommand)
+        let finish = FinishCareActivityIntent(eventID: sleepID, babyID: babyID)
+        try await CareActivityRuntime.$actionRuntime.withValue(runtime) {
+            _ = try await finish.perform()
+        }
+        let finished = try XCTUnwrap(runtime.store.persistence.events(babyID: babyID).first { $0.id == sleepID })
+        let finishedEnd = try XCTUnwrap(finished.end)
+        let finishedSnapshot = try XCTUnwrap(snapshotCache.read())
+        XCTAssertTrue(finishedSnapshot.activeEvents.isEmpty)
+        XCTAssertEqual(finishedSnapshot.events.first { $0.id == sleepID }?.end, finishedEnd)
+        XCTAssertEqual(finishedSnapshot.summary().lastSleep?.id, sleepID)
+        XCTAssertEqual(try runtime.store.persistence.events(babyID: babyID).count, 1)
+        XCTAssertEqual(coordinator.events.first { $0.id == sleepID }?.end, finishedEnd)
+        XCTAssertTrue(coordinator.events.filter { $0.kind == .sleep && $0.end == nil }.isEmpty)
+        XCTAssertTrue(runtime.store.active.isEmpty)
+
+        try await CareActivityRuntime.$actionRuntime.withValue(runtime) {
+            _ = try await WidgetCareIntent(babyID: babyID, commandID: UUID(), action: .startSleep).perform()
+        }
+        let newerRecords = try runtime.store.persistence.events(babyID: babyID).filter {
+            $0.kind == .sleep && $0.end == nil
+        }
+        let newer = try XCTUnwrap(newerRecords.first)
+        XCTAssertEqual(newerRecords.count, 1)
+        XCTAssertNotEqual(newer.id, sleepID)
+        let newerSnapshot = try XCTUnwrap(snapshotCache.read())
+        XCTAssertEqual(newerSnapshot.activeEvents.map(\.id), [newer.id])
+        XCTAssertFalse(newerSnapshot.activeEvents.contains { $0.id == sleepID })
+
+        try await CareActivityRuntime.$actionRuntime.withValue(runtime) {
+            _ = try await finish.perform()
+        }
+        let afterReplay = try runtime.store.persistence.events(babyID: babyID)
+        XCTAssertNil(afterReplay.first { $0.id == newer.id }?.end)
+        XCTAssertEqual(afterReplay.first { $0.id == sleepID }?.end, finishedEnd)
+        let replaySnapshot = try XCTUnwrap(snapshotCache.read())
+        XCTAssertEqual(replaySnapshot.activeEvents.map(\.id), [newer.id])
+        XCTAssertNil(coordinator.events.first { $0.id == newer.id }?.end)
+        XCTAssertEqual(coordinator.events.first { $0.id == sleepID }?.end, finishedEnd)
+    }
+
     #if DEBUG
         // SI: Paid shortcuts must neither mutate nor disclose diary data without Pro; widget actions stay free.
         func testCareShortcutsRequireProAndUseSelectedDiary() async throws {
@@ -269,6 +349,85 @@ final class CareActivityActionTests: XCTestCase {
         await restarted.load()
         try restarted.recordWidgetAction(.wetDiaper, babyID: babyID, commandID: command)
         XCTAssertTrue(try persistence.events(babyID: babyID).isEmpty)
+    }
+
+    // W/I: Medium diaper controls replay WidgetCareIntent.perform() with the snapshot's command;
+    // the next action has its own command, and Core Data plus the published summary agree after
+    // the disk store is reopened.
+    func testWidgetDiaperIntentsPersistReplayAndKeepSnapshotConsistentAfterReopen() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let database = directory.appendingPathComponent("Database")
+        let snapshotCache = WidgetSnapshotStore(directory: directory.appendingPathComponent("Widgets"))
+        let runtime = CareActivityRuntime(
+            persistence: Persistence(directory: database, cloudEnabled: false),
+            coordinator: RecordingCareCoordinator(),
+            widgetSnapshotStore: snapshotCache
+        )
+        await runtime.ensureReady(checkCloudAccount: false)
+        try runtime.store.createFirstDiary(name: "Малыш", birthDate: nil)
+        let babyID = try XCTUnwrap(runtime.store.selectedID)
+        let other = Baby(name: "Другой")
+        try runtime.store.persistence.saveBaby(other)
+        try await runtime.store.refresh()
+        await runtime.store.flushWidgetSnapshot()
+        let initial = try XCTUnwrap(snapshotCache.read())
+        let wetCommand = initial.commandID(for: .wetDiaper)
+        let wet = WidgetCareIntent(babyID: babyID, commandID: wetCommand, action: .wetDiaper)
+
+        try await CareActivityRuntime.$actionRuntime.withValue(runtime) {
+            _ = try await wet.perform()
+            _ = try await wet.perform()
+        }
+        var snapshot = try XCTUnwrap(snapshotCache.read())
+        XCTAssertEqual(snapshot.events.map(\.id), [wetCommand])
+        XCTAssertEqual(snapshot.events.first?.kind, .diaper)
+        XCTAssertEqual(snapshot.events.first?.diaperType, .wet)
+        XCTAssertEqual(snapshot.summary().lastWetDiaper?.id, wetCommand)
+        XCTAssertNil(snapshot.summary().lastStool)
+        XCTAssertTrue(snapshot.activeEvents.isEmpty)
+        XCTAssertTrue(runtime.store.active.isEmpty)
+        XCTAssertEqual(try runtime.store.persistence.events(babyID: babyID).map(\.id), [wetCommand])
+
+        let dirtyCommand = snapshot.commandID(for: .dirtyDiaper)
+        XCTAssertNotEqual(dirtyCommand, wetCommand)
+        try await CareActivityRuntime.$actionRuntime.withValue(runtime) {
+            _ = try await WidgetCareIntent(babyID: babyID, commandID: dirtyCommand, action: .dirtyDiaper).perform()
+        }
+        snapshot = try XCTUnwrap(snapshotCache.read())
+        let saved = try runtime.store.persistence.events(babyID: babyID)
+        XCTAssertEqual(Set(saved.map(\.id)), Set([wetCommand, dirtyCommand]))
+        XCTAssertEqual(saved.count, 2)
+        XCTAssertEqual(saved.first { $0.id == wetCommand }?.diaperType, .wet)
+        XCTAssertEqual(saved.first { $0.id == dirtyCommand }?.diaperType, .dirty)
+        XCTAssertTrue(saved.allSatisfy { $0.kind == .diaper && $0.end != nil })
+        XCTAssertTrue(try runtime.store.persistence.events(babyID: other.id).isEmpty)
+        XCTAssertEqual(Set(snapshot.events.map(\.id)), Set([wetCommand, dirtyCommand]))
+        XCTAssertEqual(snapshot.summary().lastWetDiaper?.id, wetCommand)
+        XCTAssertEqual(snapshot.summary().lastStool?.id, dirtyCommand)
+        XCTAssertTrue(snapshot.activeEvents.isEmpty)
+
+        await runtime.store.flushWidgetSnapshot()
+        try closeStores(runtime.store.persistence)
+        let reopened = CareActivityRuntime(
+            persistence: Persistence(directory: database, cloudEnabled: false),
+            coordinator: RecordingCareCoordinator(),
+            widgetSnapshotStore: snapshotCache
+        )
+        await reopened.ensureReady(checkCloudAccount: false)
+        await reopened.store.flushWidgetSnapshot()
+        let reopenedRecords = try reopened.store.persistence.events(babyID: babyID)
+        XCTAssertEqual(Set(reopenedRecords.map(\.id)), Set([wetCommand, dirtyCommand]))
+        XCTAssertEqual(reopenedRecords.first { $0.id == wetCommand }?.diaperType, .wet)
+        XCTAssertEqual(reopenedRecords.first { $0.id == dirtyCommand }?.diaperType, .dirty)
+        XCTAssertTrue(try reopened.store.persistence.events(babyID: other.id).isEmpty)
+        let reopenedSnapshot = try XCTUnwrap(snapshotCache.read())
+        XCTAssertEqual(reopenedSnapshot.babyID, babyID)
+        XCTAssertEqual(Set(reopenedSnapshot.events.map(\.id)), Set([wetCommand, dirtyCommand]))
+        XCTAssertEqual(reopenedSnapshot.summary().lastWetDiaper?.id, wetCommand)
+        XCTAssertEqual(reopenedSnapshot.summary().lastStool?.id, dirtyCommand)
+        XCTAssertTrue(reopenedSnapshot.activeEvents.isEmpty)
+        XCTAssertTrue(reopened.store.active.isEmpty)
     }
 
     func testReadOnlyCoreDataSaveFailureThrowsAndDoesNotConsumeCommand() async throws {
@@ -429,6 +588,13 @@ final class CareActivityActionTests: XCTestCase {
         XCTAssertNotNil(persisted.first { $0.id == sleep.id }?.end)
         XCTAssertEqual(persisted.first { $0.id == breast.id }?.side, .right)
         XCTAssertTrue(restored.events.isEmpty)
+    }
+
+    private func closeStores(_ persistence: Persistence) throws {
+        persistence.container.viewContext.reset()
+        for store in persistence.container.persistentStoreCoordinator.persistentStores {
+            try persistence.container.persistentStoreCoordinator.remove(store)
+        }
     }
 }
 

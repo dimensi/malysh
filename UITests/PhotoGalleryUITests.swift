@@ -127,4 +127,38 @@ final class PhotoGalleryUITests: XCTestCase {
         XCTAssertTrue(try numbers.contains(XCTUnwrap(today.day)))
         XCTAssertTrue(try numbers.contains(XCTUnwrap(today.year)))
     }
+
+    func testWidgetRouteCancelsPendingPhotoImport() throws {
+        let app = launch(["--photo-import-date-fixture", "--photo-import-date-batch-fixture"])
+        app.buttons["photo.add"].tap()
+        let source = app.buttons.matching(identifier: "photo.source.library").firstMatch
+        XCTAssertTrue(source.waitUntilExists(timeout: 5))
+        source.tap()
+        let dateSheet = app.navigationBars["Указать дату съёмки"]
+        XCTAssertTrue(dateSheet.waitUntilExists(timeout: 5))
+        XCTAssertTrue(app.datePickers["photo.import.date"].exists)
+
+        let url = try XCTUnwrap(URL(string: "malysh://widget/today"))
+        XCUIDevice.shared.system.open(url)
+        XCTAssertTrue(dateSheet.waitUntilGone(timeout: 8))
+        XCTAssertTrue(app.navigationBars["Сегодня"].waitUntilExists(timeout: 5))
+        XCTAssertTrue(app.tabBars.buttons["Сегодня"].isSelected)
+        XCTAssertTrue(app.buttons["photo.add"].waitUntilEnabled(timeout: 5))
+
+        // Give the canceled batch task time to reach the next item instead of
+        // checking for a new date sheet only immediately after the first closes.
+        let reopened = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "exists == true"),
+            object: dateSheet
+        )
+        reopened.isInverted = true
+        XCTAssertEqual(XCTWaiter.wait(for: [reopened], timeout: 2), .completed)
+        XCTAssertFalse(dateSheet.exists)
+
+        let avatar = app.buttons["photo.gallery.open"]
+        XCTAssertEqual(avatar.value as? String, "Фотографий пока нет")
+        avatar.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["photo.empty"].waitUntilExists(timeout: 5))
+        XCTAssertFalse(firstPhoto(app).exists)
+    }
 }

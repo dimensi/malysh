@@ -186,7 +186,8 @@ jobs:
   # exactly one shard from the downloaded xctestrun.
   #
   # The legs are balanced by measured runtime rather than by test class:
-  # PhotoGalleryUITests and two smaller diary UI tests fill live-activity.
+  # HealthNavigationUITests and the longer diary flows live in app-timers,
+  # while Live Activities, photo routes and cloud mode share live-activity.
   # Keep every UI test class in exactly one shard and rebalance after adding
   # or removing slow UI tests.
   test:
@@ -280,10 +281,13 @@ jobs:
           case "$SHARD" in
             app-timers)
               selection=(
+                -only-testing:MalyshUITests/HealthNavigationUITests
                 -only-testing:MalyshUITests/MalyshUITests/testBreastAndSleepTimersSurviveRestart
                 -only-testing:MalyshUITests/MalyshUITests/testDiaperPersistsCanBeEditedAndDeleted
                 -only-testing:MalyshUITests/MalyshUITests/testRedundantProfileCleanupRequiresConfirmationAndPreservesFamily
                 -only-testing:MalyshUITests/MalyshUITests/testFirstLaunchCanReturnFromFamilyAndCreateBeforeBirthOffline
+                -only-testing:MalyshUITests/MalyshUITests/testDiaryResetRequiresConfirmationAndStaysEmptyAfterRelaunch
+                -only-testing:MalyshUITests/MalyshUITests/testSnackExcludedFromRemindersKeepsLastFeedWithoutCountdown
               )
               ;;
             app-rest)
@@ -291,9 +295,7 @@ jobs:
                 -only-testing:MalyshTests
                 -only-testing:MalyshUITests/MalyshUITests/testFeedingReminderSettingsPersistAndShowNextReminder
                 -only-testing:MalyshUITests/MalyshUITests/testCareObservationsOptInInspectAndHide
-                -only-testing:MalyshUITests/MalyshUITests/testDiaryResetRequiresConfirmationAndStaysEmptyAfterRelaunch
                 -only-testing:MalyshUITests/MalyshUITests/testFeedingReminderSettingsOfferSystemSettingsWhenDenied
-                -only-testing:MalyshUITests/MalyshUITests/testSnackExcludedFromRemindersKeepsLastFeedWithoutCountdown
                 -only-testing:MalyshUITests/MalyshUITests/testFirstLaunchSavesConfirmedBirthdayAndOffersExistingProfile
               )
               ;;
@@ -301,7 +303,6 @@ jobs:
               selection=(
                 -only-testing:MalyshUITests/LiveActivityUITests
                 -only-testing:MalyshUITests/PhotoGalleryUITests
-                -only-testing:MalyshUITests/MalyshUITests/testBottleCancelKeepsTodayActionsAvailable
                 -only-testing:MalyshUITests/MalyshUITests/testCloudModeChangesInSettingsWithoutClosingDiary
               )
               ;;
@@ -309,6 +310,7 @@ jobs:
               selection=(
                 -only-testing:MalyshUITests/ProfileUITests
                 -only-testing:MalyshUITests/DiaryExportUITests
+                -only-testing:MalyshUITests/MalyshUITests/testBottleCancelKeepsTodayActionsAvailable
               )
               ;;
             *) exit 1 ;;

@@ -93,6 +93,63 @@ struct HealthLink: Equatable {
     }
 }
 
+enum HealthLinkResolution: Equatable {
+    case wait
+    case paywall
+    case unavailable
+    case open(HealthRoute?)
+}
+
+struct HealthLinkContext: Equatable {
+    var access: MalyshPro.Access
+    var storeReady: Bool
+    var hasBlockingPresentation: Bool
+    var healthAccessPending: Bool
+    var selectedBabyID: UUID?
+    var healthBabyID: UUID?
+    var healthReady: Bool
+    var healthHasError: Bool
+    var records: [HealthRecord]
+}
+
+/// Decides what a pending Health link may do without touching SwiftUI state.
+/// `consume` also applies the pending-link lifecycle for terminal decisions.
+enum HealthLinkResolver {
+    static func resolve(_ link: HealthLink?, in context: HealthLinkContext) -> HealthLinkResolution {
+        guard context.storeReady, !context.hasBlockingPresentation else { return .wait }
+        if context.access == .checking {
+            return .wait
+        }
+        guard let link else { return .wait }
+        if !context.access.allowsHealth {
+            return .paywall
+        }
+        guard link.babyID == context.selectedBabyID else { return .unavailable }
+        guard !context.healthAccessPending else { return .wait }
+        return target(of: link, in: context)
+    }
+
+    private static func target(of link: HealthLink, in context: HealthLinkContext) -> HealthLinkResolution {
+        guard link.babyID == context.healthBabyID else { return .unavailable }
+        guard let route = link.route else { return .open(nil) }
+        guard context.healthReady || context.healthHasError else { return .wait }
+        guard context.healthReady, link.containsTarget(in: context.records) else { return .unavailable }
+        return .open(route)
+    }
+
+    @MainActor
+    static func consume(_ inbox: WidgetRouteInbox, in context: HealthLinkContext) -> HealthLinkResolution {
+        let resolution = resolve(inbox.pendingHealth, in: context)
+        switch resolution {
+        case .open, .unavailable:
+            inbox.clearHealth()
+        case .wait, .paywall:
+            break
+        }
+        return resolution
+    }
+}
+
 enum HealthProfileDestination: Hashable {
     case home
 }

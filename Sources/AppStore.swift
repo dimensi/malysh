@@ -896,6 +896,7 @@ final class AppStore {
         }
 
         private func prepareHealthNavigationFixture() async throws {
+            UserDefaults.standard.set(true, forKey: healthOnboardingCompletedKey)
             let id = UUID(uuidString: "22222222-2222-4222-8222-222222222222")!
             let calendar = Calendar.current
             let today = calendar.startOfDay(for: Date())
