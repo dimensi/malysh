@@ -1301,8 +1301,8 @@ private struct WatchTimerStartView: View {
     }
 
     var body: some View {
-        TimelineView(.everyMinute) { context in
-            let now = context.date
+        TimelineView(.everyMinute) { _ in
+            let now = Date()
             let result = preview(now: now)
             ScrollView {
                 VStack(alignment: .leading, spacing: AppDesign.Spacing.group) {
