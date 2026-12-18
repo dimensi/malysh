@@ -17,6 +17,7 @@ Usage:
   Scripts/ci-test.sh build
   Scripts/ci-test.sh prepare-simulator
   Scripts/ci-test.sh run <fast|full> <shard>
+  Scripts/ci-test.sh shutdown-simulator
 EOF
 }
 
@@ -47,6 +48,13 @@ prepare_simulator() {
     printf 'SIMULATOR_ID=%s\n' "$simulator_id" >> "$GITHUB_ENV"
     # Boot while the caller downloads the shared build products.
     xcrun simctl bootstatus "$simulator_id" -b > "$ARTIFACTS_DIR/simulator-boot.log" 2>&1 &
+}
+
+shutdown_simulator() {
+    if [[ -n "${SIMULATOR_ID:-}" ]]; then
+        # Leave no booted simulator for the runner's orphan-process cleanup.
+        xcrun simctl shutdown "$SIMULATOR_ID" >/dev/null 2>&1 || true
+    fi
 }
 
 run_selection() {
@@ -135,6 +143,10 @@ case "${1:-}" in
     prepare-simulator)
         [[ $# -eq 1 ]] || { usage; exit 2; }
         prepare_simulator
+        ;;
+    shutdown-simulator)
+        [[ $# -eq 1 ]] || { usage; exit 2; }
+        shutdown_simulator
         ;;
     run)
         [[ $# -eq 3 ]] || { usage; exit 2; }

@@ -17,9 +17,9 @@
 Fast CI выбирает пять существующих методов (не мегатесты; определены в `Scripts/test_plan.py`):
 
 - `MalyshUITests/testFirstLaunchSavesConfirmedBirthdayAndOffersExistingProfile` — первый запуск и создание дневника (`core`);
-- `MalyshUITests/testDiaperPersistsCanBeEditedAndDeleted` — создание и сохранение записи ухода (`core`);
 - `DiaryExportUITests/testLockedAdvancedExportPresentsDismissibleProPaywall` — ограничение доступа к платным функциям (`core`);
 - `MalyshUITests/testBreastAndSleepTimersSurviveRestart` — таймеры и восстановление после перезапуска (`timers`);
+- `MalyshUITests/testDiaperPersistsCanBeEditedAndDeleted` — создание и сохранение записи ухода (`timers`);
 - `LiveActivityUITests/testSleepSystemControlsSaveWhileAppStaysInBackground` — управление активным таймером через Live Activity (`timers`).
 
 Шард `core` также запускает `MalyshTests` (все unit/integration). Статические проверки и `CloudKit check-model` идут отдельным job на `macos-15`; сборка тестовых продуктов — один раз на `xcode-27`; два тестовых шарда скачивают один и тот же артефакт сборки и не пересобирают продукты. Вместо прежних четырёх автоматических шардов на PR работают два. Целевое время тестового шага — до 5 минут; timeout и число повторов не увеличены. Подробности и замеры — в [Validation.md](Validation.md#fast-ci-и-переиспользование-tree-sha-18-декабря-2026).

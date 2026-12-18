@@ -20,11 +20,11 @@ FAST_SHARDS = {
     "core": [
         UNIT_TARGET,
         "MalyshUITests/MalyshUITests/testFirstLaunchSavesConfirmedBirthdayAndOffersExistingProfile",
-        "MalyshUITests/MalyshUITests/testDiaperPersistsCanBeEditedAndDeleted",
         "MalyshUITests/DiaryExportUITests/testLockedAdvancedExportPresentsDismissibleProPaywall",
     ],
     "timers": [
         "MalyshUITests/MalyshUITests/testBreastAndSleepTimersSurviveRestart",
+        "MalyshUITests/MalyshUITests/testDiaperPersistsCanBeEditedAndDeleted",
         "MalyshUITests/LiveActivityUITests/testSleepSystemControlsSaveWhileAppStaysInBackground",
     ],
 }

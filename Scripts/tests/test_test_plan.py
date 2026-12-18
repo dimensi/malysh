@@ -46,7 +46,7 @@ class TestPlanTests(unittest.TestCase):
             self.assertEqual(test_plan.main(["fast", "core"]), 0)
         lines = output.getvalue().splitlines()
         self.assertEqual(lines[0], "-only-testing:MalyshTests")
-        self.assertEqual(len(lines), 4)
+        self.assertEqual(len(lines), len(test_plan.FAST_SHARDS["core"]))
         self.assertTrue(all(line.startswith("-only-testing:") for line in lines))
 
     def test_unknown_selection_fails_without_output(self):
