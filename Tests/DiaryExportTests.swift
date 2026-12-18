@@ -448,7 +448,7 @@ final class DiaryExportTests: XCTestCase {
         XCTAssertEqual(store.active, originalTimers)
     }
 
-    // E/UI: a preview authorizes only the request it was read for; losing access stops delivery.
+    // E/UI: a preview authorizes only the request it was read for; diary removal stops delivery.
     func testStalePreviewCannotAuthorizeExportOrContinueAfterAccessLoss() async throws {
         let persistence = Persistence(inMemory: true)
         try await persistence.load()
@@ -505,6 +505,69 @@ final class DiaryExportTests: XCTestCase {
         try await store.removeDiaries(.all)
         XCTAssertNil(store.baby)
         XCTAssertFalse(store.canExportDiary(baby.id, generation: generation))
+    }
+
+    // E/UI: revoking Pro while an export is being prepared invalidates the captured request
+    // before save or share can be presented; the stale preview cannot start another delivery.
+    func testProRevocationDuringExportPreparationStopsDelivery() async throws {
+        let persistence = Persistence(inMemory: true)
+        try await persistence.load()
+        let baby = Baby(name: "Дневник")
+        try persistence.saveBaby(baby)
+        let now = Date()
+        try persistence.saveEvent(CareEvent(babyID: baby.id, kind: .diaper, start: now, diaperType: .wet))
+        let store = AppStore(persistence: persistence)
+        await store.load(checkCloudAccount: false)
+        let generation = persistence.generation
+        var selection = DiaryExportPeriodSelection()
+        selection.period = .today
+
+        for delivery in [DiaryPeriodExportModel.Delivery.save, .share] {
+            var access = MalyshPro.Access.purchased
+            var resume: CheckedContinuation<Void, Never>?
+            let reachedSessionAccess = expectation(
+                description: "Export waits for the final Pro access check (\(delivery))"
+            )
+            let model = DiaryPeriodExportModel(
+                store: store, diaryID: baby.id, generation: generation, selection: selection,
+                proAccess: { access },
+                sessionAccess: {
+                    await withCheckedContinuation {
+                        resume = $0
+                        reachedSessionAccess.fulfill()
+                    }
+                    return access
+                }
+            )
+            model.now = now
+            let request = try XCTUnwrap(model.request)
+            await model.loadPreview(request)
+            XCTAssertEqual(model.preview?.summary?.eventCount, 1)
+            XCTAssertTrue(model.canDeliver(model.request))
+            model.beginExport(delivery)
+            let job = try XCTUnwrap(model.exportJob)
+            let export = Task { await model.export(job) }
+
+            await fulfillment(of: [reachedSessionAccess], timeout: 5)
+            access = .revoked
+            XCTAssertNil(model.request)
+            resume?.resume()
+            await export.value
+            resume = nil
+
+            XCTAssertNil(model.exportJob)
+            XCTAssertNil(model.document)
+            XCTAssertFalse(model.showsExporter)
+            XCTAssertNil(model.sharedFile)
+
+            for next in [DiaryPeriodExportModel.Delivery.save, .share] {
+                model.beginExport(next)
+                XCTAssertNil(model.exportJob)
+            }
+            XCTAssertNil(model.document)
+            XCTAssertFalse(model.showsExporter)
+            XCTAssertNil(model.sharedFile)
+        }
     }
 
     func testCorruptSelectedDiaryFailsInsteadOfProducingPartialExport() async throws {

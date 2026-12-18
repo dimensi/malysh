@@ -1,3 +1,4 @@
+import Observation
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
@@ -17,7 +18,7 @@ extension AppStore {
     }
 }
 
-struct DiaryExportPeriodSelection {
+struct DiaryExportPeriodSelection: Equatable {
     var period: DiaryExportPeriod = .last7Days
     var start: Date
     var end: Date
@@ -53,25 +54,27 @@ struct DiaryExportPeriodSelection {
 }
 
 @MainActor
-struct DiaryPeriodExportView: View {
+@Observable
+final class DiaryPeriodExportModel {
     let store: AppStore
     let diaryID: UUID
     let generation: UUID
-    @Binding var selection: DiaryExportPeriodSelection
 
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @Environment(\.scenePhase) private var scenePhase
-    @State private var now = Date()
-    @State private var retry = 0
-    @State private var preview: Preview?
-    @State private var exportJob: ExportJob?
-    @State private var document: DiaryExportDocument?
-    @State private var showsExporter = false
-    @State private var sharedFile: CompactDiaryFile?
-    @State private var shareFailed = false
-    @State private var exportError: String?
+    var selection: DiaryExportPeriodSelection
+    @ObservationIgnored private let proAccess: @MainActor () -> MalyshPro.Access
+    @ObservationIgnored private let sessionAccess: @MainActor () async -> MalyshPro.Access
 
-    private enum Delivery {
+    var now = Date()
+    var retry = 0
+    var preview: Preview?
+    var exportJob: ExportJob?
+    var document: DiaryExportDocument?
+    var showsExporter = false
+    var sharedFile: CompactDiaryFile?
+    var shareFailed = false
+    var exportError: String?
+
+    enum Delivery {
         case save, share
     }
 
@@ -96,7 +99,7 @@ struct DiaryPeriodExportView: View {
         let summary: DiaryExportSummary?
     }
 
-    private struct ExportJob: Equatable {
+    struct ExportJob: Equatable {
         let id = UUID()
         let request: Request
         let range: DiaryExportRange
@@ -104,22 +107,28 @@ struct DiaryPeriodExportView: View {
         let delivery: Delivery
     }
 
-    init(store: AppStore, diaryID: UUID, generation: UUID, selection: Binding<DiaryExportPeriodSelection>) {
+    init(
+        store: AppStore, diaryID: UUID, generation: UUID, selection: DiaryExportPeriodSelection,
+        proAccess: @escaping @MainActor () -> MalyshPro.Access = { MalyshPro.shared.access },
+        sessionAccess: @escaping @MainActor () async -> MalyshPro.Access = { await MalyshPro.shared.sessionAccess() }
+    ) {
         self.store = store
         self.diaryID = diaryID
         self.generation = generation
-        _selection = selection
+        self.selection = selection
+        self.proAccess = proAccess
+        self.sessionAccess = sessionAccess
     }
 
-    private var hasAccess: Bool {
+    var hasAccess: Bool {
         store.canExportDiary(diaryID, generation: generation)
     }
 
-    private var hasProAccess: Bool {
-        MalyshPro.shared.access.allowsAutomation
+    var hasProAccess: Bool {
+        proAccess().allowsAutomation
     }
 
-    private var request: Request? {
+    var request: Request? {
         guard hasProAccess, hasAccess, let range = selection.range(at: now) else { return nil }
 
         return Request(
@@ -128,17 +137,133 @@ struct DiaryPeriodExportView: View {
         )
     }
 
+    func canDeliver(_ current: Request?) -> Bool {
+        current?.allowsDelivery(from: preview, isDelivering: isDelivering) ?? false
+    }
+
+    var isDelivering: Bool {
+        exportJob != nil || showsExporter || sharedFile != nil
+    }
+
+    func clearDelivery() {
+        preview = nil
+        exportJob = nil
+        showsExporter = false
+        document = nil
+        sharedFile = nil
+        shareFailed = false
+    }
+
+    func beginExport(_ delivery: Delivery) {
+        let asOf = Date.now
+        if selection.period.hourCount == nil {
+            now = asOf
+        }
+        guard let request, canDeliver(request), let range = selection.range(at: asOf) else { return }
+        exportJob = ExportJob(request: request, range: range, asOf: asOf, delivery: delivery)
+    }
+
+    func loadPreview(_ current: Request) async {
+        do {
+            try check(current)
+            let summary = try await store.photoGallery.withExclusiveAccess {
+                try check(current)
+                return try await store.persistence.previewCompactDiary(
+                    id: current.diaryID,
+                    range: current.range,
+                    asOf: .now
+                )
+            }
+            try check(current)
+            preview = Preview(request: current, summary: summary)
+        } catch {
+            guard (try? check(current)) != nil else { return }
+            preview = Preview(request: current, summary: nil)
+        }
+    }
+
+    func export(_ job: ExportJob) async {
+        defer {
+            if exportJob == job {
+                exportJob = nil
+            }
+        }
+        do {
+            try check(job.request, job: job)
+            let result = try await store.photoGallery.withExclusiveAccess {
+                try check(job.request, job: job)
+                return try await store.persistence.exportCompactDiary(
+                    id: job.request.diaryID, range: job.range, asOf: job.asOf
+                )
+            }
+            try check(job.request, job: job)
+            let file: CompactDiaryFile? = if job.delivery == .share {
+                try await CompactDiaryFile.write(result.data)
+            } else {
+                nil
+            }
+
+            try check(job.request, job: job)
+            guard await sessionAccess().allowsAutomation else { return }
+            try check(job.request, job: job)
+
+            if let file {
+                sharedFile = file
+            } else {
+                document = DiaryExportDocument(data: result.data)
+                showsExporter = true
+            }
+        } catch {
+            guard (try? check(job.request, job: job)) != nil else { return }
+            exportError = "Не удалось подготовить файл. Попробуйте ещё раз."
+        }
+    }
+
+    private func check(_ current: Request, job: ExportJob? = nil) throws {
+        try Task.checkCancellation()
+        if selection.period.hourCount == nil {
+            now = .now
+        }
+        guard current.isCurrent(request), job == nil || job == exportJob else { throw CancellationError() }
+    }
+}
+
+@MainActor
+struct DiaryPeriodExportView: View {
+    let store: AppStore
+    let diaryID: UUID
+    let generation: UUID
+    @Binding var selection: DiaryExportPeriodSelection
+
+    typealias Request = DiaryPeriodExportModel.Request
+    typealias Preview = DiaryPeriodExportModel.Preview
+
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var model: DiaryPeriodExportModel
+
+    init(store: AppStore, diaryID: UUID, generation: UUID, selection: Binding<DiaryExportPeriodSelection>) {
+        self.store = store
+        self.diaryID = diaryID
+        self.generation = generation
+        _selection = selection
+        _model = State(initialValue: DiaryPeriodExportModel(
+            store: store, diaryID: diaryID, generation: generation, selection: selection.wrappedValue
+        ))
+    }
+
     var body: some View {
-        let current = request
-        let job = exportJob
+        @Bindable var model = model
+        let current = model.request
+        let job = model.exportJob
         Section {
-            if !hasProAccess || !hasAccess {
-                Text(hasProAccess ? "Дневник недоступен." : "Отчёт доступен с Малыш Pro.")
+            if !model.hasProAccess || !model.hasAccess {
+                Text(model.hasProAccess ? "Дневник недоступен." : "Отчёт доступен с Малыш Pro.")
             } else {
                 periodControl
                     .accessibilityIdentifier("diary.periods.period")
                 if selection.period == .custom {
-                    let limit = ...DiaryExportPeriodSelection.pickerDay(now)
+                    let limit = ...DiaryExportPeriodSelection.pickerDay(model.now)
                     DatePicker("Начало", selection: $selection.start, in: limit, displayedComponents: .date)
                         .environment(\.calendar, DiaryExportPeriodSelection.pickerCalendar)
                         .environment(\.timeZone, .gmt)
@@ -147,13 +272,13 @@ struct DiaryPeriodExportView: View {
                         .environment(\.timeZone, .gmt)
                 }
                 summaryRow(current)
-                Button("Сохранить в «Файлы»", systemImage: "folder") { beginExport(.save) }
-                    .disabled(!canDeliver(current))
+                Button("Сохранить в «Файлы»", systemImage: "folder") { model.beginExport(.save) }
+                    .disabled(!model.canDeliver(current))
                     .accessibilityIdentifier("diary.periods.save")
-                Button("Поделиться отчётом", systemImage: "square.and.arrow.up") { beginExport(.share) }
-                    .disabled(!canDeliver(current))
+                Button("Поделиться отчётом", systemImage: "square.and.arrow.up") { model.beginExport(.share) }
+                    .disabled(!model.canDeliver(current))
                     .accessibilityIdentifier("diary.periods.share")
-                if exportJob != nil {
+                if model.exportJob != nil {
                     ProgressView("Готовим файл…")
                 }
             }
@@ -164,89 +289,95 @@ struct DiaryPeriodExportView: View {
         }
         .task(id: current) {
             if let current {
-                await loadPreview(current)
+                await model.loadPreview(current)
             }
         }
         .task(id: job) {
             if let job {
-                await export(job)
+                await model.export(job)
             }
         }
-        .onChange(of: current) {
-            clearDelivery()
+        .onChange(of: selection) { _, value in
+            model.selection = value
         }
-        .onChange(of: hasProAccess, initial: true) {
-            if !hasProAccess {
-                clearDelivery()
-                exportError = nil
+        .onChange(of: current) {
+            model.clearDelivery()
+        }
+        .onChange(of: model.hasProAccess, initial: true) {
+            if !model.hasProAccess {
+                model.clearDelivery()
+                model.exportError = nil
             }
         }
         .onChange(of: scenePhase) {
-            if scenePhase == .active, !isDelivering {
-                now = .now
+            if scenePhase == .active, !model.isDelivering {
+                model.now = .now
             }
         }
-        .task(id: selection.period.hourCount != nil && scenePhase == .active && hasProAccess && hasAccess) {
-            guard selection.period.hourCount != nil, scenePhase == .active, hasProAccess, hasAccess else { return }
+        .task(id: selection.period.hourCount != nil && scenePhase == .active
+            && model.hasProAccess && model.hasAccess)
+        {
+            guard selection.period.hourCount != nil, scenePhase == .active, model.hasProAccess, model.hasAccess
+            else { return }
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(60))
-                if !Task.isCancelled, !isDelivering {
-                    now = .now
+                if !Task.isCancelled, !model.isDelivering {
+                    model.now = .now
                 }
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in
-            now = .now
+            model.now = .now
         }
         .onReceive(NotificationCenter.default.publisher(for: .NSSystemTimeZoneDidChange)) { _ in
-            now = .now
+            model.now = .now
         }
         .fileExporter(
-            isPresented: $showsExporter, document: document, contentTypes: [.json],
+            isPresented: $model.showsExporter, document: model.document, contentTypes: [.json],
             defaultFilename: CompactDiaryFile.filename
         ) { result in
-            document = nil
-            if hasProAccess, case .failure = result {
-                exportError = "Не удалось сохранить файл."
+            model.document = nil
+            if model.hasProAccess, case .failure = result {
+                model.exportError = "Не удалось сохранить файл."
             }
         } onCancellation: {
-            document = nil
+            model.document = nil
         }
-        .sheet(item: $sharedFile, onDismiss: {
-            if shareFailed {
-                exportError = "Не удалось поделиться файлом. Попробуйте ещё раз."
-                shareFailed = false
+        .sheet(item: $model.sharedFile, onDismiss: {
+            if model.shareFailed {
+                model.exportError = "Не удалось поделиться файлом. Попробуйте ещё раз."
+                model.shareFailed = false
             }
         }) { file in
             CompactDiaryShareSheet(file: file) {
-                if current == request {
-                    shareFailed = true
+                if current == model.request {
+                    model.shareFailed = true
                 }
             }
         }
         .alert("Не удалось экспортировать дневник", isPresented: Binding(
-            get: { exportError != nil }, set: {
+            get: { model.exportError != nil }, set: {
                 if !$0 {
-                    exportError = nil
+                    model.exportError = nil
                 }
             }
         )) {
-            Button("Понятно", role: .cancel) { exportError = nil }
+            Button("Понятно", role: .cancel) { model.exportError = nil }
         } message: {
-            Text(exportError ?? "")
+            Text(model.exportError ?? "")
         }
     }
 
     @ViewBuilder private func summaryRow(_ current: Request?) -> some View {
         if let current {
-            if let preview, preview.request == current {
+            if let preview = model.preview, preview.request == current {
                 if let summary = preview.summary {
                     Text("Записей ухода: \(summary.eventCount). Измерений: \(summary.measurementCount).")
                         .foregroundStyle(.secondary)
                         .accessibilityIdentifier("diary.periods.summary")
                 } else {
                     Text("Не удалось прочитать дневник.")
-                    Button("Попробовать снова") { retry += 1 }
+                    Button("Попробовать снова") { model.retry += 1 }
                 }
             } else {
                 ProgressView("Читаем дневник…")
@@ -283,105 +414,15 @@ struct DiaryPeriodExportView: View {
 
     private var periodPicker: some View {
         Picker("Период", selection: Binding(get: { selection.period }, set: {
-            now = .now
+            model.now = .now
             selection.period = $0
         })) {
             ForEach(DiaryExportPeriod.allCases) { value in Text(value.label).tag(value) }
         }
     }
-
-    private func canDeliver(_ current: Request?) -> Bool {
-        current?.allowsDelivery(from: preview, isDelivering: isDelivering) ?? false
-    }
-
-    private var isDelivering: Bool {
-        exportJob != nil || showsExporter || sharedFile != nil
-    }
-
-    private func clearDelivery() {
-        preview = nil
-        exportJob = nil
-        showsExporter = false
-        document = nil
-        sharedFile = nil
-        shareFailed = false
-    }
-
-    private func beginExport(_ delivery: Delivery) {
-        let asOf = Date.now
-        if selection.period.hourCount == nil {
-            now = asOf
-        }
-        guard let request, canDeliver(request), let range = selection.range(at: asOf) else { return }
-        exportJob = ExportJob(request: request, range: range, asOf: asOf, delivery: delivery)
-    }
-
-    private func loadPreview(_ current: Request) async {
-        do {
-            try check(current)
-            let summary = try await store.photoGallery.withExclusiveAccess {
-                try check(current)
-                return try await store.persistence.previewCompactDiary(
-                    id: current.diaryID,
-                    range: current.range,
-                    asOf: .now
-                )
-            }
-            try check(current)
-            preview = Preview(request: current, summary: summary)
-        } catch {
-            guard (try? check(current)) != nil else { return }
-            preview = Preview(request: current, summary: nil)
-        }
-    }
-
-    private func export(_ job: ExportJob) async {
-        defer {
-            if exportJob == job {
-                exportJob = nil
-            }
-        }
-        do {
-            try check(job.request, job: job)
-            let result = try await store.photoGallery.withExclusiveAccess {
-                try check(job.request, job: job)
-                return try await store.persistence.exportCompactDiary(
-                    id: job.request.diaryID, range: job.range, asOf: job.asOf
-                )
-            }
-            try check(job.request, job: job)
-            let file: CompactDiaryFile? = if job.delivery == .share {
-                try await CompactDiaryFile.write(result.data)
-            } else {
-                nil
-            }
-
-            try check(job.request, job: job)
-            guard await MalyshPro.shared.sessionAccess().allowsAutomation else { return }
-            try check(job.request, job: job)
-
-            if let file {
-                sharedFile = file
-            } else {
-                document = DiaryExportDocument(data: result.data)
-                showsExporter = true
-            }
-        } catch {
-            guard (try? check(job.request, job: job)) != nil else { return }
-            exportError = "Не удалось подготовить файл. Попробуйте ещё раз."
-        }
-    }
-
-    private func check(_ current: Request, job: ExportJob? = nil) throws {
-        try Task.checkCancellation()
-        if selection.period.hourCount == nil {
-            now = .now
-        }
-        guard current.isCurrent(request), job == nil || job == exportJob else { throw CancellationError() }
-    }
 }
 
-private final class CompactDiaryFile: Identifiable, Sendable {
+final class CompactDiaryFile: Identifiable, Sendable {
     static let filename = "Дневник за период.json"
 
     let url: URL
