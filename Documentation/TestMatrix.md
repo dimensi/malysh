@@ -4,7 +4,33 @@
 
 Сейчас в исходниках **296 методов: 266 unit/integration и 30 UI** (Go-тесты отдельно). В обычном CI пропускаются семь unit-методов: пять `MalyshStoreKitTests` (отдельная StoreKit-схема), opt-in PhotoKit (отдельный симулятор) и Go-стаб Health Sync (отдельный запуск). `Tests` работают с настоящей локальной Core Data, `UITests` — с пользовательскими действиями и iOS; фикстура shared store не подтверждает реальную синхронизацию CloudKit.
 
-## Автоматический набор
+## Режимы проверок
+
+Три режима используют одни и те же существующие XCTest-методы и скрипты. Полный набор больше не запускается автоматически на каждом pull request и не является обязательным ритуалом перед каждым выпуском.
+
+| Режим | Когда | Состав |
+| --- | --- | --- |
+| **Fast CI** (`.github/workflows/fast-ci.yml`) | Автоматически на каждом pull request в `main`; новый коммит отменяет устаревший прогон; после merge в `main` не запускается | Статические проверки и тесты tooling (`Scripts/ci-checks.sh`: SwiftFormat 0.64.6, SwiftLint 0.65.1, `Scripts/tests`, CloudKit `check-model`, `fastlane lanes`, Ruby-проверки); одна сборка тестовых продуктов; все 266 unit/integration с существующими условными пропусками; ровно пять критических UI-методов в двух шардах `core`/`timers`. Для изменения только документации (`*.md`, `Documentation/**`) дорогие задания пропускаются, но обязательные checks не остаются Pending: job `Validated tree` завершается успешно без артефакта. |
+| **Full Regression** (`.github/workflows/full-regression.yml`) | Только вручную через `workflow_dispatch` для выбранного `ref`: миграции, масштабный рефакторинг, изменения тестовой инфраструктуры, диагностика регрессий | Прежние четыре шарда `app-timers`, `app-rest`, `live-activity`, `profile-photos`: все 266 unit/integration и все 30 UI; статические проверки и tooling; xcresult, логи и диагностика сохраняются. Без расписания, без секретов подписи и публикации; одновременные полные прогоны сериализуются. |
+| **TestFlight Release** (`.github/workflows/testflight.yml`) | Тег `vX.Y.Z` или ручной повтор существующего тега из `main` | Валидация тега и принадлежности `origin/main`; статические проверки, tooling, CloudKit `check-model` и `verify-production` непосредственно перед подписью; переиспользование Fast CI для идентичного Git Tree SHA; при отсутствии подтверждения — резервный Fast CI для точного релизного коммита; подпись, загрузка и подтверждение TestFlight. Провал резервной проверки блокирует выпуск. |
+
+Fast CI выбирает пять существующих методов (не мегатесты; определены в `Scripts/test_plan.py`):
+
+- `MalyshUITests/testFirstLaunchSavesConfirmedBirthdayAndOffersExistingProfile` — первый запуск и создание дневника (`core`);
+- `DiaryExportUITests/testLockedAdvancedExportPresentsDismissibleProPaywall` — ограничение доступа к платным функциям (`core`);
+- `MalyshUITests/testBreastAndSleepTimersSurviveRestart` — таймеры и восстановление после перезапуска (`timers`);
+- `MalyshUITests/testDiaperPersistsCanBeEditedAndDeleted` — создание и сохранение записи ухода (`timers`);
+- `LiveActivityUITests/testSleepSystemControlsSaveWhileAppStaysInBackground` — управление активным таймером через Live Activity (`timers`).
+
+Шард `core` также запускает `MalyshTests` (все unit/integration). Статические проверки и `CloudKit check-model` идут отдельным job на `macos-15`; сборка тестовых продуктов — один раз на `xcode-27`; два тестовых шарда скачивают один и тот же артефакт сборки и не пересобирают продукты. Вместо прежних четырёх автоматических шардов на PR работают два. Целевое время тестового шага — до 5 минут; timeout и число повторов не увеличены. Подробности и замеры — в [Validation.md](Validation.md#fast-ci-и-переиспользование-tree-sha-18-декабря-2026).
+
+### Переиспользование Fast CI по Git Tree SHA
+
+`Scripts/release.py` по-прежнему использует squash merge, поэтому SHA feature-коммита и коммита `main` различаются даже при идентичном содержимом. Идентичность определяется по `git rev-parse 'HEAD^{tree}'`. Все задания Fast CI проверяют один и тот же checkout (`github.sha`; для PR это синтетический merge-коммит), а job `Validated tree` публикует артефакт `validated-tree-<run_id>-<attempt>` с единственным файлом `validated-tree.txt`, содержащим только Tree SHA этого checkout. Артефакт создаётся только после успеха всех обязательных проверок; документационный прогон без реальных тестов его не создаёт.
+
+Релизный workflow перед подписью определяет commit и Tree SHA релизного коммита из checkout, находит успешный запуск канонического `.github/workflows/fast-ci.yml` для связанного merged PR из этого репозитория, проверяет, что это `pull_request`‑запуск этого репозитория и все обязательные job завершились успешно, скачивает `validated-tree.txt` именно из артефакта этого запуска и сравнивает Tree SHA с деревом релизного коммита. При совпадении повторные тесты и сборка тестовых продуктов не запускаются. При несовпадении, отсутствии артефакта, неуспешном Fast CI или невозможности подтвердить результат выполняется обычный Fast CI для точного релизного коммита; его провал блокирует подпись. Конфигурация Fast CI и его скрипты входят в дерево; дополнительно валидатор требует, чтобы `.github/workflows/fast-ci.yml`, `Scripts/`, `.swiftformat`, `.swiftlint.yml`, `Gemfile` и `Gemfile.lock` в релизном дереве совпадали с base-коммитом связанного PR. Если PR менял конфигурацию проверок, результат не переиспользуется и выполняется резервный Fast CI для точного коммита. Проверки, зависящие от метаданных коммита или внешнего состояния (тег, `main`, CloudKit Production, статические проверки и tooling), выполняются непосредственно перед выпуском. Локальные отчёты, файлы feature-ветки и артефакты других workflow не считаются подтверждением. Подробности — в [TestFlight.md](TestFlight.md).
+
+## Риски и уровни проверки
 
 | ID | Что защищаем | Проверки | Когда запускать |
 | --- | --- | --- | --- |
@@ -47,7 +73,8 @@
 | P1 | Фото offline, метаданные и удаление, изоляция, миграция V3. | `PhotoPersistenceTests` | Модель и хранилище фотографий |
 | P2 | Photo workflow: ошибки, журнал, GPS, автосохранение, потеря доступа, автор; PhotoKit opt-in — [PhotoValidation.md](PhotoValidation.md). | `PhotoWorkflowTests` | PhotoKit, журнал и workflow фотографий |
 | P3 | Аватар, альбом, Share, импорт без даты, маршруты; widget-маршрут отменяет ожидающий пакет и следующий элемент не открывает новое окно даты. | `PhotoGalleryUITests` | Интерфейс фотографий, маршрутизация и прерывание пакетного импорта |
-| REL | Релиз и workflow: файлы, коммит, версия и тег, CloudKit-снимок, симулятор, ретрай и доставка. | `Scripts/tests/test_release.py`, `test_simulator_id.py`, `test_testflight_test_results.py`, `test_testflight_delivery.rb` | Скрипт выпуска, workflow и доставка TestFlight |
+| REL | Релиз и workflow: файлы, коммит, версия и тег, CloudKit-снимок, симулятор, ретрай, доставка, переиспользование Fast CI по Git Tree SHA и резервный Fast CI. | `Scripts/tests/test_release.py`, `test_simulator_id.py`, `test_testflight_test_results.py`, `test_validated_tree.py`, `test_test_plan.py`, `test_ci_scope.py`, `test_ci_workflows.rb`, `test_testflight_delivery.rb` | Скрипт выпуска, workflow, выбор тестов, Tree SHA и доставка TestFlight |
+| CI | Три режима проверок: Fast CI на PR (статические проверки, tooling, CloudKit check-model, сборка один раз, все unit/integration и пять UI), ручной Full Regression (все 296 методов в четырёх шардах), TestFlight только по совпадению Git Tree SHA или после успешного резервного Fast CI. Документационный PR не запускает дорогие проверки и не публикует `validated-tree.txt`. | `Scripts/test_plan.py --validate`, `Scripts/ci-checks.sh`, `Scripts/tests/test_test_plan.py`, `test_ci_scope.py`, `test_validated_tree.py`, `test_ci_workflows.rb`; синтаксис shell и YAML | Изменения workflow, выбора тестов, release-логики, Tree SHA, шардов или прав доступа |
 
 Для изменений навигации настроек запускайте существующие сценарии **U** (очистка лишнего дневника и профиль родителя), **K** (iCloud и возврат к дневнику), **FR** (напоминания и возврат на «Сегодня»), **DR** (сброс из «Дневников») и **UI** (прокрутка до импорта и экспорта). Форматы, доставку и StoreKit не дублируйте.
 
@@ -105,11 +132,42 @@ env RESULT_BUNDLE_PATH=Artifacts/ActivityChecks.xcresult bash Scripts/check.sh \
 
 Для S устанавливайте виджет на чистый Home без уже установленного. Для E, PL, RE, SI и UI выбирайте затронутые классы через `-only-testing`; `MalyshStoreKitTests` — отдельная локальная схема StoreKit, обычный прогон и релизный CI от неё и живого получателя не зависят. Ручные сетевые проверки, Sandbox и выполнение из «Команд» фиксируются отдельно от симулятора.
 
-Для выпуска полный набор один раз выполняет релизный CI до подписи; после общей перестройки тестов он тоже нужен в CI. Локально:
+### Fast CI и Full Regression
+
+Состав Fast CI и Full Regression задаёт `Scripts/test_plan.py`; workflow и локальные команды используют один и тот же список. Проверить, что все выбранные методы существуют, а Full Regression покрывает все UI-методы ровно один раз:
+
+```sh
+python3 Scripts/test_plan.py --validate
+python3 Scripts/test_plan.py fast core     # печатает -only-testing аргументы шарда
+python3 Scripts/test_plan.py fast timers
+python3 Scripts/test_plan.py full app-rest
+```
+
+Локальный эквивалент шарда Fast CI через существующий `Scripts/check.sh`:
+
+```sh
+env RESULT_BUNDLE_PATH=Artifacts/FastCore.xcresult bash Scripts/check.sh \
+  $(python3 Scripts/test_plan.py fast core)
+env RESULT_BUNDLE_PATH=Artifacts/FastTimers.xcresult bash Scripts/check.sh \
+  $(python3 Scripts/test_plan.py fast timers)
+bash Scripts/ci-checks.sh all
+```
+
+`Scripts/ci-checks.sh` — общий набор статических проверок и tooling (SwiftFormat, SwiftLint, `Scripts/tests`, `check-model`, Ruby-проверки, `fastlane lanes`); для него нужен `bundle install`. Локальные линтеры должны совпадать с закреплёнными в CI версиями (SwiftFormat 0.64.6, SwiftLint 0.65.1); `Scripts/ci-lint-tools.sh` устанавливает их для macOS runner.
+
+Full Regression вручную запускается для выбранного ref (например, ветки или тега) из `main`:
+
+```sh
+gh workflow run full-regression.yml --ref main -f ref=<branch|tag|sha>
+```
+
+Локальный полный прогон выполняйте только по необходимости (миграции, масштабный рефакторинг, изменения тестовой инфраструктуры, диагностика):
 
 ```sh
 env RESULT_BUNDLE_PATH=Artifacts/FullCheck.xcresult bash Scripts/check.sh
 python3 -m unittest discover -s Scripts/tests -v
+ruby Scripts/tests/test_testflight_delivery.rb
+ruby Scripts/tests/test_ci_workflows.rb
 ```
 
-Для повторного запуска задайте новый `RESULT_BUNDLE_PATH`; устройство выбирается через `DESTINATION`. При сбое сначала повторяйте только упавший сценарий: успешный повтор не скрывает первую ошибку. CI TestFlight сохраняет полный прогон приложения; schema workflow запускает свои Python-проверки.
+Перед выпуском полный локальный набор не повторяйте: релизный workflow переиспользует успешный Fast CI по Tree SHA или сам выполняет резервный Fast CI для точного релизного коммита; провал резервной проверки блокирует подпись. Для повторного запуска задайте новый `RESULT_BUNDLE_PATH`; устройство выбирается через `DESTINATION`. При сбое сначала повторяйте только упавший сценарий: успешный повтор не скрывает первую ошибку. Fast CI и Full Regression сохраняют xcresult, логи и диагностику; Fast CI дополнительно публикует `validated-tree.txt` только после успеха всех обязательных проверок.
