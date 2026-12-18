@@ -29,7 +29,6 @@ concurrency:
 jobs:
   source:
     name: Resolve and verify release source
-    if: ${{ github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:
@@ -44,6 +43,16 @@ jobs:
           set -euo pipefail
           [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
             echo 'Release tag must match vX.Y.Z' >&2
+            exit 1
+          }
+
+      - name: Require main ref for manual dispatch
+        if: github.event_name == 'workflow_dispatch'
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF" == "refs/heads/main" ]] || {
+            echo 'Manual TestFlight dispatch must use --ref main.' >&2
             exit 1
           }
 
@@ -76,6 +85,12 @@ jobs:
             echo 'This tag predates the delivery checks. Use its original release workflow.'
             exit 1
           }
+          for required in Scripts/validated_tree.py Scripts/test_plan.py Scripts/ci-test.sh Scripts/ci-checks.sh; do
+            [[ -f "$required" ]] || {
+              echo "This tag predates Fast CI validation and Tree SHA reuse ($required is missing). Use its original release workflow."
+              exit 1
+            }
+          done
 
       - name: Record source commit and tree
         id: commit
@@ -97,6 +112,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.source.outputs.commit }}
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Check reusable Fast CI artefact for the release tree
@@ -136,6 +152,10 @@ jobs:
           ref: ${{ needs.source.outputs.commit }}
           persist-credentials: false
 
+      - name: Install pinned lint tools
+        shell: bash
+        run: bash Scripts/ci-lint-tools.sh
+
       - name: Set up Ruby
         uses: ruby/setup-ruby@de492cf36cbab201753d720ce4f4e336cd688c94 # v1
         with:
@@ -143,10 +163,11 @@ jobs:
           bundler-cache: true
 
       # These checks depend on the release commit and its tooling, so they run
-      # immediately before signing even when Fast CI is reused.
-      - name: Validate release tooling and Core Data model
+      # immediately before signing even when Fast CI is reused. This is the
+      # complete Fast CI static/tooling suite, including the fallback path.
+      - name: Validate static checks, release tooling and Core Data model
         shell: bash
-        run: bash Scripts/ci-checks.sh tooling
+        run: bash Scripts/ci-checks.sh all
 
       - name: Verify Production matches versioned snapshot
         shell: bash

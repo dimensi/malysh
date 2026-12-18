@@ -97,6 +97,8 @@ assert(release_jobs["validate"]["steps"].to_s.include?("Scripts/validated_tree.p
        "Release validates Fast CI by Tree SHA before signing")
 assert(release_jobs["validate"]["outputs"]["reuse"].include?("steps.validate.outputs.reuse"),
        "Release exposes the reuse decision")
+assert(release_jobs["validate"]["steps"].any? { |s| s["with"].to_s.include?("fetch-depth") },
+       "Release validation needs full history to compare Fast CI config with the PR base")
 assert(release_jobs["build"]["needs"].include?("schema"),
        "Fallback build must wait for the CloudKit Production check")
 assert(release_jobs["build"]["if"].include?("needs.validate.outputs.reuse != 'true'"),
@@ -115,8 +117,16 @@ release_if = release_jobs["release"]["if"]
 assert(release_if.include?("needs.validate.outputs.reuse == 'true'"), "Validated tree may go straight to signing")
 assert(release_if.include?("needs.build.result == 'success'") && release_if.include?("needs.tests.result == 'success'"),
        "Without validated tree, a failed fallback must block release")
-assert(release_jobs["schema"].to_s.include?("Scripts/ci-checks.sh tooling"),
-       "Release re-verifies release tooling before signing")
+assert(release_jobs["source"]["steps"].to_s.include?("Scripts/validated_tree.py"),
+       "Release source must reject tags predating Fast CI/Tree SHA scripts")
+assert(release_jobs["schema"].to_s.include?("Scripts/ci-checks.sh all"),
+       "Release re-verifies the complete static/tooling suite before signing")
+assert(release_jobs["schema"].to_s.include?("ci-lint-tools.sh"),
+       "Release installs the pinned lint tools before running static checks")
+assert(release_jobs["source"]["steps"].to_s.include?("Manual TestFlight dispatch must use --ref main"),
+       "Manual dispatch off main must fail explicitly instead of an all-skipped green run")
+assert(fast_jobs["changes"].to_s.include?("previous_filename"),
+       "Fast CI classification must include renamed files' previous path")
 assert(release_jobs["schema"].to_s.include?("verify-production"),
        "Release verifies CloudKit Production immediately before signing")
 release_steps = release_jobs["release"]["steps"].to_s

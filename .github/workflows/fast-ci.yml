@@ -43,7 +43,7 @@ jobs:
           changed="$(mktemp)"
           docs_only=false
           if gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/files?per_page=100" \
-              --jq '.[].filename' > "$changed"; then
+              --jq '.[] | .filename, .previous_filename // empty' > "$changed"; then
             echo "Changed files:"
             cat "$changed"
             docs_only="$(python3 Scripts/ci_scope.py docs-only < "$changed")"

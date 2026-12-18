@@ -41,6 +41,18 @@ REQUIRED_JOBS = (
     "Validated tree",
 )
 
+# The Fast CI configuration and tooling must not change in the release PR
+# relative to its base: results from a different runner/lint/selection setup
+# are not reused. Paths are compared as Git objects (trees for directories).
+FAST_CI_CONFIG_PATHS = (
+    ".github/workflows/fast-ci.yml",
+    "Scripts",
+    ".swiftformat",
+    ".swiftlint.yml",
+    "Gemfile",
+    "Gemfile.lock",
+)
+
 
 class ReuseRejected(ValueError):
     """The evidence for reusing Fast CI is absent, stale or untrusted."""
@@ -66,6 +78,29 @@ def git_tree(commit: str) -> str:
     if not TREE_SHA.fullmatch(tree):
         raise ReuseRejected(f"Некорректный Tree SHA: {tree!r}")
     return tree
+
+
+def _git_object(ref: str, path: str) -> str:
+    result = subprocess.run(
+        ["git", "rev-parse", f"{ref}:{path}"],
+        text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False, cwd=str(ROOT),
+    )
+    if result.returncode:
+        raise ReuseRejected(result.stderr.strip() or f"git rev-parse {ref}:{path} failed")
+    return result.stdout.strip()
+
+
+def _config_matches_base(commit: str, base_sha: object) -> bool:
+    """Fast CI workflow, scripts and lint/Ruby tooling must match the PR base."""
+    if not isinstance(base_sha, str) or not TREE_SHA.fullmatch(base_sha):
+        return False
+    try:
+        for path in FAST_CI_CONFIG_PATHS:
+            if _git_object(base_sha, path) != _git_object(commit, path):
+                return False
+    except ReuseRejected:
+        return False
+    return True
 
 
 def write_tree_file(path: Path, commit: str = "HEAD") -> str:
@@ -191,6 +226,12 @@ def verify_reuse(*, repo: str, commit: str, tree: str, api, api_list, download) 
                 f"(найдено {len(trusted)})"
             )
         pull = trusted[0]
+        base_sha = (pull.get("base") or {}).get("sha")
+        if not _config_matches_base(commit, base_sha):
+            raise ReuseRejected(
+                "конфигурация Fast CI (workflow, Scripts, lint/Ruby) в релизном дереве отличается "
+                "от base-коммита PR; нужен резервный Fast CI для точного релизного коммита"
+            )
 
         try:
             workflow = api(f"repos/{repo}/actions/workflows/{WORKFLOW_FILE}")

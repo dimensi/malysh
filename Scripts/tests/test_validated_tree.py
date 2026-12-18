@@ -132,12 +132,13 @@ class FakeGitHub:
 
 
 class ReuseTests(unittest.TestCase):
-    def verify(self, fake=None, tree=TREE):
+    def verify(self, fake=None, tree=TREE, config_matches=True):
         fake = fake or FakeGitHub()
-        return validated_tree.verify_reuse(
-            repo=REPO, commit=COMMIT, tree=tree,
-            api=fake.api, api_list=fake.api_list, download=fake.download,
-        )
+        with patch.object(validated_tree, "_config_matches_base", return_value=config_matches):
+            return validated_tree.verify_reuse(
+                repo=REPO, commit=COMMIT, tree=tree,
+                api=fake.api, api_list=fake.api_list, download=fake.download,
+            )
 
     def assertRejected(self, fake, fragment=None, tree=TREE):
         decision = self.verify(fake, tree=tree)
@@ -158,6 +159,37 @@ class ReuseTests(unittest.TestCase):
         self.assertIn("подтверждает дерево", decision.reason)
         self.assertIn(TREE, decision.reason)
         self.assertIn(OTHER_TREE, decision.reason)
+
+    def test_fast_ci_configuration_changed_since_pr_base_runs_fallback(self):
+        decision = self.verify(config_matches=False)
+        self.assertFalse(decision.reuse)
+        self.assertIn("конфигурация Fast CI", decision.reason)
+
+    def test_configuration_must_match_pr_base_tree(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+            subprocess.run(["git", "config", "user.email", "test@example.invalid"], cwd=root, check=True)
+            subprocess.run(["git", "config", "user.name", "Test"], cwd=root, check=True)
+            paths = (
+                ".github/workflows/fast-ci.yml", "Scripts/ci-test.sh",
+                ".swiftformat", ".swiftlint.yml", "Gemfile", "Gemfile.lock",
+            )
+            for name in paths:
+                target = root / name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(f"original {name}\n", encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=root, check=True)
+            subprocess.run(["git", "commit", "-qm", "base"], cwd=root, check=True)
+            base = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
+            (root / "Scripts/ci-test.sh").write_text("changed\n", encoding="utf-8")
+            subprocess.run(["git", "commit", "-qam", "config change"], cwd=root, check=True)
+            changed = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
+            with patch.object(validated_tree, "ROOT", root):
+                self.assertTrue(validated_tree._config_matches_base(base, base))
+                self.assertFalse(validated_tree._config_matches_base(changed, base))
+                self.assertFalse(validated_tree._config_matches_base(base, None))
+                self.assertFalse(validated_tree._config_matches_base(base, "f" * 40))
 
     def test_no_successful_fast_ci_run_means_fallback(self):
         for change in (
@@ -382,6 +414,7 @@ class TreeFileTests(unittest.TestCase):
             github_output = Path(temp) / "github-output.txt"
             with (
                 patch.object(validated_tree, "git_tree", return_value=TREE),
+                patch.object(validated_tree, "_config_matches_base", return_value=True),
                 patch.object(validated_tree, "gh_api", side_effect=fake.api),
                 patch.object(validated_tree, "gh_api_list", side_effect=fake.api_list),
                 patch.object(validated_tree, "gh_download", side_effect=lambda repo, artifact_id: fake.download(artifact_id)),
