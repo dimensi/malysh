@@ -123,6 +123,7 @@ struct ContentView: View {
     @State private var profilePhotoAddBusy = false
     @State private var albumPresentationBusy = false
     @State private var editing: EventPresentation?
+    @State private var adjustingStart: CareEvent?
     @State private var pendingWidgetRoute: WidgetRoute?
     @State private var activityRouteTask: Task<Void, Never>?
     @State private var widgetRouteInbox = WidgetRouteInbox.shared
@@ -143,6 +144,7 @@ struct ContentView: View {
         hasCareDialog || pendingBottle != nil
             || showSettings || showHealthSettings || showsProPaywall || showsHealthOnboarding
             || showPhotos || editing != nil || editingMeasurement != nil
+            || adjustingStart != nil
             || healthDraftPresented || todayHealthEditor != nil || healthMeasurementID != nil
             || !todayObservationPath.isEmpty || childPath.count > 0 || !healthPath.isEmpty
             || (profileHealthParentPath?.count ?? 0) > 0
@@ -250,6 +252,9 @@ struct ContentView: View {
                     .id(event.id)
             }
         }
+        .sheet(item: $adjustingStart) { event in
+            ActiveTimerStartEditor(store: store, event: event)
+        }
         .sheet(item: $editingMeasurement, onDismiss: {
             let wasHealthMeasurement = healthMeasurementID != nil
             healthMeasurementID = nil
@@ -354,6 +359,7 @@ struct ContentView: View {
             todayHealthEditor = nil
             showHealthSettings = false
             editing = nil
+            adjustingStart = nil
             editingMeasurement = nil
             showPhotos = false
             photoPresentationBusy = false
@@ -887,6 +893,9 @@ struct ContentView: View {
                                     event: event,
                                     isPending: store.isPendingPartnerEvent(event.id),
                                     showsControls: false,
+                                    editStart: store.isPendingPartnerEvent(event.id) ? nil : {
+                                        adjustingStart = event
+                                    },
                                     finish: { finishTimer(event) },
                                     switchSide: {}
                                 )
@@ -985,6 +994,7 @@ struct ContentView: View {
                 event: event,
                 isPending: store.isPendingPartnerEvent(event.id),
                 compact: compact,
+                editStart: store.isPendingPartnerEvent(event.id) ? nil : { adjustingStart = event },
                 finish: { finishTimer(event) },
                 switchSide: { store.switchSide(event) }
             )
@@ -1689,6 +1699,7 @@ private struct TimerCard: View {
     let isPending: Bool
     var compact = false
     var showsControls = true
+    var editStart: (() -> Void)?
     let finish: () -> Void
     let switchSide: () -> Void
 
@@ -1709,25 +1720,36 @@ private struct TimerCard: View {
                     .font(!showsControls ? .subheadline.bold() : compact ? .title3.bold() : .largeTitle.bold())
                     .monospacedDigit()
                     .accessibilityLabel("Прошло \(durationText(event.elapsed(now: context.date)))")
-                if !showsControls {
+                if let editStart, !isPending {
+                    ActiveTimerStartButton(
+                        start: event.start,
+                        now: context.date,
+                        identifier: "timer.start.\(event.id.uuidString)",
+                        action: editStart
+                    )
+                } else if !showsControls {
                     Text("с \(event.start.formatted(date: .omitted, time: .shortened))")
                         .font(.subheadline)
                         .foregroundStyle(todaySummaryMetadataColor)
-                } else if event.kind == .breast {
-                    let sides = event.breastDurations(now: context.date)
-                    Text("Левая: \(durationText(sides.left)) · Правая: \(durationText(sides.right))").font(.subheadline)
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: AppDesign.Spacing.row) {
-                            switchSideButton(compact: true)
-                            TimerFinishButton(event: event, compact: true, finish: finish)
+                }
+                if showsControls {
+                    if event.kind == .breast {
+                        let sides = event.breastDurations(now: context.date)
+                        Text("Левая: \(durationText(sides.left)) · Правая: \(durationText(sides.right))")
+                            .font(.subheadline)
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: AppDesign.Spacing.row) {
+                                switchSideButton(compact: true)
+                                TimerFinishButton(event: event, compact: true, finish: finish)
+                            }
+                            VStack(alignment: .leading, spacing: AppDesign.Spacing.row) {
+                                switchSideButton(compact: false)
+                                TimerFinishButton(event: event, compact: false, finish: finish)
+                            }
                         }
-                        VStack(alignment: .leading, spacing: AppDesign.Spacing.row) {
-                            switchSideButton(compact: false)
-                            TimerFinishButton(event: event, compact: false, finish: finish)
-                        }
+                    } else {
+                        TimerFinishButton(event: event, compact: compact, finish: finish)
                     }
-                } else {
-                    TimerFinishButton(event: event, compact: compact, finish: finish)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)

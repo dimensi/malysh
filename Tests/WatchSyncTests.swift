@@ -1017,6 +1017,90 @@ final class WatchSyncTests: XCTestCase {
         XCTAssertTrue(fallback.stopped.contains(remoteOperation.eventID))
     }
 
+    // AW/AT: a start correction moves the same timer on the phone, keeps its side
+    // switch time, rejects a stale expectation, and replays from the offline queue.
+    func testWatchStartAdjustmentSyncsAndReplaysOffline() async throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = AppStore(persistence: Persistence(directory: directory))
+        defer { closeStores(store.persistence) }
+        await store.load(checkCloudAccount: false)
+        try store.createFirstDiary(name: "Малыш", birthDate: nil)
+        let baby = try XCTUnwrap(store.baby)
+        let sync = WatchPhoneSync(store: store, directory: directory.appending(path: "receipts"))
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let start = now.addingTimeInterval(-600)
+        let startOperation = WatchOperation(babyID: baby.id, date: start, action: .startBreast(.left))
+        let initial = try XCTUnwrap(
+            try sync.receive(startOperation).snapshot.diaries.first?.active(.breast)
+        )
+        let firstSwitch = start.addingTimeInterval(300)
+        let switchOperation = WatchOperation(
+            babyID: baby.id, eventID: startOperation.eventID, date: firstSwitch,
+            action: .switchBreast(to: .right, expected: WatchTimerVersion(initial))
+        )
+        let switched = try XCTUnwrap(
+            try sync.receive(switchOperation).snapshot.diaries.first?.active(.breast)
+        )
+        XCTAssertEqual(switched.leftSeconds, 300)
+
+        let newStart = start.addingTimeInterval(-300)
+        let adjustOperation = WatchOperation(
+            babyID: baby.id, eventID: switched.id, date: now,
+            action: .adjustStart(newStart, expected: WatchTimerVersion(switched))
+        )
+        let receipt = try sync.receive(adjustOperation)
+        XCTAssertNil(receipt.rejection)
+        let saved = try XCTUnwrap(store.persistence.event(id: switched.id, babyID: baby.id))
+        XCTAssertEqual(saved.start, newStart)
+        XCTAssertEqual(saved.leftSeconds, 600)
+        XCTAssertEqual(saved.rightSeconds, 0)
+        XCTAssertEqual(saved.side, .right)
+        XCTAssertEqual(saved.sideStartedAt, firstSwitch)
+        XCTAssertEqual(saved.breastSwitchTimes, [firstSwitch])
+        XCTAssertEqual(saved.id, startOperation.eventID)
+        XCTAssertEqual(try store.persistence.events(babyID: baby.id).count, 1)
+        XCTAssertEqual(receipt.snapshot.diaries.first?.active(.breast)?.start, newStart)
+        let replay = try sync.receive(adjustOperation)
+        XCTAssertNil(replay.rejection)
+        XCTAssertEqual(try store.persistence.event(id: switched.id, babyID: baby.id), saved)
+        XCTAssertEqual(try store.persistence.events(babyID: baby.id).count, 1)
+
+        let stale = WatchOperation(
+            babyID: baby.id, eventID: switched.id, date: now,
+            action: .adjustStart(newStart.addingTimeInterval(-60), expected: WatchTimerVersion(initial))
+        )
+        XCTAssertEqual(try sync.receive(stale).rejection, .timerChanged)
+        XCTAssertEqual(try store.persistence.event(id: switched.id, babyID: baby.id)?.start, newStart)
+
+        var local = WatchLocalState()
+        local.receive(receipt.snapshot)
+        let current = try XCTUnwrap(local.selectedDiary?.active(.breast))
+        let offlineStart = newStart.addingTimeInterval(-60)
+        let offline = WatchOperation(
+            babyID: baby.id, eventID: current.id, date: now.addingTimeInterval(60),
+            action: .adjustStart(offlineStart, expected: WatchTimerVersion(current))
+        )
+        try local.enqueue(offline)
+        XCTAssertEqual(local.pending.map(\.id), [offline.id])
+        XCTAssertEqual(local.selectedDiary?.active(.breast)?.start, offlineStart)
+        XCTAssertEqual(local.selectedDiary?.active(.breast)?.leftSeconds, 660)
+
+        let stateURL = directory.appending(path: "WatchDiary.json")
+        try local.write(to: stateURL)
+        var restored = try WatchLocalState.read(from: stateURL)
+        XCTAssertEqual(restored.pending, [offline])
+        XCTAssertEqual(restored.selectedDiary?.active(.breast)?.start, offlineStart)
+
+        let offlineReceipt = try sync.receive(offline)
+        XCTAssertNil(offlineReceipt.rejection)
+        XCTAssertEqual(try store.persistence.event(id: current.id, babyID: baby.id)?.start, offlineStart)
+        restored.receive(offlineReceipt)
+        XCTAssertTrue(restored.pending.isEmpty)
+        XCTAssertEqual(restored.selectedDiary?.active(.breast)?.start, offlineStart)
+        XCTAssertEqual(try store.persistence.events(babyID: baby.id).count, 1)
+    }
+
     private func insertCachedSharedDiary(in store: AppStore) async throws -> Baby {
         let persistence = store.persistence
         let shared = Baby(name: "Семейный")

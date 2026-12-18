@@ -319,6 +319,13 @@ final class PartnerPushTests: XCTestCase {
         var changed = initial
         changed.note = "Updated"
         XCTAssertNil(PartnerPushMutation(event: changed, previous: initial))
+        var moved = initial
+        moved.start = start.addingTimeInterval(-300)
+        let shifted = try XCTUnwrap(PartnerPushMutation(event: moved, previous: initial))
+        XCTAssertEqual(shifted.transition, .updated)
+        XCTAssertEqual(shifted.start, Int64(moved.start.timeIntervalSince1970 * 1000))
+        let movedSideStart = try XCTUnwrap(moved.sideStartedAt)
+        XCTAssertEqual(shifted.sideStartedAt, Int64(movedSideStart.timeIntervalSince1970 * 1000))
         changed.side = .right
         let updated = try XCTUnwrap(PartnerPushMutation(event: changed, previous: initial))
         XCTAssertEqual(updated.transition, .updated)
