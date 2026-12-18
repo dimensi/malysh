@@ -1,0 +1,229 @@
+name: Fast CI
+
+# The only automatic pull-request workflow. It has no path filter: every PR
+# gets the same checks, while a documentation-only PR skips the expensive jobs
+# in `changes` instead of leaving required checks pending forever. There is no
+# push trigger, so merging to main does not start another Fast CI run.
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+  pull-requests: read
+  actions: read
+
+# A new commit in the same PR supersedes the previous run.
+concurrency:
+  group: fast-ci-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  changes:
+    name: Classify changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      docs_only: ${{ steps.classify.outputs.docs_only }}
+    steps:
+      - name: Check out tested merge commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Classify changed paths
+        id: classify
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          changed="$(mktemp)"
+          docs_only=false
+          if gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/files?per_page=100" \
+              --jq '.[].filename' > "$changed"; then
+            echo "Changed files:"
+            cat "$changed"
+            docs_only="$(python3 Scripts/ci_scope.py docs-only < "$changed")"
+          else
+            echo "Не удалось получить список изменённых файлов; запускаю все проверки." >&2
+          fi
+          echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
+          echo "docs_only=$docs_only"
+
+  static:
+    name: Static checks
+    needs: [changes]
+    if: needs.changes.outputs.docs_only != 'true'
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - name: Check out tested merge commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Install pinned lint tools
+        shell: bash
+        run: bash Scripts/ci-lint-tools.sh
+
+      - name: Set up Ruby
+        uses: ruby/setup-ruby@de492cf36cbab201753d720ce4f4e336cd688c94 # v1
+        with:
+          ruby-version: '4.0'
+          bundler-cache: true
+
+      - name: Run static checks and tooling tests
+        shell: bash
+        run: bash Scripts/ci-checks.sh
+
+  build:
+    name: Build test products
+    needs: [changes]
+    if: needs.changes.outputs.docs_only != 'true'
+    runs-on: xcode-27
+    timeout-minutes: 15
+    outputs:
+      artifact: ${{ steps.products.outputs.artifact-id }}
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+    steps:
+      - name: Check out tested merge commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Build test products once
+        shell: bash
+        run: bash Scripts/ci-test.sh build
+
+      - name: Save build products
+        id: products
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fast-ci-build-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            Artifacts/build-products.tar.gz
+            Artifacts/build.log
+          if-no-files-found: warn
+          retention-days: 1
+
+  tests:
+    name: Fast tests (${{ matrix.shard }})
+    needs: [changes, build]
+    if: needs.changes.outputs.docs_only != 'true'
+    runs-on: xcode-27
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [core, timers]
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+    steps:
+      - name: Check out tested merge commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Prepare simulator and start boot
+        shell: bash
+        run: bash Scripts/ci-test.sh prepare-simulator
+
+      - name: Download build products
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact }}
+          merge-multiple: true
+          path: Artifacts
+
+      - name: Run fast shard
+        timeout-minutes: 15
+        shell: bash
+        run: bash Scripts/ci-test.sh run fast "${{ matrix.shard }}"
+
+      - name: Save test results and simulator logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fast-ci-tests-${{ matrix.shard }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            Artifacts/*.xcresult
+            Artifacts/*.log
+            Artifacts/simulators.json
+          if-no-files-found: ignore
+          retention-days: 7
+
+  validated:
+    name: Validated tree
+    needs: [changes, static, build, tests]
+    # Always evaluate so a skipped/failed mandatory check cannot look green;
+    # a superseded (cancelled) run must not certify anything.
+    if: ${{ always() && !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Decide whether the tree may be certified
+        id: decide
+        shell: bash
+        env:
+          DOCS_ONLY: ${{ needs.changes.outputs.docs_only }}
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          STATIC_RESULT: ${{ needs.static.result }}
+          BUILD_RESULT: ${{ needs.build.result }}
+          TESTS_RESULT: ${{ needs.tests.result }}
+        run: |
+          set -euo pipefail
+          if [[ "$CHANGES_RESULT" != "success" ]]; then
+            echo "Не удалось классифицировать изменения; подтверждение дерева не публикуется." >&2
+            exit 1
+          fi
+          if [[ "$DOCS_ONLY" == "true" ]]; then
+            if [[ "$STATIC_RESULT" != "skipped" || "$BUILD_RESULT" != "skipped" || "$TESTS_RESULT" != "skipped" ]]; then
+              echo "Документационный прогон неожиданно запустил проверки." >&2
+              exit 1
+            fi
+            echo "Только документация: дорогие проверки не запускались, validated-tree.txt не публикуется."
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          for item in "Static checks=$STATIC_RESULT" "Build test products=$BUILD_RESULT" "Fast tests=$TESTS_RESULT"; do
+            if [[ "${item#*=}" != "success" ]]; then
+              echo "Обязательная проверка не прошла: $item" >&2
+              exit 1
+            fi
+          done
+          echo "publish=true" >> "$GITHUB_OUTPUT"
+
+      - name: Check out tested merge commit
+        if: steps.decide.outputs.publish == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Write validated tree
+        id: tree
+        if: steps.decide.outputs.publish == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p Artifacts
+          python3 Scripts/validated_tree.py write Artifacts/validated-tree.txt
+          tree="$(tr -d '\n' < Artifacts/validated-tree.txt)"
+          echo "tree=$tree" >> "$GITHUB_OUTPUT"
+
+      - name: Publish validated-tree.txt
+        if: steps.decide.outputs.publish == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: validated-tree-${{ github.run_id }}-${{ github.run_attempt }}
+          path: Artifacts/validated-tree.txt
+          if-no-files-found: error
+          retention-days: 30
