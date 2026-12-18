@@ -3218,13 +3218,32 @@ final class AppStore {
             throw ChildProfileError.conflict
         }
         guard current.end == nil else { throw ChildProfileError.conflict }
+        if current.start == newStart, current.kind == expected.kind {
+            // A replayed or duplicate Save already reached this start; do not
+            // turn a successful idempotent write into a conflict warning.
+            return eventsByID[eventID] ?? current
+        }
         var comparable = expected
         // A displayed event can carry the creator recovered from CloudKit metadata.
         comparable.createdBy = current.createdBy
-        guard current == comparable else { throw ChildProfileError.conflict }
+        comparable.modifiedAt = current.modifiedAt
+        comparable.lastEditedBy = current.lastEditedBy
+        guard Self.sameActiveTimerContent(current, comparable) else { throw ChildProfileError.conflict }
         let adjusted = try current.adjustingActiveStart(to: newStart, now: now)
         try save(adjusted, replacing: comparable)
         return eventsByID[eventID] ?? adjusted
+    }
+
+    /// Metadata timestamps can be refreshed by a no-op backfill while the
+    /// editor is open; every content field still has to match the opened draft.
+    private static func sameActiveTimerContent(_ lhs: CareEvent, _ rhs: CareEvent) -> Bool {
+        var left = lhs
+        var right = rhs
+        left.modifiedAt = .distantPast
+        left.lastEditedBy = nil
+        right.modifiedAt = .distantPast
+        right.lastEditedBy = nil
+        return left == right
     }
 
     /// Previous sleeps of the same child that intersect the proposed start.

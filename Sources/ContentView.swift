@@ -1711,6 +1711,7 @@ private struct TimerCard: View {
                     systemImage: event.kind.symbol
                 )
                 .font(.headline)
+                .padding(.trailing, editStart != nil && !isPending ? 36 : 0)
                 if isPending {
                     Label("Ожидает синхронизации", systemImage: "icloud")
                         .font(AppDesign.Typography.note)
@@ -1721,10 +1722,9 @@ private struct TimerCard: View {
                     .monospacedDigit()
                     .accessibilityLabel("Прошло \(durationText(event.elapsed(now: context.date)))")
                 if let editStart, !isPending {
-                    ActiveTimerStartButton(
+                    ActiveTimerStartLine(
                         start: event.start,
                         now: context.date,
-                        identifier: "timer.start.\(event.id.uuidString)",
                         action: editStart
                     )
                 } else if !showsControls {
@@ -1753,6 +1753,16 @@ private struct TimerCard: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+            .overlay(alignment: .topTrailing) {
+                if let editStart, !isPending {
+                    ActiveTimerEditButton(
+                        start: event.start,
+                        now: context.date,
+                        identifier: "timer.start.\(event.id.uuidString)",
+                        action: editStart
+                    )
+                }
+            }
         }
     }
 

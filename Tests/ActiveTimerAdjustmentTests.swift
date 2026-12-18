@@ -59,6 +59,13 @@ final class ActiveTimerAdjustmentTests: XCTestCase {
         XCTAssertEqual(store.events.count, 1)
         XCTAssertEqual(try store.persistence.events(babyID: babyID).filter { $0.id == eventID }.count, 1)
         XCTAssertTrue(Calendar.current.isDate(back.start, inSameDayAs: midnight.addingTimeInterval(-60)))
+        let replayed = try store.adjustActiveStart(
+            eventID: eventID, babyID: babyID, to: back.start,
+            expected: original, now: now
+        )
+        XCTAssertEqual(replayed.start, back.start, "A repeated Save of the same start is idempotent")
+        XCTAssertEqual(store.events.count, 1)
+        XCTAssertEqual(try store.persistence.events(babyID: babyID).count, 1)
 
         let afterBack = try XCTUnwrap(store.selectedEvent(id: eventID))
         let forward = try store.adjustActiveStart(
