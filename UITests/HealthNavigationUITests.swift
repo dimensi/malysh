@@ -7,7 +7,7 @@ final class HealthNavigationUITests: XCTestCase {
     }
 
     // HE-N: placement changes only after settings dismiss; general settings keeps the current tab.
-    func testHealthTabPlacementAppliesAfterDismissal() {
+    func testHealthTabPlacementAppliesAfterDismissal() throws {
         let app = launch(["--health-navigation-fixture"])
         let tabs = app.tabBars.buttons
         XCTAssertEqual(tabs.count, 4)
@@ -66,6 +66,19 @@ final class HealthNavigationUITests: XCTestCase {
         XCTAssertEqual(tabs.count, 4)
         XCTAssertTrue(tabs["Малыш"].isSelected)
         XCTAssertTrue(home.waitUntilExists())
+
+        let visitURL = try XCTUnwrap(URL(
+            string: "malysh://health/visits/11111111-1111-4111-8111-111111111111"
+                + "?baby=22222222-2222-4222-8222-222222222222"
+        ))
+        XCUIDevice.shared.system.open(visitURL)
+        XCTAssertTrue(app.navigationBars["Визит"].waitUntilExists(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Контрольный визит"].waitUntilExists(timeout: 5))
+        XCTAssertTrue(app.descendants(matching: .any).matching(
+            identifier: "health.visit.detail.22222222-2222-4222-8222-222222222222."
+                + "11111111-1111-4111-8111-111111111111"
+        ).firstMatch.waitUntilExists(timeout: 5))
+        XCTAssertTrue(tabs["Малыш"].isSelected)
     }
 
     // PL: a locked cold visit link shows only the paywall, and dismissing it does not open the visit.
