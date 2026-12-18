@@ -21,9 +21,9 @@ func activeTimerStartText(for start: Date, now: Date, locale: Locale = .current,
     return "Начало \(date) в \(time)"
 }
 
-/// The start-time button shared by every active-timer card. It is only the
-/// entry point: the editor owns the draft, and the store revalidates on save.
-struct ActiveTimerStartButton: View {
+/// The corner pencil shared by every active-timer card. It stays a full
+/// minimum-touch target without reserving an extra row in the card.
+struct ActiveTimerEditButton: View {
     @Environment(\.locale) private var locale
     @Environment(\.calendar) private var calendar
     @Environment(\.timeZone) private var timeZone
@@ -36,21 +36,41 @@ struct ActiveTimerStartButton: View {
         let text = activeTimerStartText(for: start, now: now, locale: locale, calendar: calendar,
                                         timeZone: timeZone)
         Button(action: action) {
-            HStack(spacing: AppDesign.Spacing.related) {
-                Text(text)
-                Image(systemName: "pencil")
-                    .font(.caption.weight(.semibold))
-                    .accessibilityHidden(true)
-            }
-            .font(AppDesign.Typography.detail)
-            .foregroundStyle(AppDesign.Palette.primaryText)
-            .frame(minHeight: AppDesign.Metrics.minimumTouch, alignment: .leading)
-            .contentShape(Rectangle())
+            Image(systemName: "pencil")
+                .font(.subheadline.weight(.semibold))
+                .frame(width: AppDesign.Metrics.minimumTouch, height: AppDesign.Metrics.minimumTouch)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(Text(text))
+        .foregroundStyle(AppDesign.Palette.primaryText)
+        .accessibilityLabel("Изменить время начала")
+        .accessibilityValue(Text(text))
         .accessibilityHint("Открыть изменение времени начала")
         .accessibilityIdentifier(identifier)
+    }
+}
+
+/// The compact start line remains tappable without reserving the height of a
+/// full button; the corner pencil carries the accessible edit action.
+struct ActiveTimerStartLine: View {
+    @Environment(\.locale) private var locale
+    @Environment(\.calendar) private var calendar
+    @Environment(\.timeZone) private var timeZone
+    let start: Date
+    let now: Date
+    let action: () -> Void
+
+    var body: some View {
+        let text = activeTimerStartText(for: start, now: now, locale: locale, calendar: calendar,
+                                        timeZone: timeZone)
+        Button(action: action) {
+            Text(text)
+                .font(AppDesign.Typography.detail)
+                .foregroundStyle(AppDesign.Palette.primaryText)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityHidden(true)
     }
 }
 
@@ -86,6 +106,7 @@ struct ActiveTimerStartEditor: View {
     @State private var selectedStart: Date
     @State private var presentedAlert: PresentedAlert?
     @State private var confirmedOverlapIDs: Set<UUID> = []
+    @State private var isSaving = false
 
     init(store: AppStore, event: CareEvent) {
         self.store = store
@@ -206,11 +227,17 @@ struct ActiveTimerStartEditor: View {
                     selectedStart = selectedStart.addingTimeInterval(-Double(minutes * 60))
                 } label: {
                     Text("−\(minutes) мин")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(AppDesign.Palette.primaryText)
+                        .lineLimit(1)
                         .frame(maxWidth: .infinity, minHeight: AppDesign.Metrics.minimumTouch)
+                        .background(
+                            AppDesign.Palette.accent.opacity(0.14),
+                            in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        )
+                        .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.large)
-                .tint(AppDesign.Palette.primaryText)
+                .buttonStyle(CardPressStyle(pressedScale: 0.97))
                 .accessibilityLabel("Уменьшить время начала на \(minutes) минут")
                 .accessibilityIdentifier("timer.start.quick.\(minutes)")
             }
@@ -221,8 +248,8 @@ struct ActiveTimerStartEditor: View {
         if dynamicTypeSize.isAccessibilitySize {
             return [GridItem(.flexible(), spacing: AppDesign.Spacing.group)]
         }
-        return [GridItem(.flexible(), spacing: AppDesign.Spacing.group),
-                GridItem(.flexible(), spacing: AppDesign.Spacing.group)]
+        let count = dynamicTypeSize <= .large ? 4 : 2
+        return Array(repeating: GridItem(.flexible(), spacing: AppDesign.Spacing.group), count: count)
     }
 
     private func validation(now: Date) -> Preview {
@@ -284,6 +311,9 @@ struct ActiveTimerStartEditor: View {
     }
 
     private func commit(now: Date) {
+        guard !isSaving else { return }
+        isSaving = true
+        defer { isSaving = false }
         do {
             try store.adjustActiveStart(
                 eventID: original.id,
@@ -292,6 +322,7 @@ struct ActiveTimerStartEditor: View {
                 expected: original,
                 now: now
             )
+            presentedAlert = nil
             dismiss()
         } catch let error as ChildProfileError {
             if case .conflict = error {
