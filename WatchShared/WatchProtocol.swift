@@ -39,6 +39,8 @@ struct WatchOperation: Codable, Equatable, Sendable {
             event = try activeTimer(in: events, expected: expected)
             guard event.kind == .breast, event.side != side else { throw WatchRejection.timerChanged }
             event.switchSide(at: date)
+        case let .adjustStart(newStart, expected: expected):
+            event = try adjustedStart(in: events, newStart: newStart, expected: expected, now: now)
         case let .finish(expected: expected):
             event = try activeTimer(in: events, expected: expected)
             event.finish(at: date)
@@ -49,6 +51,17 @@ struct WatchOperation: Codable, Equatable, Sendable {
             throw WatchRejection.invalidOperation
         }
         return event
+    }
+
+    private func adjustedStart(in events: [CareEvent], newStart: Date, expected: WatchTimerVersion,
+                               now: Date) throws -> CareEvent
+    {
+        let event = try activeTimer(in: events, expected: expected)
+        do {
+            return try event.adjustingActiveStart(to: newStart, now: now)
+        } catch {
+            throw WatchRejection.invalidOperation
+        }
     }
 
     private func newEvent(_ kind: EventKind, in events: [CareEvent], side: BreastSide = .left) throws -> CareEvent {
@@ -94,12 +107,13 @@ enum WatchAction: Codable, Equatable, Sendable {
     case stoolDetails(StoolDetails, expectedType: DiaperType, start: Date)
     case startSleep
     case switchBreast(to: BreastSide, expected: WatchTimerVersion)
+    case adjustStart(Date, expected: WatchTimerVersion)
     case finish(expected: WatchTimerVersion)
 
     var createsEvent: Bool {
         switch self {
         case .startBreast, .startSleep, .bottle, .diaper: true
-        case .switchBreast, .finish, .stoolDetails: false
+        case .switchBreast, .adjustStart, .finish, .stoolDetails: false
         }
     }
 

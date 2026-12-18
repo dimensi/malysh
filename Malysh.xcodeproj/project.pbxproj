@@ -24,6 +24,7 @@
 		0BB408F1BF9B16E0F293D90F /* CloudFailure.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4FC9DCFAFEAB31295E2C73C9 /* CloudFailure.swift */; };
 		0D62D5E6EC817310D15F0109 /* SettingsComponents.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2C3F2F5DBB586FCDF3202981 /* SettingsComponents.swift */; };
 		0FE6FE4CF9713709385F99DF /* Malysh.xcdatamodeld in Sources */ = {isa = PBXBuildFile; fileRef = 226833D8083308456F270E4A /* Malysh.xcdatamodeld */; };
+		109C6CB6748729EDBCB57352 /* ActiveTimerStartEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 26A5413A5941ABDD92FF72BA /* ActiveTimerStartEditor.swift */; };
 		1293DF30C38C77610F6F7B37 /* DiaryExportTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 71A98F1EEFC13E48B797D317 /* DiaryExportTests.swift */; };
 		13D409EFAA45FFE7E3052A99 /* DiaryExportIntentTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 99FC3203D8FBA8F0D59DE565 /* DiaryExportIntentTests.swift */; };
 		144170A0CC0E053BF91F7A50 /* PartnerPushWorker.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1CAAC20A8AAE845D51A92BB /* PartnerPushWorker.swift */; };
@@ -254,6 +255,7 @@
 		EFD1383B5D7F307BB54F28E7 /* EventEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 176C0FBBFDC7B5DE4E465E08 /* EventEditor.swift */; };
 		F058520E59CF26DED7F38AB5 /* FeedingReminderActivityAttributes.swift in Sources */ = {isa = PBXBuildFile; fileRef = 01006C15AB5AE01F728C2871 /* FeedingReminderActivityAttributes.swift */; };
 		F5449D3DCC1DCDB643172A6D /* DiaryPDFReportView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 867EBCE6DC4D4AEC28081A7C /* DiaryPDFReportView.swift */; };
+		F595C17E22D6CDB959960085 /* ActiveTimerAdjustmentTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = EF4D08E640FFD694EB1F7119 /* ActiveTimerAdjustmentTests.swift */; };
 		F6BB80CE3D8F7CDA7689F09E /* PartnerPendingEvents.swift in Sources */ = {isa = PBXBuildFile; fileRef = E34C64D30AEB1AD6772B8BDA /* PartnerPendingEvents.swift */; };
 		F6FF5D6B3007599C4031AB3B /* HealthFacilityDirectory.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4A938A290A7E5A640A4072D9 /* HealthFacilityDirectory.swift */; };
 		F747F807CDB95402BF25D244 /* PartnerPendingEvents.swift in Sources */ = {isa = PBXBuildFile; fileRef = E34C64D30AEB1AD6772B8BDA /* PartnerPendingEvents.swift */; };
@@ -452,6 +454,7 @@
 		250C3BB5CA0C387CB6AB0124 /* CurrentCareWidget.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CurrentCareWidget.swift; sourceTree = "<group>"; };
 		25406D99F8FDAC6F00FBE27F /* HealthSyncView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HealthSyncView.swift; sourceTree = "<group>"; };
 		25F8DAFA491923A13031F3D6 /* WidgetCommandTiming.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WidgetCommandTiming.swift; sourceTree = "<group>"; };
+		26A5413A5941ABDD92FF72BA /* ActiveTimerStartEditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ActiveTimerStartEditor.swift; sourceTree = "<group>"; };
 		28A861DEC756D63564879152 /* DiaryExportUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiaryExportUITests.swift; sourceTree = "<group>"; };
 		297661D4734417E2674E3062 /* PartnerPushAcknowledgements.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PartnerPushAcknowledgements.swift; sourceTree = "<group>"; };
 		298DBC1D5993065C443496CB /* PersistenceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PersistenceTests.swift; sourceTree = "<group>"; };
@@ -646,6 +649,7 @@
 		ED9BC8E7CADB1EA24D2A09F8 /* Persistence.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Persistence.swift; sourceTree = "<group>"; };
 		EDAFDE9084523C9BD97E636C /* TuistAssets+MalyshWatchWidgets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "TuistAssets+MalyshWatchWidgets.swift"; sourceTree = "<group>"; };
 		EED3BCB25AD453FD0D8FE150 /* CareActivityActionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CareActivityActionTests.swift; sourceTree = "<group>"; };
+		EF4D08E640FFD694EB1F7119 /* ActiveTimerAdjustmentTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ActiveTimerAdjustmentTests.swift; sourceTree = "<group>"; };
 		F19FAA65C4E3391782CA0E63 /* DiaryPeriodExportView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiaryPeriodExportView.swift; sourceTree = "<group>"; };
 		F2DF5298ECF0847F9B37776E /* HealthHomeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HealthHomeView.swift; sourceTree = "<group>"; };
 		F3A6F0DC05D193F04F0B12B0 /* WidgetScene.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WidgetScene.swift; sourceTree = "<group>"; };
@@ -845,6 +849,7 @@
 		6C3F1F6E9097AC9FD2A31899 /* Tests */ = {
 			isa = PBXGroup;
 			children = (
+				EF4D08E640FFD694EB1F7119 /* ActiveTimerAdjustmentTests.swift */,
 				8D46FD3336C8C3F07053EB45 /* AppReviewTests.swift */,
 				C111135A85BE95B43D4B2D1E /* AppStoreTests.swift */,
 				EED3BCB25AD453FD0D8FE150 /* CareActivityActionTests.swift */,
@@ -985,6 +990,7 @@
 				323603A020E8E9E7AE1FBF10 /* PartnerPush */,
 				15B65A47549EC8E094E7745B /* Watch */,
 				20DA4B93465DA28E12101281 /* Widgets */,
+				26A5413A5941ABDD92FF72BA /* ActiveTimerStartEditor.swift */,
 				4660D8C76ABA469AA0D7B007 /* AdaptiveHistoryView.swift */,
 				69DAB58ABC3278F1EF66EC0C /* AdaptiveStatisticsView.swift */,
 				8D7E65D32F2B4DE72FAC657C /* AppConfiguration.swift */,
@@ -1429,6 +1435,7 @@
 			files = (
 				FA549E306B4C98F66025D754 /* TuistAssets+Malysh.swift in Sources */,
 				9761D7F5D866652F67387C29 /* TuistBundle+Malysh.swift in Sources */,
+				109C6CB6748729EDBCB57352 /* ActiveTimerStartEditor.swift in Sources */,
 				F7AEA27B40AFD04E7BC3611F /* AdaptiveHistoryView.swift in Sources */,
 				EACCE31FCE60F6DD5DF144D4 /* AdaptiveStatisticsView.swift in Sources */,
 				D10098762EE74B2618D1F329 /* AppConfiguration.swift in Sources */,
@@ -1591,6 +1598,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				1FBA38AA254553EB497FEDEE /* TuistBundle+MalyshTests.swift in Sources */,
+				F595C17E22D6CDB959960085 /* ActiveTimerAdjustmentTests.swift in Sources */,
 				D601009C355D40B4F4EF55C3 /* AppReviewTests.swift in Sources */,
 				954894A9AEA2163B02AD6E15 /* AppStoreTests.swift in Sources */,
 				4735B552A0DE1D49C02A75F6 /* CareActivityActionTests.swift in Sources */,

@@ -24,6 +24,7 @@ private struct WatchDiaryView: View {
     private enum Page: Hashable {
         case bottle(diaryID: UUID, type: BottleType)
         case timer(diaryID: UUID, eventID: UUID)
+        case timerStart(diaryID: UUID, eventID: UUID)
         case today(UUID)
         case stoolDetails(WatchStoolTarget)
     }
@@ -515,10 +516,23 @@ private struct WatchDiaryView: View {
                })
             {
                 WatchTimerView(store: store, event: event, canWrite: diary.canWrite,
-                               pendingSync: diary.isPendingPartnerEvent(event.id))
-                {
+                               pendingSync: diary.isPendingPartnerEvent(event.id),
+                               onAdjustStart: {
+                                   path.append(.timerStart(diaryID: diaryID, eventID: eventID))
+                               }) {
                     path = []
                 }
+            } else {
+                unavailable("Таймер больше не активен")
+            }
+        case let .timerStart(diaryID, eventID):
+            if let diary = store.selectedDiary, diary.id == diaryID,
+               let event = diary.events.first(where: {
+                   $0.id == eventID && $0.end == nil && ($0.kind == .breast || $0.kind == .sleep)
+               })
+            {
+                WatchTimerStartView(store: store, event: event, diaryID: diaryID, canWrite: diary.canWrite,
+                                    pendingSync: diary.isPendingPartnerEvent(event.id))
             } else {
                 unavailable("Таймер больше не активен")
             }
@@ -1155,6 +1169,7 @@ private struct WatchTimerView: View {
     /// A partner timer that waits for its CloudKit import: the phone cannot
     /// finish or switch it yet, so the Watch keeps it read-only.
     let pendingSync: Bool
+    let onAdjustStart: () -> Void
     let onFinish: () -> Void
 
     var body: some View {
@@ -1220,6 +1235,16 @@ private struct WatchTimerView: View {
                 }
 
                 Button {
+                    onAdjustStart()
+                } label: {
+                    Label("Изменить начало", systemImage: "pencil")
+                        .frame(maxWidth: .infinity, minHeight: AppDesign.Metrics.minimumTouch)
+                }
+                .buttonStyle(.bordered)
+                .disabled(!canWrite || isLuminanceReduced || pendingSync)
+                .accessibilityIdentifier("watch.timer.start.edit")
+
+                Button {
                     if store.record(.finish(expected: WatchTimerVersion(event)), eventID: event.id) {
                         onFinish()
                     }
@@ -1240,6 +1265,239 @@ private struct WatchTimerView: View {
         }
         .navigationTitle(event.kind == .sleep ? "Сон" : "Кормление")
     }
+}
+
+private struct WatchStartPreview {
+    let candidate: CareEvent?
+    let error: String?
+    let overlaps: [CareEvent]
+}
+
+private struct WatchTimerStartView: View {
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.isLuminanceReduced) private var isLuminanceReduced
+    let store: WatchStore
+    let diaryID: UUID
+    let canWrite: Bool
+    let pendingSync: Bool
+    @State private var original: CareEvent
+    @State private var start: Date
+    @State private var showsOverlap = false
+    @State private var overlapMessage = ""
+    @State private var saveError: String?
+
+    init(store: WatchStore, event: CareEvent, diaryID: UUID, canWrite: Bool, pendingSync: Bool) {
+        self.store = store
+        self.diaryID = diaryID
+        self.canWrite = canWrite
+        self.pendingSync = pendingSync
+        _original = State(initialValue: event)
+        _start = State(initialValue: event.start)
+    }
+
+    var body: some View {
+        TimelineView(.everyMinute) { context in
+            let now = context.date
+            let result = preview(now: now)
+            ScrollView {
+                VStack(alignment: .leading, spacing: AppDesign.Spacing.group) {
+                    quickAdjustments
+
+                    VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
+                        Text("Новое начало")
+                            .font(AppDesign.Typography.note)
+                            .foregroundStyle(.secondary)
+                        Text(watchStartText(start, now: now))
+                            .font(AppDesign.Typography.itemTitle)
+                            .monospacedDigit()
+                            .accessibilityIdentifier("watch.timer.start.new")
+                        Text("Поворачивайте Digital Crown · шаг 1 мин")
+                            .font(AppDesign.Typography.note)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        if let candidate = result.candidate {
+                            Text("Продолжительность — \(watchMinutes(candidate.elapsed(now: now)))")
+                                .font(AppDesign.Typography.detail)
+                                .monospacedDigit()
+                                .accessibilityIdentifier("watch.timer.start.preview")
+                            if candidate.kind == .breast {
+                                let sides = candidate.breastDurations(now: now)
+                                Text("Л — \(watchMinutes(sides.left)) · П — \(watchMinutes(sides.right))")
+                                    .font(AppDesign.Typography.note)
+                                    .foregroundStyle(.secondary)
+                                    .accessibilityIdentifier("watch.timer.start.preview.sides")
+                            }
+                        } else if let error = result.error {
+                            Text(error)
+                                .font(AppDesign.Typography.note)
+                                .foregroundStyle(AppDesign.Palette.error)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .accessibilityIdentifier("watch.timer.start.validation")
+                        }
+                        if !result.overlaps.isEmpty {
+                            Label("Пересекается с другим сном", systemImage: "exclamationmark.triangle")
+                                .font(AppDesign.Typography.note)
+                                .foregroundStyle(.secondary)
+                                .accessibilityIdentifier("watch.timer.start.overlap")
+                        }
+                    }
+                    .padding(AppDesign.Spacing.group)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .watchCard(.white.opacity(0.10))
+                    .focusable()
+                    .digitalCrownRotation(crownMinutes, from: crownRange.lowerBound,
+                                          through: crownRange.upperBound, by: 1, sensitivity: .medium,
+                                          isContinuous: false, isHapticFeedbackEnabled: true)
+                    .accessibilityHint("Поворачивайте Digital Crown для изменения времени начала")
+
+                    Button {
+                        requestSave(now: now, result: result)
+                    } label: {
+                        Text("Сохранить")
+                            .frame(maxWidth: .infinity, minHeight: AppDesign.Metrics.minimumTouch)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(AppDesign.Palette.accent)
+                    .foregroundStyle(AppDesign.Palette.onAccent)
+                    .disabled(!canWrite || pendingSync || isLuminanceReduced)
+                    .accessibilityIdentifier("watch.timer.start.save")
+
+                    Button {
+                        dismiss()
+                    } label: {
+                        Text("Отмена")
+                            .frame(maxWidth: .infinity, minHeight: AppDesign.Metrics.minimumTouch)
+                    }
+                    .buttonStyle(.bordered)
+                    .accessibilityIdentifier("watch.timer.start.cancel")
+
+                    WatchSyncStatus(store: store)
+                }
+                .padding(.horizontal, AppDesign.Spacing.group)
+            }
+        }
+        .navigationTitle("Изменить время начала")
+        .alert("Пересечение сна", isPresented: $showsOverlap) {
+            Button("Сохранить") { commit(now: Date()) }
+            Button("Изменить время", role: .cancel) {}
+        } message: {
+            Text(
+                "\(overlapMessage)\nСон в статистике учитывается без двойного счёта. Можно сохранить новое время начала."
+            )
+        }
+        .alert(
+            "Не удалось сохранить",
+            isPresented: Binding(
+                get: { saveError != nil },
+                set: {
+                    if !$0 {
+                        saveError = nil
+                    }
+                }
+            )
+        ) {
+            Button("Понятно", role: .cancel) { saveError = nil }
+        } message: {
+            Text(saveError ?? "")
+        }
+    }
+
+    private var quickAdjustments: some View {
+        LazyVGrid(
+            columns: [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)],
+            spacing: 6
+        ) {
+            ForEach([5, 10, 15, 30], id: \.self) { minutes in
+                Button {
+                    start = start.addingTimeInterval(-Double(minutes * 60))
+                } label: {
+                    Text("−\(minutes) мин")
+                        .frame(maxWidth: .infinity, minHeight: AppDesign.Metrics.minimumTouch)
+                }
+                .buttonStyle(.bordered)
+                .disabled(isLuminanceReduced || !canWrite || pendingSync)
+                .accessibilityLabel("Уменьшить время начала на \(minutes) минут")
+                .accessibilityIdentifier("watch.timer.start.quick.\(minutes)")
+            }
+        }
+    }
+
+    private var crownMinutes: Binding<Double> {
+        Binding(
+            get: { start.timeIntervalSince(original.start) / 60 },
+            set: { minutes in
+                start = original.start.addingTimeInterval(minutes * 60)
+            }
+        )
+    }
+
+    private var crownRange: ClosedRange<Double> {
+        let lower = Date.distantPast.timeIntervalSince(original.start) / 60
+        let upper = Date.distantFuture.timeIntervalSince(original.start) / 60
+        return lower ... upper
+    }
+
+    private func preview(now: Date) -> WatchStartPreview {
+        do {
+            let candidate = try original.adjustingActiveStart(to: start, now: now)
+            let overlaps = original.kind == .sleep
+                ? overlappingSleeps(now: now) : []
+            return WatchStartPreview(candidate: candidate, error: nil, overlaps: overlaps)
+        } catch {
+            return WatchStartPreview(candidate: nil, error: error.localizedDescription, overlaps: [])
+        }
+    }
+
+    private func overlappingSleeps(now: Date) -> [CareEvent] {
+        guard let diary = store.selectedDiary, diary.id == diaryID, diary.canWrite else { return [] }
+        var events = diary.events
+        if let window = diary.statisticsWindow {
+            let present = Set(events.map(\.id))
+            events += window.entries.filter { !present.contains($0.id) }
+                .map { $0.event(babyID: diary.id) }
+        }
+        return original.overlappingSleeps(startingAt: start, among: events, now: now)
+    }
+
+    private func requestSave(now: Date, result: WatchStartPreview) {
+        guard result.error == nil else {
+            saveError = result.error
+            return
+        }
+        guard result.overlaps.isEmpty else {
+            overlapMessage = "Новое начало пересекается с другим сном этого ребёнка."
+            showsOverlap = true
+            return
+        }
+        commit(now: now)
+    }
+
+    private func commit(now _: Date) {
+        guard original.kind == .sleep || original.kind == .breast else { return }
+        let saved = store.record(
+            .adjustStart(start, expected: WatchTimerVersion(original)),
+            eventID: original.id
+        )
+        if saved {
+            dismiss()
+        } else {
+            saveError = store.statusMessage ?? "Не удалось сохранить запись с такими данными."
+        }
+    }
+}
+
+private func watchStartText(_ date: Date, now: Date) -> String {
+    let time = date.formatted(date: .omitted, time: .shortened)
+    let calendar = Calendar.current
+    if calendar.isDate(date, inSameDayAs: now) {
+        return time
+    }
+    if let yesterday = calendar.date(byAdding: .day, value: -1, to: now),
+       calendar.isDate(date, inSameDayAs: yesterday)
+    {
+        return "вчера, \(time)"
+    }
+    return date.formatted(.dateTime.day().month(.abbreviated).hour().minute())
 }
 
 private struct WatchElapsedText: View {

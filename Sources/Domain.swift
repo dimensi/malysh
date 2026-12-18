@@ -328,6 +328,29 @@ public enum EventValidationError: Error, LocalizedError, Sendable {
     }
 }
 
+public enum ActiveTimerStartAdjustmentError: Error, LocalizedError, Equatable, Sendable {
+    case notActiveTimer
+    case futureStart
+    case afterFirstSideSwitch(Date)
+    case unknownBreastHistory
+    case invalidDuration
+
+    public var errorDescription: String? {
+        switch self {
+        case .notActiveTimer:
+            "Время начала можно изменить только у активного таймера сна или кормления."
+        case .futureStart:
+            "Начало не может быть в будущем."
+        case let .afterFirstSideSwitch(date):
+            "Начало не может быть позже первого переключения груди — \(date.formatted(date: .omitted, time: .shortened))."
+        case .unknownBreastHistory:
+            "Не удалось определить историю переключения груди. Завершите таймер и исправьте запись в истории."
+        case .invalidDuration:
+            "Нельзя изменить начало: продолжительность не может быть отрицательной."
+        }
+    }
+}
+
 public struct EventAuthor: Codable, Sendable, Equatable {
     public var id: String
     public var nameSnapshot: String?
@@ -365,6 +388,11 @@ public struct CareEvent: Identifiable, Codable, Sendable, Equatable {
     public var sideStartedAt: Date?
     public var leftSeconds: TimeInterval
     public var rightSeconds: TimeInterval
+    /// Absolute switch timestamps for a running breast feed. The accumulated
+    /// per-side seconds stay the projection used by every consumer; this
+    /// optional history lets an active start correction extend or shorten the
+    /// first interval without moving later switches. Absent in legacy payloads.
+    public var breastSwitchTimes: [Date]?
     public var volumeML: Int
     public var bottleType: BottleType
     public var diaperType: DiaperType {
@@ -388,7 +416,8 @@ public struct CareEvent: Identifiable, Codable, Sendable, Equatable {
 
     private enum CodingKeys: String, CodingKey {
         case id, babyID, start, end, createdAt, modifiedAt, createdBy, lastEditedBy, endedBy
-        case kind, side, sideStartedAt, leftSeconds, rightSeconds, volumeML, bottleType, diaperType, note, stoolDetails
+        case kind, side, sideStartedAt, leftSeconds, rightSeconds, breastSwitchTimes
+        case volumeML, bottleType, diaperType, note, stoolDetails
         case excludedFromRemindersMarker = "excludedFromReminders"
     }
 
@@ -404,6 +433,7 @@ public struct CareEvent: Identifiable, Codable, Sendable, Equatable {
                 end: Date? = nil, createdAt: Date? = nil, modifiedAt: Date? = nil,
                 side: BreastSide = .left, sideStartedAt: Date? = nil,
                 leftSeconds: TimeInterval = 0, rightSeconds: TimeInterval = 0,
+                breastSwitchTimes: [Date]? = nil,
                 volumeML: Int = 60, bottleType: BottleType = .formula,
                 diaperType: DiaperType = .wet, stoolDetails: StoolDetails? = nil, note: String = "",
                 createdBy: EventAuthor? = nil, lastEditedBy: EventAuthor? = nil, endedBy: EventAuthor? = nil,
@@ -423,6 +453,7 @@ public struct CareEvent: Identifiable, Codable, Sendable, Equatable {
         self.sideStartedAt = sideStartedAt ?? (kind == .breast && end == nil ? start : nil)
         self.leftSeconds = leftSeconds
         self.rightSeconds = rightSeconds
+        self.breastSwitchTimes = breastSwitchTimes
         self.volumeML = volumeML
         self.bottleType = bottleType
         self.diaperType = diaperType
@@ -447,6 +478,7 @@ public struct CareEvent: Identifiable, Codable, Sendable, Equatable {
         sideStartedAt = try values.decodeIfPresent(Date.self, forKey: .sideStartedAt)
         leftSeconds = try values.decode(TimeInterval.self, forKey: .leftSeconds)
         rightSeconds = try values.decode(TimeInterval.self, forKey: .rightSeconds)
+        breastSwitchTimes = try values.decodeIfPresent([Date].self, forKey: .breastSwitchTimes)
         volumeML = try values.decode(Int.self, forKey: .volumeML)
         bottleType = try values.decode(BottleType.self, forKey: .bottleType)
         diaperType = try values.decode(DiaperType.self, forKey: .diaperType)
@@ -510,11 +542,15 @@ public struct CareEvent: Identifiable, Codable, Sendable, Equatable {
 
     public mutating func switchSide(at date: Date = Date()) {
         guard kind == .breast, end == nil, date >= (sideStartedAt ?? start) else { return }
+        if breastSwitchTimes == nil, let history = breastSwitchHistoryForStartAdjustment() {
+            breastSwitchTimes = history
+        }
         let durations = breastDurations(now: date)
         leftSeconds = durations.left
         rightSeconds = durations.right
         side = side == .left ? .right : .left
         sideStartedAt = date
+        breastSwitchTimes?.append(date)
         modifiedAt = date
     }
 
@@ -525,6 +561,7 @@ public struct CareEvent: Identifiable, Codable, Sendable, Equatable {
             leftSeconds = durations.left
             rightSeconds = durations.right
             sideStartedAt = nil
+            breastSwitchTimes = nil
         }
         end = date
         modifiedAt = date
@@ -541,7 +578,98 @@ public struct CareEvent: Identifiable, Codable, Sendable, Equatable {
         if timingChanged {
             end = start.addingTimeInterval(left + right)
             sideStartedAt = nil
+            breastSwitchTimes = nil
         }
+    }
+
+    /// Changes the start of a running sleep or breast feed and returns the
+    /// updated value without touching its identity or unrelated metadata.
+    /// Sleeps use the absolute start directly. For a breast feed the first
+    /// interval absorbs the shift; every recorded switch stays at its absolute
+    /// time and the current side keeps running. Accumulated per-side seconds
+    /// are adjusted instead of being redistributed proportionally.
+    public func adjustingActiveStart(to newStart: Date, now: Date = Date()) throws -> CareEvent {
+        guard end == nil, kind == .sleep || kind == .breast else {
+            throw ActiveTimerStartAdjustmentError.notActiveTimer
+        }
+        guard newStart.timeIntervalSinceReferenceDate.isFinite, newStart <= now else {
+            throw ActiveTimerStartAdjustmentError.futureStart
+        }
+
+        var adjusted = self
+        switch kind {
+        case .sleep:
+            adjusted.start = newStart
+        case .breast:
+            guard let history = breastSwitchHistoryForStartAdjustment() else {
+                throw ActiveTimerStartAdjustmentError.unknownBreastHistory
+            }
+            if let firstSwitch = history.first, newStart > firstSwitch {
+                throw ActiveTimerStartAdjustmentError.afterFirstSideSwitch(firstSwitch)
+            }
+            if history.isEmpty {
+                // No switch: the active interval starts where the timer starts.
+                adjusted.sideStartedAt = newStart
+            } else {
+                let firstSide: BreastSide = history.count.isMultiple(of: 2) ? side : opposite(side)
+                // Moving the start earlier lengthens the first interval by the
+                // same amount; moving it later shortens that interval.
+                let delta = start.timeIntervalSince(newStart)
+                if firstSide == .left {
+                    adjusted.leftSeconds += delta
+                } else {
+                    adjusted.rightSeconds += delta
+                }
+                guard adjusted.leftSeconds.isFinite, adjusted.rightSeconds.isFinite,
+                      adjusted.leftSeconds >= -0.001, adjusted.rightSeconds >= -0.001
+                else {
+                    throw ActiveTimerStartAdjustmentError.invalidDuration
+                }
+                adjusted.leftSeconds = max(0, adjusted.leftSeconds)
+                adjusted.rightSeconds = max(0, adjusted.rightSeconds)
+                adjusted.breastSwitchTimes = history
+            }
+            adjusted.start = newStart
+        default:
+            throw ActiveTimerStartAdjustmentError.notActiveTimer
+        }
+        adjusted.modifiedAt = now
+        return adjusted
+    }
+
+    /// Completed and running sleeps of the same child that would intersect
+    /// the active sleep after moving its start. Sleep overlap is allowed by
+    /// the domain and is only a confirmation warning in the editor.
+    public func overlappingSleeps(startingAt newStart: Date, among events: [CareEvent],
+                                  now: Date = Date()) -> [CareEvent]
+    {
+        guard kind == .sleep, newStart < now else { return [] }
+        return events.filter { candidate in
+            candidate.id != id && candidate.babyID == babyID && candidate.kind == .sleep
+                && candidate.start < now && (candidate.end ?? now) > newStart
+        }.sorted { $0.start == $1.start ? $0.id.uuidString < $1.id.uuidString : $0.start < $1.start }
+    }
+
+    /// Returns recorded switch times, reconstructs the unambiguous one-switch
+    /// legacy case, and returns nil when a legacy multi-switch history cannot
+    /// be proven without inventing timestamps.
+    private func breastSwitchHistoryForStartAdjustment() -> [Date]? {
+        if let breastSwitchTimes {
+            return breastSwitchTimes
+        }
+        guard let sideStartedAt, sideStartedAt > start else { return [] }
+        let beforeCurrent = sideStartedAt.timeIntervalSince(start)
+        let previousSide = opposite(side)
+        let previousAccumulated = previousSide == .left ? leftSeconds : rightSeconds
+        let currentAccumulated = side == .left ? leftSeconds : rightSeconds
+        guard abs(previousAccumulated - beforeCurrent) <= 0.001,
+              abs(currentAccumulated) <= 0.001
+        else { return nil }
+        return [sideStartedAt]
+    }
+
+    private func opposite(_ side: BreastSide) -> BreastSide {
+        side == .left ? .right : .left
     }
 
     public func validate(now: Date = Date()) throws {

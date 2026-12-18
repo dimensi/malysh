@@ -3198,6 +3198,43 @@ final class AppStore {
         try save(event)
     }
 
+    /// Recomputes the corrected start against the latest persisted timer and
+    /// commits it through the normal save path. The editor's snapshot must
+    /// still match: a partner finish, deletion or edit rejects the stale draft
+    /// instead of recreating or overwriting it.
+    @discardableResult
+    func adjustActiveStart(eventID: UUID, babyID: UUID, to newStart: Date, expected: CareEvent,
+                           now: Date = Date()) throws -> CareEvent
+    {
+        widgetSnapshotBatchDepth += 1
+        defer { finishWidgetSnapshotBatch() }
+        let current: CareEvent
+        do {
+            current = try latestActivityEvent(eventID: eventID, babyID: babyID)
+        } catch let error as ActivityActionFailure {
+            if case .wrongKind = error {
+                throw error
+            }
+            throw ChildProfileError.conflict
+        }
+        guard current.end == nil else { throw ChildProfileError.conflict }
+        var comparable = expected
+        // A displayed event can carry the creator recovered from CloudKit metadata.
+        comparable.createdBy = current.createdBy
+        guard current == comparable else { throw ChildProfileError.conflict }
+        let adjusted = try current.adjustingActiveStart(to: newStart, now: now)
+        try save(adjusted, replacing: comparable)
+        return eventsByID[eventID] ?? adjusted
+    }
+
+    /// Previous sleeps of the same child that intersect the proposed start.
+    /// The caller shows a confirmation; the domain permits sleep overlap.
+    func overlappingSleeps(forEventID eventID: UUID, newStart: Date, now: Date = Date()) -> [CareEvent] {
+        guard let event = eventsByID[eventID] ?? selectedEvent(id: eventID) else { return [] }
+        return event.overlappingSleeps(startingAt: newStart, among: projectedEvents(babyID: event.babyID),
+                                       now: now)
+    }
+
     func checkAccount() async {
         #if DEBUG
             if ProcessInfo.processInfo.arguments.contains("--cached-family-fixture"), familyRosterCache != nil {
