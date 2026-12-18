@@ -95,8 +95,10 @@ struct ActiveTimerStartEditor: View {
 
     var body: some View {
         NavigationStack {
-            TimelineView(.everyMinute) { context in
-                let now = context.date
+            TimelineView(.everyMinute) { _ in
+                // TimelineView fires on minute boundaries; the real current
+                // date keeps a just-started timer from looking like the future.
+                let now = Date()
                 let result = validation(now: now)
                 Form {
                     Section("Быстрые корректировки") {
@@ -150,11 +152,13 @@ struct ActiveTimerStartEditor: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Отмена") { dismiss() }
+                    Button("Отмена", systemImage: "xmark") { dismiss() }
+                        .labelStyle(.iconOnly)
                         .accessibilityIdentifier("timer.start.cancel")
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Сохранить") { requestSave() }
+                    Button("Сохранить", systemImage: "checkmark") { requestSave() }
+                        .labelStyle(.iconOnly)
                         .fontWeight(.semibold)
                         .accessibilityIdentifier("timer.start.save")
                 }
@@ -217,7 +221,8 @@ struct ActiveTimerStartEditor: View {
         if dynamicTypeSize.isAccessibilitySize {
             return [GridItem(.flexible(), spacing: AppDesign.Spacing.group)]
         }
-        return [GridItem(.adaptive(minimum: 68), spacing: AppDesign.Spacing.group)]
+        return [GridItem(.flexible(), spacing: AppDesign.Spacing.group),
+                GridItem(.flexible(), spacing: AppDesign.Spacing.group)]
     }
 
     private func validation(now: Date) -> Preview {
