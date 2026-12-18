@@ -178,9 +178,8 @@ final class ActiveTimerAdjustmentTests: XCTestCase {
         XCTAssertEqual(try store.persistence.events(babyID: babyID).count, 1)
     }
 
-    // AT/H: a partner change, finish, deletion or write failure cannot leave a stale
-    // draft applied or a partially updated projection behind.
-    func testActiveStartAdjustmentRejectsStaleDraftAndFailedSave() async throws {
+    // AT/H: a partner change rejects the opened draft and keeps the remote value.
+    func testActiveStartAdjustmentRejectsPartnerChange() async throws {
         let directory = try temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         let now = Date(timeIntervalSince1970: 1_700_000_000)
@@ -208,7 +207,22 @@ final class ActiveTimerAdjustmentTests: XCTestCase {
         let changed = try XCTUnwrap(store.persistence.event(id: eventID, babyID: babyID))
         XCTAssertEqual(changed.start, original.start)
         XCTAssertEqual(changed.note, "Другой родитель")
+        closeStores(store.persistence)
+    }
 
+    // AT/H: a timer finished by another device while the editor is open is not
+    // rewritten and keeps its committed end.
+    func testActiveStartAdjustmentRejectsFinishedTimer() async throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let store = AppStore(persistence: Persistence(directory: directory))
+        await store.load(checkCloudAccount: false)
+        try store.createFirstDiary(name: "Малыш", birthDate: nil)
+        let babyID = try XCTUnwrap(store.selectedID)
+        let eventID = UUID()
+        try store.save(CareEvent(id: eventID, babyID: babyID, kind: .sleep,
+                                 start: now.addingTimeInterval(-1200)))
         let fresh = try XCTUnwrap(store.selectedEvent(id: eventID))
         try store.finish(eventID: eventID, babyID: babyID, at: now)
         XCTAssertThrowsError(try store.adjustActiveStart(
@@ -220,7 +234,19 @@ final class ActiveTimerAdjustmentTests: XCTestCase {
             }
         }
         XCTAssertNotNil(try store.persistence.event(id: eventID, babyID: babyID)?.end)
+        closeStores(store.persistence)
+    }
 
+    // AT/H: a timer deleted by another device while the editor is open is not
+    // recreated by a stale save.
+    func testActiveStartAdjustmentRejectsDeletedTimer() async throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let store = AppStore(persistence: Persistence(directory: directory))
+        await store.load(checkCloudAccount: false)
+        try store.createFirstDiary(name: "Малыш", birthDate: nil)
+        let babyID = try XCTUnwrap(store.selectedID)
         let deletedID = UUID()
         try store.save(CareEvent(id: deletedID, babyID: babyID, kind: .sleep,
                                  start: now.addingTimeInterval(-600)))
@@ -235,7 +261,19 @@ final class ActiveTimerAdjustmentTests: XCTestCase {
             }
         }
         XCTAssertNil(try store.persistence.event(id: deletedID, babyID: babyID))
+        closeStores(store.persistence)
+    }
 
+    // AT/H: a failing store write rolls back completely and the same draft can
+    // be saved once the store is writable again.
+    func testActiveStartAdjustmentRollsBackFailedSaveAndRetries() async throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let store = AppStore(persistence: Persistence(directory: directory))
+        await store.load(checkCloudAccount: false)
+        try store.createFirstDiary(name: "Малыш", birthDate: nil)
+        let babyID = try XCTUnwrap(store.selectedID)
         let failureID = UUID()
         try store.save(CareEvent(id: failureID, babyID: babyID, kind: .sleep,
                                  start: now.addingTimeInterval(-600)))

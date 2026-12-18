@@ -1061,6 +1061,10 @@ final class WatchSyncTests: XCTestCase {
         XCTAssertEqual(saved.id, startOperation.eventID)
         XCTAssertEqual(try store.persistence.events(babyID: baby.id).count, 1)
         XCTAssertEqual(receipt.snapshot.diaries.first?.active(.breast)?.start, newStart)
+        let replay = try sync.receive(adjustOperation)
+        XCTAssertNil(replay.rejection)
+        XCTAssertEqual(try store.persistence.event(id: switched.id, babyID: baby.id), saved)
+        XCTAssertEqual(try store.persistence.events(babyID: baby.id).count, 1)
 
         let stale = WatchOperation(
             babyID: baby.id, eventID: switched.id, date: now,
