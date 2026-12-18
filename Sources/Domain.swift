@@ -561,7 +561,6 @@ public struct CareEvent: Identifiable, Codable, Sendable, Equatable {
             leftSeconds = durations.left
             rightSeconds = durations.right
             sideStartedAt = nil
-            breastSwitchTimes = nil
         }
         end = date
         modifiedAt = date
@@ -687,6 +686,21 @@ public struct CareEvent: Identifiable, Codable, Sendable, Equatable {
         }
         if let sideStartedAt, sideStartedAt < start || sideStartedAt > (end ?? now) {
             throw EventValidationError.invalidSideStart
+        }
+        if let breastSwitchTimes {
+            guard kind == .breast else { throw EventValidationError.invalidSideStart }
+            var previous = start
+            for switchTime in breastSwitchTimes {
+                guard switchTime >= previous, switchTime <= (end ?? now) else {
+                    throw EventValidationError.invalidSideStart
+                }
+                previous = switchTime
+            }
+            if end == nil, let sideStartedAt, let lastSwitch = breastSwitchTimes.last,
+               abs(lastSwitch.timeIntervalSince(sideStartedAt)) > 0.001
+            {
+                throw EventValidationError.invalidSideStart
+            }
         }
     }
 }

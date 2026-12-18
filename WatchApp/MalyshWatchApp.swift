@@ -992,11 +992,14 @@ private func feedingTimeRemaining(to next: Date, at date: Date) -> String? {
     return watchMinutes(ceil(remaining / 60) * 60, compact: true)
 }
 
-private func watchEventTime(_ date: Date) -> String {
-    if Calendar.current.isDateInToday(date) {
+private func watchEventTime(_ date: Date, now: Date = Date()) -> String {
+    let calendar = Calendar.current
+    if calendar.isDate(date, inSameDayAs: now) {
         return date.formatted(date: .omitted, time: .shortened)
     }
-    if Calendar.current.isDateInYesterday(date) {
+    if let yesterday = calendar.date(byAdding: .day, value: -1, to: now),
+       calendar.isDate(date, inSameDayAs: yesterday)
+    {
         return "вчера, \(date.formatted(date: .omitted, time: .shortened))"
     }
     return date.formatted(.dateTime.day().month(.abbreviated).hour().minute())
@@ -1276,6 +1279,7 @@ private struct WatchStartPreview {
 private struct WatchTimerStartView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.isLuminanceReduced) private var isLuminanceReduced
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let store: WatchStore
     let diaryID: UUID
     let canWrite: Bool
@@ -1285,6 +1289,7 @@ private struct WatchTimerStartView: View {
     @State private var showsOverlap = false
     @State private var overlapMessage = ""
     @State private var saveError: String?
+    @State private var confirmedOverlapIDs: Set<UUID> = []
 
     init(store: WatchStore, event: CareEvent, diaryID: UUID, canWrite: Bool, pendingSync: Bool) {
         self.store = store
@@ -1307,7 +1312,7 @@ private struct WatchTimerStartView: View {
                         Text("Новое начало")
                             .font(AppDesign.Typography.note)
                             .foregroundStyle(.secondary)
-                        Text(watchStartText(start, now: now))
+                        Text(watchEventTime(start, now: now))
                             .font(AppDesign.Typography.itemTitle)
                             .monospacedDigit()
                             .accessibilityIdentifier("watch.timer.start.new")
@@ -1351,7 +1356,7 @@ private struct WatchTimerStartView: View {
                     .accessibilityHint("Поворачивайте Digital Crown для изменения времени начала")
 
                     Button {
-                        requestSave(now: now, result: result)
+                        requestSave()
                     } label: {
                         Text("Сохранить")
                             .frame(maxWidth: .infinity, minHeight: AppDesign.Metrics.minimumTouch)
@@ -1378,7 +1383,7 @@ private struct WatchTimerStartView: View {
         }
         .navigationTitle("Изменить время начала")
         .alert("Пересечение сна", isPresented: $showsOverlap) {
-            Button("Сохранить") { commit(now: Date()) }
+            Button("Сохранить") { confirmOverlap() }
             Button("Изменить время", role: .cancel) {}
         } message: {
             Text(
@@ -1403,10 +1408,7 @@ private struct WatchTimerStartView: View {
     }
 
     private var quickAdjustments: some View {
-        LazyVGrid(
-            columns: [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)],
-            spacing: 6
-        ) {
+        LazyVGrid(columns: quickColumns, spacing: 6) {
             ForEach([5, 10, 15, 30], id: \.self) { minutes in
                 Button {
                     start = start.addingTimeInterval(-Double(minutes * 60))
@@ -1420,6 +1422,13 @@ private struct WatchTimerStartView: View {
                 .accessibilityIdentifier("watch.timer.start.quick.\(minutes)")
             }
         }
+    }
+
+    private var quickColumns: [GridItem] {
+        if dynamicTypeSize.isAccessibilitySize {
+            return [GridItem(.flexible())]
+        }
+        return [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)]
     }
 
     private var crownMinutes: Binding<Double> {
@@ -1459,20 +1468,44 @@ private struct WatchTimerStartView: View {
         return original.overlappingSleeps(startingAt: start, among: events, now: now)
     }
 
-    private func requestSave(now: Date, result: WatchStartPreview) {
-        guard result.error == nil else {
-            saveError = result.error
+    private func requestSave() {
+        let now = Date()
+        let result = preview(now: now)
+        if let error = result.error {
+            saveError = error
             return
         }
-        guard result.overlaps.isEmpty else {
+        if !result.overlaps.isEmpty {
+            confirmedOverlapIDs = Set(result.overlaps.map(\.id))
             overlapMessage = "Новое начало пересекается с другим сном этого ребёнка."
             showsOverlap = true
             return
         }
-        commit(now: now)
+        commit()
     }
 
-    private func commit(now _: Date) {
+    private func confirmOverlap() {
+        let now = Date()
+        let result = preview(now: now)
+        if let error = result.error {
+            saveError = error
+            return
+        }
+        let currentIDs = Set(result.overlaps.map(\.id))
+        if !currentIDs.subtracting(confirmedOverlapIDs).isEmpty {
+            confirmedOverlapIDs = currentIDs
+            overlapMessage = "Новое начало пересекается с другим сном этого ребёнка."
+            showsOverlap = false
+            Task { @MainActor in
+                await Task.yield()
+                showsOverlap = true
+            }
+            return
+        }
+        commit()
+    }
+
+    private func commit() {
         guard original.kind == .sleep || original.kind == .breast else { return }
         let saved = store.record(
             .adjustStart(start, expected: WatchTimerVersion(original)),
@@ -1480,24 +1513,10 @@ private struct WatchTimerStartView: View {
         )
         if saved {
             dismiss()
-        } else {
-            saveError = store.statusMessage ?? "Не удалось сохранить запись с такими данными."
+        } else if store.statusMessage == nil {
+            saveError = "Не удалось сохранить запись с такими данными."
         }
     }
-}
-
-private func watchStartText(_ date: Date, now: Date) -> String {
-    let time = date.formatted(date: .omitted, time: .shortened)
-    let calendar = Calendar.current
-    if calendar.isDate(date, inSameDayAs: now) {
-        return time
-    }
-    if let yesterday = calendar.date(byAdding: .day, value: -1, to: now),
-       calendar.isDate(date, inSameDayAs: yesterday)
-    {
-        return "вчера, \(time)"
-    }
-    return date.formatted(.dateTime.day().month(.abbreviated).hour().minute())
 }
 
 private struct WatchElapsedText: View {

@@ -82,14 +82,13 @@ struct ActiveTimerStartEditor: View {
     @Environment(\.timeZone) private var timeZone
 
     private let store: AppStore
-    private let onSaved: (CareEvent) -> Void
     @State private var original: CareEvent
     @State private var selectedStart: Date
     @State private var presentedAlert: PresentedAlert?
+    @State private var confirmedOverlapIDs: Set<UUID> = []
 
-    init(store: AppStore, event: CareEvent, onSaved: @escaping (CareEvent) -> Void = { _ in }) {
+    init(store: AppStore, event: CareEvent) {
         self.store = store
-        self.onSaved = onSaved
         _original = State(initialValue: event)
         _selectedStart = State(initialValue: event.start)
     }
@@ -177,7 +176,7 @@ struct ActiveTimerStartEditor: View {
                         message: Text(
                             "\(message)\nСон в статистике учитывается без двойного счёта. Можно сохранить новое время начала."
                         ),
-                        primaryButton: .default(Text("Сохранить")) { commit(now: Date()) },
+                        primaryButton: .default(Text("Сохранить")) { confirmOverlap() },
                         secondaryButton: .cancel(Text("Изменить время"))
                     )
                 case let .error(message):
@@ -195,8 +194,7 @@ struct ActiveTimerStartEditor: View {
 
     private var quickAdjustments: some View {
         LazyVGrid(
-            columns: [GridItem(.adaptive(minimum: dynamicTypeSize.isAccessibilitySize ? 132 : 68),
-                               spacing: AppDesign.Spacing.group)],
+            columns: quickColumns,
             spacing: AppDesign.Spacing.group
         ) {
             ForEach([5, 10, 15, 30], id: \.self) { minutes in
@@ -213,6 +211,13 @@ struct ActiveTimerStartEditor: View {
                 .accessibilityIdentifier("timer.start.quick.\(minutes)")
             }
         }
+    }
+
+    private var quickColumns: [GridItem] {
+        if dynamicTypeSize.isAccessibilitySize {
+            return [GridItem(.flexible(), spacing: AppDesign.Spacing.group)]
+        }
+        return [GridItem(.adaptive(minimum: 68), spacing: AppDesign.Spacing.group)]
     }
 
     private func validation(now: Date) -> Preview {
@@ -245,7 +250,29 @@ struct ActiveTimerStartEditor: View {
             return
         }
         if !result.overlaps.isEmpty {
+            confirmedOverlapIDs = Set(result.overlaps.map(\.id))
             presentedAlert = .overlap(overlapText(result.overlaps, now: now))
+            return
+        }
+        commit(now: now)
+    }
+
+    private func confirmOverlap() {
+        let now = Date()
+        let result = validation(now: now)
+        if let error = result.error {
+            presentedAlert = .error(error)
+            return
+        }
+        let currentIDs = Set(result.overlaps.map(\.id))
+        if !currentIDs.subtracting(confirmedOverlapIDs).isEmpty {
+            confirmedOverlapIDs = currentIDs
+            let message = overlapText(result.overlaps, now: now)
+            presentedAlert = nil
+            Task { @MainActor in
+                await Task.yield()
+                presentedAlert = .overlap(message)
+            }
             return
         }
         commit(now: now)
@@ -253,14 +280,13 @@ struct ActiveTimerStartEditor: View {
 
     private func commit(now: Date) {
         do {
-            let saved = try store.adjustActiveStart(
+            try store.adjustActiveStart(
                 eventID: original.id,
                 babyID: original.babyID,
                 to: selectedStart,
                 expected: original,
                 now: now
             )
-            onSaved(saved)
             dismiss()
         } catch let error as ChildProfileError {
             if case .conflict = error {
