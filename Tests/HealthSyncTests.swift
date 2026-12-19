@@ -167,6 +167,35 @@ import XCTest
             try await assertConflictAfterLostAcknowledgement(endpoint: endpoint, session: session)
         }
 
+        // HE-OV-S: course and dose records travel through the encrypted patch like any other record.
+        func testPatchRoundTripsOptionalCourseAndDoseRecords() throws {
+            let diary = UUID()
+            let reference = PartnerPushDiary(id: diary.uuidString.lowercased(), shareRecordName: "health-sync-share",
+                                             zoneName: "health-sync-zone", ownerRecordName: "_health-sync-owner",
+                                             isOwner: true)
+            let membership = PartnerPushMembership(diary: reference, account: "_health-sync-owner", roster: nil)
+            let configuration = try PartnerPushConfiguration(
+                endpoint: XCTUnwrap(URL(string: "https://health-sync.invalid/v1/health")), environment: "sandbox"
+            )
+            let context = HealthSyncContext(
+                membership: membership, configuration: configuration, container: .default()
+            )
+            let date = CivilDay(date: Date(timeIntervalSince1970: 1_704_067_200), timeZone: .gmt)
+            var shot = HealthFact(title: "Ротавирус", kind: .vaccine, day: date)
+            shot.vaccineDose = HealthVaccineDose(
+                direction: .rotavirus, productID: "rota-v-aid", schemeID: "fixture", ordinal: 1, rulesVersion: 1
+            )
+            let records = [
+                HealthRecord(babyID: diary, body: .vaccinationCourse(.init(direction: .rotavirus, enabled: true))),
+                HealthRecord(babyID: diary, body: .fact(shot)),
+            ]
+            let blob = try HealthSyncCrypto.seal(HealthSyncPatch(records: records, base: [], reset: true), key: key,
+                                                 context: context, version: 1, reset: true)
+            let decoded = try HealthSyncCrypto.open(blob, key: key, context: context, version: 1, reset: true)
+            XCTAssertEqual(decoded.upserts, records)
+            XCTAssertTrue(decoded.deletes.isEmpty)
+        }
+
         // HE-SYNC: check membership even between pull pages; losing access must stop the next POST.
         func testFreshMembershipGatesEveryPost() async throws {
             let configuration = URLSessionConfiguration.ephemeral

@@ -29,11 +29,13 @@ actor HealthBackup {
     private enum RecordKey: Hashable {
         case plan(String)
         case calendar
+        case vaccinationCourse(HealthVaccineDirection)
 
         init?(_ record: HealthRecord) {
             switch record.body {
             case let .plan(item): self = .plan(item.key)
             case .calendar: self = .calendar
+            case let .vaccinationCourse(course): self = .vaccinationCourse(course.direction)
             default: return nil
             }
         }
@@ -55,7 +57,7 @@ actor HealthBackup {
         }
     }
 
-    private static let version = 1
+    private static let version = 2
     private static let maxBytes = 16 * 1024 * 1024
     private static let maxRecords = 20000
     private static let sealedOverhead = 12 + 16 // AES.GCM combined: nonce and tag
@@ -64,7 +66,10 @@ actor HealthBackup {
     func makeExport(babyID: UUID, records: [HealthRecord]) throws -> Export {
         try Task.checkCancellation()
         try validate(records, babyID: babyID)
-        let data = try JSONEncoder().encode(Payload(version: Self.version, babyID: babyID, records: records))
+        let data = try JSONEncoder().encode(Payload(
+            version: Self.version,
+            babyID: babyID, records: records
+        ))
         guard data.count <= Self.maxBytes - Self.sealedOverhead else { throw Failure.size }
 
         let key = SymmetricKey(size: .bits256)

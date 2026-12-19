@@ -52,6 +52,9 @@ struct HealthHomeListView: View {
                     }
                 case let .kind(kind):
                     categoryActions(kind)
+                    if kind == .vaccine {
+                        HealthOptionalVaccinesSection(store: store, baby: baby)
+                    }
                     HealthChecklistSections(projection: projection, baby: baby, selection: .kind(kind),
                                             isWriting: operation != nil, toggle: toggle)
                         .id(store.epoch)
@@ -119,6 +122,10 @@ struct HealthHomeListView: View {
         guard operation == nil, store.isReady, store.babyID == baby.id else { return }
         let projection = HealthProjection(baby: baby, records: store.records)
         guard completed == projection.completedKeys.contains(item.key) else { return }
+        if item.key.hasPrefix("optional-vaccine:") {
+            detailRoute = .plan(item.key)
+            return
+        }
         let epoch = store.epoch
         let record: HealthRecord
         if completed {

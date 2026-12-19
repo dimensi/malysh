@@ -392,6 +392,7 @@ actor HealthStorage {
         switch body {
         case let .plan(item): "plan:" + item.key
         case .calendar: "calendar"
+        case let .vaccinationCourse(course): "optional-vaccine-course:" + course.direction.rawValue
         default: nil
         }
     }
@@ -536,7 +537,8 @@ actor HealthStorage {
                     .appendingPathComponent(testing ? "UITesting/LocalHealth" : "LocalHealth", isDirectory: true)
             }
             try files.createDirectory(at: directory, withIntermediateDirectories: true,
-                                      attributes: [.protectionKey: FileProtectionType.complete])
+                                      attributes: [.protectionKey: FileProtectionType
+                                          .completeUntilFirstUserAuthentication])
             // Backup exclusion applies to the directory contents, including SQLite sidecars.
             var values = URLResourceValues()
             values.isExcludedFromBackup = true
@@ -554,6 +556,7 @@ actor HealthStorage {
             }
             try coordinator.addPersistentStore(ofType: NSSQLiteStoreType, configurationName: nil, at: url,
                                                options: Self.sqliteOptions)
+            Self.relaxStoreProtection(directory: directory, storeName: url.lastPathComponent)
         }
         let context = container.newBackgroundContext()
         self.container = container
@@ -564,10 +567,26 @@ actor HealthStorage {
 
     static var sqliteOptions: [String: NSObject] {
         [
-            NSPersistentStoreFileProtectionKey: FileProtectionType.complete.rawValue as NSString,
+            NSPersistentStoreFileProtectionKey: FileProtectionType.completeUntilFirstUserAuthentication.rawValue
+                as NSString,
             NSMigratePersistentStoresAutomaticallyOption: NSNumber(value: true),
             NSInferMappingModelAutomaticallyOption: NSNumber(value: true),
         ]
+    }
+
+    /// Stores created before the standard protection class keep complete on their files, and
+    /// SQLite recreates sidecars from the directory class. Opening succeeds only while unlocked,
+    /// so the downgrade always runs in an unlocked state. Remove once every device has reopened.
+    private static func relaxStoreProtection(directory: URL, storeName: String) {
+        let attributes: [FileAttributeKey: Any] = [
+            .protectionKey: FileProtectionType.completeUntilFirstUserAuthentication,
+        ]
+        let fileManager = FileManager.default
+        try? fileManager.setAttributes(attributes, ofItemAtPath: directory.path)
+        for suffix in ["", "-wal", "-shm"] {
+            try? fileManager.setAttributes(attributes, ofItemAtPath: directory
+                .appendingPathComponent(storeName + suffix).path)
+        }
     }
 
     private static func rows() -> NSFetchRequest<NSManagedObject> {

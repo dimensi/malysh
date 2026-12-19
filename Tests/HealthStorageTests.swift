@@ -5,6 +5,77 @@ import XCTest
 
 @MainActor
 final class HealthStorageTests: XCTestCase {
+    // HE-OV-S: a course is an ordinary record for the sync machinery — the pending
+    // journal, checkpoint base and applied state all include it, stored in SQLite.
+    func testOptionalCourseUsesOrdinarySyncBookkeeping() async throws {
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let babyID = UUID()
+        let access = HealthAccess(babyID: babyID, scope: "local")
+        let storage = HealthStorage(inMemory: false, testing: false, directory: directory)
+        let plan = HealthRecord(babyID: babyID, body: .plan(HealthPlanItem(title: "План", kind: .exam)))
+        let course = HealthVaccinationCourse(direction: .acwy, enabled: true)
+        let record = HealthRecord(babyID: babyID, body: .vaccinationCourse(course))
+        let local = try await storage.write(.commit(creating: [plan, record], updating: []), access: access)
+        let before = try await storage.syncState(channel: "fixture", access: access)
+        XCTAssertEqual(HealthSyncMerge.ordered(before.local), HealthSyncMerge.ordered(local))
+        try await storage.markSyncPending(
+            channel: "fixture", access: access, expected: before.local, records: before.local,
+            version: before.version + 1
+        )
+        let journaled = try await storage.syncState(channel: "fixture", access: access)
+        XCTAssertEqual(journaled.pending?.version, before.version + 1)
+        XCTAssertEqual(HealthSyncMerge.ordered(journaled.pending?.records ?? []), HealthSyncMerge.ordered(before.local))
+
+        let merged = local.map { item -> HealthRecord in
+            guard case var .vaccinationCourse(stored) = item.body else { return item }
+            stored.enabled = false
+            var updated = item
+            updated.body = .vaccinationCourse(stored)
+            return updated
+        }
+        try await storage.applySync(
+            channel: "fixture", access: access, expected: before.local, records: HealthSyncMerge.ordered(merged),
+            version: before.version + 1
+        )
+        let after = try await storage.syncState(channel: "fixture", access: access)
+        XCTAssertNil(after.pending)
+        XCTAssertEqual(after.version, before.version + 1)
+        XCTAssertEqual(HealthSyncMerge.ordered(after.base), HealthSyncMerge.ordered(merged))
+        XCTAssertEqual(HealthSyncMerge.ordered(after.local), HealthSyncMerge.ordered(merged))
+    }
+
+    // HE-S: direction is a per-diary singleton even with stale or parallel editors.
+    func testOptionalCourseSingletonIsScopedAndUsesCAS() async throws {
+        let store = HealthStore(inMemory: true)
+        let first = UUID()
+        let second = UUID()
+        store.bind(babyID: first, scope: "local")
+        await store.waitForLoad()
+        let course = HealthVaccinationCourse(direction: .acwy, enabled: true)
+        let record = HealthRecord(babyID: first, body: .vaccinationCourse(course))
+        try await store.create([record], epoch: store.epoch)
+        let stored = try XCTUnwrap(store.records.first)
+        let duplicate = HealthRecord(babyID: first, body: record.body)
+        await assertError(.conflict) {
+            try await store.create([duplicate], epoch: store.epoch)
+        }
+
+        var disabledCourse = course
+        disabledCourse.enabled = false
+        var disabled = stored
+        disabled.body = .vaccinationCourse(disabledCourse)
+        try await store.save([disabled], epoch: store.epoch)
+        await assertError(.conflict) {
+            try await store.save([stored], epoch: store.epoch)
+        }
+        store.bind(babyID: second, scope: "local")
+        await store.waitForLoad()
+        XCTAssertTrue(store.records.isEmpty)
+        try await store.create([HealthRecord(babyID: second, body: record.body)], epoch: store.epoch)
+        XCTAssertEqual(store.records.count, 1)
+    }
+
     // HE-S: a stale visit change or sync snapshot must not overwrite the
     // winner, leave orphan facts, or advance the sync base.
     func testVisitOutcomeCommitRollsBackOnStaleRevision() async throws {
@@ -143,10 +214,11 @@ final class HealthStorageTests: XCTestCase {
         // Check the option passed to Core Data, not whether the simulator
         // preserves it on the opened store.
         XCTAssertEqual(HealthStorage.sqliteOptions[NSPersistentStoreFileProtectionKey] as? String,
-                       FileProtectionType.complete.rawValue)
+                       FileProtectionType.completeUntilFirstUserAuthentication.rawValue)
         #if !targetEnvironment(simulator)
             let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
-            XCTAssertEqual(attributes[.protectionKey] as? String, FileProtectionType.complete.rawValue)
+            XCTAssertEqual(attributes[.protectionKey] as? String,
+                           FileProtectionType.completeUntilFirstUserAuthentication.rawValue)
         #endif
 
         await assertError(.damagedRecords) {

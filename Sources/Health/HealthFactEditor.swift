@@ -30,12 +30,15 @@ struct HealthFactEditor: View {
         })
         let visit = store.records.first { $0.id == visitID && $0.babyID == baby.id }?.healthLinkedVisit
         let item = items.first
-        let fact = HealthFact(
+        var fact = HealthFact(
             title: kind == .vaccine ? "" : item?.title ?? "", kind: kind,
             day: visit?.actualDay ?? CivilDay(date: Date(), timeZone: visit?.healthFactTimeZone ?? .current),
             items: items, visitID: visitID, facility: visit?.facility ?? item?.facility, doctor: visit?.doctor,
             infections: Self.planInfections(items), dose: Self.planDose(items)
         )
+        if let dose = item?.vaccineDose {
+            fact.vaccine = HealthOptionalVaccineCatalog.russian?.product(id: dose.productID)?.title
+        }
         self.init(store: store, baby: baby, fact: fact, record: nil)
         _hasManualDoctor = State(initialValue: false)
         _hasManualFacility = State(initialValue: false)
@@ -65,9 +68,16 @@ struct HealthFactEditor: View {
         let options = (visit?.items ?? []) + projection.visiblePlanItems + originalItems + fact.items
         return options.compactMap {
             guard seen.insert($0.referenceKey).inserted else { return nil }
+            if $0.vaccineDose != nil,
+               !(record != nil && selected[$0.referenceKey] != nil),
+               !projection.healthOptionalDoseIsActionable($0)
+            {
+                return nil
+            }
             if let snapshot = selected[$0.referenceKey] {
                 return snapshot
             }
+            guard structuredDose == nil else { return nil }
             return $0.kind == fact.kind && ($0.isReferenceOnly || !projection.completedKeys.contains($0.key)) ? $0 : nil
         }
     }
@@ -78,11 +88,30 @@ struct HealthFactEditor: View {
         let today = CivilDay(date: Date(), timeZone: visit?.healthFactTimeZone ?? .current)
         let choices = planChoices(in: projection)
         Form {
+            if structuredDose != nil {
+                Section {
+                    Text(
+                        "Проверьте препарат и фактическую дату. Если сведения отличаются, отвяжите дозу от курса и сохраните запись вручную."
+                    )
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                }
+            }
             Section {
                 if fact.kind == .vaccine {
-                    TextField("Инфекции через запятую", text: infectionField)
-                    TextField("Препарат", text: $fact.vaccine.healthField)
-                    TextField("Доза", text: $fact.dose.healthField)
+                    if structuredDose != nil {
+                        LabeledContent("Инфекции", value: fact.infections.joined(separator: ", "))
+                        LabeledContent("Препарат", value: fact.vaccine ?? "")
+                        LabeledContent("Доза", value: fact.dose ?? "")
+                        Button("Отвязать дозу от курса") {
+                            fact.vaccineDose = nil
+                            fact.items.removeAll { $0.vaccineDose != nil }
+                        }
+                    } else {
+                        TextField("Инфекции через запятую", text: infectionField)
+                        TextField("Препарат", text: $fact.vaccine.healthField)
+                        TextField("Доза", text: $fact.dose.healthField)
+                    }
                 } else {
                     TextField("Название", text: $fact.title)
                 }
@@ -124,7 +153,7 @@ struct HealthFactEditor: View {
             ToolbarItem(placement: .confirmationAction) {
                 Button("Сохранить", action: save)
                     .disabled(operation != nil || resolvedTitle == nil
-                        || fact.day.healthPickerDate > today.healthPickerDate)
+                        || !canConfirmOptionalDose || fact.day.healthPickerDate > today.healthPickerDate)
             }
         }
         .interactiveDismissDisabled(operation != nil)
@@ -273,9 +302,23 @@ struct HealthFactEditor: View {
         let followsInfections = autofill && infections == Self.planInfections(fact.items).joined(separator: ", ")
         let followsDose = autofill && fact.dose == Self.planDose(fact.items)
         if selected {
+            if let dose = item.vaccineDose {
+                guard projection.healthOptionalDoseIsActionable(item) else { return }
+                fact.items.removeAll()
+                fact.vaccineDose = nil
+                fact.vaccine = HealthOptionalVaccineCatalog.russian?.product(id: dose.productID)?.title
+                fact.infections = item.infections
+                infections = fact.infections.joined(separator: ", ")
+                fact.dose = item.dose
+            } else if structuredDose != nil {
+                return
+            }
             fact.items.append(item)
         } else {
             fact.items.removeAll { $0.referenceKey == item.referenceKey }
+            if item.vaccineDose != nil {
+                fact.vaccineDose = nil
+            }
         }
         if followsInfections {
             fact.infections = Self.planInfections(fact.items)
@@ -286,11 +329,33 @@ struct HealthFactEditor: View {
         }
     }
 
+    private var structuredDose: HealthVaccineDose? {
+        fact.items.compactMap(\.vaccineDose).first ?? fact.vaccineDose
+    }
+
+    private var canConfirmOptionalDose: Bool {
+        guard let dose = structuredDose else { return true }
+        guard fact.items.count <= 1 else { return false }
+        if record == nil, let item = fact.items.first,
+           !projection.healthOptionalDoseIsActionable(item)
+        {
+            return false
+        }
+        if let original = originalItems.first?.vaccineDose, record != nil, original == dose {
+            return true
+        }
+        if record != nil, fact.items.isEmpty {
+            return true
+        }
+        return HealthOptionalVaccineCatalog.russian?.product(id: dose.productID)?.title == fact.vaccine
+    }
+
     private func save() {
-        guard let title = resolvedTitle else { return }
+        guard let title = resolvedTitle, canConfirmOptionalDose else { return }
         var value = fact
         value.title = title
         value.quickMark = nil
+        value.vaccineDose = structuredDose
         var updated = record ?? HealthRecord(babyID: baby.id, body: .fact(value))
         updated.body = .fact(value)
 
