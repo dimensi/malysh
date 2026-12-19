@@ -3,8 +3,15 @@
 
     // Демонстрация предложения по issue #131 «Поработать над версткой карточек».
     // Это только макет для Xcode Preview: экран «Сегодня» пока использует прежние представления.
+    //
+    // Демоданные сходятся к одному моменту: «сейчас» 15:11, интервал кормления 2 ч 30 мин (пресет приложения).
+    // Пробуждение в 14:57 (14 мин), сон с 14:23 (48:00), кормление с 14:58 (12:24: левая 8 мин, правая 4 мин).
+    // Последние кормления: 15:07 — следующее в 17:37 (> 90 мин, малыш бодрствует); 14:15 — в 16:45 (> 90 мин,
+    // малыш спит); 13:30 — в 16:00 (30–90 мин); 12:53 — в 15:23 (< 30 мин); 12:16 — срок 14:46 прошёл на 25 мин.
 
     private let cardDesignMetaColor = AppDesign.Palette.primaryText.opacity(0.72)
+    private let cardDesignButtonShape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+    private let cardDesignButtonMinHeight: CGFloat = 50
 
     struct CardDesignGallery: View {
         var initialAnchor: UnitPoint?
@@ -18,6 +25,7 @@
                     }
                     CardDesignSection("Активный таймер + короткая сводка") {
                         CardDesignActiveWithSummary()
+                        CardDesignStateBalancedSleep()
                     }
                     CardDesignSection("Короткая сводка") {
                         CardDesignShortSummary()
@@ -29,23 +37,7 @@
                         CardDesignCheckup()
                     }
                     CardDesignSection("Подтверждение сохранения") {
-                        CardDesignConfirmation(
-                            color: AppDesign.Palette.sleep,
-                            title: "Сон сохранён",
-                            detail: "≈8 мин"
-                        )
-                        CardDesignConfirmation(
-                            color: AppDesign.Palette.diaper,
-                            title: "Подгузник записан",
-                            detail: "Стул",
-                            actionTitle: "Указать подробности",
-                            showsClose: true
-                        )
-                        CardDesignConfirmation(
-                            color: AppDesign.Palette.feeding,
-                            title: "Кормление сохранено",
-                            detail: "Левая 0 мин · Правая 0 мин"
-                        )
+                        CardDesignConfirmations()
                     }
                 }
                 .padding(AppDesign.Spacing.contentInset)
@@ -59,7 +51,7 @@
     // MARK: - Карточки
 
     private struct CardDesignFeedingTimer: View {
-        @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+        var isPending = false
 
         var body: some View {
             VStack(alignment: .leading, spacing: 0) {
@@ -67,52 +59,54 @@
                     symbol: "heart.fill",
                     title: "Кормление",
                     subtitle: "правая грудь",
-                    showsStartEditor: true
+                    showsStartEditor: !isPending
                 )
-                if dynamicTypeSize.isAccessibilitySize {
-                    CardDesignValue("0:11")
-                        .padding(.top, AppDesign.Spacing.group)
-                    startText
-                    CardDesignSides()
-                        .padding(.top, AppDesign.Spacing.contentInset)
-                } else {
+                if isPending {
+                    CardDesignPendingLabel()
+                        .padding(.top, AppDesign.Spacing.related)
+                }
+                ViewThatFits(in: .horizontal) {
                     HStack(alignment: .bottom, spacing: AppDesign.Spacing.row) {
-                        CardDesignValue("0:11")
+                        CardDesignValue("12:24")
                         Spacer(minLength: AppDesign.Spacing.group)
                         CardDesignSideStats()
                     }
-                    .padding(.top, AppDesign.Spacing.group)
-                    HStack(alignment: .center, spacing: AppDesign.Spacing.group) {
-                        startText
-                        Spacer(minLength: 0)
-                        CardDesignSwitchSideButton()
+                    VStack(alignment: .leading, spacing: AppDesign.Spacing.group) {
+                        CardDesignValue("12:24")
+                        CardDesignSideStats(showsRows: true)
                     }
-                    .padding(.top, AppDesign.Spacing.related)
                 }
-                CardDesignPrimaryButton("Завершить кормление", symbol: "checkmark.circle.fill")
+                .padding(.top, AppDesign.Spacing.group)
+                Text("Начало в 14:58")
+                    .font(.subheadline)
+                    .foregroundStyle(cardDesignMetaColor)
+                    .padding(.top, AppDesign.Spacing.related)
+                CardDesignFeedingActions(isPending: isPending)
                     .padding(.top, AppDesign.Spacing.contentInset)
             }
             .diaryCard(color: AppDesign.Palette.feeding)
         }
-
-        private var startText: some View {
-            Text("Начало в 13:14")
-                .font(.subheadline)
-                .foregroundStyle(cardDesignMetaColor)
-        }
     }
 
     private struct CardDesignSleepTimer: View {
+        var value = "48:00"
+        var start = "14:23"
+        var isPending = false
+
         var body: some View {
             VStack(alignment: .leading, spacing: 0) {
                 CardDesignHeading(
                     symbol: "moon.zzz.fill",
                     title: "Малыш спит",
-                    showsStartEditor: true
+                    showsStartEditor: !isPending
                 )
-                CardDesignValue("7:42")
+                if isPending {
+                    CardDesignPendingLabel()
+                        .padding(.top, AppDesign.Spacing.related)
+                }
+                CardDesignValue(value)
                     .padding(.top, AppDesign.Spacing.group)
-                Text("Начало в 13:05")
+                Text("Начало в \(start)")
                     .font(.subheadline)
                     .foregroundStyle(cardDesignMetaColor)
                 CardDesignPrimaryButton("Завершить сон", symbol: "sun.max.fill")
@@ -122,12 +116,11 @@
         }
     }
 
+    /// Содержимое сводки без подложки: цвет и отступ задаёт состояние, которое её показывает.
     private struct CardDesignAwakeSummary: View {
-        var stretch = false
         var title = "Бодрствует"
         var caption: String? = "с 14:57"
         var compactHeading = false
-        var inset = AppDesign.Spacing.actionInset
 
         var body: some View {
             VStack(alignment: .leading, spacing: 0) {
@@ -140,104 +133,212 @@
                         .foregroundStyle(cardDesignMetaColor)
                 }
             }
-            .frame(
-                maxWidth: .infinity,
-                maxHeight: stretch ? .infinity : nil,
-                alignment: .topLeading
-            )
-            .diaryCard(color: AppDesign.Palette.sleep, inset: inset)
         }
     }
 
     private struct CardDesignNextFeedingSummary: View {
-        var stretch = false
         var value = "49 мин"
-        var due = "15:45"
-        var footnote: String? = "Последнее · 1 ч 41 мин назад"
+        var due = "16:00"
+        var footnote: String?
         var compactHeading = false
-        var inset = AppDesign.Spacing.actionInset
 
         var body: some View {
             VStack(alignment: .leading, spacing: 0) {
-                CardDesignHeading(
-                    symbol: "heart.fill",
-                    title: "Кормление",
-                    subtitle: "следующее",
-                    compact: compactHeading
-                )
-                CardDesignValue(value, compact: true)
+                CardDesignHeading(symbol: "heart.fill", title: "Кормление", compact: compactHeading)
+                CardDesignCountdown(value)
                     .padding(.top, AppDesign.Spacing.group)
                 Text("в \(due)")
                     .font(.footnote)
                     .foregroundStyle(cardDesignMetaColor)
                 if let footnote {
                     Text(footnote)
-                        .font(.caption)
+                        .font(.subheadline)
                         .foregroundStyle(cardDesignMetaColor)
                         .padding(.top, AppDesign.Spacing.related)
                 }
             }
-            .frame(
-                maxWidth: .infinity,
-                maxHeight: stretch ? .infinity : nil,
-                alignment: .topLeading
-            )
-            .diaryCard(color: AppDesign.Palette.feeding, inset: inset)
         }
     }
 
+    /// «через» меньше цифр: в двух колонках значения остаются одного размера.
+    private struct CardDesignCountdown: View {
+        let value: String
+
+        init(_ value: String) {
+            self.value = value
+        }
+
+        var body: some View {
+            HStack(alignment: .firstTextBaseline, spacing: AppDesign.Spacing.related) {
+                Text("через")
+                    .font(.footnote)
+                    .foregroundStyle(cardDesignMetaColor)
+                CardDesignValue(value, compact: true)
+            }
+        }
+    }
+
+    /// «Бодрствует» и «Кормление» рядом: заголовки, значения и подписи стоят на одних линиях.
     private struct CardDesignShortSummary: View {
         @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
+        private let lastFeedingAgo = "1 ч 41 мин"
+
         var body: some View {
-            if dynamicTypeSize.isAccessibilitySize {
-                VStack(spacing: AppDesign.Spacing.row) {
-                    CardDesignAwakeSummary()
-                    CardDesignNextFeedingSummary()
-                }
-                .diaryCard(color: AppDesign.Palette.cardBackground, inset: AppDesign.Spacing.group)
-            } else {
-                VStack(alignment: .leading, spacing: AppDesign.Spacing.row) {
-                    Grid(horizontalSpacing: AppDesign.Spacing.row, verticalSpacing: AppDesign.Spacing.row) {
-                        GridRow {
-                            CardDesignAwakeSummary(
-                                stretch: true,
-                                compactHeading: true,
-                                inset: AppDesign.Spacing.row
-                            )
-                            CardDesignNextFeedingSummary(
-                                stretch: true,
-                                footnote: nil,
-                                compactHeading: true,
-                                inset: AppDesign.Spacing.row
-                            )
-                        }
+            Group {
+                if dynamicTypeSize <= .large {
+                    // «через» сохраняется всегда: при нехватке ширины сводка сразу становится столбцом.
+                    ViewThatFits(in: .horizontal) {
+                        columns
+                        column
                     }
-                    Text("Последнее кормление 1 ч 41 мин назад")
-                        .font(.subheadline)
-                        .foregroundStyle(cardDesignMetaColor)
-                        .padding(.horizontal, AppDesign.Spacing.row)
+                } else {
+                    column
                 }
-                .diaryCard(color: AppDesign.Palette.cardBackground, inset: AppDesign.Spacing.group)
             }
+            .diaryCard(color: AppDesign.Palette.cardBackground, inset: AppDesign.Spacing.group)
+        }
+
+        private var columns: some View {
+            VStack(alignment: .leading, spacing: AppDesign.Spacing.row) {
+                HStack(alignment: .top, spacing: AppDesign.Spacing.row) {
+                    CardDesignAwakeSummary(compactHeading: true)
+                        .cardDesignSummaryCell(color: AppDesign.Palette.sleep)
+                    CardDesignNextFeedingSummary(compactHeading: true)
+                        .cardDesignSummaryCell(color: AppDesign.Palette.feeding)
+                }
+                Text(lastFeedingText)
+                    .font(.subheadline)
+                    .foregroundStyle(cardDesignMetaColor)
+                    .padding(.horizontal, AppDesign.Spacing.row)
+            }
+        }
+
+        private var column: some View {
+            VStack(spacing: AppDesign.Spacing.row) {
+                CardDesignAwakeSummary()
+                    .diaryCard(color: AppDesign.Palette.sleep, inset: AppDesign.Spacing.actionInset)
+                CardDesignNextFeedingSummary(footnote: lastFeedingText)
+                    .diaryCard(color: AppDesign.Palette.feeding, inset: AppDesign.Spacing.actionInset)
+            }
+        }
+
+        private var lastFeedingText: String {
+            "Последнее кормление \(lastFeedingAgo) назад"
         }
     }
 
     private struct CardDesignActiveWithSummary: View {
         var body: some View {
-            VStack(spacing: AppDesign.Spacing.group) {
-                CardDesignAwakeSummary()
+            CardDesignStateCard {
+                CardDesignAwakeCompanion()
                 CardDesignFeedingTimer()
             }
-            .diaryCard(color: AppDesign.Palette.cardBackground, inset: AppDesign.Spacing.group)
+        }
+    }
+
+    /// Компактное сопутствующее состояние: заголовок и значение в одну строку, под ними подпись и действие.
+    private struct CardDesignCompanion: View {
+        let color: Color
+        let symbol: String
+        let title: String
+        var value: String?
+        var showsCountdown = false
+        var caption: String?
+        var actionTitle: String?
+        var actionSymbol = "plus"
+
+        var body: some View {
+            ViewThatFits(in: .horizontal) {
+                VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
+                    HStack(spacing: AppDesign.Spacing.group) {
+                        heading
+                        valueView
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                    details
+                }
+                VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
+                    heading
+                    valueView
+                    details
+                }
+            }
+            .diaryCard(color: color, inset: AppDesign.Spacing.actionInset)
+        }
+
+        private var heading: some View {
+            CardDesignHeading(symbol: symbol, title: title)
+        }
+
+        @ViewBuilder private var valueView: some View {
+            if let value {
+                if showsCountdown {
+                    CardDesignCountdown(value)
+                } else {
+                    CardDesignValue(value, compact: true)
+                }
+            }
+        }
+
+        @ViewBuilder private var details: some View {
+            if let caption {
+                Text(caption)
+                    .font(.footnote)
+                    .foregroundStyle(cardDesignMetaColor)
+            }
+            if let actionTitle {
+                CardDesignPrimaryButton(actionTitle, symbol: actionSymbol)
+                    .padding(.top, AppDesign.Spacing.group)
+            }
+        }
+    }
+
+    private struct CardDesignAwakeCompanion: View {
+        var body: some View {
+            CardDesignCompanion(
+                color: AppDesign.Palette.sleep,
+                symbol: "sun.max.fill",
+                title: "Бодрствует",
+                value: "14 мин",
+                caption: "с 14:57"
+            )
+        }
+    }
+
+    private struct CardDesignFeedingCompanion: View {
+        var value = "49 мин"
+        var caption = "в 16:00 · Последнее 1 ч 41 мин назад"
+
+        var body: some View {
+            CardDesignCompanion(
+                color: AppDesign.Palette.feeding,
+                symbol: "heart.fill",
+                title: "Кормление",
+                value: value,
+                showsCountdown: true,
+                caption: caption
+            )
+        }
+    }
+
+    /// «После пробуждения» отдельной карточкой: сам по себе или над карточкой кормления.
+    private struct CardDesignAwakeCard: View {
+        var inset = AppDesign.Spacing.contentInset
+
+        var body: some View {
+            CardDesignAwakeSummary(title: "После пробуждения", caption: "с 14:57")
+                .diaryCard(color: AppDesign.Palette.sleep, inset: inset)
         }
     }
 
     private struct CardDesignFeedingReminder: View {
+        var inset = AppDesign.Spacing.contentInset
+
         var body: some View {
             VStack(alignment: .leading, spacing: 0) {
                 CardDesignHeading(symbol: "bell.fill", title: "Время кормления")
-                CardDesignValue("35 ч 25 мин")
+                CardDesignValue("2 ч 55 мин")
                     .padding(.top, AppDesign.Spacing.group)
                 Text("после последнего кормления")
                     .font(.subheadline)
@@ -245,7 +346,7 @@
                 CardDesignPrimaryButton("Записать кормление", symbol: "plus")
                     .padding(.top, AppDesign.Spacing.contentInset)
             }
-            .diaryCard(color: AppDesign.Palette.feeding)
+            .diaryCard(color: AppDesign.Palette.feeding, inset: inset)
         }
     }
 
@@ -263,29 +364,29 @@
                         Image(systemName: "arrow.right")
                             .accessibilityHidden(true)
                     }
-                    .frame(maxWidth: .infinity)
+                    .cardDesignButtonSurface(
+                        fill: AppDesign.Palette.healthInk,
+                        foreground: AppDesign.Palette.onAccent
+                    )
                 }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.large)
-                .tint(AppDesign.Palette.healthInk)
-                .foregroundStyle(AppDesign.Palette.onAccent)
+                .buttonStyle(.plain)
                 .padding(.top, AppDesign.Spacing.contentInset)
             }
             .diaryCard(color: AppDesign.Palette.health)
         }
     }
 
+    /// Две строки: что произошло и деталь. Действие и крестик — только у предложения дополнить подгузник.
     private struct CardDesignConfirmation: View {
         @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
         let color: Color
         let title: String
         let detail: String
-        var actionTitle: String?
-        var showsClose = false
+        var offersDetails = false
 
         var body: some View {
-            HStack(alignment: .top, spacing: AppDesign.Spacing.cardContent) {
+            HStack(alignment: .center, spacing: AppDesign.Spacing.cardContent) {
                 Image(systemName: "checkmark.circle")
                     .font(.title3)
                     .foregroundStyle(AppDesign.Palette.primaryText)
@@ -296,23 +397,22 @@
                         .font(.subheadline.weight(.semibold))
                     if dynamicTypeSize.isAccessibilitySize {
                         detailText
-                        if let actionTitle {
-                            actionButton(actionTitle, fillsWidth: true)
+                        if offersDetails {
+                            CardDesignDetailsButton(fillsWidth: true)
                         }
-                    } else if let actionTitle {
+                    } else if offersDetails {
                         HStack(alignment: .firstTextBaseline, spacing: AppDesign.Spacing.related) {
                             detailText
                             Spacer(minLength: 0)
-                            actionButton(actionTitle)
+                            CardDesignDetailsButton()
                         }
                     } else {
                         detailText
                     }
                 }
+                .frame(minHeight: AppDesign.Metrics.minimumTouch, alignment: .leading)
 
-                Spacer(minLength: 0)
-
-                if showsClose {
+                if offersDetails {
                     Button {} label: {
                         Image(systemName: "xmark")
                             .font(.subheadline.weight(.semibold))
@@ -323,13 +423,10 @@
                     .buttonStyle(.plain)
                     .foregroundStyle(cardDesignMetaColor)
                     .accessibilityLabel("Закрыть")
-                    .offset(x: AppDesign.Spacing.cardContent, y: -AppDesign.Spacing.cardContent)
+                    .padding(.trailing, -AppDesign.Spacing.group)
                 }
             }
-            .diaryCard(
-                color: color,
-                inset: AppDesign.Spacing.contentInset - AppDesign.Spacing.related
-            )
+            .diaryCard(color: color, inset: AppDesign.Spacing.row)
         }
 
         private var detailText: some View {
@@ -337,17 +434,44 @@
                 .font(.footnote)
                 .foregroundStyle(cardDesignMetaColor)
         }
+    }
 
-        private func actionButton(_ title: String, fillsWidth: Bool = false) -> some View {
-            Button {} label: {
-                Text(title)
-                    .multilineTextAlignment(.leading)
-                    .frame(maxWidth: fillsWidth ? .infinity : nil, alignment: .leading)
+    private struct CardDesignConfirmations: View {
+        var body: some View {
+            VStack(spacing: AppDesign.Spacing.row) {
+                CardDesignConfirmation(
+                    color: AppDesign.Palette.sleep,
+                    title: "Сон сохранён",
+                    detail: "≈8 мин"
+                )
+                CardDesignConfirmation(
+                    color: AppDesign.Palette.feeding,
+                    title: "Кормление сохранено",
+                    detail: "Левая 12 мин · Правая 8 мин"
+                )
+                CardDesignConfirmation(
+                    color: AppDesign.Palette.feeding,
+                    title: "Бутылочка сохранена",
+                    detail: "Смесь · 60 мл"
+                )
+                CardDesignConfirmation(
+                    color: AppDesign.Palette.diaper,
+                    title: "Подгузник записан",
+                    detail: "Мокрый"
+                )
+                CardDesignConfirmation(
+                    color: AppDesign.Palette.diaper,
+                    title: "Подгузник записан",
+                    detail: "Стул",
+                    offersDetails: true
+                )
+                CardDesignConfirmation(
+                    color: AppDesign.Palette.diaper,
+                    title: "Подгузник записан",
+                    detail: "Смешанный",
+                    offersDetails: true
+                )
             }
-            .font(.subheadline.weight(.semibold))
-            .buttonStyle(.borderless)
-            .frame(minHeight: AppDesign.Metrics.minimumTouch)
-            .accessibilityLabel(title)
         }
     }
 
@@ -379,31 +503,20 @@
                 }
                 Spacer(minLength: 0)
                 if showsStartEditor {
-                    CardDesignEditButton()
+                    CardDesignSecondaryButton(
+                        symbol: "pencil",
+                        accessibilityTitle: "Изменить время начала"
+                    )
                 }
             }
         }
     }
 
-    private struct CardDesignEditButton: View {
-        @ScaledMetric(relativeTo: .title3) private var buttonSize: CGFloat = 40
-        var action: () -> Void = {}
-
+    private struct CardDesignPendingLabel: View {
         var body: some View {
-            Button(action: action) {
-                Image(systemName: "pencil")
-                    .font(.title3.weight(.semibold))
-                    .frame(width: buttonSize, height: buttonSize)
-                    .background(
-                        AppDesign.Palette.primaryText.opacity(0.10),
-                        in: RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    )
-            }
-            .buttonStyle(.plain)
-            .frame(minWidth: AppDesign.Metrics.minimumTouch,
-                   minHeight: AppDesign.Metrics.minimumTouch)
-            .contentShape(Rectangle())
-            .accessibilityLabel("Изменить время начала")
+            Label("Ожидает синхронизации", systemImage: "icloud")
+                .font(AppDesign.Typography.note)
+                .foregroundStyle(AppDesign.Palette.secondaryText)
         }
     }
 
@@ -423,53 +536,21 @@
         }
     }
 
-    private struct CardDesignSides: View {
-        @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-        @State private var usesNarrowLayout = false
+    private struct CardDesignSideStats: View {
+        var showsRows = false
 
         var body: some View {
-            Group {
-                if dynamicTypeSize.isAccessibilitySize {
-                    VStack(alignment: .leading, spacing: AppDesign.Spacing.group) {
-                        sideRow(title: "Левая", value: "0 мин")
-                        sideRow(title: "Правая", value: "0 мин")
-                        switchSideButton
-                    }
-                } else if usesNarrowLayout {
-                    VStack(alignment: .leading, spacing: AppDesign.Spacing.group) {
-                        HStack(alignment: .bottom, spacing: AppDesign.Spacing.contentInset) {
-                            side(title: "Левая", value: "0 мин")
-                            side(title: "Правая", value: "0 мин")
-                            Spacer(minLength: 0)
-                        }
-                        switchSideButton
-                    }
-                } else {
-                    HStack(alignment: .bottom, spacing: AppDesign.Spacing.contentInset) {
-                        side(title: "Левая", value: "0 мин")
-                        side(title: "Правая", value: "0 мин")
-                        Spacer(minLength: AppDesign.Spacing.group)
-                        switchSideButton
-                    }
+            if showsRows {
+                VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
+                    sideRow(title: "Левая", value: "8 мин")
+                    sideRow(title: "Правая", value: "4 мин")
+                }
+            } else {
+                HStack(alignment: .bottom, spacing: AppDesign.Spacing.contentInset) {
+                    side(title: "Левая", value: "8 мин")
+                    side(title: "Правая", value: "4 мин")
                 }
             }
-            .onGeometryChange(for: Bool.self) { geometry in
-                geometry.size.width < 312
-            } action: { isNarrow in
-                usesNarrowLayout = isNarrow && !dynamicTypeSize.isAccessibilitySize
-            }
-        }
-
-        private var switchSideButton: some View {
-            Button {} label: {
-                Label("Сменить грудь", systemImage: "arrow.left.arrow.right")
-                    .font(.subheadline.weight(.semibold))
-                    .frame(minHeight: AppDesign.Metrics.minimumTouch)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .foregroundStyle(AppDesign.Palette.accent)
-            .accessibilityLabel("Сменить грудь")
         }
 
         private func side(title: String, value: String) -> some View {
@@ -496,62 +577,165 @@
         }
     }
 
-    private struct CardDesignSideStats: View {
+    /// Как в проде: рядом короткие «Сменить» и «Завершить» одной формы, при нехватке ширины — столбцом.
+    private struct CardDesignFeedingActions: View {
+        var isPending = false
+        var finish: () -> Void = {}
+        var switchSide: () -> Void = {}
+
         var body: some View {
-            HStack(alignment: .bottom, spacing: AppDesign.Spacing.contentInset) {
-                side(title: "Левая", value: "0 мин")
-                side(title: "Правая", value: "0 мин")
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: AppDesign.Spacing.group) {
+                    switchSideButton(title: "Сменить", inlineLabel: true)
+                    CardDesignPrimaryButton(
+                        "Завершить",
+                        symbol: "checkmark.circle.fill",
+                        inlineLabel: true,
+                        accessibilityTitle: "Завершить кормление",
+                        action: finish
+                    )
+                }
+                VStack(spacing: AppDesign.Spacing.row) {
+                    switchSideButton(title: "Сменить грудь", inlineLabel: false)
+                    CardDesignPrimaryButton("Завершить кормление", symbol: "checkmark.circle.fill", action: finish)
+                }
             }
         }
 
-        private func side(title: String, value: String) -> some View {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                    .font(.caption)
-                    .foregroundStyle(cardDesignMetaColor)
-                Text(value)
-                    .font(.title3.weight(.semibold))
-                    .monospacedDigit()
+        private func switchSideButton(title: String, inlineLabel: Bool) -> some View {
+            CardDesignSecondaryButton(
+                title: title,
+                symbol: "arrow.left.arrow.right",
+                inlineLabel: inlineLabel,
+                accessibilityTitle: "Сменить грудь",
+                action: switchSide
+            )
+            .disabled(isPending)
+        }
+    }
+
+    private struct CardDesignSecondaryButton: View {
+        let title: String?
+        let symbol: String
+        let inlineLabel: Bool
+        let accessibilityTitle: String?
+        let action: () -> Void
+
+        init(
+            title: String? = nil,
+            symbol: String,
+            inlineLabel: Bool = false,
+            accessibilityTitle: String? = nil,
+            action: @escaping () -> Void = {}
+        ) {
+            self.title = title
+            self.symbol = symbol
+            self.inlineLabel = inlineLabel
+            self.accessibilityTitle = accessibilityTitle
+            self.action = action
+        }
+
+        var body: some View {
+            Button(action: action) {
+                label
+            }
+            .buttonStyle(CardPressStyle())
+            .accessibilityLabel(Text(accessibilityTitle ?? title ?? ""))
+        }
+
+        @ViewBuilder private var label: some View {
+            if let title {
+                Label(title, systemImage: symbol)
+                    .fixedSize(horizontal: inlineLabel, vertical: false)
+                    .cardDesignButtonSurface(
+                        fill: AppDesign.Palette.accent.opacity(0.14),
+                        foreground: AppDesign.Palette.accent
+                    )
+            } else {
+                Image(systemName: symbol)
+                    .font(.title3)
+                    .foregroundStyle(AppDesign.Palette.accent)
+                    .frame(minWidth: AppDesign.Metrics.minimumTouch,
+                           minHeight: AppDesign.Metrics.minimumTouch)
+                    .background(
+                        AppDesign.Palette.accent.opacity(0.14),
+                        in: cardDesignButtonShape
+                    )
+                    .contentShape(cardDesignButtonShape)
             }
         }
     }
 
-    private struct CardDesignSwitchSideButton: View {
+    /// Зона касания 44 pt у действия остаётся, но высоту строки баннера не увеличивает.
+    private struct CardDesignDetailsButton: View {
+        @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+        var fillsWidth = false
         var action: () -> Void = {}
 
         var body: some View {
             Button(action: action) {
-                Label("Сменить грудь", systemImage: "arrow.left.arrow.right")
-                    .font(.subheadline.weight(.semibold))
+                Text("Дополнить")
+                    .multilineTextAlignment(.leading)
+                    .frame(maxWidth: fillsWidth ? .infinity : nil, alignment: .leading)
                     .frame(minHeight: AppDesign.Metrics.minimumTouch)
                     .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-            .foregroundStyle(AppDesign.Palette.accent)
-            .accessibilityLabel("Сменить грудь")
+            .font(.subheadline.weight(.semibold))
+            .buttonStyle(.borderless)
+            .padding(.vertical, dynamicTypeSize.isAccessibilitySize ? 0 : -AppDesign.Spacing.row)
+            .accessibilityLabel("Дополнить")
         }
     }
 
     private struct CardDesignPrimaryButton: View {
+        @Environment(\.isEnabled) private var isEnabled
         let title: String
         let symbol: String
+        let tint: Color
+        let inlineLabel: Bool
+        let accessibilityTitle: String?
         let action: () -> Void
 
-        init(_ title: String, symbol: String, action: @escaping () -> Void = {}) {
+        init(
+            _ title: String,
+            symbol: String,
+            tint: Color = AppDesign.Palette.accent,
+            inlineLabel: Bool = false,
+            accessibilityTitle: String? = nil,
+            action: @escaping () -> Void = {}
+        ) {
             self.title = title
             self.symbol = symbol
+            self.tint = tint
+            self.inlineLabel = inlineLabel
+            self.accessibilityTitle = accessibilityTitle
             self.action = action
         }
 
         var body: some View {
             Button(action: action) {
                 Label(title, systemImage: symbol)
-                    .frame(maxWidth: .infinity)
+                    .fixedSize(horizontal: inlineLabel, vertical: false)
+                    .cardDesignButtonSurface(
+                        fill: tint,
+                        foreground: AppDesign.Palette.onAccent
+                    )
+                    .opacity(isEnabled ? 1 : 0.45)
             }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.large)
-            .tint(AppDesign.Palette.accent)
-            .foregroundStyle(AppDesign.Palette.onAccent)
+            .buttonStyle(.plain)
+            .accessibilityLabel(Text(accessibilityTitle ?? title))
+        }
+    }
+
+    /// Общая подложка состояния: вложенные цветные карточки, каждая — одной категории ухода.
+    private struct CardDesignStateCard<Content: View>: View {
+        @ViewBuilder let content: () -> Content
+
+        var body: some View {
+            VStack(spacing: AppDesign.Spacing.group) {
+                content()
+            }
+            .diaryCard(color: AppDesign.Palette.cardBackground, inset: AppDesign.Spacing.group)
         }
     }
 
@@ -575,6 +759,27 @@
         }
     }
 
+    private extension View {
+        /// Ячейка двухколоночной сводки: строки не переносятся, поэтому при нехватке ширины
+        /// вся сводка переходит в столбец, а высота тянется до соседней карточки.
+        func cardDesignSummaryCell(color: Color) -> some View {
+            fixedSize(horizontal: true, vertical: false)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .diaryCard(color: color, inset: AppDesign.Spacing.row)
+        }
+
+        /// Форма главных кнопок макета: continuous radius 14 вместо капсулы, высота от 50 pt, боковые отступы 16 pt.
+        func cardDesignButtonSurface(fill: Color, foreground: Color) -> some View {
+            font(.subheadline.weight(.semibold))
+                .foregroundStyle(foreground)
+                .padding(.horizontal, AppDesign.Spacing.actionInset)
+                .padding(.vertical, AppDesign.Spacing.group)
+                .frame(maxWidth: .infinity, minHeight: cardDesignButtonMinHeight)
+                .background(fill, in: cardDesignButtonShape)
+                .contentShape(cardDesignButtonShape)
+        }
+    }
+
     // MARK: - Матрица состояний currentCareSummary
 
     struct CardDesignStateMatrix: View {
@@ -584,10 +789,10 @@
             ScrollView {
                 VStack(alignment: .leading, spacing: AppDesign.Spacing.section) {
                     header
-                    summaryStates
-                    sleepWithFeedingStates
-                    remainingStates
-                    confirmationStates
+                    noSleepStates
+                    sleepStates
+                    awakeStates
+                    extraStates
                 }
                 .padding(AppDesign.Spacing.contentInset)
             }
@@ -603,144 +808,177 @@
                 Text("Ветки currentCareSummary из main. Визуально — макет #131; к экрану «Сегодня» не подключено.")
                     .font(.footnote)
                     .foregroundStyle(cardDesignMetaColor)
+                Text("S0 — нет сна · S1 — сон · S2 — бодрствует")
+                    .font(.footnote)
+                    .foregroundStyle(cardDesignMetaColor)
+                Text("F0 — нет · F1 — активное · F2 — последнее · F3 — > 90 · F4 — 30–90 · F5 — < 30 · F6 — просрочено")
+                    .font(.footnote)
+                    .foregroundStyle(cardDesignMetaColor)
             }
             .accessibilityAddTraits(.isHeader)
         }
 
-        private var summaryStates: some View {
+        private var noSleepStates: some View {
             VStack(alignment: .leading, spacing: AppDesign.Spacing.section) {
-                CardDesignSection("01 · Нет записей") { CardDesignStateEmpty() }
-                CardDesignSection("02 · Сон идёт") { CardDesignSleepTimer() }
-                CardDesignSection("03 · После пробуждения") { CardDesignStateAwakeOnly() }
-                CardDesignSection("04 · Только последнее кормление") { CardDesignStateLastFeeding() }
-                CardDesignSection("05 · Активное кормление") { CardDesignFeedingTimer() }
-                CardDesignSection("06 · После пробуждения + последнее кормление") {
-                    CardDesignStateAwakeLastFeeding()
+                CardDesignSection("S0 F0 · Нет сна, нет кормления") {
+                    VStack(spacing: AppDesign.Spacing.row) {
+                        CardDesignStateEmpty()
+                        CardDesignStateEmpty(includesBreastfeeding: true)
+                    }
                 }
-                CardDesignSection("07 · После пробуждения + следующее > 90 мин") {
-                    CardDesignStateAwakeLongCountdown()
+                CardDesignSection("S0 F1 · Нет сна, активное кормление") {
+                    CardDesignFeedingTimer()
                 }
-                CardDesignSection("08 · После пробуждения + следующее 30–90 мин") {
+                CardDesignSection("S0 F2 · Нет сна, последнее кормление") {
+                    CardDesignStateLastFeeding()
+                }
+                CardDesignSection("S0 F3 · Нет сна, следующее > 90 мин") {
+                    CardDesignNextFeedingSummary(
+                        value: "2 ч 26 мин",
+                        due: "17:37",
+                        footnote: "Последнее кормление 4 мин назад"
+                    )
+                    .diaryCard(color: AppDesign.Palette.feeding)
+                }
+                CardDesignSection("S0 F4 · Нет сна, следующее 30–90 мин") {
+                    CardDesignNextFeedingSummary(
+                        value: "49 мин",
+                        due: "16:00",
+                        footnote: "Последнее кормление 1 ч 41 мин назад"
+                    )
+                    .diaryCard(color: AppDesign.Palette.feeding)
+                }
+                CardDesignSection("S0 F5 · Нет сна, следующее < 30 мин") {
+                    CardDesignNextFeedingSummary(
+                        value: "12 мин",
+                        due: "15:23",
+                        footnote: "Последнее кормление 2 ч 18 мин назад"
+                    )
+                    .diaryCard(color: AppDesign.Palette.feeding)
+                }
+                CardDesignSection("S0 F6 · Нет сна, время кормления") {
+                    CardDesignFeedingReminder()
+                }
+            }
+        }
+
+        private var sleepStates: some View {
+            VStack(alignment: .leading, spacing: AppDesign.Spacing.section) {
+                CardDesignSection("S1 F0 · Сон идёт, нет кормления") {
+                    CardDesignSleepTimer()
+                }
+                CardDesignSection("S1 F1 · Сон идёт, активное кормление") {
+                    CardDesignStateCard {
+                        CardDesignSleepTimer()
+                        CardDesignFeedingTimer()
+                    }
+                }
+                CardDesignSection("S1 F2 · Сон идёт, последнее кормление") {
+                    CardDesignSleepWithFeeding {
+                        CardDesignCompanion(
+                            color: AppDesign.Palette.feeding,
+                            symbol: "heart.fill",
+                            title: "Последнее кормление",
+                            caption: "56 мин назад"
+                        )
+                    }
+                }
+                CardDesignSection("S1 F3 · Сон идёт, следующее > 90 мин") {
+                    CardDesignStateSleepLongCountdown()
+                }
+                CardDesignSection("S1 F4 · Сон идёт, следующее 30–90 мин") {
+                    CardDesignStateBalancedSleep()
+                }
+                CardDesignSection("S1 F5 · Сон идёт, следующее < 30 мин") {
+                    CardDesignStateSleepShortCountdown()
+                }
+                CardDesignSection("S1 F6 · Сон идёт, время кормления") {
+                    CardDesignStateSleepOverdue()
+                }
+            }
+        }
+
+        private var awakeStates: some View {
+            VStack(alignment: .leading, spacing: AppDesign.Spacing.section) {
+                CardDesignSection("S2 F0 · Бодрствует, нет кормления") {
+                    CardDesignAwakeCard()
+                }
+                CardDesignSection("S2 F1 · Бодрствует, активное кормление") {
+                    CardDesignActiveWithSummary()
+                }
+                CardDesignSection("S2 F2 · Бодрствует, последнее кормление") {
+                    CardDesignStateCard {
+                        CardDesignAwakeCard(inset: AppDesign.Spacing.actionInset)
+                        CardDesignCompanion(
+                            color: AppDesign.Palette.feeding,
+                            symbol: "heart.fill",
+                            title: "Последнее кормление",
+                            caption: "4 мин назад"
+                        )
+                    }
+                }
+                CardDesignSection("S2 F3 · Бодрствует, следующее > 90 мин") {
+                    CardDesignStateCard {
+                        CardDesignAwakeCard(inset: AppDesign.Spacing.actionInset)
+                        CardDesignFeedingCompanion(value: "2 ч 26 мин", caption: "в 17:37 · Последнее 4 мин назад")
+                    }
+                }
+                CardDesignSection("S2 F4 · Бодрствует, следующее 30–90 мин") {
                     CardDesignShortSummary()
                 }
-                CardDesignSection("09 · После пробуждения + следующее < 30 мин") {
-                    CardDesignStateAwakeShortCountdown()
+                CardDesignSection("S2 F5 · Бодрствует, следующее < 30 мин") {
+                    CardDesignStateCard {
+                        CardDesignAwakeCompanion()
+                        CardDesignNextFeedingSummary(
+                            value: "12 мин",
+                            due: "15:23",
+                            footnote: "Последнее кормление 2 ч 18 мин назад"
+                        )
+                        .diaryCard(color: AppDesign.Palette.feeding, inset: AppDesign.Spacing.actionInset)
+                    }
                 }
-                CardDesignSection("10 · После пробуждения + время кормления") {
+                CardDesignSection("S2 F6 · Бодрствует, время кормления") {
                     CardDesignStateAwakeOverdue()
                 }
             }
         }
 
-        private var sleepWithFeedingStates: some View {
+        private var extraStates: some View {
             VStack(alignment: .leading, spacing: AppDesign.Spacing.section) {
-                CardDesignSection("11 · Активное кормление + после пробуждения") {
-                    CardDesignActiveWithSummary()
-                }
-                CardDesignSection("12 · Активное кормление + сон идёт") {
-                    VStack(spacing: AppDesign.Spacing.group) {
-                        CardDesignSleepTimer()
-                        CardDesignFeedingTimer()
+                CardDesignSection("Несколько снов + 30–90 мин") {
+                    CardDesignStateCard {
+                        CardDesignSleepTimer(value: "48:00", start: "14:23")
+                        CardDesignSleepTimer(value: "12:00", start: "14:59")
+                        CardDesignFeedingCompanion()
                     }
-                    .diaryCard(color: AppDesign.Palette.cardBackground, inset: AppDesign.Spacing.group)
                 }
-                CardDesignSection("13 · Сон идёт + следующее > 90 мин") {
-                    CardDesignStateSleepLongCountdown()
+                CardDesignSection("Ожидает синхронизации · оба таймера") {
+                    CardDesignStateCard {
+                        CardDesignSleepTimer(isPending: true)
+                        CardDesignFeedingTimer(isPending: true)
+                    }
                 }
-                CardDesignSection("14 · Сон идёт + следующее 30–90 мин") {
-                    CardDesignStateBalancedSleep()
-                }
-                CardDesignSection("15 · Сон идёт + следующее < 30 мин") {
-                    CardDesignStateSleepShortCountdown()
-                }
-                CardDesignSection("16 · Сон идёт + время кормления") {
-                    CardDesignStateSleepOverdue()
-                }
-                CardDesignSection("17 · Ожидает синхронизации") {
-                    CardDesignStatePendingTimer()
-                }
-                CardDesignSection("18 · Плановый осмотр") { CardDesignCheckup() }
-            }
-        }
-
-        private var confirmationStates: some View {
-            CardDesignSection("Подтверждения · все виды") {
-                VStack(spacing: AppDesign.Spacing.row) {
-                    CardDesignConfirmation(
-                        color: AppDesign.Palette.sleep,
-                        title: "Сон сохранён",
-                        detail: "≈8 мин"
-                    )
-                    CardDesignConfirmation(
-                        color: AppDesign.Palette.feeding,
-                        title: "Кормление сохранено",
-                        detail: "Левая 0 мин · Правая 0 мин"
-                    )
-                    CardDesignConfirmation(
-                        color: AppDesign.Palette.feeding,
-                        title: "Бутылочка сохранена",
-                        detail: "Смесь · 60 мл"
-                    )
-                    CardDesignConfirmation(
-                        color: AppDesign.Palette.diaper,
-                        title: "Подгузник записан",
-                        detail: "Мокрый"
-                    )
-                    CardDesignConfirmation(
-                        color: AppDesign.Palette.diaper,
-                        title: "Подгузник записан",
-                        detail: "Стул",
-                        actionTitle: "Указать подробности",
-                        showsClose: true
-                    )
-                    CardDesignConfirmation(
-                        color: AppDesign.Palette.diaper,
-                        title: "Подгузник записан",
-                        detail: "Смешанный",
-                        actionTitle: "Указать подробности",
-                        showsClose: true
-                    )
-                }
-            }
-        }
-
-        private var remainingStates: some View {
-            VStack(alignment: .leading, spacing: AppDesign.Spacing.section) {
-                CardDesignSection("19 · Без сна + следующее кормление") {
-                    CardDesignStateNoSleepCountdown()
-                }
-                CardDesignSection("20 · Без сна + время кормления") {
-                    CardDesignFeedingReminder()
-                }
-                CardDesignSection("21 · Сон идёт + последнее кормление") {
-                    CardDesignStateSleepLastFeeding()
+                CardDesignSection("Плановый осмотр") { CardDesignCheckup() }
+                CardDesignSection("Подтверждения · все виды") {
+                    CardDesignConfirmations()
                 }
             }
         }
     }
 
     private struct CardDesignStateEmpty: View {
+        var includesBreastfeeding = false
+
         var body: some View {
-            VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
-                Label("Пока нет записей о сне и кормлении из бутылочки", systemImage: "heart.fill")
-                    .font(.headline)
-                Text("С включённым грудным вскармливанием: «Пока нет записей о сне и кормлении».")
-                    .font(.footnote)
-                    .foregroundStyle(cardDesignMetaColor)
-            }
+            Label(
+                includesBreastfeeding
+                    ? "Пока нет записей о сне и кормлении"
+                    : "Пока нет записей о сне и кормлении из бутылочки",
+                systemImage: "heart.fill"
+            )
+            .font(.headline)
             .frame(maxWidth: .infinity, alignment: .leading)
             .diaryCard(color: AppDesign.Palette.cardBackground)
-        }
-    }
-
-    private struct CardDesignStateAwakeOnly: View {
-        var body: some View {
-            VStack(alignment: .leading, spacing: 0) {
-                CardDesignHeading(symbol: "sun.max", title: "После пробуждения")
-                CardDesignValue("14 мин")
-                    .padding(.top, AppDesign.Spacing.group)
-            }
-            .diaryCard(color: AppDesign.Palette.sleep)
         }
     }
 
@@ -748,217 +986,70 @@
         var body: some View {
             VStack(alignment: .leading, spacing: 0) {
                 CardDesignHeading(symbol: "heart.fill", title: "Последнее кормление")
-                CardDesignValue("14 мин назад")
+                CardDesignValue("4 мин назад")
                     .padding(.top, AppDesign.Spacing.group)
             }
             .diaryCard(color: AppDesign.Palette.feeding)
-        }
-    }
-
-    private struct CardDesignStateAwakeLastFeeding: View {
-        var body: some View {
-            VStack(alignment: .leading, spacing: 0) {
-                CardDesignHeading(symbol: "sun.max", title: "После пробуждения")
-                CardDesignValue("14 мин")
-                    .padding(.top, AppDesign.Spacing.group)
-                Text("Последнее кормление 14 мин назад")
-                    .font(.subheadline)
-                    .foregroundStyle(cardDesignMetaColor)
-                    .padding(.top, AppDesign.Spacing.related)
-            }
-            .diaryCard(color: AppDesign.Palette.sleep)
-        }
-    }
-
-    private struct CardDesignStateAwakeLongCountdown: View {
-        var body: some View {
-            VStack(alignment: .leading, spacing: 0) {
-                CardDesignHeading(symbol: "sun.max", title: "После пробуждения")
-                CardDesignValue("14 мин")
-                    .padding(.top, AppDesign.Spacing.group)
-                Text("Кормление через 2 ч 30 мин")
-                    .font(.subheadline.weight(.semibold))
-                    .padding(.top, AppDesign.Spacing.contentInset)
-                Text("в 15:43")
-                    .font(.subheadline)
-                    .foregroundStyle(cardDesignMetaColor)
-                Text("Последнее кормление 0 мин назад")
-                    .font(.subheadline)
-                    .foregroundStyle(cardDesignMetaColor)
-            }
-            .diaryCard(color: AppDesign.Palette.sleep)
-        }
-    }
-
-    private struct CardDesignStateAwakeShortCountdown: View {
-        var body: some View {
-            VStack(spacing: AppDesign.Spacing.group) {
-                CardDesignAwakeSummary(title: "После пробуждения", caption: nil)
-                CardDesignNextFeedingSummary(
-                    value: "12 мин",
-                    due: "15:58",
-                    footnote: "Последнее · 0 мин назад"
-                )
-            }
-            .diaryCard(color: AppDesign.Palette.cardBackground, inset: AppDesign.Spacing.group)
         }
     }
 
     private struct CardDesignStateAwakeOverdue: View {
         var body: some View {
-            VStack(spacing: AppDesign.Spacing.group) {
-                CardDesignAwakeSummary(title: "После пробуждения", caption: nil)
-                CardDesignFeedingReminder()
+            CardDesignStateCard {
+                CardDesignAwakeCompanion()
+                CardDesignFeedingReminder(inset: AppDesign.Spacing.actionInset)
             }
-            .diaryCard(color: AppDesign.Palette.cardBackground, inset: AppDesign.Spacing.group)
+        }
+    }
+
+    /// Активный сон всегда одной карточкой на всю ширину; меняется только компактная сводка кормления под ним.
+    private struct CardDesignSleepWithFeeding<Feeding: View>: View {
+        @ViewBuilder let feeding: () -> Feeding
+
+        var body: some View {
+            CardDesignStateCard {
+                CardDesignSleepTimer()
+                feeding()
+            }
         }
     }
 
     private struct CardDesignStateSleepLongCountdown: View {
         var body: some View {
-            VStack(alignment: .leading, spacing: 0) {
-                CardDesignHeading(
-                    symbol: "moon.zzz.fill",
-                    title: "Малыш спит",
-                    showsStartEditor: true
-                )
-                CardDesignValue("7:42")
-                    .padding(.top, AppDesign.Spacing.group)
-                Text("Начало в 13:05")
-                    .font(.subheadline)
-                    .foregroundStyle(cardDesignMetaColor)
-                Text("Кормление через 2 ч 30 мин")
-                    .font(.subheadline.weight(.semibold))
-                    .padding(.top, AppDesign.Spacing.contentInset)
-                Text("в 15:43")
-                    .font(.subheadline)
-                    .foregroundStyle(cardDesignMetaColor)
-                Text("Последнее кормление 0 мин назад")
-                    .font(.subheadline)
-                    .foregroundStyle(cardDesignMetaColor)
-                CardDesignPrimaryButton("Завершить сон", symbol: "sun.max.fill")
-                    .padding(.top, AppDesign.Spacing.contentInset)
+            CardDesignSleepWithFeeding {
+                CardDesignFeedingCompanion(value: "1 ч 34 мин", caption: "в 16:45 · Последнее 56 мин назад")
             }
-            .diaryCard(color: AppDesign.Palette.sleep)
         }
     }
 
     private struct CardDesignStateBalancedSleep: View {
         var body: some View {
-            VStack(alignment: .leading, spacing: AppDesign.Spacing.row) {
-                Grid(horizontalSpacing: AppDesign.Spacing.row, verticalSpacing: AppDesign.Spacing.row) {
-                    GridRow {
-                        VStack(alignment: .leading, spacing: 0) {
-                            CardDesignHeading(symbol: "moon.zzz.fill", title: "Малыш спит")
-                            CardDesignValue("7:42", compact: true)
-                                .padding(.top, AppDesign.Spacing.related)
-                            Text("с 13:05")
-                                .font(.footnote)
-                                .foregroundStyle(cardDesignMetaColor)
-                        }
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                        .diaryCard(color: AppDesign.Palette.sleep, inset: AppDesign.Spacing.row)
-
-                        VStack(alignment: .leading, spacing: 0) {
-                            CardDesignHeading(symbol: "heart.fill", title: "Кормление")
-                            CardDesignValue("49 мин", compact: true)
-                                .padding(.top, AppDesign.Spacing.related)
-                            Text("в 15:45")
-                                .font(.footnote)
-                                .foregroundStyle(cardDesignMetaColor)
-                        }
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                        .diaryCard(color: AppDesign.Palette.feeding, inset: AppDesign.Spacing.row)
-                    }
-                }
-                CardDesignPrimaryButton("Завершить сон", symbol: "sun.max.fill")
-                Text("Последнее кормление 1 ч 41 мин назад")
-                    .font(.subheadline)
-                    .foregroundStyle(cardDesignMetaColor)
-                    .padding(.horizontal, AppDesign.Spacing.row)
+            CardDesignSleepWithFeeding {
+                CardDesignFeedingCompanion()
             }
-            .diaryCard(color: AppDesign.Palette.cardBackground, inset: AppDesign.Spacing.group)
         }
     }
 
     private struct CardDesignStateSleepShortCountdown: View {
         var body: some View {
-            VStack(spacing: AppDesign.Spacing.group) {
-                CardDesignSleepTimer()
-                CardDesignNextFeedingSummary(
-                    value: "12 мин",
-                    due: "15:58",
-                    footnote: "Последнее · 0 мин назад"
-                )
+            CardDesignSleepWithFeeding {
+                CardDesignFeedingCompanion(value: "12 мин", caption: "в 15:23 · Последнее 2 ч 18 мин назад")
             }
-            .diaryCard(color: AppDesign.Palette.cardBackground, inset: AppDesign.Spacing.group)
         }
     }
 
     private struct CardDesignStateSleepOverdue: View {
         var body: some View {
-            VStack(spacing: AppDesign.Spacing.group) {
-                CardDesignSleepTimer()
-                CardDesignFeedingReminder()
-            }
-            .diaryCard(color: AppDesign.Palette.cardBackground, inset: AppDesign.Spacing.group)
-        }
-    }
-
-    private struct CardDesignStatePendingTimer: View {
-        var body: some View {
-            VStack(alignment: .leading, spacing: 0) {
-                CardDesignHeading(symbol: "moon.zzz.fill", title: "Малыш спит")
-                Label("Ожидает синхронизации", systemImage: "icloud")
-                    .font(AppDesign.Typography.note)
-                    .foregroundStyle(AppDesign.Palette.secondaryText)
-                    .padding(.top, AppDesign.Spacing.related)
-                CardDesignValue("7:42")
-                    .padding(.top, AppDesign.Spacing.group)
-                CardDesignPrimaryButton("Завершить сон", symbol: "sun.max.fill")
-                    .padding(.top, AppDesign.Spacing.contentInset)
-            }
-            .diaryCard(color: AppDesign.Palette.sleep)
-        }
-    }
-
-    private struct CardDesignStateNoSleepCountdown: View {
-        var body: some View {
-            VStack(alignment: .leading, spacing: 0) {
-                CardDesignHeading(symbol: "heart.fill", title: "Кормление через 2 ч 30 мин")
-                Text("в 15:43")
-                    .font(.subheadline)
-                    .foregroundStyle(cardDesignMetaColor)
-                    .padding(.top, AppDesign.Spacing.related)
-                Text("Последнее кормление 0 мин назад")
-                    .font(.subheadline)
-                    .foregroundStyle(cardDesignMetaColor)
-            }
-            .diaryCard(color: AppDesign.Palette.feeding)
-        }
-    }
-
-    private struct CardDesignStateSleepLastFeeding: View {
-        var body: some View {
-            VStack(alignment: .leading, spacing: 0) {
-                CardDesignHeading(
-                    symbol: "moon.zzz.fill",
-                    title: "Малыш спит",
-                    showsStartEditor: true
+            CardDesignSleepWithFeeding {
+                CardDesignCompanion(
+                    color: AppDesign.Palette.feeding,
+                    symbol: "bell.fill",
+                    title: "Время кормления",
+                    value: "2 ч 55 мин",
+                    caption: "после последнего кормления",
+                    actionTitle: "Записать кормление"
                 )
-                CardDesignValue("7:42")
-                    .padding(.top, AppDesign.Spacing.group)
-                Text("Начало в 13:05")
-                    .font(.subheadline)
-                    .foregroundStyle(cardDesignMetaColor)
-                Text("Последнее кормление 14 мин назад")
-                    .font(.subheadline)
-                    .foregroundStyle(cardDesignMetaColor)
-                    .padding(.top, AppDesign.Spacing.contentInset)
-                CardDesignPrimaryButton("Завершить сон", symbol: "sun.max.fill")
-                    .padding(.top, AppDesign.Spacing.contentInset)
             }
-            .diaryCard(color: AppDesign.Palette.sleep)
         }
     }
 
@@ -996,23 +1087,32 @@
                             }
                         }
                     }
+                    CardDesignSection("Действия кормления") {
+                        CardDesignFeedingActions(
+                            finish: { lastAction = "Завершить кормление" },
+                            switchSide: { lastAction = "Сменить грудь" }
+                        )
+                        .diaryCard(color: AppDesign.Palette.feeding)
+                    }
                     CardDesignSection("Вторичное действие") {
-                        VStack(alignment: .leading, spacing: 0) {
-                            CardDesignSwitchSideButton { lastAction = "Сменить грудь" }
-                            Button("Указать подробности") {
-                                lastAction = "Указать подробности"
-                            }
-                            .font(.subheadline.weight(.semibold))
-                            .buttonStyle(.borderless)
-                            .frame(minHeight: AppDesign.Metrics.minimumTouch)
+                        VStack(alignment: .leading, spacing: AppDesign.Spacing.row) {
+                            CardDesignSecondaryButton(
+                                title: "Сменить грудь",
+                                symbol: "arrow.left.arrow.right",
+                                accessibilityTitle: "Сменить грудь"
+                            ) { lastAction = "Сменить грудь" }
+                            CardDesignDetailsButton { lastAction = "Дополнить" }
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .diaryCard(color: AppDesign.Palette.feeding)
                     }
-                    CardDesignSection("Карандаш 40 × 40") {
+                    CardDesignSection("Карандаш · icon-only") {
                         HStack(spacing: AppDesign.Spacing.row) {
-                            CardDesignEditButton { lastAction = "Изменить время начала" }
-                            Text("Кнопка 40 × 40, фон 10%, radius 8, иконка 20.")
+                            CardDesignSecondaryButton(
+                                symbol: "pencil",
+                                accessibilityTitle: "Изменить время начала"
+                            ) { lastAction = "Изменить время начала" }
+                            Text("Квадрат 44 × 44, accent 14%, radius 14, иконка .title3.")
                                 .font(.footnote)
                                 .foregroundStyle(cardDesignMetaColor)
                         }
@@ -1021,14 +1121,9 @@
                     }
                     CardDesignSection("Недоступное состояние") {
                         VStack(alignment: .leading, spacing: AppDesign.Spacing.group) {
-                            CardDesignPrimaryButton(
-                                "Завершить кормление",
-                                symbol: "checkmark.circle.fill"
-                            )
-                            .disabled(true)
-                            CardDesignSwitchSideButton()
+                            CardDesignFeedingActions()
                                 .disabled(true)
-                            Text("Пока партнёрский таймер ожидает синхронизации.")
+                            Text("Оба действия недоступны.")
                                 .font(.footnote)
                                 .foregroundStyle(cardDesignMetaColor)
                         }
@@ -1228,25 +1323,10 @@
                 }
                 CardDesignSection("Активный таймер + короткая сводка") {
                     CardDesignActiveWithSummary()
+                    CardDesignStateBalancedSleep()
                 }
                 CardDesignSection("Подтверждения") {
-                    CardDesignConfirmation(
-                        color: AppDesign.Palette.sleep,
-                        title: "Сон сохранён",
-                        detail: "≈8 мин"
-                    )
-                    CardDesignConfirmation(
-                        color: AppDesign.Palette.diaper,
-                        title: "Подгузник записан",
-                        detail: "Стул",
-                        actionTitle: "Указать подробности",
-                        showsClose: true
-                    )
-                    CardDesignConfirmation(
-                        color: AppDesign.Palette.feeding,
-                        title: "Кормление сохранено",
-                        detail: "Левая 0 мин · Правая 0 мин"
-                    )
+                    CardDesignConfirmations()
                 }
             }
             .padding(AppDesign.Spacing.contentInset)
@@ -1277,26 +1357,8 @@
 
     #Preview("4 · Подтверждения") {
         ScrollView {
-            VStack(alignment: .leading, spacing: AppDesign.Spacing.row) {
-                CardDesignConfirmation(
-                    color: AppDesign.Palette.sleep,
-                    title: "Сон сохранён",
-                    detail: "≈8 мин"
-                )
-                CardDesignConfirmation(
-                    color: AppDesign.Palette.diaper,
-                    title: "Подгузник записан",
-                    detail: "Стул",
-                    actionTitle: "Указать подробности",
-                    showsClose: true
-                )
-                CardDesignConfirmation(
-                    color: AppDesign.Palette.feeding,
-                    title: "Кормление сохранено",
-                    detail: "Левая 0 мин · Правая 0 мин"
-                )
-            }
-            .padding(AppDesign.Spacing.contentInset)
+            CardDesignConfirmations()
+                .padding(AppDesign.Spacing.contentInset)
         }
         .tint(AppDesign.Palette.accent)
         .background(AppDesign.Palette.groupedBackground)
@@ -1304,8 +1366,11 @@
 
     #Preview("5 · Активный таймер + сводка") {
         ScrollView {
-            CardDesignActiveWithSummary()
-                .padding(AppDesign.Spacing.contentInset)
+            VStack(spacing: AppDesign.Spacing.section) {
+                CardDesignActiveWithSummary()
+                CardDesignStateBalancedSleep()
+            }
+            .padding(AppDesign.Spacing.contentInset)
         }
         .tint(AppDesign.Palette.accent)
         .background(AppDesign.Palette.groupedBackground)
@@ -1324,7 +1389,7 @@
         CardDesignActionSandbox()
     }
 
-    #Preview("Матрица · current main") {
+    #Preview("Матрица · S0–S2 · F0–F6") {
         CardDesignStateMatrix()
     }
 
