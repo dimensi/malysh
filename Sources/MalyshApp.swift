@@ -152,6 +152,40 @@ struct MalyshApp: App {
     }
 
     @ViewBuilder private var configuredContent: some View {
+        #if DEBUG
+            if ProcessInfo.processInfo.arguments.contains("--card-design-today") {
+                CardDesignTodaySandbox()
+                    .preferredColorScheme(testColorScheme)
+            } else if ProcessInfo.processInfo.arguments.contains("--card-design-state-matrix") {
+                CardDesignStateMatrix(initialAnchor: ProcessInfo.processInfo.arguments.contains(
+                    "--card-design-state-matrix-bottom"
+                ) ? .bottom : ProcessInfo.processInfo.arguments.contains(
+                    "--card-design-state-matrix-middle"
+                ) ? .center : ProcessInfo.processInfo.arguments.contains(
+                    "--card-design-state-matrix-upper"
+                ) ? .init(x: 0.5, y: 0.30) : nil)
+                    .preferredColorScheme(testColorScheme)
+            } else if ProcessInfo.processInfo.arguments.contains("--card-design-actions") {
+                CardDesignActionSandbox()
+                    .preferredColorScheme(testColorScheme)
+            } else if ProcessInfo.processInfo.arguments.contains("--card-design-gallery") {
+                CardDesignGallery(initialAnchor: ProcessInfo.processInfo.arguments.contains(
+                    "--card-design-gallery-bottom"
+                ) ? .bottom : ProcessInfo.processInfo.arguments.contains(
+                    "--card-design-gallery-middle"
+                ) ? .center : ProcessInfo.processInfo.arguments.contains(
+                    "--card-design-gallery-combo"
+                ) ? .init(x: 0.5, y: 0.35) : nil)
+                    .preferredColorScheme(testColorScheme)
+            } else {
+                diaryRootContent
+            }
+        #else
+            diaryRootContent
+        #endif
+    }
+
+    @ViewBuilder private var diaryRootContent: some View {
         if ProcessInfo.processInfo.arguments.contains("--large-text") {
             DiaryRootView(store: store)
                 .dynamicTypeSize(.accessibility3)
