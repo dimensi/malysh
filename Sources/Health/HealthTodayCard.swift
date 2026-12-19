@@ -36,12 +36,9 @@ struct HealthTodayContextCard: View {
     private func bookingCard(_ item: HealthPlanItem) -> some View {
         let count = specialistCount(for: item)
         if let age = item.age, count > 1 {
-            card(
-                "Плановый осмотр",
+            CheckupCard(
                 subtitle: "\(agePhrase(age).capitalizingFirst) · \(count) \(specialistWord(count))"
-            ) {
-                actionButton("Посмотреть список", symbol: "arrow.right", trailingSymbol: true) { openStage(age) }
-            }
+            ) { openStage(age) }
         } else {
             card(item.title, subtitle: bookingSubtitle(item), symbol: symbol(for: item.kind)) {
                 if dynamicTypeSize.isAccessibilitySize {
