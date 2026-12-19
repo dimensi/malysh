@@ -50,27 +50,23 @@ struct ActiveTimerEditButton: View {
     }
 }
 
-/// The compact start line remains tappable without reserving the height of a
-/// full button; the corner pencil carries the accessible edit action.
+/// The compact start line is informational so it keeps its text height; the
+/// 44 pt corner pencil carries the edit action without making this row a
+/// smaller-than-minimum touch target.
 struct ActiveTimerStartLine: View {
     @Environment(\.locale) private var locale
     @Environment(\.calendar) private var calendar
     @Environment(\.timeZone) private var timeZone
     let start: Date
     let now: Date
-    let action: () -> Void
 
     var body: some View {
         let text = activeTimerStartText(for: start, now: now, locale: locale, calendar: calendar,
                                         timeZone: timeZone)
-        Button(action: action) {
-            Text(text)
-                .font(AppDesign.Typography.detail)
-                .foregroundStyle(AppDesign.Palette.primaryText)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityHidden(true)
+        Text(text)
+            .font(AppDesign.Typography.detail)
+            .foregroundStyle(AppDesign.Palette.primaryText)
+            .accessibilityHidden(true)
     }
 }
 

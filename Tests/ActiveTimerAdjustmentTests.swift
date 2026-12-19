@@ -214,6 +214,23 @@ final class ActiveTimerAdjustmentTests: XCTestCase {
         let changed = try XCTUnwrap(store.persistence.event(id: eventID, babyID: babyID))
         XCTAssertEqual(changed.start, original.start)
         XCTAssertEqual(changed.note, "Другой родитель")
+
+        let sameStart = original.start.addingTimeInterval(-300)
+        var remoteWithSameStart = changed
+        remoteWithSameStart.start = sameStart
+        try store.persistence.saveEvent(remoteWithSameStart)
+        try await store.refresh()
+        XCTAssertThrowsError(try store.adjustActiveStart(
+            eventID: eventID, babyID: babyID, to: sameStart,
+            expected: original, now: now
+        )) { error in
+            guard let profileError = error as? ChildProfileError, case .conflict = profileError else {
+                return XCTFail("A same-start partner edit must still conflict, got \(error)")
+            }
+        }
+        let kept = try XCTUnwrap(store.persistence.event(id: eventID, babyID: babyID))
+        XCTAssertEqual(kept.start, sameStart)
+        XCTAssertEqual(kept.note, "Другой родитель")
         closeStores(store.persistence)
     }
 

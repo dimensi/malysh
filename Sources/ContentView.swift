@@ -1724,8 +1724,7 @@ private struct TimerCard: View {
                 if let editStart, !isPending {
                     ActiveTimerStartLine(
                         start: event.start,
-                        now: context.date,
-                        action: editStart
+                        now: context.date
                     )
                 } else if !showsControls {
                     Text("с \(event.start.formatted(date: .omitted, time: .shortened))")

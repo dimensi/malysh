@@ -3220,7 +3220,16 @@ final class AppStore {
         guard current.end == nil else { throw ChildProfileError.conflict }
         if current.start == newStart, current.kind == expected.kind {
             // A replayed or duplicate Save already reached this start; do not
-            // turn a successful idempotent write into a conflict warning.
+            // turn a successful idempotent write into a conflict warning, but
+            // still reject a different same-start edit from another device.
+            var comparable = expected
+            comparable.createdBy = current.createdBy
+            comparable.modifiedAt = current.modifiedAt
+            comparable.lastEditedBy = current.lastEditedBy
+            let produced = try comparable.adjustingActiveStart(to: newStart, now: now)
+            guard Self.sameActiveTimerContent(current, produced) else {
+                throw ChildProfileError.conflict
+            }
             return eventsByID[eventID] ?? current
         }
         var comparable = expected

@@ -1364,7 +1364,7 @@ private struct WatchTimerStartView: View {
                     .buttonStyle(.borderedProminent)
                     .tint(AppDesign.Palette.accent)
                     .foregroundStyle(AppDesign.Palette.onAccent)
-                    .disabled(!canWrite || pendingSync || isLuminanceReduced)
+                    .disabled(!canWrite || pendingSync || isLuminanceReduced || result.error != nil)
                     .accessibilityIdentifier("watch.timer.start.save")
 
                     Button {
