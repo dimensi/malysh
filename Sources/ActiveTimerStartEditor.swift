@@ -21,39 +21,6 @@ func activeTimerStartText(for start: Date, now: Date, locale: Locale = .current,
     return "Начало \(date) в \(time)"
 }
 
-/// The corner pencil shared by every active-timer card. It stays a full
-/// minimum-touch target without reserving an extra row in the card.
-struct ActiveTimerEditButton: View {
-    @Environment(\.locale) private var locale
-    @Environment(\.calendar) private var calendar
-    @Environment(\.timeZone) private var timeZone
-    let start: Date
-    let now: Date
-    let identifier: String
-    let action: () -> Void
-
-    var body: some View {
-        let text = activeTimerStartText(for: start, now: now, locale: locale, calendar: calendar,
-                                        timeZone: timeZone)
-        Button(action: action) {
-            Image(systemName: "pencil")
-                .font(.title3)
-                .frame(width: AppDesign.Metrics.minimumTouch, height: AppDesign.Metrics.minimumTouch)
-                .background(
-                    AppDesign.Palette.accent.opacity(0.14),
-                    in: RoundedRectangle(cornerRadius: 14, style: .continuous)
-                )
-                .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-        }
-        .buttonStyle(.plain)
-        .foregroundStyle(AppDesign.Palette.accent)
-        .accessibilityLabel("Изменить время начала")
-        .accessibilityValue(Text(text))
-        .accessibilityHint("Открыть изменение времени начала")
-        .accessibilityIdentifier(identifier)
-    }
-}
-
 /// The compact start line is informational so it keeps its text height; the
 /// 44 pt corner pencil carries the edit action without making this row a
 /// smaller-than-minimum touch target.

@@ -632,14 +632,6 @@ struct ContentView: View {
         return AppDesign.Motion.flip
     }
 
-    private var activeCardRemoval: AnyTransition {
-        guard AppDesign.Motion.animationsEnabled else { return .identity }
-        if reduceMotion {
-            return .opacity.animation(.linear(duration: 0.15))
-        }
-        return .opacity.combined(with: .scale(scale: 0.97, anchor: .top))
-    }
-
     private var savedConfirmationTransition: AnyTransition {
         reduceMotion || !AppDesign.Motion.animationsEnabled
             ? .opacity : .move(edge: .top).combined(with: .opacity)
@@ -672,22 +664,23 @@ struct ContentView: View {
     private var todayStatus: some View {
         VStack(alignment: .leading, spacing: AppDesign.Spacing.section) {
             if let savedConfirmation {
-                TodayStatusConfirmation(
+                ConfirmationBanner(
                     color: savedConfirmation.color,
                     title: savedConfirmation.title,
                     detail: savedConfirmation.detail,
                     accessibilityIdentifier: savedConfirmation.accessibilityIdentifier,
-                    offersDetails: stoolEventForConfirmation != nil,
-                    openDetails: {
-                        guard let event = stoolEventForConfirmation else { return }
-                        clearStoolConfirmation()
-                        editing = EventPresentation(event: event, mode: .stored, opensStoolDetails: true)
-                    },
-                    dismiss: clearStoolConfirmation
+                    actions: stoolEventForConfirmation == nil ? nil : ConfirmationBanner.Actions(
+                        openDetails: {
+                            guard let event = stoolEventForConfirmation else { return }
+                            clearStoolConfirmation()
+                            editing = EventPresentation(event: event, mode: .stored, opensStoolDetails: true)
+                        },
+                        dismiss: clearStoolConfirmation
+                    )
                 )
                 .transition(savedConfirmationTransition)
             }
-            currentCareSummary
+            careSummary
         }
         .animation(activeAnimation, value: activeIDs)
         .animation(savedConfirmationAnimation, value: savedConfirmation?.id)
@@ -810,309 +803,48 @@ struct ContentView: View {
         }
     }
 
-    private var currentCareSummary: some View {
+    private var careSummary: some View {
         let includesBreastfeeding = store.feedingReminders.includesBreastfeeding
-        let wakeTimes = store.events.filter { $0.kind == .sleep }.compactMap(\.end)
+        let events = store.events
         let active = store.active
-        let sleep = active.filter { $0.kind == .sleep }
-        let breast = active.filter { $0.kind == .breast }
 
         return TimelineView(.everyMinute) { _ in
-            let now = Date()
-            let latestFeed = CareEvent.latestFeedingAnchor(in: store.events, at: now,
-                                                           includesBreastfeeding: includesBreastfeeding)
-            // «Последнее кормление» reports the latest feed, excluded from reminders or not;
-            // only the countdown and the overdue line follow the last feed that counts.
-            let lastFeeding = store.events.lazy.filter {
-                ($0.kind == .bottle || (includesBreastfeeding && $0.kind == .breast && $0.end != nil))
-                    && $0.feedingReferenceDate <= now
-            }.map(\.feedingReferenceDate).max()
-            let interval: (anchor: Date, dueAt: Date)? = if breast.isEmpty, let latestFeed {
-                store.feedingReminders.displayDueAt(for: latestFeed).map { dueAt in
-                    (anchor: latestFeed.feedingReferenceDate, dueAt: dueAt)
-                }
-            } else {
-                nil
-            }
-            let wakeTime = wakeTimes.lazy.filter { $0 <= now }.max()
-
-            Group {
-                if !sleep.isEmpty {
-                    sleepingStatus(sleep: sleep, breast: breast, lastFeeding: lastFeeding,
-                                   interval: interval, now: now)
-                } else if let wakeTime {
-                    awakeStatus(wakeTime: wakeTime, breast: breast, lastFeeding: lastFeeding,
-                                interval: interval, now: now)
-                } else {
-                    feedingOnlyStatus(breast: breast, lastFeeding: lastFeeding, interval: interval, now: now)
-                }
+            let state = CareSummaryState(
+                now: Date(),
+                events: events,
+                active: active,
+                includesBreastfeeding: includesBreastfeeding,
+                dueAt: { store.feedingReminders.displayDueAt(for: $0) }
+            )
+            CareSummary(
+                state: state,
+                actions: CareSummaryActions(
+                    isPending: { store.isPendingPartnerEvent($0.id) },
+                    finish: finishTimer,
+                    switchSide: { store.switchSide($0) },
+                    editStart: { adjustingStart = $0 },
+                    openFeedingReminder: openFeedingReminder,
+                    activityVisibilityChanged: { event, visible in
+                        if visible {
+                            visibleActiveIDs.insert(event.id)
+                        } else {
+                            visibleActiveIDs.remove(event.id)
+                        }
+                    }
+                ),
+                isRevealed: hasRevealedToday,
+                feedingDialogIsPresented: $showReminderFeed
+            ) {
+                feedingOptions(from: .reminder)
             }
             .cardDrawingReveal(progress: statusReveal)
             .transition(.opacity)
         }
     }
 
-    @ViewBuilder
-    private func sleepingStatus(
-        sleep: [CareEvent], breast: [CareEvent], lastFeeding: Date?,
-        interval: (anchor: Date, dueAt: Date)?, now: Date
-    ) -> some View {
-        if breast.isEmpty, lastFeeding == nil {
-            ForEach(sleep) { sleepTimer($0) }
-        } else {
-            TodayStatusStateCard {
-                ForEach(sleep) { sleepTimer($0) }
-                if !breast.isEmpty {
-                    ForEach(breast) { feedingTimer($0) }
-                } else if let lastFeeding {
-                    sleepingFeedingStatus(lastFeeding: lastFeeding, interval: interval, now: now)
-                }
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func sleepingFeedingStatus(
-        lastFeeding: Date, interval: (anchor: Date, dueAt: Date)?, now: Date
-    ) -> some View {
-        let elapsed = durationText(now.timeIntervalSince(lastFeeding))
-        if let interval, interval.dueAt <= now {
-            overdueFeedingView(duration: durationText(now.timeIntervalSince(interval.anchor)), compact: true)
-        } else if let dueAt = interval?.dueAt {
-            let countdown = durationText(ceil(dueAt.timeIntervalSince(now) / 60) * 60)
-            TodayStatusCompanion(
-                color: AppDesign.Palette.feeding,
-                symbol: "heart.fill",
-                title: "Кормление",
-                value: countdown,
-                showsCountdown: true,
-                caption: "в \(dueAt.formatted(date: .omitted, time: .shortened)) · Последнее \(elapsed) назад"
-            )
-        } else {
-            TodayStatusCompanion(
-                color: AppDesign.Palette.feeding,
-                symbol: "heart.fill",
-                title: "Последнее кормление",
-                caption: "\(elapsed) назад"
-            )
-            .accessibilityElement(children: .combine)
-            .accessibilityIdentifier("today.feeding.last")
-        }
-    }
-
-    @ViewBuilder
-    private func awakeStatus(
-        wakeTime: Date, breast: [CareEvent], lastFeeding: Date?,
-        interval: (anchor: Date, dueAt: Date)?, now: Date
-    ) -> some View {
-        let awakeDuration = durationText(now.timeIntervalSince(wakeTime))
-        let awakeStart = "с \(wakeTime.formatted(date: .omitted, time: .shortened))"
-        let remaining = interval?.dueAt.timeIntervalSince(now)
-        let balanced = remaining.map { $0 >= 30 * 60 && $0 <= 90 * 60 } ?? false
-        let feedingPrimary = !breast.isEmpty || (remaining.map { $0 < 30 * 60 } ?? false)
-
-        if !breast.isEmpty {
-            TodayStatusStateCard {
-                awakeCompanion(duration: awakeDuration, caption: awakeStart)
-                ForEach(breast) { feedingTimer($0) }
-            }
-        } else if let lastFeeding {
-            let elapsed = durationText(now.timeIntervalSince(lastFeeding))
-            if let interval, interval.dueAt <= now {
-                TodayStatusStateCard {
-                    awakeCompanion(duration: awakeDuration, caption: awakeStart)
-                    overdueFeedingView(duration: durationText(now.timeIntervalSince(interval.anchor)), compact: true)
-                }
-            } else if let dueAt = interval?.dueAt {
-                let countdown = durationText(ceil(dueAt.timeIntervalSince(now) / 60) * 60)
-                let due = dueAt.formatted(date: .omitted, time: .shortened)
-                if balanced {
-                    TodayStatusShortSummary(
-                        awakeDuration: awakeDuration,
-                        awakeStart: awakeStart,
-                        countdown: countdown,
-                        due: due,
-                        lastFeedingAgo: elapsed
-                    )
-                } else if feedingPrimary {
-                    TodayStatusStateCard {
-                        awakeCompanion(duration: awakeDuration, caption: awakeStart)
-                        TodayStatusNextFeedingSummary(
-                            value: countdown,
-                            due: due,
-                            footnote: "Последнее кормление \(elapsed) назад"
-                        )
-                        .diaryCard(color: AppDesign.Palette.feeding, inset: AppDesign.Spacing.row)
-                    }
-                } else {
-                    TodayStatusStateCard {
-                        TodayStatusAwakeSummary(
-                            title: "После пробуждения",
-                            duration: awakeDuration,
-                            caption: awakeStart
-                        )
-                        .diaryCard(color: AppDesign.Palette.sleep, inset: AppDesign.Spacing.row)
-                        TodayStatusCompanion(
-                            color: AppDesign.Palette.feeding,
-                            symbol: "heart.fill",
-                            title: "Кормление",
-                            value: countdown,
-                            showsCountdown: true,
-                            caption: "в \(due) · Последнее \(elapsed) назад"
-                        )
-                    }
-                }
-            } else {
-                TodayStatusStateCard {
-                    TodayStatusAwakeSummary(
-                        title: "После пробуждения",
-                        duration: awakeDuration,
-                        caption: awakeStart
-                    )
-                    .diaryCard(color: AppDesign.Palette.sleep, inset: AppDesign.Spacing.row)
-                    TodayStatusCompanion(
-                        color: AppDesign.Palette.feeding,
-                        symbol: "heart.fill",
-                        title: "Последнее кормление",
-                        caption: "\(elapsed) назад"
-                    )
-                    .accessibilityElement(children: .combine)
-                    .accessibilityIdentifier("today.feeding.last")
-                }
-            }
-        } else {
-            TodayStatusAwakeSummary(
-                title: "После пробуждения",
-                duration: awakeDuration,
-                caption: awakeStart
-            )
-            .diaryCard(color: AppDesign.Palette.sleep)
-        }
-    }
-
-    @ViewBuilder
-    private func feedingOnlyStatus(
-        breast: [CareEvent], lastFeeding: Date?,
-        interval: (anchor: Date, dueAt: Date)?, now: Date
-    ) -> some View {
-        if !breast.isEmpty {
-            ForEach(breast) { feedingTimer($0) }
-        } else if let lastFeeding {
-            let elapsed = durationText(now.timeIntervalSince(lastFeeding))
-            if let interval, interval.dueAt <= now {
-                overdueFeedingView(duration: durationText(now.timeIntervalSince(interval.anchor)), compact: false)
-            } else if let dueAt = interval?.dueAt {
-                let countdown = durationText(ceil(dueAt.timeIntervalSince(now) / 60) * 60)
-                TodayStatusNextFeedingSummary(
-                    value: countdown,
-                    due: dueAt.formatted(date: .omitted, time: .shortened),
-                    footnote: "Последнее кормление \(elapsed) назад"
-                )
-                .diaryCard(color: AppDesign.Palette.feeding)
-            } else {
-                VStack(alignment: .leading, spacing: 0) {
-                    TodayStatusHeading(symbol: "heart.fill", title: "Последнее кормление")
-                    TodayStatusValue("\(elapsed) назад")
-                        .padding(.top, AppDesign.Spacing.group)
-                }
-                .diaryCard(color: AppDesign.Palette.feeding)
-                .accessibilityElement(children: .combine)
-                .accessibilityIdentifier("today.feeding.last")
-            }
-        } else {
-            Label(
-                store.feedingReminders.includesBreastfeeding
-                    ? "Пока нет записей о сне и кормлении"
-                    : "Пока нет записей о сне и кормлении из бутылочки",
-                systemImage: "heart.fill"
-            )
-            .font(.headline)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .diaryCard(color: AppDesign.Palette.cardBackground)
-        }
-    }
-
-    private func awakeCompanion(duration: String, caption: String) -> some View {
-        TodayStatusCompanion(
-            color: AppDesign.Palette.sleep,
-            symbol: "sun.max.fill",
-            title: "Бодрствует",
-            value: duration,
-            caption: caption
-        )
-    }
-
-    private func overdueFeedingView(duration: String, compact: Bool) -> some View {
-        Group {
-            if compact {
-                TodayStatusCompanion(
-                    color: AppDesign.Palette.feeding,
-                    symbol: "bell.fill",
-                    title: "Время кормления",
-                    value: duration,
-                    caption: "после последнего кормления",
-                    actionTitle: "Записать кормление",
-                    actionSymbol: "plus",
-                    actionIdentifier: "today.reminder.feed",
-                    action: openFeedingReminder
-                )
-            } else {
-                TodayStatusFeedingReminder(
-                    duration: duration,
-                    action: openFeedingReminder,
-                    actionIdentifier: "today.reminder.feed"
-                )
-            }
-        }
-        .confirmationDialog("Кормление", isPresented: $showReminderFeed, titleVisibility: .visible) {
-            feedingOptions(from: .reminder)
-        }
-    }
-
     private func openFeedingReminder() {
         clearStoolConfirmation()
         showReminderFeed = true
-    }
-
-    private func feedingTimer(_ event: CareEvent) -> some View {
-        let isPending = store.isPendingPartnerEvent(event.id)
-        return activityTarget(event) {
-            TodayStatusFeedingTimer(
-                event: event,
-                isPending: isPending,
-                editStart: isPending ? nil : { adjustingStart = event },
-                finish: { finishTimer(event) },
-                switchSide: { store.switchSide(event) }
-            )
-            .activeCardAppearance(enabled: hasRevealedToday, backdrop: .clear)
-        }
-        .transition(.asymmetric(insertion: .identity, removal: activeCardRemoval))
-    }
-
-    private func sleepTimer(_ event: CareEvent) -> some View {
-        let isPending = store.isPendingPartnerEvent(event.id)
-        return activityTarget(event) {
-            TodayStatusSleepTimer(
-                event: event,
-                isPending: isPending,
-                editStart: isPending ? nil : { adjustingStart = event },
-                finish: { finishTimer(event) }
-            )
-            .activeCardAppearance(enabled: hasRevealedToday, backdrop: .clear)
-        }
-        .transition(.asymmetric(insertion: .identity, removal: activeCardRemoval))
-    }
-
-    private func activityTarget(_ event: CareEvent, @ViewBuilder content: () -> some View) -> some View {
-        content()
-            .id("activity.\(event.id.uuidString)")
-            .onScrollVisibilityChange(threshold: 0.9) { visible in
-                if visible {
-                    visibleActiveIDs.insert(event.id)
-                } else {
-                    visibleActiveIDs.remove(event.id)
-                }
-            }
     }
 
     private func finishTimer(_ event: CareEvent) {

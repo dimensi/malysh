@@ -36,7 +36,7 @@ struct HealthTodayContextCard: View {
     private func bookingCard(_ item: HealthPlanItem) -> some View {
         let count = specialistCount(for: item)
         if let age = item.age, count > 1 {
-            TodayStatusCheckup(
+            CheckupCard(
                 subtitle: "\(agePhrase(age).capitalizingFirst) · \(count) \(specialistWord(count))"
             ) { openStage(age) }
         } else {

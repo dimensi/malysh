@@ -1,15 +1,16 @@
 # Карточки статуса и подтверждения — дизайн и внедрение по #131
 
 Основано на 14 скриншотах из [issue #131](https://github.com/dimensi/malysh/issues/131).
-Правила внедрены в экран «Сегодня»: боевые компоненты — [TodayStatusCards.swift](../Sources/TodayStatusCards.swift), точки подключения — [ContentView.swift](../Sources/ContentView.swift) и [HealthTodayCard.swift](../Sources/Health/HealthTodayCard.swift).
+Правила внедрены в экран «Сегодня»: боевые компоненты — [Today/](../Sources/Today/): `CareSummaryState` определяет состояние, `CareSummary` выбирает композицию; кнопки — [CardButtons.swift](../Sources/CardButtons.swift), точка подключения — [ContentView.swift](../Sources/ContentView.swift) и [HealthTodayCard.swift](../Sources/Health/HealthTodayCard.swift).
 
-Демо: [CardDesignPreview.swift](../Sources/CardDesignPreview.swift) — файл только для `DEBUG`,
-содержит `#Preview`: «0 · Вся галерея #131», «1 · Активный таймер», «2 · Короткая сводка»,
+Демо: [CareSummaryPreview.swift](../Sources/Today/CareSummaryPreview.swift) — файл только для `DEBUG`.
+Он не содержит собственной вёрстки: сценарии задают `CareSummaryState` и передают его в боевой `CareSummary`.
+Содержит `#Preview`: «0 · Вся галерея #131», «1 · Активный таймер», «2 · Короткая сводка»,
 «3 · Время кормления», «4 · Подтверждения», «5 · Активный таймер + сводка»,
 «6 · Плановый осмотр», «Кнопки · песочница», «Матрица · S0–S2 · F0–F6»,
 «Матрица · тёмная», «Сегодня · обычный экран», «Сегодня · тёмная» и «Тёмная тема».
 
-«Матрица · S0–S2 · F0–F6» перечисляет ветки `currentCareSummary`: пустое состояние,
+«Матрица · S0–S2 · F0–F6» перечисляет ветки `CareSummaryState`: пустое состояние,
 сон, пробуждение, последнее кормление, активные таймеры, окна > 90 / 30–90 / < 30 мин,
 просрочку, ожидание синхронизации и все виды подтверждений. «Кнопки · песочница» —
 интерактивный список primary/secondary/icon-кнопок и их disabled-состояния.
@@ -100,8 +101,9 @@ xcrun devicectl device process launch --device <UDID> --terminate-existing \
 ### 3. Одна типографическая шкала
 
 - Заголовок карточки — `.headline`, как у `ActionTile`.
-- Значение — `.largeTitle.bold()`, `.monospacedDigit()`; в компактной
-  двухколоночной карточке — `.title2.bold()`.
+- Значение — `.largeTitle.bold()`, `.monospacedDigit()` у живых таймеров;
+  в компактных сводках, companion-карточках и двухколоночной сетке —
+  `.title2.bold()`.
 - Метаданные — `.subheadline` или `.footnote` вторичным цветом (`primaryText`
   с прозрачностью, не новый hex). Не набирать предложения жирным.
 - Одна запись длительности: живой таймер — `0:11`, сводка — `49 мин` /
@@ -144,26 +146,31 @@ xcrun devicectl device process launch --device <UDID> --terminate-existing \
 
 ## Проверено
 
-- Светлая и тёмная тема.
-- `Dynamic Type` на `accessibility-large`: сводка переходит в одну колонку,
-  `Левая`/`Правая` становятся строками «подпись — значение», кнопки занимают всю
-  ширину и переносятся, ничего не уменьшается и не обрезается.
-- На подключённом iPhone с рабочей шириной 342 pt короткая сводка остаётся
-  двухколоночной, как в main: общая нейтральная подложка, две цветные карточки
-  и общий футер `Последнее кормление…`. Для этого у карточек уменьшены inset
-  и заголовок; `Сменить грудь` переезжает под показатели `Левая`/`Правая`.
-  Отдельное переключение по ширине используется только для блока кормления;
-  сводка становится одной колонкой только при accessibility-размере текста.
-- Проверено на подключённом iPhone и в симуляторе iPhone 18 Pro; используются
-  существующие `AppDesign`-токены, семантические цвета и системные стили кнопок.
+- Светлая и тёмная тема; `Dynamic Type` на `accessibility-large`.
+- `xcodebuild` для iOS Simulator — успешно; SwiftFormat и SwiftLint strict — 0.
+- `MalyshTests`: 281 выполнено, 7 пропущено, 0 ошибок (включая 4 новых теста
+  `CareSummaryStateTests` на границы 30/90, excluded-кормления и ГВ).
+- UI-тесты: 5 из 5 — таймеры сна/груди, подгузник, отмена бутылочки,
+  исключение кормления из напоминаний, напоминание о кормлении.
+- Двухколоночная сводка включается для 30–90 минут после пробуждения при
+  Dynamic Type ≤ `large`; при нехватке ширины или более крупном тексте
+  `ViewThatFits` переводит её в столбец.
+- Скриншоты сняты в симуляторе iPhone 18 Pro; используются существующие
+  `AppDesign`-токены и семантические цвета.
 
 ## Границы интеграции
 
-`currentCareSummary` и `TimerCard` собирают карточки через `TodayStatus…`;
-снекбар использует `TodayStatusConfirmation`, а ветка «Плановый осмотр» —
-`TodayStatusCheckup`. Сохранены accessibility identifiers, действия,
+`careSummary` получает `CareSummaryState` и передаёт его в `CareSummary`; отдельного `TimerCard` больше нет.
+Снекбар использует `ConfirmationBanner`, ветка «Плановый осмотр» — `CheckupCard`. Сохранены accessibility identifiers, действия,
 `confirmationDialog`, тайминги автоскрытия и поток редактирования начала из #127.
 Данные, валидация и бизнес-логика не менялись.
+
+`CareSummaryState` ([CareSummaryState.swift](../Sources/Today/CareSummaryState.swift)) —
+единственный расчёт состояния: `SleepState` × `FeedingState`, `FeedingSchedule` с
+раздельными последним фактическим кормлением и anchor напоминания и
+`FeedingProximity` (30/90). `CareSummary` ([CareSummary.swift](../Sources/Today/CareSummary.swift))
+— единственная композиция карточек. Песочница [CareSummaryPreview.swift](../Sources/Today/CareSummaryPreview.swift)
+передаёт в неё те же `CareSummaryState`, поэтому не дублирует вёрстку.
 
 ## Скриншоты
 
