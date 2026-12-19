@@ -11,6 +11,7 @@ struct SettingsView: View {
     @Environment(\.dismiss) private var dismissSettings
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.openURL) private var openURL
     private var cloudEnabled: Bool {
         store.cloudRequested
     }
@@ -269,6 +270,14 @@ struct SettingsView: View {
                     }
                 }
                 Section("О приложении") {
+                    if store.appReview.environment.allowsReview {
+                        Button {
+                            openURL(AppReview.writeReviewURL)
+                        } label: {
+                            settingsLabel("Оценить приложение", symbol: "star.fill", color: .orange)
+                        }
+                        .accessibilityIdentifier("settings.review")
+                    }
                     if let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String {
                         LabeledContent("Версия", value: version)
                     }
@@ -289,13 +298,22 @@ struct SettingsView: View {
                         Text("Перевод разовый и добровольный. Все функции «Малыша» доступны бесплатно.")
                     }
                 }
-                #if DEBUG
-                    if pro.monetizationEnabled, MalyshPro.showsDebugPicker {
-                        Section("Тестирование") {
-                            MalyshProDebugPicker()
+                if store.appReview.allowsReviewTestingTools {
+                    Section("Тестирование") {
+                        #if DEBUG
+                            if pro.monetizationEnabled, MalyshPro.showsDebugPicker {
+                                MalyshProDebugPicker()
+                            }
+                        #endif
+                        NavigationLink {
+                            AppReviewDebugView(store: store)
+                                .toolbar { closeSettingsButton }
+                        } label: {
+                            settingsLabel("Оценка приложения", symbol: "ladybug.fill", color: .gray)
                         }
+                        .accessibilityIdentifier("review.debug.open")
                     }
-                #endif
+                }
             }
             .navigationTitle("Настройки")
             .toolbar { closeSettingsButton }

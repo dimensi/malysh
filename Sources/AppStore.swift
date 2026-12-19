@@ -64,6 +64,7 @@ final class AppStore {
 
     let feedingReminders: FeedingReminderService
     let partnerEventNotifier: PartnerEventNotifier
+    let appReview: AppReview
     private let activityCoordinator: (any CareActivityCoordinating)?
     private var activityProjectionReady = false
     private let widgetSnapshotWriter: WidgetSnapshotWriter
@@ -500,6 +501,9 @@ final class AppStore {
         if let injectedPersistence {
             persistence = injectedPersistence
             hadHealthAccount = persistence.currentUserRecordName != nil
+            appReview = AppReview(defaults: nil,
+                                  firstLaunchEvidence: injectedPersistence.earliestStoreCreationDate)
+            appReview.hasActiveTimers = { [weak self] in self?.activeEvents.isEmpty == false }
             cloudRequested = injectedPersistence.cloudEnabled
             storedPhotoGallery = photoGallery ?? PhotoGalleryStore(
                 persistence: injectedPersistence,
@@ -533,6 +537,9 @@ final class AppStore {
         if storesPreferences, hadHealthAccount {
             UserDefaults.standard.set(true, forKey: Self.hadHealthAccountKey)
         }
+        appReview = AppReview(defaults: Self.appReviewDefaults(testing: testing, arguments: arguments),
+                              firstLaunchEvidence: persistence.earliestStoreCreationDate)
+        appReview.hasActiveTimers = { [weak self] in self?.activeEvents.isEmpty == false }
         cloudRequested = requested
         configureFamilyRosterCache(testDirectory: cachedFamilyFixture ? directory : nil)
         if storesPreferences, let data = UserDefaults.standard.data(forKey: Self.partnerCatalogueKey),
@@ -558,6 +565,16 @@ final class AppStore {
         UserDefaults.standard.set(false, forKey: "health.separateTab")
         UserDefaults.standard.set(true, forKey: "health.showToday")
         UserDefaults.standard.removeObject(forKey: healthOnboardingCompletedKey)
+    }
+
+    private static func appReviewDefaults(testing: Bool, arguments: [String]) -> UserDefaults {
+        guard testing else { return .standard }
+        let suite = "dev.dimensi.malysh.app-review.ui-testing"
+        let defaults = UserDefaults(suiteName: suite)!
+        if arguments.contains("--reset-data") {
+            defaults.removePersistentDomain(forName: suite)
+        }
+        return defaults
     }
 
     private func configureFamilyRosterCache(testDirectory: URL?) {
@@ -879,6 +896,7 @@ final class AppStore {
         }
 
         private func prepareHealthNavigationFixture() async throws {
+            UserDefaults.standard.set(true, forKey: healthOnboardingCompletedKey)
             let id = UUID(uuidString: "22222222-2222-4222-8222-222222222222")!
             let calendar = Calendar.current
             let today = calendar.startOfDay(for: Date())
@@ -1860,6 +1878,7 @@ final class AppStore {
     }
 
     func importDiary(_ snapshot: DiarySnapshot, replacing target: UUID? = nil) async throws {
+        appReview.cancelScheduledRequest()
         guard canChangeCloudMode, persistence.isLoaded else { throw ActivityActionFailure.unavailable }
         if let target, target != selectedID || !canReplaceSelectedDiary {
             throw Persistence.Failure.diaryChanged
@@ -2072,6 +2091,7 @@ final class AppStore {
         birthMeasurements: [MeasurementType: Double] = [:],
         skipBirthMeasurements: Bool = false
     ) throws {
+        appReview.cancelScheduledRequest()
         try requireWritableProjection(babyID: babyID)
         guard var latest = try persistence.baby(id: babyID)
         else { throw Persistence.Failure.missingBaby }
@@ -2127,6 +2147,7 @@ final class AppStore {
     }
 
     func saveMeasurement(_ measurement: ChildMeasurement, replacing original: ChildMeasurement? = nil) throws {
+        appReview.cancelScheduledRequest()
         try requireWritableProjection(babyID: measurement.babyID)
         var value = measurement
         let existing = try persistence.measurement(id: value.id)
@@ -2138,12 +2159,14 @@ final class AppStore {
     }
 
     func deleteMeasurement(id: UUID) throws {
+        appReview.cancelScheduledRequest()
         try requireWritableProjection()
         try persistence.deleteMeasurement(id: id)
         commitProjection(removing: [.init(entity: "MeasurementRecord", id: id)])
     }
 
     func saveFamilyProfile(babyID: UUID, memberID: String, name: String, role: ParentRole) throws {
+        appReview.cancelScheduledRequest()
         try requireWritableProjection(babyID: babyID)
         let canEditMember = family?.members.first { $0.id == memberID }?.canEdit == true
         guard selectedID == babyID, canEditMember || localParent?.id == memberID,
@@ -2516,6 +2539,7 @@ final class AppStore {
     }
 
     func removeRedundantDiaries() async throws {
+        appReview.cancelScheduledRequest()
         // Re-read profiles, sharing metadata and records after the confirmation.
         // If the shared diary vanished or another parent accepted, nothing is removed.
         try await refresh()
@@ -2591,6 +2615,7 @@ final class AppStore {
     }
 
     func removeDiaries(_ removal: DiaryRemoval) async throws {
+        appReview.cancelScheduledRequest()
         guard canChangeCloudMode,
               persistence.cloudStartupError == nil, !persistence.cloudEnabled || cloudSharingReady
         else {
@@ -2713,6 +2738,7 @@ final class AppStore {
     }
 
     private func resetDiariesWithAutoExportCleanup() async throws {
+        appReview.cancelScheduledRequest()
         let candidateIDs = storesPreferences ? Set(babies.map(\.id)) : []
         let generation = persistence.generation
         let accountToken = persistence.authorBackfillAccountToken
@@ -2770,6 +2796,7 @@ final class AppStore {
     }
 
     func selectAndReload(_ id: UUID) throws {
+        appReview.cancelScheduledRequest()
         guard !diaryRemovalInProgress, !cloudSwitchInProgress,
               replacingDiaryID == nil || selectedID == id,
               visibleBabies.contains(where: { $0.id == id }) else { throw ActivityActionFailure.unavailable }
@@ -2783,6 +2810,7 @@ final class AppStore {
     func save(_ event: CareEvent, transactionAuthor: String? = nil, replacing original: CareEvent? = nil,
               chosenAt: Date? = nil) throws
     {
+        appReview.cancelScheduledRequest()
         try requireWritableProjection(babyID: event.babyID)
         var normalized = event
         if normalized.kind == .bottle || normalized.kind == .diaper {
@@ -2823,6 +2851,10 @@ final class AppStore {
             rememberBottleVolume(normalized.volumeML, chosenAt: chosenAt)
         }
         commitProjection([.event(normalized, origin: eventOrigins[normalized.id])])
+        if existing == nil {
+            appReview.recordCreatedEntry()
+        }
+        appReview.noteSuccessfulUserAction()
     }
 
     var lastBottleVolumeML: Int? {
@@ -2868,6 +2900,7 @@ final class AppStore {
     }
 
     func delete(_ event: CareEvent) throws {
+        appReview.cancelScheduledRequest()
         try requireWritableProjection(babyID: event.babyID)
         if isPendingPartnerEvent(event.id) {
             throw ActivityActionFailure.pendingPartnerEvent
@@ -2936,6 +2969,7 @@ final class AppStore {
     }
 
     func start(_ kind: EventKind, side: BreastSide = .left) async {
+        appReview.cancelScheduledRequest()
         await refreshPendingPartnerEvents()
         guard let baby else { return }
         let refreshed = await (try? refresh()) != nil
@@ -3022,6 +3056,7 @@ final class AppStore {
     func recordWidgetAction(_ action: WidgetCareAction, babyID: UUID, commandID: UUID,
                             at date: Date = Date(), reminderToken: String? = nil) throws
     {
+        appReview.cancelScheduledRequest()
         widgetSnapshotBatchDepth += 1
         defer { finishWidgetSnapshotBatch() }
         guard ready, !diaryRemovalInProgress,
@@ -3090,6 +3125,7 @@ final class AppStore {
     /// committed final state for the card; the regular import stays the
     /// fallback for the persisted diary.
     func finishRemote(eventID: UUID, babyID: UUID, at date: Date = Date()) async throws -> CareEvent {
+        appReview.cancelScheduledRequest()
         guard ready, !diaryRemovalInProgress else { throw ActivityActionFailure.unavailable }
         try requireWritableProjection(babyID: babyID)
         guard try persistence.babyObject(id: babyID) != nil else {
@@ -3160,6 +3196,71 @@ final class AppStore {
         }
         event.switchSide(at: date)
         try save(event)
+    }
+
+    /// Recomputes the corrected start against the latest persisted timer and
+    /// commits it through the normal save path. The editor's snapshot must
+    /// still match: a partner finish, deletion or edit rejects the stale draft
+    /// instead of recreating or overwriting it.
+    @discardableResult
+    func adjustActiveStart(eventID: UUID, babyID: UUID, to newStart: Date, expected: CareEvent,
+                           now: Date = Date()) throws -> CareEvent
+    {
+        widgetSnapshotBatchDepth += 1
+        defer { finishWidgetSnapshotBatch() }
+        let current: CareEvent
+        do {
+            current = try latestActivityEvent(eventID: eventID, babyID: babyID)
+        } catch let error as ActivityActionFailure {
+            if case .wrongKind = error {
+                throw error
+            }
+            throw ChildProfileError.conflict
+        }
+        guard current.end == nil else { throw ChildProfileError.conflict }
+        if current.start == newStart, current.kind == expected.kind {
+            // A replayed or duplicate Save already reached this start; do not
+            // turn a successful idempotent write into a conflict warning, but
+            // still reject a different same-start edit from another device.
+            var comparable = expected
+            comparable.createdBy = current.createdBy
+            comparable.modifiedAt = current.modifiedAt
+            comparable.lastEditedBy = current.lastEditedBy
+            let produced = try comparable.adjustingActiveStart(to: newStart, now: now)
+            guard Self.sameActiveTimerContent(current, produced) else {
+                throw ChildProfileError.conflict
+            }
+            return eventsByID[eventID] ?? current
+        }
+        var comparable = expected
+        // A displayed event can carry the creator recovered from CloudKit metadata.
+        comparable.createdBy = current.createdBy
+        comparable.modifiedAt = current.modifiedAt
+        comparable.lastEditedBy = current.lastEditedBy
+        guard Self.sameActiveTimerContent(current, comparable) else { throw ChildProfileError.conflict }
+        let adjusted = try current.adjustingActiveStart(to: newStart, now: now)
+        try save(adjusted, replacing: comparable)
+        return eventsByID[eventID] ?? adjusted
+    }
+
+    /// Metadata timestamps can be refreshed by a no-op backfill while the
+    /// editor is open; every content field still has to match the opened draft.
+    private static func sameActiveTimerContent(_ lhs: CareEvent, _ rhs: CareEvent) -> Bool {
+        var left = lhs
+        var right = rhs
+        left.modifiedAt = .distantPast
+        left.lastEditedBy = nil
+        right.modifiedAt = .distantPast
+        right.lastEditedBy = nil
+        return left == right
+    }
+
+    /// Previous sleeps of the same child that intersect the proposed start.
+    /// The caller shows a confirmation; the domain permits sleep overlap.
+    func overlappingSleeps(forEventID eventID: UUID, newStart: Date, now: Date = Date()) -> [CareEvent] {
+        guard let event = eventsByID[eventID] ?? selectedEvent(id: eventID) else { return [] }
+        return event.overlappingSleeps(startingAt: newStart, among: projectedEvents(babyID: event.babyID),
+                                       now: now)
     }
 
     func checkAccount() async {
@@ -3604,6 +3705,7 @@ extension AppStore {
     }
 
     func setCareObservationsEnabled(_ enabled: Bool) {
+        appReview.cancelScheduledRequest()
         updateCareObservationPreferences { preferences in
             preferences.isEnabled = enabled
             if enabled, preferences.timeZoneIdentifier == nil {
@@ -3613,6 +3715,7 @@ extension AppStore {
     }
 
     func setCareObservationCoverage(_ coverage: CareObservationCoverage, for category: CareObservationCategory) {
+        appReview.cancelScheduledRequest()
         updateCareObservationPreferences { preferences in
             var settings = preferences.categories[category, default: .init()]
             if settings.coverage == .some, coverage == .all {
@@ -3639,12 +3742,14 @@ extension AppStore {
     }
 
     func restartCareObservationComparison(for category: CareObservationCategory) {
+        appReview.cancelScheduledRequest()
         updateCareObservationPreferences { preferences in
             preferences.categories[category, default: .init()].baselineReset = Date()
         }
     }
 
     func hideCareObservation(_ observation: CareObservation) {
+        appReview.cancelScheduledRequest()
         guard observation.babyID == selectedID else { return }
         updateCareObservationPreferences { preferences in
             preferences.categories[observation.category, default: .init()].hiddenEpisodes

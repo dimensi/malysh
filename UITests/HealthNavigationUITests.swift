@@ -1,0 +1,204 @@
+import XCTest
+
+@MainActor
+final class HealthNavigationUITests: XCTestCase {
+    override func setUpWithError() throws {
+        continueAfterFailure = false
+    }
+
+    // HE-N: placement changes only after settings dismiss; general settings keeps the current tab.
+    func testHealthTabPlacementAppliesAfterDismissal() throws {
+        let app = launch(["--health-navigation-fixture"])
+        let tabs = app.tabBars.buttons
+        XCTAssertEqual(tabs.count, 4)
+
+        app.tabBars.buttons["Малыш"].tap()
+        let profile = app.buttons["health.profile"]
+        XCTAssertTrue(profile.waitUntilHittable())
+        profile.tap()
+        let home = app.descendants(matching: .any).matching(identifier: "health.home").firstMatch
+        XCTAssertTrue(home.waitUntilExists())
+        XCTAssertTrue(tabs["Малыш"].isSelected)
+
+        tabs["Сегодня"].tap()
+        XCTAssertTrue(tabs["Сегодня"].isSelected)
+        app.buttons["settings.open"].tap()
+        let settings = app.navigationBars["Настройки"]
+        XCTAssertTrue(settings.waitUntilExists())
+        scrollToAndTap(app.buttons["health.settings"], in: app)
+
+        let separateTab = app.switches["health.separateTab"]
+        XCTAssertTrue(separateTab.waitUntilExists())
+        toggle(separateTab).tap()
+        XCTAssertTrue(waitForValue(separateTab, "1"))
+        XCTAssertEqual(tabs.count, 4)
+        XCTAssertFalse(tabs["Здоровье"].exists)
+
+        app.buttons["settings.done"].firstMatch.tap()
+        XCTAssertTrue(settings.waitUntilGone())
+        XCTAssertTrue(tabs["Здоровье"].waitUntilHittable())
+        XCTAssertEqual(tabs.count, 5)
+        XCTAssertTrue(tabs["Сегодня"].isSelected)
+
+        tabs["Здоровье"].tap()
+        XCTAssertTrue(home.waitUntilExists(timeout: 5))
+        XCTAssertTrue(tabs["Здоровье"].isSelected)
+
+        let more = app.navigationBars["Здоровье"].buttons["health.home.more"]
+        XCTAssertTrue(more.waitUntilHittable())
+        more.tap()
+        let healthSettingsLink = app.buttons["Настройки здоровья"]
+        XCTAssertTrue(healthSettingsLink.waitUntilHittable(timeout: 5))
+        healthSettingsLink.tap()
+        let healthSettings = app.navigationBars["Настройки здоровья"]
+        XCTAssertTrue(healthSettings.waitUntilExists())
+        let separateSwitch = app.switches["health.separateTab"]
+        XCTAssertTrue(separateSwitch.waitUntilExists())
+        XCTAssertEqual(separateSwitch.value as? String, "1")
+        toggle(separateSwitch).tap()
+        XCTAssertTrue(waitForValue(separateSwitch, "0"))
+        XCTAssertEqual(tabs.count, 5)
+
+        let done = app.buttons["health.settings.done"]
+        XCTAssertTrue(done.waitUntilHittable())
+        done.tap()
+        XCTAssertTrue(healthSettings.waitUntilGone())
+        XCTAssertEqual(tabs.count, 4)
+        XCTAssertTrue(tabs["Малыш"].isSelected)
+        XCTAssertTrue(home.waitUntilExists())
+
+        let visitURL = try XCTUnwrap(URL(
+            string: "malysh://health/visits/11111111-1111-4111-8111-111111111111"
+                + "?baby=22222222-2222-4222-8222-222222222222"
+        ))
+        XCUIDevice.shared.system.open(visitURL)
+        XCTAssertTrue(app.navigationBars["Визит"].waitUntilExists(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Контрольный визит"].waitUntilExists(timeout: 5))
+        XCTAssertTrue(app.descendants(matching: .any).matching(
+            identifier: "health.visit.detail.22222222-2222-4222-8222-222222222222."
+                + "11111111-1111-4111-8111-111111111111"
+        ).firstMatch.waitUntilExists(timeout: 5))
+        XCTAssertTrue(tabs["Малыш"].isSelected)
+    }
+
+    // PL: a locked cold visit link shows only the paywall, and dismissing it does not open the visit.
+    func testLockedHealthRejectsColdVisitLink() throws {
+        let app = XCUIApplication()
+        let visitURL = try XCTUnwrap(URL(
+            string: "malysh://health/visits/11111111-1111-4111-8111-111111111111"
+                + "?baby=22222222-2222-4222-8222-222222222222"
+        ))
+        app.launchArguments = ["--ui-testing", "--reset-data", "--health-navigation-fixture", "--pro-locked"]
+        try app.open(visitURL)
+
+        let dismiss = app.buttons["diary.pro.dismiss"]
+        XCTAssertTrue(dismiss.waitUntilHittable(timeout: 10))
+        let visitTitle = app.staticTexts["Контрольный визит"]
+        let visitBar = app.navigationBars["Визит"]
+        let namedVisitBar = app.navigationBars["Контрольный визит"]
+        let healthHome = app.descendants(matching: .any).matching(identifier: "health.home").firstMatch
+        XCTAssertFalse(visitBar.exists)
+        XCTAssertFalse(namedVisitBar.exists)
+        XCTAssertFalse(visitTitle.exists)
+        XCTAssertFalse(healthHome.exists)
+        XCTAssertFalse(app.navigationBars["Здоровье"].exists)
+
+        dismiss.tap()
+        XCTAssertTrue(dismiss.waitUntilGone())
+        XCTAssertTrue(app.buttons["child.profile.open"].waitUntilExists())
+        XCTAssertFalse(visitBar.exists)
+        XCTAssertFalse(namedVisitBar.exists)
+        XCTAssertFalse(visitTitle.exists)
+        XCTAssertFalse(healthHome.exists)
+        XCTAssertTrue(app.tabBars.buttons["Сегодня"].isSelected)
+
+        let delayedVisit = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "exists == true"), object: visitBar
+        )
+        let delayedHealth = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "exists == true"), object: healthHome
+        )
+        delayedVisit.isInverted = true
+        delayedHealth.isInverted = true
+        XCTAssertEqual(XCTWaiter.wait(for: [delayedVisit, delayedHealth], timeout: 1), .completed)
+        XCTAssertFalse(visitBar.exists)
+        XCTAssertFalse(healthHome.exists)
+    }
+
+    // HE-V: create a vaccination, find it in History, open it and delete it with confirmation.
+    func testVaccinationCreateAndDeleteFromHistory() {
+        let app = launch(["--health-navigation-fixture"])
+        app.tabBars.buttons["Малыш"].tap()
+        let profile = app.buttons["health.profile"]
+        XCTAssertTrue(profile.waitUntilHittable())
+        profile.tap()
+        let healthBar = app.navigationBars["Здоровье"]
+        XCTAssertTrue(healthBar.waitUntilExists())
+
+        let add = app.navigationBars["Здоровье"].buttons["Добавить"]
+        XCTAssertTrue(add.waitUntilHittable())
+        add.tap()
+        let vaccination = app.buttons["Прививка"]
+        XCTAssertTrue(vaccination.waitUntilHittable())
+        vaccination.tap()
+
+        let title = "UI Test Vaccine"
+        let form = app.navigationBars["Новая прививка"]
+        XCTAssertTrue(form.waitUntilExists())
+        let infections = app.textFields["Инфекции через запятую"]
+        XCTAssertTrue(infections.waitUntilHittable())
+        infections.tap()
+        infections.typeText("\(title)\n")
+        let save = form.buttons["Сохранить"]
+        XCTAssertTrue(save.waitUntilEnabled())
+        save.tap()
+        XCTAssertTrue(form.waitUntilGone())
+
+        scrollToAndTap(app.buttons["health.home.history"], in: app)
+        let historyBar = app.navigationBars["История"]
+        XCTAssertTrue(historyBar.waitUntilExists())
+        let row = app.collectionViews.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", title)).firstMatch
+        XCTAssertTrue(row.waitUntilHittable())
+
+        row.tap()
+        let details = app.navigationBars["Прививка"]
+        XCTAssertTrue(details.waitUntilExists())
+        XCTAssertTrue(app.staticTexts[title].exists)
+        details.buttons["Удалить"].tap()
+        let confirmation = app.alerts["Удалить запись?"]
+        XCTAssertTrue(confirmation.waitUntilExists())
+        confirmation.buttons["Удалить"].tap()
+        XCTAssertTrue(historyBar.waitUntilExists())
+        XCTAssertTrue(row.waitUntilGone())
+    }
+
+    private func launch(_ extra: [String]) -> XCUIApplication {
+        let app = XCUIApplication()
+        app.launchArguments = ["--ui-testing", "--reset-data"] + extra
+        app.launch()
+        XCTAssertTrue(app.buttons["child.profile.open"].waitUntilExists(timeout: 10))
+        return app
+    }
+
+    private func toggle(_ toggle: XCUIElement) -> XCUIElement {
+        let nested = toggle.switches.firstMatch
+
+        return nested.exists ? nested : toggle
+    }
+
+    private func waitForValue(_ element: XCUIElement, _ value: String) -> Bool {
+        let expectation = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "value == %@", value), object: element
+        )
+
+        return XCTWaiter.wait(for: [expectation], timeout: 5) == .completed
+    }
+
+    private func scrollToAndTap(_ element: XCUIElement, in app: XCUIApplication) {
+        for _ in 0 ..< 8 where !element.isHittable {
+            app.swipeUp()
+        }
+        XCTAssertTrue(element.isHittable)
+        element.tap()
+    }
+}

@@ -83,6 +83,7 @@ struct HealthVisitDetailView: View {
                 }
                 actions(record, visit: visit)
             }
+            .accessibilityIdentifier("health.visit.detail.\(baby.id.uuidString).\(id.uuidString)")
             .navigationTitle("Визит")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

@@ -248,6 +248,7 @@ struct DiaryAutoExportView: View {
                 DiaryPeriodExportView(
                     store: store, diaryID: diaryID, generation: generation, selection: $periodSelection
                 )
+                .id("\(diaryID.uuidString):\(generation.uuidString)")
             } else {
                 Section {
                     lockedRow("Отчёт за период", id: "diary.export.periods")

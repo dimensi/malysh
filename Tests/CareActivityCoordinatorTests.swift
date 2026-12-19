@@ -376,6 +376,37 @@ final class CareActivityCoordinatorTests: XCTestCase {
         XCTAssertEqual(Set(backend.activities.map(\.attributes.babyID)), Set(babies.map(\.id)))
     }
 
+    // L/AT: a corrected start updates the existing Live Activity in place with the
+    // same event identity, side totals and switch time instead of creating a duplicate.
+    func testAdjustingStartUpdatesExistingLiveActivityInPlace() async throws {
+        let backend = Backend()
+        let coordinator = CareActivityCoordinator(backend: backend)
+        let baby = Baby(name: "Малыш")
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        var event = CareEvent(babyID: baby.id, kind: .breast, start: now.addingTimeInterval(-1200))
+        event.switchSide(at: now.addingTimeInterval(-600))
+        var adjusted = try event.adjustingActiveStart(to: now.addingTimeInterval(-1500), now: now)
+        adjusted.modifiedAt = event.modifiedAt.addingTimeInterval(1)
+
+        coordinator.reconcile(events: [event], babies: [baby], allowStart: true)
+        await coordinator.flush()
+        let originalID = try XCTUnwrap(backend.activities.first?.id)
+        XCTAssertEqual(backend.requests, 1)
+        XCTAssertEqual(backend.activities.first?.content.start, event.start)
+
+        coordinator.reconcile(events: [adjusted], babies: [baby], allowStart: true)
+        await coordinator.flush()
+        XCTAssertEqual(backend.requests, 1)
+        XCTAssertEqual(backend.activities.count, 1)
+        XCTAssertEqual(backend.activities.first?.id, originalID)
+        let content = try XCTUnwrap(backend.activities.first?.content)
+        XCTAssertEqual(content.start, adjusted.start)
+        XCTAssertEqual(content.leftSeconds, 900)
+        XCTAssertEqual(content.rightSeconds, 0)
+        XCTAssertEqual(content.sideStartedAt, adjusted.sideStartedAt)
+        XCTAssertEqual(content.side, .right)
+    }
+
     func testRestorationKeepsOneExistingInstanceAndEndsDuplicates() async throws {
         let backend = Backend()
         let baby = Baby(name: "Малыш")

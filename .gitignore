@@ -1,5 +1,7 @@
 # Local builds, databases and reports
-DerivedData/
+DerivedData*/
+__pycache__/
+*.pyc
 DeviceValidation/
 DeviceReleaseValidation/
 DeviceProductionValidation/

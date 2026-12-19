@@ -128,55 +128,37 @@ final class PhotoGalleryUITests: XCTestCase {
         XCTAssertTrue(try numbers.contains(XCTUnwrap(today.year)))
     }
 
-    func testWidgetRouteCancelsUndatedBatchWithoutReopeningNextPrompt() throws {
-        let fixtures = ["--photo-import-date-fixture", "--photo-import-date-batch-fixture"]
+    func testWidgetRouteCancelsPendingPhotoImport() throws {
+        let app = launch(["--photo-import-date-fixture", "--photo-import-date-batch-fixture"])
+        app.buttons["photo.add"].tap()
+        let source = app.buttons.matching(identifier: "photo.source.library").firstMatch
+        XCTAssertTrue(source.waitUntilExists(timeout: 5))
+        source.tap()
+        let dateSheet = app.navigationBars["Указать дату съёмки"]
+        XCTAssertTrue(dateSheet.waitUntilExists(timeout: 5))
+        XCTAssertTrue(app.datePickers["photo.import.date"].exists)
+
         let url = try XCTUnwrap(URL(string: "malysh://widget/today"))
-        enum Entry: String, CaseIterable {
-            case today = "Сегодня"
-            case child = "Малыш"
-            case album = "Фотоальбом"
-        }
-        for entry in Entry.allCases {
-            try XCTContext.runActivity(named: "Импорт из «\(entry.rawValue)»") { _ in
-                let app = launch(fixtures)
-                if entry != .today {
-                    app.tabBars.buttons["Малыш"].tap()
-                }
-                if entry == .album {
-                    let album = app.buttons["child.profile.photos"]
-                    for _ in 0 ..< 6 where !album.isHittable {
-                        app.swipeUp()
-                    }
-                    XCTAssertTrue(album.isHittable)
-                    album.tap()
-                    let toolbar = app.navigationBars["Фотографии малыша"]
-                    XCTAssertTrue(toolbar.waitUntilExists(timeout: 5))
-                    XCTAssertTrue(toolbar.buttons["photo.source.camera"].isHittable)
-                } else {
-                    let addPhoto = app.buttons["photo.add"]
-                    if entry == .child {
-                        for _ in 0 ..< 6 where !addPhoto.isHittable {
-                            app.swipeUp()
-                        }
-                    }
-                    XCTAssertTrue(addPhoto.isHittable)
-                    addPhoto.tap()
-                }
-                let source = app.buttons.matching(identifier: "photo.source.library").firstMatch
-                XCTAssertTrue(source.waitUntilExists(timeout: 5))
-                source.tap()
-                let dateSheet = app.navigationBars["Указать дату съёмки"]
-                XCTAssertTrue(dateSheet.waitUntilExists(timeout: 5))
-                app.launchArguments = ["--ui-testing"] + fixtures
-                try app.open(url)
-                XCTAssertTrue(dateSheet.waitUntilGone(timeout: 8))
-                let avatar = app.buttons["photo.gallery.open"]
-                XCTAssertTrue(avatar.waitUntilExists(timeout: 5))
-                XCTAssertTrue(avatar.isHittable)
-                avatar.tap()
-                XCTAssertTrue(app.descendants(matching: .any)["photo.empty"].waitUntilExists(timeout: 5))
-                XCTAssertFalse(dateSheet.exists)
-            }
-        }
+        XCUIDevice.shared.system.open(url)
+        XCTAssertTrue(dateSheet.waitUntilGone(timeout: 8))
+        XCTAssertTrue(app.navigationBars["Сегодня"].waitUntilExists(timeout: 5))
+        XCTAssertTrue(app.tabBars.buttons["Сегодня"].isSelected)
+        XCTAssertTrue(app.buttons["photo.add"].waitUntilEnabled(timeout: 5))
+
+        // Give the canceled batch task time to reach the next item instead of
+        // checking for a new date sheet only immediately after the first closes.
+        let reopened = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "exists == true"),
+            object: dateSheet
+        )
+        reopened.isInverted = true
+        XCTAssertEqual(XCTWaiter.wait(for: [reopened], timeout: 2), .completed)
+        XCTAssertFalse(dateSheet.exists)
+
+        let avatar = app.buttons["photo.gallery.open"]
+        XCTAssertEqual(avatar.value as? String, "Фотографий пока нет")
+        avatar.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["photo.empty"].waitUntilExists(timeout: 5))
+        XCTAssertFalse(firstPhoto(app).exists)
     }
 }

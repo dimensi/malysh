@@ -123,6 +123,7 @@ struct ContentView: View {
     @State private var profilePhotoAddBusy = false
     @State private var albumPresentationBusy = false
     @State private var editing: EventPresentation?
+    @State private var adjustingStart: CareEvent?
     @State private var pendingWidgetRoute: WidgetRoute?
     @State private var activityRouteTask: Task<Void, Never>?
     @State private var widgetRouteInbox = WidgetRouteInbox.shared
@@ -137,6 +138,18 @@ struct ContentView: View {
 
     private var hasCareDialog: Bool {
         showFeed || showReminderFeed || showDiaper || showWidgetSleep || store.errorMessage != nil
+    }
+
+    private var hasReviewBlockingPresentation: Bool {
+        hasCareDialog || pendingBottle != nil
+            || showSettings || showHealthSettings || showsProPaywall || showsHealthOnboarding
+            || showPhotos || editing != nil || editingMeasurement != nil
+            || adjustingStart != nil
+            || healthDraftPresented || todayHealthEditor != nil || healthMeasurementID != nil
+            || !todayObservationPath.isEmpty || childPath.count > 0 || !healthPath.isEmpty
+            || (profileHealthParentPath?.count ?? 0) > 0
+            || todayEventID != nil
+            || photoPresentationBusy || profilePhotoAddBusy || albumPresentationBusy
     }
 
     var body: some View {
@@ -239,6 +252,9 @@ struct ContentView: View {
                     .id(event.id)
             }
         }
+        .sheet(item: $adjustingStart) { event in
+            ActiveTimerStartEditor(store: store, event: event)
+        }
         .sheet(item: $editingMeasurement, onDismiss: {
             let wasHealthMeasurement = healthMeasurementID != nil
             healthMeasurementID = nil
@@ -303,6 +319,9 @@ struct ContentView: View {
                 presentShortcutPaywallIfNeeded()
             }
         }
+        .onChange(of: hasReviewBlockingPresentation, initial: true) { _, isPresented in
+            store.appReview.setReviewBlockingPresentation(isPresented)
+        }
         .task(id: savedConfirmationTimeoutID) {
             guard savedConfirmationTimeoutID != nil else { return }
             try? await Task.sleep(for: .seconds(5))
@@ -312,6 +331,7 @@ struct ContentView: View {
             }
         }
         .onChange(of: tab) {
+            store.appReview.cancelScheduledRequest()
             if tab != 0 {
                 clearStoolConfirmation()
             }
@@ -325,6 +345,7 @@ struct ContentView: View {
             schedulePendingManual(after: .reminder)
         }
         .onChange(of: store.selectedID) {
+            store.appReview.cancelScheduledRequest()
             savedConfirmation = nil
             pendingBottle = nil
             visibleActiveIDs.removeAll()
@@ -338,6 +359,7 @@ struct ContentView: View {
             todayHealthEditor = nil
             showHealthSettings = false
             editing = nil
+            adjustingStart = nil
             editingMeasurement = nil
             showPhotos = false
             photoPresentationBusy = false
@@ -871,6 +893,9 @@ struct ContentView: View {
                                     event: event,
                                     isPending: store.isPendingPartnerEvent(event.id),
                                     showsControls: false,
+                                    editStart: store.isPendingPartnerEvent(event.id) ? nil : {
+                                        adjustingStart = event
+                                    },
                                     finish: { finishTimer(event) },
                                     switchSide: {}
                                 )
@@ -969,6 +994,7 @@ struct ContentView: View {
                 event: event,
                 isPending: store.isPendingPartnerEvent(event.id),
                 compact: compact,
+                editStart: store.isPendingPartnerEvent(event.id) ? nil : { adjustingStart = event },
                 finish: { finishTimer(event) },
                 switchSide: { store.switchSide(event) }
             )
@@ -1365,44 +1391,43 @@ struct ContentView: View {
         }
     }
 
-    private var canHandleHealthLink: Bool {
-        guard store.ready, !healthDraftPresented, todayHealthEditor == nil, editing == nil, editingMeasurement == nil,
-              !showSettings, !showHealthSettings, !showPhotos, !photoPresentationBusy, !profilePhotoAddBusy,
-              !albumPresentationBusy, !hasCareDialog, !widgetRouteAwaitsSheetDismissal,
-              proPaywallSource == nil else { return false }
-        switch store.healthProAccess {
-        case .checking: return false
-        case .locked, .revoked: return true
-        case .free, .purchased: break
-        }
-        guard let link = widgetRouteInbox.pendingHealth, link.babyID == store.baby?.id else { return true }
-        guard !store.healthAccessPending else { return false }
-        guard store.health.babyID == link.babyID, link.route != nil else { return true }
+    private var healthLinkContext: HealthLinkContext {
+        HealthLinkContext(
+            access: store.healthProAccess,
+            storeReady: store.ready,
+            hasBlockingPresentation: healthDraftPresented || todayHealthEditor != nil || editing != nil
+                || editingMeasurement != nil || showSettings || showHealthSettings || showPhotos
+                || photoPresentationBusy || profilePhotoAddBusy || albumPresentationBusy || hasCareDialog
+                || widgetRouteAwaitsSheetDismissal || proPaywallSource != nil,
+            healthAccessPending: store.healthAccessPending,
+            selectedBabyID: store.baby?.id,
+            healthBabyID: store.health.babyID,
+            healthReady: store.health.isReady,
+            healthHasError: store.health.error != nil,
+            records: store.health.records
+        )
+    }
 
-        return store.health.isReady || store.health.error != nil
+    private var canHandleHealthLink: Bool {
+        HealthLinkResolver.resolve(widgetRouteInbox.pendingHealth, in: healthLinkContext) != .wait
     }
 
     private func openPendingHealthLink() {
-        guard let link = widgetRouteInbox.pendingHealth, canHandleHealthLink else { return }
-        guard store.healthProAccess.allowsHealth else {
+        switch HealthLinkResolver.consume(widgetRouteInbox, in: healthLinkContext) {
+        case .wait:
+            return
+        case .paywall:
             presentProPaywall(.healthLink)
-            return
-        }
-
-        widgetRouteInbox.clearHealth()
-        guard link.babyID == store.baby?.id,
-              link.babyID == store.health.babyID,
-              link.route == nil || (store.health.isReady && link.containsTarget(in: store.health.records))
-        else {
+        case .unavailable:
             store.errorMessage = "Эта запись о здоровье недоступна в текущем дневнике."
-            return
+        case let .open(route):
+            openHealth(route)
         }
-
-        openHealth(link.route)
     }
 
     private func receiveWidgetRoute() {
         guard let route = widgetRouteInbox.take() else { return }
+        store.appReview.cancelScheduledRequest()
         activityScrollTarget = nil
         activityScrollRequest += 1
         activityRouteTask?.cancel()
@@ -1674,6 +1699,7 @@ private struct TimerCard: View {
     let isPending: Bool
     var compact = false
     var showsControls = true
+    var editStart: (() -> Void)?
     let finish: () -> Void
     let switchSide: () -> Void
 
@@ -1685,6 +1711,7 @@ private struct TimerCard: View {
                     systemImage: event.kind.symbol
                 )
                 .font(.headline)
+                .padding(.trailing, editStart != nil && !isPending ? 36 : 0)
                 if isPending {
                     Label("Ожидает синхронизации", systemImage: "icloud")
                         .font(AppDesign.Typography.note)
@@ -1694,28 +1721,47 @@ private struct TimerCard: View {
                     .font(!showsControls ? .subheadline.bold() : compact ? .title3.bold() : .largeTitle.bold())
                     .monospacedDigit()
                     .accessibilityLabel("Прошло \(durationText(event.elapsed(now: context.date)))")
-                if !showsControls {
+                if let editStart, !isPending {
+                    ActiveTimerStartLine(
+                        start: event.start,
+                        now: context.date
+                    )
+                } else if !showsControls {
                     Text("с \(event.start.formatted(date: .omitted, time: .shortened))")
                         .font(.subheadline)
                         .foregroundStyle(todaySummaryMetadataColor)
-                } else if event.kind == .breast {
-                    let sides = event.breastDurations(now: context.date)
-                    Text("Левая: \(durationText(sides.left)) · Правая: \(durationText(sides.right))").font(.subheadline)
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: AppDesign.Spacing.row) {
-                            switchSideButton(compact: true)
-                            TimerFinishButton(event: event, compact: true, finish: finish)
+                }
+                if showsControls {
+                    if event.kind == .breast {
+                        let sides = event.breastDurations(now: context.date)
+                        Text("Левая: \(durationText(sides.left)) · Правая: \(durationText(sides.right))")
+                            .font(.subheadline)
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: AppDesign.Spacing.row) {
+                                switchSideButton(compact: true)
+                                TimerFinishButton(event: event, compact: true, finish: finish)
+                            }
+                            VStack(alignment: .leading, spacing: AppDesign.Spacing.row) {
+                                switchSideButton(compact: false)
+                                TimerFinishButton(event: event, compact: false, finish: finish)
+                            }
                         }
-                        VStack(alignment: .leading, spacing: AppDesign.Spacing.row) {
-                            switchSideButton(compact: false)
-                            TimerFinishButton(event: event, compact: false, finish: finish)
-                        }
+                    } else {
+                        TimerFinishButton(event: event, compact: compact, finish: finish)
                     }
-                } else {
-                    TimerFinishButton(event: event, compact: compact, finish: finish)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+            .overlay(alignment: .topTrailing) {
+                if let editStart, !isPending {
+                    ActiveTimerEditButton(
+                        start: event.start,
+                        now: context.date,
+                        identifier: "timer.start.\(event.id.uuidString)",
+                        action: editStart
+                    )
+                }
+            }
         }
     }
 
