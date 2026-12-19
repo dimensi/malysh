@@ -58,6 +58,7 @@
 		349DC1CA2EA4F7974D5BBA38 /* CurrentCareWidget.swift in Sources */ = {isa = PBXBuildFile; fileRef = 250C3BB5CA0C387CB6AB0124 /* CurrentCareWidget.swift */; };
 		355EE18A0AAAF434811C063D /* SchemaInitialization.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8189783BCF7A92166A15581D /* SchemaInitialization.swift */; };
 		356C59770945D8A916AB3F8A /* CardDesignPreview.swift in Sources */ = {isa = PBXBuildFile; fileRef = 44CAD9716221E89E86833CA9 /* CardDesignPreview.swift */; };
+		B8A658E0D1B148C6931C5256 /* TodayStatusCards.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2FED482A3C12448A99B25BFD /* TodayStatusCards.swift */; };
 		3615ACE92447F1822DF356E9 /* AppConfiguration.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8D7E65D32F2B4DE72FAC657C /* AppConfiguration.swift */; };
 		375D9279E64C0322E5342C5F /* NotificationService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15B93B5378989DE31CB67A1F /* NotificationService.swift */; };
 		3808396F7F6FD8077F54FC98 /* MotionEffects.swift in Sources */ = {isa = PBXBuildFile; fileRef = D0305022CDB626A35EFE3B2E /* MotionEffects.swift */; };
@@ -494,6 +495,7 @@
 		43A0AAA277A2448E7D43E785 /* EventAuthorBackfill.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EventAuthorBackfill.swift; sourceTree = "<group>"; };
 		44026B67344D5F0A1525B89F /* MalyshWatchWidgets.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = MalyshWatchWidgets.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		44CAD9716221E89E86833CA9 /* CardDesignPreview.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CardDesignPreview.swift; sourceTree = "<group>"; };
+		2FED482A3C12448A99B25BFD /* TodayStatusCards.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TodayStatusCards.swift; sourceTree = "<group>"; };
 		44DC826FECF34A61D2341DF2 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
 		45E1C4C0BAE008DBAFFFA271 /* WidgetCalendarAge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WidgetCalendarAge.swift; sourceTree = "<group>"; };
 		464A0EA584BC2C6471469377 /* MalyshUITests-Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = "MalyshUITests-Info.plist"; sourceTree = "<group>"; };
@@ -1001,6 +1003,7 @@
 				3DD992A50110540FC676286B /* AppStore.swift */,
 				00D9AF466A93712355CEF51C /* BabyPhoto.swift */,
 				44CAD9716221E89E86833CA9 /* CardDesignPreview.swift */,
+				2FED482A3C12448A99B25BFD /* TodayStatusCards.swift */,
 				676C366264AA31CC1358A6D0 /* CareObservationPreferences.swift */,
 				E293CFFEC64B09A07D88C6CA /* CareObservations.swift */,
 				77E49649F66850C945719115 /* CareObservationViews.swift */,
@@ -1447,6 +1450,7 @@
 				CF0054F95D706E885B88C65F /* AppStore.swift in Sources */,
 				3E6610DDECCFD5A078666738 /* BabyPhoto.swift in Sources */,
 				356C59770945D8A916AB3F8A /* CardDesignPreview.swift in Sources */,
+				B8A658E0D1B148C6931C5256 /* TodayStatusCards.swift in Sources */,
 				044CC4A95792B366AD24160D /* CareObservationPreferences.swift in Sources */,
 				778F50A8B3DFC622401D5BFC /* CareObservationViews.swift in Sources */,
 				CEB7ACB6C05501651F8D716D /* CareObservations.swift in Sources */,

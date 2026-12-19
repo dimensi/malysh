@@ -37,12 +37,16 @@ struct ActiveTimerEditButton: View {
                                         timeZone: timeZone)
         Button(action: action) {
             Image(systemName: "pencil")
-                .font(.subheadline.weight(.semibold))
+                .font(.title3)
                 .frame(width: AppDesign.Metrics.minimumTouch, height: AppDesign.Metrics.minimumTouch)
-                .contentShape(Rectangle())
+                .background(
+                    AppDesign.Palette.accent.opacity(0.14),
+                    in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+                )
+                .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         }
         .buttonStyle(.plain)
-        .foregroundStyle(AppDesign.Palette.primaryText)
+        .foregroundStyle(AppDesign.Palette.accent)
         .accessibilityLabel("Изменить время начала")
         .accessibilityValue(Text(text))
         .accessibilityHint("Открыть изменение времени начала")
@@ -65,7 +69,7 @@ struct ActiveTimerStartLine: View {
                                         timeZone: timeZone)
         Text(text)
             .font(AppDesign.Typography.detail)
-            .foregroundStyle(AppDesign.Palette.primaryText)
+            .foregroundStyle(AppDesign.Palette.primaryText.opacity(0.72))
             .accessibilityHidden(true)
     }
 }

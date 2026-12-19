@@ -124,7 +124,7 @@
 
         var body: some View {
             VStack(alignment: .leading, spacing: 0) {
-                CardDesignHeading(symbol: "sun.max", title: title, compact: compactHeading)
+                CardDesignHeading(symbol: "sun.max.fill", title: title, compact: compactHeading)
                 CardDesignValue("14 мин", compact: true)
                     .padding(.top, AppDesign.Spacing.group)
                 if let caption {
