@@ -149,10 +149,10 @@ xcrun devicectl device process launch --device <UDID> --terminate-existing \
 ## Проверено
 
 - Светлая и тёмная тема; `Dynamic Type` на `accessibility-large`.
-- `xcodebuild` для iOS Simulator: полный локальный regression — 311 методов,
-  304 прошли, 7 пропущено (5 StoreKit, opt-in PhotoKit и Go-стаб Health Sync),
+- `xcodebuild` для iOS Simulator: полный локальный regression — 322 метода,
+  315 прошли, 7 пропущено (5 StoreKit, opt-in PhotoKit и Go-стаб Health Sync),
   0 ошибок; все 30 UI-методов прошли.
-- `MalyshTests`: 281 метод, включая 4 новых теста `CareSummaryStateTests` на
+- `MalyshTests`: 292 метода, включая 4 новых теста `CareSummaryStateTests` на
   границы 30/90, excluded-кормления (в том числе overdue) и ГВ.
 - `Scripts/ci-checks.sh all` — успешно; SwiftFormat и SwiftLint strict — 0,
   68 Python tooling-проверок, CloudKit model check, Ruby- и Fastlane-проверки.
