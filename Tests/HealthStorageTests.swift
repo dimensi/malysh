@@ -23,6 +23,9 @@ final class HealthStorageTests: XCTestCase {
             channel: "fixture", access: access, expected: before.local, records: before.local,
             version: before.version + 1
         )
+        let journaled = try await storage.syncState(channel: "fixture", access: access)
+        XCTAssertEqual(journaled.pending?.version, before.version + 1)
+        XCTAssertEqual(HealthSyncMerge.ordered(journaled.pending?.records ?? []), HealthSyncMerge.ordered(before.local))
 
         let merged = local.map { item -> HealthRecord in
             guard case var .vaccinationCourse(stored) = item.body else { return item }
