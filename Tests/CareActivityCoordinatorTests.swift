@@ -11,6 +11,7 @@ final class CareActivityCoordinatorTests: XCTestCase {
         var requests = 0
         var endings: [String] = []
         var finishes: [(id: String, dismissalDate: Date)] = []
+        var closeReasons: [PartnerPushAckReason] = []
         var requestGate: (() async -> Void)?
         var finishGate: (() async -> Void)?
         var delayFinalContent = false
@@ -71,6 +72,11 @@ final class CareActivityCoordinatorTests: XCTestCase {
         func end(id: String) async {
             endings.append(id)
             activities.removeAll { $0.id == id }
+        }
+
+        func end(id: String, reason: PartnerPushAckReason) async {
+            closeReasons.append(reason)
+            await end(id: id)
         }
 
         func finish(id: String, content: CareActivityAttributes.ContentState, dismissalDate: Date) async {
@@ -359,7 +365,16 @@ final class CareActivityCoordinatorTests: XCTestCase {
         unimportedCoordinator.setPendingPartnerEvents([])
         unimportedCoordinator.reconcile(events: [], babies: [baby], allowStart: true)
         await unimportedCoordinator.flush()
+        // stale-date marks freshness, not removal: without an overlay the
+        // preliminary stale card stays until an explicit tombstone closes it.
+        XCTAssertEqual(unimported.endings, ["running"])
+        XCTAssertEqual(unimported.closeReasons, [.tombstone])
+        XCTAssertEqual(unimported.activities.map(\.id), ["stale"])
+        PartnerPendingEventStore.confirmDeleted(eventID: event.id, directory: unimported.pendingDirectory)
+        unimportedCoordinator.reconcile(events: [], babies: [baby], allowStart: true)
+        await unimportedCoordinator.flush()
         XCTAssertEqual(unimported.endings, ["running", "stale"])
+        XCTAssertEqual(unimported.closeReasons, [.tombstone, .tombstone])
     }
 
     func testRestoresRunningEventsAcrossAllDiariesAndIgnoresPointEvents() async {

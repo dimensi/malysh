@@ -22,6 +22,8 @@ final class PartnerPushClient {
     private var reportedTokens: [String: ReportedToken] = [:]
     private var allowedDiaries: Set<UUID>?
     private var relayUpdate: Task<Void, Never>?
+    /// Cards asked to dismiss whose actual ActivityKit state has not landed yet.
+    private var dismissing: Set<String> = []
 
     private struct ReportedToken: Equatable {
         let account: String
@@ -197,25 +199,44 @@ final class PartnerPushClient {
             removePendingFallbacks(excluding: currentDiaries)
         }
         for activity in Activity<CareActivityAttributes>.activities where activity.attributes.partnerPush == true {
-            if allows(activity, snapshot: snapshot) {
+            if let reason = disallowReason(for: activity, snapshot: snapshot) {
+                dismiss(activity, reason: reason)
+            } else {
                 observe(activity)
                 if let token = activity.pushToken {
                     report(activity, token: Self.hex(token))
                 }
-            } else {
-                dismiss(activity)
             }
         }
     }
 
     private func allows(_ activity: Activity<CareActivityAttributes>, snapshot: PartnerPushWorker.Snapshot) -> Bool {
+        disallowReason(for: activity, snapshot: snapshot) == nil
+    }
+
+    /// The first unmet condition for keeping a card, or `nil`. The concrete
+    /// reason feeds the lifecycle ack once ActivityKit reports the dismissal.
+    private func disallowReason(for activity: Activity<CareActivityAttributes>,
+                                snapshot: PartnerPushWorker.Snapshot) -> PartnerPushAckReason?
+    {
         let diaryID = activity.attributes.babyID
-        guard snapshot.cloudEnabled, snapshot.visibleDiaries.contains(diaryID),
-              ActivityAuthorizationInfo().areActivitiesEnabled,
-              snapshot.preferences.kinds.contains(activity.content.state.kind)
-        else { return false }
-        guard let account = snapshot.memberships[diaryID]?.account else { return true }
-        return reportedTokens[activity.id].map { $0.account == account } ?? true
+        if !snapshot.cloudEnabled {
+            return .cloudDisabled
+        }
+        if !snapshot.visibleDiaries.contains(diaryID) {
+            return .diaryHidden
+        }
+        if !ActivityAuthorizationInfo().areActivitiesEnabled {
+            return .activitiesDisabled
+        }
+        if !snapshot.preferences.kinds.contains(activity.content.state.kind) {
+            return .kindDisabled
+        }
+        guard let account = snapshot.memberships[diaryID]?.account else { return nil }
+        if let reported = reportedTokens[activity.id], reported.account != account {
+            return .accountMismatch
+        }
+        return nil
     }
 
     private func removePendingFallbacks(excluding diaries: Set<UUID>) {
@@ -248,7 +269,14 @@ final class PartnerPushClient {
         let state = activity.activityState
         guard stateObservations[activity.id] == nil else { return }
         recordAcknowledgements(for: activity, content: activity.content.state, state: state)
-        guard state != .dismissed else { return }
+        guard state != .dismissed else {
+            // The card is already gone; drop stale dismissal bookkeeping and
+            // any relay token it may still hold.
+            report(activity, token: "")
+            dismissing.remove(activity.id)
+            PartnerActivityCloseCauses.remove(activity.id)
+            return
+        }
         observedActivities[activity.id] = activity
 
         if state != .ended {
@@ -341,7 +369,8 @@ final class PartnerPushClient {
         }
         if let (stage, transition) = terminal,
            let ack = PartnerPushAck(eventID: attributes.eventID, diaryID: attributes.babyID,
-                                    stage: stage, transition: transition, observedAt: date, activityID: activity.id)
+                                    stage: stage, transition: transition, observedAt: date, activityID: activity.id,
+                                    reason: terminalReason(stage, for: activity, content: content))
         {
             acks.append(ack)
         }
@@ -350,9 +379,44 @@ final class PartnerPushClient {
         }
     }
 
-    private func dismiss(_ activity: Activity<CareActivityAttributes>) {
-        recordAcknowledgements(for: activity, content: activity.content.state, state: activity.activityState)
-        stopObserving(activity)
+    /// ActivityKit reports only the resulting state, not the cause. A reason the
+    /// app recorded before closing the card wins; otherwise the card's own end
+    /// content or a removal mark names a regular finish, and anything else is an
+    /// external dismissal by the user or the system. `stale` carries no reason.
+    private func terminalReason(_ stage: PartnerPushAck.Stage,
+                                for activity: Activity<CareActivityAttributes>,
+                                content: CareActivityAttributes.ContentState) -> PartnerPushAckReason?
+    {
+        guard stage != .activityStale else { return nil }
+        if let reason = PartnerActivityCloseCauses.reason(for: activity.id) {
+            return reason
+        }
+        if content.end != nil {
+            return .finished
+        }
+        if content.removed == true || content.deleted == true {
+            return .removed
+        }
+        return .external
+    }
+
+    /// Publish-side refusal: form the ack for the current state first, then
+    /// record the concrete cause and ask for the dismissal, keeping the
+    /// observation alive so the actual ActivityKit state lands in a lifecycle
+    /// ack with that cause.
+    private func dismiss(_ activity: Activity<CareActivityAttributes>, reason: PartnerPushAckReason) {
+        guard dismissing.insert(activity.id).inserted else { return }
+        let state = activity.activityState
+        recordAcknowledgements(for: activity, content: activity.content.state, state: state)
+        guard state != .dismissed else {
+            // The card is already gone: the formed ack is final, nothing to dismiss.
+            report(activity, token: "")
+            dismissing.remove(activity.id)
+            PartnerActivityCloseCauses.remove(activity.id)
+            return
+        }
+        PartnerActivityCloseCauses.record(reason, for: activity.id)
+        report(activity, token: "")
         dismissActivity?(activity.id)
     }
 
@@ -362,6 +426,10 @@ final class PartnerPushClient {
         contentObservations.removeValue(forKey: activity.id)?.cancel()
         observedActivities.removeValue(forKey: activity.id)
         report(activity, token: "")
+        // The final state's ack was already formed; drop the dismissal
+        // bookkeeping together with the observation.
+        dismissing.remove(activity.id)
+        PartnerActivityCloseCauses.remove(activity.id)
     }
 
     private func report(_ activity: Activity<CareActivityAttributes>, token: String) {
