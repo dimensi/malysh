@@ -3198,6 +3198,71 @@ final class AppStore {
         try save(event)
     }
 
+    /// Recomputes the corrected start against the latest persisted timer and
+    /// commits it through the normal save path. The editor's snapshot must
+    /// still match: a partner finish, deletion or edit rejects the stale draft
+    /// instead of recreating or overwriting it.
+    @discardableResult
+    func adjustActiveStart(eventID: UUID, babyID: UUID, to newStart: Date, expected: CareEvent,
+                           now: Date = Date()) throws -> CareEvent
+    {
+        widgetSnapshotBatchDepth += 1
+        defer { finishWidgetSnapshotBatch() }
+        let current: CareEvent
+        do {
+            current = try latestActivityEvent(eventID: eventID, babyID: babyID)
+        } catch let error as ActivityActionFailure {
+            if case .wrongKind = error {
+                throw error
+            }
+            throw ChildProfileError.conflict
+        }
+        guard current.end == nil else { throw ChildProfileError.conflict }
+        if current.start == newStart, current.kind == expected.kind {
+            // A replayed or duplicate Save already reached this start; do not
+            // turn a successful idempotent write into a conflict warning, but
+            // still reject a different same-start edit from another device.
+            var comparable = expected
+            comparable.createdBy = current.createdBy
+            comparable.modifiedAt = current.modifiedAt
+            comparable.lastEditedBy = current.lastEditedBy
+            let produced = try comparable.adjustingActiveStart(to: newStart, now: now)
+            guard Self.sameActiveTimerContent(current, produced) else {
+                throw ChildProfileError.conflict
+            }
+            return eventsByID[eventID] ?? current
+        }
+        var comparable = expected
+        // A displayed event can carry the creator recovered from CloudKit metadata.
+        comparable.createdBy = current.createdBy
+        comparable.modifiedAt = current.modifiedAt
+        comparable.lastEditedBy = current.lastEditedBy
+        guard Self.sameActiveTimerContent(current, comparable) else { throw ChildProfileError.conflict }
+        let adjusted = try current.adjustingActiveStart(to: newStart, now: now)
+        try save(adjusted, replacing: comparable)
+        return eventsByID[eventID] ?? adjusted
+    }
+
+    /// Metadata timestamps can be refreshed by a no-op backfill while the
+    /// editor is open; every content field still has to match the opened draft.
+    private static func sameActiveTimerContent(_ lhs: CareEvent, _ rhs: CareEvent) -> Bool {
+        var left = lhs
+        var right = rhs
+        left.modifiedAt = .distantPast
+        left.lastEditedBy = nil
+        right.modifiedAt = .distantPast
+        right.lastEditedBy = nil
+        return left == right
+    }
+
+    /// Previous sleeps of the same child that intersect the proposed start.
+    /// The caller shows a confirmation; the domain permits sleep overlap.
+    func overlappingSleeps(forEventID eventID: UUID, newStart: Date, now: Date = Date()) -> [CareEvent] {
+        guard let event = eventsByID[eventID] ?? selectedEvent(id: eventID) else { return [] }
+        return event.overlappingSleeps(startingAt: newStart, among: projectedEvents(babyID: event.babyID),
+                                       now: now)
+    }
+
     func checkAccount() async {
         #if DEBUG
             if ProcessInfo.processInfo.arguments.contains("--cached-family-fixture"), familyRosterCache != nil {

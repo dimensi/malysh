@@ -5,6 +5,7 @@ struct DiaryEventDetail: View {
     @Environment(\.locale) private var locale
     @Environment(\.timeZone) private var timeZone
     @State private var confirmsDelete = false
+    @State private var adjustingStart: CareEvent?
     @State private var stoolObservationContext = StoolObservationContext()
     let store: AppStore
     let event: CareEvent
@@ -51,9 +52,18 @@ struct DiaryEventDetail: View {
         .modifier(StoolHistoryLoader(event: event, store: store, context: $stoolObservationContext))
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                if !event.isActive, !isPending {
-                    Button("Изменить", systemImage: "pencil") { edit(event) }
-                        .accessibilityIdentifier("event.detail.edit")
+                if !isPending {
+                    if event.isActive {
+                        Button("Изменить время начала", systemImage: "pencil") {
+                            adjustingStart = store.selectedEvent(id: event.id) ?? event
+                        }
+                        .labelStyle(.iconOnly)
+                        .accessibilityLabel("Изменить время начала")
+                        .accessibilityIdentifier("event.detail.editStart")
+                    } else {
+                        Button("Изменить", systemImage: "pencil") { edit(event) }
+                            .accessibilityIdentifier("event.detail.edit")
+                    }
                 }
             }
             if !isPending, onDelete != nil {
@@ -70,6 +80,9 @@ struct DiaryEventDetail: View {
             Button("Отмена", role: .cancel) {}
         } message: {
             Text("Запись будет удалена без возможности восстановления.")
+        }
+        .sheet(item: $adjustingStart) { current in
+            ActiveTimerStartEditor(store: store, event: current)
         }
     }
 
