@@ -87,9 +87,12 @@ struct MalyshApp: App {
                 }
                 .onChange(of: scenePhase) { _, phase in
                     if phase == .active {
-                        // A failed Health load from a locked-device background launch
-                        // must recover as soon as the scene is active again.
-                        store.health.retry()
+                        Task {
+                            // A background load may still be in flight when the scene
+                            // becomes active; wait for it, then retry a failed load.
+                            await store.health.waitForLoad()
+                            store.health.retry()
+                        }
                         refreshHealthReminders()
                         delegate.clearWatchFallbackHints()
                         PartnerPushClient.shared?.refreshActivityAcknowledgements()

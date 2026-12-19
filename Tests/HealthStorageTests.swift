@@ -6,33 +6,40 @@ import XCTest
 @MainActor
 final class HealthStorageTests: XCTestCase {
     // HE-OV-S: a course is an ordinary record for the sync machinery — the pending
-    // journal, checkpoint base and applied state all include it.
+    // journal, checkpoint base and applied state all include it, stored in SQLite.
     func testOptionalCourseUsesOrdinarySyncBookkeeping() async throws {
-        let store = HealthStore(inMemory: true)
-        let id = UUID()
-        store.bind(babyID: id, scope: "local")
-        await store.waitForLoad()
-        let ordinary = HealthRecord(babyID: id, body: .plan(HealthPlanItem(title: "План", kind: .exam)))
-        let course = HealthRecord(babyID: id, body: .vaccinationCourse(.init(direction: .acwy, enabled: true)))
-        try await store.create([ordinary, course], epoch: store.epoch)
-        let before = try await store.syncState(channel: "fixture", epoch: store.epoch)
-        XCTAssertEqual(before.local.count, 2)
-        try await store.markSyncPending(
-            channel: "fixture", epoch: store.epoch, expected: before.local,
-            records: before.local, version: before.version + 1
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let babyID = UUID()
+        let access = HealthAccess(babyID: babyID, scope: "local")
+        let storage = HealthStorage(inMemory: false, testing: false, directory: directory)
+        let plan = HealthRecord(babyID: babyID, body: .plan(HealthPlanItem(title: "План", kind: .exam)))
+        let course = HealthVaccinationCourse(direction: .acwy, enabled: true)
+        let record = HealthRecord(babyID: babyID, body: .vaccinationCourse(course))
+        let local = try await storage.write(.commit(creating: [plan, record], updating: []), access: access)
+        let before = try await storage.syncState(channel: "fixture", access: access)
+        XCTAssertEqual(HealthSyncMerge.ordered(before.local), HealthSyncMerge.ordered(local))
+        try await storage.markSyncPending(
+            channel: "fixture", access: access, expected: before.local, records: before.local,
+            version: before.version + 1
         )
-        let journaled = try await store.syncState(channel: "fixture", epoch: store.epoch)
-        XCTAssertEqual(journaled.pending?.version, before.version + 1)
-        XCTAssertEqual(journaled.pending?.records.count, 2)
-        try await store.applySync(
-            channel: "fixture", epoch: store.epoch, expected: before.local,
-            records: before.local, version: before.version + 1
+
+        let merged = local.map { item -> HealthRecord in
+            guard case var .vaccinationCourse(stored) = item.body else { return item }
+            stored.enabled = false
+            var updated = item
+            updated.body = .vaccinationCourse(stored)
+            return updated
+        }
+        try await storage.applySync(
+            channel: "fixture", access: access, expected: before.local, records: HealthSyncMerge.ordered(merged),
+            version: before.version + 1
         )
-        let after = try await store.syncState(channel: "fixture", epoch: store.epoch)
+        let after = try await storage.syncState(channel: "fixture", access: access)
         XCTAssertNil(after.pending)
         XCTAssertEqual(after.version, before.version + 1)
-        XCTAssertEqual(after.base.count, 2)
-        XCTAssertEqual(store.records.count, 2)
+        XCTAssertEqual(HealthSyncMerge.ordered(after.base), HealthSyncMerge.ordered(merged))
+        XCTAssertEqual(HealthSyncMerge.ordered(after.local), HealthSyncMerge.ordered(merged))
     }
 
     // HE-S: direction is a per-diary singleton even with stale or parallel editors.

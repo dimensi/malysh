@@ -9,7 +9,6 @@ struct HealthHomeView: View {
     let openSettings: () -> Void
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @Environment(\.scenePhase) private var scenePhase
     @State private var editor: HealthHomeEditor?
     @State private var createdVisitID: UUID?
     @State private var showsAllUpcoming = false

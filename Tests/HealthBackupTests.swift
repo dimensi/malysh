@@ -56,19 +56,22 @@ final class HealthBackupTests: XCTestCase {
         let fact = HealthRecord(babyID: babyID, body: .fact(shot))
         let backup = HealthBackup()
         let export = try await backup.makeExport(babyID: babyID, records: [record, fact])
-        let preview = try await backup.preview(
-            url: writeFile(export.data), key: export.key, babyID: babyID, existing: []
-        )
+        let url = try writeFile(export.data)
+        let preview = try await backup.preview(url: url, key: export.key, babyID: babyID, existing: [])
         XCTAssertEqual(preview.additions, [record, fact])
         do {
             let occupied = try await backup.preview(
-                url: writeFile(export.data), key: export.key, babyID: babyID,
+                url: url, key: export.key, babyID: babyID,
                 existing: [HealthRecord(babyID: babyID, body: .vaccinationCourse(
                     HealthVaccinationCourse(direction: .rotavirus, enabled: false)
                 ))]
             )
             XCTFail("Occupied direction must reject the whole copy: \(occupied.additionCount)")
-        } catch {}
+        } catch let error as LocalizedError {
+            XCTAssertEqual(
+                error.errorDescription, "В копии есть конфликтующие записи. Ничего не было заменено."
+            )
+        }
         do {
             _ = try await backup.makeExport(
                 babyID: babyID, records: [record, HealthRecord(babyID: babyID, body: record.body)]
