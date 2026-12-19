@@ -52,30 +52,19 @@ public struct HealthProjection: Sendable {
             guard case let .fact(fact) = record.body else { return nil }
             return fact
         }
-        var directions: Set<HealthVaccineDirection> = []
-        let optionalVaccineItems = current.flatMap { record -> [HealthPlanItem] in
-            guard case let .vaccinationCourse(course) = record.body,
-                  directions.insert(course.direction).inserted, course.enabled else { return [] }
-            return HealthVaccinationScheduleEngine.evaluate(
-                course: course, baby: baby, facts: individualFacts, today: today
-            ).items.filter { $0.approximate != true }
-        }
-        let automaticOptional = Dictionary(optionalVaccineItems.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
+        let optionalVaccineItems = Self.optionalCourseItems(current: current, facts: individualFacts, baby: baby,
+                                                            today: today)
+        let automaticOptional = Dictionary(
+            optionalVaccineItems.map { ($0.key, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
         var planKeys: Set<String> = []
         plan = current.filter {
             guard case let .plan(item) = $0.body, !item.isReferenceOnly else { return false }
-            if item.vaccineDose != nil || item.key.hasPrefix("optional-vaccine:") {
-                guard let latest = automaticOptional[item.key], latest.vaccineDose == item.vaccineDose else { return false }
-                if item.disposition == .exempt || item.disposition == .notApplicable {
-                    return planKeys.insert(item.key).inserted
-                }
-                guard let proposed = item.recommended?.healthDate, let earliest = latest.recommended?.healthDate,
-                      proposed >= earliest,
-                      (latest.recommendedUntil?.healthDate).map({ proposed <= $0 }) ?? true else { return false }
-                if let end = item.recommendedUntil?.healthDate {
-                    guard end >= proposed,
-                          (latest.recommendedUntil?.healthDate).map({ end <= $0 }) ?? true else { return false }
-                }
+            if item.vaccineDose != nil || item.key.hasPrefix("optional-vaccine:"),
+               !Self.keepsOptionalDosePlanItem(item, automatic: automaticOptional)
+            {
+                return false
             }
             return planKeys.insert(item.key).inserted
         }
@@ -98,21 +87,11 @@ public struct HealthProjection: Sendable {
             return left != right ? left > right : Self.newer($0.record, $1.record)
         }
         facts = factEntries.map(\.record)
-        var factIDsByKey: [String: Set<UUID>] = [:]
-        var keysByVisit: [UUID: Set<String>] = [:]
-        for entry in factEntries {
-            let tracked = entry.fact.items.filter { !$0.isReferenceOnly }
-            if let visitID = entry.fact.visitID {
-                keysByVisit[visitID, default: []].formUnion(tracked.map(\.key))
-            }
-            for item in tracked {
-                factIDsByKey[item.key, default: []].insert(entry.record.id)
-            }
-        }
-        let completed = Set(factIDsByKey.keys)
+        let indexes = Self.doseIndexes(factEntries)
+        let completed = Set(indexes.facts.keys)
         completedKeys = completed
-        completedKeysByVisit = keysByVisit
-        let visitEntries = Self.projectedVisits(current, completedKeysByVisit: keysByVisit)
+        completedKeysByVisit = indexes.visits
+        let visitEntries = Self.projectedVisits(current, completedKeysByVisit: indexes.visits)
         visits = visitEntries.map(\.record)
         visiblePlanItems = Self.visibleItems(planItems, mode: mode, today: today, records: current,
                                              keys: (overrides: planKeys, completed: completed))
@@ -170,9 +149,57 @@ public struct HealthProjection: Sendable {
         var conflicting = Set<UUID>(Dictionary(grouping: ordered, by: \.id).compactMap { id, variants in
             Set(variants.map(\.revision)).count > 1 ? id : nil
         })
-        conflicting.formUnion(factIDsByKey.values.filter { $0.count > 1 }.joined())
+        conflicting.formUnion(indexes.facts.values.filter { $0.count > 1 }.joined())
         conflicting.formUnion(Self.overlappingVisitIDs(active))
         conflicts = conflicting
+    }
+
+    private static func optionalCourseItems(
+        current: [HealthRecord], facts: [HealthFact], baby: Baby, today: CivilDay
+    ) -> [HealthPlanItem] {
+        var directions: Set<HealthVaccineDirection> = []
+        return current.flatMap { record -> [HealthPlanItem] in
+            guard case let .vaccinationCourse(course) = record.body,
+                  directions.insert(course.direction).inserted, course.enabled else { return [] }
+            return HealthVaccinationScheduleEngine.evaluate(
+                course: course, baby: baby, facts: facts, today: today
+            ).items.filter { $0.approximate != true }
+        }
+    }
+
+    private static func keepsOptionalDosePlanItem(
+        _ item: HealthPlanItem, automatic: [String: HealthPlanItem]
+    ) -> Bool {
+        guard let latest = automatic[item.key], latest.vaccineDose == item.vaccineDose else { return false }
+        if item.disposition == .exempt || item.disposition == .notApplicable {
+            return true
+        }
+        guard let proposed = item.recommended?.healthDate, let earliest = latest.recommended?.healthDate,
+              proposed >= earliest,
+              (latest.recommendedUntil?.healthDate).map({ proposed <= $0 }) ?? true else { return false }
+        if let end = item.recommendedUntil?.healthDate {
+            guard end >= proposed,
+                  (latest.recommendedUntil?.healthDate).map({ end <= $0 }) ?? true else { return false }
+        }
+        return true
+    }
+
+    /// Which records confirm each plan key, and which visit owns which tracked keys.
+    private static func doseIndexes(
+        _ entries: [(record: HealthRecord, fact: HealthFact)]
+    ) -> (facts: [String: Set<UUID>], visits: [UUID: Set<String>]) {
+        var factsByKey: [String: Set<UUID>] = [:]
+        var keysByVisit: [UUID: Set<String>] = [:]
+        for entry in entries {
+            let tracked = entry.fact.items.filter { !$0.isReferenceOnly }
+            if let visitID = entry.fact.visitID {
+                keysByVisit[visitID, default: []].formUnion(tracked.map(\.key))
+            }
+            for item in tracked {
+                factsByKey[item.key, default: []].insert(entry.record.id)
+            }
+        }
+        return (factsByKey, keysByVisit)
     }
 
     private static func linkedPlanKeys(in records: [HealthRecord]) -> Set<String> {

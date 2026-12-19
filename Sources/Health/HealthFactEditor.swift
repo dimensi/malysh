@@ -70,7 +70,10 @@ struct HealthFactEditor: View {
             guard seen.insert($0.referenceKey).inserted else { return nil }
             if $0.vaccineDose != nil,
                !(record != nil && selected[$0.referenceKey] != nil),
-               !projection.healthOptionalDoseIsActionable($0) { return nil }
+               !projection.healthOptionalDoseIsActionable($0)
+            {
+                return nil
+            }
             if let snapshot = selected[$0.referenceKey] {
                 return snapshot
             }
@@ -87,9 +90,11 @@ struct HealthFactEditor: View {
         Form {
             if structuredDose != nil {
                 Section {
-                    Text("Проверьте препарат и фактическую дату. Если сведения отличаются, отвяжите дозу от курса и сохраните запись вручную.")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
+                    Text(
+                        "Проверьте препарат и фактическую дату. Если сведения отличаются, отвяжите дозу от курса и сохраните запись вручную."
+                    )
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
                 }
             }
             Section {
@@ -311,7 +316,9 @@ struct HealthFactEditor: View {
             fact.items.append(item)
         } else {
             fact.items.removeAll { $0.referenceKey == item.referenceKey }
-            if item.vaccineDose != nil { fact.vaccineDose = nil }
+            if item.vaccineDose != nil {
+                fact.vaccineDose = nil
+            }
         }
         if followsInfections {
             fact.infections = Self.planInfections(fact.items)
@@ -330,9 +337,16 @@ struct HealthFactEditor: View {
         guard let dose = structuredDose else { return true }
         guard fact.items.count <= 1 else { return false }
         if record == nil, let item = fact.items.first,
-           !projection.healthOptionalDoseIsActionable(item) { return false }
-        if let original = originalItems.first?.vaccineDose, record != nil, original == dose { return true }
-        if record != nil, fact.items.isEmpty { return true }
+           !projection.healthOptionalDoseIsActionable(item)
+        {
+            return false
+        }
+        if let original = originalItems.first?.vaccineDose, record != nil, original == dose {
+            return true
+        }
+        if record != nil, fact.items.isEmpty {
+            return true
+        }
         return HealthOptionalVaccineCatalog.russian?.product(id: dose.productID)?.title == fact.vaccine
     }
 

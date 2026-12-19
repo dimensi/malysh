@@ -118,9 +118,6 @@ struct HealthBackupView<Content: View>: View {
                     LabeledContent("Будет добавлено", value: preview.result.additionCount.formatted())
                     LabeledContent("Уже есть в дневнике", value: preview.result.unchangedCount.formatted())
                     Text("Существующие записи не заменяются.")
-                    if preview.result.additions.contains(where: \.hasOptionalVaccinationData) {
-                        Text(store.optionalVaccinationNotice)
-                    }
                     if preview.result.additionCount > 0 {
                         Button("Импортировать записи") { restore(preview.result, in: preview.scope) }
                     }

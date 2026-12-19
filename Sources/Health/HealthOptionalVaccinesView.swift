@@ -2,16 +2,18 @@ import SwiftUI
 
 struct HealthOptionalVaccinesSection: View {
     let store: HealthStore
-    let baby: Baby
+    let baby: Baby?
 
     var body: some View {
-        Section("Дополнительная вакцинация") {
-            NavigationLink {
-                HealthOptionalVaccinesView(store: store, baby: baby)
-            } label: {
-                Label("Дополнительные прививки", systemImage: "syringe")
+        if let baby {
+            Section("Дополнительная вакцинация") {
+                NavigationLink {
+                    HealthOptionalVaccinesView(store: store, baby: baby)
+                } label: {
+                    Label("Дополнительные прививки", systemImage: "syringe")
+                }
+                .accessibilityIdentifier("health.optionalVaccines")
             }
-            .accessibilityIdentifier("health.optionalVaccines")
         }
     }
 }
@@ -93,7 +95,9 @@ struct HealthOptionalVaccinesView: View {
                     .accessibilityIdentifier("health.optionalVaccines.manualEntry")
                     .disabled(!store.isReady || store.babyID != baby.id)
             } footer: {
-                Text("Это справочный план, а не назначение врача или запись на приём. Выключение курса не удаляет историю и визиты.")
+                Text(
+                    "Это справочный план, а не назначение врача или запись на приём. Выключение курса не удаляет историю и визиты."
+                )
             }
         }
         .navigationTitle("Дополнительные прививки")
@@ -116,7 +120,9 @@ struct HealthOptionalVaccinesView: View {
     private func doseLabel(_ item: HealthPlanItem) -> some View {
         VStack(alignment: .leading) {
             Text(item.title)
-            if let dose = item.dose { Text(dose).font(.subheadline) }
+            if let dose = item.dose {
+                Text(dose).font(.subheadline)
+            }
             if let day = item.recommended {
                 Text(item.approximate == true ? "Предварительно: не раньше \(day.healthDayLabel)"
                     : "Не раньше \(day.healthDayLabel)")
@@ -218,10 +224,11 @@ private struct HealthVaccinationCourseEditor: View {
                     if course.plannedStart != nil {
                         DatePicker("Начало курса", selection: Binding(
                             get: { (course.plannedStart ?? today).healthPickerDate },
-                            set: { course.plannedStart = CivilDay(date: $0, timeZone: CivilDay.healthCalendar.timeZone) }
+                            set: { course.plannedStart = CivilDay(date: $0, timeZone: CivilDay.healthCalendar.timeZone)
+                            }
                         ), displayedComponents: .date)
-                        .environment(\.calendar, CivilDay.healthCalendar)
-                        .environment(\.timeZone, CivilDay.healthCalendar.timeZone)
+                            .environment(\.calendar, CivilDay.healthCalendar)
+                            .environment(\.timeZone, CivilDay.healthCalendar.timeZone)
                     }
                 }
             }
@@ -233,33 +240,29 @@ private struct HealthVaccinationCourseEditor: View {
                         Text("Записано доз: \(preview.completedCount) из \(total)")
                     }
                     if let day = preview.items.first?.recommended {
-                        LabeledContent(preview.items.first?.dose ?? "Следующая доза", value: "Не раньше \(day.healthDayLabel)")
-                            .accessibilityIdentifier("health.optionalVaccines.nextDose")
+                        LabeledContent(
+                            preview.items.first?.dose ?? "Следующая доза",
+                            value: "Не раньше \(day.healthDayLabel)"
+                        )
+                        .accessibilityIdentifier("health.optionalVaccines.nextDose")
                     }
                     if let end = preview.items.first?.recommendedUntil {
                         LabeledContent("До включительно", value: end.healthDayLabel)
                     }
                     if let id = course.productID, let product = catalog?.product(id: id), product.automatic,
-                       let source = URL(string: product.source), source.scheme == "https" {
+                       let source = URL(string: product.source), source.scheme == "https"
+                    {
                         Link("Инструкция к препарату", destination: source)
                     }
                 }
-            }
-        }
-        .safeAreaInset(edge: .bottom) {
-            if course.enabled && record == nil {
-                Text(store.optionalVaccinationNotice)
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .padding()
-                    .background(.regularMaterial)
             }
         }
         .navigationTitle(course.direction.title)
         .toolbar {
             ToolbarItem(placement: .confirmationAction) {
                 Button("Сохранить", action: save)
-                    .disabled((record == nil && !course.enabled) || operation != nil || epoch != store.epoch || !store.isReady || store.babyID != baby.id)
+                    .disabled((record == nil && !course.enabled) || operation != nil || epoch != store.epoch || !store
+                        .isReady || store.babyID != baby.id)
                     .accessibilityIdentifier("health.optionalVaccines.save")
             }
         }
@@ -283,7 +286,7 @@ private struct HealthVaccinationCourseEditor: View {
     }
 
     private func save() {
-        let epoch = self.epoch
+        let epoch = epoch
         guard epoch == store.epoch, store.babyID == baby.id, operation == nil else { return }
         let creating = record == nil
         var updated = record ?? HealthRecord(babyID: baby.id, body: .vaccinationCourse(course))
@@ -342,14 +345,17 @@ private struct HealthManualVaccinePicker: View {
                 .accessibilityIdentifier("health.optionalVaccines.manualContinue")
             } footer: {
                 Text("Ручная запись сохранится в истории. Она не подтверждает расчётную схему.")
-                Text(store.optionalVaccinationNotice)
             }
         }
         .navigationTitle(direction.title)
         .toolbar {
             ToolbarItem(placement: .cancellationAction) { Button("Отмена") { dismiss() } }
         }
-        .navigationDestination(isPresented: Binding(get: { draft != nil }, set: { if !$0 { draft = nil } })) {
+        .navigationDestination(isPresented: Binding(get: { draft != nil }, set: {
+            if !$0 {
+                draft = nil
+            }
+        })) {
             if let draft {
                 HealthFactEditor(store: store, baby: baby, fact: draft, record: nil)
             }

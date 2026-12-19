@@ -67,7 +67,7 @@ actor HealthBackup {
         try Task.checkCancellation()
         try validate(records, babyID: babyID)
         let data = try JSONEncoder().encode(Payload(
-            version: records.contains(where: \.hasOptionalVaccinationData) ? Self.version : 1,
+            version: Self.version,
             babyID: babyID, records: records
         ))
         guard data.count <= Self.maxBytes - Self.sealedOverhead else { throw Failure.size }
@@ -96,11 +96,8 @@ actor HealthBackup {
 
         let decoder = JSONDecoder()
         guard let header = try? decoder.decode(Version.self, from: data) else { throw Failure.damaged }
-        guard (1 ... Self.version).contains(header.version) else { throw Failure.version }
+        guard header.version == Self.version else { throw Failure.version }
         guard let payload = try? decoder.decode(Payload.self, from: data) else { throw Failure.damaged }
-        guard payload.version > 1 || !payload.records.contains(where: \.hasOptionalVaccinationData) else {
-            throw Failure.version
-        }
         guard payload.babyID == babyID else { throw Failure.scope }
         try validate(payload.records, babyID: babyID)
 

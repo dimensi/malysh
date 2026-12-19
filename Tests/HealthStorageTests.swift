@@ -5,23 +5,34 @@ import XCTest
 
 @MainActor
 final class HealthStorageTests: XCTestCase {
-    func testActiveHealthSyncRejectsFirstOptionalWriteOrRestoreWithoutLosingHistory() async throws {
+    // HE-OV-S: a course is an ordinary record for the sync machinery — the pending
+    // journal, checkpoint base and applied state all include it.
+    func testOptionalCourseUsesOrdinarySyncBookkeeping() async throws {
         let store = HealthStore(inMemory: true)
         let id = UUID()
         store.bind(babyID: id, scope: "local")
         await store.waitForLoad()
-        store.hasActiveHealthSync = { true }
         let ordinary = HealthRecord(babyID: id, body: .plan(HealthPlanItem(title: "План", kind: .exam)))
-        try await store.create([ordinary], epoch: store.epoch)
-        let before = store.records
         let course = HealthRecord(babyID: id, body: .vaccinationCourse(.init(direction: .acwy, enabled: true)))
-        await assertError(.incompatibleSharedCalendar) {
-            try await store.create([course], epoch: store.epoch)
-        }
-        await assertError(.incompatibleSharedCalendar) {
-            try await store.restore([course], epoch: store.epoch)
-        }
-        XCTAssertEqual(store.records, before)
+        try await store.create([ordinary, course], epoch: store.epoch)
+        let before = try await store.syncState(channel: "fixture", epoch: store.epoch)
+        XCTAssertEqual(before.local.count, 2)
+        try await store.markSyncPending(
+            channel: "fixture", epoch: store.epoch, expected: before.local,
+            records: before.local, version: before.version + 1
+        )
+        let journaled = try await store.syncState(channel: "fixture", epoch: store.epoch)
+        XCTAssertEqual(journaled.pending?.version, before.version + 1)
+        XCTAssertEqual(journaled.pending?.records.count, 2)
+        try await store.applySync(
+            channel: "fixture", epoch: store.epoch, expected: before.local,
+            records: before.local, version: before.version + 1
+        )
+        let after = try await store.syncState(channel: "fixture", epoch: store.epoch)
+        XCTAssertNil(after.pending)
+        XCTAssertEqual(after.version, before.version + 1)
+        XCTAssertEqual(after.base.count, 2)
+        XCTAssertEqual(store.records.count, 2)
     }
 
     // HE-S: direction is a per-diary singleton even with stale or parallel editors.
@@ -35,18 +46,6 @@ final class HealthStorageTests: XCTestCase {
         let record = HealthRecord(babyID: first, body: .vaccinationCourse(course))
         try await store.create([record], epoch: store.epoch)
         let stored = try XCTUnwrap(store.records.first)
-        let beforeSync = try await store.syncState(channel: "fixture", epoch: store.epoch)
-        do {
-            try await store.markSyncPending(
-                channel: "fixture", epoch: store.epoch, expected: beforeSync.local,
-                records: beforeSync.local, version: beforeSync.version + 1
-            )
-            XCTFail("Incompatible payload must not be journaled")
-        } catch let error as HealthSyncError {
-            XCTAssertEqual(error, .optionalVaccinationUnsupported)
-        }
-        let afterSync = try await store.syncState(channel: "fixture", epoch: store.epoch)
-        XCTAssertNil(afterSync.pending)
         let duplicate = HealthRecord(babyID: first, body: record.body)
         await assertError(.conflict) {
             try await store.create([duplicate], epoch: store.epoch)
@@ -205,10 +204,11 @@ final class HealthStorageTests: XCTestCase {
         // Check the option passed to Core Data, not whether the simulator
         // preserves it on the opened store.
         XCTAssertEqual(HealthStorage.sqliteOptions[NSPersistentStoreFileProtectionKey] as? String,
-                       FileProtectionType.complete.rawValue)
+                       FileProtectionType.completeUntilFirstUserAuthentication.rawValue)
         #if !targetEnvironment(simulator)
             let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
-            XCTAssertEqual(attributes[.protectionKey] as? String, FileProtectionType.complete.rawValue)
+            XCTAssertEqual(attributes[.protectionKey] as? String,
+                           FileProtectionType.completeUntilFirstUserAuthentication.rawValue)
         #endif
 
         await assertError(.damagedRecords) {

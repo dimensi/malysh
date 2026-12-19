@@ -9,6 +9,7 @@ struct HealthHomeView: View {
     let openSettings: () -> Void
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.scenePhase) private var scenePhase
     @State private var editor: HealthHomeEditor?
     @State private var createdVisitID: UUID?
     @State private var showsAllUpcoming = false
@@ -18,6 +19,10 @@ struct HealthHomeView: View {
             home(projection)
         }
         .onAppear(perform: sync.refreshIfNeeded)
+        .onChange(of: scenePhase) { _, phase in
+            guard phase == .active, store.error != nil, !store.isReady else { return }
+            store.retry()
+        }
     }
 
     private func home(_ projection: HealthProjection?) -> some View {

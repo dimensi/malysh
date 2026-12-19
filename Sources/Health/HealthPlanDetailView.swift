@@ -31,7 +31,7 @@ struct HealthPlanDetailView: View {
                 details(item, record: record, projection: projection)
                     .toolbar {
                         ToolbarItem(placement: .topBarTrailing) {
-                            if item.annual != true && item.vaccineDose == nil {
+                            if item.annual != true, item.vaccineDose == nil {
                                 Button("Изменить", systemImage: "pencil") { editor = .plan }
                             }
                         }
@@ -113,7 +113,7 @@ struct HealthPlanDetailView: View {
                 Section {
                     Button("Записать прививку") { editor = .fact }
                 }
-            } else if !completed && projection.healthOptionalDoseIsActionable(item) {
+            } else if !completed, projection.healthOptionalDoseIsActionable(item) {
                 actions(item, visits: projection.visits, hasActiveVisit: !activeVisits.isEmpty)
             }
 
@@ -134,8 +134,10 @@ struct HealthPlanDetailView: View {
                             Label(reference.title, systemImage: "arrow.up.right.square")
                         }
                     } else if let dose = item.vaccineDose,
-                              let trustedSource = HealthOptionalVaccineCatalog.russian?.product(id: dose.productID)?.source,
-                              let url = URL(string: trustedSource), url.scheme == "https" {
+                              let trustedSource = HealthOptionalVaccineCatalog.russian?.product(id: dose.productID)?
+                                  .source,
+                              let url = URL(string: trustedSource), url.scheme == "https"
+                    {
                         Link("Инструкция к препарату", destination: url)
                     } else {
                         LabeledContent("Источник", value: source)
@@ -295,7 +297,8 @@ private struct HealthPlanVisitPicker: View {
             guard let visit = $0.healthLinkedVisit else { return false }
             return $0.healthCanAttachPlan(item.key)
                 && projection.healthOptionalDoseIsActionable(item, visitDate: visit.start,
-                                                                timeZone: TimeZone(identifier: visit.timeZoneID) ?? .current)
+                                                             timeZone: TimeZone(identifier: visit.timeZoneID) ??
+                                                                 .current)
         }
         List(visits) { record in
             if let visit = record.healthLinkedVisit {
@@ -334,7 +337,7 @@ private struct HealthPlanVisitPicker: View {
     private func attach(_ record: HealthRecord, visit: MedicalVisit) {
         guard HealthProjection(baby: baby, records: store.records)
             .healthOptionalDoseIsActionable(item, visitDate: visit.start,
-                                           timeZone: TimeZone(identifier: visit.timeZoneID) ?? .current)
+                                            timeZone: TimeZone(identifier: visit.timeZoneID) ?? .current)
         else { return }
         var updatedVisit = visit
         updatedVisit.items.append(item)
@@ -358,7 +361,8 @@ private struct HealthPlanVisitPicker: View {
 
 extension HealthProjection {
     func healthOptionalDoseIsActionable(_ item: HealthPlanItem, visitDate: Date? = nil,
-                                        timeZone: TimeZone = .current) -> Bool {
+                                        timeZone: TimeZone = .current) -> Bool
+    {
         guard item.vaccineDose != nil || item.key.hasPrefix("optional-vaccine:") else { return true }
         guard let dose = item.vaccineDose, item.approximate != true,
               let latest = visiblePlanItems.first(where: { $0.key == item.key }),

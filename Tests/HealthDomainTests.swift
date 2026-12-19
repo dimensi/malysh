@@ -15,7 +15,13 @@ final class HealthDomainTests: XCTestCase {
         let historical = HealthRecord(babyID: child.id, body: .fact(HealthFact(
             title: "Ротавирус", kind: .vaccine, day: birthday, vaccine: "Ручная запись"
         )))
-        let baseline = HealthProjection(baby: child, records: [historical], now: today, timeZone: utc, schedule: standard)
+        let baseline = HealthProjection(
+            baby: child,
+            records: [historical],
+            now: today,
+            timeZone: utc,
+            schedule: standard
+        )
         let stale = HealthRecord(babyID: child.id, body: .plan(HealthPlanItem(
             key: "optional-vaccine:rotavirus:rota-v-aid:old:1", title: "Старый автоплан",
             kind: .vaccine, recommended: CivilDay(date: today, timeZone: utc)

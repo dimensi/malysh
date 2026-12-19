@@ -1,30 +1,38 @@
 import Foundation
-import XCTest
 @testable import Malysh
+import XCTest
 
 final class HealthVaccinationScheduleTests: XCTestCase {
+    private struct DoseCountSample {
+        let productID: String
+        let direction: HealthVaccineDirection
+        let start: CivilDay
+        let totalCount: Int?
+    }
+
     func testAgeBoundariesUseCivilDaysAndCalendarMonths() throws {
         let catalog = try XCTUnwrap(HealthOptionalVaccineCatalog.russian)
         let baby = child(day(2026, 1, 1))
-        let samples: [(String, HealthVaccineDirection, CivilDay, Int?)] = [
-            ("rota-v-aid", .rotavirus, day(2026, 2, 11), nil),
-            ("rota-v-aid", .rotavirus, day(2026, 2, 12), 3),
-            ("menquadfi", .acwy, day(2026, 6, 30), 4),
-            ("menquadfi", .acwy, day(2026, 7, 1), 2),
-            ("menquadfi", .acwy, day(2027, 1, 1), 1),
-            ("menactra", .acwy, day(2026, 9, 30), nil),
-            ("menactra", .acwy, day(2026, 10, 1), 2),
-            ("menactra", .acwy, day(2027, 12, 31), 2),
-            ("menactra", .acwy, day(2028, 1, 1), 1),
-            ("rotateq", .rotavirus, day(2026, 2, 12), nil),
+        let samples: [DoseCountSample] = [
+            .init(productID: "rota-v-aid", direction: .rotavirus, start: day(2026, 2, 11), totalCount: nil),
+            .init(productID: "rota-v-aid", direction: .rotavirus, start: day(2026, 2, 12), totalCount: 3),
+            .init(productID: "menquadfi", direction: .acwy, start: day(2026, 6, 30), totalCount: 4),
+            .init(productID: "menquadfi", direction: .acwy, start: day(2026, 7, 1), totalCount: 2),
+            .init(productID: "menquadfi", direction: .acwy, start: day(2027, 1, 1), totalCount: 1),
+            .init(productID: "menactra", direction: .acwy, start: day(2026, 9, 30), totalCount: nil),
+            .init(productID: "menactra", direction: .acwy, start: day(2026, 10, 1), totalCount: 2),
+            .init(productID: "menactra", direction: .acwy, start: day(2027, 12, 31), totalCount: 2),
+            .init(productID: "menactra", direction: .acwy, start: day(2028, 1, 1), totalCount: 1),
+            .init(productID: "rotateq", direction: .rotavirus, start: day(2026, 2, 12), totalCount: nil),
         ]
-        for (id, direction, start, count) in samples {
+        for sample in samples {
             let plan = HealthVaccinationScheduleEngine.evaluate(
-                course: .init(direction: direction, enabled: true, productID: id, plannedStart: start),
+                course: .init(direction: sample.direction, enabled: true, productID: sample.productID,
+                              plannedStart: sample.start),
                 baby: baby, facts: [], today: day(2026, 1, 1), catalog: catalog
             )
-            XCTAssertEqual(plan.totalCount, count, "\(id), \(start)")
-            XCTAssertEqual(plan.items.first?.approximate, count == nil ? nil : false)
+            XCTAssertEqual(plan.totalCount, sample.totalCount, "\(sample.productID), \(sample.start)")
+            XCTAssertEqual(plan.items.first?.approximate, sample.totalCount == nil ? nil : false)
             XCTAssertTrue(plan.items.dropFirst().allSatisfy { $0.approximate == true })
         }
     }
@@ -70,7 +78,9 @@ final class HealthVaccinationScheduleTests: XCTestCase {
         let start = day(2026, 1, 31)
         var course = HealthVaccinationCourse(direction: .rotavirus, enabled: true,
                                              productID: "rota-v-aid", plannedStart: start)
-        func plan(_ baby: Baby, _ today: CivilDay, _ catalog: HealthOptionalVaccineCatalog?) -> HealthVaccinationEvaluation {
+        func plan(_ baby: Baby, _ today: CivilDay,
+                  _ catalog: HealthOptionalVaccineCatalog?) -> HealthVaccinationEvaluation
+        {
             HealthVaccinationScheduleEngine.evaluate(
                 course: course, baby: baby, facts: [], today: today, catalog: catalog
             )
@@ -114,7 +124,12 @@ final class HealthVaccinationScheduleTests: XCTestCase {
         let baby = child(day(2026, 1, 1))
         let start = day(2026, 2, 12)
         let today = day(2026, 3, 1)
-        let course = HealthVaccinationCourse(direction: .rotavirus, enabled: true, productID: "rota-v-aid", plannedStart: start)
+        let course = HealthVaccinationCourse(
+            direction: .rotavirus,
+            enabled: true,
+            productID: "rota-v-aid",
+            plannedStart: start
+        )
         let setting = HealthRecord(babyID: baby.id, body: .vaccinationCourse(course))
         func project(_ records: [HealthRecord]) -> HealthProjection {
             HealthProjection(baby: baby, records: records, now: today.healthDate!,
@@ -143,11 +158,12 @@ final class HealthVaccinationScheduleTests: XCTestCase {
         XCTAssertEqual(project([setting, fact, override]).planItems.first?.key, moved.key)
     }
 
-    func testUnknownRulesAndManualOnlyProductsDoNotSuggestDates() throws {
+    func testUnknownRulesAndManualOnlyProductsDoNotSuggestDates() {
         let baby = child(day(2025, 1, 1))
         let today = day(2026, 1, 1)
         for (id, direction) in [("bexsero", HealthVaccineDirection.menB), ("nimenrix", .acwy),
-                                ("rotateq", .rotavirus), ("unrecognized", .rotavirus), ("menquadfi", .acwy)] {
+                                ("rotateq", .rotavirus), ("unrecognized", .rotavirus), ("menquadfi", .acwy)]
+        {
             let course = HealthVaccinationCourse(direction: direction, enabled: true, productID: id,
                                                  plannedStart: today, rulesVersion: id == "menquadfi" ? 999 : 1)
             XCTAssertTrue(HealthVaccinationScheduleEngine.evaluate(

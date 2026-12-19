@@ -69,7 +69,7 @@ public struct HealthPlanItem: Identifiable, Codable, Equatable, Sendable {
     public var yearWindow: Bool?
     public var annual: Bool?
     public var guidance: String?
-    public var vaccineDose: HealthVaccineDose? = nil
+    public var vaccineDose: HealthVaccineDose?
 
     public var isReferenceOnly: Bool {
         annual == true
@@ -181,7 +181,7 @@ public struct HealthFact: Codable, Equatable, Sendable {
     public var manufacturer: String?
     public var reaction: String?
     public var quickMark: Bool?
-    public var vaccineDose: HealthVaccineDose? = nil
+    public var vaccineDose: HealthVaccineDose?
 
     public init(
         title: String, kind: HealthKind, day: CivilDay, items: [HealthPlanItem] = [], visitID: UUID? = nil,
@@ -239,17 +239,5 @@ public struct HealthFacilitySnapshot: Identifiable, Codable, Equatable, Sendable
     public init(id: UUID, facility: MedicalFacility) {
         self.id = id
         self.facility = facility
-    }
-}
-
-extension HealthRecord {
-    var hasOptionalVaccinationData: Bool {
-        switch body {
-        case .vaccinationCourse: true
-        case let .plan(item): item.vaccineDose != nil
-        case let .visit(visit): visit.items.contains { $0.vaccineDose != nil }
-        case let .fact(fact): fact.vaccineDose != nil || fact.items.contains { $0.vaccineDose != nil }
-        case .facility, .calendar: false
-        }
     }
 }
