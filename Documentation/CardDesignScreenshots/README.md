@@ -1,7 +1,8 @@
 # Скриншоты макета #131
 
 Снято с DEBUG-песочниц на симуляторе iPhone 18 Pro (402 pt), светлая тема и
-Dynamic Type `large`, если не указано иное. Это макет, а не production-экран.
+Dynamic Type `large`, если не указано иное. Боевой экран использует те же
+`TodayStatus…`-компоненты.
 
 ## Экран «Сегодня»
 
@@ -9,27 +10,29 @@ Dynamic Type `large`, если не указано иное. Это макет, 
 | --- | --- |
 | [today-01-balanced.jpg](today-01-balanced.jpg) | Пробуждение + следующее кормление через 49 мин (30–90); две колонки на общей подложке |
 | [today-02-active-feeding.jpg](today-02-active-feeding.jpg) | Активное кормление + пробуждение |
-| [today-03-sleep-long-countdown.jpg](today-03-sleep-long-countdown.jpg) | Сон идёт + следующее кормление через 2 ч 30 мин |
-| [today-04-sleep-balanced.jpg](today-04-sleep-balanced.jpg) | Сон идёт + следующее кормление через 49 мин; две колонки |
+| [today-03-sleep-long-countdown.jpg](today-03-sleep-long-countdown.jpg) | Сон идёт + следующее кормление > 90 мин |
+| [today-04-sleep-balanced.jpg](today-04-sleep-balanced.jpg) | Сон идёт + следующее кормление 30–90 мин; компактная сводка кормления |
 | [today-05-overdue.jpg](today-05-overdue.jpg) | После пробуждения + время кормления прошло |
 | [today-06-empty.jpg](today-06-empty.jpg) | Нет записей |
 
 ## Матрица `currentCareSummary`
 
 Одна длинная прокрутка, кадры идут сверху вниз и перекрываются.
+Внутри — сетка S0–S2 × F0–F6, несколько снов, ожидание синхронизации,
+плановый осмотр и все подтверждения. Состояние подписано на самом кадре.
 
 | Файл | Что в кадре |
 | --- | --- |
-| [matrix-01.jpg](matrix-01.jpg) | 01–04: пусто, сон, пробуждение, последнее кормление |
-| [matrix-02.jpg](matrix-02.jpg) | 04–07: последнее кормление, активное кормление, пробуждение + последнее / > 90 |
-| [matrix-03.jpg](matrix-03.jpg) | 07–10: > 90, 30–90, < 30, просрочено |
-| [matrix-04.jpg](matrix-04.jpg) | 10–12: просрочено, активное кормление + пробуждение / сон |
-| [matrix-05.jpg](matrix-05.jpg) | 12–13: активное кормление + сон, сон + > 90 |
-| [matrix-06.jpg](matrix-06.jpg) | 13–15: сон + > 90, сон + 30–90, сон + < 30 |
-| [matrix-07.jpg](matrix-07.jpg) | 15–17: сон + < 30, сон + просрочено, ожидание синхронизации |
-| [matrix-08.jpg](matrix-08.jpg) | 17–20: ожидание синхронизации, плановый осмотр, без сна + следующее / просрочено |
-| [matrix-09.jpg](matrix-09.jpg) | 20–21: без сна + просрочено, сон + последнее кормление, подтверждения |
-| [matrix-10.jpg](matrix-10.jpg) | 21: сон + последнее кормление, подтверждения, конец списка |
+| [matrix-01.jpg](matrix-01.jpg) | начало длинной прокрутки |
+| [matrix-02.jpg](matrix-02.jpg) | фрагмент 02 длинной прокрутки |
+| [matrix-03.jpg](matrix-03.jpg) | фрагмент 03 длинной прокрутки |
+| [matrix-04.jpg](matrix-04.jpg) | фрагмент 04 длинной прокрутки |
+| [matrix-05.jpg](matrix-05.jpg) | фрагмент 05 длинной прокрутки |
+| [matrix-06.jpg](matrix-06.jpg) | фрагмент 06 длинной прокрутки |
+| [matrix-07.jpg](matrix-07.jpg) | фрагмент 07 длинной прокрутки |
+| [matrix-08.jpg](matrix-08.jpg) | фрагмент 08 длинной прокрутки |
+| [matrix-09.jpg](matrix-09.jpg) | фрагмент 09 длинной прокрутки |
+| [matrix-10.jpg](matrix-10.jpg) | конец длинной прокрутки |
 
 ## Галерея #131
 
@@ -48,8 +51,8 @@ Dynamic Type `large`, если не указано иное. Это макет, 
 
 | Файл | Что в кадре |
 | --- | --- |
-| [actions-01.jpg](actions-01.jpg) | Начало песочницы, главные и вторичные действия |
-| [actions-02.jpg](actions-02.jpg) | Карандаш 40×40, начало disabled-состояния |
+| [actions-01.jpg](actions-01.jpg) | Главные и вторичные действия |
+| [actions-02.jpg](actions-02.jpg) | Действия кормления, карандаш 44×44, начало disabled-состояния |
 | [actions-03.jpg](actions-03.jpg) | Карандаш, disabled-состояние, конец списка |
 
 ## Тёмная тема и крупный текст
@@ -58,5 +61,5 @@ Dynamic Type `large`, если не указано иное. Это макет, 
 | --- | --- |
 | [today-dark.jpg](today-dark.jpg) | Экран «Сегодня» в тёмной теме |
 | [gallery-dark.jpg](gallery-dark.jpg) | Галерея в тёмной теме |
-| [matrix-dark.jpg](matrix-dark.jpg) | Начало матрицы в тёмной теме |
-| [today-accessibility-large.jpg](today-accessibility-large.jpg) | Экран «Сегодня» с Dynamic Type `accessibility-large`: одноколоночная сводка |
+| [matrix-dark.jpg](matrix-dark.jpg) | фрагмент dark длинной прокрутки |
+| [today-accessibility-large.jpg](today-accessibility-large.jpg) | Экран «Сегодня» с Dynamic Type `accessibility-large` |
