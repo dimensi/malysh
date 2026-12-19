@@ -162,3 +162,14 @@ xcrun devicectl device process launch --device <UDID> --terminate-existing \
 тайминги и анимации, форматирование чисел, состав данных и жесты. Предложение
 затрагивает только вид `currentCareSummary` / `TimerCard` и структуру
 `SavedConfirmation` — после того, как макет утвердят.
+
+## Скриншоты
+
+Полный актуальный альбом — [CardDesignScreenshots/README.md](CardDesignScreenshots/README.md):
+29 кадров с iPhone 18 Pro simulator. Там экран «Сегодня» во всех шести сценариях,
+10 фрагментов матрицы, 6 фрагментов галереи, песочница действий, тёмная тема и
+`accessibility-large`.
+
+![Экран «Сегодня»](CardDesignScreenshots/today-01-balanced.jpg)
+![Матрица состояний](CardDesignScreenshots/matrix-01.jpg)
+![Песочница действий](CardDesignScreenshots/actions-01.jpg)
