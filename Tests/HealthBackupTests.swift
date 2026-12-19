@@ -43,6 +43,43 @@ final class HealthBackupTests: XCTestCase {
         XCTAssertEqual(repeated.unchangedCount, 1)
     }
 
+    // HE-S: v2 keeps per-diary course records and dose metadata in encrypted copies.
+    func testOptionalCourseAndDoseRoundTripAndRejectDuplicateCourse() async throws {
+        let babyID = UUID()
+        let course = HealthVaccinationCourse(direction: .rotavirus, enabled: true, productID: "rota-v-aid")
+        let record = HealthRecord(babyID: babyID, body: .vaccinationCourse(course))
+        let date = CivilDay(date: Date(timeIntervalSince1970: 1_704_067_200), timeZone: .gmt)
+        var shot = HealthFact(title: "Ротавирус", kind: .vaccine, day: date)
+        shot.vaccineDose = HealthVaccineDose(
+            direction: .rotavirus, productID: "rota-v-aid", schemeID: "fixture", ordinal: 1, rulesVersion: 1
+        )
+        let fact = HealthRecord(babyID: babyID, body: .fact(shot))
+        let backup = HealthBackup()
+        let export = try await backup.makeExport(babyID: babyID, records: [record, fact])
+        let url = try writeFile(export.data)
+        let preview = try await backup.preview(url: url, key: export.key, babyID: babyID, existing: [])
+        XCTAssertEqual(preview.additions, [record, fact])
+        do {
+            let occupied = try await backup.preview(
+                url: url, key: export.key, babyID: babyID,
+                existing: [HealthRecord(babyID: babyID, body: .vaccinationCourse(
+                    HealthVaccinationCourse(direction: .rotavirus, enabled: false)
+                ))]
+            )
+            XCTFail("Occupied direction must reject the whole copy: \(occupied.additionCount)")
+        } catch let error as LocalizedError {
+            XCTAssertEqual(
+                error.errorDescription, "В копии есть конфликтующие записи. Ничего не было заменено."
+            )
+        }
+        do {
+            _ = try await backup.makeExport(
+                babyID: babyID, records: [record, HealthRecord(babyID: babyID, body: record.body)]
+            )
+            XCTFail("Duplicate directions must not round-trip")
+        } catch {}
+    }
+
     // HE-S: untrusted or wrong-diary files cannot reach confirmation, even with a valid encryption key.
     func testPreviewRejectsWrongKeyTamperingForeignDiaryAndDuplicateIDs() async throws {
         let babyID = UUID()

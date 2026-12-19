@@ -93,7 +93,7 @@ final class HealthStore {
                 var attributed = record
                 attributed.author = author
                 return attributed
-            case .facility, .calendar:
+            case .facility, .calendar, .vaccinationCourse:
                 return record
             }
         }
