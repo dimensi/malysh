@@ -81,7 +81,7 @@
     }
 
     private func cardDesignPreviewOverdue() -> FeedingState {
-        .overdue(since: cardDesignPreviewNow.addingTimeInterval(-175 * 60))
+        .overdue(cardDesignPreviewSchedule(lastFeedingAgo: 175 * 60, dueIn: 0))
     }
 
     @MainActor

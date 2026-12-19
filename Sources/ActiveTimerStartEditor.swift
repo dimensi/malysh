@@ -23,13 +23,16 @@ func activeTimerStartText(for start: Date, now: Date, locale: Locale = .current,
 
 /// The compact start line is informational so it keeps its text height; the
 /// 44 pt corner pencil carries the edit action without making this row a
-/// smaller-than-minimum touch target.
+/// smaller-than-minimum touch target. The pencil also exposes the start value
+/// to VoiceOver, so only then the visible line is hidden from accessibility;
+/// a pending timer has no pencil and keeps the start line readable.
 struct ActiveTimerStartLine: View {
     @Environment(\.locale) private var locale
     @Environment(\.calendar) private var calendar
     @Environment(\.timeZone) private var timeZone
     let start: Date
     let now: Date
+    var isHiddenFromAccessibility = false
 
     var body: some View {
         let text = activeTimerStartText(for: start, now: now, locale: locale, calendar: calendar,
@@ -37,7 +40,7 @@ struct ActiveTimerStartLine: View {
         Text(text)
             .font(AppDesign.Typography.detail)
             .foregroundStyle(AppDesign.Palette.primaryText.opacity(0.72))
-            .accessibilityHidden(true)
+            .accessibilityHidden(isHiddenFromAccessibility)
     }
 }
 

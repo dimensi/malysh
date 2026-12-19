@@ -35,16 +35,26 @@ final class CareSummaryStateTests: XCTestCase {
         var excluded = CareEvent(babyID: UUID(), kind: .bottle, start: now.addingTimeInterval(-3600))
         excluded.excludedFromReminders = true
         let due = now.addingTimeInterval(600)
-        let state = state(events: [anchor, excluded]) { event in
+        let upcoming = state(events: [anchor, excluded]) { event in
             event.id == anchor.id ? due : nil
         }
 
-        guard case let .upcoming(schedule) = state.feeding else {
+        guard case let .upcoming(schedule) = upcoming.feeding else {
             return XCTFail("Expected upcoming feeding")
         }
         XCTAssertEqual(schedule.lastFeeding, excluded.feedingReferenceDate)
         XCTAssertEqual(schedule.anchor, anchor.feedingReferenceDate)
         XCTAssertEqual(schedule.dueAt, due)
+
+        let overdue = state(events: [anchor, excluded]) { event in
+            event.id == anchor.id ? self.now : nil
+        }
+        guard case let .overdue(overdueSchedule) = overdue.feeding else {
+            return XCTFail("Expected overdue feeding")
+        }
+        XCTAssertEqual(overdueSchedule.lastFeeding, excluded.feedingReferenceDate)
+        XCTAssertEqual(overdueSchedule.anchor, anchor.feedingReferenceDate)
+        XCTAssertEqual(overdueSchedule.dueAt, now)
     }
 
     func testActiveTimersTakePrecedenceAndKeepMultipleEvents() {
@@ -66,7 +76,11 @@ final class CareSummaryStateTests: XCTestCase {
     func testDueAtNowIsOverdueAndBreastfeedingOffRemovesAnchor() {
         let bottle = CareEvent(babyID: UUID(), kind: .bottle, start: now.addingTimeInterval(-3600))
         let overdue = state(events: [bottle]) { _ in self.now }
-        XCTAssertEqual(overdue.feeding, .overdue(since: bottle.feedingReferenceDate))
+        XCTAssertEqual(overdue.feeding, .overdue(FeedingSchedule(
+            lastFeeding: bottle.feedingReferenceDate,
+            anchor: bottle.feedingReferenceDate,
+            dueAt: now
+        )))
 
         let breast = CareEvent(babyID: UUID(), kind: .breast, start: now.addingTimeInterval(-7200),
                                end: now.addingTimeInterval(-3600))

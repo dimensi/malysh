@@ -20,53 +20,88 @@ struct CareSummary<FeedingDialog: View>: View {
     @ViewBuilder let feedingDialog: () -> FeedingDialog
 
     var body: some View {
-        switch state.sleep {
-        case let .sleeping(sleepEvents):
-            sleepingContent(sleepEvents)
-        case let .awake(wakeTime):
-            awakeContent(wakeTime)
-        case .empty:
-            feedingOnlyContent
-        }
-    }
-
-    @ViewBuilder
-    private func sleepingContent(_ sleepEvents: [CareEvent]) -> some View {
-        if case .empty = state.feeding {
-            ForEach(sleepEvents) { sleepTimer($0) }
+        if let balanced = balancedAwakeSummary {
+            BalancedCareSummary(
+                awakeDuration: elapsedText(balanced.wakeTime),
+                awakeStart: "с \(clockText(balanced.wakeTime))",
+                countdown: balanced.schedule.countdown(at: state.now),
+                due: clockText(balanced.schedule.dueAt),
+                lastFeedingAgo: elapsedText(balanced.schedule.lastFeeding)
+            )
         } else {
-            CareSummaryGroup {
-                ForEach(sleepEvents) { sleepTimer($0) }
-                sleepingFeedingContent
+            // Sleep and feeding keep fixed slots while only the group chrome follows their presence.
+            // Rebuilding this container would replay the active card's flip animation.
+            CareSummaryGroup(grouped: state.sleep != .empty && state.feeding != .empty) {
+                sleepContent
+                feedingContent
             }
         }
     }
 
     @ViewBuilder
-    private var sleepingFeedingContent: some View {
-        switch state.feeding {
+    private var sleepContent: some View {
+        switch state.sleep {
+        case let .sleeping(sleepEvents):
+            ForEach(sleepEvents) { sleepTimer($0) }
+        case let .awake(wakeTime):
+            awakeSummary(wakeTime)
         case .empty:
             EmptyView()
-        case let .active(events):
-            ForEach(events) { feedingTimer($0) }
-        case let .last(date):
-            lastFeedingCard(date)
-        case let .upcoming(schedule):
-            CompactStatusCard(
-                kind: .feedingCountdown(
-                    value: schedule.countdown(at: state.now),
-                    caption: "в \(dueText(schedule.dueAt)) · Последнее \(elapsedText(schedule.lastFeeding)) назад"
-                )
-            )
-        case let .overdue(since):
-            feedingReminder(duration: elapsedText(since), style: .compact)
         }
     }
 
     @ViewBuilder
-    private func awakeContent(_ wakeTime: Date) -> some View {
+    private var feedingContent: some View {
+        switch state.feeding {
+        case .empty:
+            if case .empty = state.sleep {
+                EmptySummary(includesBreastfeeding: state.includesBreastfeeding)
+            }
+        case let .active(events):
+            ForEach(events) { feedingTimer($0) }
+        case let .last(date):
+            if case .empty = state.sleep {
+                LastFeedingSummary(ago: "\(elapsedText(date)) назад")
+            } else {
+                lastFeedingCard(date)
+            }
+        case let .upcoming(schedule):
+            if case .empty = state.sleep {
+                nextFeedingCard(schedule, inset: AppDesign.Spacing.contentInset)
+            } else if case .sleeping = state.sleep {
+                compactFeedingCountdown(schedule)
+            } else {
+                switch schedule.proximity(at: state.now) {
+                case .balanced:
+                    EmptyView()
+                case .soon:
+                    nextFeedingCard(schedule, inset: AppDesign.Spacing.row)
+                case .distant:
+                    compactFeedingCountdown(schedule)
+                }
+            }
+        case let .overdue(schedule):
+            feedingReminder(
+                duration: elapsedText(schedule.lastFeeding),
+                style: state.sleep == .empty ? .full : .compact
+            )
+        }
+    }
+
+    private var balancedAwakeSummary: (wakeTime: Date, schedule: FeedingSchedule)? {
+        guard case let .awake(wakeTime) = state.sleep,
+              case let .upcoming(schedule) = state.feeding,
+              case .balanced = schedule.proximity(at: state.now)
+        else {
+            return nil
+        }
+        return (wakeTime, schedule)
+    }
+
+    @ViewBuilder
+    private func awakeSummary(_ wakeTime: Date) -> some View {
         let awakeDuration = elapsedText(wakeTime)
-        let awakeStart = "с \(timeText(wakeTime))"
+        let awakeStart = "с \(clockText(wakeTime))"
 
         switch state.feeding {
         case .empty:
@@ -76,63 +111,21 @@ struct CareSummary<FeedingDialog: View>: View {
                 caption: awakeStart
             )
             .diaryCard(color: AppDesign.Palette.sleep)
-        case let .active(events):
-            CareSummaryGroup {
-                awakeCompact(duration: awakeDuration, caption: awakeStart)
-                ForEach(events) { feedingTimer($0) }
-            }
-        case let .last(date):
-            CareSummaryGroup {
-                awakeInset(duration: awakeDuration, caption: awakeStart)
-                lastFeedingCard(date)
-            }
+        case .active:
+            awakeCompact(duration: awakeDuration, caption: awakeStart)
+        case .last:
+            awakeInset(duration: awakeDuration, caption: awakeStart)
         case let .upcoming(schedule):
             switch schedule.proximity(at: state.now) {
             case .balanced:
-                BalancedCareSummary(
-                    awakeDuration: awakeDuration,
-                    awakeStart: awakeStart,
-                    countdown: schedule.countdown(at: state.now),
-                    due: dueText(schedule.dueAt),
-                    lastFeedingAgo: elapsedText(schedule.lastFeeding)
-                )
+                EmptyView()
             case .soon:
-                CareSummaryGroup {
-                    awakeCompact(duration: awakeDuration, caption: awakeStart)
-                    nextFeedingCard(schedule, inset: AppDesign.Spacing.row)
-                }
-            case .distant:
-                CareSummaryGroup {
-                    awakeInset(duration: awakeDuration, caption: awakeStart)
-                    CompactStatusCard(
-                        kind: .feedingCountdown(
-                            value: schedule.countdown(at: state.now),
-                            caption: "в \(dueText(schedule.dueAt)) · Последнее \(elapsedText(schedule.lastFeeding)) назад"
-                        )
-                    )
-                }
-            }
-        case let .overdue(since):
-            CareSummaryGroup {
                 awakeCompact(duration: awakeDuration, caption: awakeStart)
-                feedingReminder(duration: elapsedText(since), style: .compact)
+            case .distant:
+                awakeInset(duration: awakeDuration, caption: awakeStart)
             }
-        }
-    }
-
-    @ViewBuilder
-    private var feedingOnlyContent: some View {
-        switch state.feeding {
-        case .empty:
-            EmptySummary(includesBreastfeeding: state.includesBreastfeeding)
-        case let .active(events):
-            ForEach(events) { feedingTimer($0) }
-        case let .last(date):
-            LastFeedingSummary(ago: "\(elapsedText(date)) назад")
-        case let .upcoming(schedule):
-            nextFeedingCard(schedule, inset: AppDesign.Spacing.contentInset)
-        case let .overdue(since):
-            feedingReminder(duration: elapsedText(since), style: .full)
+        case .overdue:
+            awakeCompact(duration: awakeDuration, caption: awakeStart)
         }
     }
 
@@ -151,10 +144,19 @@ struct CareSummary<FeedingDialog: View>: View {
             .accessibilityIdentifier("today.feeding.last")
     }
 
+    private func compactFeedingCountdown(_ schedule: FeedingSchedule) -> some View {
+        CompactStatusCard(
+            kind: .feedingCountdown(
+                value: schedule.countdown(at: state.now),
+                caption: "в \(clockText(schedule.dueAt)) · Последнее \(elapsedText(schedule.lastFeeding)) назад"
+            )
+        )
+    }
+
     private func nextFeedingCard(_ schedule: FeedingSchedule, inset: CGFloat) -> some View {
         NextFeedingSummary(
             value: schedule.countdown(at: state.now),
-            due: dueText(schedule.dueAt),
+            due: clockText(schedule.dueAt),
             footnote: "Последнее кормление \(elapsedText(schedule.lastFeeding)) назад"
         )
         .diaryCard(color: AppDesign.Palette.feeding, inset: inset)
@@ -223,11 +225,7 @@ struct CareSummary<FeedingDialog: View>: View {
         durationText(state.now.timeIntervalSince(date))
     }
 
-    private func dueText(_ date: Date) -> String {
-        date.formatted(date: .omitted, time: .shortened)
-    }
-
-    private func timeText(_ date: Date) -> String {
+    private func clockText(_ date: Date) -> String {
         date.formatted(date: .omitted, time: .shortened)
     }
 }

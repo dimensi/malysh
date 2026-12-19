@@ -40,7 +40,7 @@ enum FeedingState: Equatable {
     case active([CareEvent])
     case last(at: Date)
     case upcoming(FeedingSchedule)
-    case overdue(since: Date)
+    case overdue(FeedingSchedule)
 }
 
 struct CareSummaryState: Equatable {
@@ -101,7 +101,7 @@ struct CareSummaryState: Equatable {
         if !breastEvents.isEmpty {
             feeding = .active(breastEvents)
         } else if let schedule {
-            feeding = schedule.dueAt <= now ? .overdue(since: schedule.anchor) : .upcoming(schedule)
+            feeding = schedule.dueAt <= now ? .overdue(schedule) : .upcoming(schedule)
         } else if let lastFeeding {
             feeding = .last(at: lastFeeding)
         } else {
@@ -114,10 +114,5 @@ struct CareSummaryState: Equatable {
         self.includesBreastfeeding = includesBreastfeeding
         self.sleep = sleep
         self.feeding = feeding
-    }
-
-    var feedingProximity: FeedingProximity? {
-        guard case let .upcoming(schedule) = feeding else { return nil }
-        return schedule.proximity(at: now)
     }
 }

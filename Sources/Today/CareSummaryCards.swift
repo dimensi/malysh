@@ -54,13 +54,19 @@ struct CardValue: View {
 }
 
 struct CareSummaryGroup<Content: View>: View {
+    /// Меняет только общий фон и отступы, не структуру дерева карточек:
+    /// так соседняя сводка не пересоздаёт активный таймер.
+    var grouped = true
     @ViewBuilder let content: () -> Content
 
     var body: some View {
-        VStack(spacing: AppDesign.Spacing.group) {
+        VStack(spacing: grouped ? AppDesign.Spacing.group : AppDesign.Spacing.section) {
             content()
         }
-        .diaryCard(color: AppDesign.Palette.cardBackground, inset: AppDesign.Spacing.group)
+        .diaryCard(
+            color: grouped ? AppDesign.Palette.cardBackground : .clear,
+            inset: grouped ? AppDesign.Spacing.group : 0
+        )
     }
 }
 

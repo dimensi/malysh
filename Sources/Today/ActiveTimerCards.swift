@@ -199,8 +199,12 @@ struct FeedingTimerCard: View {
                     }
                 }
                 .padding(.top, AppDesign.Spacing.group)
-                ActiveTimerStartLine(start: event.start, now: now)
-                    .padding(.top, AppDesign.Spacing.related)
+                ActiveTimerStartLine(
+                    start: event.start,
+                    now: now,
+                    isHiddenFromAccessibility: editStart != nil && !isPending
+                )
+                .padding(.top, AppDesign.Spacing.related)
                 FeedingTimerActions(
                     isPending: isPending,
                     finish: finish,
@@ -262,8 +266,12 @@ struct SleepTimerCard: View {
                 .monospacedDigit()
                 .padding(.top, AppDesign.Spacing.group)
                 .accessibilityLabel("Прошло \(durationText(event.elapsed(now: now)))")
-                ActiveTimerStartLine(start: event.start, now: now)
-                    .padding(.top, AppDesign.Spacing.related)
+                ActiveTimerStartLine(
+                    start: event.start,
+                    now: now,
+                    isHiddenFromAccessibility: editStart != nil && !isPending
+                )
+                .padding(.top, AppDesign.Spacing.related)
                 PrimaryCardButton(
                     "Завершить сон",
                     symbol: "sun.max.fill",

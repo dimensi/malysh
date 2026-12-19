@@ -4,7 +4,7 @@
 Правила внедрены в экран «Сегодня»: боевые компоненты — [Today/](../Sources/Today/): `CareSummaryState` определяет состояние, `CareSummary` выбирает композицию; кнопки — [CardButtons.swift](../Sources/CardButtons.swift), точка подключения — [ContentView.swift](../Sources/ContentView.swift) и [HealthTodayCard.swift](../Sources/Health/HealthTodayCard.swift).
 
 Демо: [CareSummaryPreview.swift](../Sources/Today/CareSummaryPreview.swift) — файл только для `DEBUG`.
-Он не содержит собственной вёрстки: сценарии задают `CareSummaryState` и передают его в боевой `CareSummary`.
+Сценарии сводки не дублируют её вёрстку: задают `CareSummaryState` и передают его в боевой `CareSummary`.
 Содержит `#Preview`: «0 · Вся галерея #131», «1 · Активный таймер», «2 · Короткая сводка»,
 «3 · Время кормления», «4 · Подтверждения», «5 · Активный таймер + сводка»,
 «6 · Плановый осмотр», «Кнопки · песочница», «Матрица · S0–S2 · F0–F6»,
@@ -84,14 +84,16 @@ xcrun devicectl device process launch --device <UDID> --terminate-existing \
 Порядок частей не меняется:
 
 1. Строка заголовка: иконка + название; необязательный короткий подзаголовок
-   (`правая грудь`, `следующее`); справа у активного таймера — карандаш:
-   квадрат 44 × 44, скругление 14, фон `accent.opacity(0.14)`, иконка `.title3`.
+   (`правая грудь`, `следующее`); справа у редактируемого активного таймера —
+   карандаш: квадрат 44 × 44, скругление 14, фон `accent.opacity(0.14)`, иконка
+   `.title3`. У pending-таймера карандаша нет: его время начала показывает
+   строка, доступная VoiceOver.
 2. Одно крупное значение. Второго «героя» в карточке нет.
 3. Метаданные: начало, время, последнее кормление — вторичным цветом.
 4. Действия. Действия всегда внизу карточки; разделитель не нужен.
 
 У активного кормления таймер и `Левая`/`Правая` стоят в одной строке, а
-`Начало в …` и `Сменить грудь` — в следующей. Это убирает лишнюю высоту
+`Начало в …` — строкой ниже и действия — под ней. Это убирает лишнюю высоту
 карточки; при accessibility-размере блок снова разворачивается вертикально.
 
 Так «Кормление через 2 ч 30 мин» превращается в
@@ -147,11 +149,18 @@ xcrun devicectl device process launch --device <UDID> --terminate-existing \
 ## Проверено
 
 - Светлая и тёмная тема; `Dynamic Type` на `accessibility-large`.
-- `xcodebuild` для iOS Simulator — успешно; SwiftFormat и SwiftLint strict — 0.
-- `MalyshTests`: 281 выполнено, 7 пропущено, 0 ошибок (включая 4 новых теста
-  `CareSummaryStateTests` на границы 30/90, excluded-кормления и ГВ).
-- UI-тесты: 5 из 5 — таймеры сна/груди, подгузник, отмена бутылочки,
-  исключение кормления из напоминаний, напоминание о кормлении.
+- `xcodebuild` для iOS Simulator: полный локальный regression — 311 методов,
+  304 прошли, 7 пропущено (5 StoreKit, opt-in PhotoKit и Go-стаб Health Sync),
+  0 ошибок; все 30 UI-методов прошли.
+- `MalyshTests`: 281 метод, включая 4 новых теста `CareSummaryStateTests` на
+  границы 30/90, excluded-кормления (в том числе overdue) и ГВ.
+- `Scripts/ci-checks.sh all` — успешно; SwiftFormat и SwiftLint strict — 0,
+  68 Python tooling-проверок, CloudKit model check, Ruby- и Fastlane-проверки.
+- С включёнными анимациями активная карточка сна не появляется повторно, когда
+  соседнее кормление появляется или исчезает; активное кормление так же
+  сохраняется, когда появляется или исчезает соседний сон.
+- У pending-таймера нет карандаша, но его строка «Начало в …» доступна
+  VoiceOver (проверено через accessibility-дерево XCUITest).
 - Двухколоночная сводка включается для 30–90 минут после пробуждения при
   Dynamic Type ≤ `large`; при нехватке ширины или более крупном тексте
   `ViewThatFits` переводит её в столбец.
@@ -163,12 +172,16 @@ xcrun devicectl device process launch --device <UDID> --terminate-existing \
 `careSummary` получает `CareSummaryState` и передаёт его в `CareSummary`; отдельного `TimerCard` больше нет.
 Снекбар использует `ConfirmationBanner`, ветка «Плановый осмотр» — `CheckupCard`. Сохранены accessibility identifiers, действия,
 `confirmationDialog`, тайминги автоскрытия и поток редактирования начала из #127.
-Данные, валидация и бизнес-логика не менялись.
+Расчёт срока напоминания не менялся: `FeedingSchedule` хранит и последнее фактическое
+кормление, и anchor напоминания. Для `overdue` карточка показывает время от
+фактического последнего кормления, а срок по-прежнему считается от anchor.
 
 `CareSummaryState` ([CareSummaryState.swift](../Sources/Today/CareSummaryState.swift)) —
 единственный расчёт состояния: `SleepState` × `FeedingState`, `FeedingSchedule` с
 раздельными последним фактическим кормлением и anchor напоминания и
-`FeedingProximity` (30/90). `CareSummary` ([CareSummary.swift](../Sources/Today/CareSummary.swift))
+`FeedingProximity` (30/90). `FeedingState.overdue` также хранит `FeedingSchedule`,
+поэтому при более свежем исключённом кормлении не теряет ни его, ни anchor.
+`CareSummary` ([CareSummary.swift](../Sources/Today/CareSummary.swift))
 — единственная композиция карточек. Песочница [CareSummaryPreview.swift](../Sources/Today/CareSummaryPreview.swift)
 передаёт в неё те же `CareSummaryState`, поэтому не дублирует вёрстку.
 
