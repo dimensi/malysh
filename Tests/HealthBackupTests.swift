@@ -61,6 +61,15 @@ final class HealthBackupTests: XCTestCase {
         )
         XCTAssertEqual(preview.additions, [record, fact])
         do {
+            let occupied = try await backup.preview(
+                url: writeFile(export.data), key: export.key, babyID: babyID,
+                existing: [HealthRecord(babyID: babyID, body: .vaccinationCourse(
+                    HealthVaccinationCourse(direction: .rotavirus, enabled: false)
+                ))]
+            )
+            XCTFail("Occupied direction must reject the whole copy: \(occupied.additionCount)")
+        } catch {}
+        do {
             _ = try await backup.makeExport(
                 babyID: babyID, records: [record, HealthRecord(babyID: babyID, body: record.body)]
             )

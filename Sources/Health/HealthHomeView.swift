@@ -19,10 +19,6 @@ struct HealthHomeView: View {
             home(projection)
         }
         .onAppear(perform: sync.refreshIfNeeded)
-        .onChange(of: scenePhase) { _, phase in
-            guard phase == .active, store.error != nil, !store.isReady else { return }
-            store.retry()
-        }
     }
 
     private func home(_ projection: HealthProjection?) -> some View {
