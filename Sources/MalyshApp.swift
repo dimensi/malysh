@@ -163,10 +163,10 @@ struct MalyshApp: App {
                     "--card-design-state-matrix-middle"
                 ) ? .center : ProcessInfo.processInfo.arguments.contains(
                     "--card-design-state-matrix-upper"
-                ) ? .init(x: 0.5, y: 0.30) : nil)
+                ) ? .init(x: 0.5, y: 0.30) : cardDesignAnchor("card-design-state-matrix-anchor"))
                     .preferredColorScheme(testColorScheme)
             } else if ProcessInfo.processInfo.arguments.contains("--card-design-actions") {
-                CardDesignActionSandbox()
+                CardDesignActionSandbox(initialAnchor: cardDesignAnchor("card-design-actions-anchor"))
                     .preferredColorScheme(testColorScheme)
             } else if ProcessInfo.processInfo.arguments.contains("--card-design-gallery") {
                 CardDesignGallery(initialAnchor: ProcessInfo.processInfo.arguments.contains(
@@ -175,7 +175,7 @@ struct MalyshApp: App {
                     "--card-design-gallery-middle"
                 ) ? .center : ProcessInfo.processInfo.arguments.contains(
                     "--card-design-gallery-combo"
-                ) ? .init(x: 0.5, y: 0.35) : nil)
+                ) ? .init(x: 0.5, y: 0.35) : cardDesignAnchor("card-design-gallery-anchor"))
                     .preferredColorScheme(testColorScheme)
             } else {
                 diaryRootContent
@@ -183,6 +183,14 @@ struct MalyshApp: App {
         #else
             diaryRootContent
         #endif
+    }
+
+    private func cardDesignAnchor(_ argumentName: String) -> UnitPoint? {
+        let prefix = "--\(argumentName)="
+        guard let argument = ProcessInfo.processInfo.arguments.first(where: { $0.hasPrefix(prefix) }),
+              let y = Double(argument.dropFirst(prefix.count))
+        else { return nil }
+        return UnitPoint(x: 0.5, y: y)
     }
 
     @ViewBuilder private var diaryRootContent: some View {

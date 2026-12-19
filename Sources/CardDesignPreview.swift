@@ -966,6 +966,11 @@
 
     struct CardDesignActionSandbox: View {
         @State private var lastAction: String?
+        let initialAnchor: UnitPoint?
+
+        init(initialAnchor: UnitPoint? = nil) {
+            self.initialAnchor = initialAnchor
+        }
 
         var body: some View {
             ScrollView {
@@ -1036,6 +1041,7 @@
                 }
                 .padding(AppDesign.Spacing.contentInset)
             }
+            .defaultScrollAnchor(initialAnchor)
             .tint(AppDesign.Palette.accent)
             .background(AppDesign.Palette.groupedBackground)
         }
@@ -1089,6 +1095,15 @@
 
     struct CardDesignTodaySandbox: View {
         @State private var scenario: CardDesignTodayScenario = .balanced
+
+        init() {
+            let prefix = "--card-design-today-scenario="
+            let rawValue = ProcessInfo.processInfo.arguments.first(where: { $0.hasPrefix(prefix) })
+                .map { String($0.dropFirst(prefix.count)) }
+            _scenario = State(
+                initialValue: rawValue.flatMap { CardDesignTodayScenario(rawValue: $0) } ?? .balanced
+            )
+        }
 
         var body: some View {
             NavigationStack {
