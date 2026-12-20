@@ -52,10 +52,15 @@ protocol CareActivityBackend: AnyObject {
     func update(id: String, content: CareActivityAttributes.ContentState) async
     func updatePartnerName(id: String, name: String) async
     func end(id: String) async
+    func end(id: String, reason: PartnerPushAckReason) async
     func finish(id: String, content: CareActivityAttributes.ContentState, dismissalDate: Date) async
 }
 
 extension CareActivityBackend {
+    func end(id: String, reason _: PartnerPushAckReason) async {
+        await end(id: id)
+    }
+
     func hasSeenRemoteEvent(_: UUID) -> Bool {
         false
     }
@@ -209,8 +214,8 @@ final class CareActivityCoordinator: CareActivityCoordinating {
             let instanceIDs = Set(instances.map(\.id))
             remoteDismissals.formIntersection(instanceIDs)
             pendingFinalContent = pendingFinalContent.filter { instanceIDs.contains($0.key) }
-            if let obsolete = obsoleteInstance(in: instances) {
-                await backend.end(id: obsolete.id)
+            if let (obsolete, reason) = obsoleteInstance(in: instances) {
+                await backend.end(id: obsolete.id, reason: reason)
                 continue
             }
             if let finished = instances.first(where: { shouldFinish($0, attempted: attemptedFinishes) }),
@@ -223,7 +228,7 @@ final class CareActivityCoordinator: CareActivityCoordinating {
                     pendingFinalContent[finished.id] = content
                     await backend.finish(id: finished.id, content: content, dismissalDate: dismissalDate)
                 } else {
-                    await backend.end(id: finished.id)
+                    await backend.end(id: finished.id, reason: .summaryExpired)
                 }
                 continue
             }
@@ -291,18 +296,34 @@ final class CareActivityCoordinator: CareActivityCoordinating {
             && !backend.hasConfirmedDeletion(eventID)
     }
 
-    private func obsoleteInstance(in instances: [CareActivityInstance]) -> CareActivityInstance? {
+    private func obsoleteInstance(in instances: [CareActivityInstance])
+        -> (instance: CareActivityInstance, reason: PartnerPushAckReason)?
+    {
         // An explicit dismissal can arrive before the first diary projection.
         // It is not evidence that every other card lost access to its diary.
         guard hasProjection else {
-            return instances.first { $0.attributes.partnerPush == true && remoteDismissals.contains($0.id) }
+            guard let dismissed = instances.first(where: {
+                $0.attributes.partnerPush == true && remoteDismissals.contains($0.id)
+            }) else { return nil }
+            return (dismissed, .remoteDismissed)
         }
         var kept = Set<UUID>()
         // Prefer the relay card when both processes started this event. Before
         // the first import, an active remote card can exist without a local row.
         for remote in instances where remote.attributes.partnerPush == true && remote.status != .dismissed {
-            guard keepRemote(remote), kept.insert(remote.attributes.eventID).inserted else { return remote }
+            if let reason = closeReason(for: remote) {
+                return (remote, reason)
+            }
+            guard kept.insert(remote.attributes.eventID).inserted else { return (remote, .duplicate) }
         }
+        return obsoleteLocalInstance(in: instances, kept: &kept)
+    }
+
+    /// Local cards follow the diary projection directly. The relay cards above
+    /// already claimed their events in `kept`, so one card per event survives.
+    private func obsoleteLocalInstance(in instances: [CareActivityInstance], kept: inout Set<UUID>)
+        -> (instance: CareActivityInstance, reason: PartnerPushAckReason)?
+    {
         // Preserve one deliberately finished card, but never confuse a system timeout
         // (whose state has no end date) with the committed end of a care event.
         for instance in instances where instance.attributes.partnerPush != true && instance.status == .ended {
@@ -314,11 +335,11 @@ final class CareActivityCoordinator: CareActivityCoordinating {
                   !backend.dismissedEventIDs.contains(eventID),
                   !backend.hasConfirmedDeletion(eventID),
                   kept.insert(eventID).inserted
-            else { return instance }
+            else { return (instance, .unspecified) }
             if instance.content == target.content {
                 pendingFinalContent.removeValue(forKey: instance.id)
             } else if pendingFinalContent[instance.id] != target.content {
-                return instance
+                return (instance, .unspecified)
             }
         }
         for instance in instances where instance.attributes.partnerPush != true && instance.isRunning {
@@ -330,33 +351,62 @@ final class CareActivityCoordinator: CareActivityCoordinating {
                   pendingFinalContent[instance.id].map({ $0 == target.content }) ?? true,
                   !backend.dismissedEventIDs.contains(eventID),
                   kept.insert(eventID).inserted
-            else { return instance }
+            else { return (instance, .unspecified) }
         }
         return nil
     }
 
-    private func keepRemote(_ instance: CareActivityInstance) -> Bool {
+    /// The reason a relay card must be closed, or `nil` to keep it. A stale card
+    /// is still running: stale-date marks staleness, not removal, so a
+    /// preliminary card without a row or pending overlay survives it until an
+    /// explicit close reason or ActivityKit's own deadline.
+    private func closeReason(for instance: CareActivityInstance) -> PartnerPushAckReason? {
         let eventID = instance.attributes.eventID
-        guard visibleDiaryIDs.contains(instance.attributes.babyID),
-              !remoteDismissals.contains(instance.id), !backend.dismissedEventIDs.contains(eventID),
-              instance.content.removed != true, !backend.hasConfirmedDeletion(eventID) else { return false }
+        guard visibleDiaryIDs.contains(instance.attributes.babyID) else { return .diaryHidden }
+        if remoteDismissals.contains(instance.id) {
+            return .remoteDismissed
+        }
+        if backend.dismissedEventIDs.contains(eventID) {
+            return .dismissedBefore
+        }
+        if instance.content.removed == true {
+            return .removed
+        }
+        if backend.hasConfirmedDeletion(eventID) {
+            return .tombstone
+        }
         if instance.content.end == nil, hasRemoteEnd(eventID), desired[eventID]?.content.end == nil {
-            return false
+            return .remoteEnded
         }
-        guard let target = desired[eventID] else {
-            guard !knownRemoteEvents.contains(eventID), !backend.hasSeenRemoteEvent(eventID) else { return false }
-            if let end = instance.content.end {
-                return end.addingTimeInterval(Self.finishedCardLifetime) > Date()
-            }
-            return instance.status == .active
+        if let target = desired[eventID] {
+            return knownCloseReason(for: instance, target: target)
         }
-        guard target.attributes.babyID == instance.attributes.babyID else { return false }
+        return preliminaryCloseReason(for: instance)
+    }
+
+    /// A relay card with no desired row yet. Its disappearance only proves a
+    /// deletion once the canonical row was confirmed before.
+    private func preliminaryCloseReason(for instance: CareActivityInstance) -> PartnerPushAckReason? {
+        let eventID = instance.attributes.eventID
+        guard !knownRemoteEvents.contains(eventID), !backend.hasSeenRemoteEvent(eventID) else {
+            return .eventMissing
+        }
+        if let end = instance.content.end {
+            return end.addingTimeInterval(Self.finishedCardLifetime) > Date() ? nil : .summaryExpired
+        }
+        // Stale is freshness, not removal: a fresh preliminary card survives it.
+        return instance.isRunning ? nil : .endedWithoutEvent
+    }
+
+    private func knownCloseReason(for instance: CareActivityInstance, target: Desired) -> PartnerPushAckReason? {
+        let eventID = instance.attributes.eventID
+        guard target.attributes.babyID == instance.attributes.babyID else { return .mismatch }
         if target.content.pending != true, knownRemoteEvents.insert(eventID).inserted {
             backend.rememberRemoteEvent(eventID)
         }
-        guard instance.status == .ended else { return true }
-        guard let end = target.content.end ?? instance.content.end else { return false }
-        return finalCardDeadline(eventID: eventID, end: end) > Date()
+        guard instance.status == .ended else { return nil }
+        guard let end = target.content.end ?? instance.content.end else { return .systemEnded }
+        return finalCardDeadline(eventID: eventID, end: end) > Date() ? nil : .summaryExpired
     }
 
     private func hasRemoteEnd(_ eventID: UUID) -> Bool {
@@ -593,10 +643,17 @@ final class SystemCareActivityBackend: CareActivityBackend {
     }
 
     func end(id: String) async {
+        await end(id: id, reason: .unspecified)
+    }
+
+    func end(id: String, reason: PartnerPushAckReason) async {
         // Stop observing before ending: the app's own immediate dismissal is not a user dismissal.
         observations.removeValue(forKey: id)?.cancel()
         endedIDs.insert(id)
         guard let activity = observedActivities.removeValue(forKey: id) else { return }
+        if activity.attributes.partnerPush == true {
+            PartnerActivityCloseCauses.record(reason, for: id)
+        }
         await activity.end(nil, dismissalPolicy: .immediate)
     }
 

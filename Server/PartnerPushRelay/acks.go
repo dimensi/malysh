@@ -19,6 +19,18 @@ type ackInput struct {
 	ObservedAt int64   `json:"observedAt"`
 	DeliveryID *string `json:"deliveryID,omitempty"`
 	ActivityID *string `json:"activityID,omitempty"`
+	Reason     *string `json:"reason,omitempty"`
+}
+
+// Lifecycle ack close causes reported by the app; the set mirrors the client's
+// PartnerPushAckReason allowlist. The codes carry no user data.
+var ackReasons = map[string]bool{
+	"finished": true, "removed": true, "external": true, "summary_expired": true,
+	"diary_hidden": true, "remote_dismissed": true, "dismissed_before": true,
+	"tombstone": true, "remote_ended": true, "event_missing": true,
+	"ended_without_event": true, "mismatch": true, "duplicate": true,
+	"system_ended": true, "cloud_disabled": true, "activities_disabled": true,
+	"kind_disabled": true, "account_mismatch": true, "unspecified": true,
 }
 
 func (req ackRequest) valid(now time.Time) bool {
@@ -30,7 +42,9 @@ func (req ackRequest) valid(now time.Time) bool {
 		if !validUUID(a.EventID) || !validUUID(a.DiaryID) || a.DiaryID != req.Acks[0].DiaryID ||
 			a.ObservedAt < now.Add(-24*time.Hour-skew).UnixMilli() || a.ObservedAt > now.Add(skew).UnixMilli() ||
 			(a.DeliveryID != nil && !validUUID(*a.DeliveryID)) ||
-			(a.ActivityID != nil && !validString(*a.ActivityID, 128)) {
+			(a.ActivityID != nil && !validString(*a.ActivityID, 128)) ||
+			(a.Reason != nil && (!ackReasons[*a.Reason] ||
+				(a.Stage != "activity_ended" && a.Stage != "activity_dismissed"))) {
 			return false
 		}
 		alert := a.Transition == "created" || a.Transition == "ended"
@@ -111,6 +125,9 @@ func (r *relay) ack(ctx context.Context, req ackRequest, auth credentials) error
 		}
 		if a.ActivityID != nil {
 			row.activityHash = deliveryHash(req.Environment, *a.ActivityID)
+		}
+		if a.Reason != nil {
+			row.reason = *a.Reason
 		}
 		row.rowID = digest(row.diaryHash, row.eventHash, row.action, row.transition, row.deliveryID, row.activityHash)
 		if !seen[row.rowID] {

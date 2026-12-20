@@ -59,6 +59,36 @@ final class PartnerPushTests: XCTestCase {
             .contains { $0.hasSuffix(".ack") })
     }
 
+    /// A legacy relay with the route but without the reason field rejects the
+    /// whole batch; the flush retries it once without reasons so receipts survive.
+    func testSendBatchesRetriesReasonBatchWithoutReasonsOnLegacyRejection() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let queue = PartnerPushAckQueue(directory: directory)
+        let scope = try XCTUnwrap(queue.bind(key: "legacy relay"))
+        let ack = try XCTUnwrap(PartnerPushAck(eventID: UUID(), diaryID: UUID(), stage: .activityDismissed,
+                                               transition: .ended, activityID: "system-activity", reason: .external))
+        queue.enqueue(ack, in: scope)
+        let entries = queue.pending(in: scope)
+        XCTAssertEqual(entries.count, 1)
+
+        var attempts: [[PartnerPushAck]] = []
+        await PartnerPushAcknowledgements.sendBatches(entries, queue: queue) { batch in
+            attempts.append(batch)
+            if attempts.count == 1 {
+                throw PartnerPushError.rejected(400)
+            }
+        }
+        XCTAssertEqual(attempts.count, 2)
+        XCTAssertEqual(attempts[0], entries.map(\.1.ack))
+        var expectedRetry = entries.map(\.1.ack)
+        for index in expectedRetry.indices {
+            expectedRetry[index].reason = nil
+        }
+        XCTAssertEqual(attempts[1], expectedRetry)
+        XCTAssertTrue(queue.pending(in: scope).isEmpty)
+    }
+
     func testAckPOSTUsesInstallationAuthorizationAndSafeMetadataOnly() throws {
         let diaryID = UUID()
         let eventID = UUID()
@@ -72,7 +102,8 @@ final class PartnerPushTests: XCTestCase {
         let date = Date()
         let alert = try XCTUnwrap(PartnerPushDelivery.payload(info)?.acknowledgement(.appForeground, at: date))
         let ended = try XCTUnwrap(PartnerPushAck(eventID: eventID, diaryID: diaryID, stage: .activityEnded,
-                                                 transition: .ended, observedAt: date, activityID: "system-activity"))
+                                                 transition: .ended, observedAt: date, activityID: "system-activity",
+                                                 reason: .external))
         let version = try XCTUnwrap(PartnerPushTransport.appVersion)
         for invalid in ["", "1.", "1.2.3.4", "1.2 beta", "１.2", "12345678901"] {
             XCTAssertNil(PartnerPushTransport.safeVersion(invalid))
@@ -101,8 +132,21 @@ final class PartnerPushTests: XCTestCase {
         XCTAssertEqual(rows[0]["diaryID"] as? String, diaryID.uuidString.lowercased())
         XCTAssertEqual(rows[0]["deliveryID"] as? String, deliveryID.uuidString.lowercased())
         XCTAssertNil(rows[0]["activityID"])
+        XCTAssertNil(rows[0]["reason"])
         XCTAssertEqual(rows[1]["stage"] as? String, "activity_ended")
+        XCTAssertEqual(rows[1]["reason"] as? String, "external")
         XCTAssertNil(rows[1]["deliveryID"])
+
+        // Old JSON without the field still decodes, and a reason stays
+        // lifecycle-only: other stages reject it even when they are valid.
+        let decoded = try JSONDecoder().decode(PartnerPushAck.self, from: JSONEncoder().encode(alert))
+        XCTAssertNil(decoded.reason)
+        XCTAssertNil(PartnerPushAck(eventID: eventID, diaryID: diaryID, stage: .activityStale,
+                                    transition: .updated, observedAt: date, activityID: "system-activity",
+                                    reason: .external))
+        XCTAssertNil(PartnerPushAck(eventID: eventID, diaryID: diaryID, stage: .nse,
+                                    transition: .created, observedAt: date, deliveryID: deliveryID,
+                                    reason: .finished))
     }
 
     func testOutboxPersistsOneMutationIdentityWithoutSavingDiaryContent() throws {

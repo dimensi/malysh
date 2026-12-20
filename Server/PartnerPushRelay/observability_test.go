@@ -236,6 +236,56 @@ func TestDeliveryBulkUpsertRetryBudget(t *testing.T) {
 	}
 }
 
+func TestAckLifecycleReason(t *testing.T) {
+	f := newFixture(t, true)
+	log := &recordedDelivery{}
+	f.server.deliveryLog = log
+	// No CloudKit and no stored APNs attempt: only the observation matters here.
+	f.server.ck = nil
+	card := "opaque ActivityKit ID"
+	req := ackRequest{
+		installationRequest: f.guest.installationRequest,
+		AppVersion:          "1.2.3",
+		Acks: []ackInput{{
+			EventID: eventID, DiaryID: guestDiary, Stage: "activity_dismissed", Transition: "ended",
+			ActivityID: &card, ObservedAt: f.now.UnixMilli(),
+		}},
+	}
+	external := "external"
+	req.Acks[0].Reason = &external
+	post(t, f.server, "/v1/acks", req, 2, http.StatusNoContent)
+	if len(log.acks) != 1 {
+		t.Fatalf("stored %d ack rows", len(log.acks))
+	}
+	for _, row := range log.acks {
+		if row.reason != "external" {
+			t.Fatalf("lifecycle ack lost its reason: %+v", row)
+		}
+	}
+
+	base := req.Acks[0]
+	invalid := []func(*ackInput){
+		func(a *ackInput) { unknown := "partner_quit"; a.Reason = &unknown },
+		func(a *ackInput) {
+			stale := "external"
+			a.Stage, a.Transition = "activity_stale", "updated"
+			a.Reason = &stale
+		},
+		func(a *ackInput) {
+			attempt, content := createID, "external"
+			a.Stage, a.DeliveryID, a.Reason = "activity_content", &attempt, &content
+		},
+	}
+	for _, mutate := range invalid {
+		req.Acks[0] = base
+		mutate(&req.Acks[0])
+		post(t, f.server, "/v1/acks", req, 2, http.StatusBadRequest)
+	}
+	if len(log.acks) != 1 {
+		t.Fatalf("rejected ack was stored: %d rows", len(log.acks))
+	}
+}
+
 func TestAckAuthorizationAndRetry(t *testing.T) {
 	f := newFixture(t, true)
 	log := &recordedDelivery{}
