@@ -8,9 +8,11 @@ struct MilestoneDemoApp: App {
         WindowGroup {
             #if DEBUG
                 let arguments = ProcessInfo.processInfo.arguments
-                if let index = arguments.firstIndex(of: "-duoPreview"),
-                   let value = arguments.dropFirst(index + 1).first,
-                   let mode = DuoPreview.Mode(rawValue: value)
+                if arguments.contains("-exportAudio") {
+                    AudioExportScreen()
+                } else if let index = arguments.firstIndex(of: "-duoPreview"),
+                          let value = arguments.dropFirst(index + 1).first,
+                          let mode = DuoPreview.Mode(rawValue: value)
                 {
                     DuoPreview(mode: mode)
                 } else if arguments.contains("-compactPreview") {
@@ -19,8 +21,10 @@ struct MilestoneDemoApp: App {
                         .clipped()
                         .scaleEffect(0.84)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .overlay { AudioCaptureMarker() }
                 } else {
                     DemoScreen()
+                        .overlay { AudioCaptureMarker() }
                 }
             #else
                 DemoScreen()
@@ -92,6 +96,8 @@ struct DemoScreen: View {
     @State private var payload: MilestoneCelebrationPayload
     @State private var isShowing: Bool
     @State private var showSettings = false
+    @State private var showAudioLab = false
+    @State private var audio = AudioLabSettings()
     @State private var hideControls = false
     @State private var assets: CelebrationAssets
     @State private var section = DemoSection.milestones
@@ -107,6 +113,9 @@ struct DemoScreen: View {
         _payload = State(initialValue: launch.fixture.payload(kind: launch.kind))
         _isShowing = State(initialValue: launch.scene != nil)
         _assets = State(initialValue: Self.assetSource(for: launch.fixture))
+        #if DEBUG
+            _showAudioLab = State(initialValue: ProcessInfo.processInfo.arguments.contains("-audioLab"))
+        #endif
 
         let player = CelebrationPlayer(scene: launch.scene ?? .greeting)
         player.autoAdvance = launch.autoAdvance
@@ -125,7 +134,7 @@ struct DemoScreen: View {
         ZStack {
             Color(red: 0.22, green: 0.17, blue: 0.34).ignoresSafeArea()
 
-            if isShowing {
+            if isShowing, audio.isReady {
                 MilestoneCelebrationView(
                     payload: payload,
                     player: player,
@@ -149,25 +158,73 @@ struct DemoScreen: View {
                 .safeAreaInset(edge: .top, spacing: 0) {
                     if launch.scene == nil, !hideControls, let selected {
                         playbackControls(selected)
+                    } else if showsDirectAudioControl, !showAudioLab {
+                        HStack {
+                            Spacer()
+                            audioLabControl
+                        }
+                        .padding(.horizontal, 12)
+                        .background(.bar)
                     }
                 }
             } else if launch.scene == nil {
                 DemoLauncher(section: $section, kind: $kind, selected: selected) { item in
                     showSettings = false
+                    showAudioLab = false
                     play(item)
                 } onSettings: {
+                    showAudioLab = false
                     showSettings.toggle()
+                } onAudioLab: {
+                    showSettings = false
+                    showAudioLab.toggle()
                 }
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            if showSettings {
+            if showAudioLab {
+                AudioLab(
+                    settings: audio,
+                    player: player,
+                    payload: isShowing ? payload : fixture.payload(kind: kind),
+                    isShowing: isShowing,
+                    onPlay: {
+                        if isShowing {
+                            repeatPlayback()
+                        } else {
+                            play(selected ?? .milestone(kind))
+                        }
+                    },
+                    onApply: { audio.apply(to: player) },
+                    onDismiss: { showAudioLab = false }
+                )
+                .padding(.horizontal, 12)
+            } else if showSettings {
                 settings
             }
+        }
+        .task { await audio.load(for: player) }
+        .overlay {
+            #if DEBUG
+                if AudioCapture.isEnabled {
+                    AudioLabCaptureObserver(player: player)
+                } else if let mode = AudioLabProbe.mode {
+                    AudioLabProbe(player: player, mode: mode)
+                }
+            #endif
         }
         .onChange(of: systemReduceMotion, initial: true) { _, reduced in
             player.reduceMotion = reduced || launch.reduceMotion
         }
+    }
+
+    private var showsDirectAudioControl: Bool {
+        #if DEBUG
+            if AudioCapture.isEnabled || AudioLabProbe.mode != nil {
+                return false
+            }
+        #endif
+        return launch.scene != nil && launch.autoAdvance
     }
 
     private func playbackControls(_ item: DemoItem) -> some View {
@@ -199,9 +256,27 @@ struct DemoScreen: View {
             control("Повторить", icon: "arrow.counterclockwise", id: "repeat", action: repeatPlayback)
             control("Дальше", icon: "chevron.right", id: "next") { step(1) }
             Spacer(minLength: 0)
-            control("Настройки демо", icon: "slider.horizontal.3", id: "settings") { showSettings.toggle() }
+            control("Настройки демо", icon: "slider.horizontal.3", id: "settings") {
+                showAudioLab = false
+                showSettings.toggle()
+            }
+            if !showSettings, !showAudioLab {
+                audioLabControl
+            }
             control("Скрыть управление", icon: "eye.slash", id: "hide", action: hidePlaybackControls)
         }
+    }
+
+    private var audioLabControl: some View {
+        Button {
+            showAudioLab = true
+        } label: {
+            Label("Лаборатория звука", systemImage: "waveform")
+                .labelStyle(.iconOnly)
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .accessibilityIdentifier("demo.audioLab")
     }
 
     private func control(_ title: String, icon: String, id: String, action: @escaping () -> Void) -> some View {
@@ -236,6 +311,7 @@ struct DemoScreen: View {
             },
             onRepeat: { start(player.scene, effect: player.effect) },
             onHide: onHide,
+            onAudioLab: isShowing ? { showAudioLab = true } : nil,
             onDismiss: { showSettings = false }
         )
         .padding(.horizontal, 12)
@@ -281,6 +357,7 @@ struct DemoScreen: View {
     }
 
     private func start(_ scene: CelebrationScene, effect: CelebrationEffect?) {
+        player.audioLoop = nil
         player.effect = effect
         player.start(scene)
         if let time = effect?.demoStartTime {
@@ -298,19 +375,22 @@ struct DemoScreen: View {
         if let selected {
             play(selected)
         } else {
-            start(payload.kind == "month12" ? .birthday : .greeting, effect: nil)
+            start(launch.scene ?? player.scene, effect: launch.effect ?? player.effect)
         }
     }
 
     private func close() {
         player.pause()
+        player.audioLoop = nil
         showSettings = false
+        showAudioLab = false
         hideControls = false
         isShowing = false
     }
 
     private func hidePlaybackControls() {
         showSettings = false
+        showAudioLab = false
         hideControls = true
     }
 

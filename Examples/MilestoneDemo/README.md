@@ -3,7 +3,7 @@
 Open `MilestoneDemo.xcodeproj` and select the shared **MilestoneDemo** scheme
 (Swift 6, iOS 27). Regenerate with `xcodegen generate` from this directory.
 The app ID is `dev.dimensi.malysh.milestonedemo`. The app copies the blue
-`Milestones/` folder reference into its bundle without flattening it and links
+`Milestones/` and `MilestoneAudio/` folder references into its bundle without flattening them and links
 `../../Packages/MilestoneCelebration` directly.
 
 - **Вехи**: tap **1 месяц** for the full greeting → experience → summary run.
@@ -53,6 +53,44 @@ They are clipped and scaled to fit the simulator in both axes, without rotation.
 An 84 pt trailing safe-area inset with a small `04:40` clock marks the reserved
 edge. For a still frame, use `-duoPreview wide -demo experience -time 6.3`.
 Use `-duoPreview resize -demo month` without `-time` to check continuous playback.
+
+## Audio exports
+
+The demo's audio export screen renders files offline, without playing the
+animation or recording the microphone. Tap a file to share it or save it to
+Files. Cue sheets are JSON arrays on the nominal playback clock:
+`month01-cues.json`, `week01-cues.json`, `month06-cues.json`,
+`month12-cues.json` (the regular milestone), and `year-cues.json`
+(the birthday). `month.wav` and `year.wav` are PCM16 mixes.
+
+With a **Debug** demo already installed on a booted simulator:
+
+```sh
+bash Examples/MilestoneDemo/audio-export.sh "$UDID" /absolute/path/to/new-audio-export --export-only
+bash Examples/MilestoneDemo/audio-export.sh "$UDID" /absolute/path/to/new-recording both
+```
+
+Use a new directory outside the worktree, with an existing parent directory.
+The script launches `-exportAudio`, waits for `Documents/AudioExport/success.txt`
+or reports `failure.txt`, then copies the seven files from the simulator data
+container. No rebuild or reinstall is needed. Omitting the last argument is
+equivalent to `--export-only`. Passing `month`, `year`, or `both`
+also records the corresponding `month-audio.mp4` or `year-audio.mp4` (requires
+`ffmpeg`, `ffprobe`, and `python3`); use the simulator in portrait, with Reduce
+Motion off, and leave the app in the foreground without interacting with it.
+
+The recording launch uses `-demo month` or `-demo year` with `-audioCapture`.
+The first moving player tick changes a Debug-only corner marker and writes
+`Documents/AudioAnchor.txt` (Unix wall-clock playback origin on line one,
+player elapsed seconds on line two). The mux aligns the first marked frame
+to that elapsed time and clones it back to playback time zero. It uses the
+recorded presentation timestamps to sample the video at 60 fps without
+interpolation or speed changes, crops the top 24 pixels to remove the marker,
+and holds the last frame if needed to reach the WAV duration. The entire
+offline mix, including its onset, is encoded as 192 kb/s AAC in the MP4; the
+original PCM16 WAV is unchanged. Alignment is limited by frame quantization
+and SwiftUI update latency; pauses, backgrounding, or subsequent playback
+changes are not corrected.
 
 ## Synthetic data
 

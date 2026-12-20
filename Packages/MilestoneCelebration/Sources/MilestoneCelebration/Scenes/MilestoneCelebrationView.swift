@@ -68,16 +68,29 @@ public struct MilestoneCelebrationView: View {
                 .frame(width: size.width, height: size.height)
                 .accessibilityElement(children: .contain)
 
-                closeButton
-                    .padding(.trailing, 16)
-                    .padding(.top, 6)
+                HStack(spacing: 8) {
+                    if player.showsSoundControl {
+                        soundButton
+                    }
+                    closeButton
+                }
+                .padding(.trailing, 16)
+                .padding(.top, 6)
             }
         }
         .foregroundStyle(.white)
         .environment(\.colorScheme, .dark)
         .accessibilityElement(children: .contain)
         .accessibilityAddTraits(.isModal)
-        .accessibilityAction(.escape) { onClose() }
+        .accessibilityAction(.escape) { close() }
+        .task(id: audioPreparation) { [player, audioPreparation] in
+            guard audioPreparation.foreground, !Task.isCancelled else { return }
+            player.setAudioForeground(true)
+            if audioPreparation.request != nil, !running {
+                player.setActive(false)
+            }
+            await player.prepareAudio(audioPreparation.request, foreground: audioPreparation.foreground)
+        }
         .task(id: artRequest) {
             let request = artRequest
             let assets = assets
@@ -94,6 +107,7 @@ public struct MilestoneCelebrationView: View {
             if player.systemReduceMotion != systemReduceMotion {
                 player.systemReduceMotion = systemReduceMotion
             }
+            player.setAudioForeground(scenePhase == .active)
             clock.configure(player: player, running: running, days: payload.totalDays)
             updateParticleCount(frame)
         }
@@ -119,7 +133,7 @@ public struct MilestoneCelebrationView: View {
     private var clockConfiguration: ClockConfiguration {
         ClockConfiguration(
             owner: ObjectIdentifier(player), running: running, days: payload.totalDays,
-            systemReduceMotion: systemReduceMotion
+            systemReduceMotion: systemReduceMotion, foreground: scenePhase == .active
         )
     }
 
@@ -135,8 +149,17 @@ public struct MilestoneCelebrationView: View {
         )
     }
 
+    private var audioPreparation: AudioPreparation {
+        AudioPreparation(
+            owner: ObjectIdentifier(player),
+            request: player.audioRequest(for: payload, reduced: reduced),
+            foreground: scenePhase == .active
+        )
+    }
+
     private var running: Bool {
         scenePhase == .active && prepared == artRequest && player.isPlaying
+            && !player.waitsForAudio(audioPreparation.request)
     }
 
     private var frame: Frame {
@@ -202,16 +225,40 @@ public struct MilestoneCelebrationView: View {
     }
 
     private var closeButton: some View {
-        Button(action: onClose) {
-            Label("Закрыть", systemImage: "xmark")
-                .labelStyle(.iconOnly)
-                .font(.body.weight(.semibold))
-                .frame(width: 44, height: 44)
-                .background(theme.sky.opacity(reduceTransparency ? 1 : 0.70), in: Circle())
-                .overlay { Circle().strokeBorder(.white.opacity(0.35)) }
+        Button(action: close) {
+            controlLabel("Закрыть", symbol: "xmark")
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("celebration.close")
+    }
+
+    private var soundButton: some View {
+        Button {
+            player.soundEnabled.toggle()
+        } label: {
+            if player.soundEnabled {
+                controlLabel("Выключить звук", symbol: "speaker.wave.2")
+            } else {
+                controlLabel("Включить звук", symbol: "speaker.slash")
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("celebration.sound")
+    }
+
+    private func controlLabel(_ title: LocalizedStringKey, symbol: String) -> some View {
+        Label(title, systemImage: symbol)
+            .labelStyle(.iconOnly)
+            .font(.body.weight(.semibold))
+            .frame(width: 44, height: 44)
+            .background(theme.sky.opacity(reduceTransparency ? 1 : 0.70), in: Circle())
+            .overlay { Circle().strokeBorder(.white.opacity(0.35)) }
+            .contentShape(Rectangle())
+    }
+
+    private func close() {
+        clock.stop()
+        onClose()
     }
 
     private func greeting(time: Double, size: CGSize, wide: Bool, showParticles: Bool = true) -> some View {
@@ -263,7 +310,7 @@ public struct MilestoneCelebrationView: View {
                 pill("Посмотреть итоги", id: "celebration.viewResults") {
                     player.start(.experience)
                 }
-                secondary("Позже", action: onClose)
+                secondary("Позже", action: close)
             }
             .frame(maxWidth: 432)
             .opacity(controls)
@@ -397,10 +444,11 @@ public struct MilestoneCelebrationView: View {
         let margin = (size.width - headerWidth) / 2
         let award = wide && frame.scene == .summary
         let headerOpacity = wide ? 1 - Motion.smooth(7.75, 8, time) : 1
+        let controlsWidth: CGFloat = player.showsSoundControl ? 52 : 0
         let header = resultsHeader()
             .fixedSize(horizontal: false, vertical: true)
             .padding(.leading, max(18, insets.leading + 18 - margin))
-            .padding(.trailing, max(18, insets.trailing + 62 - margin))
+            .padding(.trailing, max(18, insets.trailing + 62 + controlsWidth - margin))
             .frame(width: headerWidth)
         return VStack(spacing: 0) {
             header
@@ -441,7 +489,7 @@ public struct MilestoneCelebrationView: View {
                     let bounds = geometry[anchor]
                     let safeTop: CGFloat = 54
                     let statusBottom: CGFloat = 155
-                    let safeTrailing = geometry.size.width - max(84, insets.trailing) - 8
+                    let safeTrailing = geometry.size.width - max(84, insets.trailing) - controlsWidth - 8
                     let safeWidth = max(0, min(bounds.width, 2 * (safeTrailing - bounds.midX)))
                     let reveal = Motion.smooth(0, 0.25, frame.time)
                     ViewThatFits(in: .vertical) {
@@ -501,8 +549,7 @@ public struct MilestoneCelebrationView: View {
 
     private var skipResults: some View {
         secondary("Пропустить") {
-            player.start(.summary)
-            player.seek(0.5)
+            player.start(.summary, at: 0.5)
         }
     }
 
@@ -847,11 +894,18 @@ public struct MilestoneCelebrationView: View {
         let birthday: Bool
     }
 
+    private struct AudioPreparation: Equatable {
+        let owner: ObjectIdentifier
+        let request: CelebrationPlayer.AudioRequest?
+        let foreground: Bool
+    }
+
     private struct ClockConfiguration: Equatable {
         let owner: ObjectIdentifier
         let running: Bool
         let days: Int
         let systemReduceMotion: Bool
+        let foreground: Bool
     }
 
     private struct Frame: Equatable {
@@ -931,6 +985,7 @@ private final class CelebrationDisplayLink: NSObject {
     func stop() {
         invalidate()
         player?.setActive(false)
+        player?.releaseAudio()
         player?.activeParticles = 0
         player = nil
     }

@@ -7,9 +7,15 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		0494925721578A65D315FBA9 /* AudioLabProbe.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4730A761CA54E5C557720663 /* AudioLabProbe.swift */; };
+		085EA3285596B584BE79BF55 /* AudioExports.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1AC448D0227620E4ABE61FF2 /* AudioExports.swift */; };
 		3D8848A1D56ED14DE7D45455 /* DemoFixture.swift in Sources */ = {isa = PBXBuildFile; fileRef = 686225D4DFADAF11CE830BAB /* DemoFixture.swift */; };
+		3F4E8A88F7DCBEB47D535294 /* AudioLabTimeline.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1AF58DEEBE3B4EE47F94E5A0 /* AudioLabTimeline.swift */; };
+		536DD27CACDA1EF7656EFE5D /* AudioLabSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = E3662D809D329AAE5124F554 /* AudioLabSettings.swift */; };
+		6D016E8C636EB5D7577339B3 /* AudioLab.swift in Sources */ = {isa = PBXBuildFile; fileRef = 63315341041C07BD526BB624 /* AudioLab.swift */; };
 		74FDEF4BF10399D7C410C1AE /* MilestoneCelebration in Frameworks */ = {isa = PBXBuildFile; productRef = F9398B34DE244574E9039F97 /* MilestoneCelebration */; };
 		7D9DC1D45AFB40CD4558548E /* DemoLauncher.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8C598417C5ECBFFE134BEA1F /* DemoLauncher.swift */; };
+		A5C8BE673D5030094845F101 /* MilestoneAudio in Resources */ = {isa = PBXBuildFile; fileRef = B3A5379061D9BCEFB209205D /* MilestoneAudio */; };
 		B123B06C102C8BABA32DE6F2 /* MilestoneDemoUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E36E829C2BEF6C0E6A31A3C /* MilestoneDemoUITests.swift */; };
 		CC41544528D411CB7371DFF3 /* DemoControls.swift in Sources */ = {isa = PBXBuildFile; fileRef = F61CE19DDC3166738FB0C132 /* DemoControls.swift */; };
 		D7FC0EE301EF94FCB3781C52 /* MilestoneDemoApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = F08703EA38B0C3B99BCB615F /* MilestoneDemoApp.swift */; };
@@ -29,10 +35,16 @@
 /* Begin PBXFileReference section */
 		1453EC24DD0A1CF4E7914D04 /* Milestones */ = {isa = PBXFileReference; lastKnownFileType = folder; path = Milestones; sourceTree = SOURCE_ROOT; };
 		1A780052AEDE561D098737C6 /* MilestoneDemoUITests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = MilestoneDemoUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		1AC448D0227620E4ABE61FF2 /* AudioExports.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioExports.swift; sourceTree = "<group>"; };
+		1AF58DEEBE3B4EE47F94E5A0 /* AudioLabTimeline.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioLabTimeline.swift; sourceTree = "<group>"; };
 		1DDC3707AD900D1505D83042 /* MilestoneCelebration */ = {isa = PBXFileReference; lastKnownFileType = folder; name = MilestoneCelebration; path = ../../Packages/MilestoneCelebration; sourceTree = SOURCE_ROOT; };
+		4730A761CA54E5C557720663 /* AudioLabProbe.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioLabProbe.swift; sourceTree = "<group>"; };
+		63315341041C07BD526BB624 /* AudioLab.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioLab.swift; sourceTree = "<group>"; };
 		686225D4DFADAF11CE830BAB /* DemoFixture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DemoFixture.swift; sourceTree = "<group>"; };
 		7E36E829C2BEF6C0E6A31A3C /* MilestoneDemoUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MilestoneDemoUITests.swift; sourceTree = "<group>"; };
 		8C598417C5ECBFFE134BEA1F /* DemoLauncher.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DemoLauncher.swift; sourceTree = "<group>"; };
+		B3A5379061D9BCEFB209205D /* MilestoneAudio */ = {isa = PBXFileReference; lastKnownFileType = folder; path = MilestoneAudio; sourceTree = SOURCE_ROOT; };
+		E3662D809D329AAE5124F554 /* AudioLabSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioLabSettings.swift; sourceTree = "<group>"; };
 		F08703EA38B0C3B99BCB615F /* MilestoneDemoApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MilestoneDemoApp.swift; sourceTree = "<group>"; };
 		F43527FB10BD696F317015E7 /* MilestoneDemo.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = MilestoneDemo.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		F61CE19DDC3166738FB0C132 /* DemoControls.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DemoControls.swift; sourceTree = "<group>"; };
@@ -70,6 +82,7 @@
 		7FAB51E9147B4E940C69F9D9 = {
 			isa = PBXGroup;
 			children = (
+				B3A5379061D9BCEFB209205D /* MilestoneAudio */,
 				1453EC24DD0A1CF4E7914D04 /* Milestones */,
 				0A433A6C0289906A5AAAF771 /* Packages */,
 				EBF2BA9016B753DC39CFD433 /* Sources */,
@@ -81,6 +94,11 @@
 		EBF2BA9016B753DC39CFD433 /* Sources */ = {
 			isa = PBXGroup;
 			children = (
+				1AC448D0227620E4ABE61FF2 /* AudioExports.swift */,
+				63315341041C07BD526BB624 /* AudioLab.swift */,
+				4730A761CA54E5C557720663 /* AudioLabProbe.swift */,
+				E3662D809D329AAE5124F554 /* AudioLabSettings.swift */,
+				1AF58DEEBE3B4EE47F94E5A0 /* AudioLabTimeline.swift */,
 				F61CE19DDC3166738FB0C132 /* DemoControls.swift */,
 				686225D4DFADAF11CE830BAB /* DemoFixture.swift */,
 				8C598417C5ECBFFE134BEA1F /* DemoLauncher.swift */,
@@ -180,6 +198,7 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				A5C8BE673D5030094845F101 /* MilestoneAudio in Resources */,
 				D9BDBD6B42CB24CE66BA8D00 /* Milestones in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -191,6 +210,11 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				085EA3285596B584BE79BF55 /* AudioExports.swift in Sources */,
+				6D016E8C636EB5D7577339B3 /* AudioLab.swift in Sources */,
+				0494925721578A65D315FBA9 /* AudioLabProbe.swift in Sources */,
+				536DD27CACDA1EF7656EFE5D /* AudioLabSettings.swift in Sources */,
+				3F4E8A88F7DCBEB47D535294 /* AudioLabTimeline.swift in Sources */,
 				CC41544528D411CB7371DFF3 /* DemoControls.swift in Sources */,
 				3D8848A1D56ED14DE7D45455 /* DemoFixture.swift in Sources */,
 				7D9DC1D45AFB40CD4558548E /* DemoLauncher.swift in Sources */,

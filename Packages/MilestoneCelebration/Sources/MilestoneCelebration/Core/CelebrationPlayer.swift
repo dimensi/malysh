@@ -1,6 +1,7 @@
+import Foundation
 import Observation
 
-public enum CelebrationScene: String, CaseIterable {
+public enum CelebrationScene: String, CaseIterable, Codable, Sendable {
     case greeting, experience, summary, birthday
 
     public var duration: Double {
@@ -13,7 +14,7 @@ public enum CelebrationScene: String, CaseIterable {
     }
 }
 
-public enum CelebrationEffect: String, CaseIterable {
+public enum CelebrationEffect: String, CaseIterable, Sendable {
     case fireworks, confetti, number, trumpets, bar, bottle, moon, diaper, explosion, hero, cake
 }
 
@@ -23,9 +24,11 @@ public enum CelebrationEffect: String, CaseIterable {
     public private(set) var isPlaying = true
     public var speed: Double = 1 {
         didSet {
-            if speed != oldValue, let lastUptime {
+            guard speed != oldValue else { return }
+            if let lastUptime {
                 anchor = (lastUptime, time)
             }
+            syncAudio(discontinuity: true)
         }
     }
 
@@ -64,6 +67,7 @@ public enum CelebrationEffect: String, CaseIterable {
                     play()
                 }
             }
+            syncAudio()
         }
     }
 
@@ -77,9 +81,34 @@ public enum CelebrationEffect: String, CaseIterable {
 
     public var fps: Double = 0
     public var activeParticles = 0
-    public var soundEnabled = false
+    public var soundEnabled = false {
+        didSet {
+            guard soundEnabled != oldValue else { return }
+            if let audioConfiguration {
+                UserDefaults.standard.set(soundEnabled, forKey: audioConfiguration.preferenceKey)
+            }
+            if soundEnabled {
+                audioDirector?.allowSoundAfterDisconnect()
+            }
+            syncAudio(discontinuity: true)
+        }
+    }
+
+    public private(set) var activeVoices = 0
+    public var audioLoop: ClosedRange<Double>? {
+        didSet {
+            if audioLoop != oldValue {
+                syncAudio(discontinuity: true)
+            }
+        }
+    }
+
     public var onSoundCue: (@MainActor (String) -> Void)?
 
+    private var audioConfiguration: AudioConfiguration?
+    private var preparedAudio: AudioRequest?
+    @ObservationIgnored private var audioDirector: AudioDirector?
+    @ObservationIgnored private var audioInForeground = true
     @ObservationIgnored private var isActive = true
     @ObservationIgnored private var lastUptime: Double?
     @ObservationIgnored private var anchor = (uptime: 0.0, sceneTime: 0.0)
@@ -89,16 +118,100 @@ public enum CelebrationEffect: String, CaseIterable {
         self.scene = scene
     }
 
+    /// Configure the soundtrack before presenting this player in a celebration view.
+    public func configureAudio(
+        theme: AudioTheme, provider: AudioAssetProvider, userID: String,
+        defaultEnabled: Bool = false, managesSession: Bool = true
+    ) {
+        releaseAudio()
+        let configuration = AudioConfiguration(
+            theme: theme, provider: provider, userID: userID, managesSession: managesSession
+        )
+        audioConfiguration = configuration
+        soundEnabled = UserDefaults.standard.object(forKey: configuration.preferenceKey) as? Bool ?? defaultEnabled
+    }
+
+    var showsSoundControl: Bool {
+        audioConfiguration != nil && effect == nil
+    }
+
+    func audioRequest(for payload: MilestoneCelebrationPayload, reduced: Bool) -> AudioRequest? {
+        guard let audioConfiguration, effect == nil else { return nil }
+
+        return AudioRequest(
+            configuration: audioConfiguration.id, payload: payload, birthday: scene == .birthday,
+            seed: seed, intensity: intensity, reduced: reduced
+        )
+    }
+
+    func waitsForAudio(_ request: AudioRequest?) -> Bool {
+        soundEnabled && request != nil && request != preparedAudio
+    }
+
+    func prepareAudio(_ request: AudioRequest?, foreground: Bool) async {
+        guard !Task.isCancelled else { return }
+        guard let request else {
+            releaseAudio()
+            return
+        }
+        guard let audioConfiguration, request.configuration == audioConfiguration.id,
+              preparedAudio != request else { return }
+
+        releaseAudio()
+        let director = AudioDirector(managesSession: audioConfiguration.managesSession)
+        audioDirector = director
+        await director.prepare(
+            timeline: AudioTimeline(
+                payload: request.payload, birthday: request.birthday, seed: request.seed,
+                intensity: request.intensity, reduced: request.reduced, silence: audioConfiguration.theme.silence
+            ),
+            theme: audioConfiguration.theme, provider: audioConfiguration.provider,
+            warmUp: soundEnabled && isPlaying && speed == 1 && foreground
+        )
+        guard !Task.isCancelled, audioDirector === director else {
+            if audioDirector === director {
+                audioDirector = nil
+            }
+            director.release()
+            return
+        }
+
+        director.onHeadphonesDisconnected = { [weak self] in self?.soundEnabled = false }
+        preparedAudio = request
+        // The display clock starts audio at the visual position once artwork and audio are ready.
+        if !soundEnabled || !isPlaying || speed != 1 || !audioInForeground {
+            syncAudio(discontinuity: true)
+        }
+    }
+
+    func setAudioForeground(_ foreground: Bool) {
+        guard audioInForeground != foreground else { return }
+        audioInForeground = foreground
+        if !foreground, !isActive, !isFinished {
+            syncAudio(discontinuity: true)
+        }
+    }
+
+    func releaseAudio() {
+        audioDirector?.onHeadphonesDisconnected = nil
+        audioDirector?.release()
+        audioDirector = nil
+        preparedAudio = nil
+        activeVoices = 0
+    }
+
     public func play() {
         guard !isPlaying, !isFinished else { return }
         isPlaying = true
         lastUptime = nil
+        syncAudio(discontinuity: true)
     }
 
     public func pause() {
         isPlaying = false
         lastUptime = nil
         hapticPlayer.stop()
+        syncAudio(discontinuity: true)
     }
 
     public func restart() {
@@ -107,8 +220,13 @@ public enum CelebrationEffect: String, CaseIterable {
     }
 
     public func start(_ scene: CelebrationScene) {
+        start(scene, at: 0)
+    }
+
+    func start(_ scene: CelebrationScene, at time: Double) {
         self.scene = scene
-        restart()
+        seek(time)
+        play()
     }
 
     public func seek(_ time: Double) {
@@ -118,6 +236,7 @@ public enum CelebrationEffect: String, CaseIterable {
         }
         lastUptime = nil
         hapticPlayer.stop()
+        syncAudio(discontinuity: true)
     }
 
     public func setActive(_ active: Bool) {
@@ -128,6 +247,7 @@ public enum CelebrationEffect: String, CaseIterable {
         if !active {
             hapticPlayer.stop()
         }
+        syncAudio(discontinuity: active || !isFinished)
     }
 
     public func tick(_ uptime: Double, days: Int) {
@@ -136,22 +256,32 @@ public enum CelebrationEffect: String, CaseIterable {
         lastUptime = uptime
         guard let previousUptime else {
             anchor = (uptime, playbackTime)
+            syncAudio()
             return
         }
         guard uptime > previousUptime else { return }
 
         let elapsed = uptime - previousUptime
         fps = 1 / elapsed
-        guard speed > 0 else { return }
+        guard speed > 0 else {
+            syncAudio()
+            return
+        }
 
         let previousTime = playbackTime
         let nextTime = anchor.sceneTime + (uptime - anchor.uptime) * speed
         let end = duration
+        let loop = playbackLoop
+        let wraps = loop.map { nextTime >= $0.upperBound } ?? false
         let cue = CelebrationCue.crossed(
-            scene: scene, effect: effect, from: previousTime, to: min(nextTime, end), days: days
+            scene: scene, effect: effect, from: previousTime, to: min(nextTime, loop?.upperBound ?? end), days: days
         )
 
-        if effect == nil, nextTime >= end, scene == .experience || (scene == .greeting && autoAdvance) {
+        if let loop, wraps {
+            let overflow = nextTime - loop.upperBound
+            time = loop.lowerBound + overflow.truncatingRemainder(dividingBy: loop.upperBound - loop.lowerBound)
+            anchor = (uptime, time)
+        } else if effect == nil, nextTime >= end, scene == .experience || (scene == .greeting && autoAdvance) {
             let remainder = nextTime - end
             if scene == .greeting, remainder < CelebrationScene.experience.duration {
                 scene = .experience
@@ -172,6 +302,7 @@ public enum CelebrationEffect: String, CaseIterable {
             isPlaying = false
             lastUptime = nil
         }
+        syncAudio(discontinuity: wraps, effectsFrom: wraps ? loop?.lowerBound : nil)
 
         if let cue {
             if haptics, !prefersReducedMotion {
@@ -180,6 +311,66 @@ public enum CelebrationEffect: String, CaseIterable {
             if soundEnabled {
                 onSoundCue?(cue.kind.rawValue)
             }
+        }
+    }
+
+    private var playbackLoop: ClosedRange<Double>? {
+        guard let audioLoop, audioLoop.lowerBound >= 0, audioLoop.upperBound <= duration,
+              audioLoop.lowerBound < audioLoop.upperBound else { return nil }
+
+        return audioLoop
+    }
+
+    private func syncAudio(discontinuity: Bool = false, effectsFrom: Double? = nil) {
+        guard let audioDirector, let preparedAudio else { return }
+
+        let offset: Double = switch scene {
+        case .greeting, .birthday: 0
+        case .experience: CelebrationScene.greeting.duration
+        case .summary: CelebrationScene.greeting.duration + CelebrationScene.experience.duration
+        }
+        var limit = scene == .birthday ? CelebrationScene.birthday.duration
+            : CelebrationScene.greeting.duration + CelebrationScene.experience.duration + CelebrationScene.summary
+            .duration
+        if waitsInGreeting {
+            limit = scene.duration
+        }
+        if let playbackLoop {
+            limit = min(limit, offset + playbackLoop.upperBound)
+        }
+
+        let position = min(offset + playbackTime, limit)
+        let playing = soundEnabled && audioInForeground && isActive && isPlaying && effect == nil && speed == 1
+            && position < limit
+            && preparedAudio.birthday == (scene == .birthday)
+        audioDirector.sync(
+            time: position, playing: playing, speed: speed, until: limit, discontinuity: discontinuity,
+            effectsFrom: effectsFrom.map { offset + $0 }
+        )
+        let voices = playing ? audioDirector.activeVoices : 0
+        if activeVoices != voices {
+            activeVoices = voices
+        }
+    }
+
+    struct AudioRequest: Equatable {
+        let configuration: UUID
+        let payload: MilestoneCelebrationPayload
+        let birthday: Bool
+        let seed: UInt64
+        let intensity: Double
+        let reduced: Bool
+    }
+
+    private struct AudioConfiguration {
+        let id = UUID()
+        let theme: AudioTheme
+        let provider: AudioAssetProvider
+        let userID: String
+        let managesSession: Bool
+
+        var preferenceKey: String {
+            "MilestoneCelebration.soundEnabled.\(userID)"
         }
     }
 

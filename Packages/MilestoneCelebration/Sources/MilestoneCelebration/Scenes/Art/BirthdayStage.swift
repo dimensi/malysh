@@ -1,5 +1,29 @@
 import SwiftUI
 
+enum BirthdayBeat {
+    case intro, week, month(Int), collect, cake, stats, finale
+
+    static let cakeTime = 22.0
+    static let statisticsTime = 28.0
+    static let circleEnd = 21.4
+
+    static func monthTime(_ month: Int) -> Double {
+        5 + Double(month)
+    }
+
+    static func blendDuration(reduced: Bool) -> Double {
+        reduced ? 0.7 : 0.30
+    }
+
+    static func sequence(reduced: Bool) -> [(time: Double, beat: Self)] {
+        let opening: [(Double, Self)] = [(0, .intro), (3, .week)]
+        let memories: [(Double, Self)] = reduced ? [] : (1 ... 12).map { (monthTime($0), .month($0)) }
+
+        return opening + memories
+            + [(reduced ? 6 : 18, .collect), (cakeTime, .cake), (statisticsTime, .stats), (34, .finale)]
+    }
+}
+
 struct BirthdayStage: View {
     let payload: MilestoneCelebrationPayload
     let time: Double
@@ -8,16 +32,6 @@ struct BirthdayStage: View {
     let reduceMotion: Bool
     let assets: CelebrationAssets
     let cakeOnly: Bool
-
-    private var beats: [(Double, Beat)] {
-        if reduceMotion {
-            return [(0, .intro), (3, .week), (6, .collect), (22, .cake), (28, .stats), (34, .finale)]
-        }
-
-        return [(0, .intro), (3, .week)] +
-            (1 ... 12).map { (5 + Double($0), .month($0)) } +
-            [(18, .collect), (22, .cake), (28, .stats), (34, .finale)]
-    }
 
     var body: some View {
         GeometryReader { geometry in
@@ -28,8 +42,8 @@ struct BirthdayStage: View {
                     ParticleLayer(mode: .stars, time: reduceMotion ? 0 : time * 0.42, seed: seed,
                                   intensity: intensity * (reduceMotion ? 0.20 : 0.68), tint: .purple)
                 }
-                if !reduceMotion, time >= 25.3, time < 28 {
-                    ParticleLayer(mode: .fireworks, time: time - 25.3, seed: seed,
+                if !reduceMotion, time >= CelebrationCue.birthdayCandleOutTime, time < BirthdayBeat.statisticsTime {
+                    ParticleLayer(mode: .fireworks, time: time - CelebrationCue.birthdayCandleOutTime, seed: seed,
                                   intensity: intensity, tint: .purple)
                 }
 
@@ -46,15 +60,11 @@ struct BirthdayStage: View {
         .multilineTextAlignment(.center)
     }
 
-    private enum Beat {
-        case intro, week, month(Int), collect, cake, stats, finale
-    }
-
     private func sequence(artSize: CGFloat, height: CGFloat) -> some View {
-        let beats = beats
+        let beats = BirthdayBeat.sequence(reduced: reduceMotion)
         let index = beats.lastIndex { time >= $0.0 } ?? 0
         let elapsed = time - beats[index].0
-        let blend = index == 0 ? 1 : Motion.smooth(0, reduceMotion ? 0.7 : 0.30, elapsed)
+        let blend = index == 0 ? 1 : Motion.smooth(0, BirthdayBeat.blendDuration(reduced: reduceMotion), elapsed)
 
         return ZStack {
             if index > 0, blend < 1 {
@@ -71,7 +81,7 @@ struct BirthdayStage: View {
     }
 
     @ViewBuilder
-    private func panel(_ beat: Beat, artSize: CGFloat, height: CGFloat) -> some View {
+    private func panel(_ beat: BirthdayBeat, artSize: CGFloat, height: CGFloat) -> some View {
         switch beat {
         case .intro:
             content(height: height) {
@@ -90,14 +100,14 @@ struct BirthdayStage: View {
         case let .month(month):
             let kind = monthArtKey(month)
             content(height: height) {
-                HeroArt(kind: kind, assets: assets, peekabooProgress: time - (5 + Double(month)))
+                HeroArt(kind: kind, assets: assets, peekabooProgress: time - BirthdayBeat.monthTime(month))
                     .frame(width: artSize, height: artSize)
                 Text(CelebrationTheme(kind: kind, name: payload.babyName).title)
                     .font(.system(.title, design: .serif).weight(.semibold))
             }
         case .collect:
             content(height: height) {
-                ring(size: artSize, progress: reduceMotion ? 1 : Motion.smooth(18, 21.4, time))
+                ring(size: artSize, progress: reduceMotion ? 1 : Motion.smooth(18, BirthdayBeat.circleEnd, time))
                 Text("Двенадцать маленьких глав")
                     .font(.system(.title, design: .serif).weight(.semibold))
             }

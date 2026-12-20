@@ -9,6 +9,7 @@ struct DemoControls: View {
     let onAutoAdvance: () -> Void
     let onRepeat: () -> Void
     let onHide: (() -> Void)?
+    let onAudioLab: (() -> Void)?
     let onDismiss: () -> Void
 
     private let presets: [Double] = [0.25, 0.5, 1, 2]
@@ -27,6 +28,10 @@ struct DemoControls: View {
             }
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
+                    if let onAudioLab {
+                        Button("Лаборатория звука", systemImage: "waveform", action: onAudioLab)
+                            .accessibilityIdentifier("demo.audioLab")
+                    }
                     HStack {
                         Picker("Веха", selection: $kind) {
                             ForEach(DemoFixture.kinds, id: \.self) { Text($0).tag($0) }

@@ -2,6 +2,7 @@ import Foundation
 
 struct ExperienceFlight {
     static let travel = 1.22
+    static let impactTail = 0.24
     static let trailCount = 8
     let item: ExperienceItem
     let landing: Double
@@ -20,7 +21,7 @@ struct ExperienceFlight {
         if let item = ExperienceItem(effect: effect) {
             let index = Int((time - ExperienceProgress.fillStart) / 1.2)
             let end = ExperienceProgress.fillStart + Double(index) * 1.2 + 0.9
-            guard end <= ExperienceProgress.full, time <= end + 0.24 else { return [] }
+            guard end <= ExperienceProgress.full, time <= end + impactTail else { return [] }
 
             return [Self(item: item, landing: 0.7, age: time - end, weight: 0.8, side: 1, phase: 0.35)]
         }
@@ -38,7 +39,7 @@ struct ExperienceFlight {
             let dayNumber = index + 1
             let end = ExperienceProgress.arrival(after: dayNumber, total: payload.totalDays)
             let launch = end - travel
-            let finish = end + 0.24
+            let finish = end + impactTail
             if time < launch {
                 break
             }

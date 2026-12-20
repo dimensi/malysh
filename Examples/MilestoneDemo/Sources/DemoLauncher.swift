@@ -72,6 +72,7 @@ struct DemoLauncher: View {
     let selected: DemoItem?
     let onPlay: (DemoItem) -> Void
     let onSettings: () -> Void
+    let onAudioLab: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -111,6 +112,8 @@ struct DemoLauncher: View {
 
             Button("Настройки демо", systemImage: "slider.horizontal.3", action: onSettings)
                 .accessibilityIdentifier("demo.controls")
+            Button("Лаборатория звука", systemImage: "waveform", action: onAudioLab)
+                .accessibilityIdentifier("demo.audioLab")
         }
         .padding()
         .background(.background)

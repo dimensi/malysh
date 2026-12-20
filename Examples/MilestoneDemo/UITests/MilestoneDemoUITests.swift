@@ -9,6 +9,12 @@ final class MilestoneDemoUITests: XCTestCase {
 
         let firstMonth = app.buttons["demo.item.month01"]
         XCTAssertTrue(firstMonth.waitForExistence(timeout: 5))
+
+        app.buttons["demo.audioLab"].tap()
+        let closeAudioLab = app.buttons["demo.audio.close"]
+        XCTAssertTrue(closeAudioLab.waitForExistence(timeout: 5))
+        closeAudioLab.tap()
+        XCTAssertTrue(firstMonth.wait(for: \.isHittable, toEqual: true, timeout: 5))
         firstMonth.tap()
 
         let skip = app.buttons["Пропустить"]
@@ -24,6 +30,16 @@ final class MilestoneDemoUITests: XCTestCase {
         secondMonth.tap()
         let title = app.staticTexts["demo.playback.title"]
         XCTAssertEqual(title.label, "2 месяца")
+
+        let sound = app.buttons["celebration.sound"]
+        if sound.label == "Включить звук" {
+            sound.tap()
+        }
+        XCTAssertEqual(sound.label, "Выключить звук")
+        sound.tap()
+        XCTAssertEqual(sound.label, "Включить звук")
+        sound.tap()
+        XCTAssertEqual(sound.label, "Выключить звук")
 
         app.buttons["demo.playback.next"].tap()
         XCTAssertEqual(title.label, "3 месяца")

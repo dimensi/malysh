@@ -46,7 +46,13 @@ struct ParticleLayer: View {
         let reach: Double
         let start: Double
         let lilac: Bool
+
+        var birthdayStart: Double {
+            (start - 1) * 0.55
+        }
     }
+
+    nonisolated static let magicGatherStart = 0.25
 
     private nonisolated static let fan = [
         Burst(x: 0.49, y: 0.26, direction: -.pi / 2, reach: 0.25, start: 1.00, lilac: false),
@@ -55,6 +61,18 @@ struct ParticleLayer: View {
         Burst(x: 0.26, y: 0.47, direction: -.pi * 0.63, reach: 0.19, start: 1.96, lilac: false),
         Burst(x: 0.75, y: 0.46, direction: -.pi * 0.37, reach: 0.22, start: 2.36, lilac: true),
     ]
+
+    nonisolated static func fireworkEmitters(birthday: Bool) -> [(start: Double, duration: Double, x: Double)] {
+        fan.map { (birthday ? $0.birthdayStart : $0.start, raySpread(birthday) + rayLife(birthday), $0.x) }
+    }
+
+    private nonisolated static func raySpread(_ birthday: Bool) -> Double {
+        birthday ? 0.11 : 0.12
+    }
+
+    private nonisolated static func rayLife(_ birthday: Bool) -> Double {
+        birthday ? 1.65 : 2.15
+    }
 
     private nonisolated static func forEachActive(
         mode: ParticleMode, time: Double, seed: UInt64, intensity: Double,
@@ -81,10 +99,11 @@ struct ParticleLayer: View {
         case .greetingBack:
             // 184 behind + 36 in front at most, even if all lifetimes overlap.
             emit(.dust, budget: 24, salt: 1, start: 0, spread: 0.12, life: 0.36)
-            emit(.halo, budget: 32, salt: 2, start: 0.25, spread: 0.20, life: 0.72)
+            emit(.halo, budget: 32, salt: 2, start: magicGatherStart, spread: 0.20, life: 0.72)
             emit(.star, budget: 24, salt: 3, start: 0.62, spread: 0.55, life: 2.83)
             for (index, burst) in fan.enumerated() {
-                emit(.ray(burst), budget: 18, salt: 10 + UInt64(index), start: burst.start, spread: 0.12, life: 2.15)
+                emit(.ray(burst), budget: 18, salt: 10 + UInt64(index),
+                     start: burst.start, spread: raySpread(false), life: rayLife(false))
             }
             emit(.foil(front: false, greeting: true), budget: 14, salt: 4, start: 1.18, spread: 0.82, life: 2.0)
         case .greetingFront:
@@ -95,7 +114,7 @@ struct ParticleLayer: View {
             for (index, burst) in fan.enumerated() {
                 emit(
                     .ray(burst), budget: 24, salt: 20 + UInt64(index),
-                    start: (burst.start - 1) * 0.55, spread: 0.11, life: 1.65
+                    start: burst.birthdayStart, spread: raySpread(true), life: rayLife(true)
                 )
             }
         case .confetti:

@@ -1,6 +1,6 @@
 # Анимации вех: контракт интеграции
 
-Один пакет Swift 6 для iOS 27: `Packages/MilestoneCelebration`. Один модуль `Sources/MilestoneCelebration` с каталогами `Core`, `Effects`, `Experience`, `Scenes`. Ниже сигнатуры, не реализации. Демо `Examples/MilestoneDemo` владеет фикстурами и отладочным UI. Проверка всех модулей — централизованно по [MA](../../Documentation/TestMatrix.md#риски-и-уровни-проверки).
+Один пакет Swift 6 для iOS 27: `Packages/MilestoneCelebration`. Один модуль `Sources/MilestoneCelebration` с каталогами `Core`, `Effects`, `Experience`, `Scenes`, `Audio`. Ниже сигнатуры, не реализации. Демо `Examples/MilestoneDemo` владеет фикстурами, аудиоассетами и отладочным UI. Проверки — строки **MA** и **MA-A** [матрицы](../../Documentation/TestMatrix.md#риски-и-уровни-проверки).
 
 ## Core
 
@@ -31,7 +31,7 @@ public struct CelebrationMetrics: Equatable, Sendable {
     public init(feedings: Int = 0, sleepSeconds: Double = 0, diapers: Int = 0, weightGrams: Double? = nil, heightCM: Double? = nil)
 }
 
-public enum CelebrationScene: String, CaseIterable {
+public enum CelebrationScene: String, CaseIterable, Codable, Sendable {
     case greeting, experience, summary, birthday
     public var duration: Double { get }
 }
@@ -56,8 +56,14 @@ public enum CelebrationEffect: String, CaseIterable {
     public var fps: Double
     public var activeParticles: Int
     public var soundEnabled: Bool
+    public var activeVoices: Int { get }
+    public var audioLoop: ClosedRange<Double>?
     public var onSoundCue: (@MainActor (String) -> Void)?
 
+    public func configureAudio(
+        theme: AudioTheme, provider: AudioAssetProvider, userID: String,
+        defaultEnabled: Bool = false, managesSession: Bool = true
+    )
     public func play()
     public func pause()
     public func restart()
@@ -84,7 +90,18 @@ struct SeededRandom {
 
 `tick(_:days:)` принимает монотонный uptime в секундах (представление передаёт `CADisplayLink.timestamp`) и `payload.totalDays`; первый вызов задаёт точку отсчёта. Не передавайте календарное время и не вызывайте `tick` параллельно со встроенными часами представления.
 
-Cue — внутреннее событие пересечения порога, не публичный тип. За один `tick` выбирается не более одного события; `seek` не вызывает пропущенные cues, но при последующем воспроизведении порог можно пересечь снова. Вибрация подчиняется `haptics` и Reduce Motion. При `soundEnabled = true` (по умолчанию `false`) `onSoundCue` на `MainActor` получает строковый ключ: `number`, `firstSegment`, `accent`, `energyBuild`, `explosion`, `award`, `candleIgnite` или `candleOut`. Пакет сам звук не воспроизводит.
+Внутренний `CelebrationCue` — событие пересечения порога. За один `tick` выбирается не более одного такого события; `seek` не вызывает пропущенные события, но при последующем воспроизведении порог можно пересечь снова. Вибрация подчиняется `haptics` и Reduce Motion. При `soundEnabled = true` `onSoundCue` получает строковый ключ: `number`, `firstSegment`, `accent`, `energyBuild`, `explosion`, `award`, `candleIgnite` или `candleOut`. Это отдельный callback, а не источник тайминга встроенного звука.
+
+## Audio
+
+Штатный путь — `configureAudio` на плеере, затем передача плеера в представление. `soundEnabled` по умолчанию `false`; конфигурация читает выбор для `userID` или использует `defaultEnabled`. `activeVoices` — диагностический счётчик. `audioLoop` зацикливает воспроизведение в локальном времени сцены, если `0 ≤ lowerBound < upperBound ≤ duration`; это не `loop` самих WAV. Тема, файлы, аудиосессия и пример подключения — в [Audio.md](Audio.md).
+
+- `AudioTheme` (`Codable`, `Sendable`): `init()`, `validate() throws`, `assetNames`. Вложенные настройки описывают отдельные типы `AudioMapping`, `AudioTrack`, `AudioSteps`; `AudioChannel` и `AudioEvent` — строковые перечисления.
+- `AudioAssetProvider` (`Sendable`): `init(directory: URL)` или `init(resolve: @escaping @Sendable (String) -> URL?)`; `url(for:)` принимает ключ без расширения.
+- `AudioTimeline(payload:birthday:seed:intensity:reduced:silence:)`: `seed = 1`, `intensity = 1`, `reduced = false`, `silence = 0.17`. Возвращает неизменяемый таймлайн с `cues: [AudioCue]`, `duration` и `birthday`. `AudioCue` — публичное `Codable` событие, отсортированное в таймлайне по абсолютному времени, затем по убыванию приоритета и по ID.
+- `AudioMixer(timeline:theme:provider:) throws`: декодирует файлы синхронно, вызывайте вне `MainActor`. Предоставляет `duration`, `isEmpty`, `missingAssets`, `activeVoices(at:ignoreEffectsBefore:)`, `render(startFrame:count:ignoreEffectsBefore:)` (стерео Float32, 48 кГц) и `exportWAV(to:) throws` (синхронно, также вне `MainActor`). `ignoreEffectsBefore: Double = 0` задаёт нижнюю границу запуска `sfx` и `accents` в секундах таймлайна и одинаково учитывается при подсчёте голосов и рендеринге.
+- `@MainActor AudioDirector(managesSession: Bool = true)` нужен при самостоятельном управлении выводом. `prepare(timeline:theme:provider:warmUp:) async` готовит микс; `warmUp: Bool = false` — опциональная предварительная подготовка вывода. `sync(time:playing:speed:until:discontinuity:effectsFrom:)` синхронизирует вывод; при разрыве (`discontinuity: Bool = false`) граница запуска эффектов задаётся `effectsFrom: Double? = nil`, а при `nil` используется `time`. `allowSoundAfterDisconnect()` снимает блокировку вывода после отключения наушников, но сам не запускает воспроизведение. `stop()` останавливает вывод, `release()` также отменяет подготовку и освобождает ресурсы.
+- `AudioDirector.audition(asset:provider:gain:pitch:) async` заменяет подготовленный микс предпрослушиванием. Как и в `AudioMixer.audition(asset:provider:gain:pitch:) throws -> AudioMixer` и в теме, `pitch` задаётся в полутонах (`−24…24`, `0` без изменения).
 
 ## Effects
 
