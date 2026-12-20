@@ -65,16 +65,9 @@ public struct HealthProjection: Sendable {
             optionalVaccineItems.map { ($0.key, $0) },
             uniquingKeysWith: { first, _ in first }
         )
-        var planKeys: Set<String> = []
-        plan = current.filter {
-            guard case let .plan(item) = $0.body, !item.isReferenceOnly else { return false }
-            if item.vaccineDose != nil || item.key.hasPrefix("optional-vaccine:"),
-               !Self.keepsOptionalDosePlanItem(item, automatic: automaticOptional)
-            {
-                return false
-            }
-            return planKeys.insert(item.key).inserted
-        }
+        let saved = Self.savedPlan(current, automaticOptional: automaticOptional)
+        plan = saved.records
+        let planKeys = saved.keys
 
         let ruSchedule = mode == .off ? nil : schedule
         scheduleSources = ruSchedule?.sources ?? []
@@ -86,12 +79,8 @@ public struct HealthProjection: Sendable {
                                    uniquingKeysWith: { _, second in second })
         self.baselines = baselines
         let calendarAvailable = Self.calendarAvailable(for: baby, today: today)
-        let displayVirtualBase: [HealthPlanItem] = switch mode {
-        case .russian: ruSchedule?.plan(for: baby, today: today, allAges: false) ?? []
-        case .russianAllAges: allVirtual
-        case .off: []
-        }
-        let displayVirtual = displayVirtualBase + optionalVaccineItems
+        let displayVirtual = Self.displayItems(mode: mode, baby: baby, today: today, schedule: schedule,
+                                               extras: optionalVaccineItems)
 
         let resolved = Self.resolvedPlan(plan, baselines: baselines, calendarAvailable: calendarAvailable)
         personalizedKeys = resolved.personalizedKeys
@@ -169,6 +158,34 @@ public struct HealthProjection: Sendable {
         conflicts = conflicting
     }
 
+    private static func savedPlan(
+        _ current: [HealthRecord], automaticOptional: [String: HealthPlanItem]
+    ) -> (records: [HealthRecord], keys: Set<String>) {
+        var keys: Set<String> = []
+        let records = current.filter { record in
+            guard case let .plan(item) = record.body, !item.isReferenceOnly else { return false }
+            if item.vaccineDose != nil || item.key.hasPrefix("optional-vaccine:"),
+               !keepsOptionalDosePlanItem(item, automatic: automaticOptional)
+            {
+                return false
+            }
+            return keys.insert(item.key).inserted
+        }
+        return (records, keys)
+    }
+
+    private static func displayItems(
+        mode: HealthCalendarMode, baby: Baby, today: CivilDay, schedule: HealthSchedule?,
+        extras: [HealthPlanItem]
+    ) -> [HealthPlanItem] {
+        let base: [HealthPlanItem] = switch mode {
+        case .russian: schedule?.plan(for: baby, today: today, allAges: false) ?? []
+        case .russianAllAges: schedule?.plan(for: baby, today: today, allAges: true) ?? []
+        case .off: []
+        }
+        return base + extras
+    }
+
     private static func optionalCourseItems(
         current: [HealthRecord], facts: [HealthFact], baby: Baby, today: CivilDay
     ) -> [HealthPlanItem] {
@@ -222,45 +239,61 @@ public struct HealthProjection: Sendable {
         var resolved = ResolvedPlan()
         for record in plan {
             guard case let .plan(item) = record.body else { continue }
-            if item.healthIsManualPlan {
-                resolved.insert(item, personalized: false)
-                continue
-            }
-            if item.vaccineDose != nil || item.key.hasPrefix("optional-vaccine:") {
-                // Optional-course plan snapshots are validated against the live course before projection.
-                resolved.insert(item, personalized: false)
-                continue
-            }
-            // Calendar-derived records stay hidden until the birth date is confirmed and not in the future.
-            guard calendarAvailable else { continue }
-            guard let baseline = baselines[item.key] else {
-                // Orphaned by a schedule update, or an unknown key: the stored snapshot remains for display.
-                // Explicit personalization is not a legacy copy and can be cleared through reset.
-                resolved.insert(item, personalized: true)
-                if item.personalization == nil {
-                    resolved.legacyCalendarKeys.insert(item.key)
-                }
-                continue
-            }
-            if let personalization = item.personalization {
-                if let overlaid = overlaid(personalization, onto: baseline) {
-                    resolved.insert(overlaid, personalized: true)
-                }
-                // An empty personalization shows the dynamic baseline alone.
-            } else if matchesBaseline(item, baseline) {
-                if let overlaid = overlaid(legacyPersonalization(item, baseline: baseline), onto: baseline) {
-                    resolved.insert(overlaid, personalized: true)
-                }
-                // A legacy copy without personal differences is redundant next to the baseline.
-            } else {
-                // Edited calendar fields may hold manual changes; keep the copy verbatim until
-                // the user explicitly returns it to the calendar.
-                resolved.insert(item, personalized: true)
-                resolved.legacyCalendarKeys.insert(item.key)
-            }
+            resolve(item, baselines: baselines, calendarAvailable: calendarAvailable, into: &resolved)
         }
-
         return resolved
+    }
+
+    private static func resolve(
+        _ item: HealthPlanItem, baselines: [String: HealthPlanItem], calendarAvailable: Bool,
+        into resolved: inout ResolvedPlan
+    ) {
+        if item.healthIsManualPlan {
+            resolved.insert(item, personalized: false)
+            return
+        }
+        if item.vaccineDose != nil || item.key.hasPrefix("optional-vaccine:") {
+            // Optional-course plan snapshots are validated against the live course before projection.
+            resolved.insert(item, personalized: false)
+            return
+        }
+        // Calendar-derived records stay hidden until the birth date is confirmed and not in the future.
+        guard calendarAvailable else { return }
+        guard let baseline = baselines[item.key] else {
+            resolveOrphan(item, into: &resolved)
+            return
+        }
+        resolveCalendarItem(item, baseline: baseline, into: &resolved)
+    }
+
+    private static func resolveOrphan(_ item: HealthPlanItem, into resolved: inout ResolvedPlan) {
+        // Orphaned by a schedule update, or an unknown key: the stored snapshot remains for display.
+        // Explicit personalization is not a legacy copy and can be cleared through reset.
+        resolved.insert(item, personalized: true)
+        if item.personalization == nil {
+            resolved.legacyCalendarKeys.insert(item.key)
+        }
+    }
+
+    private static func resolveCalendarItem(
+        _ item: HealthPlanItem, baseline: HealthPlanItem, into resolved: inout ResolvedPlan
+    ) {
+        if let personalization = item.personalization {
+            if let overlaid = overlaid(personalization, onto: baseline) {
+                resolved.insert(overlaid, personalized: true)
+            }
+            // An empty personalization shows the dynamic baseline alone.
+        } else if matchesBaseline(item, baseline) {
+            if let overlaid = overlaid(legacyPersonalization(item, baseline: baseline), onto: baseline) {
+                resolved.insert(overlaid, personalized: true)
+            }
+            // A legacy copy without personal differences is redundant next to the baseline.
+        } else {
+            // Edited calendar fields may hold manual changes; keep the copy verbatim until
+            // the user explicitly returns it to the calendar.
+            resolved.insert(item, personalized: true)
+            resolved.legacyCalendarKeys.insert(item.key)
+        }
     }
 
     private struct CompletedBookkeeping {

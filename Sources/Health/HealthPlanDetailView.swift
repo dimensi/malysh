@@ -40,9 +40,6 @@ struct HealthPlanDetailView: View {
     @State private var error: String?
     @State private var confirmsReset = false
 
-    /// Full-width plan actions are slightly taller than the minimum touch target.
-    private let actionHeight: CGFloat = 50
-
     init(store: HealthStore, baby: Baby, key: String, path: Set<HealthRoute>) {
         self.store = store
         self.baby = baby
@@ -344,14 +341,18 @@ struct HealthPlanDetailView: View {
             Section {
                 VStack(spacing: AppDesign.Spacing.group) {
                     switch state {
-                case let .completed(record):
-                    primaryLink("Посмотреть запись", route: .fact(record.id))
-                case let .active(record):
-                    primaryLink("Открыть визит", route: .visit(record.id))
-                    secondaryButton(completionTitle(item.kind)) { editor = .fact(item) }
-                case let .outcome(record, visit):
-                    primaryButton("Записать результат") { editor = .outcome(record, visit) }
-                    secondaryLink("Открыть визит", route: .visit(record.id))
+                    case let .completed(record):
+                        primaryLink("Посмотреть запись", symbol: "doc.text", route: .fact(record.id))
+                    case let .active(record):
+                        primaryLink("Открыть визит", symbol: "calendar", route: .visit(record.id))
+                        secondaryButton(completionTitle(item.kind), symbol: completionSymbol(item.kind)) {
+                            editor = .fact(item)
+                        }
+                    case let .outcome(record, visit):
+                        primaryButton("Записать результат", symbol: "square.and.pencil") {
+                            editor = .outcome(record, visit)
+                        }
+                        secondaryLink("Открыть визит", symbol: "calendar", route: .visit(record.id))
                     case .none:
                         itemActions(item, projection: projection, due: due, canSchedule: canSchedule)
                     }
@@ -410,11 +411,11 @@ struct HealthPlanDetailView: View {
         } else {
             switch item.disposition {
             case .exempt:
-                primaryButton("Изменить медотвод") { editor = .exempt(item) }
-                secondaryButton("Вернуть к календарю") { requestReset() }
+                primaryButton("Изменить медотвод", symbol: "cross.case") { editor = .exempt(item) }
+                secondaryButton("Вернуть к календарю", symbol: "arrow.counterclockwise") { requestReset() }
             case .notApplicable:
-                primaryButton("Изменить статус") { editor = .notApplicable(item) }
-                secondaryButton("Вернуть к календарю") { requestReset() }
+                primaryButton("Изменить статус", symbol: "circle.slash") { editor = .notApplicable(item) }
+                secondaryButton("Вернуть к календарю", symbol: "arrow.counterclockwise") { requestReset() }
             case .deferred:
                 deferredActions(item, due: due, canSchedule: canSchedule)
             case .normal:
@@ -426,46 +427,46 @@ struct HealthPlanDetailView: View {
     @ViewBuilder
     private func manualActions(_ item: HealthPlanItem, due: Bool, canSchedule: Bool) -> some View {
         if due {
-            primaryButton(completionTitle(item.kind)) { editor = .fact(item) }
-            secondaryButton("Изменить назначение") { editor = .plan(item, planRecord(item)) }
+            primaryButton(completionTitle(item.kind), symbol: completionSymbol(item.kind)) { editor = .fact(item) }
+            secondaryButton("Изменить назначение", symbol: "pencil") { editor = .plan(item, planRecord(item)) }
         } else if canSchedule {
-            primaryButton("Запланировать визит") { editor = .newVisit(item) }
-            secondaryButton(completionTitle(item.kind)) { editor = .fact(item) }
+            primaryButton("Запланировать визит", symbol: "calendar.badge.plus") { editor = .newVisit(item) }
+            secondaryButton(completionTitle(item.kind), symbol: completionSymbol(item.kind)) { editor = .fact(item) }
         } else {
-            primaryButton(completionTitle(item.kind)) { editor = .fact(item) }
+            primaryButton(completionTitle(item.kind), symbol: completionSymbol(item.kind)) { editor = .fact(item) }
         }
     }
 
     @ViewBuilder
     private func deferredActions(_ item: HealthPlanItem, due: Bool, canSchedule: Bool) -> some View {
         if due {
-            primaryButton(completionTitle(item.kind)) { editor = .fact(item) }
-            secondaryButton("Изменить перенос") { editor = .deferred(item) }
+            primaryButton(completionTitle(item.kind), symbol: completionSymbol(item.kind)) { editor = .fact(item) }
+            secondaryButton("Изменить перенос", symbol: "calendar.badge.clock") { editor = .deferred(item) }
         } else if canSchedule {
-            primaryButton("Запланировать визит") { editor = .newVisit(item) }
-            secondaryButton(completionTitle(item.kind)) { editor = .fact(item) }
+            primaryButton("Запланировать визит", symbol: "calendar.badge.plus") { editor = .newVisit(item) }
+            secondaryButton(completionTitle(item.kind), symbol: completionSymbol(item.kind)) { editor = .fact(item) }
         } else {
-            primaryButton(completionTitle(item.kind)) { editor = .fact(item) }
-            secondaryButton("Изменить перенос") { editor = .deferred(item) }
+            primaryButton(completionTitle(item.kind), symbol: completionSymbol(item.kind)) { editor = .fact(item) }
+            secondaryButton("Изменить перенос", symbol: "calendar.badge.clock") { editor = .deferred(item) }
         }
     }
 
     @ViewBuilder
     private func completionActions(_ item: HealthPlanItem, due: Bool, canSchedule: Bool) -> some View {
         if due {
-            primaryButton(completionTitle(item.kind)) { editor = .fact(item) }
+            primaryButton(completionTitle(item.kind), symbol: completionSymbol(item.kind)) { editor = .fact(item) }
             if canSchedule {
-                secondaryButton("Запланировать визит") { editor = .newVisit(item) }
+                secondaryButton("Запланировать визит", symbol: "calendar.badge.plus") { editor = .newVisit(item) }
             }
         } else if canSchedule {
-            primaryButton("Запланировать визит") { editor = .newVisit(item) }
-            secondaryButton(completionTitle(item.kind)) { editor = .fact(item) }
+            primaryButton("Запланировать визит", symbol: "calendar.badge.plus") { editor = .newVisit(item) }
+            secondaryButton(completionTitle(item.kind), symbol: completionSymbol(item.kind)) { editor = .fact(item) }
         } else {
-            primaryButton(completionTitle(item.kind)) { editor = .fact(item) }
+            primaryButton(completionTitle(item.kind), symbol: completionSymbol(item.kind)) { editor = .fact(item) }
         }
     }
 
-    private func completionTitle(_ kind: HealthKind) -> LocalizedStringKey {
+    private func completionTitle(_ kind: HealthKind) -> String {
         switch kind {
         case .vaccine: "Отметить прививку"
         case .doctor: "Отметить посещение"
@@ -473,45 +474,48 @@ struct HealthPlanDetailView: View {
         }
     }
 
-    private func primaryButton(_ title: LocalizedStringKey, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title)
-                .frame(maxWidth: .infinity, minHeight: actionHeight)
+    private func completionSymbol(_ kind: HealthKind) -> String {
+        switch kind {
+        case .vaccine: "syringe"
+        case .doctor: "stethoscope"
+        case .exam: "list.clipboard"
         }
-        .buttonStyle(.borderedProminent)
-        .tint(AppDesign.Palette.accent)
-        .foregroundStyle(AppDesign.Palette.onAccent)
+    }
+
+    private func primaryButton(_ title: String, symbol: String, action: @escaping () -> Void) -> some View {
+        PrimaryCardButton(title, symbol: symbol, action: action)
+            .accessibilityLabel(Text(title))
+            .accessibilityIdentifier("health.plan.primary")
+    }
+
+    private func secondaryButton(_ title: String, symbol: String, action: @escaping () -> Void) -> some View {
+        SecondaryCardButton(title, symbol: symbol, action: action)
+            .accessibilityLabel(Text(title))
+            .accessibilityIdentifier("health.plan.secondary")
+    }
+
+    private func primaryLink(_ title: String, symbol: String, route: HealthRoute) -> some View {
+        HealthDetailLink(store: store, baby: baby, route: route, path: path) {
+            Label(title, systemImage: symbol)
+                .fixedSize(horizontal: false, vertical: true)
+                .cardButtonSurface(fill: AppDesign.Palette.accent, foreground: AppDesign.Palette.onAccent)
+        }
+        .buttonStyle(CardPressStyle())
+        .accessibilityLabel(Text(title))
         .accessibilityIdentifier("health.plan.primary")
     }
 
-    private func secondaryButton(_ title: LocalizedStringKey, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title)
-                .frame(maxWidth: .infinity, minHeight: actionHeight)
-        }
-        .buttonStyle(.bordered)
-        .accessibilityIdentifier("health.plan.secondary")
-    }
-
-    private func primaryLink(_ title: LocalizedStringKey, route: HealthRoute) -> some View {
+    private func secondaryLink(_ title: String, symbol: String, route: HealthRoute) -> some View {
         HealthDetailLink(store: store, baby: baby, route: route, path: path) {
-            Text(title)
-                .frame(maxWidth: .infinity, minHeight: actionHeight)
-                .multilineTextAlignment(.center)
+            Label(title, systemImage: symbol)
+                .fixedSize(horizontal: false, vertical: true)
+                .cardButtonSurface(
+                    fill: AppDesign.Palette.accent.opacity(0.14),
+                    foreground: AppDesign.Palette.accent
+                )
         }
-        .buttonStyle(.borderedProminent)
-        .tint(AppDesign.Palette.accent)
-        .foregroundStyle(AppDesign.Palette.onAccent)
-        .accessibilityIdentifier("health.plan.primary")
-    }
-
-    private func secondaryLink(_ title: LocalizedStringKey, route: HealthRoute) -> some View {
-        HealthDetailLink(store: store, baby: baby, route: route, path: path) {
-            Text(title)
-                .frame(maxWidth: .infinity, minHeight: actionHeight)
-                .multilineTextAlignment(.center)
-        }
-        .buttonStyle(.bordered)
+        .buttonStyle(CardPressStyle())
+        .accessibilityLabel(Text(title))
         .accessibilityIdentifier("health.plan.secondary")
     }
 

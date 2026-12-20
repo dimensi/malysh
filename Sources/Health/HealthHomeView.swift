@@ -291,11 +291,11 @@ struct HealthHomeView: View {
                 Text("Укажите дату рождения, чтобы видеть рекомендации по возрасту.")
                     .font(AppDesign.Typography.note)
                     .foregroundStyle(.secondary)
-                Button("Указать дату рождения") { showsBirthDateEditor = true }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.large)
-                    .foregroundStyle(AppDesign.Palette.onAccent)
-                    .accessibilityIdentifier("health.birthdate.set")
+                PrimaryCardButton("Указать дату рождения", symbol: "calendar") {
+                    showsBirthDateEditor = true
+                }
+                .accessibilityLabel(Text("Указать дату рождения"))
+                .accessibilityIdentifier("health.birthdate.set")
             }
         }
     }
