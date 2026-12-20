@@ -5,80 +5,122 @@ struct MilestoneDetailMetrics: View {
     let window: MilestoneWindow
 
     var body: some View {
-        VStack(alignment: .leading, spacing: AppDesign.Spacing.row) {
-            feeding
-            diapers
-            sleep
-            growth
-        }
-    }
-
-    private var feeding: some View {
         let feeding = metrics.feeding
-        return VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
-            Text("Кормления").font(.headline).accessibilityAddTraits(.isHeader)
-            Text("Грудь: \(feeding.breastCount)")
-            Text("Левая сторона: \(duration(feeding.breastLeftSeconds))")
-            Text("Правая сторона: \(duration(feeding.breastRightSeconds))")
-            Text("Смесь: \(feeding.formulaCount), \(feeding.formulaML) мл")
-            Text("Сцеженное молоко: \(feeding.expressedCount), \(feeding.expressedML) мл")
-        }
-    }
-
-    private var diapers: some View {
+        let feedCount = feeding.breastCount + feeding.formulaCount + feeding.expressedCount
+        let nursing = feeding.breastLeftSeconds + feeding.breastRightSeconds
+        let hasFeeding = feedCount > 0 || nursing > 0
         let diapers = metrics.diapers
-        return VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
-            Text("Подгузники").font(.headline).accessibilityAddTraits(.isHeader)
-            Text("Только мокрые: \(diapers.wetOnlyCount)")
-            Text("Только стул: \(diapers.dirtyOnlyCount)")
-            Text("Мокрые со стулом: \(diapers.mixedCount)")
-            ForEach(diapers.stoolColors.keys.sorted(), id: \.self) { code in
-                let label = (StoolColor.allCases.first { $0.code == code } ?? .unknown(code)).label
-                Text("Цвет — \(label): \(diapers.stoolColors[code, default: 0])")
-            }
-            ForEach(diapers.stoolConsistencies.keys.sorted(), id: \.self) { code in
-                let label = (StoolConsistency.allCases.first { $0.code == code } ?? .unknown(code)).label
-                Text("Консистенция — \(label): \(diapers.stoolConsistencies[code, default: 0])")
-            }
-            Text("Отмечена кровь: \(diapers.bloodReportedCount)")
-            Text("Отмечена слизь: \(diapers.mucusReportedCount)")
-        }
-    }
-
-    private var sleep: some View {
+        let diaperCount = diapers.wetOnlyCount + diapers.dirtyOnlyCount + diapers.mixedCount
         let sleep = metrics.sleep
-        return VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
-            Text("Сон").font(.headline).accessibilityAddTraits(.isHeader)
-            Text("Записей сна: \(sleep.count)")
-            Text("Всего: \(duration(sleep.totalSeconds))")
-            Text("Самый долгий сон: \(duration(sleep.longestSeconds))")
+        let hasSleep = sleep.totalSeconds > 0 || sleep.count > 0
+        let growth = metrics.growth
+        let hasGrowth = growth.weight.last != nil || growth.height.last != nil || growth.headCircumference.last != nil
+
+        VStack(alignment: .leading, spacing: AppDesign.Spacing.row) {
+            if hasFeeding {
+                card("Кормления", artwork: "WidgetFeedingArt", color: AppDesign.Palette.feeding) {
+                    if feedCount > 0 {
+                        value("\(feedCount)", label: "Записей")
+                    }
+                    if nursing > 0 {
+                        value(duration(nursing), label: "Грудное вскармливание")
+                    }
+                    if feeding.formulaML > 0 {
+                        value("\(feeding.formulaML) мл", label: "Смесь")
+                    }
+                    if feeding.expressedML > 0 {
+                        value("\(feeding.expressedML) мл", label: "Сцеженное молоко")
+                    }
+                }
+            }
+            if diaperCount > 0 {
+                card("Подгузники", artwork: "WidgetDiaperArt", color: AppDesign.Palette.diaper) {
+                    value("\(diaperCount)", label: "Смен подгузника")
+                }
+            }
+            if hasSleep {
+                card("Сон", artwork: "WidgetSleepArt", color: AppDesign.Palette.sleep) {
+                    if sleep.totalSeconds > 0 {
+                        value(duration(sleep.totalSeconds), label: "Всего сна")
+                    } else {
+                        value("\(sleep.count)", label: "Записей сна")
+                    }
+                    if sleep.longestSeconds > 0, sleep.longestSeconds < sleep.totalSeconds {
+                        value(duration(sleep.longestSeconds), label: "Самый долгий сон")
+                    }
+                }
+            }
+            if hasGrowth {
+                card("Как растёт малыш", symbol: "ruler", color: AppDesign.Palette.health) {
+                    measurement(.weight, summary: growth.weight)
+                    measurement(.height, summary: growth.height)
+                    measurement(.headCircumference, summary: growth.headCircumference)
+                }
+            }
+            if !hasFeeding, diaperCount == 0, !hasSleep, !hasGrowth {
+                Label("Пока нет записей за этот период", systemImage: "book.closed")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .diaryCard(color: AppDesign.Palette.cardBackground)
+            }
         }
     }
 
-    private var growth: some View {
+    private func card(
+        _ title: LocalizedStringKey,
+        artwork: String? = nil,
+        symbol: String? = nil,
+        color: Color,
+        @ViewBuilder content: () -> some View
+    ) -> some View {
         VStack(alignment: .leading, spacing: AppDesign.Spacing.group) {
-            Text("Измерения").font(.headline).accessibilityAddTraits(.isHeader)
-            measurement(.weight, summary: metrics.growth.weight)
-            measurement(.height, summary: metrics.growth.height)
-            measurement(.headCircumference, summary: metrics.growth.headCircumference)
+            HStack {
+                Text(title)
+                    .font(.headline)
+                    .accessibilityAddTraits(.isHeader)
+                Spacer(minLength: AppDesign.Spacing.group)
+                if let artwork {
+                    Image(artwork)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: 48, height: 42)
+                        .accessibilityHidden(true)
+                } else if let symbol {
+                    Image(systemName: symbol)
+                        .font(.title3)
+                        .foregroundStyle(AppDesign.Palette.healthInk)
+                        .accessibilityHidden(true)
+                }
+            }
+            content()
         }
+        .diaryCard(color: color, inset: AppDesign.Spacing.actionInset)
     }
 
-    private func measurement(_ type: MeasurementType, summary: MilestoneMeasurementSummary) -> some View {
+    private func value(_ text: String, label: LocalizedStringKey) -> some View {
         VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
-            Text("\(type.label): \(summary.count)").fontWeight(.semibold)
-            if let first = summary.first {
-                Text("Первое: \(measurementLabel(first, unit: type.unit))")
-            }
-            if let last = summary.last, summary.count > 1 {
-                Text("Последнее: \(measurementLabel(last, unit: type.unit))")
-            }
+            Text(text)
+                .font(.system(.title3, design: .rounded, weight: .bold))
+            Text(label)
+                .font(.caption)
+                .foregroundStyle(.secondary)
         }
+        .accessibilityElement(children: .combine)
     }
 
-    private func measurementLabel(_ point: MilestoneMeasurementPoint, unit: String) -> String {
-        let value = point.value.formatted(.number.precision(.fractionLength(0 ... 2)))
-        return "\(value) \(unit) · \(window.displayDate(point.measuredAt))"
+    @ViewBuilder private func measurement(_ type: MeasurementType, summary: MilestoneMeasurementSummary) -> some View {
+        if let last = summary.last {
+            let latest = last.value.formatted(.number.precision(.fractionLength(0 ... 2)))
+            VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
+                value("\(latest) \(type.unit)", label: LocalizedStringKey(type.label))
+                if summary.count > 1, let first = summary.first, first.value != last.value {
+                    let start = first.value.formatted(.number.precision(.fractionLength(0 ... 2)))
+                    Text("Было \(start) \(type.unit) · \(window.displayDate(first.measuredAt))")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
     }
 
     private func duration(_ seconds: Double) -> String {

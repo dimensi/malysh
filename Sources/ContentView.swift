@@ -1325,12 +1325,14 @@ struct ContentView: View {
                 )
                 .id(milestoneReplay)
                 .navigationDestination(isPresented: $milestonePostcard) {
-                    MilestonePostcardView(payload: snapshot.payload, viewer: store.milestoneViewer, isPushed: true)
-                        .toolbar {
-                            ToolbarItem(placement: .confirmationAction) {
-                                Button("Готово") { milestonePresentation = nil }
-                            }
+                    MilestonePostcardView(
+                        payload: snapshot.payload, viewer: store.milestoneViewer, isPushed: true, store: store
+                    )
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("Готово") { milestonePresentation = nil }
                         }
+                    }
                 }
             }
             .onAppear { store.markMilestoneViewed(snapshot.id) }

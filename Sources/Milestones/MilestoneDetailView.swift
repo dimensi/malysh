@@ -6,14 +6,14 @@ import SwiftUI
 
     var body: some View {
         Group {
-            if store.baby?.id == id.babyID, let snapshot = store.milestoneSnapshot(for: id) {
+            if store.baby?.id == id.babyID, store.canOpenMilestones(for: id.babyID), !store.milestonesLoaded {
+                ProgressView("Загружаем итоги")
+            } else if let snapshot = store.milestoneSnapshot(for: id) {
                 MilestoneDetailContent(store: store, snapshot: snapshot)
                     .task(id: id) {
                         guard !Task.isCancelled else { return }
                         store.markMilestoneViewed(id)
                     }
-            } else if store.baby?.id == id.babyID, store.canOpenMilestones(for: id.babyID), !store.milestonesLoaded {
-                ProgressView("Загружаем итоги")
             } else {
                 ContentUnavailableView("Достижение недоступно", systemImage: "calendar")
             }
@@ -23,6 +23,7 @@ import SwiftUI
     }
 }
 
+@MainActor
 private struct MilestoneDetailContent: View {
     private enum Presentation: Identifiable {
         case celebration(MilestonePayload), postcard(MilestonePayload)
@@ -42,26 +43,59 @@ private struct MilestoneDetailContent: View {
     @State private var replay = 0
     @State private var refreshRequested = false
     @State private var refreshError: String?
+    @State private var keepsake: Keepsake?
+
+    private struct PhotoScope: Equatable {
+        let diary: MilestoneLifecycle.Scope?
+        let window: MilestoneWindow
+        let revision: Int
+    }
+
+    private struct Keepsake {
+        let scope: PhotoScope
+        let image: CGImage
+        let date: Date
+    }
 
     private var payload: MilestonePayload {
         snapshot.payload
     }
 
+    private var photoScope: PhotoScope {
+        PhotoScope(diary: store.milestoneScope, window: payload.window, revision: store.photoGallery.revision)
+    }
+
     var body: some View {
-        DiaryRootScroll {
-            header
-            actions
-            coverage
-            metricsSection(payload.totals, title: payload.id.kind == .month12 ? "Итоги 12-го месяца" : "Итоги периода")
-            if let yearlyStatistics = payload.yearlyStatistics {
-                metricsSection(yearlyStatistics, title: "Итоги первого года")
-                ForEach(payload.months, id: \.ageMonth) { month in
-                    DisclosureGroup("Месяц \(month.ageMonth)") {
-                        MilestoneDetailMetrics(metrics: month.metrics, window: payload.window)
+        DiaryAdaptiveLayout(paneInset: AppDesign.Spacing.contentInset) { expanded in
+            DiaryRootScroll {
+                let layout = expanded
+                    ? AnyLayout(HStackLayout(alignment: .top, spacing: AppDesign.Spacing.section))
+                    : AnyLayout(VStackLayout(alignment: .leading, spacing: AppDesign.Spacing.section))
+                layout {
+                    VStack(spacing: AppDesign.Spacing.section) {
+                        header
+                        actions
+                        if let keepsake, keepsake.scope == photoScope {
+                            personalPhoto(keepsake)
+                        }
                     }
-                    .diaryCard(color: AppDesign.Palette.cardBackground)
+                    .frame(maxWidth: .infinity)
+                    summary
+                        .frame(maxWidth: .infinity)
                 }
+                .frame(maxWidth: 980)
+                .frame(maxWidth: .infinity)
             }
+        }
+        .task(id: photoScope) { [request = photoScope] in
+            guard !Task.isCancelled, request.diary != nil, request == photoScope else { return }
+            keepsake = nil
+            let provider = MilestonePhotoProvider(store: store, payload: payload)
+            guard let photo = try? await provider.personalPhoto(for: payload.id.kind),
+                  let image = try? await provider.image(for: photo, maxPixelSize: 1000),
+                  !Task.isCancelled, request == photoScope
+            else { return }
+            keepsake = Keepsake(scope: request, image: image, date: photo.capturedAt)
         }
         .fullScreenCover(item: $presentation, onDismiss: openPendingPostcard) { item in
             switch item {
@@ -77,7 +111,7 @@ private struct MilestoneDetailContent: View {
                 )
                 .id(replay)
             case let .postcard(payload):
-                MilestonePostcardView(payload: payload, viewer: store.milestoneViewer)
+                MilestonePostcardView(payload: payload, viewer: store.milestoneViewer, store: store)
             }
         }
         .task(id: refreshRequested) {
@@ -108,65 +142,120 @@ private struct MilestoneDetailContent: View {
     }
 
     private var header: some View {
-        VStack(alignment: .leading, spacing: AppDesign.Spacing.group) {
-            MilestoneArtView(kind: payload.id.kind, role: .thumbnail)
-                .frame(width: 144, height: 144)
-                .clipShape(.rect(cornerRadius: AppDesign.Radius.card))
-                .frame(maxWidth: .infinity)
-            Text(payload.babyName)
-                .font(.title.bold())
-                .accessibilityAddTraits(.isHeader)
-            Text(payload.window.displayDate(payload.window.period.endExclusive))
-            Text("Дней с рождения: \(payload.livedDays)")
-            if payload.status == .preliminary {
-                Text("Предварительные итоги")
+        let kind = payload.id.kind
+        return VStack(spacing: AppDesign.Spacing.group) {
+            Image(systemName: kind.milestoneSymbol)
+                .font(.title3)
+                .foregroundStyle(AppDesign.Palette.accent)
+                .accessibilityHidden(true)
+            VStack(spacing: AppDesign.Spacing.related) {
+                Text(kind.ageTitle)
+                    .font(.system(.largeTitle, design: .rounded, weight: .heavy))
+                    .accessibilityAddTraits(.isHeader)
+                Text(payload.babyName)
+                    .font(.title3.weight(.semibold))
+                Text(payload.window.displayDate(payload.window.period.endExclusive))
+                    .font(.subheadline)
                     .foregroundStyle(.secondary)
+                if payload.status == .preliminary {
+                    Text("Предварительные итоги")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
             }
+            .multilineTextAlignment(.center)
+            MilestoneBear(kind: kind)
+                .frame(height: 248)
+                .frame(maxWidth: .infinity)
         }
-        .diaryCard(color: payload.id.kind == .month12 ? AppDesign.Palette.feeding : AppDesign.Palette.cardBackground)
+        .padding(AppDesign.Spacing.contentInset)
+        .background { MilestoneSurface(kind: kind) }
+        .clipShape(.rect(cornerRadius: AppDesign.Radius.card))
+    }
+
+    private func personalPhoto(_ keepsake: Keepsake) -> some View {
+        VStack(alignment: .leading, spacing: AppDesign.Spacing.group) {
+            Text("На память")
+                .font(.title3.bold())
+                .accessibilityAddTraits(.isHeader)
+            Image(keepsake.image, scale: 1, label: Text("Фотография ребёнка"))
+                .resizable()
+                .scaledToFit()
+                .frame(maxHeight: 300)
+                .frame(maxWidth: .infinity)
+                .clipShape(.rect(cornerRadius: AppDesign.Radius.card))
+            Text(payload.window.displayDate(keepsake.date))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+        .diaryCard(color: AppDesign.Palette.cardBackground)
     }
 
     private var actions: some View {
         VStack(alignment: .leading, spacing: AppDesign.Spacing.group) {
             Button {
+                presentation = .postcard(payload)
+            } label: {
+                Label("Открытка", systemImage: "photo")
+                    .frame(maxWidth: .infinity, minHeight: AppDesign.Metrics.minimumTouch)
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(AppDesign.Palette.accent)
+            .foregroundStyle(AppDesign.Palette.onAccent)
+            .accessibilityHint("Открыть редактор, сохранить или поделиться открыткой")
+            .accessibilityIdentifier("milestone.detail.postcard")
+            Button {
                 presentation = .celebration(payload)
             } label: {
                 Label("Повторить поздравление", systemImage: "sparkles")
-                    .frame(minHeight: AppDesign.Metrics.minimumTouch)
+                    .frame(maxWidth: .infinity, minHeight: AppDesign.Metrics.minimumTouch)
             }
+            .buttonStyle(.bordered)
             .accessibilityIdentifier("milestone.detail.replay")
-            Button {
-                presentation = .postcard(payload)
-            } label: {
-                Label("Создать открытку", systemImage: "photo")
-                    .frame(minHeight: AppDesign.Metrics.minimumTouch)
-            }
-            .accessibilityIdentifier("milestone.detail.postcard")
-            Button {
-                refreshRequested = true
-            } label: {
-                Label("Обновить итоги", systemImage: "arrow.clockwise")
-                    .frame(minHeight: AppDesign.Metrics.minimumTouch)
-            }
-            .disabled(refreshRequested)
-            .accessibilityIdentifier("milestone.detail.refresh")
             if refreshRequested {
                 ProgressView("Обновляем итоги")
             }
         }
-        .diaryCard(color: AppDesign.Palette.cardBackground)
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Menu {
+                    Button("Обновить итоги", systemImage: "arrow.clockwise") {
+                        refreshRequested = true
+                    }
+                    .disabled(refreshRequested)
+                    .accessibilityIdentifier("milestone.detail.refresh")
+                } label: {
+                    Label("Ещё", systemImage: "ellipsis")
+                }
+            }
+        }
     }
 
-    private var coverage: some View {
-        VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
-            Text("Записи за период").font(.headline).accessibilityAddTraits(.isHeader)
-            Text("Дней с данными: \(payload.coverage.daysWithAnyData) из \(payload.totalDays)")
-            Text("Дней с событиями: \(payload.coverage.daysWithEvents)")
-            Text("Дней с измерениями: \(payload.coverage.daysWithMeasurements)")
-            Text("Событий: \(payload.coverage.eventCount)")
-            Text("Измерений: \(payload.coverage.measurementCount)")
+    private var summary: some View {
+        VStack(alignment: .leading, spacing: AppDesign.Spacing.section) {
+            if let yearlyStatistics = payload.yearlyStatistics {
+                metricsSection(yearlyStatistics, title: "Итоги первого года")
+                DisclosureGroup("По месяцам") {
+                    VStack(alignment: .leading, spacing: AppDesign.Spacing.row) {
+                        ForEach(payload.months, id: \.ageMonth) { month in
+                            DisclosureGroup("Месяц \(month.ageMonth)") {
+                                MilestoneDetailMetrics(metrics: month.metrics, window: payload.window)
+                            }
+                        }
+                    }
+                    .padding(.top, AppDesign.Spacing.row)
+                }
+                .diaryCard(color: AppDesign.Palette.cardBackground)
+            } else {
+                metricsSection(payload.totals, title: "Итоги периода")
+            }
+            if payload.coverage.daysWithAnyData > 0 {
+                Label("Дней с записями: \(payload.coverage.daysWithAnyData) из \(payload.totalDays)",
+                      systemImage: "calendar")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
         }
-        .diaryCard(color: AppDesign.Palette.cardBackground)
     }
 
     private func metricsSection(_ metrics: MilestoneMetrics, title: LocalizedStringKey) -> some View {
@@ -174,7 +263,6 @@ private struct MilestoneDetailContent: View {
             Text(title).font(.title3.bold()).accessibilityAddTraits(.isHeader)
             MilestoneDetailMetrics(metrics: metrics, window: payload.window)
         }
-        .diaryCard(color: AppDesign.Palette.cardBackground)
     }
 
     private func openPendingPostcard() {

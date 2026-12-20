@@ -116,6 +116,7 @@
 		56A822D7F9DCCA8CA1590217 /* CareShortcutAccess.swift in Sources */ = {isa = PBXBuildFile; fileRef = 386711EF09CC412490480ECF /* CareShortcutAccess.swift */; };
 		56ECC57F83B793C95083B07D /* DiaryReaderTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3D9DDD4BC80D8A0B7B7D7D2D /* DiaryReaderTests.swift */; };
 		5714652DD3FFBD2596931F32 /* HealthVaccinationScheduleTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 640F6BDCC184097CE42E19DD /* HealthVaccinationScheduleTests.swift */; };
+		587FA04384347C4FC24D473D /* MilestonePostcardTools.swift in Sources */ = {isa = PBXBuildFile; fileRef = 36E50493B89B4D2C146728A4 /* MilestonePostcardTools.swift */; };
 		58A81932929A2C7532C124D4 /* MilestoneCelebrationView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 05ADFE659D4F27AA5D57242B /* MilestoneCelebrationView.swift */; };
 		58AED3EB5C2DDD593CD97384 /* MilestonePostcardArtwork.swift in Sources */ = {isa = PBXBuildFile; fileRef = 263B2516226CE21D02190EEC /* MilestonePostcardArtwork.swift */; };
 		58EF15D6CF6C765AF6023572 /* WidgetSnapshot.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2D8997C83101EAF0BB70AF5B /* WidgetSnapshot.swift */; };
@@ -224,6 +225,7 @@
 		B8248D271645557E2380FFEF /* HealthPlanEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = DC71C0046663BA6EAA105E59 /* HealthPlanEditor.swift */; };
 		B84021FAD822156B0BC497D0 /* PartnerPushTransport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5F7E2F79CB57428010AA6282 /* PartnerPushTransport.swift */; };
 		B90F68BF33B23B07E541FF68 /* DiaryPDFReportTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 46BF2672D768DFC51FFAED97 /* DiaryPDFReportTests.swift */; };
+		B9DF57E7896D730D344066AB /* MilestonePhotoProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = 24D138F82D7A97A1C309CA22 /* MilestonePhotoProvider.swift */; };
 		BC0692F9092F09E7BDDCE267 /* PhotoGalleryUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 95A8E86027D81DA5E3D72D8A /* PhotoGalleryUITests.swift */; };
 		BDF881F34272958EAA8BC905 /* HealthSyncCrypto.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6875625A0202DDCE624DF885 /* HealthSyncCrypto.swift */; };
 		BE83089F215D52BAB7731276 /* MalyshScenes.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 1006D44F0933D1EB35898AFF /* MalyshScenes.xcassets */; };
@@ -499,6 +501,7 @@
 		20C18EDAA1BE0FB924D586F0 /* PartnerPushAckQueue.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PartnerPushAckQueue.swift; sourceTree = "<group>"; };
 		22D56F3009646E2A3EDB0BA7 /* MilestoneAggregationBuckets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MilestoneAggregationBuckets.swift; sourceTree = "<group>"; };
 		24623F4D6BF01CBEC7D59BF2 /* PhotoDetailsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhotoDetailsView.swift; sourceTree = "<group>"; };
+		24D138F82D7A97A1C309CA22 /* MilestonePhotoProvider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MilestonePhotoProvider.swift; sourceTree = "<group>"; };
 		250C3BB5CA0C387CB6AB0124 /* CurrentCareWidget.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CurrentCareWidget.swift; sourceTree = "<group>"; };
 		25406D99F8FDAC6F00FBE27F /* HealthSyncView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HealthSyncView.swift; sourceTree = "<group>"; };
 		25F8DAFA491923A13031F3D6 /* WidgetCommandTiming.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WidgetCommandTiming.swift; sourceTree = "<group>"; };
@@ -528,6 +531,7 @@
 		3516F171055E4B248A6F8FB1 /* PhotoLibraryService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhotoLibraryService.swift; sourceTree = "<group>"; };
 		3598D62F05C34E31651C6FEF /* StoolObservationEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StoolObservationEngine.swift; sourceTree = "<group>"; };
 		360B73AD796C81E904835C22 /* Malysh-Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = "Malysh-Info.plist"; sourceTree = "<group>"; };
+		36E50493B89B4D2C146728A4 /* MilestonePostcardTools.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MilestonePostcardTools.swift; sourceTree = "<group>"; };
 		37FF359B68144D2010C29813 /* HealthOptionalVaccinesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HealthOptionalVaccinesView.swift; sourceTree = "<group>"; };
 		386711EF09CC412490480ECF /* CareShortcutAccess.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CareShortcutAccess.swift; sourceTree = "<group>"; };
 		39506B90A188A757C86694CA /* DailyCareWidget.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DailyCareWidget.swift; sourceTree = "<group>"; };
@@ -1232,8 +1236,10 @@
 				C203E3E9F6D46184F9B6591C /* MilestoneNotifications.swift */,
 				73191FC9256892650BFC183C /* MilestoneNotificationSettings.swift */,
 				4A58C5CFEA5254F869417294 /* MilestonePersonalStore.swift */,
+				24D138F82D7A97A1C309CA22 /* MilestonePhotoProvider.swift */,
 				263B2516226CE21D02190EEC /* MilestonePostcardArtwork.swift */,
 				9E902A18E0D57354E26C6F83 /* MilestonePostcardShareSheet.swift */,
+				36E50493B89B4D2C146728A4 /* MilestonePostcardTools.swift */,
 				1EE8820DD36F6A4436686BF9 /* MilestonePostcardView.swift */,
 				B323A41D938A28A2BA0D213D /* MilestoneRepository.swift */,
 				8AEB56423AD860D55715D95A /* MilestoneRepositoryTransaction.swift */,
@@ -1695,8 +1701,10 @@
 				2611D3D462D6DDE028977BC7 /* MilestoneNotificationSettings.swift in Sources */,
 				35802B6D999669C3028ADCB4 /* MilestoneNotifications.swift in Sources */,
 				026E90E884495C37550FC170 /* MilestonePersonalStore.swift in Sources */,
+				B9DF57E7896D730D344066AB /* MilestonePhotoProvider.swift in Sources */,
 				58AED3EB5C2DDD593CD97384 /* MilestonePostcardArtwork.swift in Sources */,
 				DDC4750BDB784DC54F48F924 /* MilestonePostcardShareSheet.swift in Sources */,
+				587FA04384347C4FC24D473D /* MilestonePostcardTools.swift in Sources */,
 				726EF5DC9000CE8755088937 /* MilestonePostcardView.swift in Sources */,
 				275248F1C74557836AD44D0F /* MilestoneRepository.swift in Sources */,
 				4FA9FD2E60A2A13C359B9940 /* MilestoneRepositoryTransaction.swift in Sources */,
