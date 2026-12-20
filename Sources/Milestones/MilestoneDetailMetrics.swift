@@ -1,26 +1,41 @@
 import SwiftUI
 
+extension MilestoneMetrics {
+    var hasDetailMetrics: Bool {
+        detailFeedingCount > 0 || feeding.breastLeftSeconds + feeding.breastRightSeconds > 0
+            || feeding.formulaML > 0 || feeding.expressedML > 0 || detailDiaperCount > 0
+            || sleep.totalSeconds > 0 || sleep.count > 0
+            || growth.weight.last != nil || growth.height.last != nil || growth.headCircumference.last != nil
+    }
+
+    fileprivate var detailFeedingCount: Int {
+        feeding.breastCount + feeding.formulaCount + feeding.expressedCount
+    }
+
+    fileprivate var detailDiaperCount: Int {
+        diapers.wetOnlyCount + diapers.dirtyOnlyCount + diapers.mixedCount
+    }
+}
+
 struct MilestoneDetailMetrics: View {
     let metrics: MilestoneMetrics
     let window: MilestoneWindow
 
     var body: some View {
         let feeding = metrics.feeding
-        let feedCount = feeding.breastCount + feeding.formulaCount + feeding.expressedCount
+        let feedCount = metrics.detailFeedingCount
         let nursing = feeding.breastLeftSeconds + feeding.breastRightSeconds
-        let hasFeeding = feedCount > 0 || nursing > 0
-        let diapers = metrics.diapers
-        let diaperCount = diapers.wetOnlyCount + diapers.dirtyOnlyCount + diapers.mixedCount
+        let diaperCount = metrics.detailDiaperCount
         let sleep = metrics.sleep
         let hasSleep = sleep.totalSeconds > 0 || sleep.count > 0
         let growth = metrics.growth
         let hasGrowth = growth.weight.last != nil || growth.height.last != nil || growth.headCircumference.last != nil
 
         VStack(alignment: .leading, spacing: AppDesign.Spacing.row) {
-            if hasFeeding {
+            if feedCount > 0 || nursing > 0 || feeding.formulaML > 0 || feeding.expressedML > 0 {
                 card("Кормления", artwork: "WidgetFeedingArt", color: AppDesign.Palette.feeding) {
                     if feedCount > 0 {
-                        value("\(feedCount)", label: "Записей")
+                        value("\(feedCount)", label: "Кормлений")
                     }
                     if nursing > 0 {
                         value(duration(nursing), label: "Грудное вскармливание")
@@ -42,8 +57,9 @@ struct MilestoneDetailMetrics: View {
                 card("Сон", artwork: "WidgetSleepArt", color: AppDesign.Palette.sleep) {
                     if sleep.totalSeconds > 0 {
                         value(duration(sleep.totalSeconds), label: "Всего сна")
-                    } else {
-                        value("\(sleep.count)", label: "Записей сна")
+                    }
+                    if sleep.count > 0 {
+                        value("\(sleep.count)", label: "Снов")
                     }
                     if sleep.longestSeconds > 0, sleep.longestSeconds < sleep.totalSeconds {
                         value(duration(sleep.longestSeconds), label: "Самый долгий сон")
@@ -56,12 +72,6 @@ struct MilestoneDetailMetrics: View {
                     measurement(.height, summary: growth.height)
                     measurement(.headCircumference, summary: growth.headCircumference)
                 }
-            }
-            if !hasFeeding, diaperCount == 0, !hasSleep, !hasGrowth {
-                Label("Пока нет записей за этот период", systemImage: "book.closed")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .diaryCard(color: AppDesign.Palette.cardBackground)
             }
         }
     }
@@ -83,7 +93,7 @@ struct MilestoneDetailMetrics: View {
                     Image(artwork)
                         .resizable()
                         .scaledToFit()
-                        .frame(width: 48, height: 42)
+                        .frame(width: 36, height: 32)
                         .accessibilityHidden(true)
                 } else if let symbol {
                     Image(systemName: symbol)
@@ -98,12 +108,21 @@ struct MilestoneDetailMetrics: View {
     }
 
     private func value(_ text: String, label: LocalizedStringKey) -> some View {
-        VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
-            Text(text)
-                .font(.system(.title3, design: .rounded, weight: .bold))
-            Text(label)
-                .font(.caption)
-                .foregroundStyle(.secondary)
+        let title = Text(label)
+            .font(.subheadline)
+            .foregroundStyle(.secondary)
+        let amount = Text(text)
+            .font(.system(.title3, design: .rounded, weight: .bold))
+        return ViewThatFits(in: .horizontal) {
+            HStack(alignment: .firstTextBaseline, spacing: AppDesign.Spacing.group) {
+                title
+                Spacer(minLength: AppDesign.Spacing.group)
+                amount
+            }
+            VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
+                title
+                amount
+            }
         }
         .accessibilityElement(children: .combine)
     }

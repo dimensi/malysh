@@ -96,19 +96,21 @@ import SwiftUI
             } else {
                 let end = window.period.endDayExclusive
                 let future = (end.year, end.month, end.day) > (today.year, today.month, today.day)
-                tile(window, status: future ? "Впереди" : "Нет итогов", received: false)
+                tile(window, status: future ? "Впереди" : "Нет итогов", received: false, upcoming: future)
             }
         }
         .accessibilityIdentifier("milestone.collection.\(window.id.kind.rawValue)")
     }
 
-    private func tile(_ window: MilestoneWindow, status: LocalizedStringKey, received: Bool) -> some View {
+    private func tile(
+        _ window: MilestoneWindow, status: LocalizedStringKey, received: Bool, upcoming: Bool = false
+    ) -> some View {
         let kind = window.id.kind
         let layout = kind == .month12 && !dynamicTypeSize.isAccessibilitySize
             ? AnyLayout(HStackLayout(spacing: AppDesign.Spacing.row))
             : AnyLayout(VStackLayout(alignment: .leading, spacing: AppDesign.Spacing.group))
         return layout {
-            tileCaption(window, status: status, received: received)
+            tileCaption(window, upcoming: upcoming)
                 .padding([.top, .horizontal], AppDesign.Spacing.actionInset)
             MilestoneBear(kind: kind, silhouette: !received)
                 .frame(height: kind == .month12 ? 220 : 144)
@@ -120,9 +122,10 @@ import SwiftUI
         .clipShape(.rect(cornerRadius: AppDesign.Radius.card))
         .contentShape(.rect(cornerRadius: AppDesign.Radius.card))
         .accessibilityElement(children: .combine)
+        .accessibilityValue(Text(status))
     }
 
-    private func tileCaption(_ window: MilestoneWindow, status: LocalizedStringKey, received: Bool) -> some View {
+    private func tileCaption(_ window: MilestoneWindow, upcoming: Bool) -> some View {
         let kind = window.id.kind
         return VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
             if let occasion = kind.occasion {
@@ -132,12 +135,16 @@ import SwiftUI
             }
             Text(kind.ageTitle)
                 .font(.system(kind == .month12 ? .largeTitle : .title2, design: .rounded, weight: .heavy))
-            Text(window.displayDate(window.period.endExclusive))
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            Label(status, systemImage: received ? "checkmark.circle.fill" : "circle.dotted")
-                .font(.caption.weight(.medium))
-                .foregroundStyle(.secondary)
+            HStack(spacing: AppDesign.Spacing.related) {
+                Text(window.displayDate(window.period.endExclusive))
+                    .font(.caption)
+                if upcoming {
+                    Image(systemName: "lock.fill")
+                        .font(.caption2)
+                        .accessibilityHidden(true)
+                }
+            }
+            .foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }

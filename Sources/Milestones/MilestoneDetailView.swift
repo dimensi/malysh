@@ -65,6 +65,13 @@ private struct MilestoneDetailContent: View {
         PhotoScope(diary: store.milestoneScope, window: payload.window, revision: store.photoGallery.revision)
     }
 
+    private var postcardSettingsKey: String? {
+        guard let viewer = store.milestoneViewer else { return nil }
+        let id = payload.id
+        // Match the editor's per-child, per-milestone, per-viewer settings key.
+        return "milestone.postcard.viewer.\(id.babyID.uuidString).\(id.kind.rawValue).\(viewer.rawValue)"
+    }
+
     var body: some View {
         DiaryAdaptiveLayout(paneInset: AppDesign.Spacing.contentInset) { expanded in
             DiaryRootScroll {
@@ -81,7 +88,6 @@ private struct MilestoneDetailContent: View {
                     }
                     .frame(maxWidth: .infinity)
                     summary
-                        .frame(maxWidth: .infinity)
                 }
                 .frame(maxWidth: 980)
                 .frame(maxWidth: .infinity)
@@ -144,16 +150,12 @@ private struct MilestoneDetailContent: View {
     private var header: some View {
         let kind = payload.id.kind
         return VStack(spacing: AppDesign.Spacing.group) {
-            Image(systemName: kind.milestoneSymbol)
-                .font(.title3)
-                .foregroundStyle(AppDesign.Palette.accent)
-                .accessibilityHidden(true)
             VStack(spacing: AppDesign.Spacing.related) {
                 Text(kind.ageTitle)
                     .font(.system(.largeTitle, design: .rounded, weight: .heavy))
                     .accessibilityAddTraits(.isHeader)
                 Text(payload.babyName)
-                    .font(.title3.weight(.semibold))
+                    .font(.headline)
                 Text(payload.window.displayDate(payload.window.period.endExclusive))
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
@@ -165,7 +167,7 @@ private struct MilestoneDetailContent: View {
             }
             .multilineTextAlignment(.center)
             MilestoneBear(kind: kind)
-                .frame(height: 248)
+                .frame(height: kind == .month12 ? 248 : 216)
                 .frame(maxWidth: .infinity)
         }
         .padding(AppDesign.Spacing.contentInset)
@@ -196,8 +198,17 @@ private struct MilestoneDetailContent: View {
             Button {
                 presentation = .postcard(payload)
             } label: {
-                Label("Открытка", systemImage: "photo")
-                    .frame(maxWidth: .infinity, minHeight: AppDesign.Metrics.minimumTouch)
+                Group {
+                    if let key = postcardSettingsKey {
+                        PostcardActionLabel(settingsKey: key)
+                            .id(key)
+                    } else {
+                        Label("Создать открытку", systemImage: "photo.badge.plus")
+                    }
+                }
+                .font(.headline)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity, minHeight: AppDesign.Metrics.minimumTouch)
             }
             .buttonStyle(.borderedProminent)
             .tint(AppDesign.Palette.accent)
@@ -231,36 +242,40 @@ private struct MilestoneDetailContent: View {
         }
     }
 
-    private var summary: some View {
-        VStack(alignment: .leading, spacing: AppDesign.Spacing.section) {
-            if let yearlyStatistics = payload.yearlyStatistics {
-                metricsSection(yearlyStatistics, title: "Итоги первого года")
-                DisclosureGroup("По месяцам") {
-                    VStack(alignment: .leading, spacing: AppDesign.Spacing.row) {
-                        ForEach(payload.months, id: \.ageMonth) { month in
-                            DisclosureGroup("Месяц \(month.ageMonth)") {
-                                MilestoneDetailMetrics(metrics: month.metrics, window: payload.window)
-                            }
-                        }
+    @ViewBuilder private var summary: some View {
+        if let yearlyStatistics = payload.yearlyStatistics {
+            let months = payload.months.filter(\.metrics.hasDetailMetrics)
+            if yearlyStatistics.hasDetailMetrics || !months.isEmpty {
+                VStack(alignment: .leading, spacing: AppDesign.Spacing.section) {
+                    if yearlyStatistics.hasDetailMetrics {
+                        metricsSection(yearlyStatistics, title: "Итоги первого года")
                     }
-                    .padding(.top, AppDesign.Spacing.row)
+                    if !months.isEmpty {
+                        DisclosureGroup("По месяцам") {
+                            VStack(alignment: .leading, spacing: AppDesign.Spacing.row) {
+                                ForEach(months, id: \.ageMonth) { month in
+                                    DisclosureGroup("Месяц \(month.ageMonth)") {
+                                        MilestoneDetailMetrics(metrics: month.metrics, window: payload.window)
+                                            .padding(.top, AppDesign.Spacing.group)
+                                    }
+                                }
+                            }
+                            .padding(.top, AppDesign.Spacing.row)
+                        }
+                        .diaryCard(color: AppDesign.Palette.cardBackground)
+                    }
                 }
-                .diaryCard(color: AppDesign.Palette.cardBackground)
-            } else {
-                metricsSection(payload.totals, title: "Итоги периода")
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            if payload.coverage.daysWithAnyData > 0 {
-                Label("Дней с записями: \(payload.coverage.daysWithAnyData) из \(payload.totalDays)",
-                      systemImage: "calendar")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-            }
+        } else if payload.totals.hasDetailMetrics {
+            metricsSection(payload.totals, title: "Итоги периода")
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
     private func metricsSection(_ metrics: MilestoneMetrics, title: LocalizedStringKey) -> some View {
         VStack(alignment: .leading, spacing: AppDesign.Spacing.row) {
-            Text(title).font(.title3.bold()).accessibilityAddTraits(.isHeader)
+            Text(title).font(.title2.bold()).accessibilityAddTraits(.isHeader)
             MilestoneDetailMetrics(metrics: metrics, window: payload.window)
         }
     }
@@ -270,5 +285,21 @@ private struct MilestoneDetailContent: View {
         pendingPostcard = nil
         guard store.baby?.id == snapshot.id.babyID, store.milestoneSnapshot(for: snapshot.id) != nil else { return }
         presentation = .postcard(payload)
+    }
+
+    private struct PostcardActionLabel: View {
+        @AppStorage private var savedOptions: Data?
+
+        init(settingsKey: String) {
+            _savedOptions = AppStorage(settingsKey, store: .standard)
+        }
+
+        var body: some View {
+            if let savedOptions, (try? JSONDecoder().decode(MilestonePostcardOptions.self, from: savedOptions)) != nil {
+                Label("Открыть открытку", systemImage: "photo")
+            } else {
+                Label("Создать открытку", systemImage: "photo.badge.plus")
+            }
+        }
     }
 }
