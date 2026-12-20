@@ -1,0 +1,559 @@
+{
+  "size": [
+    1080,
+    1080
+  ],
+  "ink": "#421D40",
+  "layers": [
+    {
+      "role": "background",
+      "rect": [
+        0,
+        0,
+        1,
+        1
+      ],
+      "file": "Cards/album/square/background.png"
+    },
+    {
+      "role": "frame",
+      "rect": [
+        0,
+        0,
+        1,
+        1
+      ],
+      "file": "Cards/album/square/frame.png"
+    },
+    {
+      "role": "header",
+      "rect": [
+        0,
+        0,
+        1,
+        1
+      ],
+      "file": "Cards/album/square/header.png"
+    },
+    {
+      "role": "name",
+      "rect": [
+        0.173148,
+        0.063889,
+        0.412963,
+        0.080556
+      ],
+      "font": "Georgia-Italic",
+      "size": 68,
+      "align": "center"
+    },
+    {
+      "role": "title",
+      "rect": [
+        0.123611,
+        0.142593,
+        0.512037,
+        0.057407
+      ],
+      "font": "Georgia",
+      "size": 43,
+      "align": "center"
+    },
+    {
+      "role": "dates",
+      "rect": [
+        0.096296,
+        0.201852,
+        0.566667,
+        0.039815
+      ],
+      "font": "Georgia",
+      "size": 31,
+      "align": "center"
+    },
+    {
+      "role": "bear",
+      "rect": [
+        0.672482,
+        0.09037,
+        0.165555,
+        0.165556
+      ],
+      "file": "month12/postcard.png",
+      "rotation": 0
+    },
+    {
+      "role": "decoration",
+      "rect": [
+        0.724148,
+        0.099259,
+        0.062222,
+        0.013333
+      ],
+      "file": "month12/shadow_band.png",
+      "rotation": 0
+    },
+    {
+      "role": "decoration",
+      "rect": [
+        0.722759,
+        0.074676,
+        0.065,
+        0.0325
+      ],
+      "file": "month12/crown.png",
+      "rotation": 0
+    },
+    {
+      "role": "decoration",
+      "rect": [
+        0.794104,
+        0.046481,
+        0.052267,
+        0.097778
+      ],
+      "file": "Shared/balloon_1.png",
+      "rotation": 9
+    },
+    {
+      "role": "photo",
+      "rect": [
+        0.072685,
+        0.259789,
+        0.210185,
+        0.204495
+      ],
+      "month": 1,
+      "mask": "Cards/album/square/photo-mask.png",
+      "frame": "Cards/album/square/photo-frame.png",
+      "rotation": -2,
+      "fallback": "month01",
+      "inner": [
+        0.066879,
+        0.06874,
+        0.866242,
+        0.707038
+      ]
+    },
+    {
+      "role": "photo",
+      "rect": [
+        0.2875,
+        0.259789,
+        0.210185,
+        0.204495
+      ],
+      "month": 2,
+      "mask": "Cards/album/square/photo-mask.png",
+      "frame": "Cards/album/square/photo-frame.png",
+      "rotation": 1,
+      "fallback": "month02",
+      "inner": [
+        0.066879,
+        0.06874,
+        0.866242,
+        0.707038
+      ]
+    },
+    {
+      "role": "photo",
+      "rect": [
+        0.502315,
+        0.259789,
+        0.210185,
+        0.204495
+      ],
+      "month": 3,
+      "mask": "Cards/album/square/photo-mask.png",
+      "frame": "Cards/album/square/photo-frame.png",
+      "rotation": -1,
+      "fallback": "month03",
+      "inner": [
+        0.066879,
+        0.06874,
+        0.866242,
+        0.707038
+      ]
+    },
+    {
+      "role": "photo",
+      "rect": [
+        0.71713,
+        0.259789,
+        0.210185,
+        0.204495
+      ],
+      "month": 4,
+      "mask": "Cards/album/square/photo-mask.png",
+      "frame": "Cards/album/square/photo-frame.png",
+      "rotation": 1,
+      "fallback": "month04",
+      "inner": [
+        0.066879,
+        0.06874,
+        0.866242,
+        0.707038
+      ]
+    },
+    {
+      "role": "photo",
+      "rect": [
+        0.072685,
+        0.461641,
+        0.210185,
+        0.204495
+      ],
+      "month": 5,
+      "mask": "Cards/album/square/photo-mask.png",
+      "frame": "Cards/album/square/photo-frame.png",
+      "rotation": -1,
+      "fallback": "month05",
+      "inner": [
+        0.066879,
+        0.06874,
+        0.866242,
+        0.707038
+      ]
+    },
+    {
+      "role": "photo",
+      "rect": [
+        0.2875,
+        0.461641,
+        0.210185,
+        0.204495
+      ],
+      "month": 6,
+      "mask": "Cards/album/square/photo-mask.png",
+      "frame": "Cards/album/square/photo-frame.png",
+      "rotation": 1,
+      "fallback": "month06",
+      "inner": [
+        0.066879,
+        0.06874,
+        0.866242,
+        0.707038
+      ]
+    },
+    {
+      "role": "photo",
+      "rect": [
+        0.502315,
+        0.461641,
+        0.210185,
+        0.204495
+      ],
+      "month": 7,
+      "mask": "Cards/album/square/photo-mask.png",
+      "frame": "Cards/album/square/photo-frame.png",
+      "rotation": 0,
+      "fallback": "month07",
+      "inner": [
+        0.066879,
+        0.06874,
+        0.866242,
+        0.707038
+      ]
+    },
+    {
+      "role": "photo",
+      "rect": [
+        0.71713,
+        0.461641,
+        0.210185,
+        0.204495
+      ],
+      "month": 8,
+      "mask": "Cards/album/square/photo-mask.png",
+      "frame": "Cards/album/square/photo-frame.png",
+      "rotation": -1,
+      "fallback": "month08",
+      "inner": [
+        0.066879,
+        0.06874,
+        0.866242,
+        0.707038
+      ]
+    },
+    {
+      "role": "photo",
+      "rect": [
+        0.072685,
+        0.663493,
+        0.210185,
+        0.204495
+      ],
+      "month": 9,
+      "mask": "Cards/album/square/photo-mask.png",
+      "frame": "Cards/album/square/photo-frame.png",
+      "rotation": 2,
+      "fallback": "month09",
+      "inner": [
+        0.066879,
+        0.06874,
+        0.866242,
+        0.707038
+      ]
+    },
+    {
+      "role": "photo",
+      "rect": [
+        0.2875,
+        0.663493,
+        0.210185,
+        0.204495
+      ],
+      "month": 10,
+      "mask": "Cards/album/square/photo-mask.png",
+      "frame": "Cards/album/square/photo-frame.png",
+      "rotation": 1,
+      "fallback": "month10",
+      "inner": [
+        0.066879,
+        0.06874,
+        0.866242,
+        0.707038
+      ]
+    },
+    {
+      "role": "photo",
+      "rect": [
+        0.502315,
+        0.663493,
+        0.210185,
+        0.204495
+      ],
+      "month": 11,
+      "mask": "Cards/album/square/photo-mask.png",
+      "frame": "Cards/album/square/photo-frame.png",
+      "rotation": -1,
+      "fallback": "month11",
+      "inner": [
+        0.066879,
+        0.06874,
+        0.866242,
+        0.707038
+      ]
+    },
+    {
+      "role": "photo",
+      "rect": [
+        0.71713,
+        0.663493,
+        0.210185,
+        0.204495
+      ],
+      "month": 12,
+      "mask": "Cards/album/square/photo-mask.png",
+      "frame": "Cards/album/square/photo-frame.png",
+      "rotation": 2,
+      "fallback": "month12",
+      "inner": [
+        0.066879,
+        0.06874,
+        0.866242,
+        0.707038
+      ]
+    },
+    {
+      "role": "foreground",
+      "rect": [
+        0,
+        0,
+        1,
+        1
+      ],
+      "file": "Cards/album/square/foreground.png"
+    },
+    {
+      "role": "age",
+      "rect": [
+        0.105474,
+        0.428876,
+        0.14713,
+        0.029006
+      ],
+      "font": "Georgia",
+      "size": 24,
+      "align": "center",
+      "month": 1,
+      "rotation": -2
+    },
+    {
+      "role": "age",
+      "rect": [
+        0.318397,
+        0.428876,
+        0.14713,
+        0.029006
+      ],
+      "font": "Georgia",
+      "size": 24,
+      "align": "center",
+      "month": 2,
+      "rotation": 1
+    },
+    {
+      "role": "age",
+      "rect": [
+        0.534473,
+        0.428876,
+        0.14713,
+        0.029006
+      ],
+      "font": "Georgia",
+      "size": 24,
+      "align": "center",
+      "month": 3,
+      "rotation": -1
+    },
+    {
+      "role": "age",
+      "rect": [
+        0.748027,
+        0.428876,
+        0.14713,
+        0.029006
+      ],
+      "font": "Georgia",
+      "size": 24,
+      "align": "center",
+      "month": 4,
+      "rotation": 1
+    },
+    {
+      "role": "age",
+      "rect": [
+        0.104844,
+        0.630728,
+        0.14713,
+        0.029006
+      ],
+      "font": "Georgia",
+      "size": 24,
+      "align": "center",
+      "month": 5,
+      "rotation": -1
+    },
+    {
+      "role": "age",
+      "rect": [
+        0.318397,
+        0.630728,
+        0.14713,
+        0.029006
+      ],
+      "font": "Georgia",
+      "size": 24,
+      "align": "center",
+      "month": 6,
+      "rotation": 1
+    },
+    {
+      "role": "age",
+      "rect": [
+        0.533843,
+        0.630728,
+        0.14713,
+        0.029006
+      ],
+      "font": "Georgia",
+      "size": 24,
+      "align": "center",
+      "month": 7,
+      "rotation": 0
+    },
+    {
+      "role": "age",
+      "rect": [
+        0.749288,
+        0.630728,
+        0.14713,
+        0.029006
+      ],
+      "font": "Georgia",
+      "size": 24,
+      "align": "center",
+      "month": 8,
+      "rotation": -1
+    },
+    {
+      "role": "age",
+      "rect": [
+        0.102952,
+        0.83258,
+        0.14713,
+        0.029006
+      ],
+      "font": "Georgia",
+      "size": 24,
+      "align": "center",
+      "month": 9,
+      "rotation": 2
+    },
+    {
+      "role": "age",
+      "rect": [
+        0.318397,
+        0.83258,
+        0.14713,
+        0.029006
+      ],
+      "font": "Georgia",
+      "size": 24,
+      "align": "center",
+      "month": 10,
+      "rotation": 1
+    },
+    {
+      "role": "age",
+      "rect": [
+        0.534473,
+        0.83258,
+        0.14713,
+        0.029006
+      ],
+      "font": "Georgia",
+      "size": 24,
+      "align": "center",
+      "month": 11,
+      "rotation": -1
+    },
+    {
+      "role": "age",
+      "rect": [
+        0.747396,
+        0.83258,
+        0.14713,
+        0.029006
+      ],
+      "font": "Georgia",
+      "size": 24,
+      "align": "center",
+      "month": 12,
+      "rotation": 2
+    },
+    {
+      "role": "footer",
+      "rect": [
+        0,
+        0,
+        1,
+        1
+      ],
+      "file": "Cards/album/square/footer.png"
+    },
+    {
+      "role": "brand",
+      "rect": [
+        0.396296,
+        0.899074,
+        0.207407,
+        0.048148
+      ],
+      "font": "Georgia-Italic",
+      "size": 31,
+      "align": "center"
+    }
+  ]
+}
