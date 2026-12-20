@@ -1329,8 +1329,9 @@ struct ContentView: View {
                         payload: snapshot.payload, viewer: store.milestoneViewer, isPushed: true, store: store
                     )
                     .toolbar {
-                        ToolbarItem(placement: .confirmationAction) {
-                            Button("Готово") { milestonePresentation = nil }
+                        ToolbarItem(placement: .topBarLeading) {
+                            Button("Закрыть", systemImage: "xmark") { milestonePresentation = nil }
+                                .accessibilityIdentifier("milestone.postcard.close")
                         }
                     }
                 }

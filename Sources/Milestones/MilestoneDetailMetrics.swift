@@ -27,104 +27,113 @@ struct MilestoneDetailMetrics: View {
         let nursing = feeding.breastLeftSeconds + feeding.breastRightSeconds
         let diaperCount = metrics.detailDiaperCount
         let sleep = metrics.sleep
-        let hasSleep = sleep.totalSeconds > 0 || sleep.count > 0
         let growth = metrics.growth
-        let hasGrowth = growth.weight.last != nil || growth.height.last != nil || growth.headCircumference.last != nil
+        let hasFeeding = feedCount > 0 || nursing > 0 || feeding.formulaML > 0 || feeding.expressedML > 0
+        let hasSleep = sleep.totalSeconds > 0 || sleep.count > 0
 
         VStack(alignment: .leading, spacing: AppDesign.Spacing.row) {
-            if feedCount > 0 || nursing > 0 || feeding.formulaML > 0 || feeding.expressedML > 0 {
-                card("Кормления", artwork: "WidgetFeedingArt", color: AppDesign.Palette.feeding) {
+            if hasFeeding || hasSleep || diaperCount > 0 {
+                VStack(spacing: 0) {
                     if feedCount > 0 {
-                        value("\(feedCount)", label: "Кормлений")
+                        value(feedCount.formatted(), label: "Кормления", artwork: "WidgetFeedingArt")
+                    } else if nursing > 0 {
+                        value(compactDuration(nursing), label: "Грудное вскармливание", artwork: "WidgetFeedingArt")
+                    } else if feeding.formulaML > 0 {
+                        value("\(feeding.formulaML) мл", label: "Смесь", artwork: "WidgetFeedingArt")
+                    } else if feeding.expressedML > 0 {
+                        value("\(feeding.expressedML) мл", label: "Сцеженное молоко", artwork: "WidgetFeedingArt")
                     }
-                    if nursing > 0 {
-                        value(duration(nursing), label: "Грудное вскармливание")
+                    if hasFeeding, hasSleep || diaperCount > 0 {
+                        Divider().padding(.horizontal, AppDesign.Spacing.actionInset)
                     }
-                    if feeding.formulaML > 0 {
-                        value("\(feeding.formulaML) мл", label: "Смесь")
-                    }
-                    if feeding.expressedML > 0 {
-                        value("\(feeding.expressedML) мл", label: "Сцеженное молоко")
-                    }
-                }
-            }
-            if diaperCount > 0 {
-                card("Подгузники", artwork: "WidgetDiaperArt", color: AppDesign.Palette.diaper) {
-                    value("\(diaperCount)", label: "Смен подгузника")
-                }
-            }
-            if hasSleep {
-                card("Сон", artwork: "WidgetSleepArt", color: AppDesign.Palette.sleep) {
                     if sleep.totalSeconds > 0 {
-                        value(duration(sleep.totalSeconds), label: "Всего сна")
+                        value(compactDuration(sleep.totalSeconds), label: "Сон", artwork: "WidgetSleepArt")
+                    } else if sleep.count > 0 {
+                        value(sleep.count.formatted(), label: "Снов", artwork: "WidgetSleepArt")
                     }
-                    if sleep.count > 0 {
-                        value("\(sleep.count)", label: "Снов")
-                    }
-                    if sleep.longestSeconds > 0, sleep.longestSeconds < sleep.totalSeconds {
-                        value(duration(sleep.longestSeconds), label: "Самый долгий сон")
+                    if diaperCount > 0 {
+                        if hasSleep {
+                            Divider().padding(.horizontal, AppDesign.Spacing.actionInset)
+                        }
+                        value(diaperCount.formatted(), label: "Подгузники", artwork: "WidgetDiaperArt")
                     }
                 }
+                .diaryCard(color: AppDesign.Palette.cardBackground, inset: 0)
             }
-            if hasGrowth {
-                card("Как растёт малыш", symbol: "ruler", color: AppDesign.Palette.health) {
+            if nursing > 0 || feeding.formulaML > 0 || feeding.expressedML > 0 || sleep.totalSeconds > 0 {
+                DisclosureGroup("Подробнее") {
+                    VStack(alignment: .leading, spacing: AppDesign.Spacing.group) {
+                        if nursing > 0 {
+                            value(duration(nursing), label: "Грудное вскармливание")
+                        }
+                        if feeding.formulaML > 0 {
+                            value("\(feeding.formulaML) мл", label: "Смесь")
+                        }
+                        if feeding.expressedML > 0 {
+                            value("\(feeding.expressedML) мл", label: "Сцеженное молоко")
+                        }
+                        if sleep.totalSeconds > 0 {
+                            value(duration(sleep.totalSeconds), label: "Всего сна")
+                        }
+                        if sleep.totalSeconds > 0, sleep.count > 0 {
+                            value("\(sleep.count)", label: "Снов")
+                        }
+                        if sleep.longestSeconds > 0, sleep.longestSeconds < sleep.totalSeconds {
+                            value(duration(sleep.longestSeconds), label: "Самый долгий сон")
+                        }
+                    }
+                    .padding(.top, AppDesign.Spacing.group)
+                }
+                .font(.subheadline)
+            }
+            if growth.weight.last != nil || growth.height.last != nil || growth.headCircumference.last != nil {
+                VStack(alignment: .leading, spacing: AppDesign.Spacing.group) {
+                    Label("Как растёт малыш", systemImage: "ruler")
+                        .font(.headline)
+                        .accessibilityAddTraits(.isHeader)
                     measurement(.weight, summary: growth.weight)
                     measurement(.height, summary: growth.height)
                     measurement(.headCircumference, summary: growth.headCircumference)
                 }
+                .diaryCard(color: AppDesign.Palette.cardBackground, inset: AppDesign.Spacing.actionInset)
             }
         }
     }
 
-    private func card(
-        _ title: LocalizedStringKey,
-        artwork: String? = nil,
-        symbol: String? = nil,
-        color: Color,
-        @ViewBuilder content: () -> some View
-    ) -> some View {
-        VStack(alignment: .leading, spacing: AppDesign.Spacing.group) {
-            HStack {
-                Text(title)
-                    .font(.headline)
-                    .accessibilityAddTraits(.isHeader)
-                Spacer(minLength: AppDesign.Spacing.group)
-                if let artwork {
-                    Image(artwork)
-                        .resizable()
-                        .scaledToFit()
-                        .frame(width: 36, height: 32)
-                        .accessibilityHidden(true)
-                } else if let symbol {
-                    Image(systemName: symbol)
-                        .font(.title3)
-                        .foregroundStyle(AppDesign.Palette.healthInk)
-                        .accessibilityHidden(true)
-                }
+    private func value(_ text: String, label: LocalizedStringKey, artwork: String? = nil) -> some View {
+        let title = HStack(spacing: AppDesign.Spacing.group) {
+            if let artwork {
+                Image(artwork)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: 44, height: 42)
+                    .accessibilityHidden(true)
             }
-            content()
+            Text(label)
+                .font(artwork == nil ? .subheadline : .body.weight(.medium))
         }
-        .diaryCard(color: color, inset: AppDesign.Spacing.actionInset)
-    }
-
-    private func value(_ text: String, label: LocalizedStringKey) -> some View {
-        let title = Text(label)
-            .font(.subheadline)
-            .foregroundStyle(.secondary)
         let amount = Text(text)
-            .font(.system(.title3, design: .rounded, weight: .bold))
+            .font((artwork == nil ? Font.subheadline : .title2).bold().monospacedDigit())
         return ViewThatFits(in: .horizontal) {
-            HStack(alignment: .firstTextBaseline, spacing: AppDesign.Spacing.group) {
-                title
+            HStack(spacing: AppDesign.Spacing.group) {
+                title.fixedSize(horizontal: true, vertical: false)
                 Spacer(minLength: AppDesign.Spacing.group)
-                amount
+                amount.fixedSize(horizontal: true, vertical: false)
             }
             VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
                 title
                 amount
             }
         }
+        .padding(.horizontal, artwork == nil ? 0 : AppDesign.Spacing.actionInset)
+        .padding(.vertical, artwork == nil ? 0 : AppDesign.Spacing.related)
+        .frame(minHeight: artwork == nil ? nil : 56)
         .accessibilityElement(children: .combine)
+    }
+
+    private func compactDuration(_ seconds: Double) -> String {
+        guard seconds >= 3600 else { return duration(seconds) }
+        return Duration.seconds(seconds).formatted(.units(allowed: [.hours, .minutes], width: .abbreviated))
     }
 
     @ViewBuilder private func measurement(_ type: MeasurementType, summary: MilestoneMeasurementSummary) -> some View {

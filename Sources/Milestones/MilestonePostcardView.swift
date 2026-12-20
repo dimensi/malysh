@@ -47,7 +47,9 @@ private struct MilestonePostcardEditor: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var options: MilestonePostcardOptions
-    @State private var tool: MilestonePostcardTool? = .template
+    @State private var tool: MilestonePostcardTool = .template
+    @State private var showsFullscreen = false
+    @State private var fullscreenPhotoRequest: PhotoRequest?
     @State private var pickerItem: PhotosPickerItem?
     @State private var photo: UIImage?
     @State private var usesDiaryPhoto = false
@@ -86,7 +88,9 @@ private struct MilestonePostcardEditor: View {
                 NavigationStack {
                     editor.toolbar {
                         ToolbarItem(placement: .cancellationAction) {
-                            Button("Закрыть") { dismiss() }
+                            Button("Закрыть", systemImage: "xmark") { dismiss() }
+                                .tint(AppDesign.Palette.primaryText)
+                                .accessibilityIdentifier("milestone.postcard.close")
                         }
                     }
                 }
@@ -135,6 +139,16 @@ private struct MilestonePostcardEditor: View {
             export = nil
             shareFile = nil
             choosingMonth = nil
+            fullscreenPhotoRequest = nil
+            showsFullscreen = false
+        }
+        .fullScreenCover(isPresented: $showsFullscreen, onDismiss: { fullscreenPhotoRequest = nil }) {
+            if fullscreenPhotoRequest == photoRequest {
+                MilestonePostcardFullscreen(artwork: artwork())
+                    .id(previewPhotos)
+            } else {
+                AppDesign.Palette.groupedBackground.ignoresSafeArea()
+            }
         }
         .sheet(item: $shareFile) { file in
             MilestonePostcardShareSheet(file: file) {
@@ -155,62 +169,96 @@ private struct MilestonePostcardEditor: View {
 
     private var editor: some View {
         GeometryReader { geometry in
-            if geometry.size.width >= 652, !dynamicTypeSize.isAccessibilitySize {
-                HStack(spacing: AppDesign.Spacing.section) {
+            let size = geometry.size
+            let isWide = !dynamicTypeSize.isAccessibilitySize && (
+                size.width >= 652 || (size.width >= 560 && size.width > size.height * 1.5)
+            )
+            if isWide {
+                HStack(spacing: AppDesign.Spacing.group) {
                     preview
-                    VStack(spacing: 0) {
-                        toolBar
-                        Divider()
-                        ScrollView { toolPanel }
-                            .scrollDismissesKeyboard(.interactively)
-                        exportBar
-                    }
-                    .frame(width: min(420, geometry.size.width * 0.46))
-                    .background(AppDesign.Palette.cardBackground)
+                    controls(panelHeight: max(0, size.height - 84))
+                        .frame(width: min(420, size.width * 0.52))
+                        .frame(maxHeight: .infinity, alignment: .bottom)
                 }
             } else {
                 VStack(spacing: 0) {
                     preview
-                    VStack(spacing: 0) {
-                        toolBar
-                        if tool != nil {
-                            Divider()
-                            ScrollView { toolPanel }
-                                .scrollBounceBehavior(.basedOnSize)
-                                .scrollDismissesKeyboard(.interactively)
-                                .frame(height: geometry.size.height * 0.34)
-                        }
-                        exportBar
-                    }
-                    .background(AppDesign.Palette.cardBackground)
+                    controls(panelHeight: size.height * 0.55)
                 }
             }
         }
-        .background(AppDesign.Palette.groupedBackground)
+        .background {
+            AppDesign.Palette.groupedBackground
+                .overlay {
+                    LinearGradient(
+                        colors: [AppDesign.Palette.accent.opacity(0.05), AppDesign.Palette.accent.opacity(0.12)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                }
+                .ignoresSafeArea()
+        }
         .navigationTitle("Открытка")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                shareMenu
+            }
+            .sharedBackgroundVisibility(.hidden)
+        }
     }
 
     private var preview: some View {
         let rendered = artwork()
-        return VStack(spacing: AppDesign.Spacing.group) {
-            Text("Предпросмотр")
-                .font(AppDesign.Typography.itemTitle)
-                .accessibilityAddTraits(.isHeader)
-            GeometryReader { geometry in
-                let size = options.format.size
-                let ratio = size.width / size.height
-                let width = min(geometry.size.width, geometry.size.height * ratio)
+        return GeometryReader { geometry in
+            let size = options.format.size
+            let ratio = size.width / size.height
+            let width = min(geometry.size.width, geometry.size.height * ratio)
+            Button {
+                guard canOpenFullscreen else { return }
+                fullscreenPhotoRequest = photoRequest
+                showsFullscreen = true
+            } label: {
                 MilestonePostcardPreview(artwork: rendered, showsLoadingIndicator: true)
                     .id(previewPhotos)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
                     .frame(width: width, height: width / ratio)
-                    .clipShape(.rect(cornerRadius: AppDesign.Radius.card))
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityLabel(rendered.accessibilityText)
+                    .shadow(color: .black.opacity(0.14), radius: 7, y: 4)
+                    .contentShape(.rect)
             }
+            .buttonStyle(.plain)
+            .disabled(!canOpenFullscreen)
+            .accessibilityLabel(rendered.accessibilityText)
+            .accessibilityHint("Открывает открытку на весь экран")
+            .accessibilityIdentifier("milestone.postcard.preview")
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .padding(AppDesign.Spacing.row)
+        .padding(AppDesign.Spacing.group)
+    }
+
+    private var canOpenFullscreen: Bool {
+        export == nil && shareFile == nil
+    }
+
+    private func controls(panelHeight: CGFloat) -> some View {
+        VStack(spacing: 0) {
+            if tool == .template, !dynamicTypeSize.isAccessibilitySize, panelHeight >= 110 {
+                templateTools
+                    .padding(.vertical, AppDesign.Spacing.related)
+            } else {
+                ScrollView { toolPanel }
+                    .scrollBounceBehavior(.basedOnSize)
+                    .scrollDismissesKeyboard(.interactively)
+                    .frame(height: panelHeight)
+                    .id(tool)
+            }
+            toolBar
+                .padding(.top, AppDesign.Spacing.group)
+                .padding(.horizontal, AppDesign.Spacing.group)
+                .padding(.bottom, AppDesign.Spacing.group)
+        }
+        .disabled(export != nil)
     }
 
     @ViewBuilder
@@ -218,7 +266,7 @@ private struct MilestonePostcardEditor: View {
         if dynamicTypeSize.isAccessibilitySize {
             accessibleToolMenu
         } else {
-            scrollingToolBar
+            compactToolBar
         }
     }
 
@@ -231,44 +279,45 @@ private struct MilestonePostcardEditor: View {
                     Label(item.label, systemImage: tool == item ? "checkmark" : item.icon)
                 }
             }
-            if tool != nil {
-                Button("Свернуть инструменты", systemImage: "chevron.up") {
-                    tool = nil
-                }
-            }
         } label: {
-            Label(tool?.label ?? "Настройки открытки", systemImage: "chevron.up.chevron.down")
+            Label(tool.label, systemImage: "chevron.up.chevron.down")
                 .font(AppDesign.Typography.detail)
                 .frame(minHeight: AppDesign.Metrics.minimumTouch)
                 .padding(.horizontal, AppDesign.Spacing.row)
         }
         .accessibilityLabel("Настройки открытки")
-        .accessibilityValue(tool?.label ?? "Свёрнуто")
+        .accessibilityValue(tool.label)
     }
 
-    private var scrollingToolBar: some View {
-        ScrollView(.horizontal) {
-            HStack(spacing: AppDesign.Spacing.group) {
-                ForEach(MilestonePostcardTool.allCases) { item in
-                    Button {
-                        tool = tool == item ? nil : item
-                    } label: {
-                        Label(item.label, systemImage: item.icon)
-                            .font(AppDesign.Typography.detail)
-                            .padding(.horizontal, AppDesign.Spacing.group)
-                            .frame(minHeight: AppDesign.Metrics.minimumTouch)
-                            .foregroundStyle(tool == item ? AppDesign.Palette.onAccent : AppDesign.Palette.primaryText)
-                            .background(tool == item ? AppDesign.Palette.accent : .clear, in: Capsule())
+    private var compactToolBar: some View {
+        HStack(spacing: AppDesign.Spacing.related) {
+            ForEach(MilestonePostcardTool.allCases) { item in
+                Button {
+                    tool = item
+                } label: {
+                    VStack(spacing: AppDesign.Spacing.related) {
+                        Image(systemName: item.icon)
+                            .font(.body)
+                            .accessibilityHidden(true)
+                        Text(item.label)
+                            .font(AppDesign.Typography.note)
+                            .multilineTextAlignment(.center)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityAddTraits(tool == item ? .isSelected : [])
-                    .accessibilityHint(tool == item ? "Свернуть инструменты" : "Развернуть инструменты")
+                    .padding(.vertical, AppDesign.Spacing.related)
+                    .frame(maxWidth: .infinity, minHeight: 48)
+                    .foregroundStyle(tool == item ? AppDesign.Palette.accent : AppDesign.Palette.primaryText)
+                    .background(tool == item ? AppDesign.Palette.accent.opacity(0.14) : .clear,
+                                in: CardAppearance.buttonShape)
+                    .contentShape(.rect)
                 }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(tool == item ? .isSelected : [])
             }
-            .padding(.horizontal, AppDesign.Spacing.row)
-            .padding(.vertical, AppDesign.Spacing.related)
         }
-        .scrollIndicators(.hidden)
+        .padding(6)
+        .background(.regularMaterial, in: .rect(cornerRadius: AppDesign.Radius.card))
+        .shadow(color: .black.opacity(0.08), radius: 8, y: 4)
     }
 
     private var toolPanel: some View {
@@ -293,43 +342,41 @@ private struct MilestonePostcardEditor: View {
                 }
             case .content:
                 contentTools
-            case nil:
-                EmptyView()
+            case .format:
+                Picker("Формат", selection: setting(\.format)) {
+                    ForEach(MilestonePostcardFormat.allCases, id: \.self) { format in
+                        Text(format.rawValue).tag(format)
+                    }
+                }
+                .pickerStyle(.menu)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(AppDesign.Spacing.row)
-        .disabled(export != nil)
-        .id(tool)
     }
 
     private var templateTools: some View {
-        VStack(alignment: .leading, spacing: AppDesign.Spacing.row) {
-            Group {
-                if dynamicTypeSize.isAccessibilitySize {
-                    VStack(spacing: AppDesign.Spacing.group) {
-                        templateTiles()
-                    }
-                } else if templates.count > 3 {
-                    ScrollView(.horizontal) {
-                        HStack(alignment: .top, spacing: AppDesign.Spacing.related) {
-                            templateTiles(width: 104)
-                        }
-                    }
-                } else {
-                    HStack(alignment: .top, spacing: AppDesign.Spacing.related) {
-                        templateTiles()
-                    }
+        Group {
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(spacing: AppDesign.Spacing.group) {
+                    templateTiles()
                 }
-            }
-            .id(previewPhotos)
-            Picker("Формат", selection: setting(\.format)) {
-                ForEach(MilestonePostcardFormat.allCases, id: \.self) { format in
-                    Text(format.rawValue).tag(format)
+            } else if templates.count > 3 {
+                ScrollView(.horizontal) {
+                    HStack(alignment: .top, spacing: AppDesign.Spacing.group) {
+                        templateTiles(width: 104)
+                    }
+                    .padding(.horizontal, AppDesign.Spacing.group)
                 }
+                .scrollBounceBehavior(.basedOnSize)
+            } else {
+                HStack(alignment: .top, spacing: AppDesign.Spacing.group) {
+                    templateTiles()
+                }
+                .padding(.horizontal, AppDesign.Spacing.group)
             }
-            .pickerStyle(.segmented)
         }
+        .id(previewPhotos)
     }
 
     private func templateTiles(width: CGFloat? = nil) -> some View {
@@ -461,14 +508,6 @@ private struct MilestonePostcardEditor: View {
                     .textFieldStyle(.roundedBorder)
                     .frame(minHeight: AppDesign.Metrics.minimumTouch)
             }
-            Button("Сбросить настройки", systemImage: "arrow.counterclockwise", role: .destructive) {
-                confirmReset = true
-            }
-            .frame(minHeight: AppDesign.Metrics.minimumTouch)
-            .alert("Сбросить настройки открытки?", isPresented: $confirmReset) {
-                Button("Отмена", role: .cancel) {}
-                Button("Сбросить", role: .destructive, action: reset)
-            }
         }
     }
 
@@ -479,45 +518,40 @@ private struct MilestonePostcardEditor: View {
         return [.name, .age, .date, .caption, .logo]
     }
 
-    private var exportBar: some View {
-        VStack(spacing: AppDesign.Spacing.related) {
+    private var shareMenu: some View {
+        Menu {
+            Button("Сохранить в «Фото»", systemImage: "square.and.arrow.down") {
+                export = ExportRequest(action: .save, photos: photoRequest)
+            }
+            .disabled(!canExport)
+            Button("Поделиться PNG", systemImage: "square.and.arrow.up") {
+                export = ExportRequest(action: .share, photos: photoRequest)
+            }
+            .disabled(!canExport)
             Divider()
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: AppDesign.Spacing.group) {
-                    Button("Сохранить в «Фото»", systemImage: "square.and.arrow.down") {
-                        export = ExportRequest(action: .save, photos: photoRequest)
-                    }
-                    .buttonStyle(.bordered)
-                    Button("Поделиться PNG", systemImage: "square.and.arrow.up") {
-                        export = ExportRequest(action: .share, photos: photoRequest)
-                    }
-                    .buttonStyle(.borderedProminent)
-                }
-                .fixedSize(horizontal: true, vertical: false)
-                Menu(
-                    dynamicTypeSize.isAccessibilitySize ? "Экспорт" : "Сохранить или поделиться",
-                    systemImage: "square.and.arrow.up"
-                ) {
-                    Button("Сохранить в «Фото»", systemImage: "square.and.arrow.down") {
-                        export = ExportRequest(action: .save, photos: photoRequest)
-                    }
-                    Button("Поделиться PNG", systemImage: "square.and.arrow.up") {
-                        export = ExportRequest(action: .share, photos: photoRequest)
-                    }
-                }
-                .accessibilityLabel("Сохранить открытку в «Фото» или поделиться PNG")
+            Button("Сбросить настройки", systemImage: "arrow.counterclockwise", role: .destructive) {
+                confirmReset = true
             }
-            .controlSize(.large)
-            .font(AppDesign.Typography.detail)
-            .frame(minHeight: AppDesign.Metrics.minimumTouch)
-            .disabled(!canExport || export != nil)
-            if export != nil {
-                ProgressView("Подготовка открытки…")
-                    .font(AppDesign.Typography.note)
+        } label: {
+            Group {
+                if export != nil {
+                    ProgressView().tint(AppDesign.Palette.onAccent)
+                } else {
+                    Image(systemName: "square.and.arrow.up")
+                        .font(.body.weight(.semibold))
+                }
             }
+            .foregroundStyle(AppDesign.Palette.onAccent)
+            .frame(width: AppDesign.Metrics.minimumTouch, height: AppDesign.Metrics.minimumTouch)
+            .background(AppDesign.Palette.accent, in: Circle())
         }
-        .padding(.horizontal, AppDesign.Spacing.row)
-        .padding(.bottom, AppDesign.Spacing.group)
+        .disabled(export != nil)
+        .accessibilityLabel(export == nil ? "Поделиться открыткой" : "Подготовка открытки…")
+        .accessibilityIdentifier("milestone.postcard.share")
+        .alert("Сбросить настройки открытки?", isPresented: $confirmReset) {
+            Button("Отмена", role: .cancel) {}
+            Button("Сбросить", role: .destructive, action: reset)
+        }
     }
 
     private func setting<Value>(_ keyPath: WritableKeyPath<MilestonePostcardOptions, Value>) -> Binding<Value> {

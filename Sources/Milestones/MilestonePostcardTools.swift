@@ -8,7 +8,7 @@ extension MilestonePhotoProvider {
 }
 
 enum MilestonePostcardTool: String, Identifiable, CaseIterable {
-    case template, photo, content
+    case template, photo, content, format
 
     var id: Self {
         self
@@ -16,9 +16,10 @@ enum MilestonePostcardTool: String, Identifiable, CaseIterable {
 
     var label: String {
         switch self {
-        case .template: "Шаблон"
+        case .template: "Стиль"
         case .photo: "Фото"
-        case .content: "Текст и данные"
+        case .content: "Текст"
+        case .format: "Формат"
         }
     }
 
@@ -27,6 +28,7 @@ enum MilestonePostcardTool: String, Identifiable, CaseIterable {
         case .template: "rectangle.on.rectangle"
         case .photo: "photo"
         case .content: "textformat"
+        case .format: "aspectratio"
         }
     }
 }
@@ -44,33 +46,125 @@ struct MilestonePostcardTemplateTile: View {
     let select: () -> Void
 
     var body: some View {
-        let format = artwork.options.format.size
         Button(action: select) {
             VStack(spacing: AppDesign.Spacing.related) {
-                MilestonePostcardPreview(artwork: artwork)
-                    .aspectRatio(format.width / format.height, contentMode: .fit)
-                    .frame(maxWidth: 64, maxHeight: 72)
-                    .clipShape(.rect(cornerRadius: AppDesign.Spacing.group))
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
-                Text(template.label)
-                    .font(AppDesign.Typography.note)
+                thumbnail
+                Text(label)
+                    .font(AppDesign.Typography.note.weight(selected ? .semibold : .regular))
+                    .foregroundStyle(selected ? AppDesign.Palette.accent : AppDesign.Palette.primaryText)
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
             }
             .frame(maxWidth: .infinity, minHeight: AppDesign.Metrics.minimumTouch, alignment: .top)
-            .padding(AppDesign.Spacing.related)
-            .background {
-                RoundedRectangle(cornerRadius: AppDesign.Radius.card)
-                    .strokeBorder(selected ? AppDesign.Palette.accent : Color.secondary.opacity(0.35),
-                                  lineWidth: selected ? 2 : 1)
-            }
             .contentShape(.rect)
             .foregroundStyle(AppDesign.Palette.primaryText)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(template.label)
         .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private var label: String {
+        switch template {
+        case .photo: "Фото"
+        case .circle: "Круг"
+        case .album: "Альбом"
+        case .fairytale, .minimal: template.label
+        }
+    }
+
+    private var thumbnail: some View {
+        let size = artwork.options.format.size
+        let shape = RoundedRectangle(cornerRadius: AppDesign.Spacing.group)
+        return GeometryReader { geometry in
+            let width = geometry.size.width
+            let height = width * size.height / size.width
+            let y = geometry.size.height / 2 + max(0, height - geometry.size.height) * (0.5 - cropPosition)
+            MilestonePostcardPreview(artwork: artwork)
+                .frame(width: width, height: height)
+                .position(x: geometry.size.width / 2, y: y)
+        }
+        .frame(height: 64)
+        .clipShape(shape)
+        .overlay {
+            shape.strokeBorder(selected ? AppDesign.Palette.accent : Color.secondary.opacity(0.25),
+                               lineWidth: selected ? 2 : 1)
+        }
+        .shadow(color: .black.opacity(0.08), radius: 2, y: 1)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    /// Frames the illustration, portrait or photo arrangement rather than the surrounding paper.
+    private var cropPosition: CGFloat {
+        switch template {
+        case .fairytale, .circle: 0.5
+        case .photo, .album: 0.35
+        case .minimal: 0.65
+        }
+    }
+}
+
+@MainActor
+struct MilestonePostcardFullscreen: View {
+    let artwork: MilestonePostcardArtwork
+
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.dismiss) private var dismiss
+    @State private var image: UIImage?
+    @State private var imageID = UUID()
+    @State private var resetToken = UUID()
+    @State private var isZoomed = false
+    @State private var failed = false
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if let image {
+                    PhotoZoomView(
+                        photoID: imageID,
+                        image: image,
+                        accessibilityIdentifier: "milestone.postcard.fullscreen",
+                        accessibilityLabel: artwork.accessibilityText,
+                        resetToken: resetToken,
+                        onZoomChange: { isZoomed = $0 },
+                        onTap: {},
+                        onSwipeDown: { dismiss() }
+                    )
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(artwork.accessibilityText)
+                    .accessibilityAddTraits(.isImage)
+                    .accessibilityActions {
+                        if isZoomed {
+                            Button("Сбросить масштаб") { resetToken = UUID() }
+                        }
+                    }
+                } else if failed {
+                    ContentUnavailableView("Не удалось открыть открытку", systemImage: "photo")
+                } else {
+                    ProgressView("Подготовка открытки…")
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(AppDesign.Palette.groupedBackground)
+            .navigationTitle("Открытка")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Закрыть", systemImage: "xmark") { dismiss() }
+                }
+            }
+        }
+        .task(id: artwork) {
+            image = nil
+            failed = false
+            isZoomed = false
+            let data = await artwork.png(colorScheme: colorScheme)
+            guard !Task.isCancelled else { return }
+            image = data.flatMap { UIImage(data: $0) }
+            imageID = UUID()
+            failed = image == nil
+        }
     }
 }
 

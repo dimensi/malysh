@@ -1,9 +1,11 @@
+import ImageIO
 import SwiftUI
 
 @MainActor struct MilestoneCollectionView: View {
     let store: AppStore
     let babyID: UUID
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @State private var columnCount = 2
 
     var body: some View {
         DiaryRootScroll {
@@ -28,66 +30,68 @@ import SwiftUI
                     }
                 }
                 .frame(maxWidth: 800)
+                .onGeometryChange(for: Int.self) { geometry in
+                    switch geometry.size.width {
+                    case 680...: 4
+                    case 500...: 3
+                    default: 2
+                    }
+                } action: {
+                    columnCount = $0
+                }
                 .frame(maxWidth: .infinity)
             } else {
                 ContentUnavailableView("Достижения недоступны", systemImage: "calendar")
             }
         }
         .navigationTitle("Достижения")
-        .navigationBarTitleDisplayMode(.inline)
+        .navigationBarTitleDisplayMode(.large)
     }
 
     private func progress(windows: [MilestoneWindow], received: Set<MilestoneID>) -> some View {
-        let latest = windows.last { received.contains($0.id) }
-        return VStack(alignment: .leading, spacing: AppDesign.Spacing.row) {
-            VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
-                Text("Первый год").font(.title2.bold()).accessibilityAddTraits(.isHeader)
-                Text("Открыто \(received.count) из \(MilestoneKind.allCases.count)")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: AppDesign.Spacing.group) {
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .firstTextBaseline) {
+                    progressTitle
+                    Spacer(minLength: AppDesign.Spacing.group)
+                    progressCount(received.count, total: windows.count)
+                }
+                VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
+                    progressTitle
+                    progressCount(received.count, total: windows.count)
+                }
             }
             .accessibilityElement(children: .combine)
             .accessibilityIdentifier("milestone.collection.progress")
             HStack(spacing: AppDesign.Spacing.related) {
                 ForEach(windows) { window in
-                    let isOpen = received.contains(window.id)
-                    VStack(spacing: AppDesign.Spacing.related) {
-                        if !dynamicTypeSize.isAccessibilitySize {
-                            Image(systemName: window.id.kind.milestoneSymbol)
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(isOpen ? AppDesign.Palette.accent : AppDesign.Palette.secondaryText)
-                        }
-                        Capsule()
-                            .fill(isOpen ? AppDesign.Palette.accent : Color.secondary.opacity(0.2))
-                            .frame(height: 4)
-                    }
-                    .frame(maxWidth: .infinity)
+                    Capsule()
+                        .fill(AppDesign.Palette.accent.opacity(received.contains(window.id) ? 1 : 0.16))
+                        .frame(height: 4)
                 }
             }
             .accessibilityHidden(true)
-            if let latest {
-                NavigationLink(value: ChildProfileView.Destination.milestone(latest.id)) {
-                    Label("Последнее достижение", systemImage: "arrow.right.circle")
-                        .lineLimit(nil)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(minHeight: AppDesign.Metrics.minimumTouch, alignment: .leading)
-                }
-            }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(AppDesign.Spacing.contentInset)
-        .background {
-            MilestoneSurface(kind: latest?.id.kind ?? .week01)
-        }
-        .clipShape(.rect(cornerRadius: AppDesign.Radius.card))
+    }
+
+    private var progressTitle: some View {
+        Text("Первый год")
+            .font(AppDesign.Typography.itemTitle)
+            .accessibilityAddTraits(.isHeader)
+    }
+
+    private func progressCount(_ count: Int, total: Int) -> some View {
+        Text("\(count) из \(total)")
+            .font(AppDesign.Typography.detail)
+            .monospacedDigit()
+            .foregroundStyle(.secondary)
     }
 
     private var columns: [GridItem] {
-        if dynamicTypeSize >= .xxLarge {
-            [GridItem(.flexible(), alignment: .topLeading)]
-        } else {
-            [GridItem(.adaptive(minimum: 155, maximum: 320), spacing: AppDesign.Spacing.row, alignment: .topLeading)]
-        }
+        Array(
+            repeating: GridItem(.flexible(), spacing: AppDesign.Spacing.row, alignment: .topLeading),
+            count: dynamicTypeSize.isAccessibilitySize ? 1 : columnCount
+        )
     }
 
     private func entry(_ window: MilestoneWindow, received: Bool, today: CivilDay) -> some View {
@@ -100,57 +104,214 @@ import SwiftUI
             } else {
                 let end = window.period.endDayExclusive
                 let future = (end.year, end.month, end.day) > (today.year, today.month, today.day)
-                tile(window, status: future ? "Впереди" : "Нет итогов", received: false, upcoming: future)
+                tile(window, status: future ? "Впереди" : "Нет итогов", received: false, future: future)
             }
         }
         .accessibilityIdentifier("milestone.collection.\(window.id.kind.rawValue)")
     }
 
     private func tile(
-        _ window: MilestoneWindow, status: LocalizedStringKey, received: Bool, upcoming: Bool = false
+        _ window: MilestoneWindow, status: LocalizedStringKey, received: Bool, future: Bool = false
     ) -> some View {
         let kind = window.id.kind
-        let layout = kind == .month12 && !dynamicTypeSize.isAccessibilitySize
-            ? AnyLayout(HStackLayout(spacing: AppDesign.Spacing.row))
-            : AnyLayout(VStackLayout(alignment: .leading, spacing: AppDesign.Spacing.group))
-        return layout {
-            tileCaption(window, upcoming: upcoming)
-                .padding([.top, .horizontal], AppDesign.Spacing.actionInset)
-            MilestoneBear(kind: kind, silhouette: !received)
-                .frame(height: kind == .month12 ? 220 : 144)
-                .frame(maxWidth: .infinity)
+        let peach = kind == .month01 && received
+        let scrim: Color = peach ? .white : .black
+        return ZStack(alignment: .bottomLeading) {
+            Color.clear.aspectRatio(kind == .month12 ? 1.8 : 0.95, contentMode: .fit)
+            VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
+                Text(kind == .week01 ? kind.displayTitle : kind.ageTitle)
+                    .font(kind == .month12 ? .title2.bold() : AppDesign.Typography.itemTitle)
+                Text(window.displayDate(window.period.endExclusive))
+                    .font(AppDesign.Typography.note)
+                if !received, !future {
+                    Text(status)
+                        .font(AppDesign.Typography.note)
+                        .foregroundStyle(.white.opacity(0.85))
+                        .accessibilityHidden(true)
+                }
+            }
+            .foregroundStyle(peach ? Color.black : Color.white)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(AppDesign.Spacing.row)
+            .padding(.top, dynamicTypeSize.isAccessibilitySize ? 150 : 82)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .foregroundStyle(AppDesign.Palette.primaryText)
-        .background { MilestoneSurface(kind: kind, subdued: !received) }
+        .background {
+            MilestonePosterArt(kind: kind, locked: !received, hero: false)
+                .overlay {
+                    LinearGradient(stops: [
+                        .init(color: .clear, location: 0.52),
+                        .init(color: scrim.opacity(peach ? 0.56 : 0.48), location: 0.78),
+                        .init(color: scrim.opacity(peach ? 0.92 : 0.78), location: 1),
+                    ], startPoint: .top, endPoint: .bottom)
+                }
+        }
+        .overlay(alignment: .topTrailing) {
+            if future {
+                Image(systemName: "lock.fill")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(AppDesign.Palette.primaryText)
+                    .padding(AppDesign.Spacing.group)
+                    .background(.thinMaterial, in: Circle())
+                    .padding(AppDesign.Spacing.group)
+                    .accessibilityHidden(true)
+            }
+        }
         .clipShape(.rect(cornerRadius: AppDesign.Radius.card))
         .contentShape(.rect(cornerRadius: AppDesign.Radius.card))
         .accessibilityElement(children: .combine)
         .accessibilityValue(Text(status))
     }
+}
 
-    private func tileCaption(_ window: MilestoneWindow, upcoming: Bool) -> some View {
-        let kind = window.id.kind
-        return VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
-            if let occasion = kind.occasion {
-                Text(occasion)
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
+struct MilestonePosterArt: View {
+    let kind: MilestoneKind
+    let locked: Bool
+    let hero: Bool
+
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var layers: Layers?
+
+    var body: some View {
+        GeometryReader { geometry in
+            scene(in: geometry.size)
+        }
+        .accessibilityHidden(true)
+        .allowsHitTesting(false)
+        .task(id: kind) {
+            let decoded = await Layers.load(kind, hero: hero)
+            guard !Task.isCancelled else { return }
+            layers = decoded
+        }
+    }
+
+    private func scene(in size: CGSize) -> some View {
+        let edge = min(size.width, size.height)
+        let flying = kind == .month01
+        let bearFrame = CGSize(width: size.width * (flying ? 0.90 : 0.87), height: size.height * (hero ? 0.80 : 0.68))
+        return ZStack {
+            MilestoneSurface(kind: kind, subdued: locked)
+            if let sky = layers?.sky {
+                raster(sky)
+                    .scaledToFill()
+                    .frame(width: size.width, height: size.height)
+                    .clipped()
+                    .saturation(locked ? 0.52 : 1)
             }
-            Text(kind.ageTitle)
-                .font(.system(kind == .month12 ? .largeTitle : .title2, design: .rounded, weight: .heavy))
-            HStack(spacing: AppDesign.Spacing.related) {
-                Text(window.displayDate(window.period.endExclusive))
-                    .font(.caption)
-                if upcoming {
-                    Image(systemName: "lock.fill")
-                        .font(.caption2)
-                        .accessibilityHidden(true)
+            if let clouds = layers?.clouds {
+                raster(clouds)
+                    .scaledToFit()
+                    .frame(width: size.width)
+                    .frame(height: size.height, alignment: .bottom)
+            }
+            if let cloud = layers?.flankCloud {
+                raster(cloud)
+                    .scaledToFit()
+                    .frame(width: edge * 0.52)
+                    .opacity(0.84)
+                    .position(x: size.width * 0.08, y: size.height * 0.70)
+                raster(cloud)
+                    .scaledToFit()
+                    .frame(width: edge * 0.47)
+                    .scaleEffect(x: -1, y: 1)
+                    .opacity(0.75)
+                    .position(x: size.width * 0.91, y: size.height * 0.65)
+            }
+            if let moon = layers?.moon {
+                raster(moon)
+                    .scaledToFit()
+                    .frame(width: edge * 0.17, height: edge * 0.17)
+                    .position(x: size.width * 0.17, y: size.height * (hero ? 0.28 : 0.18))
+            }
+            if let decoration = layers?.decoration {
+                let bunting = kind == .month12
+                raster(decoration)
+                    .scaledToFit()
+                    .frame(width: edge * (bunting ? 0.40 : 0.12), height: edge * 0.16)
+                    .rotationEffect(.degrees(-9))
+                    .position(x: size.width * (bunting ? 0.22 : 0.28), y: size.height * (bunting ? 0.08 : 0.12))
+                raster(decoration)
+                    .scaledToFit()
+                    .frame(width: edge * (bunting ? 0.40 : 0.08), height: edge * 0.16)
+                    .rotationEffect(.degrees(11))
+                    .position(x: size.width * (bunting ? 0.78 : 0.86), y: size.height * (bunting ? 0.08 : 0.39))
+                if hero, flying {
+                    raster(decoration)
+                        .scaledToFit()
+                        .frame(width: edge * 0.055, height: edge * 0.055)
+                        .position(x: size.width * 0.07, y: size.height * 0.39)
                 }
             }
-            .foregroundStyle(.secondary)
+            Color.black.opacity(colorScheme == .dark ? 0.16 : 0)
+            bear
+                .frame(width: bearFrame.width, height: bearFrame.height)
+                .position(x: size.width / 2, y: size.height * (hero ? 0.49 : 0.40))
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(width: size.width, height: size.height)
+        .clipped()
+    }
+
+    private func raster(_ image: CGImage) -> Image {
+        Image(decorative: image, scale: 1).resizable()
+    }
+
+    @ViewBuilder private var bear: some View {
+        if let image = layers?.bear {
+            if locked {
+                AppDesign.Palette.accent.opacity(0.62)
+                    .mask { raster(image).scaledToFit() }
+            } else {
+                raster(image).scaledToFit()
+            }
+        } else if layers != nil {
+            MilestoneBear(kind: kind, silhouette: locked)
+        }
+    }
+
+    private struct Layers: Sendable {
+        let sky: CGImage?
+        let clouds: CGImage?
+        let bear: CGImage?
+        let decoration: CGImage?
+        let moon: CGImage?
+        let flankCloud: CGImage?
+
+        @concurrent
+        static func load(_ kind: MilestoneKind, hero: Bool) async -> Self {
+            let period = kind.rawValue
+            let clouds = kind == .month03 || kind == .month04 ? "clouds-light" : "clouds"
+            let decoration = switch kind {
+            case .month02, .month05, .month09: "Shared/heart"
+            case .month06: "Shared/balloon_lilac"
+            case .month12: "month12/bunting"
+            default: "Shared/star"
+            }
+            let peach = kind == .month01 && !hero
+            let bearPath = kind == .month01 ? "Posters/month01-flight" : "Cards/Scenes/\(period)/postcard"
+            let hasCloudFraming = kind == .week01 || kind == .month01
+            return Self(
+                sky: image("Posters/\(peach ? "month01-peach" : period)", maxPixelSize: 1200),
+                clouds: image("Posters/\(clouds)", maxPixelSize: 960),
+                bear: image(bearPath, maxPixelSize: 960),
+                decoration: image("Cards/Scenes/\(decoration)", maxPixelSize: 384),
+                moon: kind == .week01 || (kind == .month01 && hero)
+                    ? image("Cards/Scenes/Shared/moon", maxPixelSize: 256) : nil,
+                flankCloud: hasCloudFraming ? image("Cards/Scenes/Shared/cloud", maxPixelSize: 512) : nil
+            )
+        }
+
+        private static func image(_ path: String, maxPixelSize: Int) -> CGImage? {
+            guard !Task.isCancelled,
+                  let url = Bundle.main.resourceURL?.appendingPathComponent("Milestones/\(path).webp"),
+                  let source = CGImageSourceCreateWithURL(url as CFURL, nil)
+            else { return nil }
+            return CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
+                kCGImageSourceShouldCacheImmediately: true,
+            ] as CFDictionary)
+        }
     }
 }
 
@@ -160,24 +321,6 @@ extension MilestoneKind {
         case .week01: "1 неделя"
         case .month12: "1 год"
         default: displayTitle
-        }
-    }
-
-    var occasion: String? {
-        switch self {
-        case .week01: "Первая веха"
-        case .month06: "Полгода"
-        case .month12: displayTitle
-        default: nil
-        }
-    }
-
-    var milestoneSymbol: String {
-        switch self {
-        case .week01: "moon.stars.fill"
-        case .month06: "heart.fill"
-        case .month12: "crown.fill"
-        default: "star.fill"
         }
     }
 

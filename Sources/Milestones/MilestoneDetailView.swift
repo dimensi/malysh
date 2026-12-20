@@ -18,8 +18,8 @@ import SwiftUI
                 ContentUnavailableView("Достижение недоступно", systemImage: "calendar")
             }
         }
-        .navigationTitle(id.kind.displayTitle)
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar(.hidden, for: .tabBar)
     }
 }
 
@@ -44,6 +44,7 @@ private struct MilestoneDetailContent: View {
     @State private var refreshRequested = false
     @State private var refreshError: String?
     @State private var keepsake: Keepsake?
+    @Environment(\.locale) private var locale
 
     private struct PhotoScope: Equatable {
         let diary: MilestoneLifecycle.Scope?
@@ -73,24 +74,50 @@ private struct MilestoneDetailContent: View {
     }
 
     var body: some View {
-        DiaryAdaptiveLayout(paneInset: AppDesign.Spacing.contentInset) { expanded in
-            DiaryRootScroll {
-                let layout = expanded
-                    ? AnyLayout(HStackLayout(alignment: .top, spacing: AppDesign.Spacing.section))
-                    : AnyLayout(VStackLayout(alignment: .leading, spacing: AppDesign.Spacing.section))
-                layout {
-                    VStack(spacing: AppDesign.Spacing.section) {
+        GeometryReader { geometry in
+            // Measure the whole window before the postcard inset reduces the scroll viewport.
+            let screenHeight = geometry.size.height + geometry.safeAreaInsets.top + geometry.safeAreaInsets.bottom
+            ScrollView {
+                VStack(spacing: 0) {
+                    hero(height: min(screenHeight * 0.42, 370))
+                    VStack(spacing: AppDesign.Spacing.row) {
                         header
-                        actions
+                        summary
                         if let keepsake, keepsake.scope == photoScope {
                             personalPhoto(keepsake)
                         }
                     }
+                    .padding(.horizontal, AppDesign.Spacing.contentInset)
+                    .padding(.bottom, AppDesign.Spacing.section)
+                    .frame(maxWidth: 600)
                     .frame(maxWidth: .infinity)
-                    summary
                 }
-                .frame(maxWidth: 980)
-                .frame(maxWidth: .infinity)
+            }
+            .ignoresSafeArea(.container, edges: .top)
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                postcardAction
+                    .frame(maxWidth: 600)
+                    .padding(.horizontal, AppDesign.Spacing.contentInset)
+                    .padding(.vertical, AppDesign.Spacing.row)
+                    .frame(maxWidth: .infinity)
+                    .background(AppDesign.Palette.groupedBackground)
+            }
+        }
+        .background(AppDesign.Palette.groupedBackground)
+        .toolbarBackground(.hidden, for: .navigationBar)
+        .toolbarRole(.editor)
+        .tint(AppDesign.Palette.primaryText)
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Menu {
+                    Button("Обновить итоги", systemImage: "arrow.clockwise") {
+                        refreshRequested = true
+                    }
+                    .disabled(refreshRequested)
+                    .accessibilityIdentifier("milestone.detail.refresh")
+                } label: {
+                    Label("Ещё", systemImage: "ellipsis")
+                }
             }
         }
         .task(id: photoScope) { [request = photoScope] in
@@ -147,32 +174,81 @@ private struct MilestoneDetailContent: View {
         }
     }
 
-    private var header: some View {
-        let kind = payload.id.kind
-        return VStack(spacing: AppDesign.Spacing.group) {
-            VStack(spacing: AppDesign.Spacing.related) {
-                Text(kind.ageTitle)
-                    .font(.system(.largeTitle, design: .rounded, weight: .heavy))
-                    .accessibilityAddTraits(.isHeader)
-                Text(payload.babyName)
-                    .font(.headline)
-                Text(payload.window.displayDate(payload.window.period.endExclusive))
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                if payload.status == .preliminary {
-                    Text("Предварительные итоги")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
+    private func hero(height: CGFloat) -> some View {
+        MilestonePosterArt(kind: payload.id.kind, locked: false, hero: true)
+            .frame(height: height)
+            .frame(maxWidth: .infinity)
+            .clipped()
+            .overlay(alignment: .bottom) {
+                LinearGradient(colors: [.clear, AppDesign.Palette.groupedBackground],
+                               startPoint: .top, endPoint: .bottom)
+                    .frame(height: min(height * 0.24, 72))
             }
-            .multilineTextAlignment(.center)
-            MilestoneBear(kind: kind)
-                .frame(height: kind == .month12 ? 248 : 216)
-                .frame(maxWidth: .infinity)
+            .accessibilityHidden(true)
+    }
+
+    private var header: some View {
+        VStack(spacing: AppDesign.Spacing.related) {
+            Text(detailTitle)
+                .font(.largeTitle.bold())
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityIdentifier("milestone.detail.title")
+            Text("\(payload.babyName) · \(milestoneDate)")
+                .font(.body.weight(.medium))
+                .foregroundStyle(.secondary)
+            if payload.status == .preliminary {
+                Text("Предварительные итоги")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Button {
+                presentation = .celebration(payload)
+            } label: {
+                Label {
+                    Text("Повторить поздравление")
+                        .font(.body.weight(.semibold))
+                } icon: {
+                    Image(systemName: "play.circle.fill")
+                        .font(.title2)
+                }
+                .foregroundStyle(AppDesign.Palette.accent)
+                .frame(minHeight: AppDesign.Metrics.minimumTouch)
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("milestone.detail.replay")
+            if refreshRequested {
+                ProgressView("Обновляем итоги")
+            }
         }
-        .padding(AppDesign.Spacing.contentInset)
-        .background { MilestoneSurface(kind: kind) }
-        .clipShape(.rect(cornerRadius: AppDesign.Radius.card))
+        .multilineTextAlignment(.center)
+    }
+
+    private var detailTitle: LocalizedStringKey {
+        switch payload.id.kind {
+        case .week01: "Первая неделя"
+        case .month01: "Первый месяц"
+        case .month02: "Два месяца"
+        case .month03: "Три месяца"
+        case .month04: "Четыре месяца"
+        case .month05: "Пять месяцев"
+        case .month06: "Полгода"
+        case .month07: "Семь месяцев"
+        case .month08: "Восемь месяцев"
+        case .month09: "Девять месяцев"
+        case .month10: "Десять месяцев"
+        case .month11: "Одиннадцать месяцев"
+        case .month12: "Первый день рождения"
+        }
+    }
+
+    private var milestoneDate: String {
+        var format = Date.FormatStyle(date: .long, time: .omitted, locale: locale)
+        format.calendar = Calendar(identifier: .gregorian)
+        format.timeZone = TimeZone(identifier: payload.window.timeZoneIdentifier) ?? .gmt
+        let date = payload.window.period.endExclusive.formatted(format)
+        guard locale.language.languageCode?.identifier == "ru", date.hasSuffix("г.") else { return date }
+        return date.dropLast(2).trimmingCharacters(in: .whitespaces)
     }
 
     private func personalPhoto(_ keepsake: Keepsake) -> some View {
@@ -193,60 +269,26 @@ private struct MilestoneDetailContent: View {
         .diaryCard(color: AppDesign.Palette.cardBackground)
     }
 
-    private var actions: some View {
-        VStack(alignment: .leading, spacing: AppDesign.Spacing.group) {
-            Button {
-                presentation = .postcard(payload)
-            } label: {
-                Group {
-                    if let key = postcardSettingsKey {
-                        PostcardActionLabel(settingsKey: key)
-                            .id(key)
-                    } else {
-                        Label("Создать открытку", systemImage: "photo.badge.plus")
-                    }
-                }
-                .font(.headline)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: .infinity, minHeight: AppDesign.Metrics.minimumTouch)
-            }
-            .buttonStyle(.borderedProminent)
-            .tint(AppDesign.Palette.accent)
-            .foregroundStyle(AppDesign.Palette.onAccent)
-            .accessibilityHint("Открыть редактор, сохранить или поделиться открыткой")
-            .accessibilityIdentifier("milestone.detail.postcard")
-            Button {
-                presentation = .celebration(payload)
-            } label: {
-                Label("Повторить поздравление", systemImage: "sparkles")
-                    .frame(maxWidth: .infinity, minHeight: AppDesign.Metrics.minimumTouch)
-            }
-            .buttonStyle(.bordered)
-            .accessibilityIdentifier("milestone.detail.replay")
-            if refreshRequested {
-                ProgressView("Обновляем итоги")
-            }
-        }
-        .toolbar {
-            ToolbarItem(placement: .primaryAction) {
-                Menu {
-                    Button("Обновить итоги", systemImage: "arrow.clockwise") {
-                        refreshRequested = true
-                    }
-                    .disabled(refreshRequested)
-                    .accessibilityIdentifier("milestone.detail.refresh")
-                } label: {
-                    Label("Ещё", systemImage: "ellipsis")
+    private var postcardAction: some View {
+        Group {
+            if let key = postcardSettingsKey {
+                PostcardAction(settingsKey: key) { presentation = .postcard(payload) }
+                    .id(key)
+            } else {
+                PrimaryCardButton("Создать открытку", symbol: "photo.badge.plus") {
+                    presentation = .postcard(payload)
                 }
             }
         }
+        .accessibilityHint("Открыть редактор, сохранить или поделиться открыткой")
+        .accessibilityIdentifier("milestone.detail.postcard")
     }
 
     @ViewBuilder private var summary: some View {
         if let yearlyStatistics = payload.yearlyStatistics {
             let months = payload.months.filter(\.metrics.hasDetailMetrics)
             if yearlyStatistics.hasDetailMetrics || !months.isEmpty {
-                VStack(alignment: .leading, spacing: AppDesign.Spacing.section) {
+                VStack(alignment: .leading, spacing: AppDesign.Spacing.row) {
                     if yearlyStatistics.hasDetailMetrics {
                         metricsSection(yearlyStatistics, title: "Итоги первого года")
                     }
@@ -266,16 +308,44 @@ private struct MilestoneDetailContent: View {
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                emptySummary
             }
         } else if payload.totals.hasDetailMetrics {
-            metricsSection(payload.totals, title: "Итоги периода")
-                .frame(maxWidth: .infinity, alignment: .leading)
+            metricsSection(payload.totals, title: periodTitle)
+        } else {
+            emptySummary
         }
     }
 
+    private var periodTitle: LocalizedStringKey {
+        switch payload.id.kind {
+        case .week01: "За первую неделю"
+        case .month01: "За первый месяц"
+        case .month02: "За второй месяц"
+        case .month03: "За третий месяц"
+        case .month04: "За четвёртый месяц"
+        case .month05: "За пятый месяц"
+        case .month06: "За шестой месяц"
+        case .month07: "За седьмой месяц"
+        case .month08: "За восьмой месяц"
+        case .month09: "За девятый месяц"
+        case .month10: "За десятый месяц"
+        case .month11: "За одиннадцатый месяц"
+        case .month12: "За двенадцатый месяц"
+        }
+    }
+
+    private var emptySummary: some View {
+        Label("За этот период в дневнике нет записей для итогов", systemImage: "book.closed")
+            .font(.subheadline)
+            .foregroundStyle(.secondary)
+            .diaryCard(color: AppDesign.Palette.cardBackground)
+    }
+
     private func metricsSection(_ metrics: MilestoneMetrics, title: LocalizedStringKey) -> some View {
-        VStack(alignment: .leading, spacing: AppDesign.Spacing.row) {
-            Text(title).font(.title2.bold()).accessibilityAddTraits(.isHeader)
+        VStack(alignment: .leading, spacing: AppDesign.Spacing.group) {
+            Text(title).font(.title3.bold()).accessibilityAddTraits(.isHeader)
             MilestoneDetailMetrics(metrics: metrics, window: payload.window)
         }
     }
@@ -287,18 +357,20 @@ private struct MilestoneDetailContent: View {
         presentation = .postcard(payload)
     }
 
-    private struct PostcardActionLabel: View {
+    private struct PostcardAction: View {
         @AppStorage private var savedOptions: Data?
+        let action: () -> Void
 
-        init(settingsKey: String) {
+        init(settingsKey: String, action: @escaping () -> Void) {
             _savedOptions = AppStorage(settingsKey, store: .standard)
+            self.action = action
         }
 
         var body: some View {
             if let savedOptions, (try? JSONDecoder().decode(MilestonePostcardOptions.self, from: savedOptions)) != nil {
-                Label("Продолжить оформление", systemImage: "photo")
+                PrimaryCardButton("Продолжить оформление", symbol: "photo", action: action)
             } else {
-                Label("Создать открытку", systemImage: "photo.badge.plus")
+                PrimaryCardButton("Создать открытку", symbol: "photo.badge.plus", action: action)
             }
         }
     }
