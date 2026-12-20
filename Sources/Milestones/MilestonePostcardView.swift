@@ -213,7 +213,40 @@ private struct MilestonePostcardEditor: View {
         .padding(AppDesign.Spacing.row)
     }
 
+    @ViewBuilder
     private var toolBar: some View {
+        if dynamicTypeSize.isAccessibilitySize {
+            accessibleToolMenu
+        } else {
+            scrollingToolBar
+        }
+    }
+
+    private var accessibleToolMenu: some View {
+        Menu {
+            ForEach(MilestonePostcardTool.allCases) { item in
+                Button {
+                    tool = item
+                } label: {
+                    Label(item.label, systemImage: tool == item ? "checkmark" : item.icon)
+                }
+            }
+            if tool != nil {
+                Button("Свернуть инструменты", systemImage: "chevron.up") {
+                    tool = nil
+                }
+            }
+        } label: {
+            Label(tool?.label ?? "Настройки открытки", systemImage: "chevron.up.chevron.down")
+                .font(AppDesign.Typography.detail)
+                .frame(minHeight: AppDesign.Metrics.minimumTouch)
+                .padding(.horizontal, AppDesign.Spacing.row)
+        }
+        .accessibilityLabel("Настройки открытки")
+        .accessibilityValue(tool?.label ?? "Свёрнуто")
+    }
+
+    private var scrollingToolBar: some View {
         ScrollView(.horizontal) {
             HStack(spacing: AppDesign.Spacing.group) {
                 ForEach(MilestonePostcardTool.allCases) { item in
@@ -323,6 +356,9 @@ private struct MilestonePostcardEditor: View {
                 Label(pickerTitle, systemImage: "photo")
                     .frame(minHeight: AppDesign.Metrics.minimumTouch)
             }
+            Text("Фото из медиатеки используется только до закрытия редактора. Настройки оформления сохраняются.")
+                .font(AppDesign.Typography.detail)
+                .foregroundStyle(AppDesign.Palette.secondaryText)
             if store != nil, payload.window.monthPeriods.isEmpty {
                 Button("Использовать фото из дневника", systemImage: "photo.on.rectangle") {
                     photo = nil

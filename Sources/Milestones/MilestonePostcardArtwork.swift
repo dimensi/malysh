@@ -325,7 +325,7 @@ struct MilestonePostcardArtwork: Sendable, Equatable {
                 drawStatistics(stats, layer: layer, in: frame, ink: ink, context: context)
             case "name", "greeting", "title", "date", "dates", "brand", "age":
                 drawText(
-                    text(for: layer), in: frame, ink: ink,
+                    timelineLabel(for: layer) ?? text(for: layer), in: frame, ink: ink,
                     font: layer.font ?? "Georgia", size: layer.size ?? 42,
                     multiline: layer.lines != 1 && ["name", "greeting", "title"].contains(layer.role),
                     preferWrapping: layer.lines == 2
@@ -376,9 +376,14 @@ struct MilestonePostcardArtwork: Sendable, Equatable {
         case "greeting", "title": greeting
         case "date", "dates": dateLine
         case "brand": showsLogo ? "Малыш" : nil
-        case "age": options.hidden.contains(.age) ? nil : layer.month.map { "\($0.formatted()) мес." }
         default: nil
         }
+    }
+
+    /// The authored "age" layers number timeline slots, not the child's age or greeting.
+    func timelineLabel(for layer: PostcardLayer) -> String? {
+        guard layer.role == "age" else { return nil }
+        return layer.month.map { "\($0.formatted()) мес." }
     }
 
     private var showsLogo: Bool {

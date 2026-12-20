@@ -6,7 +6,7 @@ import XCTest
 
 @MainActor
 final class MilestonePostcardTests: XCTestCase {
-    // MI-U: catch silent fallback to unauthored layouts, photo choice regressions, and leakage of hidden details.
+    // MI-U: catch layout fallback, photo choice regressions, hidden data leaks, and missing annual month labels.
     func testPNGExportDimensionsAndHiddenPersonalDetails() async throws {
         let fixture = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent()
@@ -83,6 +83,20 @@ final class MilestonePostcardTests: XCTestCase {
             XCTAssertNotNil(visible.photoFrame(in: size), variant)
             XCTAssertTrue(hidden.photo(forMonth: nil) === photo, variant)
         case .circle, .album:
+            let captionOnly = MilestonePostcardArtwork(
+                payload: visible.payload,
+                options: .init(
+                    format: visible.options.format, hidden: [.age], caption: visible.options.caption, template: template
+                ),
+                photo: nil, illustration: nil, crop: .init()
+            )
+            let captionText = layout.layers.compactMap { captionOnly.text(for: $0) }
+            XCTAssertTrue(captionText.contains(visible.options.caption), variant)
+            let expectedLabels = (1 ... 12).map { "\($0.formatted()) мес." }
+            for artwork in [visible, hidden, captionOnly] {
+                let labels = layout.layers.compactMap { artwork.timelineLabel(for: $0) }
+                XCTAssertEqual(labels.sorted(), expectedLabels.sorted(), variant)
+            }
             for month in 1 ... 12 {
                 XCTAssertNotNil(visible.photoFrame(in: size, month: month), "\(variant) month \(month)")
             }

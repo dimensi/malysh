@@ -296,7 +296,7 @@ private struct MilestoneDetailContent: View {
 
         var body: some View {
             if let savedOptions, (try? JSONDecoder().decode(MilestonePostcardOptions.self, from: savedOptions)) != nil {
-                Label("Открыть открытку", systemImage: "photo")
+                Label("Продолжить оформление", systemImage: "photo")
             } else {
                 Label("Создать открытку", systemImage: "photo.badge.plus")
             }
