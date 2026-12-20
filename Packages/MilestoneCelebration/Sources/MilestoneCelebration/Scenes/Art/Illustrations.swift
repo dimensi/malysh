@@ -95,6 +95,31 @@ func heroProps(_ kind: String) -> [HeroProp] {
             .init("stars", 50, 84, 106), .init("heart", 37, 393, 84, 14),
             .init("star", 24, 416, 217), .init("star", 19, 64, 201),
         ]
+    case "month10":
+        [
+            .init("month05/mat", 364, 238, 315, behind: true),
+            .init("moon", 68, 80, 98, -16), .init("stars", 42, 139, 48),
+            .init("star", 20, 47, 167), .init("star", 25, 401, 157), .init("heart", 46, 393, 92, 16),
+        ]
+    case "month11":
+        [
+            .init("month05/mat", 390, 238, 305, behind: true),
+            .init("star", 43, 358, 86, 12), .init("star", 24, 398, 54, 14), .init("star", 16, 423, 29),
+            .init("heart", 37, 72, 194, -18), .init("stars", 38, 76, 66),
+        ]
+    case "month12":
+        [
+            .init("balloon_gold", 70, 53, 101, -14, behind: true),
+            .init("balloon_lilac", 62, 98, 63, 9, behind: true),
+            .init("balloon_lilac", 72, 428, 103, 14, behind: true),
+            .init("balloon_gold", 48, 383, 57, -14, behind: true),
+            .init("ribbon_lilac", 25, 46, 218, 14, behind: true),
+            .init("ribbon_gold", 75, 436, 193, -57, behind: true),
+            .init("stars", 42, 146, 35, behind: true), .init("star", 23, 335, 34, behind: true),
+            .init("month05/mat", 413, 240, 319, behind: true),
+            .init("crown", 91, 233, 45, -5), .init("gift", 74, 126, 294, -6),
+            .init("gift", 51, 80, 321, 5), .init("cake", 101, 366, 286), .init("candle", 10, 366, 239),
+        ]
     default:
         []
     }
@@ -119,6 +144,9 @@ struct HeroArt: View {
                         .frame(width: box.width * scale, height: box.width * scale)
                         .position(x: (box.x - 10) * scale, y: (box.y + 24) * scale)
                     props(behind: false, scale: scale)
+                    if kind == "month12", assets.image("month12/candle") != nil {
+                        candleFlame(scale: scale)
+                    }
                 }
                 .frame(width: side, height: side)
                 .position(x: geometry.size.width / 2, y: geometry.size.height / 2)
@@ -151,8 +179,26 @@ struct HeroArt: View {
         case "month07": (291, 242, 172)
         case "month08": (325, 198, 178)
         case "month09": (297, 240, 175)
+        case "month10": (312, 240, 176)
+        case "month11": (320, 231, 170)
+        case "month12": (278, 240, 186)
         default: (404, 240, 206)
         }
+    }
+
+    private func candleFlame(scale: CGFloat) -> some View {
+        Path { path in
+            path.move(to: CGPoint(x: 5 * scale, y: 0))
+            path.addCurve(
+                to: CGPoint(x: 5 * scale, y: 15 * scale),
+                control1: CGPoint(x: 5 * scale, y: 6 * scale), control2: CGPoint(x: 15 * scale, y: 14 * scale)
+            )
+            path.addQuadCurve(to: CGPoint(x: 5 * scale, y: 0), control: CGPoint(x: -4 * scale, y: 14 * scale))
+        }
+        .fill(LinearGradient(colors: [.orange, celebrationGold, .white], startPoint: .top, endPoint: .bottom))
+        .frame(width: 10 * scale, height: 15 * scale)
+        .shadow(color: .orange, radius: 5 * scale)
+        .position(x: (366 - 10) * scale, y: (216 + 24 - 7.5) * scale)
     }
 
     private func props(behind: Bool, scale: CGFloat) -> some View {

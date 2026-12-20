@@ -97,7 +97,7 @@ public final class CelebrationAssets {
                 requests[prop.key(in: kit)] = birthday ? 260 : 560
             }
         }
-        let digits = birthday || kind == "week01" ? "1" : String(kind.dropFirst(5).drop(while: { $0 == "0" }))
+        let digits = birthday ? "1" : CelebrationTheme(kind: kind, name: "").digits
         for digit in digits {
             requests["Shared/balloon_\(digit)"] = 760
         }

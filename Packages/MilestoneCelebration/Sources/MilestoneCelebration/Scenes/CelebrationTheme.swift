@@ -32,7 +32,9 @@ struct CelebrationTheme {
 
     init(kind: String, name: String) {
         let month = Int(kind.dropFirst(5)) ?? 1
-        digits = kind == "week01" ? "1" : month.formatted(.number.grouping(.never).locale(Locale(identifier: "en_US")))
+        digits = kind == "week01" || kind == "month12"
+            ? "1"
+            : month.formatted(.number.grouping(.never).locale(Locale(identifier: "en_US")))
         switch kind {
         case "week01":
             title = "Первая неделя"
@@ -82,6 +84,10 @@ struct CelebrationTheme {
             title = "Одиннадцатый месяц"
             subtitle = "\(name), с одиннадцатым месяцем!"
             unit = "месяцев"
+        case "month12":
+            title = "Двенадцатый месяц"
+            subtitle = name.isEmpty ? "С первым днём рождения!" : "\(name), с первым днём рождения!"
+            unit = "год"
         default:
             title = "Двенадцатый месяц"
             subtitle = "\(name), с двенадцатым месяцем!"
