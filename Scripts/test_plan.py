@@ -55,6 +55,7 @@ FULL_SHARDS = {
     ],
     "profile-photos": [
         "MalyshUITests/ProfileUITests",
+        "MalyshUITests/MilestoneUITests",
         "MalyshUITests/DiaryExportUITests",
         "MalyshUITests/MalyshUITests/testBottleCancelKeepsTodayActionsAvailable",
     ],

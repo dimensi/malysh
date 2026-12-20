@@ -6,6 +6,33 @@ final class DiaryOutputCoordinator {
     private let healthReminders = HealthReminderService()
     private var pendingHealth: Task<Void, Never>?
     private var healthInput: HealthReminderInput?
+    private var milestoneTask: Task<Void, Never>?
+    private var milestoneInput: MilestoneNotificationInput?
+    private var milestoneRevision = 0
+    private var milestoneReset = false
+
+    func scheduleMilestoneReminders(_ input: MilestoneNotificationInput, reset: Bool,
+                                    didAdd: @escaping (MilestoneID, MilestoneViewerID) -> Void)
+    {
+        milestoneRevision += 1
+        milestoneInput = input
+        milestoneReset = milestoneReset || reset
+        guard milestoneTask == nil else { return }
+        milestoneTask = Task { [weak self] in
+            while !Task.isCancelled, let input = self?.milestoneInput,
+                  let revision = self?.milestoneRevision, let reset = self?.milestoneReset
+            {
+                await MilestoneNotificationScheduler.reconcile(input, reset: reset, isCurrent: { [weak self] in
+                    !Task.isCancelled && self?.milestoneRevision == revision
+                }, didAdd: didAdd)
+                if self?.milestoneRevision == revision {
+                    self?.milestoneInput = nil
+                    self?.milestoneReset = false
+                }
+            }
+            self?.milestoneTask = nil
+        }
+    }
 
     func schedule(_ publish: @escaping @MainActor () -> Void) {
         guard pending == nil else { return }
@@ -51,5 +78,6 @@ final class DiaryOutputCoordinator {
     deinit {
         pending?.cancel()
         pendingHealth?.cancel()
+        milestoneTask?.cancel()
     }
 }

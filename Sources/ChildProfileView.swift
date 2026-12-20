@@ -3,7 +3,7 @@ import SwiftUI
 struct ChildProfileView: View {
     enum Destination: Hashable {
         case edit, history(MeasurementType), photos, report(UUID, generation: UUID), holdingGuide,
-             holdingGuideSafety, holdingGuidePose(String)
+             holdingGuideSafety, holdingGuidePose(String), milestones(UUID), milestone(MilestoneID)
     }
 
     @Bindable var store: AppStore
@@ -49,19 +49,15 @@ struct ChildProfileView: View {
         case let .report(id, generation):
             DiaryPDFReportView(store: store, diaryID: id, generation: generation)
         case .holdingGuide:
-            if isHoldingGuideEntryVisible, let baby = store.baby {
-                HoldingGuideCatalogView(baby: baby)
-            } else {
-                HoldingGuideRouteUnavailableView()
-            }
+            holdingGuideDestination
         case .holdingGuideSafety:
-            if isHoldingGuideEntryVisible {
-                holdingGuideSafetyDestination
-            } else {
-                HoldingGuideRouteUnavailableView()
-            }
+            holdingGuideSafetyDestination
         case let .holdingGuidePose(id):
             holdingGuidePoseDestination(id: id)
+        case let .milestones(babyID):
+            MilestoneCollectionView(store: store, babyID: babyID)
+        case let .milestone(id):
+            MilestoneDetailView(store: store, id: id)
         }
     }
 
@@ -73,12 +69,25 @@ struct ChildProfileView: View {
     }
 
     @ViewBuilder
+    private var holdingGuideDestination: some View {
+        if isHoldingGuideEntryVisible, let baby = store.baby {
+            HoldingGuideCatalogView(baby: baby)
+        } else {
+            HoldingGuideRouteUnavailableView()
+        }
+    }
+
+    @ViewBuilder
     private var holdingGuideSafetyDestination: some View {
-        switch HoldingGuideCatalogLoader.bundled {
-        case let .loaded(catalog):
-            HoldingGuideSafetyView(catalog: catalog)
-        case let .unavailable(error):
-            HoldingGuideUnavailableView(error: error)
+        if isHoldingGuideEntryVisible {
+            switch HoldingGuideCatalogLoader.bundled {
+            case let .loaded(catalog):
+                HoldingGuideSafetyView(catalog: catalog)
+            case let .unavailable(error):
+                HoldingGuideUnavailableView(error: error)
+            }
+        } else {
+            HoldingGuideRouteUnavailableView()
         }
     }
 
@@ -140,10 +149,26 @@ struct ChildProfileView: View {
                         Divider()
                         reportLink(babyID: baby.id)
                     }
+                    if baby.birthDateConfirmed, store.canOpenMilestones(for: baby.id) {
+                        milestoneLink(babyID: baby.id)
+                    }
                     holdingGuideSection()
                 }
             }
         }
+    }
+
+    private func milestoneLink(babyID: UUID) -> some View {
+        let count = store.milestones.count(where: { $0.id.babyID == babyID })
+        return NavigationLink(value: Destination.milestones(babyID)) {
+            profileCardLabel(
+                "Достижения",
+                subtitle: "Первый год · \(count) из \(MilestoneKind.allCases.count)",
+                symbol: "sparkles"
+            )
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("child.profile.milestones")
     }
 
     private func reportLink(babyID: UUID) -> some View {

@@ -73,6 +73,7 @@ let project = Project(name: "Malysh", settings: settings, targets: [
                 "Resources/HoldingGuide.xcassets",
                 "Resources/HoldingGuide/poses.json",
                 "Resources/Health/*.json",
+                .folderReference(path: "Resources/Milestones"),
                 "Resources/PrivacyInfo.xcprivacy",
             ],
             entitlements: .file(path: "Resources/Malysh.entitlements"),
