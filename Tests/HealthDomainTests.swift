@@ -169,6 +169,7 @@ final class HealthDomainTests: XCTestCase {
         let merged = HealthProjection(baby: child, records: records, now: now, timeZone: utc, schedule: updated)
         XCTAssertEqual(merged.scheduleSources.map(\.version), ["v2"])
         XCTAssertEqual(merged.planItems.filter { $0.key == "routine" }, [override])
+        XCTAssertEqual(merged.legacyCalendarKeys, ["routine"])
         XCTAssertTrue(merged.planItems.contains(individual))
         XCTAssertTrue(merged.visiblePlanItems.contains(individual))
 
@@ -470,6 +471,372 @@ final class HealthDomainTests: XCTestCase {
         )
 
         XCTAssertEqual(projected.conflicts, [enclosing.id, nested.id, later.id])
+    }
+
+    // HE-D: personal changes overlay the live calendar; a note must not freeze dates, and schedule,
+    // birth date and calendar-mode changes keep personal fields, manual items and history intact.
+    func testPersonalizationOverlaysDynamicCalendarAndSurvivesContextChanges() throws {
+        let original = try fixtureSchedule(version: "v1", routineMonths: 36)
+        let updated = try fixtureSchedule(version: "v2", routineMonths: 37)
+        let child = baby(2024, 1, 31)
+        let now = date(2024, 4, 1)
+        let defaults = HealthProjection(baby: child, records: [], now: now, timeZone: utc, schedule: original)
+        var item = try XCTUnwrap(defaults.planItems.first { $0.key == "routine" })
+        XCTAssertEqual(item.recommended, day(2027, 1, 31))
+
+        item.personalization = HealthPlanPersonalization(note: "Спросить врача")
+        let noteRecord = HealthRecord(babyID: child.id, body: .plan(item))
+        let noted = HealthProjection(baby: child, records: [noteRecord], now: now, timeZone: utc, schedule: original)
+        let notedItem = try XCTUnwrap(noted.planItems.first { $0.key == "routine" })
+        XCTAssertEqual(notedItem.note, "Спросить врача")
+        XCTAssertEqual(notedItem.recommended, day(2027, 1, 31))
+        XCTAssertNil(notedItem.personalization)
+        XCTAssertEqual(noted.personalizedKeys, ["routine"])
+        XCTAssertTrue(noted.legacyCalendarKeys.isEmpty)
+
+        let afterUpdate = HealthProjection(
+            baby: child,
+            records: [noteRecord],
+            now: now,
+            timeZone: utc,
+            schedule: updated
+        )
+        let updatedItem = try XCTUnwrap(afterUpdate.planItems.first { $0.key == "routine" })
+        XCTAssertEqual(updatedItem.note, "Спросить врача")
+        XCTAssertEqual(updatedItem.recommended, day(2027, 2, 28))
+        XCTAssertNil(updatedItem.recommendedUntil)
+
+        item.personalization = HealthPlanPersonalization(
+            disposition: .deferred, date: day(2024, 4, 20), reason: "Болезнь"
+        )
+        let deferredRecord = HealthRecord(babyID: child.id, body: .plan(item))
+        let deferredProjection = HealthProjection(
+            baby: child, records: [deferredRecord], now: now, timeZone: utc, schedule: original
+        )
+        let deferredItem = try XCTUnwrap(deferredProjection.planItems.first { $0.key == "routine" })
+        XCTAssertEqual(deferredItem.disposition, .deferred)
+        XCTAssertEqual(deferredItem.reason, "Болезнь")
+        XCTAssertEqual(deferredItem.recommended, day(2024, 4, 20))
+        XCTAssertNil(deferredItem.recommendedUntil)
+        XCTAssertEqual(deferredProjection.explicitlyDeferredKeys, ["routine"])
+        XCTAssertEqual(deferredProjection.attention, [.booking(deferredItem)])
+
+        var movedBirth = child
+        movedBirth.birthDay = day(2024, 2, 5)
+        let reanchored = HealthProjection(
+            baby: movedBirth, records: [deferredRecord], now: now, timeZone: utc, schedule: original
+        )
+        XCTAssertEqual(reanchored.planItems.first { $0.key == "routine" }?.recommended, day(2024, 4, 20))
+        XCTAssertEqual(reanchored.calendarBaseline(for: "routine")?.recommended, day(2027, 2, 5))
+
+        item.personalization = HealthPlanPersonalization(disposition: .exempt, reason: "Медотвод")
+        let exempt = HealthProjection(
+            baby: child, records: [HealthRecord(babyID: child.id, body: .plan(item))],
+            now: now, timeZone: utc, schedule: original
+        )
+        let exemptItem = try XCTUnwrap(exempt.planItems.first { $0.key == "routine" })
+        XCTAssertEqual(exemptItem.disposition, .exempt)
+        XCTAssertEqual(exemptItem.reason, "Медотвод")
+        XCTAssertEqual(exemptItem.recommended, day(2027, 1, 31))
+        XCTAssertTrue(exempt.explicitlyDeferredKeys.isEmpty)
+        XCTAssertTrue(exempt.attention.isEmpty)
+
+        let off = HealthRecord(babyID: child.id, body: .calendar("off"))
+        XCTAssertEqual(HealthProjection(
+            baby: child, records: [deferredRecord, off], now: now, timeZone: utc, schedule: original
+        ).planItems.filter { $0.key == "routine" }, [deferredItem])
+        XCTAssertEqual(HealthProjection(
+            baby: child, records: [deferredRecord], now: now, timeZone: utc, schedule: original
+        ).planItems.filter { $0.key == "routine" }, [deferredItem])
+
+        let manual = HealthPlanItem(key: "individual", title: "Личный план", kind: .exam)
+        let manualRecord = HealthRecord(babyID: child.id, body: .plan(manual))
+        let visit = HealthRecord(babyID: child.id, body: .visit(.init(
+            title: "Приём", start: now.addingTimeInterval(-3600), items: [manual],
+            status: .completed, actualDay: day(2024, 4, 1)
+        )))
+        let fact = HealthRecord(babyID: child.id, body: .fact(.init(
+            title: "Осмотр", kind: .doctor, day: day(2024, 4, 1), items: [manual]
+        )))
+        let mixed = HealthProjection(
+            baby: child, records: [deferredRecord, manualRecord, visit, fact],
+            now: now, timeZone: utc, schedule: original
+        )
+        XCTAssertEqual(mixed.planItems.filter { $0.key == "routine" }.count, 1)
+        XCTAssertEqual(mixed.planItems.filter { $0.key == "individual" }.count, 1)
+        XCTAssertEqual(mixed.personalizedKeys, ["routine"]) // Manual assignments stay out of personal keys.
+        XCTAssertEqual(mixed.facts.count, 1)
+        XCTAssertTrue(mixed.visits.contains { $0.id == visit.id })
+        XCTAssertEqual(mixed.attention, [.booking(deferredItem)])
+
+        var unconfirmed = child
+        unconfirmed.birthDateConfirmed = false
+        let hidden = HealthProjection(
+            baby: unconfirmed, records: [deferredRecord, manualRecord, visit, fact],
+            now: now, timeZone: utc, schedule: original
+        )
+        XCTAssertEqual(Set(hidden.planItems.map(\.key)), ["individual"])
+        XCTAssertEqual(hidden.facts.count, 1)
+        XCTAssertTrue(hidden.visits.contains { $0.id == visit.id })
+        var withoutBirthDay = child
+        withoutBirthDay.birthDay = nil
+        XCTAssertEqual(Set(HealthProjection(
+            baby: withoutBirthDay, records: [deferredRecord, manualRecord], now: now, timeZone: utc, schedule: original
+        ).planItems.map(\.key)), ["individual"])
+
+        let restored = HealthProjection(
+            baby: child, records: [deferredRecord, manualRecord], now: now, timeZone: utc, schedule: original
+        )
+        XCTAssertEqual(restored.planItems.filter { $0.key == "routine" }, [deferredItem])
+        XCTAssertTrue(restored.planItems.contains { $0.key == "individual" })
+    }
+
+    // HE-D: legacy full copies resolve against the fresh baseline; ambiguous or orphaned copies stay
+    // verbatim and are flagged, so a note-only copy never freezes the calendar.
+    func testLegacyCopiesOverlayCleanChangesAndPreserveAmbiguousOnes() throws {
+        let schedule = try fixtureSchedule(version: "v1", routineMonths: 36)
+        let child = baby(2024, 1, 31)
+        let now = date(2024, 4, 1)
+        let defaults = HealthProjection(baby: child, records: [], now: now, timeZone: utc, schedule: schedule)
+        var plain = try XCTUnwrap(defaults.planItems.first { $0.key == "routine" })
+        XCTAssertEqual(plain.recommended, day(2027, 1, 31))
+
+        plain.note = "Позвонить в клинику"
+        let noteRecord = HealthRecord(babyID: child.id, body: .plan(plain))
+        let clean = HealthProjection(baby: child, records: [noteRecord], now: now, timeZone: utc, schedule: schedule)
+        let cleanItem = try XCTUnwrap(clean.planItems.first { $0.key == "routine" })
+        XCTAssertEqual(cleanItem.note, "Позвонить в клинику")
+        XCTAssertEqual(cleanItem.recommended, day(2027, 1, 31))
+        XCTAssertEqual(cleanItem.title, "Routine")
+        XCTAssertEqual(clean.personalizedKeys, ["routine"])
+        XCTAssertTrue(clean.legacyCalendarKeys.isEmpty)
+        // Once the schedule moves, the same legacy copy no longer matches the fresh baseline: it is
+        // preserved verbatim and flagged instead of silently rewriting or freezing dates.
+        let cleanUpdated = try HealthProjection(
+            baby: child, records: [noteRecord], now: now, timeZone: utc,
+            schedule: fixtureSchedule(version: "v2", routineMonths: 37)
+        )
+        XCTAssertEqual(cleanUpdated.planItems.filter { $0.key == "routine" }, [plain])
+        XCTAssertEqual(cleanUpdated.legacyCalendarKeys, ["routine"])
+
+        var redundantItem = try XCTUnwrap(defaults.planItems.first { $0.key == "routine" })
+        let redundantRecord = HealthRecord(babyID: child.id, body: .plan(redundantItem))
+        let redundant = HealthProjection(
+            baby: child,
+            records: [redundantRecord],
+            now: now,
+            timeZone: utc,
+            schedule: schedule
+        )
+        XCTAssertEqual(redundant.planItems.filter { $0.key == "routine" }.count, 1)
+        XCTAssertTrue(redundant.personalizedKeys.isEmpty)
+        XCTAssertEqual(redundant.calendarBaseline(for: "routine")?.recommended, day(2027, 1, 31))
+        XCTAssertTrue(redundant.visiblePlanItems.contains { $0.key == "routine" })
+
+        redundantItem.title = "Своё название"
+        let editedRecord = HealthRecord(babyID: child.id, body: .plan(redundantItem))
+        let ambiguous = HealthProjection(
+            baby: child,
+            records: [editedRecord],
+            now: now,
+            timeZone: utc,
+            schedule: schedule
+        )
+        XCTAssertEqual(ambiguous.planItems.filter { $0.key == "routine" }, [redundantItem])
+        XCTAssertEqual(ambiguous.legacyCalendarKeys, ["routine"])
+        XCTAssertTrue(ambiguous.personalizedKeys.contains("routine"))
+
+        var moved = try XCTUnwrap(defaults.planItems.first { $0.key == "routine" })
+        moved.disposition = .deferred
+        moved.recommended = day(2024, 4, 20)
+        let movedRecord = HealthRecord(babyID: child.id, body: .plan(moved))
+        let deferral = HealthProjection(
+            baby: child,
+            records: [movedRecord],
+            now: now,
+            timeZone: utc,
+            schedule: schedule
+        )
+        XCTAssertEqual(deferral.planItems.filter { $0.key == "routine" }, [moved])
+        XCTAssertEqual(deferral.explicitlyDeferredKeys, ["routine"])
+        XCTAssertTrue(deferral.attention.contains(.booking(moved)))
+        var stalled = moved
+        stalled.recommended = day(2027, 1, 31)
+        let stalledProjection = HealthProjection(
+            baby: child, records: [HealthRecord(babyID: child.id, body: .plan(stalled))],
+            now: now, timeZone: utc, schedule: schedule
+        )
+        XCTAssertEqual(stalledProjection.planItems.first { $0.key == "routine" }?.disposition, .deferred)
+        XCTAssertTrue(stalledProjection.explicitlyDeferredKeys.isEmpty)
+        XCTAssertTrue(stalledProjection.attention.isEmpty)
+
+        let orphan = try HealthProjection(
+            baby: child, records: [noteRecord], now: now, timeZone: utc, schedule: recurringSchedule()
+        )
+        XCTAssertEqual(orphan.planItems.filter { $0.key == "routine" }, [plain])
+        XCTAssertTrue(orphan.legacyCalendarKeys.contains("routine"))
+    }
+
+    /// HE-D / HE-V: payloads without the new fields keep decoding; legacy dose stays untouched.
+    func testCodableBackwardCompatibilityForPersonalizationAndVaccineDetails() throws {
+        let decoder = JSONDecoder()
+        let oldFactJSON = """
+        {"title":"Корь","kind":"vaccine","day":{"year":2024,"month":5,"day":29},
+         "items":[],"infections":[],"dose":"Первая"}
+        """
+        let oldFact = try decoder.decode(HealthFact.self, from: Data(oldFactJSON.utf8))
+        XCTAssertEqual(oldFact.dose, "Первая")
+        XCTAssertNil(oldFact.vaccinationStage)
+        XCTAssertNil(oldFact.administeredDose)
+        XCTAssertNil(oldFact.doseUnit)
+
+        var fact = HealthFact(title: "Корь", kind: .vaccine, day: day(2024, 5, 29), dose: "Первая")
+        fact.vaccinationStage = "Первая"
+        fact.administeredDose = "0,5"
+        fact.doseUnit = "мл"
+        XCTAssertEqual(try decoder.decode(HealthFact.self, from: JSONEncoder().encode(fact)), fact)
+
+        let oldItemJSON = """
+        {"key":"routine","title":"Routine","kind":"doctor","disposition":"normal","infections":[]}
+        """
+        let oldItem = try decoder.decode(HealthPlanItem.self, from: Data(oldItemJSON.utf8))
+        XCTAssertEqual(oldItem.key, "routine")
+        XCTAssertNil(oldItem.personalization)
+
+        var item = HealthPlanItem(key: "routine", title: "Routine", kind: .doctor)
+        item.personalization = HealthPlanPersonalization(
+            disposition: .deferred, date: day(2024, 6, 10), reason: "Причина", note: "Заметка"
+        )
+        XCTAssertEqual(try decoder.decode(HealthPlanItem.self, from: JSONEncoder().encode(item)), item)
+        XCTAssertTrue(HealthPlanPersonalization().isEmpty)
+        XCTAssertFalse(item.personalization?.isEmpty ?? true)
+    }
+
+    // HE-V: linking helpers pick the single occurred visit, keep manual fact fields, and save
+    // outcomes without duplicates while vaccines and reference items stay out of the exam flow.
+    func testVisitLinkingHelpersAndOutcomeSave() throws {
+        let child = baby(2024, 1, 31)
+        let now = date(2024, 5, 30)
+        let vaccine = HealthPlanItem(key: "v", title: "Прививка", kind: .vaccine)
+        let flu = HealthPlanItem(key: "flu-2026", title: "Грипп", kind: .vaccine, annual: true)
+        let exam = HealthPlanItem(key: "e", title: "Обследование", kind: .exam)
+        let doctorItem = HealthPlanItem(key: "d", title: "Врач", kind: .doctor)
+        let facility = HealthFacilitySnapshot(id: UUID(), facility: MedicalFacility(name: "Клиника"))
+
+        func linkedVisit(
+            id: UUID = UUID(), offset: TimeInterval, status: HealthVisitStatus, actualDay: CivilDay? = nil
+        ) -> HealthRecord {
+            HealthRecord(id: id, babyID: child.id, body: .visit(.init(
+                title: "Приём", start: now.addingTimeInterval(offset), items: [vaccine, exam],
+                status: status, actualDay: actualDay
+            )))
+        }
+        let future = linkedVisit(offset: 7 * 86400, status: .planned)
+        let cancelled = linkedVisit(offset: -86400, status: .cancelled)
+        let needsPlanning = linkedVisit(offset: -86400, status: .needsPlanning)
+        let past = linkedVisit(offset: -3600, status: .planned)
+        let awaiting = linkedVisit(offset: -7200, status: .awaiting)
+        let confirmed = linkedVisit(offset: 3 * 86400, status: .planned, actualDay: day(2024, 5, 30))
+        let many = HealthProjection(
+            baby: child, records: [future, cancelled, needsPlanning, past, awaiting, confirmed],
+            now: now, timeZone: utc, schedule: nil
+        )
+        XCTAssertEqual(
+            HealthVisitLinking.eligibleVisits(for: vaccine, in: many, now: now).map(\.id),
+            [confirmed.id, past.id, awaiting.id]
+        )
+        XCTAssertNil(HealthVisitLinking.uniqueEligibleVisit(for: vaccine, in: many, now: now))
+        let single = HealthProjection(
+            baby: child, records: [future, cancelled, needsPlanning, past], now: now, timeZone: utc, schedule: nil
+        )
+        XCTAssertEqual(HealthVisitLinking.uniqueEligibleVisit(for: vaccine, in: single, now: now)?.id, past.id)
+
+        let actualVisit = HealthRecord(babyID: child.id, body: .visit(.init(
+            title: "Приём", start: date(2024, 5, 28), facility: facility,
+            status: .completed, actualDay: day(2024, 5, 28)
+        )))
+        let visitDefaults = try XCTUnwrap(HealthVisitLinking.defaults(for: actualVisit))
+        XCTAssertEqual(visitDefaults.day, day(2024, 5, 28))
+        XCTAssertEqual(visitDefaults.facility, facility)
+        XCTAssertNil(visitDefaults.doctor)
+
+        var lateComponents = DateComponents(year: 2024, month: 5, day: 30, hour: 20)
+        lateComponents.timeZone = utc
+        let lateStart = try XCTUnwrap(Calendar(identifier: .gregorian).date(from: lateComponents))
+        let late = HealthRecord(babyID: child.id, body: .visit(.init(
+            title: "Поздний", start: lateStart, timeZoneID: "Asia/Yekaterinburg", items: [exam]
+        )))
+        XCTAssertEqual(HealthVisitLinking.defaults(for: late)?.day, day(2024, 5, 31))
+
+        var fact = HealthFact(title: "Обследование", kind: .exam, day: day(2024, 5, 1), doctor: "Старый врач")
+        HealthVisitLinking.applyVisit(
+            visitDefaults,
+            to: &fact,
+            dateIsManual: false,
+            facilityIsManual: true,
+            doctorIsManual: false
+        )
+        XCTAssertEqual(fact.day, day(2024, 5, 28))
+        XCTAssertNil(fact.facility)
+        XCTAssertNil(fact.doctor) // A nil visit doctor still clears a non-manual value.
+
+        var manualFact = HealthFact(title: "Обследование", kind: .exam, day: day(2024, 5, 1), doctor: "Мой врач")
+        HealthVisitLinking.applyVisit(
+            visitDefaults,
+            to: &manualFact,
+            dateIsManual: true,
+            facilityIsManual: false,
+            doctorIsManual: true
+        )
+        XCTAssertEqual(manualFact.day, day(2024, 5, 1))
+        XCTAssertEqual(manualFact.facility, facility)
+        XCTAssertEqual(manualFact.doctor, "Мой врач")
+
+        let outcomeVisit = HealthRecord(babyID: child.id, body: .visit(.init(
+            title: "Приём", start: now.addingTimeInterval(-3600), facility: facility,
+            items: [vaccine, flu, exam, doctorItem], status: .awaiting, snoozeUntil: now.addingTimeInterval(1800)
+        )))
+        guard case let .visit(outcomeMedical) = outcomeVisit.body else { return XCTFail("Expected a visit") }
+        func factKeys(_ records: [HealthRecord]) -> [String] {
+            records.compactMap { record in
+                guard case let .fact(savedFact) = record.body, let item = savedFact.items.first else { return nil }
+                return item.key
+            }
+        }
+        let created = HealthVisitOutcome.facts(
+            visitRecord: outcomeVisit, babyID: child.id,
+            day: day(2024, 5, 29), selectedKeys: [exam.key, doctorItem.key], alreadyCompleted: []
+        )
+        XCTAssertEqual(factKeys(created), [exam.key, doctorItem.key])
+        guard case let .fact(firstFact)? = created.first?.body else { return XCTFail("Expected a fact") }
+        XCTAssertEqual(firstFact.title, exam.title)
+        XCTAssertEqual(firstFact.visitID, outcomeVisit.id)
+        XCTAssertEqual(firstFact.facility, facility)
+        XCTAssertEqual(firstFact.day, day(2024, 5, 29))
+
+        let repeated = HealthVisitOutcome.facts(
+            visitRecord: outcomeVisit, babyID: child.id,
+            day: day(2024, 5, 29), selectedKeys: [exam.key, doctorItem.key], alreadyCompleted: [exam.key]
+        )
+        XCTAssertEqual(factKeys(repeated), [doctorItem.key])
+
+        let updated = HealthVisitOutcome.updatedVisit(
+            outcomeMedical, day: day(2024, 5, 29), selectedKeys: [exam.key, doctorItem.key],
+            alreadyCompleted: [vaccine.key]
+        )
+        XCTAssertEqual(updated.status, .completed) // vaccine, flu reference, exam and doctor are all accounted for
+        XCTAssertEqual(updated.actualDay, day(2024, 5, 29))
+        XCTAssertNil(updated.snoozeUntil)
+        let partialUpdate = HealthVisitOutcome.updatedVisit(
+            outcomeMedical, day: day(2024, 5, 29), selectedKeys: [exam.key], alreadyCompleted: [vaccine.key]
+        )
+        XCTAssertEqual(partialUpdate.status, .partial)
+        XCTAssertEqual(
+            HealthVisitLinking.uncompletedItems(of: .vaccine, in: outcomeMedical, completedKeys: []).map(\.key),
+            [vaccine.key]
+        )
+        XCTAssertTrue(HealthVisitLinking.uncompletedItems(of: .exam, in: outcomeMedical, completedKeys: [exam.key])
+            .isEmpty)
     }
 
     private func recurringSchedule() throws -> HealthSchedule {

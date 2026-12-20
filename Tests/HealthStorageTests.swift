@@ -489,9 +489,34 @@ final class HealthStorageTests: XCTestCase {
             let other = HealthAccess(babyID: access.babyID, scope: "account:other")
             _ = try await storage.write(.restore([duplicate]), access: other)
         }
+
+        // A personalization update keyed by the same item key replaces the row instead of duplicating it.
+        let initial = HealthRecord(babyID: access.babyID, body: .plan(HealthPlanItem(
+            key: "personalized", title: "План", kind: .exam,
+            personalization: HealthPlanPersonalization(note: "Было")
+        )))
+        try await store.create([initial], epoch: store.epoch)
+        var updated = try XCTUnwrap(store.records.first { $0.id == initial.id })
+        updated.body = .plan(HealthPlanItem(
+            key: "personalized", title: "План", kind: .exam,
+            personalization: HealthPlanPersonalization(
+                disposition: .deferred, date: CivilDay(date: Date(timeIntervalSince1970: 1_800_000_000)), note: "Стало"
+            )
+        ))
+        try await store.save([updated], epoch: store.epoch)
+        let reopened = HealthStore(directory: directory)
+        reopened.bind(babyID: access.babyID, scope: access.scope)
+        await reopened.waitForLoad()
+        let savedPlan = try XCTUnwrap(reopened.records.first { $0.id == initial.id })
+        XCTAssertEqual(savedPlan.body, updated.body)
+        XCTAssertEqual(reopened.records.filter { record in
+            guard case let .plan(item) = record.body else { return false }
+            return item.key == "personalized"
+        }.count, 1)
     }
 
-    // HE-V: the vaccination the editor creates survives a store reopen; its deletion stays gone.
+    // HE-V: the vaccination the editor creates — including stage and dose details — survives a
+    // store reopen; its deletion stays gone.
     func testVaccinationSurvivesReopenAndStaysDeleted() async throws {
         let directory = temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -502,7 +527,10 @@ final class HealthStorageTests: XCTestCase {
         await store.waitForLoad()
         let vaccination = HealthRecord(
             babyID: babyID,
-            body: .fact(HealthFact(title: "Корь", kind: .vaccine, day: CivilDay(date: Date())))
+            body: .fact(HealthFact(
+                title: "Корь", kind: .vaccine, day: CivilDay(date: Date()),
+                dose: "Первая", vaccinationStage: "Первая", administeredDose: "0,5", doseUnit: "мл"
+            ))
         )
         try await store.create([vaccination], epoch: store.epoch)
 
