@@ -271,18 +271,21 @@ private struct MilestonePostcardEditor: View {
     }
 
     private var templateTools: some View {
-        let layout = dynamicTypeSize.isAccessibilitySize
-            ? AnyLayout(VStackLayout(spacing: AppDesign.Spacing.group))
-            : AnyLayout(HStackLayout(alignment: .top, spacing: AppDesign.Spacing.related))
-        return VStack(alignment: .leading, spacing: AppDesign.Spacing.row) {
-            layout {
-                ForEach(templates, id: \.self) { template in
-                    MilestonePostcardTemplateTile(
-                        template: template,
-                        artwork: artwork(template: template),
-                        selected: options.template == template
-                    ) {
-                        setting(\.template).wrappedValue = template
+        VStack(alignment: .leading, spacing: AppDesign.Spacing.row) {
+            Group {
+                if dynamicTypeSize.isAccessibilitySize {
+                    VStack(spacing: AppDesign.Spacing.group) {
+                        templateTiles()
+                    }
+                } else if templates.count > 3 {
+                    ScrollView(.horizontal) {
+                        HStack(alignment: .top, spacing: AppDesign.Spacing.related) {
+                            templateTiles(width: 104)
+                        }
+                    }
+                } else {
+                    HStack(alignment: .top, spacing: AppDesign.Spacing.related) {
+                        templateTiles()
                     }
                 }
             }
@@ -293,6 +296,19 @@ private struct MilestonePostcardEditor: View {
                 }
             }
             .pickerStyle(.segmented)
+        }
+    }
+
+    private func templateTiles(width: CGFloat? = nil) -> some View {
+        ForEach(templates, id: \.self) { template in
+            MilestonePostcardTemplateTile(
+                template: template,
+                artwork: artwork(template: template),
+                selected: options.template == template
+            ) {
+                setting(\.template).wrappedValue = template
+            }
+            .frame(width: width)
         }
     }
 
