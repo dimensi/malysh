@@ -1,10 +1,10 @@
 # Звук вех
 
-Пакет воспроизводит и экспортирует звук, но не поставляет аудиофайлы. Пример темы и WAV лежат **только в демо**: [`Examples/MilestoneDemo/MilestoneAudio`](../../Examples/MilestoneDemo/MilestoneAudio). Боевой хост сам поставляет файлы и решает, подключать ли звук.
+Пакет воспроизводит и экспортирует звук, но не поставляет аудиофайлы. «Малыш» и Demo включают одну тему V1 и WAV из [`Examples/MilestoneDemo/MilestoneAudio`](../../Examples/MilestoneDemo/MilestoneAudio) как папку `MilestoneAudio` в каждом bundle. Общие файлы не означают общую политику: «Малыш» использует штатный режим, интерактивное Demo — ручной.
 
 ## Подключение в хосте
 
-Заранее декодируйте `theme.json` через `JSONDecoder().decode(AudioTheme.self, from: data)` и вызовите `try theme.validate()`. Перед показом на `MainActor` настройте тот же `CelebrationPlayer`, который передаёте в `MilestoneCelebrationView(player:)`:
+Адаптер «Малыша» декодирует `MilestoneAudio/theme.json` вне `MainActor` и разрешает ключи звука как `MilestoneAudio/<ключ>.wav` в bundle. При наличии темы и подтверждённого viewer он настраивает на `MainActor` тот же `CelebrationPlayer`, который передаёт в `MilestoneCelebrationView(player:)`. Эквивалент для каталога с темой и WAV:
 
 ```swift
 player.configureAudio(
@@ -22,7 +22,7 @@ iOS не предоставляет надёжного публичного сп
 
 ## Формат `theme.json`
 
-Скопируйте [тему демо](../../Examples/MilestoneDemo/MilestoneAudio/theme.json) как шаблон. Swift-значения по умолчанию в `AudioTheme()` не делают поля JSON необязательными: при декодировании нужны все верхнеуровневые поля, кроме `steps`. Допустимая минимальная тихая тема:
+[Общая тема V1](../../Examples/MilestoneDemo/MilestoneAudio/theme.json) — пример формата. Swift-значения по умолчанию в `AudioTheme()` не делают поля JSON необязательными: при декодировании нужны все верхнеуровневые поля, кроме `steps`. Допустимая минимальная тихая тема:
 
 ```json
 {

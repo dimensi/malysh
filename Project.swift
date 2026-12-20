@@ -43,7 +43,8 @@ let settings: Settings = .settings(base: [
         "MALYSH_HEALTH_SYNC_ENVIRONMENT": "production",
     ]),
 ])
-let project = Project(name: "Malysh", settings: settings, targets: [
+let packages: [Package] = [.local(path: "Packages/MilestoneCelebration")]
+let project = Project(name: "Malysh", packages: packages, settings: settings, targets: [
     .target(name: "Malysh", destinations: [.iPhone], product: .app,
             bundleId: "dev.dimensi.malysh", deploymentTargets: .iOS(minimumIOS),
             infoPlist: .extendingDefault(with: [
@@ -74,11 +75,13 @@ let project = Project(name: "Malysh", settings: settings, targets: [
                 "Resources/HoldingGuide/poses.json",
                 "Resources/Health/*.json",
                 .folderReference(path: "Resources/Milestones"),
+                .folderReference(path: "Resources/MilestoneAnimation"),
+                .folderReference(path: "Examples/MilestoneDemo/MilestoneAudio"),
                 "Resources/PrivacyInfo.xcprivacy",
             ],
             entitlements: .file(path: "Resources/Malysh.entitlements"),
             dependencies: [.target(name: "MalyshWidgets"), .target(name: "MalyshWatch"),
-                           .target(name: "MalyshPartnerNotifications")],
+                           .target(name: "MalyshPartnerNotifications"), .package(product: "MilestoneCelebration")],
             settings: .settings(base: [
                 "INFOPLIST_KEY_CFBundleDisplayName": "Малыш",
                 "PROVISIONING_PROFILE_SPECIFIER": "$(MALYSH_PROFILE_UUID)",

@@ -2,7 +2,7 @@ import XCTest
 
 @MainActor
 final class MilestoneUITests: XCTestCase {
-    // MI-U: viewing the Today card removes it without losing its saved profile detail or postcard.
+    // MI-U: viewing consumes the Today card without losing its detail, replay, or postcard.
     func testTodayCelebrationCollectionDetailAndPostcard() {
         continueAfterFailure = false
         let app = XCUIApplication()
@@ -18,7 +18,20 @@ final class MilestoneUITests: XCTestCase {
         XCTAssertTrue(closeCelebration.waitUntilHittable())
 
         let celebrationPostcard = app.buttons["milestone.celebration.postcard"]
-        reveal(celebrationPostcard, in: app)
+        let skip = app.buttons["Пропустить"]
+        let sound = app.buttons["milestone.celebration.sound"]
+        XCTAssertTrue(skip.waitUntilHittable(timeout: 15))
+        skip.tap()
+        XCTAssertTrue(celebrationPostcard.waitUntilHittable())
+        let celebrationReplay = app.buttons["milestone.celebration.replay"]
+        XCTAssertTrue(celebrationReplay.waitUntilHittable())
+        celebrationReplay.tap()
+        let viewResults = app.buttons["celebration.viewResults"]
+        XCTAssertTrue(viewResults.waitUntilHittable())
+        viewResults.tap()
+        XCTAssertTrue(skip.waitUntilHittable(timeout: 15))
+        skip.tap()
+        XCTAssertTrue(celebrationPostcard.waitUntilHittable())
         celebrationPostcard.tap()
         let preview = app.descendants(matching: .any)["milestone.postcard.preview"]
         let share = app.buttons["milestone.postcard.share"]
@@ -34,13 +47,14 @@ final class MilestoneUITests: XCTestCase {
         XCTAssertTrue(app.buttons["settings.open"].waitUntilHittable())
         XCTAssertFalse(today.exists)
 
-        // Closing the postcard dismisses the whole sheet and consumes the Today card.
+        // Closing the postcard returns to Today with the card consumed.
         // Reset to exercise the celebration close button separately.
         app.terminate()
         app.launch()
         XCTAssertTrue(todayTab.waitUntilHittable(timeout: 10))
         reveal(today, in: app)
         today.tap()
+        XCTAssertTrue(sound.waitUntilHittable(timeout: 15))
         XCTAssertTrue(closeCelebration.waitUntilHittable())
         closeCelebration.tap()
         XCTAssertTrue(closeCelebration.waitUntilGone())
@@ -60,6 +74,30 @@ final class MilestoneUITests: XCTestCase {
         let detailTitle = app.staticTexts["milestone.detail.title"]
         XCTAssertTrue(detailTitle.waitUntilExists())
         XCTAssertEqual(detailTitle.label, "Первая неделя")
+
+        let replay = app.buttons["milestone.detail.replay"]
+        reveal(replay, in: app)
+        replay.tap()
+        XCTAssertTrue(closeCelebration.waitUntilHittable())
+        XCTAssertTrue(sound.waitUntilHittable())
+        let initialSound = sound.label
+        XCTAssertTrue(["Включить звук", "Выключить звук"].contains(initialSound))
+        let changedSound = initialSound == "Включить звук" ? "Выключить звук" : "Включить звук"
+        sound.tap()
+        XCTAssertTrue(sound.wait(for: \.label, toEqual: changedSound, timeout: 5))
+        closeCelebration.tap()
+        XCTAssertTrue(closeCelebration.waitUntilGone())
+        XCTAssertTrue(replay.waitUntilHittable())
+
+        replay.tap()
+        XCTAssertTrue(sound.waitUntilHittable())
+        XCTAssertEqual(sound.label, changedSound)
+        sound.tap()
+        XCTAssertTrue(sound.wait(for: \.label, toEqual: initialSound, timeout: 5))
+        XCTAssertTrue(closeCelebration.waitUntilHittable())
+        closeCelebration.tap()
+        XCTAssertTrue(closeCelebration.waitUntilGone())
+
         reveal(postcard, in: app)
         postcard.tap()
         XCTAssertTrue(preview.waitUntilExists())

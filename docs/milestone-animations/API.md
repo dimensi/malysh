@@ -1,10 +1,10 @@
 # Анимации вех: контракт интеграции
 
-Один пакет Swift 6 для iOS 27: `Packages/MilestoneCelebration`. Один модуль `Sources/MilestoneCelebration` с каталогами `Core`, `Effects`, `Experience`, `Scenes`, `Audio`. Ниже сигнатуры, не реализации. Демо `Examples/MilestoneDemo` владеет фикстурами, аудиоассетами и отладочным UI. Проверки — строки **MA** и **MA-A** [матрицы](../../Documentation/TestMatrix.md#риски-и-уровни-проверки).
+Один пакет Swift 6 для iOS 27: `Packages/MilestoneCelebration`. Один модуль `Sources/MilestoneCelebration` с каталогами `Core`, `Effects`, `Experience`, `Scenes`, `Audio`. Ниже сигнатуры, не реализации. Приложение и демо используют общие ресурсы, включая [звук V1](Audio.md); демо отдельно поставляет синтетические фикстуры и отладочный UI. Проверки — строки **MA** и **MA-A** [матрицы](../../Documentation/TestMatrix.md#риски-и-уровни-проверки).
 
 ## Core
 
-Владеет `Package.swift`, плеером, cues и вибрацией. Payload — проекция raw JSON `MilestonePayload` v1, без оболочки `MilestoneSnapshot`; исходный контракт — `docs/milestones/integration-contract.md` на ветке `feature/milestones`, §1–2.
+Владеет `Package.swift`, плеером, cues и вибрацией. Payload — проекция raw JSON `MilestonePayload` v1, без оболочки `MilestoneSnapshot`; исходный [контракт](../milestones/integration-contract.md) — §1–2.
 
 ```swift
 public struct MilestoneCelebrationPayload: Decodable, Equatable, Sendable {
@@ -88,6 +88,8 @@ struct SeededRandom {
 
 Таймлайны общие для всех вех: API не задаёт длительность отдельно для каждой темы или сцены. Тема меняет длительность подъёма героя внутри сцены, а `speed` меняет скорость всего воспроизведения, не границы таймлайна.
 
+Хост «Малыша» включает `autoAdvance` для недели и месяцев 1–11; месяц 12 сразу запускает `birthday`. В годовой сцене вступление начинается на 0 с, первая неделя — на 3 с, месяцы — на 6–17 с, сбор кадров — на 18 с, торт — на 22 с, итоги — на 28 с, финал — на 34 с. При Reduce Motion отдельные месячные кадры пропускаются, сбор начинается на 6 с; торт, итоги и финал сохраняют свои отметки.
+
 `tick(_:days:)` принимает монотонный uptime в секундах (представление передаёт `CADisplayLink.timestamp`) и `payload.totalDays`; первый вызов задаёт точку отсчёта. Не передавайте календарное время и не вызывайте `tick` параллельно со встроенными часами представления.
 
 Внутренний `CelebrationCue` — событие пересечения порога. За один `tick` выбирается не более одного такого события; `seek` не вызывает пропущенные события, но при последующем воспроизведении порог можно пересечь снова. Вибрация подчиняется `haptics` и Reduce Motion. При `soundEnabled = true` `onSoundCue` получает строковый ключ: `number`, `firstSegment`, `accent`, `energyBuild`, `explosion`, `award`, `candleIgnite` или `candleOut`. Это отдельный callback, а не источник тайминга встроенного звука.
@@ -135,7 +137,22 @@ struct ParticleLayer: View {
 
 ```swift
 @MainActor public struct MilestoneCelebrationView: View {
-    public init(payload: MilestoneCelebrationPayload, player: CelebrationPlayer? = nil, assets: CelebrationAssets? = nil, onClose: @escaping @MainActor () -> Void, onCreatePostcard: @escaping @MainActor () -> Void, onReplay: @escaping @MainActor () -> Void)
+    public init(
+        payload: MilestoneCelebrationPayload, player: CelebrationPlayer? = nil,
+        assets: CelebrationAssets? = nil, photos: CelebrationPhotos? = nil,
+        hostOverlay: Bool = false, onClose: @escaping @MainActor () -> Void,
+        onCreatePostcard: @escaping @MainActor () -> Void, onReplay: @escaping @MainActor () -> Void
+    )
+}
+
+public struct CelebrationPhotos {
+    public let first: CGImage?
+    public let last: CGImage?
+    public let newborn: CGImage?
+    public let months: [Int: CGImage]
+    public let finale: String
+
+    public init(first: CGImage?, last: CGImage?, newborn: CGImage?, months: [Int: CGImage], finale: String)
 }
 
 @MainActor @Observable public final class CelebrationAssets {
@@ -147,6 +164,10 @@ struct ParticleLayer: View {
     public func release()
 }
 ```
+
+`photos` — необязательные готовые кадры для годовой сцены; ключи `months` — 1…12. Без кадров сцена использует иллюстрации. Фото не входят в wire payload: приложение подбирает и уменьшает их через [фотопровайдер](../milestones/photo-provider.md).
+
+`hostOverlay: true` включает оформление для презентации хостом. По запросу закрытия представление останавливает свои часы и вызывает `onClose`; конец таймлайна не закрывает сцену. Закрытие, переход к открытке и создание новой сессии при повторе принадлежат хосту.
 
 `prepare` заменяет текущий набор, читает и декодирует изображения вне `MainActor`; `image` читает только готовый кеш. `release` отменяет текущую подготовку и освобождает кеш. Представление само вызывает подготовку при смене запроса и освобождает ресурсы при исчезновении. При самостоятельном использовании `CelebrationAssets` эти вызовы принадлежат потребителю.
 

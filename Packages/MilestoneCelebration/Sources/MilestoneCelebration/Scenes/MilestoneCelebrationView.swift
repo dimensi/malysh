@@ -6,6 +6,8 @@ public struct MilestoneCelebrationView: View {
     private let payload: MilestoneCelebrationPayload
     private let suppliedPlayer: CelebrationPlayer?
     private let suppliedAssets: CelebrationAssets?
+    private let photos: CelebrationPhotos?
+    private let hostOverlay: Bool
     private let theme: CelebrationTheme
     private let onClose: @MainActor () -> Void
     private let onCreatePostcard: @MainActor () -> Void
@@ -29,6 +31,8 @@ public struct MilestoneCelebrationView: View {
         payload: MilestoneCelebrationPayload,
         player: CelebrationPlayer? = nil,
         assets: CelebrationAssets? = nil,
+        photos: CelebrationPhotos? = nil,
+        hostOverlay: Bool = false,
         onClose: @escaping @MainActor () -> Void,
         onCreatePostcard: @escaping @MainActor () -> Void,
         onReplay: @escaping @MainActor () -> Void
@@ -36,6 +40,8 @@ public struct MilestoneCelebrationView: View {
         self.payload = payload
         suppliedPlayer = player
         suppliedAssets = assets
+        self.photos = photos?.hasImages == true ? photos : nil
+        self.hostOverlay = hostOverlay
         theme = CelebrationTheme(kind: payload.kind, name: payload.babyName)
         self.onClose = onClose
         self.onCreatePostcard = onCreatePostcard
@@ -226,10 +232,10 @@ public struct MilestoneCelebrationView: View {
 
     private var closeButton: some View {
         Button(action: close) {
-            controlLabel("Закрыть", symbol: "xmark")
+            Self.controlLabel("Закрыть", symbol: "xmark", sky: theme.sky, reduceTransparency: reduceTransparency)
         }
         .buttonStyle(.plain)
-        .accessibilityIdentifier("celebration.close")
+        .accessibilityIdentifier(controlID("close"))
     }
 
     private var soundButton: some View {
@@ -237,21 +243,39 @@ public struct MilestoneCelebrationView: View {
             player.soundEnabled.toggle()
         } label: {
             if player.soundEnabled {
-                controlLabel("Выключить звук", symbol: "speaker.wave.2")
+                Self.controlLabel(
+                    "Выключить звук", symbol: "speaker.wave.2", sky: theme.sky, reduceTransparency: reduceTransparency
+                )
             } else {
-                controlLabel("Включить звук", symbol: "speaker.slash")
+                Self.controlLabel(
+                    "Включить звук", symbol: "speaker.slash", sky: theme.sky, reduceTransparency: reduceTransparency
+                )
             }
         }
         .buttonStyle(.plain)
-        .accessibilityIdentifier("celebration.sound")
+        .accessibilityIdentifier(controlID("sound"))
     }
 
-    private func controlLabel(_ title: LocalizedStringKey, symbol: String) -> some View {
+    private func controlID(_ name: String) -> String {
+        hostOverlay ? "milestone.celebration.\(name)" : "celebration.\(name)"
+    }
+
+    /// The same close affordance for a host that is still preparing the celebration.
+    public static func loadingCloseLabel(kind: String, reduceTransparency: Bool) -> some View {
+        controlLabel(
+            "Закрыть", symbol: "xmark", sky: CelebrationTheme(kind: kind, name: "").sky,
+            reduceTransparency: reduceTransparency
+        )
+    }
+
+    private static func controlLabel(
+        _ title: LocalizedStringKey, symbol: String, sky: Color, reduceTransparency: Bool
+    ) -> some View {
         Label(title, systemImage: symbol)
             .labelStyle(.iconOnly)
             .font(.body.weight(.semibold))
             .frame(width: 44, height: 44)
-            .background(theme.sky.opacity(reduceTransparency ? 1 : 0.70), in: Circle())
+            .background(sky.opacity(reduceTransparency ? 1 : 0.70), in: Circle())
             .overlay { Circle().strokeBorder(.white.opacity(0.35)) }
             .contentShape(Rectangle())
     }
@@ -326,7 +350,7 @@ public struct MilestoneCelebrationView: View {
     private func greetingBackdrop(time: Double) -> some View {
         let alpha = Motion.smooth(0, 0.35, time)
         return ZStack {
-            if !reduceTransparency, !reduced {
+            if !hostOverlay, !reduceTransparency, !reduced {
                 Rectangle().fill(.ultraThinMaterial).opacity(0.25 * alpha)
             }
             if reduceTransparency {
@@ -563,7 +587,7 @@ public struct MilestoneCelebrationView: View {
 
     private var summaryActions: some View {
         VStack(spacing: 0) {
-            pill("Открыть открытку", id: "celebration.postcard", action: onCreatePostcard)
+            pill("Открыть открытку", id: controlID("postcard"), action: onCreatePostcard)
             let layout = dynamicType.isAccessibilitySize
                 ? AnyLayout(VStackLayout(spacing: 0))
                 : AnyLayout(HStackLayout(spacing: 0))
@@ -571,7 +595,7 @@ public struct MilestoneCelebrationView: View {
                 if payload.kind == "month12" {
                     secondary("Праздник первого года") { player.start(.birthday) }
                 }
-                secondary("Повторить", action: onReplay)
+                replayButton
             }
         }
     }
@@ -774,17 +798,19 @@ public struct MilestoneCelebrationView: View {
 
     private func birthday(cakeOnly: Bool) -> some View {
         let time = cakeOnly ? cakeTime : frame.time
+        let translucent = hostOverlay && !reduceTransparency && !cakeOnly
         return BirthdayStage(
             payload: payload, time: time, seed: frame.seed, intensity: frame.intensity,
-            reduceMotion: reduced, assets: assets, cakeOnly: cakeOnly
+            reduceMotion: reduced, assets: assets, cakeOnly: cakeOnly, photos: photos
         )
+        .opacity(translucent ? Motion.smooth(0, 0.35, time) : 1)
         .safeAreaInset(edge: .bottom, spacing: 4) {
             if !cakeOnly {
                 let showFinalActions = time >= 39
                 ZStack(alignment: .bottom) {
                     VStack(spacing: 2) {
-                        pill("Открыть открытку", id: "celebration.postcard", action: onCreatePostcard)
-                        secondary("Повторить", action: onReplay)
+                        pill("Открыть открытку", id: controlID("postcard"), action: onCreatePostcard)
+                        replayButton
                     }
                     .opacity(showFinalActions ? 1 : 0)
                     .allowsHitTesting(showFinalActions)
@@ -803,7 +829,18 @@ public struct MilestoneCelebrationView: View {
                 colors: [theme.horizon, theme.sky, Color(red: 0.10, green: 0.07, blue: 0.20)],
                 center: .center, startRadius: 24, endRadius: 550
             )
+            .opacity(translucent ? Motion.smooth(0, 0.5, time) * (0.48 + 0.52 * Motion.smooth(1.6, 3, time)) : 1)
             .ignoresSafeArea()
+        }
+    }
+
+    @ViewBuilder
+    private var replayButton: some View {
+        if hostOverlay {
+            secondary("Повторить", action: onReplay)
+                .accessibilityIdentifier(controlID("replay"))
+        } else {
+            secondary("Повторить", action: onReplay)
         }
     }
 
