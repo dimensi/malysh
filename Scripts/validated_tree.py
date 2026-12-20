@@ -26,6 +26,7 @@ REPOSITORY = "dimensi/malysh"
 WORKFLOW_FILE = "fast-ci.yml"
 WORKFLOW_PATH = ".github/workflows/fast-ci.yml"
 WORKFLOW_NAME = "Fast CI"
+WORKFLOW_EVENT = "workflow_dispatch"
 VALIDATED_FILE = "validated-tree.txt"
 ARTIFACT_PREFIX = "validated-tree"
 TREE_SHA = re.compile(r"^[0-9a-f]{40}$")
@@ -136,7 +137,7 @@ def _expected_run(run: dict, workflow: dict, repo: str, pull: dict) -> bool:
         run.get("workflow_id") == workflow.get("id")
         and run.get("name") == WORKFLOW_NAME
         and run.get("path") == WORKFLOW_PATH
-        and run.get("event") == "pull_request"
+        and run.get("event") == WORKFLOW_EVENT
         and _same_repository(run.get("repository"), repo)
         and _same_repository(run.get("head_repository"), repo)
         and run.get("head_sha") == head["sha"]
@@ -250,7 +251,7 @@ def verify_reuse(*, repo: str, commit: str, tree: str, api, api_list, download) 
 
         head = pull["head"]
         runs = api_list(
-            f"repos/{repo}/actions/runs?event=pull_request&head_sha={head['sha']}", "workflow_runs"
+            f"repos/{repo}/actions/runs?event={WORKFLOW_EVENT}&head_sha={head['sha']}", "workflow_runs"
         )
         if not isinstance(runs, list):
             raise ReuseRejected("GitHub вернул неполный список запусков")

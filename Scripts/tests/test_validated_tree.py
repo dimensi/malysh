@@ -46,7 +46,7 @@ def successful_run(run_id=RUN_ID, attempt=1, run_number=10):
         "workflow_id": 77,
         "name": "Fast CI",
         "path": ".github/workflows/fast-ci.yml",
-        "event": "pull_request",
+        "event": "workflow_dispatch",
         "status": "completed",
         "conclusion": "success",
         "head_sha": PR_HEAD,
@@ -115,7 +115,7 @@ class FakeGitHub:
             raise self.failure
         if endpoint == f"repos/{REPO}/commits/{COMMIT}/pulls":
             return self.pulls
-        if endpoint == f"repos/{REPO}/actions/runs?event=pull_request&head_sha={PR_HEAD}":
+        if endpoint == f"repos/{REPO}/actions/runs?event=workflow_dispatch&head_sha={PR_HEAD}":
             return self.runs
         match = re.fullmatch(rf"repos/{REPO}/actions/runs/(\d+)/jobs\?filter=latest", endpoint)
         if match:
@@ -198,6 +198,7 @@ class ReuseTests(unittest.TestCase):
             lambda f: f.runs[0].update(conclusion="cancelled"),
             lambda f: f.runs[0].update(status="in_progress"),
             lambda f: f.runs[0].update(event="push"),
+            lambda f: f.runs[0].update(event="pull_request"),
             lambda f: f.runs[0].update(workflow_id=999),
             lambda f: f.runs[0].update(name="Other"),
             lambda f: f.runs[0].update(path=".github/workflows/other.yml"),

@@ -17,7 +17,7 @@
 
 ## Запуск тестов при разработке
 
-Правила обязательны для каждого изменения. CI — независимая проверка, а не замена локальному тестированию: разработчик или агент отвечает за качество изменений. Три режима проверок, команды запуска и переиспользование Fast CI по Git Tree SHA описаны в [TestMatrix.md](Documentation/TestMatrix.md) и [TestFlight.md](Documentation/TestFlight.md): автоматический Fast CI на pull request, ручной Full Regression и выпуск TestFlight.
+Правила обязательны для каждого изменения. CI — независимая проверка, а не замена локальному тестированию: разработчик или агент отвечает за качество изменений. Три режима проверок, команды запуска и переиспользование Fast CI по Git Tree SHA описаны в [TestMatrix.md](Documentation/TestMatrix.md) и [TestFlight.md](Documentation/TestFlight.md): ручные Fast CI и Full Regression, выпуск TestFlight.
 
 ### Выбор проверок
 

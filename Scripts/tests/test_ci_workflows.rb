@@ -1,4 +1,4 @@
-# Static contract for the three validation modes: Fast CI (PR), manual Full
+# Static contract for the three validation modes: manual Fast CI and Full
 # Regression, and the privileged TestFlight release workflow. No network or
 # real release is involved.
 require "yaml"
@@ -27,12 +27,9 @@ end
 
 fast = workflow("fast-ci.yml")
 fast_trigger = trigger(fast)
-assert_equal(["pull_request"], fast_trigger.keys, "Fast CI must be a pull-request-only workflow")
-assert_equal(["main"], fast_trigger["pull_request"]["branches"], "Fast CI targets main")
-assert(!fast_trigger["pull_request"].key?("paths"), "Fast CI must not use path filters that leave checks pending")
-assert(!fast.key?("push"), "Fast CI must not start after merge to main")
-assert(fast["concurrency"]["cancel-in-progress"] == true, "Fast CI must cancel superseded PR runs")
-assert(fast["concurrency"]["group"].include?("pull_request.number"), "Fast CI concurrency must be per PR")
+assert_equal(["workflow_dispatch"], fast_trigger.keys, "Fast CI must be manual only")
+assert(fast["concurrency"]["cancel-in-progress"] == true, "Fast CI must cancel superseded manual runs")
+assert(fast["concurrency"]["group"].include?("${{ github.ref }}"), "Fast CI concurrency must be per ref")
 assert(!File.read(File.join(ROOT, ".github/workflows/fast-ci.yml")).include?("secrets."),
        "Fast CI must not receive signing or publishing secrets")
 assert_equal(%w[changes static build tests validated], fast["jobs"].keys, "Fast CI job graph changed unexpectedly")

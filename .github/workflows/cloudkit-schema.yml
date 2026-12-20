@@ -19,7 +19,7 @@ on:
         required: false
         default: false
         type: boolean
-  # Pull requests run check-model and the schema tooling tests in Fast CI
+  # Manual Fast CI runs check-model and the schema tooling tests
   # (Scripts/ci-checks.sh). This workflow keeps the live drift check on its
   # weekly schedule and the explicit schema-management operations.
   schedule:

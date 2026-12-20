@@ -1,10 +1,9 @@
 name: TestFlight
 
 # Privileged release workflow only: a version tag cut from main (or a manual
-# retry of an existing tag). Pull requests are checked by Fast CI; this
-# workflow signs and delivers. It reuses Fast CI only when its artifact
-# certifies the exact Git tree of the release commit, and otherwise runs the
-# ordinary Fast CI scope for that commit before signing.
+# retry of an existing tag). It reuses a manual Fast CI run only when its
+# artifact certifies the exact Git tree of the release commit; otherwise it
+# runs the ordinary Fast CI scope for that commit before signing.
 on:
   push:
     tags:

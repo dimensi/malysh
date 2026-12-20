@@ -1,21 +1,17 @@
 name: Fast CI
 
-# The only automatic pull-request workflow. It has no path filter: every PR
-# gets the same checks, while a documentation-only PR skips the expensive jobs
-# in `changes` instead of leaving required checks pending forever. There is no
-# push trigger, so merging to main does not start another Fast CI run.
+# Run Fast CI explicitly for the selected ref, never on PR updates or pushes.
 on:
-  pull_request:
-    branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
   pull-requests: read
   actions: read
 
-# A new commit in the same PR supersedes the previous run.
+# A new manual run for the same ref supersedes the previous run.
 concurrency:
-  group: fast-ci-${{ github.event.pull_request.number }}
+  group: fast-ci-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -26,7 +22,7 @@ jobs:
     outputs:
       docs_only: ${{ steps.classify.outputs.docs_only }}
     steps:
-      - name: Check out tested merge commit
+      - name: Check out selected commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
@@ -37,18 +33,22 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
           set -euo pipefail
           changed="$(mktemp)"
           docs_only=false
-          if gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/files?per_page=100" \
-              --jq '.[] | .filename, .previous_filename // empty' > "$changed"; then
+          if [[ "$GITHUB_REF_TYPE" == "branch" && "$GITHUB_REF_NAME" != "main" ]] &&
+              pr_number="$(gh api --method GET "repos/$GITHUB_REPOSITORY/pulls" \
+                -f base=main -f "head=${GITHUB_REPOSITORY_OWNER}:$GITHUB_REF_NAME" \
+                --jq '.[] | select(.head.sha == env.GITHUB_SHA) | .number')" &&
+              [[ -n "$pr_number" ]] &&
+              gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$pr_number/files?per_page=100" \
+                --jq '.[] | .filename, .previous_filename // empty' > "$changed"; then
             echo "Changed files:"
             cat "$changed"
             docs_only="$(python3 Scripts/ci_scope.py docs-only < "$changed")"
           else
-            echo "Не удалось получить список изменённых файлов; запускаю все проверки." >&2
+            echo "Нет списка изменений открытого PR в main для выбранного коммита; запускаю все проверки."
           fi
           echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
           echo "docs_only=$docs_only"
@@ -60,7 +60,7 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 15
     steps:
-      - name: Check out tested merge commit
+      - name: Check out selected commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
@@ -91,7 +91,7 @@ jobs:
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
     steps:
-      - name: Check out tested merge commit
+      - name: Check out selected commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
@@ -126,7 +126,7 @@ jobs:
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
     steps:
-      - name: Check out tested merge commit
+      - name: Check out selected commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
@@ -206,7 +206,7 @@ jobs:
           done
           echo "publish=true" >> "$GITHUB_OUTPUT"
 
-      - name: Check out tested merge commit
+      - name: Check out selected commit
         if: steps.decide.outputs.publish == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
