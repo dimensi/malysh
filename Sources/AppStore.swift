@@ -95,6 +95,10 @@ final class AppStore {
     private var widgetRefreshObservers: Set<AnyCancellable> = []
     @ObservationIgnored private var widgetSnapshotBatchDepth = 0
     @ObservationIgnored private var widgetSnapshotRefreshPending = false
+    /// Last throttled stale-widget housekeeping pass (see `widgetHousekeepingDue`).
+    /// Internal for the recovery regression test.
+    @ObservationIgnored var lastWidgetHousekeepingAt: Date?
+    private static let widgetHousekeepingInterval: TimeInterval = 600
     @ObservationIgnored var watchSnapshotDidChange: (() -> Void)?
     @ObservationIgnored var activeTimersDidChange: ((Set<UUID>) -> Void)?
     /// Blocks starting a timer kind that a partner runs before its CloudKit import.
@@ -761,18 +765,38 @@ final class AppStore {
                 }
                 let feeding = (dueAt: widgetFeedingDeadline(babyID: baby?.id),
                                includesBreastfeeding: feedingReminders.includesBreastfeeding)
-                guard await widgetSnapshotWriter.publish(baby: baby, events: events, feeding: feeding,
-                                                         avatar: avatar, pendingPartnerEventIDs: pendingPartnerEventIDs)
-                else { continue }
-                #if DEBUG
-                    WidgetCommandTiming.current?.mark("snapshotPublished")
-                #endif
-                if reloadsWidgetTimelines {
-                    WidgetCenter.shared.reloadAllTimelines()
-                    ControlCenter.shared.reloadAllControls()
+                let housekeepingDue = widgetHousekeepingDue
+                let outcome = await widgetSnapshotWriter.publish(baby: baby, events: events, feeding: feeding,
+                                                                 avatar: avatar,
+                                                                 pendingPartnerEventIDs: pendingPartnerEventIDs,
+                                                                 verifyCachedFile: housekeepingDue)
+                if outcome == .published {
+                    #if DEBUG
+                        WidgetCommandTiming.current?.mark("snapshotPublished")
+                    #endif
+                }
+                // Timeline contract: a verified file or a real write re-requests the
+                // timeline and consumes the throttle window; a failed write must do
+                // neither, so the next foreground retries it.
+                if outcome.needsTimelineReload {
+                    lastWidgetHousekeepingAt = Date()
+                    if reloadsWidgetTimelines {
+                        WidgetCenter.shared.reloadAllTimelines()
+                        ControlCenter.shared.reloadAllControls()
+                    }
                 }
             }
         }
+    }
+
+    /// While a timer runs on the selected diary, a foreground publication that
+    /// changed nothing still verifies the shared snapshot and re-requests the
+    /// widget timeline — at most once per interval, so repeated openings do not
+    /// spam WidgetKit.
+    private var widgetHousekeepingDue: Bool {
+        guard ready, persistence.isLoaded, !active.isEmpty else { return false }
+        guard let last = lastWidgetHousekeepingAt else { return true }
+        return Date().timeIntervalSince(last) >= Self.widgetHousekeepingInterval
     }
 
     private func widgetFeedingDeadline(babyID: UUID?) -> Date? {

@@ -11,6 +11,11 @@ protocol CareActivityCoordinating: AnyObject {
     /// Partner events delivered by push before their import: the desired state
     /// still drives remote cards, but a local card is never started for them.
     func setPendingPartnerEvents(_ ids: Set<UUID>)
+    /// Fired when a reconciliation observed a card transition mirrored into the
+    /// pending cache. The owner refreshes the overlay, so the same publication
+    /// cycle's snapshot carries the timer instead of waiting for the next
+    /// unrelated trigger.
+    var pendingMirrorsDidChange: (() -> Void)? { get set }
 }
 
 extension CareActivityCoordinating {
@@ -23,6 +28,11 @@ extension CareActivityCoordinating {
     }
 
     func setPendingPartnerEvents(_: Set<UUID>) {}
+
+    var pendingMirrorsDidChange: (() -> Void)? {
+        get { nil }
+        set { _ = newValue }
+    }
 }
 
 struct CareActivityInstance {
@@ -42,6 +52,11 @@ struct CareActivityInstance {
 protocol CareActivityBackend: AnyObject {
     var enabled: Bool { get }
     var dismissedEventIDs: Set<UUID> { get }
+    /// Monotonic counter of card-to-pending-cache transitions this backend has
+    /// written (a new active mirror, an end or a deletion). The coordinator
+    /// compares it around `instances()` to notify the overlay exactly once per
+    /// transition.
+    var pendingMirrorGenerations: Int { get }
     func hasSeenRemoteEvent(_ eventID: UUID) -> Bool
     func rememberRemoteEvent(_ eventID: UUID)
     func hasSeenRemoteEnd(_ eventID: UUID) -> Bool
@@ -57,6 +72,10 @@ protocol CareActivityBackend: AnyObject {
 }
 
 extension CareActivityBackend {
+    var pendingMirrorGenerations: Int {
+        0
+    }
+
     func end(id: String, reason _: PartnerPushAckReason) async {
         await end(id: id)
     }
@@ -104,6 +123,10 @@ final class CareActivityCoordinator: CareActivityCoordinating {
     private var revision = 0
     private var reconciledRevision = 0
     private var worker: Task<Void, Never>?
+    /// The mirror generation this coordinator has already reported; a backend
+    /// bump observed during a drain notifies the owner once per transition.
+    private var observedMirrorGenerations = 0
+    var pendingMirrorsDidChange: (() -> Void)?
 
     init(backend: any CareActivityBackend = SystemCareActivityBackend()) {
         self.backend = backend
@@ -196,6 +219,13 @@ final class CareActivityCoordinator: CareActivityCoordinating {
                 attemptedFinishes = []
             }
             let instances = backend.instances().sorted { $0.id < $1.id }
+            // A card transition mirrored into the pending cache after this run's
+            // overlay read would otherwise reach the diary and the widget
+            // snapshot only through an unrelated later trigger.
+            if backend.pendingMirrorGenerations != observedMirrorGenerations {
+                observedMirrorGenerations = backend.pendingMirrorGenerations
+                pendingMirrorsDidChange?()
+            }
             if reconciledRevision == revision {
                 guard let card = instances.first(where: {
                     $0.isRunning && $0.attributes.partnerPush == true &&
@@ -460,6 +490,10 @@ final class SystemCareActivityBackend: CareActivityBackend {
     private var observations: [String: Task<Void, Never>] = [:]
     private var observedActivities: [String: Activity<CareActivityAttributes>] = [:]
     private var endedIDs = Set<String>()
+    /// Bumped whenever a card's mirrored pending state changes: a new active
+    /// mirror, an end, or a deletion retiring the previous mirror. The
+    /// coordinator compares this counter to refresh the pending overlay.
+    private(set) var pendingMirrorGenerations = 0
     /// Partner card states already written to the marker cache; a fresh instance
     /// writes the current cards once, later only real state changes touch the disk.
     private var partnerCardActive: [UUID: Bool] = [:]
@@ -578,7 +612,9 @@ final class SystemCareActivityBackend: CareActivityBackend {
         if instance.content.deleted == true {
             // The cleanup must not depend on a mirror from this session: after a
             // restart only the card knows the event was deleted.
-            partnerCardMirrors.removeValue(forKey: eventID)
+            if partnerCardMirrors.removeValue(forKey: eventID) != nil {
+                pendingMirrorGenerations += 1
+            }
             // A deleted card is a terminal deletion: the tombstone keeps a late
             // push or card snapshot from resurrecting the event.
             PartnerPendingEventStore.confirmDeleted(eventID: eventID)
@@ -590,6 +626,7 @@ final class SystemCareActivityBackend: CareActivityBackend {
         let previous = partnerCardMirrors[eventID]
         guard previous != mirror else { return false }
         partnerCardMirrors[eventID] = mirror
+        pendingMirrorGenerations += 1
         let accepted = PartnerPendingEventStore.upsert(PartnerPendingEvent.from(mirror))
         let transition: String? = if let previous {
             switch (previous.end == nil, mirror.end == nil) {

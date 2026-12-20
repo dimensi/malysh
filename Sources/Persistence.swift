@@ -848,26 +848,52 @@ final class Persistence {
             }
         }
         do {
-            try transaction {
-                guard let baby = try babyObject(id: event.babyID) else { throw Failure.missingBaby }
-                let existing = try objects(
-                    entity: "EventRecord",
-                    predicate: NSPredicate(format: "id == %@", event.id as NSUUID)
-                ).first
-                if let original {
-                    guard let existing, try decode(existing) == original else { throw ChildProfileError.conflict }
-                }
-                let object = try existing ?? insert(entity: "EventRecord", store: baby.objectID.persistentStore)
-                guard object.objectID.isTemporaryID || object.objectID.persistentStore == baby.objectID.persistentStore
-                else { throw Failure.missingStore }
-                try Self.writeEventFields(event, to: object, baby: baby)
+            try performEventWrite(event, original: original)
+        } catch let error as NSError where original != nil && isEventSaveConflict(error) {
+            // A background writer (mirroring touch, scalar repair, author backfill)
+            // can move the row version after the fetch while the payload still
+            // matches the verified editor copy. Refresh only the touched rows (a
+            // Watch command can register a whole diary here) and retry once; a
+            // real imported change then fails the equality check and stays a
+            // conflict. Without `original` there is no snapshot to re-check: no retry.
+            if let baby = try? babyObject(id: event.babyID) {
+                context.refresh(baby, mergeChanges: false)
             }
-        } catch let error as NSError where original != nil && error.domain == NSCocoaErrorDomain &&
-            (error.code == NSPersistentStoreSaveConflictsError || error.code == NSManagedObjectMergeError)
-        {
-            throw ChildProfileError.conflict
+            let staleRows = (try? objects(entity: "EventRecord",
+                                          predicate: NSPredicate(format: "id == %@", event.id as NSUUID))) ?? []
+            for row in staleRows {
+                context.refresh(row, mergeChanges: false)
+            }
+            do {
+                try performEventWrite(event, original: original)
+            } catch let retryError as NSError where isEventSaveConflict(retryError) {
+                throw ChildProfileError.conflict
+            }
         }
         try? eventAuthorBackfillCache.remove(eventIDs: [event.id])
+    }
+
+    private func isEventSaveConflict(_ error: Error) -> Bool {
+        let error = error as NSError
+        return error.domain == NSCocoaErrorDomain
+            && (error.code == NSPersistentStoreSaveConflictsError || error.code == NSManagedObjectMergeError)
+    }
+
+    private func performEventWrite(_ event: CareEvent, original: CareEvent?) throws {
+        try transaction {
+            guard let baby = try babyObject(id: event.babyID) else { throw Failure.missingBaby }
+            let existing = try objects(
+                entity: "EventRecord",
+                predicate: NSPredicate(format: "id == %@", event.id as NSUUID)
+            ).first
+            if let original {
+                guard let existing, try decode(existing) == original else { throw ChildProfileError.conflict }
+            }
+            let object = try existing ?? insert(entity: "EventRecord", store: baby.objectID.persistentStore)
+            guard object.objectID.isTemporaryID || object.objectID.persistentStore == baby.objectID.persistentStore
+            else { throw Failure.missingStore }
+            try Self.writeEventFields(event, to: object, baby: baby)
+        }
     }
 
     private nonisolated static func writeEventFields(
