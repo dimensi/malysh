@@ -2,31 +2,42 @@ import XCTest
 
 final class MilestoneDemoUITests: XCTestCase {
     @MainActor
-    func testTodayCelebrationOpensExternalPostcardAndReplays() {
+    func testLauncherPlaysMilestonesAndCyclesPlayback() {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launch()
 
-        let invitation = app.buttons["demo.today.celebrate"]
-        XCTAssertTrue(invitation.waitForExistence(timeout: 5))
-        invitation.tap()
-
-        let outcomes = app.buttons["celebration.viewResults"]
-        XCTAssertTrue(outcomes.waitForExistence(timeout: 6))
-        outcomes.tap()
+        let firstMonth = app.buttons["demo.item.month01"]
+        XCTAssertTrue(firstMonth.waitForExistence(timeout: 5))
+        firstMonth.tap()
 
         let skip = app.buttons["Пропустить"]
-        XCTAssertTrue(skip.waitForExistence(timeout: 3))
+        XCTAssertTrue(skip.wait(for: \.isHittable, toEqual: true, timeout: 7))
         skip.tap()
 
         let postcard = app.buttons["celebration.postcard"]
-        XCTAssertTrue(postcard.waitForExistence(timeout: 5))
+        XCTAssertTrue(postcard.wait(for: \.isHittable, toEqual: true, timeout: 5))
         postcard.tap()
-        XCTAssertTrue(app.staticTexts["demo.postcard"].waitForExistence(timeout: 5))
+        XCTAssertTrue(firstMonth.waitForExistence(timeout: 5))
 
-        app.buttons["demo.postcard.replay"].tap()
-        XCTAssertTrue(outcomes.waitForExistence(timeout: 6))
-        app.buttons["celebration.close"].tap()
-        XCTAssertTrue(invitation.waitForExistence(timeout: 5))
+        let secondMonth = app.buttons["demo.item.month02"]
+        secondMonth.tap()
+        let title = app.staticTexts["demo.playback.title"]
+        XCTAssertEqual(title.label, "2 месяца")
+
+        app.buttons["demo.playback.next"].tap()
+        XCTAssertEqual(title.label, "3 месяца")
+        XCTAssertTrue(skip.wait(for: \.isHittable, toEqual: true, timeout: 7))
+        app.buttons["demo.playback.repeat"].tap()
+        XCTAssertEqual(title.label, "3 месяца")
+        XCTAssertTrue(app.buttons["celebration.viewResults"].waitForExistence(timeout: 6))
+
+        app.buttons["demo.playback.previous"].tap()
+        XCTAssertEqual(title.label, "2 месяца")
+        let close = app.buttons["celebration.close"]
+        XCTAssertTrue(close.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        close.tap()
+        XCTAssertTrue(secondMonth.waitForExistence(timeout: 5))
+        XCTAssertTrue(secondMonth.isSelected)
     }
 }

@@ -7,7 +7,8 @@ struct DemoControls: View {
     @Binding var fixture: DemoFixture
     let onStart: (CelebrationScene, CelebrationEffect?) -> Void
     let onAutoAdvance: () -> Void
-    let onHide: () -> Void
+    let onRepeat: () -> Void
+    let onHide: (() -> Void)?
     let onDismiss: () -> Void
 
     private let presets: [Double] = [0.25, 0.5, 1, 2]
@@ -18,7 +19,9 @@ struct DemoControls: View {
             HStack {
                 Text("Демо").font(.headline)
                 Spacer()
-                Button("Скрыть всё", action: onHide)
+                if let onHide {
+                    Button("Скрыть всё", action: onHide)
+                }
                 Button("Закрыть", systemImage: "xmark", action: onDismiss)
                     .labelStyle(.iconOnly)
             }
@@ -44,7 +47,7 @@ struct DemoControls: View {
                         Button("Полный прогон", action: onAutoAdvance)
                         Menu("Галерея") {
                             ForEach(CelebrationEffect.allCases, id: \.rawValue) { effect in
-                                Button(effect.rawValue) { show(effect) }
+                                Button(effect.rawValue) { onStart(effect.demoScene(kind: kind), effect) }
                             }
                         }
                     }
@@ -64,9 +67,7 @@ struct DemoControls: View {
                                 player.play()
                             }
                         }
-                        Button("Повтор", systemImage: "arrow.counterclockwise") {
-                            onStart(player.scene, player.effect)
-                        }
+                        Button("Повтор", systemImage: "arrow.counterclockwise", action: onRepeat)
                         Button("−1/60", systemImage: "backward.frame") { seek(min(player.time, duration) - frame) }
                         Button("+1/60", systemImage: "forward.frame") { seek(min(player.time, duration) + frame) }
                     }
@@ -127,12 +128,5 @@ struct DemoControls: View {
     private func seek(_ time: Double) {
         player.pause()
         player.seek(time)
-    }
-
-    private func show(_ effect: CelebrationEffect) {
-        onStart(effect.demoScene(kind: kind), effect)
-        if let start = effect.demoStartTime {
-            player.seek(start)
-        }
     }
 }

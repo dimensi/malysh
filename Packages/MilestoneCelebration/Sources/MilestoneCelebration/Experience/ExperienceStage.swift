@@ -1,6 +1,6 @@
 import SwiftUI
 
-struct ExperienceStage: View {
+struct ExperienceStage<Backdrop: View>: View {
     let payload: MilestoneCelebrationPayload
     let time: Double
     let seed: UInt64
@@ -8,17 +8,23 @@ struct ExperienceStage: View {
     let reduceMotion: Bool
     let effect: CelebrationEffect?
     let assets: CelebrationAssets
+    private let backdrop: (CGFloat) -> Backdrop
 
     @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
     @Environment(\.dynamicTypeSize) private var typeSize
-    @ScaledMetric(relativeTo: .body) private var iconSize = 52
-    @ScaledMetric(relativeTo: .title) private var numberSize = 32
-    @ScaledMetric(relativeTo: .title) private var daySize = 31
-    @ScaledMetric(relativeTo: .title3) private var unitSize = 21
+    @ScaledMetric(relativeTo: .body) private var iconSize = 36
+    @ScaledMetric(relativeTo: .title) private var numberSize = 26
+    @ScaledMetric(relativeTo: .title) private var daySize = 28
+    @ScaledMetric(relativeTo: .title3) private var unitSize = 18
+    @ScaledMetric(relativeTo: .subheadline) private var captionClearance = 11.0
+    @ScaledMetric(relativeTo: .title) private var dayLabelClearance = 18.0
+    private let cardSpacing: CGFloat = 4
+    private let cardVerticalInset: CGFloat = 4
 
     init(
         payload: MilestoneCelebrationPayload, time: Double, seed: UInt64, intensity: Double,
-        reduceMotion: Bool, effect: CelebrationEffect?, assets: CelebrationAssets
+        reduceMotion: Bool, effect: CelebrationEffect?, assets: CelebrationAssets,
+        @ViewBuilder backdrop: @escaping (CGFloat) -> Backdrop = { _ in EmptyView() }
     ) {
         self.payload = payload
         self.time = time
@@ -27,6 +33,7 @@ struct ExperienceStage: View {
         self.reduceMotion = reduceMotion
         self.effect = effect
         self.assets = assets
+        self.backdrop = backdrop
     }
 
     private var quiet: Bool {
@@ -39,7 +46,7 @@ struct ExperienceStage: View {
 
     nonisolated static func particleCount(
         payload: MilestoneCelebrationPayload, time: Double, seed: UInt64, intensity: Double, effect: CelebrationEffect?
-    ) -> Int {
+    ) -> Int where Backdrop == EmptyView {
         ExperienceEnergy(payload: payload, time: time, seed: seed, intensity: intensity, effect: effect).particleCount
     }
 
@@ -49,14 +56,20 @@ struct ExperienceStage: View {
             if effect != nil {
                 track
             } else if typeSize.isAccessibilitySize {
-                accessibleLayout(size: size)
+                ZStack {
+                    backdrop(size.height * 0.45)
+                    accessibleLayout(size: size)
+                }
             } else {
                 let lift = Motion.smooth(6.65, 7.18, time)
                 let cardsTop = trackY(in: size) + 25 - lift * 8
+                let dayY = dayY(in: size)
+                let heroHeight = dayY - dayLabelClearance - (periodCaption == nil ? 0 : captionClearance)
                 ZStack(alignment: .top) {
+                    backdrop(heroHeight)
                     track
                     dayLabel
-                        .position(x: size.width / 2, y: dayY(in: size))
+                        .position(x: size.width / 2, y: dayY)
                     ScrollView {
                         cards
                             .padding(.horizontal, 1)
@@ -93,7 +106,8 @@ struct ExperienceStage: View {
     }
 
     private var layoutOffset: CGFloat {
-        CGFloat(visibleItems.count) * (iconSize + 12) + CGFloat(max(0, visibleItems.count - 1)) * 6
+        CGFloat(visibleItems.count) * (iconSize + 2 * cardVerticalInset)
+            + CGFloat(max(0, visibleItems.count - 1)) * cardSpacing
     }
 
     private func trackY(in size: CGSize) -> CGFloat {
@@ -101,7 +115,7 @@ struct ExperienceStage: View {
     }
 
     private func dayY(in size: CGSize) -> CGFloat {
-        trackY(in: size) - max(45, size.height * 0.09)
+        trackY(in: size) - max(45, size.height * 0.09) - (periodCaption == nil ? 0 : captionClearance)
     }
 
     private var daysTogether: Int {
@@ -141,7 +155,8 @@ struct ExperienceStage: View {
 
     private var dayLabel: some View {
         let day = Int(ExperienceProgress.days(at: time, total: payload.totalDays))
-        let crossing = Motion.smooth(6.18, 6.30, time) * (1 - Motion.smooth(6.95, 7.18, time))
+        // Keep the label clear while the bear rises through its position.
+        let crossing = Motion.smooth(6.18, 6.30, time) * (1 - Motion.smooth(7.7, 8.0, time))
 
         return VStack(spacing: 1) {
             Text(time >= ExperienceProgress.full ? together(daysTogether) : inProgress(day))
@@ -158,7 +173,7 @@ struct ExperienceStage: View {
 
     private var cards: some View {
         let values = ExperienceProgress.metrics(payload, at: time)
-        return VStack(spacing: 6) {
+        return VStack(spacing: cardSpacing) {
             ForEach(Array(visibleItems.enumerated()), id: \.element) { index, item in
                 let delay = Double(index) * 0.15
                 let inAlpha = Motion.smooth(delay, delay + 0.34, time)
@@ -199,7 +214,7 @@ struct ExperienceStage: View {
             Spacer(minLength: 0)
         }
         .padding(.horizontal, 13)
-        .padding(.vertical, 6)
+        .padding(.vertical, cardVerticalInset)
         .background {
             let glass = RoundedRectangle(cornerRadius: 19)
             glass.fill(.black.opacity(0.17))

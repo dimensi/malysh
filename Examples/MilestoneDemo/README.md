@@ -6,12 +6,21 @@ The app ID is `dev.dimensi.malysh.milestonedemo`. The app copies the blue
 `Milestones/` folder reference into its bundle without flattening it and links
 `../../Packages/MilestoneCelebration` directly.
 
-Tap the child card on «Сегодня» to start. Tap the small sliders icon at the
-middle of the right edge to open the developer panel. During playback or
-after hiding the controls, the same target works without a visible icon.
-The panel can start
-any scene and effect, or run the milestone from the beginning with automatic
-advance. Choose a milestone or fixture from the two menus.
+- **Вехи**: tap **1 месяц** for the full greeting → experience → summary run.
+  The list also includes the first week, months 2–12, and a separate
+  **Первый день рождения** using the `month12` fixture.
+- **Сцены**: choose a milestone, then open one of the four scenes directly.
+  **4. Первый день рождения** always uses `month12`.
+- **Эффекты**: choose a milestone and tap any of the 11 isolated effects.
+
+During playback, the top bar shows the selection and lets you go back, repeat,
+or go forward through the current list (wrapping at the ends). **Настройки демо**
+opens the developer panel with fixture selection, pause, seek, speed, and other
+playback controls. The eye-slash button hides the demo chrome; long-press the
+top-left corner of the animation or activate **Показать управление** in
+VoiceOver to restore it.
+Closing the animation or tapping **Открыть открытку** returns to the launcher
+with the selection retained. The demo does not present a postcard.
 
 ## Recordings
 
@@ -27,10 +36,15 @@ Arguments also work as Xcode scheme launch arguments:
 | `-reduceMotion` | Start playback with reduced motion enabled |
 | `-effect <rawValue>` | Open directly in a standalone effect, e.g. `hero`, `explosion`, or `cake` |
 | `-kind <id>` | Override the milestone with `week01` or `month01`–`month12` |
+| `-compactPreview` | Debug only: center a clipped 466 × 550 pt demo frame at 0.84× scale on a tall simulator |
 
 For example, pass `-demo experience -time 6.3 -fixture long` to record that
 frame. `-effect hero -kind month06 -time 0.8` opens the isolated hero at
-0.8 seconds. Direct scene and effect launches suppress the developer controls.
+0.8 seconds. Direct scene and effect launches show no demo chrome or launcher.
+For CLI screenshots on a tall simulator, combine `-compactPreview` with a
+scene or effect argument. The preview fits within 402 pt and approximates the
+safe area **after** the demo controls have been subtracted; it does not
+simulate the actual device safe-area insets.
 
 ## Synthetic data
 
@@ -44,5 +58,6 @@ frame. `-effect hero -kind month06 -time 0.8` opens the isolated hero at
   observations and no height, large counts, a long name, or no bundled artwork.
 
 The shared scheme runs `MilestoneDemoUITests` independently of the main app
-and package tests. It exercises the MA host integration: Today → greeting →
-outcomes → skip → external postcard callback → replay → close.
+and package tests. It exercises the MA host integration: first month →
+automatic transition to outcomes → skip → postcard callback to the launcher →
+another month → next → repeat → previous → close.

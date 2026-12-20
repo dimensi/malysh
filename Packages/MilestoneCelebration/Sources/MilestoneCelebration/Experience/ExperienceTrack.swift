@@ -19,7 +19,13 @@ struct ExperienceTrack: View {
     private let bronze = Color(red: 0.55, green: 0.24, blue: 0.13)
 
     var body: some View {
-        Canvas { context, size in
+        let bleed: CGFloat = quiet ? 0 : 88
+
+        Canvas { context, canvasSize in
+            let size = CGSize(width: canvasSize.width - 2 * bleed, height: canvasSize.height - 2 * bleed)
+            // Keep the stage's coordinates while giving edge sparks room to render.
+            var context = context
+            context.translateBy(x: bleed, y: bleed)
             let charge = ExperienceProgress.days(at: time, total: days) / Double(max(days, 1))
             let y = Self.centerY(size.height, rowsHeight: effect == nil ? verticalOffset : 0)
             let track = Track(size: size, days: days, time: time, quiet: quiet, y: y)
@@ -27,7 +33,7 @@ struct ExperienceTrack: View {
                 drawBar(context, track: track, charge: charge)
             }
             if effect == nil, time >= 7.4 {
-                let keepsake = Track(size: size, days: days, time: time, quiet: true, y: y - 9, height: 12)
+                let keepsake = Track(size: size, days: days, time: time, quiet: true, y: y - 9)
                 drawBar(context, track: keepsake, charge: 1, keepsake: true)
             }
             if quiet {
@@ -49,6 +55,7 @@ struct ExperienceTrack: View {
                 drawBurst(context, track: track, size: size)
             }
         }
+        .padding(-bleed)
         .accessibilityHidden(true)
         .allowsHitTesting(false)
     }
@@ -117,14 +124,15 @@ struct ExperienceTrack: View {
         glow(context, at: tip, radius: 13, color: light)
         context.fill(ExperienceSpark.star(center: tip, radius: charged ? 21 : 15, points: 4), with: .color(.white))
         context.fill(ExperienceSpark.star(center: tip, radius: charged ? 13 : 9, points: 8), with: .color(light))
+        let spread = charged ? 77.0 : 48.0
+        let sideBias = 1 - 2 * charge
         for index in 0 ..< energy.frontCount {
             let phase = random.unit()
             let speed = 0.9 + random.unit() * 1.8
             let angle = (.pi * 2) * random.unit()
             let u = (time * speed + phase).truncatingRemainder(dividingBy: 1)
-            let range = charged ? 77.0 : 48.0
-            let x = tip.x + cos(angle) * range * u - 9 * u
-            let y = tip.y + sin(angle) * range * u
+            let x = tip.x + (cos(angle) + 0.72 * sideBias) * spread * u
+            let y = tip.y + sin(angle) * spread * u
             let point = CGPoint(x: x, y: y)
             let alpha = sin(.pi * u)
             let star = ExperienceSpark.star(center: point, radius: 1.5 + 5 * (1 - u), points: 4)
@@ -206,40 +214,48 @@ struct ExperienceTrack: View {
         var random = SeededRandom(seed: seed &+ 907)
         if energy.wave {
             let p = Motion.unit(elapsed / (ExperienceProgress.burstEnd - ExperienceProgress.burst))
-            let radius = 7 + 0.63 * size.width * Motion.smooth(0, 1, p)
-            let ring = CGRect(x: center.x - radius, y: center.y - radius, width: 2 * radius, height: 2 * radius)
-            context.stroke(
-                Path(ellipseIn: ring),
-                with: .color(light.opacity(0.85 * (1 - p))),
-                lineWidth: 1 + 3 * (1 - p)
-            )
+            let expansion = 1 - pow(1 - p, 3)
+            let radiusX = track.rect.width * (0.28 + 0.37 * expansion)
+            let radiusY = track.rect.height / 2 + 96 * expansion
+            let ring = Path(ellipseIn: CGRect(
+                x: center.x - radiusX, y: center.y - radiusY, width: 2 * radiusX, height: 2 * radiusY
+            ))
+            let alpha = 1 - Motion.smooth(0.20, 0.78, p)
+            context.stroke(ring, with: .color(gold.opacity(0.75 * alpha)), lineWidth: 8)
+            context.stroke(ring, with: .color(light.opacity(alpha)), lineWidth: 2.5)
         }
         for index in 0 ..< energy.fragmentCount {
-            let origin = track.cell(index % track.segments)
-            let angle = -Double.pi * random.unit()
-            let speed = 59 + 250 * random.unit()
-            let delay = 0.17 * random.unit()
-            let p = Motion.unit((elapsed - delay) / (0.9 - delay))
+            let origin = CGPoint(x: track.cell(index % track.segments).midX, y: center.y)
+            let angle = 2 * Double.pi * random.unit()
+            let distance = 75 + 153 * random.unit()
+            let delay = 0.045 * random.unit()
+            let age = elapsed - delay
+            let p = Motion.unit(age / (ExperienceProgress.burstEnd - ExperienceProgress.burst - delay))
+            let travel = 1 - pow(1 - p, 3)
+            let dx = cos(angle) * distance * 0.62 + (origin.x - center.x) * 0.45
+            let dy = sin(angle) * distance
             let point = CGPoint(
-                x: origin.midX + cos(angle) * speed * p,
-                y: origin.midY + sin(angle) * speed * p + 89 * p * p
+                x: origin.x + dx * travel,
+                y: origin.y + dy * travel + 70 * p * p
             )
-            let alpha = (1 - p) * Motion.smooth(0, 0.07, elapsed - delay)
-            let radius = (2 + 7 * random.unit()) * (1 - 0.65 * p)
-            let tailP = max(0, p - 0.19)
-            let tail = CGPoint(
-                x: origin.midX + cos(angle) * speed * tailP,
-                y: origin.midY + sin(angle) * speed * tailP + 89 * tailP * tailP
-            )
-            let streak = Path { path in
-                path.move(to: tail)
-                path.addLine(to: point)
+            let alpha = Motion.smooth(0, 0.035, age) * (1 - Motion.smooth(0.24, 0.86, p))
+            let length = (12 + 24 * random.unit()) * (1 - 0.55 * p)
+            var shard = context
+            shard.opacity = alpha
+            shard.translateBy(x: point.x, y: point.y)
+            shard.rotate(by: .radians(atan2(dy, dx)))
+            let facet = Path { path in
+                path.move(to: CGPoint(x: length * 0.28, y: 0))
+                path.addLine(to: CGPoint(x: 0, y: length * 0.12))
+                path.addLine(to: CGPoint(x: -length * 0.72, y: 0))
+                path.addLine(to: CGPoint(x: 0, y: -length * 0.12))
+                path.closeSubpath()
             }
-            context.stroke(streak, with: .linearGradient(
-                Gradient(colors: [.clear, light.opacity(alpha)]), startPoint: tail, endPoint: point
-            ), style: StrokeStyle(lineWidth: max(0.7, radius * 0.27), lineCap: .round))
-            let fragment = ExperienceSpark.star(center: point, radius: radius, points: index.isMultiple(of: 5) ? 5 : 4)
-            context.fill(fragment, with: .color((index.isMultiple(of: 3) ? gold : light).opacity(alpha)))
+            shard.fill(facet, with: .linearGradient(
+                Gradient(colors: [gold.opacity(0.15), gold, index.isMultiple(of: 3) ? .white : light]),
+                startPoint: CGPoint(x: -length * 0.72, y: 0),
+                endPoint: CGPoint(x: length * 0.28, y: 0)
+            ))
         }
 
         random = SeededRandom(seed: seed &+ 443)
@@ -299,10 +315,11 @@ struct ExperienceTrack: View {
         let rect: CGRect
         let segments: Int
 
-        init(size: CGSize, days: Int, time: Double, quiet: Bool, y: CGFloat, height: CGFloat = 27) {
+        init(size: CGSize, days: Int, time: Double, quiet: Bool, y: CGFloat) {
             let shake = quiet || time < ExperienceProgress.full || time >= ExperienceProgress
                 .burst ? 0 : sin(time * 103) * 1.6
             let width = min(size.width * 0.88, 490)
+            let height: CGFloat = 27
             rect = CGRect(x: (size.width - width) / 2 + shake, y: y - height / 2, width: width, height: height)
             segments = min(max(days, 1), 36)
         }

@@ -45,29 +45,32 @@ public struct MilestoneCelebrationView: View {
         GeometryReader { geometry in
             let size = geometry.size
             let width = min(size.width, 480)
-            ZStack {
-                if let effect = frame.effect {
-                    gallery(effect)
-                } else {
-                    switch frame.scene {
-                    case .greeting:
-                        greeting(time: frame.time, width: width, height: size.height)
-                    case .experience, .summary:
-                        results(width: width, height: size.height)
-                    case .birthday:
-                        birthday(cakeOnly: false)
+            ZStack(alignment: .topTrailing) {
+                Group {
+                    if let effect = frame.effect {
+                        gallery(effect)
+                    } else {
+                        switch frame.scene {
+                        case .greeting:
+                            greeting(time: frame.time, width: width, height: size.height)
+                        case .experience, .summary:
+                            results(width: width, height: size.height)
+                        case .birthday:
+                            birthday(cakeOnly: false)
+                        }
                     }
                 }
-            }
-            .frame(width: size.width, height: size.height)
-            .overlay(alignment: .topTrailing) {
+                .frame(width: size.width, height: size.height)
+                .accessibilityElement(children: .contain)
+
                 closeButton
                     .padding(.trailing, 16)
-                    .padding(.top, frame.scene == .greeting && frame.effect == nil ? 48 : 6)
+                    .padding(.top, 6)
             }
         }
         .foregroundStyle(.white)
         .environment(\.colorScheme, .dark)
+        .accessibilityElement(children: .contain)
         .accessibilityAddTraits(.isModal)
         .accessibilityAction(.escape) { onClose() }
         .task(id: artRequest) {
@@ -178,7 +181,7 @@ public struct MilestoneCelebrationView: View {
     }
 
     private func experienceParticleCount(at time: Double, effect: CelebrationEffect?) -> Int {
-        ExperienceStage.particleCount(
+        ExperienceStage<EmptyView>.particleCount(
             payload: payload, time: time, seed: frame.seed, intensity: frame.intensity, effect: effect
         )
     }
@@ -207,48 +210,63 @@ public struct MilestoneCelebrationView: View {
     }
 
     private func greeting(time: Double, width: CGFloat, height: CGFloat, showParticles: Bool = true) -> some View {
-        let controls = reduced ? Motion.smooth(0.55, 0.9, time) : Motion.smooth(2.1, 2.8, time)
-        return ZStack {
-            greetingBackdrop(time: time)
-            if showParticles {
-                particles(.greetingBack, at: time)
-            }
+        ViewThatFits(in: .vertical) {
+            greetingContent(time: time, width: width, height: height)
             scrollStage(width: width, height: height) {
-                VStack(spacing: 6) {
-                    greetingArtwork(time: time)
-                        .frame(height: min(height * 0.47, width * 1.0))
-                        .padding(.top, max(54, height * 0.10))
-
-                    Text(theme.unit)
-                        .font(.system(size: greetingUnitSize, weight: .black))
-                        .opacity(reduced ? Motion.smooth(0.12, 0.43, time) : Motion.smooth(1.35, 1.75, time))
-                        .accessibilityHidden(true)
-                    Text(theme.subtitle)
-                        .font(.system(size: greetingSubtitleSize, weight: .bold))
-                        .frame(maxWidth: 330)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityAddTraits(.isHeader)
-                        .opacity(reduced ? Motion.smooth(0.18, 0.55, time) : Motion.smooth(1.58, 2.1, time))
-                        .accessibilityHidden(time < (reduced ? 0.18 : 1.58))
-                    Spacer(minLength: 24)
-                    VStack(spacing: 0) {
-                        pill("Посмотреть итоги", id: "celebration.viewResults") {
-                            player.start(.experience)
-                        }
-                        secondary("Позже", action: onClose)
-                    }
-                    .opacity(controls)
-                    .allowsHitTesting(controls > 0.5)
-                    .accessibilityHidden(controls <= 0.5)
-                }
-                .multilineTextAlignment(.center)
-                .shadow(color: theme.sky.opacity(0.55), radius: 5, y: 2)
-                .padding(.horizontal, 24)
+                greetingContent(time: time, width: width, height: height)
             }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background {
+            ZStack {
+                greetingBackdrop(time: time)
+                if showParticles {
+                    particles(.greetingBack, at: time)
+                }
+            }
+            .ignoresSafeArea()
+        }
+        .overlay {
             if showParticles {
                 particles(.greetingFront, at: time)
             }
         }
+    }
+
+    private func greetingContent(time: Double, width: CGFloat, height: CGFloat) -> some View {
+        let controls = reduced ? Motion.smooth(0.55, 0.9, time) : Motion.smooth(2.1, 2.8, time)
+        return VStack(spacing: 0) {
+            VStack(spacing: 6) {
+                greetingArtwork(time: time)
+                    .frame(height: min(height * 0.42, width))
+
+                Text(theme.unit)
+                    .font(.system(size: greetingUnitSize, weight: .black))
+                    .opacity(reduced ? Motion.smooth(0.12, 0.43, time) : Motion.smooth(1.35, 1.75, time))
+                    .accessibilityHidden(true)
+                Text(theme.subtitle)
+                    .font(.system(size: greetingSubtitleSize, weight: .bold))
+                    .frame(maxWidth: 330)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityAddTraits(.isHeader)
+                    .opacity(reduced ? Motion.smooth(0.18, 0.55, time) : Motion.smooth(1.58, 2.1, time))
+                    .accessibilityHidden(time < (reduced ? 0.18 : 1.58))
+            }
+            .frame(maxHeight: .infinity)
+            VStack(spacing: 0) {
+                pill("Посмотреть итоги", id: "celebration.viewResults") {
+                    player.start(.experience)
+                }
+                secondary("Позже", action: onClose)
+            }
+            .opacity(controls)
+            .allowsHitTesting(controls > 0.5)
+            .accessibilityHidden(controls <= 0.5)
+        }
+        .multilineTextAlignment(.center)
+        .shadow(color: theme.sky.opacity(0.55), radius: 5, y: 2)
+        .padding(.horizontal, 24)
+        .frame(width: width)
     }
 
     private func greetingBackdrop(time: Double) -> some View {
@@ -280,8 +298,8 @@ public struct MilestoneCelebrationView: View {
             }
         }
         .ignoresSafeArea()
-        .accessibilityHidden(true)
         .onTapGesture {}
+        .accessibilityHidden(true)
     }
 
     private func greetingArtwork(time: Double) -> some View {
@@ -347,24 +365,37 @@ public struct MilestoneCelebrationView: View {
             ZStack {
                 resultsBackdrop
                 particles(.stars, at: time)
-                scrollStage(width: width, height: height) {
-                    VStack(spacing: 0) {
-                        resultsHeader
-                        ZStack {
-                            hero(time: time)
-                            experience(at: time)
-                        }
-                        .frame(minHeight: dynamicType.isAccessibilitySize ? 900 : 510)
-                        .frame(maxHeight: .infinity)
-                        resultsFooter
+                ViewThatFits(in: .vertical) {
+                    if !dynamicType.isAccessibilitySize {
+                        resultsContent(time: time, width: width)
                     }
-                    .padding(.horizontal, 18)
+                    scrollStage(width: width, height: height) {
+                        resultsContent(time: time, width: width)
+                    }
+                    .scrollClipDisabled()
                 }
             }
             .opacity(dissolve)
             .allowsHitTesting(dissolve >= 0.5)
             .accessibilityHidden(dissolve < 0.5)
         }
+    }
+
+    private func resultsContent(time: Double, width: CGFloat) -> some View {
+        VStack(spacing: 0) {
+            resultsHeader
+            ExperienceStage(
+                payload: payload, time: time, seed: frame.seed, intensity: frame.intensity,
+                reduceMotion: reduced, effect: nil, assets: assets
+            ) { heroHeight in
+                hero(time: time, availableHeight: heroHeight)
+            }
+            .frame(minHeight: dynamicType.isAccessibilitySize ? 900 : 344)
+            .frame(maxHeight: .infinity)
+            resultsFooter
+        }
+        .padding(.horizontal, 18)
+        .frame(width: width)
     }
 
     private var resultsHeader: some View {
@@ -385,22 +416,35 @@ public struct MilestoneCelebrationView: View {
         let summary = frame.scene == .summary
         let reveal = summary ? Motion.smooth(0, 0.50, frame.time) : 0
         return ZStack(alignment: .bottom) {
-            VStack(spacing: 2) {
-                pill("Открыть открытку", id: "celebration.postcard", action: onCreatePostcard)
-                if payload.kind == "month12" {
-                    secondary("Праздник первого года") { player.start(.birthday) }
-                }
-                secondary("Повторить", action: onReplay)
+            if summary {
+                summaryActions
+                    .opacity(reveal)
+                    .accessibilityHidden(reveal <= 0.5)
+                    .allowsHitTesting(reveal > 0.5)
+            } else {
+                summaryActions.hidden()
             }
-            .opacity(reveal)
-            .accessibilityHidden(!summary || reveal <= 0.5)
-            .allowsHitTesting(summary && reveal > 0.5)
 
-            if !summary {
+            if !summary, dissolve >= 0.5 {
                 secondary("Пропустить") {
                     player.start(.summary)
                     player.seek(0.5)
                 }
+            }
+        }
+    }
+
+    private var summaryActions: some View {
+        VStack(spacing: 0) {
+            pill("Открыть открытку", id: "celebration.postcard", action: onCreatePostcard)
+            let layout = dynamicType.isAccessibilitySize
+                ? AnyLayout(VStackLayout(spacing: 0))
+                : AnyLayout(HStackLayout(spacing: 0))
+            layout {
+                if payload.kind == "month12" {
+                    secondary("Праздник первого года") { player.start(.birthday) }
+                }
+                secondary("Повторить", action: onReplay)
             }
         }
     }
@@ -432,15 +476,19 @@ public struct MilestoneCelebrationView: View {
         .accessibilityHidden(true)
     }
 
-    private func hero(time: Double, isolated: Bool = false) -> some View {
+    private func hero(time: Double, availableHeight: CGFloat? = nil) -> some View {
         GeometryReader { geometry in
             let size = geometry.size
-            let start = isolated ? 0.15 : 6.3
-            let travel = Motion.unit((time - start) / theme.ascent)
+            let isolated = availableHeight == nil
+            let start = isolated ? 0.15 : 6.55
+            let duration = isolated ? theme.ascent : min(theme.ascent, 8 - start)
+            let travel = Motion.unit((time - start) / duration)
             let ascent = Motion.smooth(0, 0.84, travel)
             let bounce = sin(travel * .pi) * travel
-            let y = (isolated ? 0.5 : 0.27) + (reduced ? 0 : 0.36 * (1 - ascent) - 0.035 * bounce)
-            let side = min(size.width, size.height * (isolated ? 0.8 : 0.66))
+            let restingY = (availableHeight ?? size.height) / 2
+            let y = restingY + (reduced ? 0 : size.height * (0.36 * (1 - ascent) - 0.035 * bounce))
+            // The square art includes transparent padding around the illustration.
+            let side = min(size.width, availableHeight.map { $0 * 1.22 } ?? size.height * 0.8)
             let reveal = Motion.smooth(start, start + (reduced ? 0.45 : 0.32), time)
             let drift = reduced ? 0 : sin(time * 0.72) * 9
             ZStack {
@@ -451,7 +499,7 @@ public struct MilestoneCelebrationView: View {
                         center: .center, startRadius: 0, endRadius: glowRadius
                     )
                     .frame(width: 2 * glowRadius, height: 2 * glowRadius)
-                    .position(x: size.width / 2, y: size.height * 0.33)
+                    .position(x: size.width / 2, y: restingY)
                     .opacity(0.3 + 0.7 * reveal)
                     cloudBand(
                         assets.image("\(payload.kind)/cloud_back") ?? assets.image("Shared/cloud_back"),
@@ -462,7 +510,7 @@ public struct MilestoneCelebrationView: View {
                     .frame(width: side, height: side)
                     .rotationEffect(.degrees(reduced ? 0 : -13 * (1 - ascent)))
                     .scaleEffect(reduced ? 1 : 0.70 + 0.30 * ascent + 0.05 * bounce)
-                    .position(x: size.width / 2, y: size.height * y)
+                    .position(x: size.width / 2, y: y)
                     .opacity(reveal)
                 if !isolated {
                     ornaments(size: size)
@@ -593,7 +641,7 @@ public struct MilestoneCelebrationView: View {
                 experience(at: frame.time, effect: effect)
                     .frame(maxWidth: 480)
                     .padding(.horizontal, 18)
-            case .hero: hero(time: frame.time, isolated: true).frame(maxWidth: 480)
+            case .hero: hero(time: frame.time).frame(maxWidth: 480)
             case .cake: birthday(cakeOnly: true)
             }
         }

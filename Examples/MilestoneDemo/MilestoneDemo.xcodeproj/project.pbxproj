@@ -7,9 +7,9 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
-		393101B31074E8C74930EEB1 /* TodayScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0BE2B836BD8815E16B3F1833 /* TodayScreen.swift */; };
 		3D8848A1D56ED14DE7D45455 /* DemoFixture.swift in Sources */ = {isa = PBXBuildFile; fileRef = 686225D4DFADAF11CE830BAB /* DemoFixture.swift */; };
 		74FDEF4BF10399D7C410C1AE /* MilestoneCelebration in Frameworks */ = {isa = PBXBuildFile; productRef = F9398B34DE244574E9039F97 /* MilestoneCelebration */; };
+		7D9DC1D45AFB40CD4558548E /* DemoLauncher.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8C598417C5ECBFFE134BEA1F /* DemoLauncher.swift */; };
 		B123B06C102C8BABA32DE6F2 /* MilestoneDemoUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E36E829C2BEF6C0E6A31A3C /* MilestoneDemoUITests.swift */; };
 		CC41544528D411CB7371DFF3 /* DemoControls.swift in Sources */ = {isa = PBXBuildFile; fileRef = F61CE19DDC3166738FB0C132 /* DemoControls.swift */; };
 		D7FC0EE301EF94FCB3781C52 /* MilestoneDemoApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = F08703EA38B0C3B99BCB615F /* MilestoneDemoApp.swift */; };
@@ -27,12 +27,12 @@
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
-		0BE2B836BD8815E16B3F1833 /* TodayScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TodayScreen.swift; sourceTree = "<group>"; };
 		1453EC24DD0A1CF4E7914D04 /* Milestones */ = {isa = PBXFileReference; lastKnownFileType = folder; path = Milestones; sourceTree = SOURCE_ROOT; };
 		1A780052AEDE561D098737C6 /* MilestoneDemoUITests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = MilestoneDemoUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		1DDC3707AD900D1505D83042 /* MilestoneCelebration */ = {isa = PBXFileReference; lastKnownFileType = folder; name = MilestoneCelebration; path = ../../Packages/MilestoneCelebration; sourceTree = SOURCE_ROOT; };
 		686225D4DFADAF11CE830BAB /* DemoFixture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DemoFixture.swift; sourceTree = "<group>"; };
 		7E36E829C2BEF6C0E6A31A3C /* MilestoneDemoUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MilestoneDemoUITests.swift; sourceTree = "<group>"; };
+		8C598417C5ECBFFE134BEA1F /* DemoLauncher.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DemoLauncher.swift; sourceTree = "<group>"; };
 		F08703EA38B0C3B99BCB615F /* MilestoneDemoApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MilestoneDemoApp.swift; sourceTree = "<group>"; };
 		F43527FB10BD696F317015E7 /* MilestoneDemo.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = MilestoneDemo.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		F61CE19DDC3166738FB0C132 /* DemoControls.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DemoControls.swift; sourceTree = "<group>"; };
@@ -83,8 +83,8 @@
 			children = (
 				F61CE19DDC3166738FB0C132 /* DemoControls.swift */,
 				686225D4DFADAF11CE830BAB /* DemoFixture.swift */,
+				8C598417C5ECBFFE134BEA1F /* DemoLauncher.swift */,
 				F08703EA38B0C3B99BCB615F /* MilestoneDemoApp.swift */,
-				0BE2B836BD8815E16B3F1833 /* TodayScreen.swift */,
 			);
 			path = Sources;
 			sourceTree = "<group>";
@@ -193,8 +193,8 @@
 			files = (
 				CC41544528D411CB7371DFF3 /* DemoControls.swift in Sources */,
 				3D8848A1D56ED14DE7D45455 /* DemoFixture.swift in Sources */,
+				7D9DC1D45AFB40CD4558548E /* DemoLauncher.swift in Sources */,
 				D7FC0EE301EF94FCB3781C52 /* MilestoneDemoApp.swift in Sources */,
-				393101B31074E8C74930EEB1 /* TodayScreen.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

@@ -5,26 +5,44 @@ import UIKit
 @main
 struct MilestoneDemoApp: App {
     var body: some Scene {
-        WindowGroup { DemoScreen() }
+        WindowGroup {
+            #if DEBUG
+                if ProcessInfo.processInfo.arguments.contains("-compactPreview") {
+                    DemoScreen()
+                        .frame(width: 466, height: 550)
+                        .clipped()
+                        .scaleEffect(0.84)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    DemoScreen()
+                }
+            #else
+                DemoScreen()
+            #endif
+        }
     }
 }
 
 struct DemoScreen: View {
     @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var player: CelebrationPlayer
     @State private var fixture: DemoFixture
     @State private var payload: MilestoneCelebrationPayload
     @State private var isShowing: Bool
-    @State private var isPostcard = false
-    @State private var showControls = false
-    @State private var hideDeveloperIcon = false
+    @State private var showSettings = false
+    @State private var hideControls = false
     @State private var assets: CelebrationAssets
+    @State private var section = DemoSection.milestones
+    @State private var kind: String
+    @State private var selected: DemoItem?
 
     private let launch: DemoLaunch
 
     init(launch: DemoLaunch = DemoLaunch()) {
         self.launch = launch
         _fixture = State(initialValue: launch.fixture)
+        _kind = State(initialValue: launch.kind)
         _payload = State(initialValue: launch.fixture.payload(kind: launch.kind))
         _isShowing = State(initialValue: launch.scene != nil)
         _assets = State(initialValue: Self.assetSource(for: launch.fixture))
@@ -44,16 +62,7 @@ struct DemoScreen: View {
 
     var body: some View {
         ZStack {
-            TodayScreen(payload: payload, onOpen: {
-                player.autoAdvance = false
-                start(payload.kind == "month12" ? .birthday : .greeting)
-                if let time = launch.time {
-                    player.pause()
-                    player.seek(time)
-                }
-            })
-            .accessibilityHidden(isShowing || isPostcard)
-            .allowsHitTesting(!isShowing && !isPostcard)
+            Color(red: 0.22, green: 0.17, blue: 0.34).ignoresSafeArea()
 
             if isShowing {
                 MilestoneCelebrationView(
@@ -61,48 +70,38 @@ struct DemoScreen: View {
                     player: player,
                     assets: assets,
                     onClose: close,
-                    onCreatePostcard: {
-                        close()
-                        isPostcard = true
-                    },
-                    onReplay: { start(payload.kind == "month12" ? .birthday : .greeting) }
+                    onCreatePostcard: close,
+                    onReplay: repeatPlayback
                 )
-            } else if isPostcard {
-                postcard
-            }
-        }
-        .overlay(alignment: .trailing) {
-            if launch.scene == nil, !showControls, !isPostcard {
-                Button("Панель демо", systemImage: "slider.horizontal.3") {
-                    hideDeveloperIcon = false
-                    showControls = true
+                .overlay(alignment: .topLeading) {
+                    if launch.scene == nil, hideControls {
+                        Color.clear
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                            .onLongPressGesture { hideControls = false }
+                            .accessibilityElement(children: .ignore)
+                            .accessibilityLabel("Показать управление")
+                            .accessibilityAddTraits(.isButton)
+                            .accessibilityAction { hideControls = false }
+                    }
                 }
-                .labelStyle(.iconOnly)
-                .font(.footnote)
-                .foregroundStyle(isShowing || hideDeveloperIcon ? Color.clear : .purple)
-                .frame(width: 44, height: 44)
-                .contentShape(Rectangle())
-                .accessibilityIdentifier("demo.controls")
+                .safeAreaInset(edge: .top, spacing: 0) {
+                    if launch.scene == nil, !hideControls, let selected {
+                        playbackControls(selected)
+                    }
+                }
+            } else if launch.scene == nil {
+                DemoLauncher(section: $section, kind: $kind, selected: selected) { item in
+                    showSettings = false
+                    play(item)
+                } onSettings: {
+                    showSettings.toggle()
+                }
             }
         }
-        .overlay(alignment: .bottom) {
-            if showControls {
-                DemoControls(
-                    player: player,
-                    kind: Binding(get: { payload.kind }, set: { select(fixture, kind: $0) }),
-                    fixture: Binding(get: { fixture }, set: { select($0, kind: $0.suggestedKind ?? payload.kind) }),
-                    onStart: start,
-                    onAutoAdvance: {
-                        player.autoAdvance = true
-                        start(payload.kind == "month12" ? .birthday : .greeting)
-                    },
-                    onHide: {
-                        showControls = false
-                        hideDeveloperIcon = true
-                    },
-                    onDismiss: { showControls = false }
-                )
-                .padding(.horizontal, 12)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if showSettings {
+                settings
             }
         }
         .onChange(of: systemReduceMotion, initial: true) { _, reduced in
@@ -110,62 +109,148 @@ struct DemoScreen: View {
         }
     }
 
-    private var postcard: some View {
-        ScrollView {
-            VStack(spacing: 20) {
-                VStack(spacing: 12) {
-                    Image(systemName: "sparkles")
-                        .font(.largeTitle)
-                        .foregroundStyle(.yellow)
-                        .accessibilityHidden(true)
-                    Text(payload.babyName)
-                        .font(.largeTitle.bold())
-                    Text(payload.period)
-                        .font(.subheadline)
-                    if let weight = payload.totals.weightGrams {
-                        Text("Вес: +\(weight.formatted()) г")
-                    }
-                    if let height = payload.totals.heightCM {
-                        Text("Рост: +\(height.formatted()) см")
-                    }
-                }
-                .multilineTextAlignment(.center)
-                .padding(24)
-                .frame(maxWidth: .infinity)
-                .background(.background, in: RoundedRectangle(cornerRadius: 24))
+    private func playbackControls(_ item: DemoItem) -> some View {
+        let title = Text(item.title)
+            .font(.headline)
+            .accessibilityAddTraits(.isHeader)
+            .accessibilityIdentifier("demo.playback.title")
 
-                Button("Повторить") { start(payload.kind == "month12" ? .birthday : .greeting) }
-                    .buttonStyle(.borderedProminent)
-                    .accessibilityIdentifier("demo.postcard.replay")
-                Button("Закрыть") { isPostcard = false }
-                    .buttonStyle(.bordered)
-                    .accessibilityIdentifier("demo.postcard.close")
+        return ViewThatFits(in: .horizontal) {
+            if dynamicTypeSize <= .large {
+                HStack(spacing: 8) {
+                    title.fixedSize()
+                    playbackButtons
+                }
             }
-            .padding(20)
+
+            VStack(spacing: 2) {
+                title
+                playbackButtons
+            }
         }
-        .safeAreaInset(edge: .top, alignment: .leading) {
-            Text("Открытка")
-                .font(.largeTitle.bold())
-                .padding(.horizontal, 20)
-                .accessibilityIdentifier("demo.postcard")
-        }
-        .background(Color(uiColor: .systemGroupedBackground))
-        .tint(.purple)
+        .padding(.horizontal, 12)
+        .background(.bar)
     }
 
-    private func start(_ scene: CelebrationScene, effect: CelebrationEffect? = nil) {
-        player.effect = effect
-        player.start(scene)
-        isPostcard = false
+    private var playbackButtons: some View {
+        HStack(spacing: 0) {
+            control("Назад", icon: "chevron.left", id: "previous") { step(-1) }
+            control("Повторить", icon: "arrow.counterclockwise", id: "repeat", action: repeatPlayback)
+            control("Дальше", icon: "chevron.right", id: "next") { step(1) }
+            Spacer(minLength: 0)
+            control("Настройки демо", icon: "slider.horizontal.3", id: "settings") { showSettings.toggle() }
+            control("Скрыть управление", icon: "eye.slash", id: "hide", action: hidePlaybackControls)
+        }
+    }
+
+    private func control(_ title: String, icon: String, id: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: icon)
+                .labelStyle(.iconOnly)
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .accessibilityIdentifier("demo.playback.\(id)")
+    }
+
+    private var settings: some View {
+        let onHide: (() -> Void)? = isShowing ? { hidePlaybackControls() } : nil
+
+        return DemoControls(
+            player: player,
+            kind: Binding(get: { kind }, set: { select(fixture, kind: $0) }),
+            fixture: Binding(get: { fixture }, set: { select($0, kind: $0.suggestedKind ?? kind) }),
+            onStart: { scene, effect in
+                if let effect {
+                    section = .effects
+                    play(.effect(effect))
+                } else {
+                    section = .scenes
+                    play(.scene(scene))
+                }
+            },
+            onAutoAdvance: {
+                section = .milestones
+                play(.milestone(kind))
+            },
+            onRepeat: { start(player.scene, effect: player.effect) },
+            onHide: onHide,
+            onDismiss: { showSettings = false }
+        )
+        .padding(.horizontal, 12)
+    }
+
+    private func play(_ item: DemoItem) {
+        selected = item
+        let playbackKind: String
+        let scene: CelebrationScene
+        let effect: CelebrationEffect?
+        switch item {
+        case let .milestone(milestoneKind):
+            kind = milestoneKind
+            playbackKind = milestoneKind
+            scene = .greeting
+            effect = nil
+        case .birthday, .scene(.birthday):
+            playbackKind = "month12"
+            scene = .birthday
+            effect = nil
+        case let .scene(value):
+            playbackKind = kind
+            scene = value
+            effect = nil
+        case let .effect(value):
+            playbackKind = kind
+            scene = value.demoScene(kind: kind)
+            effect = value
+        }
+
+        payload = fixture.payload(kind: playbackKind)
+        if case .milestone = item {
+            player.autoAdvance = true
+        } else {
+            player.autoAdvance = false
+        }
+        start(scene, effect: effect)
+        if let time = launch.time {
+            player.pause()
+            player.seek(time)
+        }
         isShowing = true
     }
 
+    private func start(_ scene: CelebrationScene, effect: CelebrationEffect?) {
+        player.effect = effect
+        player.start(scene)
+        if let time = effect?.demoStartTime {
+            player.seek(time)
+        }
+    }
+
+    private func step(_ offset: Int) {
+        let items = section.items
+        guard let index = items.firstIndex(where: { $0 == selected }) else { return }
+        play(items[(index + offset + items.count) % items.count])
+    }
+
+    private func repeatPlayback() {
+        if let selected {
+            play(selected)
+        } else {
+            start(payload.kind == "month12" ? .birthday : .greeting, effect: nil)
+        }
+    }
+
     private func close() {
-        player.effect = nil
         player.pause()
-        showControls = false
-        hideDeveloperIcon = false
+        showSettings = false
+        hideControls = false
         isShowing = false
+    }
+
+    private func hidePlaybackControls() {
+        showSettings = false
+        hideControls = true
     }
 
     private func select(_ fixture: DemoFixture, kind: String) {
@@ -173,9 +258,10 @@ struct DemoScreen: View {
             assets = Self.assetSource(for: fixture)
         }
         self.fixture = fixture
-        payload = fixture.payload(kind: kind)
+        self.kind = kind
         if isShowing {
-            start(kind == "month12" ? .birthday : .greeting)
+            section = .milestones
+            play(.milestone(kind))
         }
     }
 
@@ -184,7 +270,7 @@ struct DemoScreen: View {
     }
 }
 
-#Preview("Сегодня") {
+#Preview("Анимации вех") {
     DemoScreen(launch: DemoLaunch(arguments: []))
 }
 
