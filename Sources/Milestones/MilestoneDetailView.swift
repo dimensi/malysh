@@ -45,6 +45,7 @@ private struct MilestoneDetailContent: View {
     @State private var refreshError: String?
     @State private var keepsake: Keepsake?
     @Environment(\.locale) private var locale
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @ScaledMetric(relativeTo: .headline) private var replayIconSize: CGFloat = 24
 
     private struct PhotoScope: Equatable {
@@ -88,12 +89,9 @@ private struct MilestoneDetailContent: View {
 
     var body: some View {
         GeometryReader { geometry in
-            // Measure the whole window before the postcard inset reduces the scroll viewport.
-            let screenHeight = geometry.size.height + geometry.safeAreaInsets.top + geometry.safeAreaInsets.bottom
-            let tallerHero = !hasSummary && visibleKeepsake == nil
             ScrollView {
                 VStack(spacing: 0) {
-                    hero(height: min(screenHeight * (tallerHero ? 0.48 : 0.42), tallerHero ? 410 : 370))
+                    hero(height: heroHeight(in: geometry))
                     VStack(spacing: AppDesign.Spacing.row) {
                         header
                         summary
@@ -186,6 +184,17 @@ private struct MilestoneDetailContent: View {
         } message: {
             Text(refreshError ?? "")
         }
+    }
+
+    private func heroHeight(in geometry: GeometryProxy) -> CGFloat {
+        // Measure the whole window before the postcard inset reduces the scroll viewport.
+        let screenHeight = geometry.size.height + geometry.safeAreaInsets.top + geometry.safeAreaInsets.bottom
+        if hasSummary, geometry.size.width >= 652, geometry.size.width > screenHeight, screenHeight <= 700 {
+            let fraction = dynamicTypeSize.isAccessibilitySize ? 0.29 : 0.315
+            return max(screenHeight * fraction, geometry.safeAreaInsets.top + AppDesign.Spacing.row)
+        }
+        let tallerHero = !hasSummary && visibleKeepsake == nil
+        return min(screenHeight * (tallerHero ? 0.48 : 0.42), tallerHero ? 410 : 370)
     }
 
     private func hero(height: CGFloat) -> some View {

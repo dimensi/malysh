@@ -48,7 +48,14 @@ import SwiftUI
         .contentMargins(.horizontal, AppDesign.Spacing.contentInset, for: .scrollContent)
         .contentMargins(.top, AppDesign.Spacing.related, for: .scrollContent)
         .contentMargins(.bottom, AppDesign.Spacing.contentInset, for: .scrollContent)
-        .background(AppDesign.Palette.groupedBackground)
+        .background {
+            AppDesign.Palette.groupedBackground
+                .overlay {
+                    if colorScheme == .light {
+                        AppDesign.Palette.sleep.opacity(0.18)
+                    }
+                }
+        }
         .navigationTitle("Достижения")
         .navigationBarTitleDisplayMode(.large)
     }
