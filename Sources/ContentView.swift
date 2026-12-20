@@ -529,6 +529,7 @@ struct ContentView: View {
             let healthBaby = healthShowToday && store.healthProAccess.allowsHealth ? store.baby : nil
             HealthTodayProjectionView(store: store.health, baby: healthBaby) { health in
                 DiaryRootScroll {
+                    milestoneTodayCard
                     todayHeader
                         .revealEffect(hasRevealedToday)
                     if let suggestionID = store.inviteSuggestionID, suggestionID == store.selectedID {
@@ -626,7 +627,6 @@ struct ContentView: View {
                         CareObservationHomeCard(observation: observation)
                             .revealEffect(hasRevealedToday, delay: 0.32)
                     }
-                    milestoneTodayCard
                     if !isExpanded {
                         TodayRecentEvents(store: store, openHistory: { tab = 1 }, openEvent: edit)
                             .revealEffect(hasRevealedToday, delay: 0.34)
