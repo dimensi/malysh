@@ -12,6 +12,7 @@ struct HealthHomeView: View {
     @State private var editor: HealthHomeEditor?
     @State private var createdVisitID: UUID?
     @State private var showsAllUpcoming = false
+    @State private var showsBirthDateEditor = false
 
     var body: some View {
         HealthTodayProjectionView(store: store, baby: baby) { projection in
@@ -91,6 +92,11 @@ struct HealthHomeView: View {
                 createdVisitID = id
             }
         }
+        .sheet(isPresented: $showsBirthDateEditor) {
+            HealthFormStack {
+                HealthBirthDateEditor(appStore: appStore, baby: baby)
+            }
+        }
     }
 
     private func openCreatedVisit() {
@@ -150,7 +156,8 @@ struct HealthHomeView: View {
                     rowDivider(if: outcome.id != outcomes.first?.id)
                     NavigationLink(value: HealthRoute.visit(outcome.id)) {
                         rowLabel(HealthHomeRow(
-                            title: outcome.visit.title, detail: "Записать итог · \(healthHomeVisitDate(outcome.visit))",
+                            title: outcome.visit.title,
+                            detail: "Записать результат · \(healthHomeVisitDate(outcome.visit))",
                             icon: .visit
                         ))
                     }
@@ -216,8 +223,6 @@ struct HealthHomeView: View {
                 }
             }
             upcomingFooter(projection)
-                .font(AppDesign.Typography.note)
-                .foregroundStyle(.secondary)
                 .padding(.horizontal, AppDesign.Spacing.contentInset)
         }
     }
@@ -279,8 +284,19 @@ struct HealthHomeView: View {
     private func upcomingFooter(_ projection: HealthProjection) -> some View {
         if projection.calendarMode == .off {
             Text("Возрастной календарь выключен.")
+                .font(AppDesign.Typography.note)
+                .foregroundStyle(.secondary)
         } else if !baby.healthHomeHasBirthDay {
-            Text("Подтвердите дату рождения в профиле малыша для рекомендаций по возрасту.")
+            VStack(alignment: .leading, spacing: AppDesign.Spacing.group) {
+                Text("Укажите дату рождения, чтобы видеть рекомендации по возрасту.")
+                    .font(AppDesign.Typography.note)
+                    .foregroundStyle(.secondary)
+                Button("Указать дату рождения") { showsBirthDateEditor = true }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
+                    .foregroundStyle(AppDesign.Palette.onAccent)
+                    .accessibilityIdentifier("health.birthdate.set")
+            }
         }
     }
 
@@ -478,7 +494,7 @@ struct HealthHomeEditorSheet: View {
     var onCreated: (UUID) -> Void = { _ in }
 
     var body: some View {
-        NavigationStack {
+        HealthFormStack {
             switch editor {
             case .visit:
                 HealthVisitEditor(store: store, baby: baby, items: [], onCreated: onCreated)

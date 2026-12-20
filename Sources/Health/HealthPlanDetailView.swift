@@ -6,59 +6,112 @@ struct HealthPlanDetailView: View {
     let key: String
     let path: Set<HealthRoute>
 
-    private enum Editor: String, Identifiable {
-        case plan, fact, newVisit, existingVisit
+    private enum Editor: Identifiable {
+        case plan(HealthPlanItem, HealthRecord?)
+        case fact(HealthPlanItem)
+        case newVisit(HealthPlanItem)
+        case existingVisit(HealthPlanItem)
+        case deferred(HealthPlanItem)
+        case exempt(HealthPlanItem)
+        case notApplicable(HealthPlanItem)
+        case note(HealthPlanItem)
+        case outcome(HealthRecord, MedicalVisit)
 
         var id: String {
-            rawValue
+            switch self {
+            case .plan: "plan"
+            case .fact: "fact"
+            case .newVisit: "newVisit"
+            case .existingVisit: "existingVisit"
+            case .deferred: "deferred"
+            case .exempt: "exempt"
+            case .notApplicable: "notApplicable"
+            case .note: "note"
+            case .outcome: "outcome"
+            }
         }
     }
 
     @State private var editor: Editor?
     @State private var createdVisitID: UUID?
     @State private var openedVisitID: UUID?
+    @State private var epoch: UUID
+    @State private var operation: Task<Void, Never>?
+    @State private var error: String?
+    @State private var confirmsReset = false
+
+    /// Full-width plan actions are slightly taller than the minimum touch target.
+    private let actionHeight: CGFloat = 50
+
+    init(store: HealthStore, baby: Baby, key: String, path: Set<HealthRoute>) {
+        self.store = store
+        self.baby = baby
+        self.key = key
+        self.path = path
+        _epoch = State(initialValue: store.epoch)
+    }
 
     var body: some View {
         let projection = HealthProjection(baby: baby, records: store.records)
+        let legacy = projection.legacyCalendarKeys.contains(key)
+        let hasBaseline = projection.calendarBaseline(for: key) != nil
+        let resetMessage = if !hasBaseline {
+            "Пункт больше не входит в актуальный календарь; сохранённые данные пункта будут удалены."
+        } else if legacy {
+            "Старая копия будет удалена; сроки снова будут по календарю. Заметка и клиника сохранятся."
+        } else {
+            "Перенос, медотвод и причина будут сняты. Заметка и клиника сохранятся."
+        }
         Group {
             if let item = projection.planItem(for: key) {
-                let record = projection.plan.first {
-                    if case let .plan(item) = $0.body {
-                        return item.key == key
-                    }
-                    return false
-                }
-                details(item, record: record, projection: projection)
-                    .toolbar {
-                        ToolbarItem(placement: .topBarTrailing) {
-                            if item.annual != true, item.vaccineDose == nil {
-                                Button("Изменить", systemImage: "pencil") { editor = .plan }
-                            }
-                        }
-                    }
-                    .sheet(item: $editor, onDismiss: openCreatedVisit) { selection in
-                        NavigationStack {
-                            switch selection {
-                            case .plan:
-                                HealthPlanEditor(store: store, baby: baby, item: item, record: record)
-                            case .fact:
-                                HealthFactEditor(store: store, baby: baby, kind: item.kind, items: [item])
-                            case .newVisit:
-                                HealthVisitEditor(store: store, baby: baby, items: [item]) { id in
-                                    createdVisitID = id
-                                }
-                            case .existingVisit:
-                                HealthPlanVisitPicker(store: store, baby: baby, item: item)
-                            }
-                        }
-                    }
+                details(item, projection: projection)
+                    .navigationTitle(shortTitle(item.kind))
             } else {
                 ContentUnavailableView("Пункт недоступен", systemImage: "list.bullet")
             }
         }
-        .navigationTitle("Пункт плана")
+        .navigationBarTitleDisplayMode(.inline)
+        .disabled(operation != nil)
+        .sheet(item: $editor, onDismiss: openCreatedVisit) { selection in
+            HealthFormStack {
+                switch selection {
+                case let .plan(item, record):
+                    HealthPlanEditor(store: store, baby: baby, item: item, record: record)
+                case let .fact(item):
+                    HealthFactEditor(store: store, baby: baby, kind: item.kind, items: [item])
+                case let .newVisit(item):
+                    HealthVisitEditor(store: store, baby: baby, items: [item]) { id in
+                        createdVisitID = id
+                    }
+                case let .existingVisit(item):
+                    HealthPlanVisitPicker(store: store, baby: baby, item: item)
+                case let .deferred(item):
+                    HealthPlanPersonalizationEditor(store: store, baby: baby, item: item, mode: .deferred)
+                case let .exempt(item):
+                    HealthPlanPersonalizationEditor(store: store, baby: baby, item: item, mode: .exempt)
+                case let .notApplicable(item):
+                    HealthPlanPersonalizationEditor(store: store, baby: baby, item: item, mode: .notApplicable)
+                case let .note(item):
+                    HealthPlanPersonalizationEditor(store: store, baby: baby, item: item, mode: .note)
+                case let .outcome(record, visit):
+                    HealthVisitOutcomeEditor(store: store, baby: baby, record: record, visit: visit)
+                }
+            }
+        }
         .navigationDestination(item: $openedVisitID) { id in
             HealthDestinationView(store: store, baby: baby, route: .visit(id), ancestors: path)
+        }
+        .onDisappear { operation?.cancel() }
+        .alert("Вернуть к календарю?", isPresented: $confirmsReset) {
+            Button("Вернуть к календарю", role: .destructive) { resetToCalendar() }
+            Button("Отмена", role: .cancel) {}
+        } message: {
+            Text(resetMessage)
+        }
+        .alert("Не удалось вернуть пункт к календарю", isPresented: .healthError($error)) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(error ?? "")
         }
     }
 
@@ -67,164 +120,469 @@ struct HealthPlanDetailView: View {
         createdVisitID = nil
     }
 
-    private func details(_ item: HealthPlanItem, record: HealthRecord?, projection: HealthProjection) -> some View {
-        let completed = projection.completedKeys.contains(item.key)
-        let visits = projection.visits.filter {
-            $0.healthLinkedVisit?.items.contains { $0.key == item.key } == true
+    private func shortTitle(_ kind: HealthKind) -> LocalizedStringKey {
+        switch kind {
+        case .vaccine: "Прививка"
+        case .doctor: "Осмотр"
+        case .exam: "Обследование"
         }
-        let activeVisits = visits.filter {
-            guard let visit = $0.healthLinkedVisit else { return false }
+    }
 
-            return visit.status.hasScheduledTime || visit.status == .awaiting
+    private func details(_ item: HealthPlanItem, projection: HealthProjection) -> some View {
+        let manual = item.healthIsManualPlan
+        let legacy = projection.legacyCalendarKeys.contains(item.key)
+        let baseline = projection.calendarBaseline(for: item.key)
+        let record = planRecord(item)
+        let visits = linkedVisits(item, projection: projection)
+        let attachCandidates = projection.visits.filter { record in
+            guard let visit = record.healthLinkedVisit else { return false }
+            return record.healthCanAttachPlan(item.key)
+                && projection.healthOptionalDoseIsActionable(
+                    item, visitDate: visit.start,
+                    timeZone: TimeZone(identifier: visit.timeZoneID) ?? .current
+                )
         }
-        let pastVisits = visits.filter { visit in !activeVisits.contains { $0.id == visit.id } }
-        let facts = projection.facts.filter {
-            if case let .fact(fact) = $0.body {
-                return fact.items.contains { $0.referenceKey == item.referenceKey }
-            }
-            return false
+        let completion: HealthRecord? = if case let .completed(value) = visitState(item, projection: projection) {
+            value
+        } else {
+            nil
         }
-        let completion = facts.first { record in
-            guard completed, case let .fact(fact) = record.body else { return false }
+        let todayDate = CivilDay(date: Date(), timeZone: .current).healthDate
+        let due: Bool = if item.isReferenceOnly {
+            true
+        } else if let start = item.recommended?.healthDate, let todayDate {
+            todayDate >= start
+        } else {
+            true
+        }
+        let canSchedule = !item.isReferenceOnly && !item.hasOnlyNewbornAge && !visits.contains { record in
+            guard let visit = record.healthLinkedVisit else { return false }
 
-            return fact.items.contains { $0.key == item.key && !$0.isReferenceOnly }
+            return visit.status == .awaiting || visit.status.hasScheduledTime
         }
+
         return List {
-            if !activeVisits.isEmpty {
-                Section("Визит") {
-                    visitLinks(activeVisits)
+            header(item, baseline: baseline, legacy: legacy,
+                   showsMoveControl: !manual && !legacy && item.disposition == .deferred && !due && canSchedule)
+            actions(item, projection: projection, due: due, canSchedule: canSchedule)
+            infoRow(item, baseline: baseline, projection: projection)
+            notes(item, manual: manual, legacy: legacy)
+            visitsSection(item, visits: visits, candidates: attachCandidates)
+            history(item, facts: referenceFacts(item, projection: projection), completion: completion)
+        }
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                if manual {
+                    Button { editor = .plan(item, record) } label: {
+                        Label("Изменить", systemImage: "pencil")
+                    }
+                    .accessibilityIdentifier("health.plan.edit")
+                } else if !item.isReferenceOnly, !isOptionalDose(item) {
+                    Menu {
+                        if !legacy {
+                            Button("Перенести срок", systemImage: "calendar.badge.clock") { editor = .deferred(item) }
+                            Button("Указать медотвод", systemImage: "cross.case") { editor = .exempt(item) }
+                            Button("Отметить как неприменимое", systemImage: "circle.slash") {
+                                editor = .notApplicable(item)
+                            }
+                        }
+                        if legacy || projection.personalizedKeys.contains(item.key) {
+                            Button("Вернуть к календарю", systemImage: "arrow.counterclockwise") {
+                                requestReset()
+                            }
+                        }
+                    } label: {
+                        Label("Ещё", systemImage: "ellipsis.circle")
+                    }
+                    .accessibilityIdentifier("health.plan.more")
                 }
             }
-            Section {
-                Text(item.title).font(.headline)
-                Text(item.healthIsManualPlan ? "Назначение врача" : "По возрасту")
-                    .foregroundStyle(.secondary)
-                statusRows(item, completed: completed, completion: completion)
-                scheduleRows(item)
-                referenceRows(item, author: record?.author)
-            }
+        }
+    }
 
-            guidanceSection(item, sources: projection.scheduleSources)
-            if let note = item.note {
-                Section("Заметка") { Text(note) }
-            }
+    // MARK: - Header
 
-            if item.annual == true {
-                Section {
-                    Button("Записать прививку") { editor = .fact }
-                }
-            } else if !completed, projection.healthOptionalDoseIsActionable(item) {
-                actions(item, visits: projection.visits, hasActiveVisit: !activeVisits.isEmpty)
+    private func header(
+        _ item: HealthPlanItem, baseline: HealthPlanItem?, legacy: Bool, showsMoveControl: Bool
+    ) -> some View {
+        Section {
+            VStack(alignment: .leading, spacing: AppDesign.Spacing.group) {
+                Text(item.title)
+                    .font(.title2.bold())
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityAddTraits(.isHeader)
+                statusBlock(item, baseline: baseline, legacy: legacy, showsMoveControl: showsMoveControl)
             }
-
-            history(visits: pastVisits, facts: facts.filter { $0.id != completion?.id || item.annual == true })
         }
     }
 
     @ViewBuilder
-    private func guidanceSection(_ item: HealthPlanItem, sources: [HealthSchedule.Source]) -> some View {
-        if item.guidance != nil || item.source != nil {
-            Section("Справочная информация") {
-                if let guidance = item.guidance {
-                    Text(guidance)
-                }
-                if let source = item.source {
-                    if let reference = sources.first(where: { $0.id == source }) {
-                        Link(destination: reference.url) {
-                            Label(reference.title, systemImage: "arrow.up.right.square")
-                        }
-                    } else if let dose = item.vaccineDose,
-                              let trustedSource = HealthOptionalVaccineCatalog.russian?.product(id: dose.productID)?
-                                  .source,
-                              let url = URL(string: trustedSource), url.scheme == "https"
-                    {
-                        Link("Инструкция к препарату", destination: url)
-                    } else {
-                        LabeledContent("Источник", value: source)
+    private func statusBlock(
+        _ item: HealthPlanItem, baseline: HealthPlanItem?, legacy: Bool, showsMoveControl: Bool
+    ) -> some View {
+        if item.kind == .vaccine, let stage = item.dose {
+            Text(stage)
+                .foregroundStyle(.secondary)
+        }
+        timingRows(item, baseline: baseline)
+        if let condition = item.condition, !condition.isEmpty {
+            Label(condition, systemImage: "info.circle")
+                .font(.subheadline)
+        }
+        if let facility = item.facility {
+            HealthSavedFacilityRows(snapshot: facility)
+        }
+        if legacy {
+            VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
+                Label(
+                    "Сохранена старая копия пункта календаря. Вернитесь к календарю, чтобы получать актуальные сроки.",
+                    systemImage: "exclamationmark.triangle"
+                )
+                .font(AppDesign.Typography.detail)
+                Button("Вернуть к календарю") { requestReset() }
+            }
+        }
+        if showsMoveControl {
+            Button("Изменить перенос") { editor = .deferred(item) }
+        }
+    }
+
+    @ViewBuilder
+    private func timingRows(_ item: HealthPlanItem, baseline: HealthPlanItem?) -> some View {
+        if item.isReferenceOnly {
+            referenceTiming(item)
+        } else if item.disposition == .deferred {
+            deferredTiming(item, baseline: baseline)
+        } else {
+            standardTiming(item)
+        }
+    }
+
+    @ViewBuilder
+    private func referenceTiming(_ item: HealthPlanItem) -> some View {
+        Text("Сезонная вакцинация")
+            .foregroundStyle(.secondary)
+        if let age = item.age {
+            Text(age)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    @ViewBuilder
+    private func deferredTiming(_ item: HealthPlanItem, baseline: HealthPlanItem?) -> some View {
+        if let start = baseline?.recommended {
+            LabeledContent("По календарю", value: HealthDateFormatting.range(start, baseline?.recommendedUntil))
+        }
+        if let age = item.age {
+            Text(age)
+                .foregroundStyle(.secondary)
+        }
+        if let date = item.recommended {
+            LabeledContent("Перенесено на", value: HealthDateFormatting.day(date))
+        }
+        if let reason = item.reason, !reason.isEmpty {
+            LabeledContent("Причина", value: reason)
+        }
+        if baseline?.approximate == true || item.approximate == true {
+            Text("Ориентировочный срок")
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    @ViewBuilder
+    private func standardTiming(_ item: HealthPlanItem) -> some View {
+        if item.disposition == .exempt {
+            Label("Медотвод", systemImage: "cross.case")
+        } else if item.disposition == .notApplicable {
+            Label("Неприменимо", systemImage: "circle.slash")
+        }
+        if item.disposition != .normal, let reason = item.reason, !reason.isEmpty {
+            LabeledContent("Причина", value: reason)
+        }
+        if isOptionalDose(item) {
+            if let start = item.recommended {
+                LabeledContent("Не раньше", value: HealthDateFormatting.day(start))
+            }
+            if let end = item.recommendedUntil {
+                LabeledContent("До", value: HealthDateFormatting.day(end))
+            }
+        } else if let start = item.recommended {
+            Text(HealthDateFormatting.range(start, item.recommendedUntil))
+                .foregroundStyle(.secondary)
+        }
+        if let age = item.age {
+            Text(age)
+                .foregroundStyle(.secondary)
+        }
+        if item.approximate == true {
+            Text("Ориентировочный срок")
+                .foregroundStyle(.secondary)
+        }
+        if item.yearWindow == true {
+            Text("До конца календарного года")
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    // MARK: - Actions
+
+    private enum VisitState {
+        case completed(HealthRecord)
+        case active(HealthRecord)
+        case outcome(HealthRecord, MedicalVisit)
+        case none
+    }
+
+    @ViewBuilder
+    private func actions(
+        _ item: HealthPlanItem, projection: HealthProjection, due: Bool, canSchedule: Bool
+    ) -> some View {
+        let state = visitState(item, projection: projection)
+        if case .none = state, !projection.healthOptionalDoseIsActionable(item) {
+            EmptyView()
+        } else {
+            Section {
+                VStack(spacing: AppDesign.Spacing.group) {
+                    switch state {
+                case let .completed(record):
+                    primaryLink("Посмотреть запись", route: .fact(record.id))
+                case let .active(record):
+                    primaryLink("Открыть визит", route: .visit(record.id))
+                    secondaryButton(completionTitle(item.kind)) { editor = .fact(item) }
+                case let .outcome(record, visit):
+                    primaryButton("Записать результат") { editor = .outcome(record, visit) }
+                    secondaryLink("Открыть визит", route: .visit(record.id))
+                    case .none:
+                        itemActions(item, projection: projection, due: due, canSchedule: canSchedule)
                     }
                 }
             }
         }
     }
 
+    private func isOptionalDose(_ item: HealthPlanItem) -> Bool {
+        item.vaccineDose != nil || item.key.hasPrefix("optional-vaccine:")
+    }
+
+    private func visitState(_ item: HealthPlanItem, projection: HealthProjection) -> VisitState {
+        let completed = projection.completedKeys.contains(item.key)
+        let completion = referenceFacts(item, projection: projection).first { record in
+            guard completed, case let .fact(fact) = record.body else { return false }
+
+            return fact.items.contains { $0.key == item.key && !$0.isReferenceOnly }
+        }
+        if let completion {
+            return .completed(completion)
+        }
+
+        let now = Date()
+        let visits = linkedVisits(item, projection: projection)
+        if let active = visits.first(where: { record in
+            guard let visit = record.healthLinkedVisit else { return false }
+
+            return visit.status.hasScheduledTime && visit.end > now
+        }) {
+            return .active(active)
+        }
+        let awaiting = visits.first { record in
+            guard let visit = record.healthLinkedVisit else { return false }
+
+            return visit.status == .awaiting || (visit.status.hasScheduledTime && visit.end <= now)
+        }
+        if let awaiting, let visit = awaiting.healthLinkedVisit {
+            return .outcome(awaiting, visit)
+        }
+
+        return .none
+    }
+
     @ViewBuilder
-    private func statusRows(_ item: HealthPlanItem, completed: Bool, completion: HealthRecord?) -> some View {
-        if item.annual == true {
-            Text("Сезонная вакцинация").foregroundStyle(.secondary)
-        } else if let completion, case let .fact(fact) = completion.body {
-            HealthDetailLink(store: store, baby: baby, route: .fact(completion.id), path: path) {
-                LabeledContent("Выполнено", value: fact.day.healthDayLabel)
-            }
+    private func itemActions(
+        _ item: HealthPlanItem, projection: HealthProjection, due: Bool, canSchedule: Bool
+    ) -> some View {
+        if isOptionalDose(item) {
+            completionActions(item, due: due, canSchedule: canSchedule)
+        } else if item.healthIsManualPlan {
+            manualActions(item, due: due, canSchedule: canSchedule)
+        } else if projection.legacyCalendarKeys.contains(item.key) {
+            // Ambiguous legacy copy: completion stays available; management waits for the calendar reset.
+            completionActions(item, due: due, canSchedule: canSchedule)
         } else {
-            if completed || item.disposition != .normal {
-                LabeledContent("Статус", value: completed ? "Выполнено" : item.disposition.healthDispositionLabel)
-            }
-            if let reason = item.reason {
-                LabeledContent("Причина", value: reason)
-            }
-            if item.disposition == .exempt {
-                Text("Медотвод — освобождение от процедуры по медицинским показаниям.")
-                    .foregroundStyle(.secondary)
+            switch item.disposition {
+            case .exempt:
+                primaryButton("Изменить медотвод") { editor = .exempt(item) }
+                secondaryButton("Вернуть к календарю") { requestReset() }
+            case .notApplicable:
+                primaryButton("Изменить статус") { editor = .notApplicable(item) }
+                secondaryButton("Вернуть к календарю") { requestReset() }
+            case .deferred:
+                deferredActions(item, due: due, canSchedule: canSchedule)
+            case .normal:
+                completionActions(item, due: due, canSchedule: canSchedule)
             }
         }
     }
 
     @ViewBuilder
-    private func scheduleRows(_ item: HealthPlanItem) -> some View {
-        if item.annual != true, !item.hasOnlyNewbornAge, let start = item.recommended {
-            let label = item.vaccineDose != nil ? "Не раньше"
-                : (item.disposition == .deferred ? "Новая дата" : "Рекомендуемая дата")
-            LabeledContent(label, value: start.healthDayLabel)
-        }
-        if item.annual != true, !item.hasOnlyNewbornAge, let end = item.recommendedUntil {
-            LabeledContent("Конец периода", value: end.healthDayLabel)
-        }
-        if let age = item.age {
-            LabeledContent("Возраст", value: age)
-        }
-        if item.approximate == true {
-            Text("Ориентировочный срок").foregroundStyle(.secondary)
-        }
-        if item.yearWindow == true {
-            Text("До конца календарного года").foregroundStyle(.secondary)
+    private func manualActions(_ item: HealthPlanItem, due: Bool, canSchedule: Bool) -> some View {
+        if due {
+            primaryButton(completionTitle(item.kind)) { editor = .fact(item) }
+            secondaryButton("Изменить назначение") { editor = .plan(item, planRecord(item)) }
+        } else if canSchedule {
+            primaryButton("Запланировать визит") { editor = .newVisit(item) }
+            secondaryButton(completionTitle(item.kind)) { editor = .fact(item) }
+        } else {
+            primaryButton(completionTitle(item.kind)) { editor = .fact(item) }
         }
     }
 
     @ViewBuilder
-    private func referenceRows(_ item: HealthPlanItem, author: String?) -> some View {
-        if let condition = item.condition {
-            LabeledContent("Условие", value: condition)
-        }
-        if !item.infections.isEmpty {
-            LabeledContent("Инфекции", value: item.infections.joined(separator: ", "))
-        }
-        if let dose = item.dose {
-            LabeledContent("Доза", value: dose)
-        }
-        if let facility = item.facility {
-            HealthSavedFacilityRows(snapshot: facility)
-        }
-        if let author {
-            LabeledContent("Автор записи", value: author)
+    private func deferredActions(_ item: HealthPlanItem, due: Bool, canSchedule: Bool) -> some View {
+        if due {
+            primaryButton(completionTitle(item.kind)) { editor = .fact(item) }
+            secondaryButton("Изменить перенос") { editor = .deferred(item) }
+        } else if canSchedule {
+            primaryButton("Запланировать визит") { editor = .newVisit(item) }
+            secondaryButton(completionTitle(item.kind)) { editor = .fact(item) }
+        } else {
+            primaryButton(completionTitle(item.kind)) { editor = .fact(item) }
+            secondaryButton("Изменить перенос") { editor = .deferred(item) }
         }
     }
 
-    private func actions(_ item: HealthPlanItem, visits: [HealthRecord], hasActiveVisit: Bool) -> some View {
-        let canSchedule = !hasActiveVisit && !item.hasOnlyNewbornAge
-            && (item.disposition == .normal || item.disposition == .deferred)
-        return Section {
-            Button("Записать выполнение") { editor = .fact }
+    @ViewBuilder
+    private func completionActions(_ item: HealthPlanItem, due: Bool, canSchedule: Bool) -> some View {
+        if due {
+            primaryButton(completionTitle(item.kind)) { editor = .fact(item) }
             if canSchedule {
-                Button("Запланировать визит") { editor = .newVisit }
-                if visits.contains(where: { $0.healthCanAttachPlan(item.key) }) {
-                    Button("Привязать существующий визит") { editor = .existingVisit }
+                secondaryButton("Запланировать визит") { editor = .newVisit(item) }
+            }
+        } else if canSchedule {
+            primaryButton("Запланировать визит") { editor = .newVisit(item) }
+            secondaryButton(completionTitle(item.kind)) { editor = .fact(item) }
+        } else {
+            primaryButton(completionTitle(item.kind)) { editor = .fact(item) }
+        }
+    }
+
+    private func completionTitle(_ kind: HealthKind) -> LocalizedStringKey {
+        switch kind {
+        case .vaccine: "Отметить прививку"
+        case .doctor: "Отметить посещение"
+        case .exam: "Отметить обследование"
+        }
+    }
+
+    private func primaryButton(_ title: LocalizedStringKey, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .frame(maxWidth: .infinity, minHeight: actionHeight)
+        }
+        .buttonStyle(.borderedProminent)
+        .tint(AppDesign.Palette.accent)
+        .foregroundStyle(AppDesign.Palette.onAccent)
+        .accessibilityIdentifier("health.plan.primary")
+    }
+
+    private func secondaryButton(_ title: LocalizedStringKey, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .frame(maxWidth: .infinity, minHeight: actionHeight)
+        }
+        .buttonStyle(.bordered)
+        .accessibilityIdentifier("health.plan.secondary")
+    }
+
+    private func primaryLink(_ title: LocalizedStringKey, route: HealthRoute) -> some View {
+        HealthDetailLink(store: store, baby: baby, route: route, path: path) {
+            Text(title)
+                .frame(maxWidth: .infinity, minHeight: actionHeight)
+                .multilineTextAlignment(.center)
+        }
+        .buttonStyle(.borderedProminent)
+        .tint(AppDesign.Palette.accent)
+        .foregroundStyle(AppDesign.Palette.onAccent)
+        .accessibilityIdentifier("health.plan.primary")
+    }
+
+    private func secondaryLink(_ title: LocalizedStringKey, route: HealthRoute) -> some View {
+        HealthDetailLink(store: store, baby: baby, route: route, path: path) {
+            Text(title)
+                .frame(maxWidth: .infinity, minHeight: actionHeight)
+                .multilineTextAlignment(.center)
+        }
+        .buttonStyle(.bordered)
+        .accessibilityIdentifier("health.plan.secondary")
+    }
+
+    // MARK: - Info, notes, visits, history
+
+    @ViewBuilder
+    private func infoRow(
+        _ item: HealthPlanItem, baseline: HealthPlanItem?, projection: HealthProjection
+    ) -> some View {
+        let hasContent = item.guidance != nil || item.source != nil
+            || baseline?.guidance != nil || baseline?.source != nil
+        // Schedule sources disappear when the calendar is off; saved overrides still cite the document.
+        let sources = projection.scheduleSources.isEmpty ? HealthSchedule.russian?.sources ?? []
+            : projection.scheduleSources
+        if hasContent {
+            Section {
+                NavigationLink {
+                    HealthPlanInfoView(item: item, baseline: baseline, sources: sources)
+                } label: {
+                    Label(infoTitle(item.kind), systemImage: "info.circle")
+                }
+                .accessibilityIdentifier("health.plan.info")
+            }
+        }
+    }
+
+    private func infoTitle(_ kind: HealthKind) -> LocalizedStringKey {
+        switch kind {
+        case .vaccine: "О прививке"
+        case .doctor: "Об осмотре"
+        case .exam: "Об обследовании"
+        }
+    }
+
+    @ViewBuilder
+    private func notes(_ item: HealthPlanItem, manual: Bool, legacy: Bool) -> some View {
+        let canEdit = !manual && !legacy && !item.isReferenceOnly && !isOptionalDose(item)
+        if let note = item.note, !note.isEmpty {
+            Section("Заметка") {
+                Text(note)
+                if canEdit {
+                    Button("Изменить заметку") { editor = .note(item) }
                 }
             }
-        } footer: {
-            if canSchedule {
-                Text(
-                    "Договоритесь о приёме с клиникой, затем сохраните дату и время здесь. Приложение не записывает на приём."
-                )
+        } else if canEdit {
+            Section {
+                Button {
+                    editor = .note(item)
+                } label: {
+                    Label("Добавить заметку", systemImage: "plus")
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func visitsSection(
+        _ item: HealthPlanItem, visits: [HealthRecord], candidates: [HealthRecord]
+    ) -> some View {
+        let now = Date()
+        let current = visits.filter { record in
+            guard let visit = record.healthLinkedVisit else { return false }
+
+            return visit.status == .awaiting || (visit.status.hasScheduledTime && visit.end > now)
+        }
+        if !visits.isEmpty || !candidates.isEmpty {
+            Section(current.isEmpty ? "Визиты" : "Визит") {
+                visitLinks(visits)
+                if !candidates.isEmpty {
+                    Button("Привязать существующий визит") { editor = .existingVisit(item) }
+                }
             }
         }
     }
@@ -246,15 +604,12 @@ struct HealthPlanDetailView: View {
     }
 
     @ViewBuilder
-    private func history(visits: [HealthRecord], facts: [HealthRecord]) -> some View {
-        if !visits.isEmpty {
-            Section("Визиты") {
-                visitLinks(visits)
-            }
-        }
-        if !facts.isEmpty {
+    private func history(_ item: HealthPlanItem, facts: [HealthRecord], completion: HealthRecord?) -> some View {
+        // The completed primary action already links the completion fact; annual items keep the full history.
+        let history = facts.filter { item.isReferenceOnly || $0.id != completion?.id }
+        if !history.isEmpty {
             Section("История выполнения") {
-                ForEach(facts) { record in
+                ForEach(history) { record in
                     if case let .fact(fact) = record.body {
                         HealthDetailLink(store: store, baby: baby, route: .fact(record.id), path: path) {
                             LabeledContent(fact.title, value: fact.day.healthDayLabel)
@@ -264,12 +619,114 @@ struct HealthPlanDetailView: View {
             }
         }
     }
+
+    // MARK: - Data
+
+    private func linkedVisits(_ item: HealthPlanItem, projection: HealthProjection) -> [HealthRecord] {
+        projection.visits.filter {
+            $0.healthLinkedVisit?.items.contains { $0.key == item.key } == true
+        }
+    }
+
+    private func referenceFacts(_ item: HealthPlanItem, projection: HealthProjection) -> [HealthRecord] {
+        projection.facts.filter {
+            if case let .fact(fact) = $0.body {
+                return fact.items.contains { $0.referenceKey == item.referenceKey }
+            }
+            return false
+        }
+    }
+
+    private func planRecord(_ item: HealthPlanItem) -> HealthRecord? {
+        store.records.first {
+            guard $0.babyID == baby.id, case let .plan(value) = $0.body else { return false }
+
+            return value.key == item.key
+        }
+    }
+
+    private func requestReset() {
+        confirmsReset = true
+    }
+
+    private func resetToCalendar() {
+        guard operation == nil else { return }
+        operation = Task {
+            defer { operation = nil }
+            do {
+                let projection = HealthProjection(baby: baby, records: store.records)
+                guard let item = projection.planItem(for: key) else { return }
+                let target = HealthPlanPersonalizationWriter.target(
+                    for: key, baby: baby, store: store, fallback: item
+                )
+                try await HealthPlanPersonalizationWriter.reset(
+                    target: target, baby: baby, store: store, epoch: epoch
+                )
+            } catch is CancellationError {
+                return
+            } catch {
+                self.error = error.localizedDescription
+            }
+        }
+    }
+}
+
+/// Full reference for one plan item: long guidance text and source details.
+struct HealthPlanInfoView: View {
+    let item: HealthPlanItem
+    let baseline: HealthPlanItem?
+    let sources: [HealthSchedule.Source]
+
+    var body: some View {
+        List {
+            if let guidance = item.guidance ?? baseline?.guidance {
+                Section {
+                    Text(guidance)
+                }
+            }
+            Section {
+                if let source = item.source ?? baseline?.source {
+                    if let reference = sources.first(where: { $0.id == source }) {
+                        VStack(alignment: .leading, spacing: AppDesign.Spacing.group) {
+                            Link(destination: reference.url) {
+                                Label(reference.title, systemImage: "arrow.up.right.square")
+                                    .frame(minHeight: AppDesign.Metrics.minimumTouch, alignment: .leading)
+                            }
+                            Text("Документ: \(reference.version) · Проверено: \(reference.checked)")
+                            if let limitations = reference.limitations {
+                                Text(limitations)
+                            }
+                        }
+                        .font(AppDesign.Typography.detail)
+                    } else if let dose = item.vaccineDose,
+                              let trustedSource = HealthOptionalVaccineCatalog.russian?.product(id: dose.productID)?
+                                  .source,
+                              let url = URL(string: trustedSource), url.scheme == "https"
+                    {
+                        Link(destination: url) {
+                            Label("Инструкция к препарату", systemImage: "arrow.up.right.square")
+                                .frame(minHeight: AppDesign.Metrics.minimumTouch, alignment: .leading)
+                        }
+                    } else {
+                        LabeledContent("Источник", value: source)
+                    }
+                }
+            } header: {
+                Text("Источник")
+            } footer: {
+                Text("Справочная информация не заменяет приём у врача.")
+            }
+        }
+        .navigationTitle("Справка")
+        .navigationBarTitleDisplayMode(.inline)
+    }
 }
 
 private extension HealthRecord {
     func healthCanAttachPlan(_ key: String) -> Bool {
         guard let visit = healthLinkedVisit,
               visit.status.hasScheduledTime || visit.status == .awaiting else { return false }
+
         return !visit.items.contains { $0.key == key }
     }
 }
@@ -293,12 +750,13 @@ private struct HealthPlanVisitPicker: View {
 
     var body: some View {
         let projection = HealthProjection(baby: baby, records: store.records)
-        let visits = projection.visits.filter {
-            guard let visit = $0.healthLinkedVisit else { return false }
-            return $0.healthCanAttachPlan(item.key)
-                && projection.healthOptionalDoseIsActionable(item, visitDate: visit.start,
-                                                             timeZone: TimeZone(identifier: visit.timeZoneID) ??
-                                                                 .current)
+        let visits = projection.visits.filter { record in
+            guard let visit = record.healthLinkedVisit else { return false }
+            return record.healthCanAttachPlan(item.key)
+                && projection.healthOptionalDoseIsActionable(
+                    item, visitDate: visit.start,
+                    timeZone: TimeZone(identifier: visit.timeZoneID) ?? .current
+                )
         }
         List(visits) { record in
             if let visit = record.healthLinkedVisit {
@@ -316,6 +774,7 @@ private struct HealthPlanVisitPicker: View {
         }
         .disabled(operation != nil)
         .navigationTitle("Привязать к визиту")
+        .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
                 Button("Отмена") { dismiss() }.disabled(operation != nil)
@@ -336,8 +795,10 @@ private struct HealthPlanVisitPicker: View {
 
     private func attach(_ record: HealthRecord, visit: MedicalVisit) {
         guard HealthProjection(baby: baby, records: store.records)
-            .healthOptionalDoseIsActionable(item, visitDate: visit.start,
-                                            timeZone: TimeZone(identifier: visit.timeZoneID) ?? .current)
+            .healthOptionalDoseIsActionable(
+                item, visitDate: visit.start,
+                timeZone: TimeZone(identifier: visit.timeZoneID) ?? .current
+            )
         else { return }
         var updatedVisit = visit
         updatedVisit.items.append(item)
@@ -356,23 +817,5 @@ private struct HealthPlanVisitPicker: View {
                 self.error = error.localizedDescription
             }
         }
-    }
-}
-
-extension HealthProjection {
-    func healthOptionalDoseIsActionable(_ item: HealthPlanItem, visitDate: Date? = nil,
-                                        timeZone: TimeZone = .current) -> Bool
-    {
-        guard item.vaccineDose != nil || item.key.hasPrefix("optional-vaccine:") else { return true }
-        guard let dose = item.vaccineDose, item.approximate != true,
-              let latest = visiblePlanItems.first(where: { $0.key == item.key }),
-              latest.vaccineDose == dose, latest.approximate != true,
-              latest.disposition == .normal || latest.disposition == .deferred,
-              !completedKeys.contains(item.key)
-        else { return false }
-        guard let visitDate else { return true }
-        let day = CivilDay(date: visitDate, timeZone: timeZone).healthPickerDate
-        return (latest.recommended.map { day >= $0.healthPickerDate } ?? false)
-            && (latest.recommendedUntil.map { day <= $0.healthPickerDate } ?? true)
     }
 }

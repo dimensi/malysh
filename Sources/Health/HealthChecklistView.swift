@@ -10,6 +10,7 @@ struct HealthChecklistSections: View {
     let selection: Selection
     let isWriting: Bool
     let toggle: (HealthPlanItem, Bool) -> Void
+    var onSetBirthDate: (() -> Void)?
 
     @State private var showMore = false
     @State private var expansion: [String: Bool] = [:]
@@ -82,13 +83,21 @@ struct HealthChecklistSections: View {
         Section {
             if projection.calendarMode == .off {
                 Text("Возрастной календарь выключен.")
+                    .foregroundStyle(.secondary)
             } else if !baby.healthHomeHasBirthDay {
-                Text("Подтвердите дату рождения в профиле малыша.")
+                VStack(alignment: .leading, spacing: AppDesign.Spacing.group) {
+                    Text("Укажите дату рождения, чтобы видеть рекомендации по возрасту.")
+                        .foregroundStyle(.secondary)
+                    if let onSetBirthDate {
+                        Button("Указать дату рождения") { onSetBirthDate() }
+                            .accessibilityIdentifier("health.birthdate.set")
+                    }
+                }
             } else {
                 Text("Возрастные рекомендации недоступны.")
+                    .foregroundStyle(.secondary)
             }
         }
-        .foregroundStyle(.secondary)
     }
 
     private enum StageTime {
@@ -237,9 +246,9 @@ private struct HealthChecklistPlanLink: View {
                 return "Примерный срок"
             }
             return item.isReferenceOnly ? "Сезонная вакцинация" : nil
-        case .deferred: return "Отложено"
+        case .deferred: return "Перенесено"
         case .exempt: return "Медотвод"
-        case .notApplicable: return "Не применяется"
+        case .notApplicable: return "Неприменимо"
         }
     }
 

@@ -21,9 +21,11 @@ struct HealthHomeListView: View {
     let baby: Baby
     let page: HealthHomePage
     let title: LocalizedStringKey
+    let appStore: AppStore
 
     @State private var editor: HealthHomeEditor?
     @State private var detailRoute: HealthRoute?
+    @State private var showsBirthDateEditor = false
     @State private var operation: Task<Void, Never>?
     @State private var error: String?
 
@@ -56,11 +58,13 @@ struct HealthHomeListView: View {
                         HealthOptionalVaccinesSection(store: store, baby: baby)
                     }
                     HealthChecklistSections(projection: projection, baby: baby, selection: .kind(kind),
-                                            isWriting: operation != nil, toggle: toggle)
+                                            isWriting: operation != nil, toggle: toggle,
+                                            onSetBirthDate: { showsBirthDateEditor = true })
                         .id(store.epoch)
                 case let .stage(age):
                     HealthChecklistSections(projection: projection, baby: baby, selection: .stage(age),
-                                            isWriting: operation != nil, toggle: toggle)
+                                            isWriting: operation != nil, toggle: toggle,
+                                            onSetBirthDate: { showsBirthDateEditor = true })
                         .id(store.epoch)
                 }
             } else {
@@ -78,6 +82,7 @@ struct HealthHomeListView: View {
                 } actions: {
                     addManualPlan
                         .buttonStyle(.borderedProminent)
+                        .foregroundStyle(AppDesign.Palette.onAccent)
                 }
             }
         }
@@ -87,6 +92,11 @@ struct HealthHomeListView: View {
         }
         .sheet(item: $editor) { editor in
             HealthHomeEditorSheet(store: store, baby: baby, editor: editor)
+        }
+        .sheet(isPresented: $showsBirthDateEditor) {
+            HealthFormStack {
+                HealthBirthDateEditor(appStore: appStore, baby: baby)
+            }
         }
         .alert("Не удалось изменить отметку", isPresented: .healthError($error)) {
             Button("OK", role: .cancel) {}
@@ -142,7 +152,7 @@ struct HealthHomeListView: View {
             }
 
             let fact = HealthFact(title: item.title, kind: item.kind, day: CivilDay(date: .now, timeZone: .current),
-                                  items: [item], facility: item.facility, infections: item.infections, dose: item.dose,
+                                  items: [item], facility: item.facility, infections: item.infections,
                                   quickMark: true)
             record = HealthRecord(babyID: baby.id, body: .fact(fact))
         }
@@ -437,12 +447,12 @@ extension MedicalVisit {
 
     func healthHomeStatus(at now: Date) -> String {
         if status.hasScheduledTime, end <= now {
-            return "Итог не записан"
+            return "Результат не записан"
         }
 
         return switch status {
         case .planned: "Запись на приём"
-        case .awaiting: "Итог не записан"
+        case .awaiting: "Результат не записан"
         case .completed: "Визит состоялся"
         case .partial: "Частично выполнен"
         case .cancelled: "Визит отменён"

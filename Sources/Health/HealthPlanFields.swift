@@ -255,7 +255,7 @@ extension HealthDisposition {
         case .normal: "По плану"
         case .deferred: "Перенесено"
         case .exempt: "Медотвод"
-        case .notApplicable: "Не применимо"
+        case .notApplicable: "Неприменимо"
         }
     }
 }

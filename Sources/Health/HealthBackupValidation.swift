@@ -37,8 +37,10 @@ enum HealthBackupValidation {
     private static func isValid(_ item: HealthPlanItem) -> Bool {
         (item.recommended.map(isValid) ?? true)
             && (item.recommendedUntil.map(isValid) ?? true)
+            && (item.personalization?.date.map(isValid) ?? true)
             && isValid(item.facility?.facility)
             && (item.vaccineDose.map(isValid) ?? true)
+            && isValid(item.personalization?.facility?.facility)
     }
 
     private static func isValid(_ dose: HealthVaccineDose) -> Bool {

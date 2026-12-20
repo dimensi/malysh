@@ -19,15 +19,25 @@ public struct HealthProjection: Sendable {
     public let facilities: [HealthRecord]
     public let completedKeys: Set<String>
     let explicitlyDeferredKeys: Set<String>
+    /// Keys of legacy full copies whose calendar fields no longer match the schedule (edited or orphaned).
+    public let legacyCalendarKeys: Set<String>
+    /// Keys of saved non-manual plan records that currently render as a personal or preserved override.
+    public let personalizedKeys: Set<String>
     public let attention: [Attention]
     public let conflicts: Set<UUID>
     private let completedKeysByVisit: [UUID: Set<String>]
+    private let baselines: [String: HealthPlanItem]
     public var today: Attention? {
         attention.first
     }
 
     public var conflict: Bool {
         !conflicts.isEmpty
+    }
+
+    /// The fresh schedule item a personal overlay applies to; nil when the calendar is unavailable or the key is gone.
+    public func calendarBaseline(for key: String) -> HealthPlanItem? {
+        baselines[key]
     }
 
     public init(
@@ -45,9 +55,6 @@ public struct HealthProjection: Sendable {
         let today = CivilDay(date: now, timeZone: timeZone)
         let mode = calendar.map { HealthCalendarMode(rawValue: $0) ?? .off } ?? .russian
         calendarMode = mode
-        let ruSchedule = mode == .off ? nil : schedule
-        scheduleSources = ruSchedule?.sources ?? []
-        let virtual = ruSchedule?.plan(for: baby, today: today, allAges: mode == .russianAllAges) ?? []
         let individualFacts = current.compactMap { record -> HealthFact? in
             guard case let .fact(fact) = record.body else { return nil }
             return fact
@@ -68,30 +75,39 @@ public struct HealthProjection: Sendable {
             }
             return planKeys.insert(item.key).inserted
         }
-        let overrides = plan.compactMap { record -> HealthPlanItem? in
-            guard case let .plan(item) = record.body else { return nil }
-            return item
+
+        let ruSchedule = mode == .off ? nil : schedule
+        scheduleSources = ruSchedule?.sources ?? []
+
+        // Recommendations always come from the fresh full-ages calendar; display modes and personal
+        // changes overlay it without freezing calendar-managed fields.
+        let allVirtual = schedule?.plan(for: baby, today: today, allAges: true) ?? []
+        let baselines = Dictionary((allVirtual + optionalVaccineItems).map { ($0.key, $0) },
+                                   uniquingKeysWith: { _, second in second })
+        self.baselines = baselines
+        let calendarAvailable = Self.calendarAvailable(for: baby, today: today)
+        let displayVirtualBase: [HealthPlanItem] = switch mode {
+        case .russian: ruSchedule?.plan(for: baby, today: today, allAges: false) ?? []
+        case .russianAllAges: allVirtual
+        case .off: []
         }
-        planItems = (overrides + (virtual + optionalVaccineItems).filter { !planKeys.contains($0.key) }).sorted {
+        let displayVirtual = displayVirtualBase + optionalVaccineItems
+
+        let resolved = Self.resolvedPlan(plan, baselines: baselines, calendarAvailable: calendarAvailable)
+        personalizedKeys = resolved.personalizedKeys
+        legacyCalendarKeys = resolved.legacyCalendarKeys
+        planItems = (resolved.items + displayVirtual.filter { !resolved.keys.contains($0.key) }).sorted {
             let left = $0.recommended?.healthDate ?? .distantFuture
             let right = $1.recommended?.healthDate ?? .distantFuture
             return left != right ? left < right : $0.key < $1.key
         }
 
-        let factEntries = current.compactMap { record -> (record: HealthRecord, fact: HealthFact)? in
-            guard case let .fact(fact) = record.body else { return nil }
-            return (record, fact)
-        }.sorted {
-            let left = $0.fact.day.healthDate ?? .distantPast
-            let right = $1.fact.day.healthDate ?? .distantPast
-            return left != right ? left > right : Self.newer($0.record, $1.record)
-        }
-        facts = factEntries.map(\.record)
-        let indexes = Self.doseIndexes(factEntries)
-        let completed = Set(indexes.facts.keys)
+        let bookkeeping = Self.completedBookkeeping(current)
+        facts = bookkeeping.facts
+        let completed = bookkeeping.completedKeys
         completedKeys = completed
-        completedKeysByVisit = indexes.visits
-        let visitEntries = Self.projectedVisits(current, completedKeysByVisit: indexes.visits)
+        completedKeysByVisit = bookkeeping.keysByVisit
+        let visitEntries = Self.projectedVisits(current, completedKeysByVisit: bookkeeping.keysByVisit)
         visits = visitEntries.map(\.record)
         visiblePlanItems = Self.visibleItems(planItems, mode: mode, today: today, records: current,
                                              keys: (overrides: planKeys, completed: completed))
@@ -114,18 +130,17 @@ public struct HealthProjection: Sendable {
 
         let day = today.healthDate ?? now
         let bookingHorizon = CivilDay.healthCalendar.date(byAdding: .day, value: 30, to: day) ?? day
-        let deferredOverrides = overrides.filter { $0.disposition == .deferred && $0.recommended != nil }
-        // Compare overrides with the unfiltered default so changing age ranges cannot create a new deferral.
-        let baseline = (deferredOverrides.isEmpty || mode == .russianAllAges
-            ? virtual
-            : schedule?.plan(for: baby, today: today, allAges: true) ?? []) + optionalVaccineItems
-        let virtualDates = baseline.reduce(into: [String: CivilDay]()) { $0[$1.key] = $1.recommended }
-        let deferred = Set(deferredOverrides.filter {
-            $0.recommended != virtualDates[$0.key]
+        // A deferral counts as explicit only when it moves the item away from the fresh calendar
+        // baseline, so changing age ranges cannot resurrect a dateless deferral into Today.
+        let deferredKeys = Set(resolved.items.filter { item in
+            guard item.disposition == .deferred, item.recommended != nil else { return false }
+            guard let baseline = baselines[item.key] else { return true }
+
+            return item.recommended != baseline.recommended
         }.map(\.key))
-        explicitlyDeferredKeys = deferred
+        explicitlyDeferredKeys = deferredKeys
         let booking = planItems.filter {
-            let explicitlyDeferred = deferred.contains($0.key)
+            let explicitlyDeferred = deferredKeys.contains($0.key)
             guard $0.isAutomaticBookingCandidate || explicitlyDeferred, $0.condition == nil, $0.approximate != true,
                   !completed.contains($0.key), !booked.contains($0.key),
                   let reference = $0.recommended, let referenceDate = reference.healthDate
@@ -149,7 +164,7 @@ public struct HealthProjection: Sendable {
         var conflicting = Set<UUID>(Dictionary(grouping: ordered, by: \.id).compactMap { id, variants in
             Set(variants.map(\.revision)).count > 1 ? id : nil
         })
-        conflicting.formUnion(indexes.facts.values.filter { $0.count > 1 }.joined())
+        conflicting.formUnion(bookkeeping.factIDsByKey.values.filter { $0.count > 1 }.joined())
         conflicting.formUnion(Self.overlappingVisitIDs(active))
         conflicts = conflicting
     }
@@ -184,22 +199,100 @@ public struct HealthProjection: Sendable {
         return true
     }
 
-    /// Which records confirm each plan key, and which visit owns which tracked keys.
-    private static func doseIndexes(
-        _ entries: [(record: HealthRecord, fact: HealthFact)]
-    ) -> (facts: [String: Set<UUID>], visits: [UUID: Set<String>]) {
-        var factsByKey: [String: Set<UUID>] = [:]
-        var keysByVisit: [UUID: Set<String>] = [:]
-        for entry in entries {
-            let tracked = entry.fact.items.filter { !$0.isReferenceOnly }
-            if let visitID = entry.fact.visitID {
-                keysByVisit[visitID, default: []].formUnion(tracked.map(\.key))
-            }
-            for item in tracked {
-                factsByKey[item.key, default: []].insert(entry.record.id)
+    private struct ResolvedPlan {
+        var items: [HealthPlanItem] = []
+        var keys: Set<String> = []
+        var personalizedKeys: Set<String> = []
+        var legacyCalendarKeys: Set<String> = []
+
+        mutating func insert(_ item: HealthPlanItem, personalized: Bool) {
+            items.append(item)
+            keys.insert(item.key)
+            if personalized {
+                personalizedKeys.insert(item.key)
             }
         }
-        return (factsByKey, keysByVisit)
+    }
+
+    /// Classifies saved plan records over the fresh baseline: manual items stay as-is, personal changes
+    /// overlay the dynamic calendar, and legacy full copies resolve or stay verbatim when ambiguous.
+    private static func resolvedPlan(
+        _ plan: [HealthRecord], baselines: [String: HealthPlanItem], calendarAvailable: Bool
+    ) -> ResolvedPlan {
+        var resolved = ResolvedPlan()
+        for record in plan {
+            guard case let .plan(item) = record.body else { continue }
+            if item.healthIsManualPlan {
+                resolved.insert(item, personalized: false)
+                continue
+            }
+            if item.vaccineDose != nil || item.key.hasPrefix("optional-vaccine:") {
+                // Optional-course plan snapshots are validated against the live course before projection.
+                resolved.insert(item, personalized: false)
+                continue
+            }
+            // Calendar-derived records stay hidden until the birth date is confirmed and not in the future.
+            guard calendarAvailable else { continue }
+            guard let baseline = baselines[item.key] else {
+                // Orphaned by a schedule update, or an unknown key: the stored snapshot remains for display.
+                // Explicit personalization is not a legacy copy and can be cleared through reset.
+                resolved.insert(item, personalized: true)
+                if item.personalization == nil {
+                    resolved.legacyCalendarKeys.insert(item.key)
+                }
+                continue
+            }
+            if let personalization = item.personalization {
+                if let overlaid = overlaid(personalization, onto: baseline) {
+                    resolved.insert(overlaid, personalized: true)
+                }
+                // An empty personalization shows the dynamic baseline alone.
+            } else if matchesBaseline(item, baseline) {
+                if let overlaid = overlaid(legacyPersonalization(item, baseline: baseline), onto: baseline) {
+                    resolved.insert(overlaid, personalized: true)
+                }
+                // A legacy copy without personal differences is redundant next to the baseline.
+            } else {
+                // Edited calendar fields may hold manual changes; keep the copy verbatim until
+                // the user explicitly returns it to the calendar.
+                resolved.insert(item, personalized: true)
+                resolved.legacyCalendarKeys.insert(item.key)
+            }
+        }
+
+        return resolved
+    }
+
+    private struct CompletedBookkeeping {
+        var facts: [HealthRecord] = []
+        var completedKeys: Set<String> = []
+        var keysByVisit: [UUID: Set<String>] = [:]
+        var factIDsByKey: [String: Set<UUID>] = [:]
+    }
+
+    private static func completedBookkeeping(_ current: [HealthRecord]) -> CompletedBookkeeping {
+        var bookkeeping = CompletedBookkeeping()
+        let factEntries = current.compactMap { record -> (record: HealthRecord, fact: HealthFact)? in
+            guard case let .fact(fact) = record.body else { return nil }
+            return (record, fact)
+        }.sorted {
+            let left = $0.fact.day.healthDate ?? .distantPast
+            let right = $1.fact.day.healthDate ?? .distantPast
+            return left != right ? left > right : Self.newer($0.record, $1.record)
+        }
+        for entry in factEntries {
+            let tracked = entry.fact.items.filter { !$0.isReferenceOnly }
+            if let visitID = entry.fact.visitID {
+                bookkeeping.keysByVisit[visitID, default: []].formUnion(tracked.map(\.key))
+            }
+            for item in tracked {
+                bookkeeping.factIDsByKey[item.key, default: []].insert(entry.record.id)
+            }
+        }
+        bookkeeping.facts = factEntries.map(\.record)
+        bookkeeping.completedKeys = Set(bookkeeping.factIDsByKey.keys)
+
+        return bookkeeping
     }
 
     private static func linkedPlanKeys(in records: [HealthRecord]) -> Set<String> {
@@ -210,6 +303,57 @@ public struct HealthProjection: Sendable {
             default: break
             }
         }
+    }
+
+    private static func calendarAvailable(for baby: Baby, today: CivilDay) -> Bool {
+        guard baby.birthDateConfirmed, let birthDay = baby.birthDay,
+              let birth = birthDay.healthDate, let todayDate = today.healthDate
+        else { return false }
+
+        return birth <= todayDate
+    }
+
+    /// Applies only the personal fields over the fresh baseline; calendar-managed fields stay dynamic.
+    private static func overlaid(
+        _ personalization: HealthPlanPersonalization, onto baseline: HealthPlanItem
+    ) -> HealthPlanItem? {
+        guard !personalization.isEmpty else { return nil }
+        var effective = baseline
+        effective.disposition = personalization.disposition
+        effective.reason = personalization.reason
+        effective.note = personalization.note
+        effective.facility = personalization.facility
+        if personalization.disposition == .deferred, let date = personalization.date {
+            effective.recommended = date
+            effective.recommendedUntil = nil
+        }
+
+        return effective
+    }
+
+    /// Compares the fields the calendar manages; any difference means the copy may hold manual edits.
+    private static func matchesBaseline(_ item: HealthPlanItem, _ baseline: HealthPlanItem) -> Bool {
+        item.title == baseline.title && item.kind == baseline.kind
+            && item.recommended == baseline.recommended && item.recommendedUntil == baseline.recommendedUntil
+            && item.infections == baseline.infections && item.dose == baseline.dose
+            && item.source == baseline.source && item.age == baseline.age && item.condition == baseline.condition
+            && item.approximate == baseline.approximate && item.yearWindow == baseline.yearWindow
+            && item.annual == baseline.annual && item.guidance == baseline.guidance
+            && item.vaccineDose == baseline.vaccineDose
+    }
+
+    /// Reads the personal fields of a legacy full copy; a moved date becomes an explicit deferral date.
+    private static func legacyPersonalization(
+        _ item: HealthPlanItem, baseline: HealthPlanItem
+    ) -> HealthPlanPersonalization {
+        var personalization = HealthPlanPersonalization(
+            disposition: item.disposition, reason: item.reason, note: item.note, facility: item.facility
+        )
+        if item.disposition == .deferred, item.recommended != baseline.recommended {
+            personalization.date = item.recommended
+        }
+
+        return personalization
     }
 
     private static func visibleItems(
@@ -223,7 +367,8 @@ public struct HealthProjection: Sendable {
         else { return items }
 
         let pending = items.filter {
-            $0.vaccineDose == nil && $0.isAutomaticBookingCandidate && $0.condition == nil && $0.approximate != true
+            $0.vaccineDose == nil && $0.isAutomaticBookingCandidate && $0.condition == nil
+                && $0.approximate != true
                 && !keys.overrides.contains($0.key) && !keys.completed.contains($0.key)
         }
         let hasNearbyStage = pending.contains {
@@ -322,5 +467,23 @@ extension HealthPlanItem {
     var isAutomaticBookingCandidate: Bool {
         // The newborn checkup specifies an age window, not an appointment at birth.
         disposition == .normal && key != "doctor-pediatrician-0m"
+    }
+}
+
+extension HealthProjection {
+    func healthOptionalDoseIsActionable(_ item: HealthPlanItem, visitDate: Date? = nil,
+                                        timeZone: TimeZone = .current) -> Bool
+    {
+        guard item.vaccineDose != nil || item.key.hasPrefix("optional-vaccine:") else { return true }
+        guard let dose = item.vaccineDose, item.approximate != true,
+              let latest = visiblePlanItems.first(where: { $0.key == item.key }),
+              latest.vaccineDose == dose, latest.approximate != true,
+              latest.disposition == .normal || latest.disposition == .deferred,
+              !completedKeys.contains(item.key)
+        else { return false }
+        guard let visitDate else { return true }
+        let day = CivilDay(date: visitDate, timeZone: timeZone).healthPickerDate
+        return (latest.recommended.map { day >= $0.healthPickerDate } ?? false)
+            && (latest.recommendedUntil.map { day <= $0.healthPickerDate } ?? true)
     }
 }

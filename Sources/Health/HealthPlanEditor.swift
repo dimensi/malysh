@@ -1,5 +1,6 @@
 import SwiftUI
 
+/// Editor for manual doctor assignments (individual plan items), also used to create one from a kind.
 struct HealthPlanEditor: View {
     let store: HealthStore
     let baby: Baby
@@ -10,10 +11,10 @@ struct HealthPlanEditor: View {
     @State private var record: HealthRecord?
     @State private var epoch: UUID
     @State private var item: HealthPlanItem
-    @State private var infections: String
-    @State private var choosingFacility = false
+    private let initialItem: HealthPlanItem
     @State private var operation: Task<Void, Never>?
     @State private var error: String?
+    @State private var showsCancelConfirmation = false
 
     init(store: HealthStore, baby: Baby, kind: HealthKind) {
         self.init(store: store, baby: baby, item: HealthPlanItem(title: "", kind: kind), record: nil,
@@ -33,99 +34,84 @@ struct HealthPlanEditor: View {
         self.isIndividualCreation = isIndividualCreation
         _epoch = State(initialValue: store.epoch)
         _item = State(initialValue: item)
-        _infections = State(initialValue: item.infections.joined(separator: ", "))
+        initialItem = item
+    }
+
+    private var isDirty: Bool {
+        item != initialItem
     }
 
     private var canSave: Bool {
         guard item.title.healthFieldValue != nil else { return false }
-        if item.disposition == .exempt || item.disposition == .notApplicable, item.reason?.healthFieldValue == nil {
-            return false
-        }
         if item.disposition == .deferred, item.recommended == nil {
             return false
         }
         if let start = item.recommended?.healthDate, let end = item.recommendedUntil?.healthDate {
             return start <= end
         }
+
         return true
     }
 
     var body: some View {
         Form {
             Section {
-                TextField("Название", text: $item.title)
+                HealthInputField(
+                    label: "Название", text: $item.title, prompt: "Например, консультация кардиолога"
+                )
                 if item.kind == .vaccine {
-                    TextField("Инфекции через запятую", text: $infections)
-                    TextField("Доза", text: $item.dose.healthField)
+                    stageRow
+                    infectionRow
                 }
             }
-            Section {
-                Picker("Статус", selection: $item.disposition) {
-                    ForEach(HealthDisposition.allCases, id: \.self) { disposition in
-                        Text(disposition.healthDispositionLabel).tag(disposition)
-                    }
-                }
-                .pickerStyle(.menu)
-                if item.disposition != .normal {
-                    TextField("Причина", text: $item.reason.healthField, axis: .vertical)
-                }
-                dayField(item.disposition == .deferred ? "Новая дата" : "Рекомендуемая дата",
-                         day: $item.recommended, fallback: CivilDay(date: Date()))
-                if let start = item.recommended {
-                    dayField("Конец периода", day: $item.recommendedUntil, fallback: start)
-                    if let start = start.healthDate, let end = item.recommendedUntil?.healthDate, end < start {
-                        Text("Конец периода не может быть раньше начала.")
-                            .foregroundStyle(.secondary)
-                    }
-                }
-            } header: {
-                Text("Срок и статус")
-            } footer: {
-                if item.disposition == .exempt {
-                    Text("Медотвод — освобождение от процедуры по медицинским показаниям. Укажите причину.")
-                } else if isIndividualCreation {
-                    Text("Назначение попадёт в план. Оно не создаёт запись на приём.")
-                }
-            }
-            .environment(\.calendar, CivilDay.healthCalendar)
-            .environment(\.timeZone, CivilDay.healthCalendar.timeZone)
-
+            scheduleSection
+            statusSection
             Section("Дополнительно") {
-                Button {
-                    choosingFacility = true
-                } label: {
-                    LabeledContent("Клиника", value: item.facility?.facility.name ?? "Не выбрана")
+                HealthSelectionRow(
+                    label: "Клиника",
+                    value: item.facility?.facility.name ?? "",
+                    placeholder: "Не выбрана"
+                ) {
+                    HealthFacilityPicker(
+                        store: store,
+                        selection: $item.facility.healthPickerRecord(in: store, babyID: baby.id)
+                    )
                 }
-                .sheet(isPresented: $choosingFacility) {
-                    NavigationStack {
-                        HealthFacilityPicker(
-                            store: store,
-                            selection: $item.facility.healthPickerRecord(in: store, babyID: baby.id)
-                        )
-                    }
-                }
-                TextField("Заметка", text: $item.note.healthField, axis: .vertical)
-                TextField("Источник", text: $item.source.healthField)
-                TextField("Возраст", text: $item.age.healthField)
-                TextField("Условие", text: $item.condition.healthField)
-                TextField("Рекомендация", text: $item.guidance.healthField, axis: .vertical)
-                Toggle("Ориентировочный срок", isOn: Binding(
-                    get: { item.approximate == true },
-                    set: { item.approximate = $0 }
-                ))
+                HealthNotesField(text: $item.note)
             }
         }
         .disabled(operation != nil)
-        .navigationTitle(isIndividualCreation ? "Новое назначение" : "Изменить план")
+        .navigationTitle("Назначение")
+        .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
-                Button("Отмена") { dismiss() }.disabled(operation != nil)
+                Button {
+                    if isDirty {
+                        showsCancelConfirmation = true
+                    } else {
+                        dismiss()
+                    }
+                } label: {
+                    Image(systemName: "xmark")
+                }
+                .accessibilityLabel("Отмена")
+                .disabled(operation != nil)
+                .confirmationDialog(
+                    "Отменить изменения?", isPresented: $showsCancelConfirmation, titleVisibility: .visible
+                ) {
+                    Button("Отменить изменения", role: .destructive) { dismiss() }
+                    Button("Продолжить редактирование", role: .cancel) {}
+                }
             }
             ToolbarItem(placement: .confirmationAction) {
-                Button("Сохранить", action: save).disabled(operation != nil || !canSave)
+                Button(action: save) {
+                    Image(systemName: "checkmark")
+                }
+                .accessibilityLabel("Сохранить")
+                .disabled(operation != nil || !canSave)
             }
         }
-        .interactiveDismissDisabled(operation != nil)
+        .interactiveDismissDisabled(operation != nil || isDirty)
         .onAppear { draftPresented.wrappedValue = true }
         .onDisappear {
             operation?.cancel()
@@ -138,31 +124,136 @@ struct HealthPlanEditor: View {
         }
     }
 
-    @ViewBuilder
-    private func dayField(_ title: String, day: Binding<CivilDay?>, fallback: CivilDay) -> some View {
-        Toggle(title, isOn: Binding(get: { day.wrappedValue != nil }, set: { enabled in
-            day.wrappedValue = enabled ? fallback : nil
-        }))
-        if day.wrappedValue != nil {
-            DatePicker(title, selection: Binding(
-                get: { (day.wrappedValue ?? fallback).healthPickerDate },
-                set: { day.wrappedValue = CivilDay(date: $0, timeZone: CivilDay.healthCalendar.timeZone) }
-            ), displayedComponents: .date)
+    private var stageRow: some View {
+        HealthSelectionRow(label: "Этап вакцинации", value: item.dose ?? "", placeholder: "Выбрать") {
+            HealthValuePicker(
+                title: "Этап вакцинации",
+                knownTitle: "Этапы вакцинации",
+                known: knownStages,
+                recent: [],
+                selection: Binding(
+                    get: { item.dose },
+                    set: { item.dose = $0.flatMap(\.healthFieldValue) }
+                )
+            )
+        }
+    }
+
+    private var infectionRow: some View {
+        HealthSelectionRow(
+            label: "Инфекция",
+            value: item.infections.joined(separator: ", "),
+            placeholder: "Необязательно"
+        ) {
+            HealthValuePicker(
+                title: "Инфекция",
+                searchPrompt: "Поиск инфекции",
+                knownTitle: "Известные инфекции",
+                known: knownInfections,
+                recent: [],
+                selection: Binding(
+                    get: { item.infections.first },
+                    set: { item.infections = $0.flatMap(\.healthFieldValue).map { [$0] } ?? [] }
+                )
+            )
+        }
+    }
+
+    private var knownStages: [HealthValueItem] {
+        var items = (HealthVaccineCatalog.russian?.stages ?? []).map { HealthValueItem(value: $0) }
+        let used = store.records.compactMap { record -> String? in
+            switch record.body {
+            case let .plan(plan): plan.healthIsManualPlan ? plan.dose : nil
+            case let .fact(fact): fact.vaccinationStage ?? fact.dose
+            default: nil
+            }
+        }
+        items.append(contentsOf: used.compactMap(\.self).map { HealthValueItem(value: $0) })
+
+        return items
+    }
+
+    private var knownInfections: [HealthValueItem] {
+        var items = (HealthVaccineCatalog.russian?.infectionNames ?? []).map { HealthValueItem(value: $0) }
+        let used = store.records.compactMap { record -> [String] in
+            switch record.body {
+            case let .plan(plan): plan.healthIsManualPlan ? plan.infections : []
+            case let .fact(fact): fact.infections
+            default: []
+            }
+        }
+        items.append(contentsOf: used.flatMap(\.self).map { HealthValueItem(value: $0) })
+
+        return items
+    }
+
+    private var scheduleSection: some View {
+        Section("Срок") {
+            if item.recommended == nil {
+                Button("Указать срок", systemImage: "calendar.badge.plus") {
+                    item.recommended = CivilDay(date: Date())
+                }
+            } else {
+                DatePicker("Дата", selection: Binding(
+                    get: { (item.recommended ?? CivilDay(date: Date())).healthPickerDate },
+                    set: { item.recommended = CivilDay(date: $0, timeZone: CivilDay.healthCalendar.timeZone) }
+                ), displayedComponents: .date)
+                Toggle("Указать конец периода", isOn: Binding(
+                    get: { item.recommendedUntil != nil },
+                    set: { item.recommendedUntil = $0 ? item.recommended : nil }
+                ))
+                if item.recommendedUntil != nil {
+                    DatePicker("Конец периода", selection: Binding(
+                        get: {
+                            (item.recommendedUntil ?? item.recommended ?? CivilDay(date: Date()))
+                                .healthPickerDate
+                        },
+                        set: { item.recommendedUntil = CivilDay(date: $0, timeZone: CivilDay.healthCalendar.timeZone) }
+                    ), displayedComponents: .date)
+                }
+                if let start = item.recommended?.healthDate, let end = item.recommendedUntil?.healthDate, end < start {
+                    Text("Конец периода не может быть раньше начала.")
+                        .foregroundStyle(.secondary)
+                }
+                Button("Убрать срок", role: .destructive) {
+                    item.recommended = nil
+                    item.recommendedUntil = nil
+                }
+            }
+        }
+        .environment(\.calendar, CivilDay.healthCalendar)
+        .environment(\.timeZone, CivilDay.healthCalendar.timeZone)
+    }
+
+    private var statusSection: some View {
+        Section("Статус") {
+            Picker("Статус", selection: $item.disposition) {
+                ForEach(HealthDisposition.allCases, id: \.self) { disposition in
+                    Text(disposition.healthDispositionLabel).tag(disposition)
+                }
+            }
+            .pickerStyle(.menu)
+            if item.disposition != .normal {
+                HealthInputField(label: "Причина", text: $item.reason.healthField, prompt: "Необязательно")
+            }
+            if item.disposition == .deferred, item.recommended == nil {
+                Text("Укажите срок для перенесённого пункта.")
+                    .foregroundStyle(.secondary)
+            }
         }
     }
 
     private func save() {
-        guard canSave, let title = item.title.healthFieldValue else { return }
+        guard canSave, let title = item.title.healthFieldValue, operation == nil else { return }
         var value = item
         value.title = title
-        if value.kind == .vaccine {
-            value.infections = infections.healthInfections
-        }
+        value.dose = value.dose.flatMap(\.healthFieldValue)
+        value.infections = value.infections.compactMap(\.healthFieldValue)
         value.reason = value.disposition == .normal ? nil : value.reason?.healthFieldValue
-        value.condition = value.condition?.healthFieldValue
         if value.recommended == nil {
             value.recommendedUntil = nil
         }
+
         var updated = record ?? HealthRecord(babyID: baby.id, body: .plan(value))
         updated.body = .plan(value)
 
@@ -182,12 +273,5 @@ struct HealthPlanEditor: View {
                 self.error = error.localizedDescription
             }
         }
-    }
-}
-
-extension HealthPlanItem {
-    var healthIsManualPlan: Bool {
-        // The manual editor creates UUID keys; the bundled schedule uses its own stable keys.
-        UUID(uuidString: key) != nil
     }
 }
