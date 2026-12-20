@@ -49,6 +49,11 @@ private struct MilestonePostcardEditor: View {
     @State private var options: MilestonePostcardOptions
     @State private var tool: MilestonePostcardTool = .template
     @State private var fullscreen: FullscreenPresentation?
+    @State private var cropEditor: CropPresentation?
+    @State private var textEditor: TextPresentation?
+    @State private var pausedCustomGreeting: String?
+    @State private var showsPhotoLibrary = false
+    @State private var photoImport: SinglePhotoImport?
     @State private var pickerItem: PhotosPickerItem?
     @State private var photo: UIImage?
     @State private var usesDiaryPhoto = false
@@ -60,6 +65,8 @@ private struct MilestonePostcardEditor: View {
     @State private var loadedMonths: MonthRequest?
     @State private var selectedMonth = 1
     @State private var choosingMonth: MonthSlot?
+    @State private var monthPickerIsOpen = false
+    @State private var pendingMonthCrop: Int?
     @State private var export: ExportRequest?
     @State private var shareFile: MilestonePostcardFile?
     @State private var feedback: Feedback?
@@ -73,7 +80,7 @@ private struct MilestonePostcardEditor: View {
         let saved = settingsKey.flatMap { UserDefaults.standard.data(forKey: $0) }
             .flatMap { try? JSONDecoder().decode(MilestonePostcardOptions.self, from: $0) }
         var options = saved ?? MilestonePostcardOptions()
-        if payload.id.kind != .month12, options.template.usesMonths {
+        if options.template == .photo || (payload.id.kind != .month12 && options.template.usesMonths) {
             options.template = .fairytale
         }
         _options = State(initialValue: options)
@@ -118,7 +125,10 @@ private struct MilestonePostcardEditor: View {
                 await exportPostcard(request)
             }
         }
-        .sheet(item: $choosingMonth) { slot in
+        .sheet(item: $choosingMonth, onDismiss: {
+            monthPickerIsOpen = false
+            openPendingMonthCrop()
+        }) { slot in
             if let store {
                 let request = photoRequest
                 MilestonePostcardMonthPicker(
@@ -129,6 +139,7 @@ private struct MilestonePostcardEditor: View {
                     illustrated: options.illustratedMonths.contains(slot.id)
                 ) { override in
                     guard request == photoRequest else { return }
+                    pendingMonthCrop = slot.id
                     replaceMonth(slot.id, with: override)
                 }
                 .id(request.revision)
@@ -138,7 +149,43 @@ private struct MilestonePostcardEditor: View {
             export = nil
             shareFile = nil
             choosingMonth = nil
+            pendingMonthCrop = nil
             fullscreen = nil
+            if let cropEditor, !isCurrent(cropEditor) {
+                self.cropEditor = nil
+            }
+            textEditor = nil
+            showsPhotoLibrary = false
+            pickerItem = nil
+            photoImport = nil
+        }
+        .onChange(of: loadedMonths) {
+            openPendingMonthCrop()
+        }
+        .onChange(of: artwork()) {
+            if let cropEditor, !isCurrent(cropEditor) {
+                self.cropEditor = nil
+            }
+        }
+        .photosPicker(isPresented: $showsPhotoLibrary, selection: $pickerItem, matching: .images)
+        .sheet(item: $textEditor) { presentation in
+            textPresentation(presentation)
+        }
+        .fullScreenCover(item: $cropEditor) { presentation in
+            if isCurrent(presentation) {
+                MilestonePostcardCropEditor(artwork: presentation.artwork, month: presentation.month) { crop in
+                    guard isCurrent(presentation) else { return }
+                    if let month = presentation.month {
+                        options.monthCrops[month] = crop
+                    } else {
+                        options.crop = crop
+                    }
+                    persistOptions()
+                    cropEditor = nil
+                }
+            } else {
+                AppDesign.Palette.groupedBackground.ignoresSafeArea()
+            }
         }
         .fullScreenCover(item: $fullscreen) { presentation in
             if presentation.photos == photoRequest {
@@ -167,36 +214,47 @@ private struct MilestonePostcardEditor: View {
     private var editor: some View {
         GeometryReader { geometry in
             let size = geometry.size
+            let inset = AppDesign.Spacing.row
             let isWide = !dynamicTypeSize.isAccessibilitySize && (
                 size.width >= 652 || (size.width >= 560 && size.width > size.height * 1.5)
             )
+            let ratio = options.format.size.width / options.format.size.height
             if isWide {
-                HStack(spacing: AppDesign.Spacing.group) {
-                    preview
-                    controls(panelHeight: max(0, size.height - 88))
-                        .frame(width: min(420, size.width * 0.52))
-                        .frame(maxHeight: .infinity, alignment: .bottom)
+                let inspector = min(300, size.width * 0.44)
+                let gap = AppDesign.Spacing.section
+                let width = max(0, min(size.width - inspector - gap - 2 * inset, (size.height - 2 * inset) * ratio))
+                HStack(spacing: gap) {
+                    preview(width: width)
+                    ScrollView { controls }
+                        .scrollBounceBehavior(.basedOnSize)
+                        .defaultScrollAnchor(.center, for: .alignment)
+                        .frame(width: inspector)
                 }
+                .padding(.vertical, inset)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if dynamicTypeSize.isAccessibilitySize || size.height < 400 {
+                ScrollView {
+                    VStack(spacing: inset) {
+                        preview(width: max(0, min(size.width - 2 * inset, size.height * 0.55 * ratio)))
+                        controls
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(inset)
+                }
+                .defaultScrollAnchor(.center, for: .alignment)
             } else {
-                VStack(spacing: 0) {
-                    preview
-                    let panelFraction = dynamicTypeSize.isAccessibilitySize && tool == .template ? 0.30 : 0.55
-                    controls(panelHeight: size.height * panelFraction)
+                VStack(spacing: inset) {
+                    GeometryReader { canvas in
+                        preview(width: min(canvas.size.width, canvas.size.height * ratio))
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
+                    controls.frame(maxWidth: 350)
                 }
+                .padding(inset)
             }
         }
-        .background {
-            AppDesign.Palette.groupedBackground
-                .overlay {
-                    LinearGradient(
-                        colors: [AppDesign.Palette.accent.opacity(0.04), AppDesign.Palette.accent.opacity(0.09)],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
-                }
-                .ignoresSafeArea()
-        }
-        .navigationTitle("Открытка")
+        .background(AppDesign.Palette.groupedBackground.ignoresSafeArea())
+        .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
@@ -206,151 +264,142 @@ private struct MilestonePostcardEditor: View {
         }
     }
 
-    private var preview: some View {
+    private func preview(width: CGFloat) -> some View {
         let rendered = artwork()
-        return GeometryReader { geometry in
-            let size = options.format.size
-            let ratio = size.width / size.height
-            let width = min(geometry.size.width, geometry.size.height * ratio)
+        let format = rendered.options.format.size
+        let size = CGSize(width: max(0, width), height: max(0, width) * format.height / format.width)
+        return ZStack(alignment: .topLeading) {
             Button {
                 guard canOpenFullscreen else { return }
-                fullscreen = FullscreenPresentation(photos: photoRequest, artwork: artwork())
+                fullscreen = FullscreenPresentation(photos: photoRequest, artwork: rendered)
             } label: {
                 MilestonePostcardPreview(artwork: rendered, showsLoadingIndicator: true)
                     .id(previewPhotos)
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
-                    .frame(width: width, height: width / ratio)
+                    .frame(width: size.width, height: size.height)
                     .clipShape(.rect(cornerRadius: 5))
                     .shadow(color: .black.opacity(0.14), radius: 7, y: 4)
                     .contentShape(.rect)
             }
             .buttonStyle(.plain)
-            .disabled(!canOpenFullscreen)
+            .disabled(!canOpenFullscreen || pickerItem != nil || diaryPhotoPending)
             .accessibilityLabel(rendered.accessibilityText)
             .accessibilityHint("Открывает открытку на весь экран")
             .accessibilityIdentifier("milestone.postcard.preview")
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            MilestonePostcardPreviewActions(artwork: rendered, size: size, openPhoto: openPreviewPhoto,
+                                            openText: openText)
+                .disabled(!canOpenFullscreen || pickerItem != nil || diaryPhotoPending)
         }
-        .padding(AppDesign.Spacing.group)
+        .frame(width: size.width, height: size.height)
     }
 
     private var canOpenFullscreen: Bool {
-        export == nil && shareFile == nil
+        export == nil && shareFile == nil && cropEditor == nil
     }
 
-    private func controls(panelHeight: CGFloat) -> some View {
-        VStack(spacing: 0) {
-            if tool == .template, !dynamicTypeSize.isAccessibilitySize, panelHeight >= 110 {
-                templateTools
-                    .padding(.vertical, AppDesign.Spacing.related)
-            } else {
-                ScrollView { toolPanel }
-                    .scrollBounceBehavior(.basedOnSize)
-                    .scrollDismissesKeyboard(.interactively)
-                    .frame(height: panelHeight)
-                    .id(tool)
-            }
-            toolBar
-                .padding(.top, AppDesign.Spacing.row)
-                .padding(.horizontal, AppDesign.Spacing.group)
-                .padding(.bottom, AppDesign.Spacing.group)
-        }
-        .disabled(export != nil)
-    }
-
-    @ViewBuilder
-    private var toolBar: some View {
-        if dynamicTypeSize.isAccessibilitySize {
-            accessibleToolMenu
-        } else {
-            compactToolBar
-        }
-    }
-
-    private var accessibleToolMenu: some View {
-        Menu {
-            ForEach(MilestonePostcardTool.allCases) { item in
-                Button {
-                    tool = item
-                } label: {
-                    Label(item.label, systemImage: tool == item ? "checkmark" : item.icon)
-                }
-            }
-        } label: {
-            Label(tool.label, systemImage: "chevron.up.chevron.down")
-                .font(AppDesign.Typography.detail)
-                .frame(minHeight: AppDesign.Metrics.minimumTouch)
-                .padding(.horizontal, AppDesign.Spacing.row)
-        }
-        .accessibilityLabel("Настройки открытки")
-        .accessibilityValue(tool.label)
-    }
-
-    private var compactToolBar: some View {
-        HStack(spacing: AppDesign.Spacing.related) {
-            ForEach(MilestonePostcardTool.allCases) { item in
-                Button {
-                    tool = item
-                } label: {
-                    VStack(spacing: AppDesign.Spacing.related) {
-                        Image(systemName: item.icon)
-                            .font(.title3)
-                            .accessibilityHidden(true)
-                        Text(item.label)
-                            .font(AppDesign.Typography.detail)
-                            .multilineTextAlignment(.center)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    .padding(.vertical, AppDesign.Spacing.related)
-                    .frame(maxWidth: .infinity, minHeight: 48)
-                    .foregroundStyle(tool == item ? AppDesign.Palette.accent : AppDesign.Palette.primaryText)
-                    .background(tool == item ? AppDesign.Palette.accent.opacity(0.14) : .clear,
-                                in: CardAppearance.buttonShape)
-                    .contentShape(.rect)
-                }
-                .buttonStyle(.plain)
-                .accessibilityAddTraits(tool == item ? .isSelected : [])
-            }
-        }
-        .padding(6)
-        .background(.regularMaterial, in: .rect(cornerRadius: AppDesign.Radius.card))
-        .shadow(color: .black.opacity(0.08), radius: 8, y: 4)
-    }
-
-    private var toolPanel: some View {
-        VStack(alignment: .leading, spacing: AppDesign.Spacing.row) {
+    private var controls: some View {
+        VStack(spacing: AppDesign.Spacing.group) {
             switch tool {
             case .template:
                 templateTools
             case .photo:
-                switch options.template {
-                case .fairytale:
-                    Text("В «Сказке» используется иллюстрация. Для снимка выберите шаблон «Фотография».")
-                        .font(AppDesign.Typography.detail)
-                        .foregroundStyle(AppDesign.Palette.secondaryText)
-                    Button("Выбрать шаблон «Фотография»") {
-                        setting(\.template).wrappedValue = .photo
-                    }
-                    .frame(minHeight: AppDesign.Metrics.minimumTouch)
-                case .photo, .minimal:
-                    singlePhotoTools
-                case .circle, .album:
+                if options.template.usesMonths {
                     monthTools
+                } else {
+                    singlePhotoTools
                 }
             case .content:
-                contentTools
+                EmptyView()
             case .format:
                 Picker("Формат", selection: setting(\.format)) {
                     ForEach(MilestonePostcardFormat.allCases, id: \.self) { format in
                         Text(format.rawValue).tag(format)
                     }
                 }
-                .pickerStyle(.menu)
+                .pickerStyle(.segmented)
+            }
+            if pickerItem != nil || diaryPhotoPending {
+                ProgressView("Загрузка фото…")
+            }
+            toolBar
+        }
+        .disabled(!canOpenFullscreen || pickerItem != nil || diaryPhotoPending)
+    }
+
+    @ViewBuilder
+    private var toolBar: some View {
+        if dynamicTypeSize.isAccessibilitySize {
+            VStack(spacing: AppDesign.Spacing.related) {
+                ForEach(MilestonePostcardTool.allCases) { item in
+                    toolButton(item)
+                }
+            }
+        } else {
+            compactToolBar
+        }
+    }
+
+    private var compactToolBar: some View {
+        HStack(spacing: AppDesign.Spacing.related) {
+            ForEach(MilestonePostcardTool.allCases) { item in
+                toolButton(item)
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(AppDesign.Spacing.row)
+        .padding(AppDesign.Spacing.related)
+        .glassEffect(.regular, in: .capsule)
+    }
+
+    private func toolButton(_ item: MilestonePostcardTool) -> some View {
+        Group {
+            if item == .photo, !options.template.usesMonths,
+               !options.template.supportsSinglePhoto || visiblePhoto == nil
+            {
+                photoSourceMenu(template: options.template == .minimal ? .minimal : .photo) {
+                    toolLabel(item)
+                }
+            } else {
+                Button {
+                    if item == .content {
+                        openText(nil)
+                    } else {
+                        tool = item
+                    }
+                } label: {
+                    toolLabel(item)
+                }
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(item.label)
+        .accessibilityIdentifier("milestone.postcard.tool.\(item.rawValue)")
+        .accessibilityAddTraits(tool == item ? .isSelected : [])
+    }
+
+    private func toolLabel(_ item: MilestonePostcardTool) -> some View {
+        Group {
+            if dynamicTypeSize.isAccessibilitySize {
+                Label(item.label, systemImage: item.icon)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, AppDesign.Spacing.row)
+            } else {
+                VStack(spacing: AppDesign.Spacing.related) {
+                    Image(systemName: item.icon)
+                        .font(.title3)
+                    Text(item.label)
+                        .font(AppDesign.Typography.note)
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.vertical, AppDesign.Spacing.related)
+                .frame(maxWidth: .infinity)
+            }
+        }
+        .frame(minHeight: AppDesign.Metrics.minimumTouch)
+        .foregroundStyle(tool == item ? AppDesign.Palette.accent : AppDesign.Palette.primaryText)
+        .background(tool == item ? AppDesign.Palette.accent.opacity(0.14) : .clear, in: .capsule)
+        .contentShape(.rect)
     }
 
     private var templateTools: some View {
@@ -359,19 +408,16 @@ private struct MilestonePostcardEditor: View {
                 VStack(spacing: AppDesign.Spacing.group) {
                     templateTiles()
                 }
-            } else if templates.count > 3 {
+            } else {
                 ScrollView(.horizontal) {
-                    HStack(alignment: .top, spacing: AppDesign.Spacing.group) {
-                        templateTiles(width: 96)
+                    HStack(alignment: .top, spacing: AppDesign.Spacing.related) {
+                        templateTiles(width: 87)
                     }
-                    .padding(.horizontal, AppDesign.Spacing.actionInset)
+                    .padding(.vertical, AppDesign.Spacing.related)
                 }
                 .scrollBounceBehavior(.basedOnSize)
-            } else {
-                HStack(alignment: .top, spacing: AppDesign.Spacing.group) {
-                    templateTiles()
-                }
-                .padding(.horizontal, AppDesign.Spacing.actionInset)
+                .scrollIndicators(.hidden)
+                .defaultScrollAnchor(.center, for: .alignment)
             }
         }
         .id(previewPhotos)
@@ -379,13 +425,23 @@ private struct MilestonePostcardEditor: View {
 
     private func templateTiles(width: CGFloat? = nil) -> some View {
         ForEach(templates, id: \.self) { template in
-            MilestonePostcardTemplateTile(
-                template: template,
-                artwork: artwork(template: template),
-                selected: options.template == template
-            ) {
-                setting(\.template).wrappedValue = template
+            let tile = MilestonePostcardTemplateTile(template: template, artwork: artwork(template: template),
+                                                     selected: options.template == template)
+            Group {
+                if template == .photo, visiblePhoto == nil {
+                    photoSourceMenu(template: .photo) { tile }
+                } else {
+                    Button {
+                        setting(\.template).wrappedValue = template
+                    } label: {
+                        tile
+                    }
+                }
             }
+            .buttonStyle(.plain)
+            .accessibilityLabel(template.label)
+            .accessibilityIdentifier("milestone.postcard.template.\(template.rawValue)")
+            .accessibilityAddTraits(options.template == template ? .isSelected : [])
             .frame(width: width)
         }
     }
@@ -394,48 +450,66 @@ private struct MilestonePostcardEditor: View {
         MilestonePostcardTemplate.allCases.filter { payload.id.kind == .month12 || !$0.usesMonths }
     }
 
-    private var singlePhotoTools: some View {
-        let pickerTitle = visiblePhoto == nil ? "Выбрать фото" : "Заменить фото"
-        return VStack(alignment: .leading, spacing: AppDesign.Spacing.row) {
-            PhotosPicker(selection: $pickerItem, matching: .images) {
-                Label(pickerTitle, systemImage: "photo")
-                    .frame(minHeight: AppDesign.Metrics.minimumTouch)
+    private func photoSourceMenu(template: MilestonePostcardTemplate,
+                                 @ViewBuilder label: () -> some View) -> some View
+    {
+        Menu {
+            Button("Выбрать из «Фото»", systemImage: "photo") {
+                photoImport = SinglePhotoImport(template: template, photos: photoRequest, source: .library)
+                showsPhotoLibrary = true
             }
-            Text("Фото из медиатеки используется только до закрытия редактора. Настройки оформления сохраняются.")
-                .font(AppDesign.Typography.detail)
-                .foregroundStyle(AppDesign.Palette.secondaryText)
+            .accessibilityIdentifier("milestone.postcard.photo.library")
             if store != nil, payload.window.monthPeriods.isEmpty {
                 Button("Использовать фото из дневника", systemImage: "photo.on.rectangle") {
-                    photo = nil
+                    photoImport = SinglePhotoImport(template: template, photos: photoRequest, source: .diary)
+                    pickerItem = nil
                     loadedDiaryPhoto = nil
                     usesDiaryPhoto = true
-                    setting(\.crop).wrappedValue = MilestonePostcardCrop()
                 }
-                .frame(minHeight: AppDesign.Metrics.minimumTouch)
-                .disabled(pickerItem != nil || usesDiaryPhoto)
+                .disabled(usesDiaryPhoto)
             }
-            if pickerItem != nil || diaryPhotoPending {
-                ProgressView("Загрузка фото…")
+        } label: {
+            label()
+        }
+        .disabled(pickerItem != nil || diaryPhotoPending)
+    }
+
+    private var singlePhotoTools: some View {
+        VStack(spacing: AppDesign.Spacing.related) {
+            if visiblePhoto != nil {
+                cropButton(month: nil)
+            }
+            photoSourceMenu(template: options.template) {
+                Label(visiblePhoto == nil ? "Выбрать фото" : "Заменить фото", systemImage: "photo.on.rectangle")
+                    .frame(minHeight: AppDesign.Metrics.minimumTouch)
             }
             if visiblePhoto != nil {
-                MilestonePostcardCropControls(crop: setting(\.crop))
-            }
-            if visiblePhoto != nil || usesDiaryPhoto {
-                Button("Вернуть иллюстрацию") {
-                    pickerItem = nil
-                    usesDiaryPhoto = false
-                    loadedDiaryPhoto = nil
-                    photo = nil
-                    setting(\.crop).wrappedValue = MilestonePostcardCrop()
-                }
-                .frame(minHeight: AppDesign.Metrics.minimumTouch)
+                Button("Вернуть иллюстрацию", systemImage: "sparkles", action: removePhoto)
+                    .frame(minHeight: AppDesign.Metrics.minimumTouch)
             }
         }
     }
 
+    private func openPreviewPhoto(_ month: Int?) {
+        if let month {
+            selectedMonth = month
+            tool = .photo
+            if visibleMonthPhotos[month] == nil {
+                chooseMonth(month)
+                return
+            }
+        }
+        openCrop(month: month)
+    }
+
+    private func cropButton(month: Int?) -> some View {
+        Button("Кадрировать", systemImage: "crop") { openCrop(month: month) }
+            .frame(minHeight: AppDesign.Metrics.minimumTouch)
+            .accessibilityIdentifier("milestone.postcard.photo.crop")
+    }
+
     private var monthTools: some View {
-        VStack(alignment: .leading, spacing: AppDesign.Spacing.row) {
-            Text("12 месяцев").font(AppDesign.Typography.itemTitle)
+        VStack(spacing: AppDesign.Spacing.related) {
             ScrollView(.horizontal) {
                 HStack(alignment: .top, spacing: AppDesign.Spacing.group) {
                     ForEach(1 ... 12, id: \.self) { month in
@@ -459,61 +533,122 @@ private struct MilestonePostcardEditor: View {
                     Button(visibleMonthPhotos[selectedMonth] == nil ? "Выбрать фото" : "Заменить фото",
                            systemImage: "photo.on.rectangle")
                     {
-                        choosingMonth = MonthSlot(id: selectedMonth)
+                        chooseMonth(selectedMonth)
                     }
                     .frame(minHeight: AppDesign.Metrics.minimumTouch)
-                    let illustrated = options.illustratedMonths.contains(selectedMonth)
-                    if options.monthOverrides[selectedMonth] != nil || illustrated {
-                        Button("Вернуть автовыбор", systemImage: "arrow.uturn.backward") {
-                            replaceMonth(selectedMonth, with: nil)
+                    Menu("Настройки месяца", systemImage: "ellipsis.circle") {
+                        let illustrated = options.illustratedMonths.contains(selectedMonth)
+                        if options.monthOverrides[selectedMonth] != nil || illustrated {
+                            Button("Вернуть автовыбор", systemImage: "arrow.uturn.backward") {
+                                replaceMonth(selectedMonth, with: nil)
+                            }
                         }
-                        .frame(minHeight: AppDesign.Metrics.minimumTouch)
-                    }
-                    if !illustrated {
-                        Button("Использовать иллюстрацию", systemImage: "sparkles") {
-                            illustrateMonth(selectedMonth)
+                        if !illustrated {
+                            Button("Использовать иллюстрацию", systemImage: "sparkles") {
+                                illustrateMonth(selectedMonth)
+                            }
                         }
-                        .frame(minHeight: AppDesign.Metrics.minimumTouch)
                     }
+                    .frame(minHeight: AppDesign.Metrics.minimumTouch)
                 }
                 if visibleMonthPhotos[selectedMonth] != nil {
-                    MilestonePostcardCropControls(crop: monthCrop(selectedMonth))
-                } else if options.illustratedMonths.contains(selectedMonth) {
-                    Text("На открытке будет иллюстрация.")
-                        .font(AppDesign.Typography.detail)
-                        .foregroundStyle(AppDesign.Palette.secondaryText)
-                } else {
-                    Text("Пока нет снимка. На открытке будет иллюстрация.")
-                        .font(AppDesign.Typography.detail)
-                        .foregroundStyle(AppDesign.Palette.secondaryText)
+                    cropButton(month: selectedMonth)
                 }
             }
         }
     }
 
-    private var contentTools: some View {
+    private func openText(_ field: MilestonePostcardField?) {
+        guard canOpenFullscreen else { return }
+        textEditor = TextPresentation(photos: photoRequest, field: field)
+    }
+
+    private func textPresentation(_ presentation: TextPresentation) -> some View {
         let rendered = artwork()
-        return VStack(alignment: .leading, spacing: AppDesign.Spacing.row) {
-            Text("Показывать на открытке").font(AppDesign.Typography.itemTitle)
-            ForEach(editableFields, id: \.self) { field in
-                if field == .caption || field == .logo || rendered.value(for: field) != nil {
-                    Toggle(field == .age ? "Поздравление с возрастом" : field.label, isOn: visibility(of: field))
-                        .frame(minHeight: AppDesign.Metrics.minimumTouch)
+        let format = rendered.options.format.size
+        let ratio = format.width / format.height
+        let inset = AppDesign.Spacing.row
+        return NavigationStack {
+            GeometryReader { geometry in
+                let size = geometry.size
+                let isWide = size.width >= 520 && !dynamicTypeSize.isAccessibilitySize
+                let layout = isWide ? AnyLayout(HStackLayout(spacing: inset)) : AnyLayout(VStackLayout(spacing: inset))
+                let canvasWidth = isWide ? size.width * 0.42 : size.width - 2 * inset
+                let canvasHeight = isWide ? size.height - 2 * inset : size.height * 0.44
+                let width = max(0, min(canvasWidth, canvasHeight * ratio))
+                layout {
+                    MilestonePostcardPreview(artwork: rendered, showsLoadingIndicator: true)
+                        .id(previewPhotos)
+                        .frame(width: width, height: width / ratio)
+                        .clipShape(.rect(cornerRadius: 5))
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel(rendered.accessibilityText)
+                        .accessibilityAddTraits(.isImage)
+                    ScrollView {
+                        MilestonePostcardTextPanel(artwork: rendered, options: Binding {
+                            options
+                        } set: {
+                            guard presentation.photos == photoRequest else { return }
+                            options = $0
+                            persistOptions()
+                        }, focus: presentation.field, pausedCustomGreeting: $pausedCustomGreeting)
+                            .padding(inset)
+                    }
+                    .scrollDismissesKeyboard(.interactively)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
+                .padding(inset)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            if !options.hidden.contains(.caption) {
-                TextField("Текст подписи", text: setting(\.caption), axis: .vertical)
-                    .textFieldStyle(.roundedBorder)
-                    .frame(minHeight: AppDesign.Metrics.minimumTouch)
+            .background(AppDesign.Palette.groupedBackground)
+            .navigationTitle("Текст")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Готово") { textEditor = nil }
+                }
             }
         }
     }
 
-    private var editableFields: [MilestonePostcardField] {
-        if options.template == .fairytale {
-            return MilestonePostcardField.allCases
+    private func chooseMonth(_ month: Int) {
+        guard store != nil, payload.window.monthPeriods.indices.contains(month - 1),
+              loadedMonths == monthRequest else { return }
+        monthPickerIsOpen = true
+        choosingMonth = MonthSlot(id: month)
+    }
+
+    private func openPendingMonthCrop() {
+        guard !monthPickerIsOpen, let month = pendingMonthCrop, loadedMonths == monthRequest else { return }
+        pendingMonthCrop = nil
+        openCrop(month: month)
+    }
+
+    private func openCrop(month: Int?) {
+        let rendered = artwork()
+        let image = if let month {
+            rendered.monthPhotos[month]
+        } else {
+            rendered.photo
         }
-        return [.name, .age, .date, .caption, .logo]
+        guard canOpenFullscreen, rendered.photoFrame(in: rendered.options.format.size, month: month) != nil,
+              image != nil else { return }
+        cropEditor = CropPresentation(photos: photoRequest, artwork: rendered, month: month,
+                                      isDiaryBacked: month != nil || usesDiaryPhoto)
+    }
+
+    private func isCurrent(_ presentation: CropPresentation) -> Bool {
+        let current = photoRequest
+        // Diary eligibility depends on the gallery revision; a session-only library photo does not.
+        guard presentation.photos.scope == current.scope, presentation.photos.window == current.window,
+              !presentation.isDiaryBacked || presentation.photos.revision == current.revision,
+              presentation.artwork.options.template == options.template,
+              presentation.artwork.options.format == options.format else { return false }
+        if let month = presentation.month {
+            return visibleMonthPhotos[month] != nil && visibleMonthPhotos[month] === presentation.artwork
+                .monthPhotos[month]
+        }
+        return visiblePhoto != nil && visiblePhoto === presentation.artwork.photo
     }
 
     private var shareMenu: some View {
@@ -543,7 +678,7 @@ private struct MilestonePostcardEditor: View {
             .frame(width: AppDesign.Metrics.minimumTouch, height: AppDesign.Metrics.minimumTouch)
             .background(AppDesign.Palette.accent, in: Circle())
         }
-        .disabled(export != nil)
+        .disabled(!canOpenFullscreen || textEditor != nil || pendingMonthCrop != nil || showsPhotoLibrary)
         .accessibilityLabel(export == nil ? "Поделиться открыткой" : "Подготовка открытки…")
         .accessibilityIdentifier("milestone.postcard.share")
         .alert("Сбросить настройки открытки?", isPresented: $confirmReset) {
@@ -557,28 +692,6 @@ private struct MilestonePostcardEditor: View {
             options[keyPath: keyPath]
         } set: { value in
             options[keyPath: keyPath] = value
-            persistOptions()
-        }
-    }
-
-    private func visibility(of field: MilestonePostcardField) -> Binding<Bool> {
-        let hidden = setting(\.hidden)
-        return Binding {
-            !hidden.wrappedValue.contains(field)
-        } set: { visible in
-            if visible {
-                hidden.wrappedValue.remove(field)
-            } else {
-                hidden.wrappedValue.insert(field)
-            }
-        }
-    }
-
-    private func monthCrop(_ month: Int) -> Binding<MilestonePostcardCrop> {
-        Binding {
-            options.monthCrops[month] ?? MilestonePostcardCrop()
-        } set: { crop in
-            options.monthCrops[month] = crop
             persistOptions()
         }
     }
@@ -605,15 +718,32 @@ private struct MilestonePostcardEditor: View {
     }
 
     private func reset() {
+        pausedCustomGreeting = nil
         pickerItem = nil
+        photoImport = nil
         usesDiaryPhoto = false
         loadedDiaryPhoto = nil
         photo = nil
         selectedMonth = 1
+        tool = .template
         options = MilestonePostcardOptions()
         if let settingsKey {
             UserDefaults.standard.removeObject(forKey: settingsKey)
         }
+    }
+
+    private func removePhoto() {
+        pickerItem = nil
+        photoImport = nil
+        usesDiaryPhoto = false
+        loadedDiaryPhoto = nil
+        photo = nil
+        options.crop = MilestonePostcardCrop()
+        if options.template == .photo {
+            options.template = .fairytale
+        }
+        tool = .template
+        persistOptions()
     }
 
     private func artwork(template: MilestonePostcardTemplate? = nil) -> MilestonePostcardArtwork {
@@ -648,7 +778,7 @@ private struct MilestonePostcardEditor: View {
 
     private var previewPhotos: PreviewPhotos {
         PreviewPhotos(revision: photoRequest.revision, single: visiblePhoto.map(ObjectIdentifier.init),
-                      months: Set(visibleMonthPhotos.keys))
+                      months: visibleMonthPhotos.mapValues(ObjectIdentifier.init))
     }
 
     private var visibleMonthPhotos: [Int: UIImage] {
@@ -709,25 +839,42 @@ private struct MilestonePostcardEditor: View {
                 nil as CGImage?
             }
             guard !Task.isCancelled, usesDiaryPhoto, request == photoRequest else { return }
-            photo = image.map { UIImage(cgImage: $0) }
-            loadedDiaryPhoto = request
-            if image == nil {
-                feedback = .notice("В дневнике нет доступного снимка за этот период.")
+            if let image {
+                loadedDiaryPhoto = request
+                photo = UIImage(cgImage: image)
+                if let photoImport, photoImport.source == .diary {
+                    finishPhotoImport(photoImport)
+                }
+            } else {
+                failDiaryPhoto(.notice("В дневнике нет доступного снимка за этот период."))
             }
         } catch is CancellationError {
             return
         } catch {
             guard !Task.isCancelled, usesDiaryPhoto, request == photoRequest else { return }
-            photo = nil
-            loadedDiaryPhoto = request
-            feedback = .error("Не удалось загрузить снимок из дневника.")
+            failDiaryPhoto(.error("Не удалось загрузить снимок из дневника."))
         }
     }
 
+    private func failDiaryPhoto(_ message: Feedback) {
+        if loadedDiaryPhoto != nil {
+            photo = nil
+        }
+        loadedDiaryPhoto = nil
+        usesDiaryPhoto = false
+        photoImport = nil
+        if options.template == .photo, photo == nil {
+            removePhoto()
+        }
+        feedback = message
+    }
+
     private func loadPhoto(_ item: PhotosPickerItem) async {
+        guard let request = photoImport, request.source == .library, request.photos == photoRequest else { return }
         defer {
             if !Task.isCancelled, pickerItem == item {
                 pickerItem = nil
+                photoImport = nil
             }
         }
         do {
@@ -739,15 +886,25 @@ private struct MilestonePostcardEditor: View {
                 }
                 return
             }
-            guard !Task.isCancelled, pickerItem == item else { return }
+            guard !Task.isCancelled, pickerItem == item, request.photos == photoRequest else { return }
             usesDiaryPhoto = false
             loadedDiaryPhoto = nil
             photo = UIImage(cgImage: thumbnail)
-            setting(\.crop).wrappedValue = MilestonePostcardCrop()
+            finishPhotoImport(request)
         } catch {
             guard !Task.isCancelled, pickerItem == item else { return }
             feedback = .error("Фото недоступно. Выберите снимок, сохранённый на устройстве.")
         }
+    }
+
+    private func finishPhotoImport(_ request: SinglePhotoImport) {
+        guard request.photos == photoRequest else { return }
+        options.template = request.template
+        options.crop = MilestonePostcardCrop()
+        photoImport = nil
+        tool = .photo
+        persistOptions()
+        openCrop(month: nil)
     }
 
     @concurrent
@@ -762,7 +919,8 @@ private struct MilestonePostcardEditor: View {
     }
 
     private var canExport: Bool {
-        illustrationLoaded && pickerItem == nil && !diaryPhotoPending
+        illustrationLoaded && pickerItem == nil && !diaryPhotoPending && cropEditor == nil
+            && pendingMonthCrop == nil && !showsPhotoLibrary
             && (!options.template.usesMonths || loadedMonths == monthRequest)
     }
 
@@ -833,6 +991,28 @@ private struct MilestonePostcardEditor: View {
         let id = UUID()
     }
 
+    private struct CropPresentation: Identifiable {
+        let photos: PhotoRequest
+        let artwork: MilestonePostcardArtwork
+        let month: Int?
+        let isDiaryBacked: Bool
+        let id = UUID()
+    }
+
+    private struct TextPresentation: Identifiable {
+        let photos: PhotoRequest
+        let field: MilestonePostcardField?
+        let id = UUID()
+    }
+
+    private enum SinglePhotoSource { case library, diary }
+
+    private struct SinglePhotoImport {
+        let template: MilestonePostcardTemplate
+        let photos: PhotoRequest
+        let source: SinglePhotoSource
+    }
+
     private struct MonthRequest: Equatable {
         let photos: PhotoRequest
         let overrides: [Int: UUID]
@@ -843,7 +1023,7 @@ private struct MilestonePostcardEditor: View {
     private struct PreviewPhotos: Hashable {
         let revision: Int?
         let single: ObjectIdentifier?
-        let months: Set<Int>
+        let months: [Int: ObjectIdentifier]
     }
 
     private struct MonthSlot: Identifiable {

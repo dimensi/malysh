@@ -20,16 +20,14 @@ final class MilestoneUITests: XCTestCase {
         let celebrationPostcard = app.buttons["milestone.celebration.postcard"]
         reveal(celebrationPostcard, in: app)
         celebrationPostcard.tap()
-        let postcardEditor = app.navigationBars["Открытка"]
         let preview = app.descendants(matching: .any)["milestone.postcard.preview"]
-        let share = postcardEditor.buttons["milestone.postcard.share"]
-        XCTAssertTrue(postcardEditor.waitUntilExists())
+        let share = app.buttons["milestone.postcard.share"]
         XCTAssertTrue(preview.waitUntilExists())
         XCTAssertTrue(share.waitUntilHittable())
-        let closePostcard = postcardEditor.buttons["milestone.postcard.close"]
+        let closePostcard = app.buttons["milestone.postcard.close"]
         XCTAssertTrue(closePostcard.waitUntilHittable())
         closePostcard.tap()
-        XCTAssertTrue(postcardEditor.waitUntilGone())
+        XCTAssertTrue(preview.waitUntilGone())
         XCTAssertTrue(closeCelebration.waitUntilGone())
         XCTAssertTrue(todayTab.waitUntilHittable())
         XCTAssertTrue(todayTab.isSelected)
@@ -64,9 +62,14 @@ final class MilestoneUITests: XCTestCase {
         XCTAssertEqual(detailTitle.label, "Первая неделя")
         reveal(postcard, in: app)
         postcard.tap()
-        XCTAssertTrue(postcardEditor.waitUntilExists())
         XCTAssertTrue(preview.waitUntilExists())
         XCTAssertTrue(share.waitUntilHittable())
+
+        // MI-U: selecting the photo template must offer sources without a second tap on the Photo tool.
+        let photoTemplate = app.buttons["milestone.postcard.template.photo"]
+        XCTAssertTrue(photoTemplate.waitUntilHittable())
+        photoTemplate.tap()
+        XCTAssertTrue(app.buttons["milestone.postcard.photo.library"].waitUntilHittable())
     }
 
     // MI-U: the same confirmed-child fixture remains navigable without exposing milestone entry points.

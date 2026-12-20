@@ -44,38 +44,32 @@ struct MilestonePostcardTemplateTile: View {
     let template: MilestonePostcardTemplate
     let artwork: MilestonePostcardArtwork
     let selected: Bool
-    let select: () -> Void
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
-        Button(action: select) {
-            Group {
-                if dynamicTypeSize.isAccessibilitySize {
-                    HStack(spacing: AppDesign.Spacing.row) {
-                        thumbnail.frame(width: 56)
-                        title.multilineTextAlignment(.leading)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                } else {
-                    VStack(spacing: AppDesign.Spacing.related) {
-                        thumbnail
-                        title.multilineTextAlignment(.center)
-                    }
+        Group {
+            if dynamicTypeSize.isAccessibilitySize {
+                HStack(spacing: AppDesign.Spacing.row) {
+                    thumbnail.frame(width: 56)
+                    title.multilineTextAlignment(.leading)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                VStack(spacing: AppDesign.Spacing.related) {
+                    thumbnail
+                    title.multilineTextAlignment(.center)
                 }
             }
-            .frame(maxWidth: .infinity, minHeight: AppDesign.Metrics.minimumTouch, alignment: .top)
-            .contentShape(.rect)
-            .foregroundStyle(AppDesign.Palette.primaryText)
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel(template.label)
-        .accessibilityAddTraits(selected ? .isSelected : [])
+        .frame(maxWidth: .infinity, minHeight: AppDesign.Metrics.minimumTouch, alignment: .top)
+        .contentShape(.rect)
+        .foregroundStyle(AppDesign.Palette.primaryText)
     }
 
     private var title: some View {
         Text(label)
-            .font(AppDesign.Typography.detail.weight(selected ? .semibold : .regular))
+            .font(AppDesign.Typography.note.weight(selected ? .semibold : .regular))
             .foregroundStyle(selected ? AppDesign.Palette.accent : AppDesign.Palette.primaryText)
             .fixedSize(horizontal: false, vertical: true)
     }
@@ -102,7 +96,7 @@ struct MilestonePostcardTemplateTile: View {
                 artworkFragment
             }
         }
-        .frame(height: dynamicTypeSize.isAccessibilitySize ? 54 : 78)
+        .frame(height: 54)
         .clipShape(shape)
         .overlay {
             shape.strokeBorder(selected ? AppDesign.Palette.accent : Color.secondary.opacity(0.25),
@@ -246,7 +240,7 @@ struct MilestonePostcardFullscreen: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(AppDesign.Palette.groupedBackground)
-            .navigationTitle("Открытка")
+            .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -296,28 +290,98 @@ struct MilestonePostcardMonthTile: View {
     }
 }
 
-struct MilestonePostcardCropControls: View {
-    @Binding var crop: MilestonePostcardCrop
+/// The authored artwork is not mirrored in RTL. The independent targets use the
+/// same canvas coordinates and draw order as the renderer.
+struct MilestonePostcardPreviewActions: View {
+    let artwork: MilestonePostcardArtwork
+    let size: CGSize
+    let openPhoto: (Int?) -> Void
+    let openText: (MilestonePostcardField) -> Void
+
+    private var bounds: CGRect {
+        CGRect(origin: .zero, size: size)
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: AppDesign.Spacing.group) {
-            Text("Кадрирование").font(AppDesign.Typography.itemTitle)
-            cropSlider("Масштаб", value: $crop.zoom, range: 1 ... 3)
-            cropSlider("Сдвиг по горизонтали", value: $crop.x, range: -1 ... 1)
-            cropSlider("Сдвиг по вертикали", value: $crop.y, range: -1 ... 1)
-            Button("Сбросить кадрирование") { crop = MilestonePostcardCrop() }
-                .frame(minHeight: AppDesign.Metrics.minimumTouch)
+        if let layers = artwork.layout?.layers {
+            ZStack {
+                ForEach(layers.indices, id: \.self) { index in
+                    let layer = layers[index]
+                    if let frame = layer.frame(in: bounds), isVisible(layer) {
+                        layerTarget(layer, frame: frame)
+                    }
+                }
+            }
+            .frame(width: size.width, height: size.height)
         }
     }
 
-    private func cropSlider(_ label: String, value: Binding<CGFloat>, range: ClosedRange<CGFloat>) -> some View {
-        VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
-            Text(label)
-                .font(AppDesign.Typography.detail)
-                .accessibilityHidden(true)
-            Slider(value: value, in: range, step: 0.05) { Text(label) }
-                .frame(minHeight: AppDesign.Metrics.minimumTouch)
+    private func isVisible(_ layer: PostcardLayer) -> Bool {
+        switch layer.when {
+        case "photo": artwork.photo != nil
+        case "noPhoto": artwork.photo == nil
+        case "stats": !artwork.statistics.isEmpty
+        case "noStats": artwork.statistics.isEmpty
+        default: true
         }
+    }
+
+    @ViewBuilder
+    private func layerTarget(_ layer: PostcardLayer, frame: CGRect) -> some View {
+        if let month = layer.month, layer.role == "photo" || layer.role == "age" {
+            let action = artwork.monthPhotos[month] == nil ? "Выбрать фото" : "Кадрировать"
+            target("\(action), месяц \(month)", frame: frame, rotation: layer.rotation) { openPhoto(month) }
+                .accessibilityHidden(layer.role == "age")
+        } else if layer.role == "photo", artwork.photo != nil {
+            target("Кадрировать фото", frame: frame, rotation: layer.rotation) { openPhoto(nil) }
+        } else if layer.role == "stats" {
+            statisticTargets(frame: frame)
+        } else if let field = field(for: layer), artwork.text(for: layer) != nil {
+            target("Настроить: \(field.label)", frame: frame, rotation: layer.rotation) { openText(field) }
+        }
+    }
+
+    private func field(for layer: PostcardLayer) -> MilestonePostcardField? {
+        switch layer.role {
+        case "name": .name
+        case "greeting", "title":
+            artwork.options.hidden.contains(.caption) || artwork.options.caption.isEmpty ? .age : .caption
+        case "date", "dates": .date
+        case "brand": .logo
+        default: nil
+        }
+    }
+
+    private func statisticTargets(frame: CGRect) -> some View {
+        let fields: [MilestonePostcardField] = [.weightGain, .heightGain, .weight, .height, .feedings, .diapers, .sleep]
+        let visible = fields.filter {
+            !artwork.options.hidden.contains($0) && artwork.value(for: $0)?.isEmpty == false
+        }
+        let rows = visible.count > 4 ? 2 : 1
+        let columns = max(1, (visible.count + rows - 1) / rows)
+        return ForEach(visible.indices, id: \.self) { index in
+            let row = index / columns
+            let width = frame.width / CGFloat(min(columns, visible.count - row * columns))
+            let height = frame.height / CGFloat(rows)
+            let cell = CGRect(x: frame.minX + CGFloat(index % columns) * width,
+                              y: frame.minY + CGFloat(row) * height, width: width, height: height)
+            let field = visible[index]
+            target("Настроить: \(field.label)", frame: cell) { openText(field) }
+        }
+    }
+
+    private func target(_ label: String, frame: CGRect, rotation: CGFloat? = nil,
+                        action: @escaping () -> Void) -> some View
+    {
+        Button(action: action) {
+            Color.clear
+                .frame(width: frame.width, height: frame.height)
+                .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+        .rotationEffect(.degrees(Double(rotation ?? 0)))
+        .position(x: frame.midX, y: frame.midY)
     }
 }
 
