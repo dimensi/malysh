@@ -114,7 +114,7 @@ struct HealthFactEditor: View {
         _dateIsManual = State(initialValue: dateIsManual)
         _facilityIsManual = State(initialValue: facilityIsManual)
         _doctorIsManual = State(initialValue: doctorIsManual)
-        _followsPlanInfections = State(initialValue: record == nil && fact.kind == .vaccine && !fact.items.isEmpty)
+        _followsPlanInfections = State(initialValue: Self.followsPlanInfections(fact: fact))
         _showsManufacturerField = State(initialValue: fact.manufacturer?.healthFieldValue != nil)
         _showsReactionField = State(initialValue: fact.reaction?.healthFieldValue != nil)
     }
@@ -737,6 +737,15 @@ struct HealthFactEditor: View {
             )
             administeredDoseRow
         }
+        if let mismatched = mismatchedVaccineInfections {
+            Label(
+                "Препарат не защищает от: \(mismatched.joined(separator: ", ")). Проверьте выбор препарата.",
+                systemImage: "exclamationmark.triangle"
+            )
+            .font(AppDesign.Typography.detail)
+            .foregroundStyle(.secondary)
+            .accessibilityIdentifier("health.fact.vaccineMismatch")
+        }
 
         if record != nil, structuredDose == nil, let legacy = fact.dose?.healthFieldValue {
             Text("Сохранённое значение из старой записи: \(legacy)")
@@ -851,6 +860,17 @@ struct HealthFactEditor: View {
         return plan.isEmpty ? fact.infections : plan
     }
 
+    /// Infections of the current selection that the known drug composition does not cover;
+    /// nil when the drug is unknown, the selection is empty or everything matches.
+    private var mismatchedVaccineInfections: [String]? {
+        guard fact.kind == .vaccine else { return nil }
+        let uncovered = HealthVaccineReference.uncoveredInfections(
+            vaccineContextInfections, ofDrug: fact.vaccine
+        )
+
+        return uncovered.isEmpty ? nil : uncovered
+    }
+
     private var vaccinePicker: some View {
         let context = HealthVaccineReference.drugs(matchingInfections: vaccineContextInfections)
             .map(\.valueItem)
@@ -905,8 +925,14 @@ struct HealthFactEditor: View {
         let selection = $fact.facility.healthPickerRecord(in: store, babyID: baby.id)
 
         return Binding(get: { selection.wrappedValue }, set: { record in
+            let previous = fact.facility
             facilityIsManual = true
             selection.wrappedValue = record
+            // A deliberate clear must not resurrect from the visit draft at save; the draft
+            // mirrors the shared value until it is edited on its own screen.
+            if let draft = draftVisit, draft.facility == previous {
+                draftVisit?.facility = fact.facility
+            }
         })
     }
 
@@ -923,8 +949,14 @@ struct HealthFactEditor: View {
             selection: Binding(
                 get: { fact.doctor },
                 set: { doctor in
+                    let previous = fact.doctor
                     doctorIsManual = true
                     fact.doctor = doctor
+                    // The draft mirrors the shared doctor until it is edited on its own screen;
+                    // clearing the fact value must clear it for the saved visit too.
+                    if let draft = draftVisit, draft.doctor == previous {
+                        draftVisit?.doctor = doctor
+                    }
                 }
             )
         )
@@ -1056,6 +1088,9 @@ struct HealthFactEditor: View {
 
     private func planChoices(in projection: HealthProjection) -> [HealthPlanItem] {
         let visit = linkedVisit(in: projection)?.healthLinkedVisit
+        // Keys the edited record itself closed stay offerable, so an accidental unlink can be
+        // undone before saving; items completed by other records stay hidden.
+        let completed = projection.completedKeys(excluding: record?.id)
         var seen = Set<String>()
         var result: [HealthPlanItem] = []
         for item in fact.items where seen.insert(item.referenceKey).inserted {
@@ -1067,10 +1102,12 @@ struct HealthFactEditor: View {
             guard !seen.contains(ref), structuredDose == nil, option.kind == fact.kind,
                   !occupiedPlanKeys.contains(option.key), !occupiedPlanKeys.contains(ref)
             else { continue }
-            if option.vaccineDose != nil, !projection.healthOptionalDoseIsActionable(option) {
+            if option.vaccineDose != nil,
+               !projection.healthOptionalDoseIsActionable(option, excludingCompletedBy: record?.id)
+            {
                 continue
             }
-            if !option.isReferenceOnly, projection.completedKeys.contains(option.key) {
+            if !option.isReferenceOnly, completed.contains(option.key) {
                 continue
             }
             seen.insert(ref)
@@ -1091,7 +1128,7 @@ struct HealthFactEditor: View {
 
         return HealthVaccinePlanMatcher.suggestedKeys(
             drug: drug, candidates: choices, referenceDay: fact.day,
-            completedKeys: projection.completedKeys, unavailableOptionalKeys: unavailable
+            completedKeys: projection.completedKeys(excluding: record?.id), unavailableOptionalKeys: unavailable
         )
     }
 
@@ -1104,7 +1141,9 @@ struct HealthFactEditor: View {
         if let doseItem = deduped.first(where: { $0.vaccineDose != nil }) {
             guard deduped.count == 1, let dose = doseItem.vaccineDose else { return }
             let wasSelected = fact.items.contains { $0.referenceKey == doseItem.referenceKey }
-            if !wasSelected, !projection.healthOptionalDoseIsActionable(doseItem) {
+            if !wasSelected,
+               !projection.healthOptionalDoseIsActionable(doseItem, excludingCompletedBy: record?.id)
+            {
                 return
             }
             let changed = fact.items.first?.referenceKey != doseItem.referenceKey || fact.items.count != 1
@@ -1149,7 +1188,9 @@ struct HealthFactEditor: View {
 
     private var canConfirmOptionalDose: Bool {
         guard let dose = structuredDose else { return true }
-        let itemActionable = fact.items.first.map { projection.healthOptionalDoseIsActionable($0) } ?? true
+        let itemActionable = fact.items.first.map {
+            projection.healthOptionalDoseIsActionable($0, excludingCompletedBy: record?.id)
+        } ?? true
 
         return HealthOptionalDosePolicy.canConfirm(HealthOptionalDoseConfirmation(
             dose: dose,
@@ -1474,5 +1515,13 @@ struct HealthFactEditor: View {
         var seen = Set<String>()
 
         return items.flatMap(\.infections).filter { seen.insert($0).inserted }
+    }
+
+    /// A fact follows plan infections while its recorded infections still mirror the linked items.
+    /// A saved record whose infections diverged keeps them manual, so changing links leaves its
+    /// custom value untouched; a new fact and mirrored records resync on every link change.
+    static func followsPlanInfections(fact: HealthFact) -> Bool {
+        fact.kind == .vaccine && !fact.items.isEmpty
+            && Set(fact.infections) == Set(planInfections(fact.items))
     }
 }

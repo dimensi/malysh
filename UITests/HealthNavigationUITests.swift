@@ -198,6 +198,13 @@ final class HealthNavigationUITests: XCTestCase {
         openFormPicker(app, labelContains: "Препарат", title: "Препарат", searchPrompt: "БЦЖ-М", result: "БЦЖ-М")
         XCTAssertTrue(row(app, labelContains: "БЦЖ-М").waitUntilExists())
 
+        // БЦЖ-М does not cover hepatitis B: a non-blocking composition warning appears,
+        // while saving stays available.
+        let mismatch = identifierRow(app, "health.fact.vaccineMismatch")
+        scrollToVisible(mismatch, in: app)
+        XCTAssertTrue(mismatch.exists, "Ожидалось предупреждение о несовпадении состава препарата")
+        XCTAssertTrue(mismatch.label.contains("не защищает"), mismatch.label)
+
         let lot = app.textFields["health.fact.lot"]
         scrollToAndTap(lot, in: app)
         lot.typeText("A123")
@@ -261,6 +268,61 @@ final class HealthNavigationUITests: XCTestCase {
         reactionSave.tap()
         XCTAssertTrue(reactionBar.waitUntilGone())
         XCTAssertTrue(row(app, labelContains: "Покраснение").waitUntilExists())
+
+        // HE-V: unlinking a plan item of a saved record keeps it re-linkable before saving,
+        // and the recorded infections follow the new link instead of keeping the old value.
+        XCTAssertTrue(detailsBar.buttons["Изменить"].waitUntilHittable())
+        detailsBar.buttons["Изменить"].tap()
+        let planRow = app.buttons["health.fact.planLink"]
+        XCTAssertTrue(planRow.waitUntilHittable())
+        planRow.tap()
+        let linkBar = app.navigationBars["Связанные пункты"]
+        XCTAssertTrue(linkBar.waitUntilExists())
+        let selected = app.descendants(matching: .any).matching(
+            NSPredicate(format: "value == %@", "Выбрано")
+        ).firstMatch
+        XCTAssertTrue(selected.waitUntilExists())
+        let ownRowID = selected.identifier
+        // The row is addressed by its identifier: the value-based query stops resolving
+        // once the selection is removed.
+        let ownRow = app.descendants(matching: .any).matching(identifier: ownRowID).firstMatch
+        scrollToAndTap(ownRow, in: app)
+        XCTAssertTrue(waitForValue(ownRow, "Не выбрано"))
+        let unlink = app.buttons["health.planLink.confirm"]
+        XCTAssertTrue(unlink.waitUntilHittable())
+        XCTAssertTrue(unlink.label.contains("Убрать связь"), unlink.label)
+        unlink.tap()
+        XCTAssertTrue(app.navigationBars["Прививка"].waitUntilExists())
+
+        // The unlinked item stays offered for re-linking until the record is saved.
+        let relink = app.buttons["health.fact.planLink"]
+        XCTAssertTrue(relink.waitUntilHittable())
+        relink.tap()
+        XCTAssertTrue(app.navigationBars["Связать с планом"].waitUntilExists())
+        let offeredRow = app.descendants(matching: .any).matching(identifier: ownRowID).firstMatch
+        XCTAssertTrue(offeredRow.waitUntilExists(), "Отвязанный пункт должен оставаться доступным до сохранения")
+        XCTAssertTrue(waitForValue(offeredRow, "Не выбрано"))
+
+        // Linking tuberculosis instead: БЦЖ-М covers it, so the warning disappears.
+        let tbRow = identifierRow(app, "health.planLink.row.vaccine-tb-d1")
+        XCTAssertTrue(tbRow.waitUntilExists(), "Пункт туберкулёза должен быть доступен в выборе")
+        scrollToAndTap(tbRow, in: app)
+        XCTAssertTrue(waitForValue(tbRow, "Выбрано"))
+        let relinkConfirm = app.buttons["health.planLink.confirm"]
+        XCTAssertTrue(relinkConfirm.waitUntilHittable())
+        XCTAssertTrue(relinkConfirm.label.contains("Связать 1 пункт"), relinkConfirm.label)
+        relinkConfirm.tap()
+        XCTAssertTrue(app.navigationBars["Прививка"].waitUntilExists())
+        XCTAssertFalse(identifierRow(app, "health.fact.vaccineMismatch").exists)
+        XCTAssertTrue(app.staticTexts["Туберкулёз"].waitUntilExists())
+
+        let saveAgain = app.buttons["health.fact.save"]
+        XCTAssertTrue(saveAgain.waitUntilEnabled())
+        saveAgain.tap()
+        XCTAssertTrue(saveAgain.waitUntilGone())
+        XCTAssertTrue(detailsBar.buttons["Изменить"].waitUntilHittable())
+        scrollToVisible(row(app, labelContains: "Туберкулёз"), in: app)
+        XCTAssertTrue(row(app, labelContains: "Туберкулёз").exists, "Инфекции записи должны обновиться на туберкулёз")
     }
 
     // HE-V: outcome records the visit vaccination and keeps the visit partially completed.
@@ -576,6 +638,50 @@ final class HealthNavigationUITests: XCTestCase {
         XCTAssertTrue(presented.contains(expected), "Ожидалась дата \(expected) в \(presented)")
     }
 
+    // HE-V: clearing the doctor in the fact form after staging a past visit keeps it cleared
+    // for the saved visit; the draft must not resurrect the removed value.
+    func testPastVisitDoctorClearIsNotResurrected() {
+        let app = launch(["--health-navigation-fixture"])
+        openHealthHome(app)
+        scrollToAndTap(app.buttons["health.home.history"], in: app)
+        XCTAssertTrue(app.navigationBars["История"].waitUntilExists())
+        scrollToAndTap(row(app, labelContains: "Демонстрационная прививка"), in: app)
+        let detailsBar = app.navigationBars["Прививка"]
+        XCTAssertTrue(detailsBar.buttons["Изменить"].waitUntilHittable())
+        detailsBar.buttons["Изменить"].tap()
+
+        openFormPicker(app, labelContains: "Врач", title: "Врач", searchPrompt: "Петрова", result: "Петрова")
+        XCTAssertTrue(row(app, labelContains: "Петрова").waitUntilExists())
+
+        let addPast = row(app, labelContains: "Добавить прошедший визит")
+        scrollToAndTap(addPast, in: app)
+        XCTAssertTrue(app.navigationBars["Прошедший визит"].waitUntilExists())
+        let draftSave = app.navigationBars["Прошедший визит"].buttons["Сохранить"]
+        XCTAssertTrue(draftSave.waitUntilEnabled())
+        draftSave.tap()
+        XCTAssertTrue(row(app, labelContains: "Сохранится вместе с прививкой").waitUntilExists())
+
+        // Clearing the doctor in the fact form must clear it for the visit too.
+        scrollToAndTap(row(app, labelContains: "Врач"), in: app)
+        let doctorBar = app.navigationBars["Врач"]
+        XCTAssertTrue(doctorBar.waitUntilExists())
+        let clear = app.buttons["Очистить выбор"]
+        XCTAssertTrue(clear.waitUntilHittable())
+        clear.tap()
+        XCTAssertTrue(doctorBar.waitUntilGone())
+        XCTAssertTrue(row(app, labelContains: "Выбрать или ввести").waitUntilExists())
+
+        let save = app.buttons["health.fact.save"]
+        XCTAssertTrue(save.waitUntilEnabled())
+        save.tap()
+        XCTAssertTrue(save.waitUntilGone())
+
+        XCTAssertTrue(detailsBar.buttons["Изменить"].waitUntilHittable())
+        scrollToAndTap(row(app, labelContains: "Визит"), in: app)
+        XCTAssertTrue(app.navigationBars["Визит"].waitUntilExists())
+        XCTAssertFalse(row(app, labelContains: "Петрова").exists, "Очищенный врач не должен вернуться в визит")
+    }
+
     private func openPastVisitOutcome(_ app: XCUIApplication) {
         let more = app.navigationBars["Здоровье"].buttons["health.home.more"]
         XCTAssertTrue(more.waitUntilHittable())
@@ -622,8 +728,14 @@ final class HealthNavigationUITests: XCTestCase {
     }
 
     private func scrollToVisible(_ element: XCUIElement, in app: XCUIApplication) {
+        // A blind swipe-up can overshoot a row sitting just below the fold; recover by
+        // scrolling back down when the element already slid above the viewport.
         for _ in 0 ..< 8 where !element.exists || !element.isHittable {
-            app.swipeUp()
+            if element.exists, element.frame.minY < 0 {
+                app.swipeDown()
+            } else {
+                app.swipeUp()
+            }
         }
     }
 

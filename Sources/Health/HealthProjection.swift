@@ -511,6 +511,22 @@ public struct HealthProjection: Sendable {
         completedKeysByVisit[visitID] ?? []
     }
 
+    /// Keys completed by every record except the given one. The editor of that record offers its
+    /// own items for re-linking before the unlink is saved; items closed by other records stay
+    /// hidden. Passing nil returns the full completed set.
+    public func completedKeys(excluding recordID: UUID?) -> Set<String> {
+        guard let recordID else { return completedKeys }
+        var keys = Set<String>()
+        for record in facts where record.id != recordID {
+            guard case let .fact(fact) = record.body else { continue }
+            for item in fact.items where !item.isReferenceOnly {
+                keys.insert(item.key)
+            }
+        }
+
+        return keys
+    }
+
     private static func newer(_ left: HealthRecord, _ right: HealthRecord) -> Bool {
         if left.modifiedAt != right.modifiedAt {
             return left.modifiedAt > right.modifiedAt
@@ -547,11 +563,12 @@ extension HealthProjection {
             && (latest.recommendedUntil.map { day <= $0.healthPickerDate } ?? true)
     }
 
-    func healthOptionalDoseIsActionable(_ item: HealthPlanItem, visitDate: Date? = nil,
-                                        timeZone: TimeZone = .current) -> Bool
-    {
+    func healthOptionalDoseIsActionable(
+        _ item: HealthPlanItem, visitDate: Date? = nil, timeZone: TimeZone = .current,
+        excludingCompletedBy recordID: UUID? = nil
+    ) -> Bool {
         Self.optionalDoseIsActionable(
-            item, visible: visiblePlanItems, completed: completedKeys,
+            item, visible: visiblePlanItems, completed: completedKeys(excluding: recordID),
             visitDate: visitDate, timeZone: timeZone
         )
     }

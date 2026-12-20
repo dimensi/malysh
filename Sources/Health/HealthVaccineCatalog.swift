@@ -168,6 +168,21 @@ enum HealthVaccineReference {
         }
     }
 
+    /// Infections of the selection that the verified drug composition does not cover. This only
+    /// feeds a non-blocking warning: the drug choice stays a manual medical decision, and saving
+    /// the record remains available. Unknown drugs and empty selections never warn.
+    static func uncoveredInfections(_ infections: [String], ofDrug value: String?) -> [String] {
+        guard let drug = drug(named: value) else { return [] }
+        let covered = Set(drug.matchingInfections.map(HealthValueItem.inputKey(for:)))
+        guard !covered.isEmpty else { return [] }
+        var seen = Set<String>()
+
+        return infections.filter {
+            let key = HealthValueItem.inputKey(for: $0)
+            return seen.insert(key).inserted && !covered.contains(key)
+        }
+    }
+
     static func productTitle(forOptionalDoseProductID id: String) -> String? {
         HealthOptionalVaccineCatalog.russian?.product(id: id)?.title
             ?? drugs.first { $0.optionalProductID == id }?.name

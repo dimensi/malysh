@@ -10,6 +10,32 @@ final class HealthVaccinationScheduleTests: XCTestCase {
         let totalCount: Int?
     }
 
+    // HE-V: the composition check warns only on a real mismatch of a known drug; unknown drugs,
+    // empty selections and full or partial coverage never block the manual save.
+    func testUncoveredInfectionsWarnOnKnownDrugCompositionMismatch() {
+        XCTAssertEqual(HealthVaccineReference.uncoveredInfections(["Вирусный гепатит B"], ofDrug: "БЦЖ-М"),
+                       ["Вирусный гепатит B"])
+        XCTAssertTrue(HealthVaccineReference.uncoveredInfections(["Туберкулёз"], ofDrug: "БЦЖ-М").isEmpty)
+        // An alias resolves to the same product and warns the same way.
+        XCTAssertEqual(HealthVaccineReference.uncoveredInfections(
+            ["Вирусный гепатит B", "Туберкулёз"], ofDrug: "Вакцина БЦЖ"
+        ), ["Вирусный гепатит B"])
+
+        // Partial coverage still warns about the uncovered infection only.
+        XCTAssertEqual(HealthVaccineReference.uncoveredInfections(
+            ["Вирусный гепатит B", "Дифтерия"], ofDrug: "Пентаксим"
+        ), ["Вирусный гепатит B"])
+
+        // Unknown drugs and empty selections never warn; duplicates collapse.
+        XCTAssertTrue(HealthVaccineReference.uncoveredInfections(["Что угодно"], ofDrug: "Неизвестный препарат")
+            .isEmpty)
+        XCTAssertTrue(HealthVaccineReference.uncoveredInfections(["Вирусный гепатит B"], ofDrug: nil).isEmpty)
+        XCTAssertTrue(HealthVaccineReference.uncoveredInfections([], ofDrug: "БЦЖ-М").isEmpty)
+        XCTAssertEqual(HealthVaccineReference.uncoveredInfections(
+            ["Вирусный гепатит B", " Вирусный гепатит B "], ofDrug: "БЦЖ-М"
+        ), ["Вирусный гепатит B"])
+    }
+
     func testAgeBoundariesUseCivilDaysAndCalendarMonths() throws {
         let catalog = try XCTUnwrap(HealthOptionalVaccineCatalog.russian)
         let baby = child(day(2026, 1, 1))

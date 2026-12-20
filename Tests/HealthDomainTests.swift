@@ -874,6 +874,54 @@ final class HealthDomainTests: XCTestCase {
         XCTAssertEqual(stored.updating.map(\.id), [fresh.id])
     }
 
+    // HE-V: a saved vaccination whose infections mirror its plan items resyncs them when the
+    // link changes; diverged custom infections stay manual, and non-linked facts never follow.
+    func testSavedFactFollowsPlanInfectionsOnlyWhileMirrored() {
+        let tb = HealthPlanItem(key: "tb", title: "Вакцинация против туберкулёза", kind: .vaccine,
+                                infections: ["Туберкулёз"])
+        let hb = HealthPlanItem(key: "hb", title: "Вакцинация против вирусного гепатита B", kind: .vaccine,
+                                infections: ["Вирусный гепатит B"])
+
+        func fact(_ items: [HealthPlanItem], infections: [String], kind: HealthKind = .vaccine) -> HealthFact {
+            HealthFact(title: "Запись", kind: kind, day: day(2026, 12, 20), items: items, infections: infections)
+        }
+
+        XCTAssertTrue(HealthFactEditor.followsPlanInfections(fact: fact([hb], infections: ["Вирусный гепатит B"])))
+        XCTAssertTrue(HealthFactEditor.followsPlanInfections(fact: fact([tb, hb],
+                                                                        infections: [
+                                                                            "Туберкулёз",
+                                                                            "Вирусный гепатит B",
+                                                                        ])))
+        XCTAssertFalse(HealthFactEditor.followsPlanInfections(fact: fact([hb], infections: ["Туберкулёз"])))
+        XCTAssertFalse(HealthFactEditor.followsPlanInfections(fact: fact([hb], infections: [])))
+        XCTAssertFalse(HealthFactEditor.followsPlanInfections(fact: fact([], infections: ["Вирусный гепатит B"])))
+        XCTAssertFalse(HealthFactEditor.followsPlanInfections(
+            fact: fact([hb], infections: ["Вирусный гепатит B"], kind: .exam)
+        ))
+    }
+
+    // HE-V: the editor of a saved record can offer its own completed item for re-linking before
+    // the unlink is saved, while items closed by other records stay hidden.
+    func testCompletedKeysExcludeEditingRecord() {
+        let child = baby(2024, 1, 31)
+        let own = HealthRecord(babyID: child.id, body: .fact(HealthFact(
+            title: "Гепатит B", kind: .vaccine, day: day(2026, 12, 20),
+            items: [HealthPlanItem(key: "vaccine-hb-d1", title: "Вакцинация против вирусного гепатита B",
+                                   kind: .vaccine, infections: ["Вирусный гепатит B"])]
+        )))
+        let other = HealthRecord(babyID: child.id, body: .fact(HealthFact(
+            title: "Туберкулёз", kind: .vaccine, day: day(2026, 12, 19),
+            items: [HealthPlanItem(key: "vaccine-tb-d1", title: "Вакцинация против туберкулёза",
+                                   kind: .vaccine, infections: ["Туберкулёз"])]
+        )))
+        let projection = HealthProjection(baby: child, records: [own, other])
+
+        XCTAssertEqual(projection.completedKeys, ["vaccine-hb-d1", "vaccine-tb-d1"])
+        XCTAssertEqual(projection.completedKeys(excluding: nil), projection.completedKeys)
+        XCTAssertEqual(projection.completedKeys(excluding: own.id), ["vaccine-tb-d1"])
+        XCTAssertEqual(projection.completedKeys(excluding: other.id), ["vaccine-hb-d1"])
+    }
+
     // HE-V: linking helpers pick the single occurred visit, keep manual fact fields, and save
     // outcomes without duplicates while vaccines and reference items stay out of the exam flow.
     func testVisitLinkingHelpersAndOutcomeSave() throws {
