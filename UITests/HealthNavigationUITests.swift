@@ -140,7 +140,7 @@ final class HealthNavigationUITests: XCTestCase {
         XCTAssertTrue(choiceBar.waitUntilExists())
 
         let otherVaccine = app.buttons.matching(
-            NSPredicate(format: "label CONTAINS %@", "Добавить другую прививку")
+            NSPredicate(format: "label CONTAINS %@", "Ввести своё название")
         ).firstMatch
         scrollToAndTap(otherVaccine, in: app)
 
@@ -208,11 +208,15 @@ final class HealthNavigationUITests: XCTestCase {
         dose.typeText("0.5")
         dismissKeyboard(app)
 
-        openFormPicker(app, labelContains: "Единица измерения", title: "Единица измерения", result: "мл")
+        let doseUnit = app.buttons["health.fact.doseUnit"]
+        scrollToAndTap(doseUnit, in: app)
+        let milliliter = app.buttons["мл"]
+        XCTAssertTrue(milliliter.waitUntilHittable())
+        milliliter.tap()
         XCTAssertTrue(formBar.waitUntilExists())
-        let unitRow = row(app, labelContains: "Единица измерения")
-        XCTAssertTrue(unitRow.waitUntilExists())
-        XCTAssertTrue(unitRow.label.contains("мл"))
+        let doseUnitButton = app.buttons["health.fact.doseUnit"]
+        XCTAssertTrue(doseUnitButton.waitUntilExists())
+        XCTAssertEqual(doseUnitButton.value as? String, "мл")
 
         openFormPicker(app, labelContains: "Клиника", title: "Клиника", result: "Северный сад")
         XCTAssertTrue(row(app, labelContains: "Северный сад").waitUntilExists())
@@ -223,8 +227,7 @@ final class HealthNavigationUITests: XCTestCase {
         let addNote = row(app, labelContains: "Добавить заметку")
         scrollToAndTap(addNote, in: app)
         let note = app.textFields["health.fact.note"]
-        XCTAssertTrue(note.waitUntilHittable())
-        note.tap()
+        scrollToAndTap(note, in: app)
         note.typeText("Заметка из сертификата")
         dismissKeyboard(app)
 
@@ -352,6 +355,240 @@ final class HealthNavigationUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["Прививки"].waitUntilExists())
         XCTAssertFalse(app.buttons["health.birthdate.set"].exists)
         XCTAssertTrue(row(app, labelContains: "Вакцинация против вирусного гепатита B").waitUntilExists())
+    }
+
+    // HE-V: a standalone vaccination keeps its automatically generated title in sync with the drug.
+    func testStandaloneVaccineDrugChangeUpdatesAutomaticTitle() {
+        let app = launch(["--health-navigation-fixture"])
+        openHealthHome(app)
+
+        let add = app.navigationBars["Здоровье"].buttons["Добавить"]
+        XCTAssertTrue(add.waitUntilHittable())
+        add.tap()
+        let vaccination = app.buttons["Прививка"]
+        XCTAssertTrue(vaccination.waitUntilHittable())
+        vaccination.tap()
+
+        let search = app.textFields["health.vaccine.search"]
+        XCTAssertTrue(search.waitUntilHittable())
+        search.tap()
+        search.typeText("Пентаксим")
+        let pentaxim = app.buttons["health.vaccine.drug.pentaxim"]
+        XCTAssertTrue(pentaxim.waitUntilHittable())
+        pentaxim.tap()
+
+        let formBar = app.navigationBars["Прививка"]
+        XCTAssertTrue(formBar.waitUntilExists())
+        let title = app.textFields["health.fact.title"]
+        XCTAssertTrue(title.waitUntilHittable())
+        XCTAssertEqual(title.value as? String, "Прививка: Пентаксим")
+
+        openFormPicker(app, labelContains: "Препарат", title: "Препарат",
+                       searchPrompt: "БЦЖ-М", result: "БЦЖ-М")
+        XCTAssertTrue(formBar.waitUntilExists())
+        XCTAssertTrue(title.waitUntilHittable())
+        XCTAssertEqual(title.value as? String, "Прививка: БЦЖ-М")
+
+        let save = app.buttons["health.fact.save"]
+        XCTAssertTrue(save.waitUntilEnabled())
+        save.tap()
+        XCTAssertTrue(save.waitUntilGone())
+        scrollToAndTap(app.buttons["health.home.history"], in: app)
+        XCTAssertTrue(app.navigationBars["История"].waitUntilExists())
+        let historyRow = app.collectionViews.buttons.matching(
+            NSPredicate(format: "label BEGINSWITH %@", "Прививка: БЦЖ-М")
+        ).firstMatch
+        XCTAssertTrue(historyRow.waitUntilHittable())
+        historyRow.tap()
+        XCTAssertTrue(row(app, labelContains: "БЦЖ-М").waitUntilExists())
+    }
+
+    // HE-V: plan picker edits a local draft, confirms multiple links and preserves the form draft on back.
+    func testPlanPickerDraftConfirmAndCombinedVaccineSuggestions() {
+        let app = launch(["--health-navigation-fixture"])
+        openHealthHome(app)
+
+        app.navigationBars["Здоровье"].buttons["Добавить"].tap()
+        let vaccination = app.buttons["Прививка"]
+        XCTAssertTrue(vaccination.waitUntilHittable())
+        vaccination.tap()
+        XCTAssertTrue(app.staticTexts["От чего прививка?"].waitUntilExists())
+
+        let search = app.textFields["health.vaccine.search"]
+        XCTAssertTrue(search.waitUntilHittable())
+        search.tap()
+        search.typeText("Пентаксим")
+        let pentaxim = app.buttons["health.vaccine.drug.pentaxim"]
+        XCTAssertTrue(pentaxim.waitUntilHittable())
+        pentaxim.tap()
+        let formBar = app.navigationBars["Прививка"]
+        XCTAssertTrue(formBar.waitUntilExists())
+
+        let suggestions = app.buttons["health.fact.planSuggestions"]
+        scrollToVisible(suggestions, in: app)
+        XCTAssertTrue(suggestions.isHittable)
+        XCTAssertTrue(suggestions.label.contains("Подходящие пункты плана · 3"), suggestions.label)
+        suggestions.tap()
+
+        let pickerBar = app.navigationBars["Подходящие пункты плана"]
+        XCTAssertTrue(pickerBar.waitUntilExists())
+        XCTAssertTrue(app.staticTexts["Пентаксим · выбрано 3"].waitUntilExists())
+        let confirm = app.buttons["health.planLink.confirm"]
+        XCTAssertTrue(confirm.label.contains("Связать 3 пункта"), confirm.label)
+
+        let dtp = identifierRow(app, "health.planLink.row.vaccine-dtp-d1")
+        XCTAssertTrue(dtp.waitUntilHittable())
+        XCTAssertTrue(waitForValue(dtp, "Выбрано"))
+        dtp.tap()
+        XCTAssertTrue(waitForValue(dtp, "Не выбрано"))
+        XCTAssertTrue(app.staticTexts["Пентаксим · выбрано 2"].waitUntilExists())
+        XCTAssertTrue(confirm.label.contains("Связать 2 пункта"), confirm.label)
+
+        pickerBar.buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(formBar.waitUntilExists())
+        let planLink = app.buttons["health.fact.planLink"]
+        scrollToVisible(planLink, in: app)
+        XCTAssertTrue(planLink.isHittable)
+        XCTAssertFalse(row(app, labelContains: "2 пункта").exists)
+
+        scrollToVisible(suggestions, in: app)
+        XCTAssertTrue(suggestions.isHittable)
+        suggestions.tap()
+        XCTAssertTrue(pickerBar.waitUntilExists())
+        XCTAssertTrue(app.staticTexts["Пентаксим · выбрано 3"].waitUntilExists())
+        XCTAssertTrue(confirm.waitUntilHittable())
+        confirm.tap()
+        XCTAssertTrue(formBar.waitUntilExists())
+        scrollToVisible(row(app, labelContains: "3 пункта"), in: app)
+        XCTAssertTrue(row(app, labelContains: "3 пункта").exists)
+
+        formBar.buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(app.staticTexts["От чего прививка?"].waitUntilExists())
+        let continueDraft = app.buttons["health.vaccine.continueDraft"]
+        XCTAssertTrue(continueDraft.waitUntilHittable())
+        XCTAssertTrue(continueDraft.label.contains("Пентаксим"))
+        continueDraft.tap()
+        XCTAssertTrue(formBar.waitUntilExists())
+        scrollToVisible(row(app, labelContains: "3 пункта"), in: app)
+        XCTAssertTrue(row(app, labelContains: "3 пункта").exists)
+    }
+
+    // HE-V: cancelling outcomes discards drafts; standalone vaccinations are shown once without closing visit items.
+    func testOutcomeCancelDiscardsDraftAndShowsOtherVaccination() {
+        let app = launch(["--health-navigation-fixture"])
+        openHealthHome(app)
+        openPastVisitOutcome(app)
+
+        let outcomeBar = app.navigationBars["Результат визита"]
+        let pediatrician = identifierRow(app, "health.outcome.item.doctor-pediatrician-1m")
+        XCTAssertTrue(pediatrician.waitUntilHittable())
+        pediatrician.tap()
+        XCTAssertTrue(waitForValue(pediatrician, "Выбрано"))
+
+        let vaccineRow = identifierRow(app, "health.outcome.vaccine.fixture-vaccine-hb-d2")
+        scrollToAndTap(vaccineRow, in: app)
+        XCTAssertTrue(app.navigationBars["Прививка"].waitUntilExists())
+        let vaccineSave = app.buttons["health.fact.save"]
+        XCTAssertTrue(vaccineSave.waitUntilEnabled())
+        vaccineSave.tap()
+        XCTAssertTrue(app.navigationBars["Прививка"].waitUntilGone())
+        XCTAssertTrue(outcomeBar.waitUntilExists())
+        XCTAssertTrue(row(app, labelContains: "Записано").waitUntilExists())
+
+        outcomeBar.buttons["Отмена"].tap()
+        let discard = app.buttons["Закрыть без сохранения"]
+        XCTAssertTrue(discard.waitUntilHittable())
+        discard.tap()
+        XCTAssertTrue(outcomeBar.waitUntilGone())
+        let visitBar = app.navigationBars["Визит"]
+        XCTAssertTrue(visitBar.waitUntilExists())
+        XCTAssertTrue(app.buttons["Записать результат"].waitUntilHittable())
+        XCTAssertFalse(app.staticTexts["Что сделали"].exists)
+
+        app.buttons["Записать результат"].tap()
+        XCTAssertTrue(outcomeBar.waitUntilExists())
+        let pediatricianAgain = identifierRow(app, "health.outcome.item.doctor-pediatrician-1m")
+        XCTAssertTrue(pediatricianAgain.waitUntilHittable())
+        XCTAssertTrue(waitForValue(pediatricianAgain, "Не выбрано"))
+
+        let other = app.buttons["health.outcome.vaccine.other"]
+        scrollToAndTap(other, in: app)
+        let choiceBar = app.navigationBars["Прививка"]
+        XCTAssertTrue(choiceBar.waitUntilExists())
+        let custom = app.buttons["health.vaccine.custom"]
+        XCTAssertTrue(custom.waitUntilHittable())
+        custom.tap()
+        let name = app.textFields["Название прививки"]
+        XCTAssertTrue(name.waitUntilHittable())
+        name.tap()
+        name.typeText("Своя прививка\n")
+        let save = app.buttons["health.fact.save"]
+        XCTAssertTrue(save.waitUntilEnabled())
+        save.tap()
+        XCTAssertTrue(save.waitUntilGone())
+        XCTAssertTrue(outcomeBar.waitUntilExists())
+        XCTAssertTrue(row(app, labelContains: "Своя прививка").waitUntilExists())
+
+        let outcomeSave = outcomeBar.buttons["Сохранить"]
+        XCTAssertTrue(outcomeSave.waitUntilEnabled())
+        outcomeSave.tap()
+        XCTAssertTrue(outcomeBar.waitUntilGone())
+        XCTAssertTrue(visitBar.waitUntilExists())
+        scrollToVisible(row(app, labelContains: "Своя прививка"), in: app)
+        XCTAssertTrue(row(app, labelContains: "Своя прививка").exists)
+        scrollToVisible(row(app, labelContains: "Частично выполнен"), in: app)
+        XCTAssertTrue(row(app, labelContains: "Частично выполнен").exists)
+
+        scrollToAndTap(row(app, labelContains: "Уточнить результат"), in: app)
+        XCTAssertTrue(outcomeBar.waitUntilExists())
+        XCTAssertTrue(row(app, labelContains: "Своя прививка").waitUntilExists())
+        XCTAssertEqual(app.buttons.matching(
+            NSPredicate(format: "label CONTAINS %@", "Своя прививка")
+        ).count, 1)
+        outcomeBar.buttons["Отмена"].tap()
+        XCTAssertTrue(outcomeBar.waitUntilGone())
+        XCTAssertTrue(visitBar.waitUntilExists())
+    }
+
+    // HE-V: a past visit created from a historical vaccination inherits the procedure date.
+    func testHistoricalVaccinationPastVisitInheritsDate() {
+        let app = launch(["--health-navigation-fixture"])
+        openHealthHome(app)
+        scrollToAndTap(app.buttons["health.home.history"], in: app)
+        XCTAssertTrue(app.navigationBars["История"].waitUntilExists())
+        scrollToAndTap(row(app, labelContains: "Демонстрационная прививка"), in: app)
+        let edit = app.navigationBars["Прививка"].buttons["Изменить"]
+        XCTAssertTrue(edit.waitUntilHittable())
+        edit.tap()
+        let addPast = row(app, labelContains: "Добавить прошедший визит")
+        scrollToAndTap(addPast, in: app)
+        XCTAssertTrue(app.navigationBars["Прошедший визит"].waitUntilExists())
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "ru_RU")
+        formatter.dateFormat = "d MMM"
+        let historical = Calendar.current.date(
+            byAdding: .day, value: -12, to: Calendar.current.startOfDay(for: Date())
+        ) ?? Date()
+        let expected = formatter.string(from: historical)
+        let datePicker = app.datePickers["health.pastVisit.date"]
+        XCTAssertTrue(datePicker.waitUntilExists(), app.debugDescription)
+        let presented = datePicker.buttons.firstMatch.value as? String ?? ""
+        XCTAssertTrue(presented.contains(expected), "Ожидалась дата \(expected) в \(presented)")
+    }
+
+    private func openPastVisitOutcome(_ app: XCUIApplication) {
+        let more = app.navigationBars["Здоровье"].buttons["health.home.more"]
+        XCTAssertTrue(more.waitUntilHittable())
+        more.tap()
+        let visitsLink = app.buttons["Мои визиты"]
+        XCTAssertTrue(visitsLink.waitUntilHittable())
+        visitsLink.tap()
+        XCTAssertTrue(app.navigationBars["Мои визиты"].waitUntilExists())
+        scrollToAndTap(row(app, labelContains: "Прививочный приём"), in: app)
+        let visitBar = app.navigationBars["Визит"]
+        XCTAssertTrue(visitBar.waitUntilExists())
+        scrollToAndTap(app.buttons["Записать результат"], in: app)
+        XCTAssertTrue(app.navigationBars["Результат визита"].waitUntilExists())
     }
 
     private func launch(_ extra: [String]) -> XCUIApplication {

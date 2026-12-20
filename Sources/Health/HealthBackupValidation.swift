@@ -38,6 +38,8 @@ enum HealthBackupValidation {
         (item.recommended.map(isValid) ?? true)
             && (item.recommendedUntil.map(isValid) ?? true)
             && (item.personalization?.date.map(isValid) ?? true)
+            && (item.personalization?.exemptionUntil.map(isValid) ?? true)
+            && (item.exemptionUntil.map(isValid) ?? true)
             && isValid(item.facility?.facility)
             && (item.vaccineDose.map(isValid) ?? true)
             && isValid(item.personalization?.facility?.facility)

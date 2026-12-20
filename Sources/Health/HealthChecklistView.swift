@@ -247,7 +247,8 @@ private struct HealthChecklistPlanLink: View {
             }
             return item.isReferenceOnly ? "Сезонная вакцинация" : nil
         case .deferred: return "Перенесено"
-        case .exempt: return "Медотвод"
+        case .exempt:
+            return HealthExemptionPolicy.isExpired(item.exemptionUntil) ? "Срок медотвода истёк" : "Медотвод"
         case .notApplicable: return "Неприменимо"
         }
     }
@@ -256,6 +257,9 @@ private struct HealthChecklistPlanLink: View {
         var parts = [status, item.condition].compactMap(\.self)
         if let risk = item.dose?.components(separatedBy: "; ").last, risk.hasPrefix("для групп риска") {
             parts.append(String(risk.trimmingCharacters(in: CharacterSet(charactersIn: ")"))))
+        }
+        if item.disposition == .exempt, let until = item.exemptionUntil, let date = until.healthDate {
+            parts.append("до \(compactDate(date))")
         }
         if let day = actualDay?.healthDate, completed {
             parts.append(compactDate(day))

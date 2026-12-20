@@ -49,7 +49,7 @@ struct HealthInputField: View {
     var body: some View {
         VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
             Text(label)
-                .font(AppDesign.Typography.note)
+                .font(AppDesign.Typography.detail)
                 .foregroundStyle(.secondary)
                 .accessibilityHidden(true)
 
@@ -178,17 +178,40 @@ struct HealthNotesField: View {
     }
 }
 
-/// Searchable plan picker pushed inside the form stack; selection persists when returning to the form.
+/// Searchable plan picker pushed inside the form stack. It edits a local draft and applies the
+/// selection only when the parent confirms; going back leaves the original selection untouched.
 struct HealthPlanLinkPicker: View {
     let title: String
     let choices: [HealthPlanItem]
-    let selected: [HealthPlanItem]
+    let initialSelection: [HealthPlanItem]
     let key: (HealthPlanItem) -> String
     /// True when mixed kinds are offered (visits); false for vaccine-only pickers grouped by age stage.
     let showsKindGroups: Bool
-    let onToggle: (HealthPlanItem, Bool) -> Void
+    var contextTitle: String?
+    var suggestedKeys: Set<String> = []
+    let onConfirm: ([HealthPlanItem]) -> Void
 
+    @Environment(\.dismiss) private var dismiss
+    @State private var draft: [HealthPlanItem]
     @State private var query = ""
+
+    init(
+        title: String, choices: [HealthPlanItem], initialSelection: [HealthPlanItem],
+        key: @escaping (HealthPlanItem) -> String, showsKindGroups: Bool,
+        contextTitle: String? = nil, suggestedKeys: Set<String> = [],
+        onConfirm: @escaping ([HealthPlanItem]) -> Void
+    ) {
+        self.title = title
+        self.choices = choices
+        self.initialSelection = initialSelection
+        self.key = key
+        self.showsKindGroups = showsKindGroups
+        self.contextTitle = contextTitle
+        self.suggestedKeys = suggestedKeys
+        self.onConfirm = onConfirm
+        var seen = Set<String>()
+        _draft = State(initialValue: initialSelection.filter { seen.insert(key($0)).inserted })
+    }
 
     private struct Row: Identifiable {
         let id: String
@@ -203,21 +226,39 @@ struct HealthPlanLinkPicker: View {
 
     var body: some View {
         let trimmedQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        let selectedKeys = Set(selected.map(key))
+        let selectedKeys = Set(draft.map(key))
         let visible = trimmedQuery.isEmpty ? choices : choices.filter { matches($0, query: trimmedQuery) }
         let listedKeys = Set(visible.map(key))
-        let extraSelected = selected.filter { !listedKeys.contains(key($0)) }
+        let extraSelected = draft.filter { !listedKeys.contains(key($0)) }
+        let suggested = visible.filter { suggestedKeys.contains(key($0)) }
+        let remaining = visible.filter { !suggestedKeys.contains(key($0)) }
+        let hasStructuredDose = draft.contains { $0.vaccineDose != nil }
 
         List {
             if !extraSelected.isEmpty {
                 Section("Выбрано") {
-                    ForEach(rows(extraSelected)) { row($0, selectedKeys: selectedKeys, showsAge: true) }
+                    ForEach(rows(extraSelected)) { row in
+                        planRow(row, selectedKeys: selectedKeys, showsAge: true, hasStructuredDose: hasStructuredDose)
+                    }
                 }
             }
 
-            ForEach(groups(visible)) { group in
+            if !suggested.isEmpty {
+                Section("Подходящие") {
+                    ForEach(rows(suggested)) { row in
+                        planRow(row, selectedKeys: selectedKeys, showsAge: true, hasStructuredDose: hasStructuredDose)
+                    }
+                }
+            }
+
+            ForEach(groups(remaining)) { group in
                 Section(group.title) {
-                    ForEach(group.rows) { row($0, selectedKeys: selectedKeys, showsAge: !showsKindGroups) }
+                    ForEach(group.rows) { row in
+                        planRow(
+                            row, selectedKeys: selectedKeys, showsAge: showsKindGroups || suggested.isEmpty,
+                            hasStructuredDose: hasStructuredDose
+                        )
+                    }
                 }
             }
 
@@ -229,9 +270,55 @@ struct HealthPlanLinkPicker: View {
         .scrollDismissesKeyboard(.immediately)
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            confirmBar
+        }
         .onDisappear {
             healthDismissKeyboard()
         }
+    }
+
+    private var confirmBar: some View {
+        let count = draft.count
+        let buttonTitle = if count > 0 {
+            "Связать \(HealthPlanCount.label(count))"
+        } else if initialSelection.isEmpty {
+            "Связать с планом"
+        } else {
+            "Убрать связь"
+        }
+        let disabled = count == 0 && initialSelection.isEmpty
+
+        return VStack(spacing: AppDesign.Spacing.group) {
+            if let contextTitle = contextTitle?.healthFieldValue {
+                Text("\(contextTitle) · выбрано \(count)")
+                    .font(AppDesign.Typography.detail)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                Text("Выбрано: \(count)")
+                    .font(AppDesign.Typography.detail)
+                    .foregroundStyle(.secondary)
+            }
+            Button {
+                onConfirm(draft)
+                healthDismissKeyboard()
+                dismiss()
+            } label: {
+                Text(buttonTitle)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, minHeight: AppDesign.Metrics.minimumTouch)
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(AppDesign.Palette.accent)
+            .foregroundStyle(AppDesign.Palette.onAccent)
+            .disabled(disabled)
+            .accessibilityIdentifier("health.planLink.confirm")
+        }
+        .padding(.horizontal, AppDesign.Spacing.actionInset)
+        .padding(.vertical, AppDesign.Spacing.group)
+        .background(.bar)
     }
 
     private func rows(_ items: [HealthPlanItem]) -> [Row] {
@@ -248,7 +335,9 @@ struct HealthPlanLinkPicker: View {
             }
         }
 
-        let grouped = Dictionary(grouping: items) { item in item.age ?? "Другие прививки" }
+        let grouped = Dictionary(grouping: items) { item in
+            item.age ?? (item.key.hasPrefix("optional-vaccine:") ? "Дополнительные курсы" : "Другие прививки")
+        }
 
         return grouped.map { name, category in
             Group(id: name, title: name, rows: rows(category.sorted { stageDate($0) < stageDate($1) }))
@@ -282,12 +371,15 @@ struct HealthPlanLinkPicker: View {
             .contains { $0.localizedStandardContains(query) }
     }
 
-    private func row(_ row: Row, selectedKeys: Set<String>, showsAge: Bool) -> some View {
+    private func planRow(
+        _ row: Row, selectedKeys: Set<String>, showsAge: Bool, hasStructuredDose: Bool
+    ) -> some View {
         let item = row.item
         let isSelected = selectedKeys.contains(row.id)
+        let isBlocked = hasStructuredDose && !isSelected && item.vaccineDose == nil
 
         return Button {
-            onToggle(item, !isSelected)
+            toggle(item)
         } label: {
             HStack(spacing: AppDesign.Spacing.row) {
                 Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
@@ -304,12 +396,36 @@ struct HealthPlanLinkPicker: View {
                 }
             }
             .frame(minHeight: AppDesign.Metrics.minimumTouch, alignment: .leading)
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
+        .foregroundStyle(.primary)
+        .disabled(isBlocked)
+        .opacity(isBlocked ? 0.45 : 1)
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .accessibilityValue(isSelected ? "Выбрано" : "Не выбрано")
+        .accessibilityIdentifier("health.planLink.row.\(row.id)")
+    }
+
+    private func toggle(_ item: HealthPlanItem) {
+        let id = key(item)
+        if draft.contains(where: { key($0) == id }) {
+            draft.removeAll { key($0) == id }
+            return
+        }
+        if item.vaccineDose != nil {
+            draft = [item]
+            return
+        }
+        guard !draft.contains(where: { $0.vaccineDose != nil }) else { return }
+        draft.append(item)
     }
 
     private func primaryTitle(_ item: HealthPlanItem) -> String {
+        if item.kind == .vaccine, item.vaccineDose != nil {
+            return item.title
+        }
         if item.kind == .vaccine, item.source != nil, !item.infections.isEmpty {
             return item.infections.joined(separator: ", ")
         }
@@ -318,12 +434,11 @@ struct HealthPlanLinkPicker: View {
     }
 
     private func secondaryDetails(_ item: HealthPlanItem, showsAge: Bool) -> String? {
-        let timing = showsAge || item.hasOnlyNewbornAge ? nil : item.age
-
-        return [timing, item.dose, item.condition]
+        let values = [showsAge ? item.age : nil, item.dose, item.condition]
             .compactMap(\.self)
-            .joined(separator: " · ")
-            .healthFieldValue
+            .filter { !$0.isEmpty }
+
+        return values.isEmpty ? nil : values.joined(separator: " · ")
     }
 }
 

@@ -12,10 +12,20 @@ struct HealthVisitOutcomeEditor: View {
     @State private var day: Date
     @State private var initialDay: Date
     @State private var selected: Set<String> = []
+    @State private var drafts: [UUID: HealthRecord] = [:]
+    @State private var activeEditor: EditorRoute?
     @State private var confirmsClose = false
     @State private var confirmsEmptySave = false
     @State private var operation: Task<Void, Never>?
     @State private var error: String?
+
+    private struct EditorRoute {
+        let id: String
+        let record: HealthRecord?
+        let fact: HealthFact?
+        let kind: HealthKind?
+        let items: [HealthPlanItem]
+    }
 
     init(store: HealthStore, baby: Baby, record: HealthRecord, visit: MedicalVisit) {
         self.store = store
@@ -44,7 +54,7 @@ struct HealthVisitOutcomeEditor: View {
     }
 
     private var hasChanges: Bool {
-        day != initialDay || !selected.isEmpty
+        day != initialDay || !selected.isEmpty || !drafts.isEmpty
     }
 
     private static func today(in timeZone: TimeZone) -> Date {
@@ -57,7 +67,7 @@ struct HealthVisitOutcomeEditor: View {
         let projection = projection
         Form {
             Section {
-                DatePicker("Дата посещения", selection: $day, in: ...today, displayedComponents: .date)
+                DatePicker("Дата посещения", selection: dayBinding, in: ...today, displayedComponents: .date)
                     .environment(\.calendar, CivilDay.healthCalendar)
                     .environment(\.timeZone, CivilDay.healthCalendar.timeZone)
             }
@@ -67,6 +77,11 @@ struct HealthVisitOutcomeEditor: View {
         .disabled(operation != nil)
         .navigationTitle("Результат визита")
         .navigationBarTitleDisplayMode(.inline)
+        .navigationDestination(isPresented: editorPresented) {
+            if let route = activeEditor {
+                editorDestination(route)
+            }
+        }
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
                 Button {
@@ -105,13 +120,75 @@ struct HealthVisitOutcomeEditor: View {
         .onAppear { draftPresented.wrappedValue = true }
         .onDisappear {
             operation?.cancel()
-            draftPresented.wrappedValue = false
+            if activeEditor == nil {
+                draftPresented.wrappedValue = false
+            }
         }
         .onChange(of: store.records) { _, _ in
             selected.subtract(projection.completedKeys)
         }
         .onChange(of: store.epoch) { _, _ in dismiss() }
         .healthVisitError($error)
+    }
+
+    // MARK: - Child editors
+
+    private var editorPresented: Binding<Bool> {
+        Binding {
+            activeEditor != nil
+        } set: { presented in
+            if !presented {
+                activeEditor = nil
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func editorDestination(_ route: EditorRoute) -> some View {
+        if let fact = route.fact, let record = route.record {
+            HealthFactEditor(
+                store: store, baby: baby, fact: fact, record: record,
+                showsCancelButton: false, allowsVisitChanges: false,
+                onDraftSave: { stageDraft($0) }
+            )
+        } else {
+            HealthFactEditor(
+                store: store, baby: baby, kind: route.kind ?? .vaccine, items: route.items,
+                visitID: record.id, initialDay: outcomeDay,
+                showsCancelButton: false, allowsVisitChanges: false,
+                onDraftSave: { stageDraft($0) }
+            )
+        }
+    }
+
+    private func stageDraft(_ drafted: HealthRecord) {
+        if let original = store.records.first(where: { $0.id == drafted.id }), original.body == drafted.body {
+            drafts.removeValue(forKey: drafted.id)
+        } else {
+            drafts[drafted.id] = drafted
+        }
+        activeEditor = nil
+    }
+
+    private func openExisting(_ record: HealthRecord) {
+        guard let fact = record.healthFact else { return }
+        activeEditor = EditorRoute(
+            id: "existing-\(record.id.uuidString)",
+            record: record,
+            fact: fact,
+            kind: nil,
+            items: []
+        )
+    }
+
+    private func openNew(kind: HealthKind, items: [HealthPlanItem], id: String) {
+        activeEditor = EditorRoute(
+            id: id,
+            record: nil,
+            fact: nil,
+            kind: kind,
+            items: items
+        )
     }
 
     // MARK: - Exams
@@ -130,12 +207,8 @@ struct HealthVisitOutcomeEditor: View {
 
     @ViewBuilder
     private func examRow(_ item: HealthPlanItem, projection: HealthProjection) -> some View {
-        if let factRecord = factRecord(for: item), let fact = factRecord.healthFact {
-            NavigationLink {
-                HealthFactEditor(
-                    store: store, baby: baby, fact: fact, record: factRecord, showsCancelButton: false
-                )
-            } label: {
+        if let factEntry = factRecord(for: item, projection: projection) {
+            editorButton(record: factEntry.record) {
                 recordedRow(item.title)
             }
             .accessibilityIdentifier("health.outcome.item.\(item.key)")
@@ -160,6 +233,7 @@ struct HealthVisitOutcomeEditor: View {
                 }
                 .frame(minHeight: AppDesign.Metrics.minimumTouch, alignment: .leading)
             }
+            .buttonStyle(.plain)
             .accessibilityAddTraits(isSelected ? .isSelected : [])
             .accessibilityValue(isSelected ? "Выбрано" : "Не выбрано")
             .accessibilityIdentifier("health.outcome.item.\(item.key)")
@@ -170,44 +244,51 @@ struct HealthVisitOutcomeEditor: View {
 
     private func vaccineSection(_ projection: HealthProjection) -> some View {
         let items = deduplicated(visit.items.filter { $0.kind == .vaccine })
+        let extras = extraVaccineResults(projection)
 
-        // Always offered so a vaccination done at this visit can be recorded even without a plan item.
-        return Section("Прививки") {
-            ForEach(items) { item in
-                vaccineRow(item, projection: projection)
+        return Group {
+            Section("Прививки") {
+                ForEach(items) { item in
+                    vaccineRow(item, projection: projection)
+                }
+                Button {
+                    openNew(kind: .vaccine, items: [], id: "new-other-vaccine")
+                } label: {
+                    Label("Другая прививка", systemImage: "plus")
+                        .frame(minHeight: AppDesign.Metrics.minimumTouch, alignment: .leading)
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.primary)
+                .accessibilityIdentifier("health.outcome.vaccine.other")
             }
-            NavigationLink {
-                HealthFactEditor(
-                    store: store, baby: baby, kind: .vaccine, items: [],
-                    visitID: record.id, initialDay: outcomeDay, showsCancelButton: false
-                )
-            } label: {
-                Label("Другая прививка", systemImage: "plus")
-                    .frame(minHeight: AppDesign.Metrics.minimumTouch, alignment: .leading)
+            if !extras.isEmpty {
+                Section("Другие прививки") {
+                    ForEach(extras, id: \.record.id) { entry in
+                        editorButton(record: entry.record) {
+                            recordedRow(entry.fact.title)
+                        }
+                        .accessibilityIdentifier("health.outcome.vaccine.extra.\(entry.record.id.uuidString)")
+                    }
+                }
             }
         }
     }
 
     @ViewBuilder
     private func vaccineRow(_ item: HealthPlanItem, projection: HealthProjection) -> some View {
-        if let factRecord = factRecord(for: item), let fact = factRecord.healthFact {
-            NavigationLink {
-                HealthFactEditor(
-                    store: store, baby: baby, fact: fact, record: factRecord, showsCancelButton: false
-                )
-            } label: {
+        if let factEntry = factRecord(for: item, projection: projection) {
+            editorButton(record: factEntry.record) {
                 recordedRow(vaccineRowTitle(item))
             }
             .accessibilityIdentifier("health.outcome.vaccine.\(item.key)")
         } else if !item.isReferenceOnly, projection.completedKeys.contains(item.key) {
             historyRow(item, projection: projection)
+        } else if item.vaccineDose != nil, !projection.healthOptionalDoseIsActionable(item) {
+            recordedRow(vaccineRowTitle(item), detail: "Доза больше не актуальна", iconColor: Color.secondary)
+                .accessibilityIdentifier("health.outcome.vaccine.\(item.key)")
         } else {
-            // Opening the vaccination form is the explicit confirmation; nothing is saved from this row itself.
-            NavigationLink {
-                HealthFactEditor(
-                    store: store, baby: baby, kind: .vaccine, items: [item],
-                    visitID: record.id, initialDay: outcomeDay, showsCancelButton: false
-                )
+            Button {
+                openNew(kind: .vaccine, items: [item], id: "new-vaccine-\(item.key)")
             } label: {
                 HStack(spacing: AppDesign.Spacing.row) {
                     Image(systemName: "plus.circle")
@@ -225,13 +306,20 @@ struct HealthVisitOutcomeEditor: View {
                     }
                 }
                 .frame(minHeight: AppDesign.Metrics.minimumTouch, alignment: .leading)
+                .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
+            .foregroundStyle(.primary)
             .accessibilityIdentifier("health.outcome.vaccine.\(item.key)")
         }
     }
 
     private func vaccineRowTitle(_ item: HealthPlanItem) -> String {
-        item.infections.isEmpty ? item.title : item.infections.joined(separator: ", ")
+        if item.vaccineDose != nil {
+            return item.title
+        }
+
+        return item.infections.isEmpty ? item.title : item.infections.joined(separator: ", ")
     }
 
     private func vaccineRowSubtitle(_ item: HealthPlanItem) -> String? {
@@ -246,11 +334,25 @@ struct HealthVisitOutcomeEditor: View {
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
-    // MARK: - Rows and helpers
+    // MARK: - Rows and effective facts
 
-    private func recordedRow(_ title: String, detail: String = "Записано",
-                             iconColor: Color = .accentColor) -> some View
-    {
+    private func editorButton(
+        record: HealthRecord, @ViewBuilder label: () -> some View
+    ) -> some View {
+        Button {
+            openExisting(record)
+        } label: {
+            label()
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(.primary)
+    }
+
+    private func recordedRow(
+        _ title: String, detail: String = "Записано", iconColor: Color = .accentColor
+    ) -> some View {
         HStack(spacing: AppDesign.Spacing.row) {
             Image(systemName: "checkmark.circle.fill")
                 .foregroundStyle(iconColor)
@@ -268,14 +370,10 @@ struct HealthVisitOutcomeEditor: View {
 
     /// History mark; navigable when another saved fact covers the item so a wrong link can be corrected.
     @ViewBuilder
-    private func historyRow(_ item: HealthPlanItem, projection _: HealthProjection) -> some View {
+    private func historyRow(_ item: HealthPlanItem, projection: HealthProjection) -> some View {
         let title = item.kind == .vaccine ? vaccineRowTitle(item) : item.title
-        if let historyRecord = historyFactRecord(for: item), let fact = historyRecord.healthFact {
-            NavigationLink {
-                HealthFactEditor(
-                    store: store, baby: baby, fact: fact, record: historyRecord, showsCancelButton: false
-                )
-            } label: {
+        if let historyRecord = historyFactRecord(for: item, projection: projection) {
+            editorButton(record: historyRecord) {
                 recordedRow(title, detail: "Есть в истории", iconColor: Color.secondary)
             }
         } else {
@@ -289,21 +387,90 @@ struct HealthVisitOutcomeEditor: View {
         return items.filter { seen.insert($0.key).inserted }
     }
 
-    /// The saved fact of this visit that already covers the item, if any.
-    private func factRecord(for item: HealthPlanItem) -> HealthRecord? {
-        projection.facts.first { factRecord in
-            guard let fact = factRecord.healthFact, fact.visitID == record.id else { return false }
+    private func effectiveRecord(_ record: HealthRecord) -> HealthRecord {
+        drafts[record.id] ?? record
+    }
 
-            return fact.items.contains { $0.key == item.key || $0.referenceKey == item.referenceKey }
+    private func visitFacts(
+        _ projection: HealthProjection
+    ) -> [(record: HealthRecord, fact: HealthFact)] {
+        var byID: [UUID: HealthRecord] = [:]
+        for stored in projection.facts where stored.healthFact?.visitID == record.id {
+            byID[stored.id] = effectiveRecord(stored)
+        }
+        for (id, draft) in drafts where byID[id] == nil {
+            guard let fact = draft.healthFact else { continue }
+            let stored = store.records.first { $0.id == id }
+            if let stored {
+                if stored.healthFact?.visitID == record.id {
+                    byID[id] = draft
+                }
+            } else if fact.visitID == record.id {
+                byID[id] = draft
+            }
+        }
+        let ordered = byID.values.sorted {
+            if $0.createdAt != $1.createdAt {
+                return $0.createdAt < $1.createdAt
+            }
+            return $0.id.uuidString < $1.id.uuidString
+        }
+
+        return ordered.compactMap { record in
+            guard let fact = record.healthFact else { return nil }
+            return (record: record, fact: fact)
+        }
+    }
+
+    private func factRecord(
+        for item: HealthPlanItem, projection: HealthProjection
+    ) -> (record: HealthRecord, fact: HealthFact)? {
+        visitFacts(projection).first { entry in
+            entry.fact.items.contains { $0.key == item.key || $0.referenceKey == item.referenceKey }
         }
     }
 
     /// The newest saved fact of another visit (or an unlinked one) covering the item.
-    private func historyFactRecord(for item: HealthPlanItem) -> HealthRecord? {
-        projection.facts.first { factRecord in
-            guard let fact = factRecord.healthFact, fact.visitID != record.id else { return false }
+    private func historyFactRecord(for item: HealthPlanItem, projection: HealthProjection) -> HealthRecord? {
+        projection.facts.first { stored in
+            let record = effectiveRecord(stored)
+            guard let fact = record.healthFact, fact.visitID != self.record.id else { return false }
 
             return fact.items.contains { $0.key == item.key || $0.referenceKey == item.referenceKey }
+        }.map(effectiveRecord)
+    }
+
+    private func extraVaccineResults(
+        _ projection: HealthProjection
+    ) -> [(record: HealthRecord, fact: HealthFact)] {
+        let visitKeys = Set(visit.items.map(\.key))
+        let visitReferenceKeys = Set(visit.items.map(\.referenceKey))
+
+        return visitFacts(projection).filter { entry in
+            guard entry.fact.kind == .vaccine else { return false }
+            return !entry.fact.items.contains { item in
+                visitKeys.contains(item.key) || visitReferenceKeys.contains(item.referenceKey)
+            }
+        }
+    }
+
+    // MARK: - Date binding
+
+    private var dayBinding: Binding<Date> {
+        Binding {
+            day
+        } set: { newValue in
+            let oldDay = outcomeDay
+            day = newValue
+            let newDay = CivilDay(date: newValue, timeZone: CivilDay.healthCalendar.timeZone)
+            let storedIDs = Set(store.records.map(\.id))
+            for (id, record) in drafts where !storedIDs.contains(id) {
+                guard var fact = record.healthFact, fact.day == oldDay else { continue }
+                fact.day = newDay
+                var updated = record
+                updated.body = .fact(fact)
+                drafts[id] = updated
+            }
         }
     }
 
@@ -311,10 +478,11 @@ struct HealthVisitOutcomeEditor: View {
 
     /// A save with nothing recorded silently closes a visit; confirm that the visit still happened.
     private func requestSave() {
+        let projection = projection
         let selectedNow = selected.subtracting(projection.completedKeys)
-        let hasAnyResult = !selectedNow.isEmpty
+        let hasAnyResult = !selectedNow.isEmpty || !drafts.isEmpty
+            || !visitFacts(projection).isEmpty
             || !projection.completedItemKeys(for: record.id).isEmpty
-            || projection.facts.contains { $0.healthFact?.visitID == record.id }
         if hasAnyResult {
             save()
         } else {
@@ -323,23 +491,34 @@ struct HealthVisitOutcomeEditor: View {
     }
 
     private func save() {
-        let linked = projection.completedItemKeys(for: record.id)
-        let selectedNow = selected.subtracting(projection.completedKeys)
+        let projection = projection
         let actualDay = outcomeDay
-        let facts = HealthVisitOutcome.facts(
+        let effectiveFacts = visitFacts(projection)
+        var linkedCompleted = Set<String>()
+        for entry in effectiveFacts where entry.fact.visitID == record.id {
+            linkedCompleted.formUnion(entry.fact.items.filter { !$0.isReferenceOnly }.map(\.key))
+        }
+        let selectedNow = selected.subtracting(projection.completedKeys)
+        let alreadyCompleted = linkedCompleted.union(projection.completedKeys)
+        let examFacts = HealthVisitOutcome.facts(
             visitRecord: record, babyID: baby.id, day: actualDay,
-            selectedKeys: selectedNow, alreadyCompleted: linked.union(projection.completedKeys)
+            selectedKeys: selectedNow, alreadyCompleted: alreadyCompleted
         )
-        let updated = HealthVisitOutcome.updatedVisit(
-            visit, day: actualDay, selectedKeys: selectedNow, alreadyCompleted: linked
+        let updatedVisit = HealthVisitOutcome.updatedVisit(
+            visit, day: actualDay, selectedKeys: selectedNow, alreadyCompleted: linkedCompleted
         )
         var replacement = record
-        replacement.body = .visit(updated)
+        replacement.body = .visit(updatedVisit)
+
+        let storedIDs = Set(store.records.map(\.id))
+        let draftRecords = Array(drafts.values)
+        let creating = examFacts + draftRecords.filter { !storedIDs.contains($0.id) }
+        let updating = draftRecords.filter { storedIDs.contains($0.id) } + [replacement]
 
         operation = Task {
             defer { operation = nil }
             do {
-                try await store.commit(creating: facts, updating: [replacement], epoch: epoch)
+                try await store.commit(creating: creating, updating: updating, epoch: epoch)
                 try Task.checkCancellation()
                 dismiss()
             } catch is CancellationError {

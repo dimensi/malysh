@@ -52,20 +52,24 @@ public struct HealthPlanPersonalization: Codable, Equatable, Sendable {
     public var reason: String?
     public var note: String?
     public var facility: HealthFacilitySnapshot?
+    /// Optional end date of a medical exemption; nil keeps the legacy indefinite exemption.
+    public var exemptionUntil: CivilDay?
 
     public init(
         disposition: HealthDisposition = .normal, date: CivilDay? = nil, reason: String? = nil,
-        note: String? = nil, facility: HealthFacilitySnapshot? = nil
+        note: String? = nil, facility: HealthFacilitySnapshot? = nil, exemptionUntil: CivilDay? = nil
     ) {
         self.disposition = disposition
         self.date = date
         self.reason = reason
         self.note = note
         self.facility = facility
+        self.exemptionUntil = exemptionUntil
     }
 
     public var isEmpty: Bool {
-        disposition == .normal && date == nil && reason == nil && note == nil && facility == nil
+        disposition == .normal && date == nil && reason == nil && note == nil
+            && facility == nil && exemptionUntil == nil
     }
 }
 
@@ -94,6 +98,7 @@ public struct HealthPlanItem: Identifiable, Codable, Equatable, Sendable {
     public var guidance: String?
     public var vaccineDose: HealthVaccineDose?
     public var personalization: HealthPlanPersonalization?
+    public var exemptionUntil: CivilDay?
 
     public var isReferenceOnly: Bool {
         annual == true
@@ -115,7 +120,8 @@ public struct HealthPlanItem: Identifiable, Codable, Equatable, Sendable {
         source: String? = nil, age: String? = nil, condition: String? = nil, approximate: Bool? = nil,
         yearWindow: Bool? = nil, annual: Bool? = nil, guidance: String? = nil,
         personalization: HealthPlanPersonalization? = nil,
-        vaccineDose: HealthVaccineDose? = nil
+        vaccineDose: HealthVaccineDose? = nil,
+        exemptionUntil: CivilDay? = nil
     ) {
         self.key = key
         self.title = title
@@ -137,6 +143,7 @@ public struct HealthPlanItem: Identifiable, Codable, Equatable, Sendable {
         self.guidance = guidance
         self.personalization = personalization
         self.vaccineDose = vaccineDose
+        self.exemptionUntil = exemptionUntil
     }
 }
 

@@ -170,7 +170,9 @@ actor HealthReminderService {
             guard case let .visit(visit) = record.body else { continue }
             let key = record.id.uuidString
             if visit.status.hasScheduledTime || visit.status == .awaiting {
-                booked.formUnion(visit.items.map(\.key))
+                booked.formUnion(visit.items.compactMap {
+                    bookedKey($0, visit: visit, projection: projection, timeZone: input.timeZone)
+                })
             }
             if visit.status.hasScheduledTime {
                 var offsets = Set<Int>()
@@ -207,6 +209,15 @@ actor HealthReminderService {
 
             return $0.identifier(babyID: baby.id) < $1.identifier(babyID: baby.id)
         }
+    }
+
+    private static func bookedKey(
+        _ item: HealthPlanItem, visit: MedicalVisit, projection: HealthProjection, timeZone: TimeZone
+    ) -> String? {
+        guard item.vaccineDose != nil || item.key.hasPrefix("optional-vaccine:") else { return item.key }
+        let zone = TimeZone(identifier: visit.timeZoneID) ?? timeZone
+        return projection.healthOptionalDoseIsActionable(item, visitDate: visit.start, timeZone: zone)
+            ? item.key : nil
     }
 
     private static func planEntries(

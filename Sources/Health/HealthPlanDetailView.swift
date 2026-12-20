@@ -289,7 +289,7 @@ struct HealthPlanDetailView: View {
     @ViewBuilder
     private func standardTiming(_ item: HealthPlanItem) -> some View {
         if item.disposition == .exempt {
-            Label("Медотвод", systemImage: "cross.case")
+            exemptionTiming(item)
         } else if item.disposition == .notApplicable {
             Label("Неприменимо", systemImage: "circle.slash")
         }
@@ -321,6 +321,22 @@ struct HealthPlanDetailView: View {
         }
     }
 
+    @ViewBuilder
+    private func exemptionTiming(_ item: HealthPlanItem) -> some View {
+        Label("Медотвод", systemImage: "cross.case")
+        if let until = item.exemptionUntil {
+            LabeledContent("Действует до", value: HealthDateFormatting.day(until))
+            if HealthExemptionPolicy.isExpired(until) {
+                Label(
+                    "Срок медотвода истёк. Обсудите с врачом дальнейшие действия; пункт не закрывается автоматически.",
+                    systemImage: "exclamationmark.triangle"
+                )
+                .font(AppDesign.Typography.detail)
+                .foregroundStyle(.secondary)
+            }
+        }
+    }
+
     // MARK: - Actions
 
     private enum VisitState {
@@ -345,14 +361,20 @@ struct HealthPlanDetailView: View {
                         primaryLink("Посмотреть запись", symbol: "doc.text", route: .fact(record.id))
                     case let .active(record):
                         primaryLink("Открыть визит", symbol: "calendar", route: .visit(record.id))
-                        secondaryButton(completionTitle(item.kind), symbol: completionSymbol(item.kind)) {
-                            editor = .fact(item)
+                        if projection.healthOptionalDoseIsActionable(item) {
+                            secondaryButton(completionTitle(item.kind), symbol: completionSymbol(item.kind)) {
+                                editor = .fact(item)
+                            }
                         }
                     case let .outcome(record, visit):
-                        primaryButton("Записать результат", symbol: "square.and.pencil") {
-                            editor = .outcome(record, visit)
+                        if projection.healthOptionalDoseIsActionable(item) {
+                            primaryButton("Записать результат", symbol: "square.and.pencil") {
+                                editor = .outcome(record, visit)
+                            }
+                            secondaryLink("Открыть визит", symbol: "calendar", route: .visit(record.id))
+                        } else {
+                            primaryLink("Открыть визит", symbol: "calendar", route: .visit(record.id))
                         }
-                        secondaryLink("Открыть визит", symbol: "calendar", route: .visit(record.id))
                     case .none:
                         itemActions(item, projection: projection, due: due, canSchedule: canSchedule)
                     }
@@ -411,7 +433,9 @@ struct HealthPlanDetailView: View {
         } else {
             switch item.disposition {
             case .exempt:
-                primaryButton("Изменить медотвод", symbol: "cross.case") { editor = .exempt(item) }
+                let expired = HealthExemptionPolicy.isExpired(item.exemptionUntil)
+                primaryButton(expired ? "Пересмотреть медотвод" : "Изменить медотвод",
+                              symbol: "cross.case") { editor = .exempt(item) }
                 secondaryButton("Вернуть к календарю", symbol: "arrow.counterclockwise") { requestReset() }
             case .notApplicable:
                 primaryButton("Изменить статус", symbol: "circle.slash") { editor = .notApplicable(item) }

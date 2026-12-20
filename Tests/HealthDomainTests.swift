@@ -708,8 +708,126 @@ final class HealthDomainTests: XCTestCase {
             disposition: .deferred, date: day(2024, 6, 10), reason: "Причина", note: "Заметка"
         )
         XCTAssertEqual(try decoder.decode(HealthPlanItem.self, from: JSONEncoder().encode(item)), item)
+        XCTAssertNil(oldItem.exemptionUntil)
         XCTAssertTrue(HealthPlanPersonalization().isEmpty)
         XCTAssertFalse(item.personalization?.isEmpty ?? true)
+
+        let oldPersonalization = try decoder.decode(
+            HealthPlanPersonalization.self,
+            from: Data(#"{"disposition":"exempt","reason":"Причина"}"#.utf8)
+        )
+        XCTAssertNil(oldPersonalization.exemptionUntil)
+        var exempt = item
+        exempt.disposition = .exempt
+        exempt.exemptionUntil = day(2025, 1, 15)
+        XCTAssertEqual(try decoder.decode(HealthPlanItem.self, from: JSONEncoder().encode(exempt)), exempt)
+    }
+
+    // HE-D: medical exemption may end on a date without closing the item or interpreting expiry as permission.
+    func testExemptionEndDateOverlaysWithoutAutoCompletion() throws {
+        let schedule = try fixtureSchedule(version: "v1", routineMonths: 36)
+        let child = baby(2024, 1, 31)
+        let now = date(2024, 4, 1)
+        let until = day(2027, 6, 30)
+        var item = HealthPlanItem(
+            key: "routine", title: "Routine", kind: .doctor, source: "test",
+            personalization: HealthPlanPersonalization(disposition: .exempt, reason: "Причина", exemptionUntil: until)
+        )
+        let projection = HealthProjection(
+            baby: child, records: [HealthRecord(babyID: child.id, body: .plan(item))],
+            now: now, timeZone: utc, schedule: schedule
+        )
+        let exempt = try XCTUnwrap(projection.planItems.first { $0.key == "routine" })
+        XCTAssertEqual(exempt.disposition, .exempt)
+        XCTAssertEqual(exempt.exemptionUntil, until)
+        XCTAssertEqual(exempt.recommended, day(2027, 1, 31))
+        XCTAssertNil(exempt.personalization)
+        XCTAssertTrue(projection.attention.isEmpty)
+        XCTAssertFalse(HealthExemptionPolicy.isExpired(until, today: day(2027, 6, 30)))
+        XCTAssertTrue(HealthExemptionPolicy.isExpired(until, today: day(2027, 7, 1)))
+        XCTAssertEqual(HealthExemptionPolicy.defaultEnd(from: day(2026, 12, 20)), day(2027, 1, 20))
+
+        item.personalization = HealthPlanPersonalization(disposition: .exempt, reason: "Причина")
+        let indefinite = HealthProjection(
+            baby: child, records: [HealthRecord(babyID: child.id, body: .plan(item))],
+            now: now, timeZone: utc, schedule: schedule
+        )
+        let legacy = try XCTUnwrap(indefinite.planItems.first { $0.key == "routine" })
+        XCTAssertNil(legacy.exemptionUntil)
+        XCTAssertEqual(legacy.disposition, .exempt)
+
+        var invalidDay = day(2027, 1, 1)
+        invalidDay.month = 13
+        var invalid = HealthPlanPersonalization(disposition: .exempt, exemptionUntil: invalidDay)
+        invalid.reason = "Причина"
+        let invalidItem = HealthPlanItem(
+            key: "routine", title: "Routine", kind: .doctor, source: "test", personalization: invalid
+        )
+        XCTAssertFalse(HealthBackupValidation.isValid(HealthRecord(babyID: child.id, body: .plan(invalidItem))))
+    }
+
+    // HE-V: a standalone vaccination title follows automatic choices, while a user title stays intact.
+    func testVaccinationTitlePolicySyncsAutomaticValuesAndPreservesUserTitles() {
+        let tb = HealthPlanItem(key: "tb", title: "Вакцинация против туберкулёза", kind: .vaccine,
+                                infections: ["Туберкулёз"])
+        XCTAssertEqual(
+            HealthFactTitlePolicy.automaticTitle(kind: .vaccine, items: [], infections: [], vaccine: "Пентаксим"),
+            "Прививка: Пентаксим"
+        )
+        XCTAssertEqual(
+            HealthFactTitlePolicy.automaticTitle(kind: .vaccine, items: [tb], infections: ["Туберкулёз"], vaccine: nil),
+            "Туберкулёз"
+        )
+        var drugFact = HealthFact(title: "Прививка: Пентаксим", kind: .vaccine, day: day(2024, 5, 1),
+                                  vaccine: "Пентаксим")
+        XCTAssertTrue(HealthFactTitlePolicy.isAutomatic(drugFact))
+        drugFact.title = "Моя прививка"
+        XCTAssertFalse(HealthFactTitlePolicy.isAutomatic(drugFact))
+
+        let legacyLinked = HealthFact(title: "Вакцинация против туберкулёза", kind: .vaccine, day: day(2024, 5, 1),
+                                      items: [tb], infections: ["Туберкулёз"])
+        XCTAssertTrue(HealthFactTitlePolicy.isAutomatic(legacyLinked))
+        let changed = HealthFact(title: "Другое название", kind: .vaccine, day: day(2024, 5, 1), items: [tb])
+        XCTAssertFalse(HealthFactTitlePolicy.isAutomatic(changed))
+    }
+
+    // HE-V: new visits default to daytime slots; historical visits inherit their civil day's noon.
+    func testVisitStartDefaultsRespectDaytimeAndCivilDays() throws {
+        func stamp(_ year: Int, _ month: Int, _ day: Int, _ hour: Int, _ minute: Int,
+                   zone: TimeZone? = nil) -> Date
+        {
+            var calendar = Calendar(identifier: .gregorian)
+            calendar.timeZone = zone ?? TimeZone(identifier: "UTC") ?? .current
+            return calendar.date(from: DateComponents(year: year, month: month, day: day,
+                                                      hour: hour, minute: minute)) ?? Date.distantPast
+        }
+        let utc = try XCTUnwrap(TimeZone(identifier: "UTC"))
+        XCTAssertEqual(HealthVisitEditor.defaultStart(for: [], now: stamp(2026, 12, 20, 3, 51), timeZone: utc),
+                       stamp(2026, 12, 20, 9, 0))
+        XCTAssertEqual(HealthVisitEditor.defaultStart(for: [], now: stamp(2026, 12, 20, 14, 10), timeZone: utc),
+                       stamp(2026, 12, 20, 14, 30))
+        XCTAssertEqual(HealthVisitEditor.defaultStart(for: [], now: stamp(2026, 12, 20, 20, 15), timeZone: utc),
+                       stamp(2026, 12, 21, 9, 0))
+        let future = HealthPlanItem(key: "future", title: "Прививка", kind: .vaccine, recommended: day(2026, 12, 25))
+        XCTAssertEqual(HealthVisitEditor.defaultStart(for: [future], now: stamp(2026, 12, 20, 14, 10), timeZone: utc),
+                       stamp(2026, 12, 25, 10, 0))
+
+        XCTAssertEqual(
+            HealthPastVisitDraft.start(for: day(2026, 12, 8), now: stamp(2026, 12, 20, 0, 0), timeZone: utc),
+            stamp(2026, 12, 8, 12, 0)
+        )
+        XCTAssertEqual(
+            HealthPastVisitDraft.start(for: day(2026, 12, 20), now: stamp(2026, 12, 20, 3, 51), timeZone: utc),
+            stamp(2026, 12, 20, 3, 51)
+        )
+        XCTAssertEqual(
+            HealthPastVisitDraft.start(for: day(2026, 12, 20), now: stamp(2026, 12, 20, 0, 0), timeZone: utc),
+            stamp(2026, 12, 20, 0, 0)
+        )
+        let yekat = try XCTUnwrap(TimeZone(identifier: "Asia/Yekaterinburg"))
+        XCTAssertEqual(HealthVisitEditor.defaultStart(for: [], now: stamp(2026, 12, 21, 4, 30, zone: yekat),
+                                                      timeZone: yekat),
+                       stamp(2026, 12, 21, 9, 0, zone: yekat))
     }
 
     // HE-V: linking helpers pick the single occurred visit, keep manual fact fields, and save

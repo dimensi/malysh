@@ -66,10 +66,15 @@ struct HealthVisitEditor: View {
 
         let snapshots = record?.healthLinkedVisit?.items ?? items
         let existing = record?.healthLinkedVisit?.items ?? []
-        return (items + projection.visiblePlanItems + snapshots + visit.items).filter {
-            let candidate = $0
-            return (existing.contains(candidate) || projection.healthOptionalDoseIsActionable(candidate))
-                && seen.insert(candidate.key).inserted
+        let options = visit.items + existing + items + snapshots + projection.linkablePlanItems
+        return options.filter { candidate in
+            guard seen.insert(candidate.key).inserted else { return false }
+            if existing.contains(candidate) || visit.items.contains(where: { $0.key == candidate.key }) {
+                return true
+            }
+
+            return !projection.completedKeys.contains(candidate.key)
+                && projection.healthOptionalDoseIsActionable(candidate)
         }
     }
 
@@ -139,19 +144,25 @@ struct HealthVisitEditor: View {
 
             if !choices.isEmpty {
                 Section {
-                    NavigationLink {
-                        HealthPlanLinkPicker(
-                            title: "Связанные назначения",
-                            choices: choices,
-                            selected: visit.items,
-                            key: { $0.key },
-                            showsKindGroups: true,
-                            onToggle: togglePlanItem
-                        )
-                    } label: {
-                        LabeledContent("Связанные назначения", value: "\(visit.items.count)")
+                    if visit.items.isEmpty {
+                        NavigationLink {
+                            visitPlanPicker(choices: choices)
+                        } label: {
+                            Label("Связать с планом", systemImage: "plus")
+                                .frame(minHeight: AppDesign.Metrics.minimumTouch, alignment: .leading)
+                        }
+                        .accessibilityIdentifier("health.visit.planLink")
+                    } else if visit.items.count == 1, let item = visit.items.first {
+                        HealthSelectionRow(label: "По плану", value: planLinkTitle(item)) {
+                            visitPlanPicker(choices: choices)
+                        }
+                        .accessibilityIdentifier("health.visit.planLink")
+                    } else {
+                        HealthSelectionRow(label: "По плану", value: HealthPlanCount.label(visit.items.count)) {
+                            visitPlanPicker(choices: choices)
+                        }
+                        .accessibilityIdentifier("health.visit.planLink")
                     }
-                    .accessibilityIdentifier("health.visit.planLink")
                 }
             }
 
@@ -320,31 +331,77 @@ struct HealthVisitEditor: View {
         return minutes
     }
 
-    private func togglePlanItem(_ item: HealthPlanItem, selected: Bool) {
-        if selected {
-            visit.items.append(item)
-            if visit.title.healthFieldValue == nil {
-                visit.title = item.title
-            }
-        } else {
-            visit.items.removeAll { $0.key == item.key }
+    private func visitPlanPicker(choices: [HealthPlanItem]) -> some View {
+        HealthPlanLinkPicker(
+            title: "Пункты плана",
+            choices: choices,
+            initialSelection: visit.items,
+            key: { $0.key },
+            showsKindGroups: true,
+            onConfirm: applyPlanSelection
+        )
+    }
+
+    private func planLinkTitle(_ item: HealthPlanItem) -> String {
+        if item.kind == .vaccine, item.vaccineDose != nil {
+            return item.title
+        }
+        if item.kind == .vaccine, item.source != nil, !item.infections.isEmpty {
+            return item.infections.joined(separator: ", ")
+        }
+
+        return item.title
+    }
+
+    private func applyPlanSelection(_ selected: [HealthPlanItem]) {
+        let wasEmpty = visit.items.isEmpty
+        var seen = Set<String>()
+        visit.items = selected.filter { seen.insert($0.key).inserted }
+        if wasEmpty, visit.title.healthFieldValue == nil, let first = visit.items.first {
+            visit.title = first.title
         }
     }
 
-    /// A new booking pre-fills the recommended civil day at 10:00 local when it is still ahead; otherwise now.
-    private static func defaultStart(for items: [HealthPlanItem]) -> Date {
-        let calendar = Calendar.current
-        let now = Date()
-        guard let recommended = items.compactMap(\.recommended).min(by: {
+    /// Pre-fills a new booking with a future recommended day at 10:00, or the next sensible
+    /// daytime half-hour slot for a standalone visit. Saved visits are never changed.
+    static func defaultStart(
+        for items: [HealthPlanItem], now: Date = Date(), timeZone: TimeZone = .current
+    ) -> Date {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        let today = CivilDay(date: now, timeZone: timeZone)
+        let recommended = items.compactMap(\.recommended).min {
             ($0.healthDate ?? .distantFuture) < ($1.healthDate ?? .distantFuture)
-        }) else { return now }
-        var components = DateComponents()
-        components.year = recommended.year
-        components.month = recommended.month
-        components.day = recommended.day
-        components.hour = 10
+        }
+        if let recommended, let dayDate = recommended.date(calendar: calendar),
+           let recommendedDate = recommended.healthDate,
+           let todayDate = today.healthDate,
+           recommendedDate >= calendar.startOfDay(for: todayDate),
+           let candidate = calendar.date(bySettingHour: 10, minute: 0, second: 0, of: dayDate),
+           candidate > now
+        {
+            return candidate
+        }
 
-        guard let candidate = calendar.date(from: components), candidate > now else { return now }
+        return nextDaytimeSlot(after: now, calendar: calendar)
+    }
+
+    private static func nextDaytimeSlot(after now: Date, calendar: Calendar) -> Date {
+        let startOfDay = calendar.startOfDay(for: now)
+        let step: TimeInterval = 30 * 60
+        let elapsed = now.timeIntervalSince(startOfDay)
+        let next = (floor(elapsed / step) + 1) * step
+        let candidate = startOfDay.addingTimeInterval(next)
+        let candidateDay = calendar.startOfDay(for: candidate)
+        let hour = calendar.component(.hour, from: candidate)
+        if hour < 8 {
+            return calendar.date(bySettingHour: 9, minute: 0, second: 0, of: candidateDay) ?? candidate
+        }
+        if hour >= 20 {
+            let nextDay = calendar.date(byAdding: .day, value: 1, to: candidateDay) ?? candidateDay
+
+            return calendar.date(bySettingHour: 9, minute: 0, second: 0, of: nextDay) ?? candidate
+        }
 
         return candidate
     }

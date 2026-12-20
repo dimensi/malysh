@@ -356,11 +356,22 @@ struct HealthManualPlanLink: View {
 
     var body: some View {
         NavigationLink(value: HealthRoute.plan(item.key)) {
-            let status = completed ? "Выполнено" : item.disposition.healthDispositionLabel
-            let detail = [status, item.recommended?.healthDate.map(healthHomeDayLabel)]
-                .compactMap(\.self).joined(separator: " · ")
             HealthHomeRow(title: item.title, detail: detail, icon: .kind(item.kind))
         }
+    }
+
+    private var detail: String {
+        var parts: [String] = [completed ? "Выполнено" : item.disposition.healthDispositionLabel]
+        if let date = item.recommended?.healthDate {
+            parts.append(healthHomeDayLabel(date))
+        }
+        if item.disposition == .exempt, let until = item.exemptionUntil,
+           let summary = HealthExemptionPolicy.summary(until: until)
+        {
+            parts.append(summary)
+        }
+
+        return parts.joined(separator: " · ")
     }
 }
 

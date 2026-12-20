@@ -11,6 +11,9 @@ public struct HealthProjection: Sendable {
     public let plan: [HealthRecord]
     public let planItems: [HealthPlanItem]
     public let visiblePlanItems: [HealthPlanItem]
+    /// Full eligible plan set for linking and choice flows: all ages regardless of the home
+    /// display horizon, while calendar mode `.off` still keeps the hidden calendar out.
+    public let linkablePlanItems: [HealthPlanItem]
     public let calendar: String?
     let calendarMode: HealthCalendarMode
     public let scheduleSources: [HealthSchedule.Source]
@@ -85,11 +88,11 @@ public struct HealthProjection: Sendable {
         let resolved = Self.resolvedPlan(plan, baselines: baselines, calendarAvailable: calendarAvailable)
         personalizedKeys = resolved.personalizedKeys
         legacyCalendarKeys = resolved.legacyCalendarKeys
-        planItems = (resolved.items + displayVirtual.filter { !resolved.keys.contains($0.key) }).sorted {
-            let left = $0.recommended?.healthDate ?? .distantFuture
-            let right = $1.recommended?.healthDate ?? .distantFuture
-            return left != right ? left < right : $0.key < $1.key
-        }
+        planItems = Self.sortedPlanItems(resolved.items + displayVirtual.filter { !resolved.keys.contains($0.key) })
+        let linkableVirtual = mode == .off ? displayVirtual : allVirtual + optionalVaccineItems
+        linkablePlanItems = Self.sortedPlanItems(
+            resolved.items + linkableVirtual.filter { !resolved.keys.contains($0.key) }
+        )
 
         let bookkeeping = Self.completedBookkeeping(current)
         facts = bookkeeping.facts
@@ -98,8 +101,9 @@ public struct HealthProjection: Sendable {
         completedKeysByVisit = bookkeeping.keysByVisit
         let visitEntries = Self.projectedVisits(current, completedKeysByVisit: bookkeeping.keysByVisit)
         visits = visitEntries.map(\.record)
-        visiblePlanItems = Self.visibleItems(planItems, mode: mode, today: today, records: current,
-                                             keys: (overrides: planKeys, completed: completed))
+        let visible = Self.visibleItems(planItems, mode: mode, today: today, records: current,
+                                        keys: (overrides: planKeys, completed: completed))
+        visiblePlanItems = visible
         facilities = current.filter {
             if case .facility = $0.body {
                 return true
@@ -110,7 +114,18 @@ public struct HealthProjection: Sendable {
         let active = visitEntries.filter { $0.visit.status.hasScheduledTime && $0.visit.end > now }
         let booked = Set(visitEntries.filter {
             $0.visit.status.hasScheduledTime || $0.visit.status == .awaiting
-        }.flatMap { $0.visit.items.map(\.key) })
+        }.flatMap { entry -> [String] in
+            let visit = entry.visit
+            let zone = TimeZone(identifier: visit.timeZoneID) ?? timeZone
+            return visit.items.compactMap { item in
+                guard item.vaccineDose != nil || item.key.hasPrefix("optional-vaccine:") else {
+                    return item.key
+                }
+                return Self.optionalDoseIsActionable(
+                    item, visible: visible, completed: completed, visitDate: visit.start, timeZone: zone
+                ) ? item.key : nil
+            }
+        })
         let postVisit = visitEntries.filter {
             let visit = $0.visit
             return (visit.status == .awaiting || (visit.status.hasScheduledTime && visit.end <= now))
@@ -156,6 +171,14 @@ public struct HealthProjection: Sendable {
         conflicting.formUnion(bookkeeping.factIDsByKey.values.filter { $0.count > 1 }.joined())
         conflicting.formUnion(Self.overlappingVisitIDs(active))
         conflicts = conflicting
+    }
+
+    private static func sortedPlanItems(_ items: [HealthPlanItem]) -> [HealthPlanItem] {
+        items.sorted {
+            let left = $0.recommended?.healthDate ?? .distantFuture
+            let right = $1.recommended?.healthDate ?? .distantFuture
+            return left != right ? left < right : $0.key < $1.key
+        }
     }
 
     private static func savedPlan(
@@ -356,6 +379,8 @@ public struct HealthProjection: Sendable {
         effective.reason = personalization.reason
         effective.note = personalization.note
         effective.facility = personalization.facility
+        effective.exemptionUntil = personalization.disposition == .exempt
+            ? personalization.exemptionUntil : nil
         if personalization.disposition == .deferred, let date = personalization.date {
             effective.recommended = date
             effective.recommendedUntil = nil
@@ -372,7 +397,7 @@ public struct HealthProjection: Sendable {
             && item.source == baseline.source && item.age == baseline.age && item.condition == baseline.condition
             && item.approximate == baseline.approximate && item.yearWindow == baseline.yearWindow
             && item.annual == baseline.annual && item.guidance == baseline.guidance
-            && item.vaccineDose == baseline.vaccineDose
+            && item.vaccineDose == baseline.vaccineDose && item.exemptionUntil == baseline.exemptionUntil
     }
 
     /// Reads the personal fields of a legacy full copy; a moved date becomes an explicit deferral date.
@@ -380,7 +405,8 @@ public struct HealthProjection: Sendable {
         _ item: HealthPlanItem, baseline: HealthPlanItem
     ) -> HealthPlanPersonalization {
         var personalization = HealthPlanPersonalization(
-            disposition: item.disposition, reason: item.reason, note: item.note, facility: item.facility
+            disposition: item.disposition, reason: item.reason, note: item.note, facility: item.facility,
+            exemptionUntil: item.disposition == .exempt ? item.exemptionUntil : nil
         )
         if item.disposition == .deferred, item.recommended != baseline.recommended {
             personalization.date = item.recommended
@@ -504,19 +530,29 @@ extension HealthPlanItem {
 }
 
 extension HealthProjection {
-    func healthOptionalDoseIsActionable(_ item: HealthPlanItem, visitDate: Date? = nil,
-                                        timeZone: TimeZone = .current) -> Bool
-    {
+    private static func optionalDoseIsActionable(
+        _ item: HealthPlanItem, visible: [HealthPlanItem], completed: Set<String>,
+        visitDate: Date? = nil, timeZone: TimeZone = .current
+    ) -> Bool {
         guard item.vaccineDose != nil || item.key.hasPrefix("optional-vaccine:") else { return true }
         guard let dose = item.vaccineDose, item.approximate != true,
-              let latest = visiblePlanItems.first(where: { $0.key == item.key }),
+              let latest = visible.first(where: { $0.key == item.key }),
               latest.vaccineDose == dose, latest.approximate != true,
               latest.disposition == .normal || latest.disposition == .deferred,
-              !completedKeys.contains(item.key)
+              !completed.contains(item.key)
         else { return false }
         guard let visitDate else { return true }
         let day = CivilDay(date: visitDate, timeZone: timeZone).healthPickerDate
         return (latest.recommended.map { day >= $0.healthPickerDate } ?? false)
             && (latest.recommendedUntil.map { day <= $0.healthPickerDate } ?? true)
+    }
+
+    func healthOptionalDoseIsActionable(_ item: HealthPlanItem, visitDate: Date? = nil,
+                                        timeZone: TimeZone = .current) -> Bool
+    {
+        Self.optionalDoseIsActionable(
+            item, visible: visiblePlanItems, completed: completedKeys,
+            visitDate: visitDate, timeZone: timeZone
+        )
     }
 }

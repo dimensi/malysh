@@ -14,6 +14,13 @@ public enum HealthVaccineDirection: String, Codable, CaseIterable, Sendable, Has
         case .menB: "Менингококк B"
         }
     }
+
+    var referenceInfection: String {
+        switch self {
+        case .rotavirus: "Ротавирусная инфекция"
+        case .acwy, .menB: "Менингококковая инфекция"
+        }
+    }
 }
 
 public struct HealthVaccinationCourse: Codable, Sendable, Equatable {
@@ -71,6 +78,16 @@ struct HealthOptionalVaccineCatalog: Decodable, Sendable {
         return catalog
     }()
 
+    static let productAliases: [String: [String]] = [
+        "rota-v-aid": ["Рота-В-Эйд", "Rota-V-Aid"], "rotateq": ["RotaTeq"],
+        "menquadfi": ["MenQuadfi"], "menactra": ["Menactra"], "bexsero": ["Bexsero"],
+        "nimenrix": ["Nimenrix"],
+    ]
+
+    func aliases(for product: HealthVaccineProduct) -> [String] {
+        Self.productAliases[product.id] ?? []
+    }
+
     func identifiesProduct(_ text: String?, in direction: HealthVaccineDirection) -> Bool {
         guard let text else { return false }
         func normalized(_ value: String) -> String {
@@ -78,15 +95,11 @@ struct HealthOptionalVaccineCatalog: Decodable, Sendable {
                 .unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) }
                 .map(String.init).joined()
         }
-        let aliases: [String: [String]] = [
-            "rota-v-aid": ["Рота-В-Эйд", "Rota-V-Aid"], "rotateq": ["RotaTeq"],
-            "menquadfi": ["MenQuadfi"], "menactra": ["Menactra"], "bexsero": ["Bexsero"],
-            "nimenrix": ["Nimenrix"],
-        ]
         let key = normalized(text)
         guard !key.isEmpty else { return false }
         return products.contains { product in
-            product.direction == direction && ([product.title, product.id] + (aliases[product.id] ?? []))
+            product.direction == direction
+                && ([product.title, product.id] + aliases(for: product))
                 .contains { normalized($0) == key }
         }
     }

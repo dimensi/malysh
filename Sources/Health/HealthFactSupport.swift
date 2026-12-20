@@ -174,6 +174,226 @@ enum HealthFactRecentValues {
     }
 }
 
+/// Keeps an automatically generated vaccination title in sync with the current selection while
+/// preserving a title explicitly entered by the user.
+enum HealthFactTitlePolicy {
+    static func automaticTitle(
+        kind: HealthKind, items: [HealthPlanItem], infections: [String], vaccine: String?
+    ) -> String? {
+        if kind == .vaccine, items.isEmpty {
+            if let vaccine = vaccine?.healthFieldValue {
+                return "Прививка: \(vaccine)"
+            }
+            let names = unique(infections)
+            return names.isEmpty ? nil : "Прививка: \(names.joined(separator: ", "))"
+        }
+        let planInfections = unique(items.flatMap(\.infections))
+        if kind == .vaccine, !planInfections.isEmpty {
+            return planInfections.joined(separator: ", ")
+        }
+        let titles = unique(items.map(\.title))
+        return titles.isEmpty ? nil : titles.joined(separator: " · ")
+    }
+
+    static func isAutomatic(_ fact: HealthFact) -> Bool {
+        guard let stored = fact.title.healthFieldValue else { return true }
+        let key = normalized(stored)
+        return candidates(
+            kind: fact.kind, items: fact.items, infections: fact.infections, vaccine: fact.vaccine
+        ).contains { normalized($0) == key }
+    }
+
+    private static func candidates(
+        kind: HealthKind, items: [HealthPlanItem], infections: [String], vaccine: String?
+    ) -> [String] {
+        var values: [String] = []
+        let titles = unique(items.map(\.title))
+        if !titles.isEmpty {
+            values.append(titles.joined(separator: " · "))
+            values.append(contentsOf: titles)
+        }
+        let planInfections = unique(items.flatMap(\.infections))
+        if kind == .vaccine, !planInfections.isEmpty {
+            values.append(planInfections.joined(separator: ", "))
+        }
+        if kind == .vaccine, items.isEmpty {
+            let infectionText = unique(infections).joined(separator: ", ")
+            if !infectionText.isEmpty {
+                values.append("Прививка: \(infectionText)")
+                values.append(infectionText)
+            }
+            if let vaccine = vaccine?.healthFieldValue {
+                values.append("Прививка: \(vaccine)")
+                values.append(vaccine)
+            }
+        }
+        return values
+    }
+
+    private static func unique(_ values: [String]) -> [String] {
+        var seen = Set<String>()
+        return values.compactMap(\.healthFieldValue).filter { seen.insert($0).inserted }
+    }
+
+    private static func normalized(_ value: String) -> String {
+        value.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+            .lowercased(with: Locale(identifier: "ru_RU"))
+    }
+}
+
+/// Preserves the structured-course confirmation guards so the generic editor cannot bypass them.
+struct HealthOptionalDoseConfirmation {
+    let dose: HealthVaccineDose
+    let items: [HealthPlanItem]
+    let hasRecord: Bool
+    let originalItems: [HealthPlanItem]
+    let vaccine: String?
+    let itemIsActionable: Bool
+    let productTitle: String?
+}
+
+enum HealthOptionalDosePolicy {
+    static func canConfirm(_ context: HealthOptionalDoseConfirmation) -> Bool {
+        guard context.items.count <= 1 else { return false }
+        if let original = context.originalItems.first?.vaccineDose, context.hasRecord, original == context.dose {
+            return true
+        }
+        if context.items.first != nil, !context.itemIsActionable {
+            return false
+        }
+        if context.hasRecord, context.items.isEmpty {
+            return true
+        }
+        return context.productTitle == context.vaccine
+    }
+}
+
+/// Conservative matching of a selected combination vaccine against open plan recommendations.
+/// Uses only the verified catalog composition; it never infers medical applicability. A compact
+/// automatic suggestion is produced only when each matched infection has one nearest stage and the
+/// selected stages belong to one coherent vaccination stage; otherwise the picker stays manual.
+enum HealthVaccinePlanMatcher {
+    static func matches(_ drug: HealthVaccineReferenceDrug, item: HealthPlanItem) -> Bool {
+        guard item.kind == .vaccine else { return false }
+        if let dose = item.vaccineDose {
+            guard drug.optionalProductID == dose.productID else { return false }
+        } else if item.key.hasPrefix("optional-vaccine:") {
+            return false
+        }
+        let itemInfections = Set(item.infections.map(HealthValueItem.inputKey(for:)))
+        guard !itemInfections.isEmpty else { return false }
+        let drugInfections = Set(drug.matchingInfections.map(HealthValueItem.inputKey(for:)))
+        return itemInfections.isSubset(of: drugInfections)
+    }
+
+    static func suggestedKeys(
+        drug: HealthVaccineReferenceDrug, candidates: [HealthPlanItem], referenceDay: CivilDay,
+        completedKeys: Set<String>, unavailableOptionalKeys: Set<String> = []
+    ) -> Set<String> {
+        let eligible = eligibleCandidates(
+            drug: drug, candidates: candidates, completedKeys: completedKeys,
+            unavailableOptionalKeys: unavailableOptionalKeys
+        )
+        guard !eligible.isEmpty,
+              let nearest = nearestStage(drug: drug, eligible: eligible, referenceDate: referenceDay.healthDate),
+              hasCoherentStage(nearest)
+        else { return [] }
+
+        return Set(nearest.map(\.referenceKey))
+    }
+
+    private static func eligibleCandidates(
+        drug: HealthVaccineReferenceDrug, candidates: [HealthPlanItem], completedKeys: Set<String>,
+        unavailableOptionalKeys: Set<String>
+    ) -> [HealthPlanItem] {
+        var uniqueKeys = Set<String>()
+
+        return candidates.filter { item in
+            guard eligibleForSuggestion(
+                item, completedKeys: completedKeys, unavailableOptionalKeys: unavailableOptionalKeys
+            ) else { return false }
+            return matches(drug, item: item) && item.recommended != nil
+                && uniqueKeys.insert(item.referenceKey).inserted
+        }
+    }
+
+    private static func nearestStage(
+        drug: HealthVaccineReferenceDrug, eligible: [HealthPlanItem], referenceDate: Date?
+    ) -> [HealthPlanItem]? {
+        var nearest: [HealthPlanItem] = []
+        let infections = Set(drug.matchingInfections.map(HealthValueItem.inputKey(for:)))
+        for infection in infections {
+            let items = eligible.filter { item in
+                item.infections.contains { HealthValueItem.inputKey(for: $0) == infection }
+            }
+            guard !items.isEmpty, let closest = closestItems(items, to: referenceDate) else { continue }
+            let closestKeys = Set(closest.map(\.referenceKey))
+            guard closestKeys.count == 1, let item = closest.first else { return nil }
+            if !nearest.contains(where: { $0.referenceKey == item.referenceKey }) {
+                nearest.append(item)
+            }
+        }
+
+        return nearest.isEmpty ? nil : nearest
+    }
+
+    private static func closestItems(
+        _ items: [HealthPlanItem], to referenceDate: Date?
+    ) -> [HealthPlanItem]? {
+        let scored = items.map { (item: $0, distance: distance($0, from: referenceDate)) }
+        guard let best = scored.map(\.distance).min() else { return nil }
+
+        return scored.filter { $0.distance == best }.map(\.item)
+    }
+
+    private static func hasCoherentStage(_ nearest: [HealthPlanItem]) -> Bool {
+        let startDays = Set(nearest.compactMap { item in
+            item.recommended.map { "\($0.year)-\($0.month)-\($0.day)" }
+        })
+        guard startDays.count == 1 else { return false }
+        var claimedInfections = Set<String>()
+        for item in nearest {
+            let infections = Set(item.infections.map(HealthValueItem.inputKey(for:)))
+            guard claimedInfections.isDisjoint(with: infections) else { return false }
+            claimedInfections.formUnion(infections)
+        }
+
+        return true
+    }
+
+    private static func eligibleForSuggestion(
+        _ item: HealthPlanItem, completedKeys: Set<String>, unavailableOptionalKeys: Set<String>
+    ) -> Bool {
+        guard !item.isReferenceOnly, item.condition == nil,
+              item.disposition == .normal || item.disposition == .deferred,
+              !completedKeys.contains(item.key), !unavailableOptionalKeys.contains(item.referenceKey)
+        else { return false }
+        if item.vaccineDose != nil, unavailableOptionalKeys.contains(item.key) {
+            return false
+        }
+        return true
+    }
+
+    private static func distance(_ item: HealthPlanItem, from reference: Date?) -> Int {
+        guard let reference else { return .max }
+        let calendar = CivilDay.healthCalendar
+        let refDay = calendar.startOfDay(for: reference)
+        if let start = item.recommended?.healthDate, let end = item.recommendedUntil?.healthDate {
+            let startDay = calendar.startOfDay(for: start)
+            let endDay = calendar.startOfDay(for: end)
+            if refDay >= startDay, refDay <= endDay {
+                return 0
+            }
+            let days = calendar.dateComponents([.day], from: min(refDay, endDay), to: max(refDay, endDay)).day
+            return max(0, days ?? .max)
+        }
+        guard let date = item.recommended?.healthDate ?? item.recommendedUntil?.healthDate else { return .max }
+        let day = calendar.startOfDay(for: date)
+        return calendar.dateComponents([.day], from: min(refDay, day), to: max(refDay, day)).day.map(abs) ?? .max
+    }
+}
+
 /// A past visit typed directly in the vaccination editor; committed together with the fact on save.
 struct HealthPastVisitDraft: Identifiable, Equatable {
     let id: UUID
@@ -182,14 +402,18 @@ struct HealthPastVisitDraft: Identifiable, Equatable {
     var facility: HealthFacilitySnapshot?
     var doctor: String?
 
-    /// Midday of the chosen civil day, or the current moment for today before noon.
-    static func start(for day: CivilDay) -> Date {
-        let now = Date()
-        let calendar = Calendar.current
-        let noon = day.date(calendar: calendar)
-            .flatMap { calendar.date(bySettingHour: 12, minute: 0, second: 0, of: $0) } ?? now
+    /// Midday of the chosen civil day in the given time zone, or the current moment for today
+    /// before noon. Keeps the visit start and its civil actual day in the same zone.
+    static func start(
+        for day: CivilDay, now: Date = Date(), timeZone: TimeZone = .current
+    ) -> Date {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        guard let date = day.date(calendar: calendar) else { return now }
+        let noon = calendar.date(bySettingHour: 12, minute: 0, second: 0, of: date) ?? now
+        let today = CivilDay(date: now, timeZone: timeZone)
 
-        return min(noon, now)
+        return day == today ? min(noon, now) : noon
     }
 }
 
@@ -237,6 +461,7 @@ struct HealthPastVisitDraftEditor: View {
                            displayedComponents: .date)
                     .environment(\.calendar, CivilDay.healthCalendar)
                     .environment(\.timeZone, CivilDay.healthCalendar.timeZone)
+                    .accessibilityIdentifier("health.pastVisit.date")
             }
 
             Section {

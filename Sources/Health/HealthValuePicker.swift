@@ -4,10 +4,12 @@ import SwiftUI
 struct HealthValueItem: Identifiable, Equatable, Sendable {
     let value: String
     var detail: String?
+    var searchTerms: [String]
 
-    init(value: String, detail: String? = nil) {
+    init(value: String, detail: String? = nil, searchTerms: [String] = []) {
         self.value = value
         self.detail = detail
+        self.searchTerms = searchTerms
     }
 
     var id: String {
@@ -28,11 +30,20 @@ struct HealthValueItem: Identifiable, Equatable, Sendable {
         return items.filter { seen.insert($0.id).inserted }
     }
 
+    /// Punctuation-, diacritic- and case-insensitive key used to detect exact free-input duplicates.
+    static func inputKey(for value: String) -> String {
+        value.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "ru_RU"))
+            .unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) }
+            .map(String.init).joined()
+    }
+
     func matches(_ query: String) -> Bool {
         let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return true }
 
-        return value.localizedStandardContains(text) || (detail?.localizedStandardContains(text) ?? false)
+        return value.localizedStandardContains(text)
+            || (detail?.localizedStandardContains(text) ?? false)
+            || searchTerms.contains { $0.localizedStandardContains(text) }
     }
 }
 
@@ -42,6 +53,8 @@ struct HealthValuePicker: View {
     let title: String
     var searchPrompt = "Поиск"
     let knownTitle: String
+    var matchingTitle: String?
+    var matching: [HealthValueItem] = []
     var recentTitle = "Ранее использованные"
     let known: [HealthValueItem]
     let recent: [HealthValueItem]
@@ -59,31 +72,58 @@ struct HealthValuePicker: View {
         query.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    private struct MatchGroups {
+        let matching: [HealthValueItem]
+        let recent: [HealthValueItem]
+        let known: [HealthValueItem]
+    }
+
+    private func orderedMatches() -> MatchGroups {
+        var used = Set<String>()
+        func take(_ items: [HealthValueItem]) -> [HealthValueItem] {
+            HealthValueItem.deduplicated(items.filter { $0.matches(query) })
+                .filter { used.insert($0.id).inserted }
+        }
+        let matchingMatches = matchingTitle == nil ? [] : take(matching)
+
+        return MatchGroups(matching: matchingMatches, recent: take(recent), known: take(known))
+    }
+
     var body: some View {
         let searching = !trimmedQuery.isEmpty
-        let knownMatches = HealthValueItem.deduplicated(known.filter { $0.matches(query) })
-        let recentMatches = HealthValueItem.deduplicated(recent.filter { $0.matches(query) })
-            .filter { item in !knownMatches.contains { $0.id == item.id } }
+        let ordered = orderedMatches()
+        let matchingMatches = ordered.matching
+        let recentMatches = ordered.recent
+        let knownMatches = ordered.known
+        let allOptions = matching + recent + known
+        let queryKey = HealthValueItem.inputKey(for: trimmedQuery)
+        let hasExactOption = !queryKey.isEmpty
+            && allOptions.contains { HealthValueItem.inputKey(for: $0.value) == queryKey }
+        let hasAnyMatch = !matchingMatches.isEmpty || !recentMatches.isEmpty || !knownMatches.isEmpty
 
         List {
             if searching {
+                if !matchingMatches.isEmpty, let matchingTitle {
+                    Section(matchingTitle) {
+                        rows(matchingMatches)
+                    }
+                }
+                if !recentMatches.isEmpty {
+                    Section(recentTitle) {
+                        rows(recentMatches)
+                    }
+                }
                 if !knownMatches.isEmpty {
                     Section(knownTitle) {
                         rows(knownMatches)
                     }
                 }
 
-                if !recentMatches.isEmpty {
-                    Section(recentTitle) {
-                        rows(recentMatches)
-                    }
-                }
-
-                if knownMatches.isEmpty, recentMatches.isEmpty {
+                if !hasAnyMatch {
                     ContentUnavailableView.search(text: query)
                 }
 
-                if allowsFreeInput {
+                if allowsFreeInput, !hasExactOption {
                     Section {
                         Button {
                             choose(trimmedQuery)
@@ -101,12 +141,16 @@ struct HealthValuePicker: View {
                     }
                 }
 
+                if !matchingMatches.isEmpty, let matchingTitle {
+                    Section(matchingTitle) {
+                        rows(matchingMatches)
+                    }
+                }
                 if !recentMatches.isEmpty {
                     Section(recentTitle) {
                         rows(recentMatches)
                     }
                 }
-
                 if !knownMatches.isEmpty {
                     Section(knownTitle) {
                         rows(knownMatches)

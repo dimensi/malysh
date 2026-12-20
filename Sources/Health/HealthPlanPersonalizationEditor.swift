@@ -47,7 +47,8 @@ enum HealthPlanPersonalizationWriter {
         }
 
         var personalization = HealthPlanPersonalization(
-            disposition: item.disposition, reason: item.reason, note: item.note, facility: item.facility
+            disposition: item.disposition, reason: item.reason, note: item.note, facility: item.facility,
+            exemptionUntil: item.disposition == .exempt ? item.exemptionUntil : nil
         )
         if item.disposition == .deferred, item.recommended != nil, item.recommended != base.recommended {
             personalization.date = item.recommended
@@ -65,6 +66,8 @@ enum HealthPlanPersonalizationWriter {
         item.reason = personalization.reason
         item.note = personalization.note
         item.facility = personalization.facility
+        item.exemptionUntil = personalization.disposition == .exempt
+            ? personalization.exemptionUntil : nil
         if personalization.disposition == .deferred, let date = personalization.date {
             item.recommended = date
             item.recommendedUntil = nil
@@ -114,6 +117,7 @@ enum HealthPlanPersonalizationWriter {
         personalization.disposition = .normal
         personalization.date = nil
         personalization.reason = nil
+        personalization.exemptionUntil = nil
         try await commit(personalization, target: target, baby: baby, store: store, epoch: epoch)
     }
 }
@@ -137,9 +141,11 @@ struct HealthPlanPersonalizationEditor: View {
     @State private var date: CivilDay
     @State private var reason: String?
     @State private var note: String?
+    @State private var exemptionUntil: CivilDay?
     private let initialDate: CivilDay
     private let initialReason: String?
     private let initialNote: String?
+    private let initialExemptionUntil: CivilDay?
     @State private var operation: Task<Void, Never>?
     @State private var error: String?
     @State private var showsCancelConfirmation = false
@@ -156,16 +162,20 @@ struct HealthPlanPersonalizationEditor: View {
             ?? CivilDay(date: Date())
         initialReason = target.personalization.reason
         initialNote = target.personalization.note
+        initialExemptionUntil = target.personalization.exemptionUntil
         _date = State(initialValue: initialDate)
         _reason = State(initialValue: target.personalization.reason)
         _note = State(initialValue: target.personalization.note)
+        _exemptionUntil = State(initialValue: target.personalization.exemptionUntil)
     }
 
     private var isDirty: Bool {
         switch mode {
         case .deferred:
             date != initialDate || reason != initialReason
-        case .exempt, .notApplicable:
+        case .exempt:
+            reason != initialReason || exemptionUntil != initialExemptionUntil
+        case .notApplicable:
             reason != initialReason
         case .note:
             note != initialNote
@@ -200,6 +210,20 @@ struct HealthPlanPersonalizationEditor: View {
                     Text("Освобождение от процедуры по медицинским показаниям.")
                         .foregroundStyle(.secondary)
                     HealthInputField(label: "Причина", text: $reason.healthField, prompt: "Необязательно")
+                    Toggle("Указать дату окончания", isOn: exemptionEndBinding)
+                        .accessibilityIdentifier("health.plan.exempt.hasEnd")
+                    if exemptionUntil != nil {
+                        DatePicker("Действует до", selection: exemptionDateBinding, displayedComponents: .date)
+                            .environment(\.calendar, CivilDay.healthCalendar)
+                            .environment(\.timeZone, CivilDay.healthCalendar.timeZone)
+                            .accessibilityIdentifier("health.plan.exempt.until")
+                    }
+                } footer: {
+                    Text(
+                        exemptionUntil == nil
+                            ? "Без даты окончания медотвод действует бессрочно."
+                            : "После окончания срока пункт не закроется автоматически; приложение предложит обсудить дальнейшие действия с врачом."
+                    )
                 }
             case .notApplicable:
                 Section {
@@ -276,6 +300,22 @@ struct HealthPlanPersonalizationEditor: View {
         .environment(\.timeZone, CivilDay.healthCalendar.timeZone)
     }
 
+    private var exemptionEndBinding: Binding<Bool> {
+        Binding {
+            exemptionUntil != nil
+        } set: { enabled in
+            exemptionUntil = enabled ? HealthExemptionPolicy.defaultEnd() : nil
+        }
+    }
+
+    private var exemptionDateBinding: Binding<Date> {
+        Binding {
+            (exemptionUntil ?? HealthExemptionPolicy.defaultEnd()).healthPickerDate
+        } set: { value in
+            exemptionUntil = CivilDay(date: value, timeZone: CivilDay.healthCalendar.timeZone)
+        }
+    }
+
     private var dateBinding: Binding<Date> {
         Binding {
             date.healthPickerDate
@@ -292,14 +332,17 @@ struct HealthPlanPersonalizationEditor: View {
             draft.disposition = .deferred
             draft.date = date
             draft.reason = reason?.healthFieldValue
+            draft.exemptionUntil = nil
         case .exempt:
             draft.disposition = .exempt
             draft.date = nil
             draft.reason = reason?.healthFieldValue
+            draft.exemptionUntil = exemptionUntil
         case .notApplicable:
             draft.disposition = .notApplicable
             draft.date = nil
             draft.reason = reason?.healthFieldValue
+            draft.exemptionUntil = nil
         case .note:
             draft.note = note?.healthFieldValue
         }

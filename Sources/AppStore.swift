@@ -985,8 +985,9 @@ final class AppStore {
                                    source: "ru-vaccines", age: "1 месяц"),
                 ]
             )
-            let fact = HealthFact(title: "Демонстрационная прививка", kind: .vaccine, day: CivilDay(date: today),
-                                  facility: place)
+            let twelveDaysAgo = calendar.date(byAdding: .day, value: -12, to: today)!
+            let fact = HealthFact(title: "Демонстрационная прививка", kind: .vaccine,
+                                  day: CivilDay(date: twelveDaysAgo), facility: place)
             try await health.seedNavigationFixture([
                 HealthRecord(id: UUID(uuidString: "11111111-1111-4111-8111-111111111111")!,
                              babyID: id, createdAt: today, body: .visit(visit)),

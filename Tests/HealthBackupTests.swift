@@ -30,18 +30,24 @@ final class HealthBackupTests: XCTestCase {
                 disposition: .deferred, date: day, reason: "Причина", note: "Заметка", facility: snapshot
             )
         )))
+        let exemptRecord = HealthRecord(babyID: babyID, body: .plan(HealthPlanItem(
+            key: "routine-exempt", title: "Медотвод", kind: .vaccine,
+            personalization: HealthPlanPersonalization(
+                disposition: .exempt, reason: "Причина", exemptionUntil: day
+            )
+        )))
         let backup = HealthBackup()
-        let export = try await backup.makeExport(babyID: babyID, records: [record, planRecord])
+        let export = try await backup.makeExport(babyID: babyID, records: [record, planRecord, exemptRecord])
         let url = try writeFile(export.data)
         let destination = try await openStore(babyID: babyID)
 
         let preview = try await backup.preview(url: url, key: export.key, babyID: babyID, existing: destination.records)
-        XCTAssertEqual(Set(preview.additions.map(\.id)), Set([record, planRecord].map(\.id)))
+        XCTAssertEqual(Set(preview.additions.map(\.id)), Set([record, planRecord, exemptRecord].map(\.id)))
         XCTAssertTrue(destination.records.isEmpty)
         try await destination.restore(preview.additions, epoch: destination.epoch)
 
         let reopened = try await openStore(babyID: babyID, cleanUp: false)
-        XCTAssertEqual(Set(reopened.records.map(\.id)), Set([record, planRecord].map(\.id)))
+        XCTAssertEqual(Set(reopened.records.map(\.id)), Set([record, planRecord, exemptRecord].map(\.id)))
         let restoredFact = try XCTUnwrap(reopened.records.first { $0.id == record.id })
         var expectedFact = record
         expectedFact.revision = restoredFact.revision
@@ -51,9 +57,13 @@ final class HealthBackupTests: XCTestCase {
         expectedPlan.revision = restoredPlan.revision
         XCTAssertEqual(restoredPlan, expectedPlan)
 
+        let restoredExempt = try XCTUnwrap(reopened.records.first { $0.id == exemptRecord.id })
+        var expectedExempt = exemptRecord
+        expectedExempt.revision = restoredExempt.revision
+        XCTAssertEqual(restoredExempt, expectedExempt)
         let repeated = try await backup.preview(url: url, key: export.key, babyID: babyID, existing: reopened.records)
         XCTAssertTrue(repeated.additions.isEmpty)
-        XCTAssertEqual(repeated.unchangedCount, 2)
+        XCTAssertEqual(repeated.unchangedCount, 3)
     }
 
     // HE-S: v2 keeps per-diary course records and dose metadata in encrypted copies.

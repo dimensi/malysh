@@ -172,6 +172,57 @@ final class HealthVaccinationScheduleTests: XCTestCase {
         }
     }
 
+    func testUnifiedReferenceAndCombinationMatcherRespectCompositionAndStructuredCourses() throws {
+        XCTAssertNotNil(HealthVaccineReference.drug(named: "Рота-V-Эйд"))
+        XCTAssertNotNil(HealthVaccineReference.drug(named: "RotaTeq"))
+        XCTAssertEqual(HealthVaccineReference.drugs.filter { $0.name == "БЦЖ" }.count, 1)
+        let penta = try XCTUnwrap(HealthVaccineReference.drug(named: "Пентаксим"))
+        let buboM = try XCTUnwrap(HealthVaccineReference.drug(named: "Бубо-М"))
+        let schedule = try XCTUnwrap(HealthSchedule.russian)
+        let baby = child(day(2026, 1, 1))
+        let referenceDay = day(2026, 4, 1)
+        let candidates = schedule.plan(for: baby, today: referenceDay, allAges: true)
+            .filter { $0.kind == .vaccine }
+        let pentaKeys = HealthVaccinePlanMatcher.suggestedKeys(
+            drug: penta, candidates: candidates, referenceDay: referenceDay, completedKeys: []
+        )
+        XCTAssertEqual(pentaKeys, ["vaccine-dtp-d1", "vaccine-polio-d1", "vaccine-hib-d1"])
+        let buboKeys = HealthVaccinePlanMatcher.suggestedKeys(
+            drug: buboM, candidates: candidates, referenceDay: referenceDay, completedKeys: []
+        )
+        XCTAssertFalse(buboKeys.contains("vaccine-dtp-d1"))
+        let withoutDTP = HealthVaccinePlanMatcher.suggestedKeys(
+            drug: penta, candidates: candidates, referenceDay: referenceDay, completedKeys: ["vaccine-dtp-d1"]
+        )
+        XCTAssertTrue(withoutDTP.isEmpty)
+        let completedOtherStage = HealthVaccinePlanMatcher.suggestedKeys(
+            drug: penta, candidates: candidates, referenceDay: referenceDay, completedKeys: ["vaccine-pcv-d1"]
+        )
+        XCTAssertEqual(completedOtherStage, pentaKeys)
+
+        let dose = HealthVaccineDose(direction: .rotavirus, productID: "rota-v-aid", schemeID: "primary",
+                                     ordinal: 1, rulesVersion: 1)
+        let optionalItem = HealthPlanItem(
+            key: "optional-vaccine:rotavirus:rota-v-aid:primary:1", title: "Рота-V-Эйд", kind: .vaccine,
+            infections: ["Ротавирусная инфекция"], vaccineDose: dose
+        )
+        func canConfirm(
+            items: [HealthPlanItem] = [optionalItem], hasRecord: Bool = false,
+            originalItems: [HealthPlanItem] = [], vaccine: String? = "Рота-V-Эйд",
+            itemIsActionable: Bool = true
+        ) -> Bool {
+            HealthOptionalDosePolicy.canConfirm(HealthOptionalDoseConfirmation(
+                dose: dose, items: items, hasRecord: hasRecord, originalItems: originalItems,
+                vaccine: vaccine, itemIsActionable: itemIsActionable, productTitle: "Рота-V-Эйд"
+            ))
+        }
+        XCTAssertFalse(canConfirm(itemIsActionable: false))
+        XCTAssertFalse(canConfirm(vaccine: "Другой препарат"))
+        XCTAssertTrue(canConfirm())
+        XCTAssertTrue(canConfirm(hasRecord: true, originalItems: [optionalItem], itemIsActionable: false))
+        XCTAssertFalse(canConfirm(items: [optionalItem, HealthPlanItem(key: "extra", title: "Другое", kind: .vaccine)]))
+    }
+
     private func day(_ year: Int, _ month: Int, _ day: Int) -> CivilDay {
         let calendar = CivilDay.healthCalendar
         let date = calendar.date(from: DateComponents(year: year, month: month, day: day))!
