@@ -180,7 +180,8 @@ private struct MilestonePostcardEditor: View {
             } else {
                 VStack(spacing: 0) {
                     preview
-                    controls(panelHeight: size.height * 0.55)
+                    let panelFraction = dynamicTypeSize.isAccessibilitySize && tool == .template ? 0.30 : 0.55
+                    controls(panelHeight: size.height * panelFraction)
                 }
             }
         }

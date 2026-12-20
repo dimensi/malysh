@@ -46,15 +46,23 @@ struct MilestonePostcardTemplateTile: View {
     let selected: Bool
     let select: () -> Void
 
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
     var body: some View {
         Button(action: select) {
-            VStack(spacing: AppDesign.Spacing.related) {
-                thumbnail
-                Text(label)
-                    .font(AppDesign.Typography.detail.weight(selected ? .semibold : .regular))
-                    .foregroundStyle(selected ? AppDesign.Palette.accent : AppDesign.Palette.primaryText)
-                    .multilineTextAlignment(.center)
-                    .fixedSize(horizontal: false, vertical: true)
+            Group {
+                if dynamicTypeSize.isAccessibilitySize {
+                    HStack(spacing: AppDesign.Spacing.row) {
+                        thumbnail.frame(width: 56)
+                        title.multilineTextAlignment(.leading)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                } else {
+                    VStack(spacing: AppDesign.Spacing.related) {
+                        thumbnail
+                        title.multilineTextAlignment(.center)
+                    }
+                }
             }
             .frame(maxWidth: .infinity, minHeight: AppDesign.Metrics.minimumTouch, alignment: .top)
             .contentShape(.rect)
@@ -63,6 +71,13 @@ struct MilestonePostcardTemplateTile: View {
         .buttonStyle(.plain)
         .accessibilityLabel(template.label)
         .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private var title: some View {
+        Text(label)
+            .font(AppDesign.Typography.detail.weight(selected ? .semibold : .regular))
+            .foregroundStyle(selected ? AppDesign.Palette.accent : AppDesign.Palette.primaryText)
+            .fixedSize(horizontal: false, vertical: true)
     }
 
     private var label: String {
@@ -87,7 +102,7 @@ struct MilestonePostcardTemplateTile: View {
                 artworkFragment
             }
         }
-        .frame(height: 78)
+        .frame(height: dynamicTypeSize.isAccessibilitySize ? 54 : 78)
         .clipShape(shape)
         .overlay {
             shape.strokeBorder(selected ? AppDesign.Palette.accent : Color.secondary.opacity(0.25),
