@@ -37,6 +37,7 @@ import SwiftUI
                     onCreatePostcard()
                 } label: {
                     Label("Создать открытку", systemImage: "photo")
+                        .foregroundStyle(AppDesign.Palette.onAccent)
                         .frame(minWidth: AppDesign.Metrics.minimumTouch, minHeight: AppDesign.Metrics.minimumTouch)
                         .contentShape(Rectangle())
                 }
