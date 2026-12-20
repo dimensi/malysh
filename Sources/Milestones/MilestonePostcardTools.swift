@@ -43,15 +43,13 @@ struct MilestonePostcardTemplateTile: View {
     let selected: Bool
     let select: () -> Void
 
-    @ScaledMetric(relativeTo: .caption) private var width = 86.0
-
     var body: some View {
         let format = artwork.options.format.size
-        let height = min(width, 120)
         Button(action: select) {
             VStack(spacing: AppDesign.Spacing.related) {
                 MilestonePostcardPreview(artwork: artwork)
-                    .frame(width: height * format.width / format.height, height: height)
+                    .aspectRatio(format.width / format.height, contentMode: .fit)
+                    .frame(maxWidth: 64, maxHeight: 72)
                     .clipShape(.rect(cornerRadius: AppDesign.Spacing.group))
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
@@ -60,8 +58,8 @@ struct MilestonePostcardTemplateTile: View {
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            .frame(width: min(max(width, 86), 180))
-            .padding(AppDesign.Spacing.group)
+            .frame(maxWidth: .infinity, minHeight: AppDesign.Metrics.minimumTouch, alignment: .top)
+            .padding(AppDesign.Spacing.related)
             .background {
                 RoundedRectangle(cornerRadius: AppDesign.Radius.card)
                     .strokeBorder(selected ? AppDesign.Palette.accent : Color.secondary.opacity(0.35),

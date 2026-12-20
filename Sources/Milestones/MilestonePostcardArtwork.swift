@@ -298,7 +298,7 @@ struct MilestonePostcardArtwork: Sendable, Equatable {
         defer { context.restoreGState() }
         context.scaleBy(x: size.width / bounds.width, y: size.height / bounds.height)
         context.interpolationQuality = .high
-        UIColor(postcardHex: "#FFF4EB").setFill()
+        Self.paperColor.setFill()
         context.fill(bounds)
 
         let stats = statistics
@@ -338,6 +338,8 @@ struct MilestonePostcardArtwork: Sendable, Equatable {
             context.restoreGState()
         }
     }
+
+    fileprivate static let paperColor = UIColor(postcardHex: "#FFF4EB")
 
     /// The unrotated photo opening in preview coordinates, used by the crop gesture.
     func photoFrame(in size: CGSize, month: Int? = nil) -> CGRect? {
@@ -733,10 +735,16 @@ private actor PostcardRenderWorker {
 
 struct MilestonePostcardPreview: UIViewRepresentable {
     let artwork: MilestonePostcardArtwork
+    var showsLoadingIndicator = false
     @Environment(\.colorScheme) private var colorScheme
 
     func makeUIView(context _: Context) -> PreviewView {
-        PreviewView()
+        let view = PreviewView()
+        view.backgroundColor = MilestonePostcardArtwork.paperColor
+        if showsLoadingIndicator {
+            view.showLoadingIndicator()
+        }
+        return view
     }
 
     func updateUIView(_ view: PreviewView, context _: Context) {
@@ -752,6 +760,20 @@ struct MilestonePostcardPreview: UIViewRepresentable {
         private var colorScheme: ColorScheme = .light
         private var lastRequest: Request?
         private var renderTask: Task<Void, Never>?
+        private weak var loadingIndicator: UIActivityIndicatorView?
+
+        fileprivate func showLoadingIndicator() {
+            let indicator = UIActivityIndicatorView(style: .medium)
+            indicator.color = .darkGray
+            indicator.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(indicator)
+            NSLayoutConstraint.activate([
+                indicator.centerXAnchor.constraint(equalTo: centerXAnchor),
+                indicator.centerYAnchor.constraint(equalTo: centerYAnchor),
+            ])
+            indicator.startAnimating()
+            loadingIndicator = indicator
+        }
 
         override var intrinsicContentSize: CGSize {
             CGSize(width: UIView.noIntrinsicMetric, height: UIView.noIntrinsicMetric)
@@ -788,10 +810,14 @@ struct MilestonePostcardPreview: UIViewRepresentable {
             renderTask?.cancel()
             // Keep the displayed image while updating; a cancelled render never replaces it.
             renderTask = Task { [weak self] in
-                guard let raster = await PostcardRenderWorker.shared.render(
+                let raster = await PostcardRenderWorker.shared.render(
                     request.artwork, width: CGFloat(request.width), colorScheme: request.colorScheme
-                ), !Task.isCancelled, let self else { return }
-                image = UIImage(cgImage: raster)
+                )
+                guard !Task.isCancelled, let self else { return }
+                if let raster {
+                    image = UIImage(cgImage: raster)
+                }
+                loadingIndicator?.stopAnimating()
             }
         }
     }

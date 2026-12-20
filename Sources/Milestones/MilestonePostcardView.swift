@@ -201,7 +201,7 @@ private struct MilestonePostcardEditor: View {
                 let size = options.format.size
                 let ratio = size.width / size.height
                 let width = min(geometry.size.width, geometry.size.height * ratio)
-                MilestonePostcardPreview(artwork: rendered)
+                MilestonePostcardPreview(artwork: rendered, showsLoadingIndicator: true)
                     .id(previewPhotos)
                     .frame(width: width, height: width / ratio)
                     .clipShape(.rect(cornerRadius: AppDesign.Radius.card))
@@ -271,22 +271,22 @@ private struct MilestonePostcardEditor: View {
     }
 
     private var templateTools: some View {
-        VStack(alignment: .leading, spacing: AppDesign.Spacing.row) {
-            ScrollView(.horizontal) {
-                LazyHStack(alignment: .top, spacing: AppDesign.Spacing.row) {
-                    ForEach(templates, id: \.self) { template in
-                        MilestonePostcardTemplateTile(
-                            template: template,
-                            artwork: artwork(template: template),
-                            selected: options.template == template
-                        ) {
-                            setting(\.template).wrappedValue = template
-                        }
-                        .id(previewPhotos)
+        let layout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(spacing: AppDesign.Spacing.group))
+            : AnyLayout(HStackLayout(alignment: .top, spacing: AppDesign.Spacing.related))
+        return VStack(alignment: .leading, spacing: AppDesign.Spacing.row) {
+            layout {
+                ForEach(templates, id: \.self) { template in
+                    MilestonePostcardTemplateTile(
+                        template: template,
+                        artwork: artwork(template: template),
+                        selected: options.template == template
+                    ) {
+                        setting(\.template).wrappedValue = template
                     }
                 }
-                .padding(.vertical, AppDesign.Spacing.related)
             }
+            .id(previewPhotos)
             Picker("Формат", selection: setting(\.format)) {
                 ForEach(MilestonePostcardFormat.allCases, id: \.self) { format in
                     Text(format.rawValue).tag(format)
