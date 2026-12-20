@@ -318,14 +318,13 @@ struct ContentView: View {
             }
             .onAppear { activeRouteBlockingSheets.insert(.healthSettings) }
         }
-        .sheet(isPresented: $showPhotos, onDismiss: {
+        .fullScreenCover(isPresented: $showPhotos, onDismiss: {
             activeRouteBlockingSheets.remove(.photos)
             didDismissSheet()
         }) {
             NavigationStack {
                 PhotoGalleryView(store: store, isPresentedModally: true, isPresenting: .constant(false))
             }
-            .presentationSizing(.page)
             .onAppear { activeRouteBlockingSheets.insert(.photos) }
         }
         .fullScreenCover(isPresented: $showsProPaywall, onDismiss: didDismissProPaywall) {

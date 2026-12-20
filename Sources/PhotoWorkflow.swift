@@ -151,19 +151,21 @@ final class PhotoGalleryStore {
                ProcessInfo.processInfo.arguments.contains("--photo-fixtures"), !fixtureBabyIDs.contains(babyID)
             {
                 fixtureBabyIDs.insert(babyID)
-                let renderer = UIGraphicsImageRenderer(size: CGSize(width: 240, height: 240))
-                for index in 0 ..< 2 {
+                let count = ProcessInfo.processInfo.arguments.contains("--photo-selection-fixture") ? 3 : 2
+                for index in 0 ..< count {
+                    let size = index == 0 ? CGSize(width: 240, height: 350) : CGSize(width: 240, height: 144)
+                    let renderer = UIGraphicsImageRenderer(size: size)
                     let image = renderer.image { context in
                         (index == 0 ? UIColor.systemOrange : UIColor.systemTeal).setFill()
-                        context.fill(CGRect(x: 0, y: 0, width: 240, height: 240))
+                        context.fill(CGRect(origin: .zero, size: size))
                     }.jpegData(compressionQuality: 0.8)!
                     let photo = BabyPhoto(
                         id: UUID(uuidString: "00000000-0000-0000-0000-00000000000\(index + 1)")!,
                         babyID: babyID,
-                        capturedAt: Date(timeIntervalSince1970: 1_790_000_000 + Double(index) * 86400),
+                        capturedAt: Date(timeIntervalSince1970: 1_790_000_000 + Double(index) * 31 * 86400),
                         addedBy: index == 0 ? "owner" : "user-fixture",
-                        pixelWidth: 240,
-                        pixelHeight: 240
+                        pixelWidth: Int(size.width),
+                        pixelHeight: Int(size.height)
                     )
                     try persistence.savePhoto(photo, imageData: image, thumbnailData: image)
                 }
