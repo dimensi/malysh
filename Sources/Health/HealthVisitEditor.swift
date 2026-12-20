@@ -338,6 +338,7 @@ struct HealthVisitEditor: View {
             initialSelection: visit.items,
             key: { $0.key },
             showsKindGroups: true,
+            isolatesStructuredDose: false,
             onConfirm: applyPlanSelection
         )
     }
@@ -394,7 +395,8 @@ struct HealthVisitEditor: View {
         let candidate = startOfDay.addingTimeInterval(next)
         let candidateDay = calendar.startOfDay(for: candidate)
         let hour = calendar.component(.hour, from: candidate)
-        if hour < 8 {
+        // The documented lower bound is 09:00 local, including the rounded half-hour slot.
+        if hour < 9 {
             return calendar.date(bySettingHour: 9, minute: 0, second: 0, of: candidateDay) ?? candidate
         }
         if hour >= 20 {

@@ -189,6 +189,9 @@ struct HealthPlanLinkPicker: View {
     let showsKindGroups: Bool
     var contextTitle: String?
     var suggestedKeys: Set<String> = []
+    /// True (fact editor) keeps one structured dose as the only plan link. False (visit editor)
+    /// lets a structured dose coexist with other assigned plan items of the visit.
+    var isolatesStructuredDose = true
     let onConfirm: ([HealthPlanItem]) -> Void
 
     @Environment(\.dismiss) private var dismiss
@@ -199,6 +202,7 @@ struct HealthPlanLinkPicker: View {
         title: String, choices: [HealthPlanItem], initialSelection: [HealthPlanItem],
         key: @escaping (HealthPlanItem) -> String, showsKindGroups: Bool,
         contextTitle: String? = nil, suggestedKeys: Set<String> = [],
+        isolatesStructuredDose: Bool = true,
         onConfirm: @escaping ([HealthPlanItem]) -> Void
     ) {
         self.title = title
@@ -208,6 +212,7 @@ struct HealthPlanLinkPicker: View {
         self.showsKindGroups = showsKindGroups
         self.contextTitle = contextTitle
         self.suggestedKeys = suggestedKeys
+        self.isolatesStructuredDose = isolatesStructuredDose
         self.onConfirm = onConfirm
         var seen = Set<String>()
         _draft = State(initialValue: initialSelection.filter { seen.insert(key($0)).inserted })
@@ -376,7 +381,7 @@ struct HealthPlanLinkPicker: View {
     ) -> some View {
         let item = row.item
         let isSelected = selectedKeys.contains(row.id)
-        let isBlocked = hasStructuredDose && !isSelected && item.vaccineDose == nil
+        let isBlocked = isolatesStructuredDose && hasStructuredDose && !isSelected && item.vaccineDose == nil
 
         return Button {
             toggle(item)
@@ -414,11 +419,13 @@ struct HealthPlanLinkPicker: View {
             draft.removeAll { key($0) == id }
             return
         }
-        if item.vaccineDose != nil {
-            draft = [item]
-            return
+        if isolatesStructuredDose {
+            if item.vaccineDose != nil {
+                draft = [item]
+                return
+            }
+            guard !draft.contains(where: { $0.vaccineDose != nil }) else { return }
         }
-        guard !draft.contains(where: { $0.vaccineDose != nil }) else { return }
         draft.append(item)
     }
 

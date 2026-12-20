@@ -227,6 +227,9 @@ public struct HealthFact: Codable, Equatable, Sendable {
     public var reaction: String?
     public var quickMark: Bool?
     public var vaccineDose: HealthVaccineDose?
+    /// Whether the title was generated from the current selection. `nil` marks legacy records
+    /// resolved by the `HealthFactTitlePolicy` heuristic; explicit values survive reopening.
+    public var titleIsAutomatic: Bool?
 
     public init(
         title: String, kind: HealthKind, day: CivilDay, items: [HealthPlanItem] = [], visitID: UUID? = nil,
@@ -234,7 +237,7 @@ public struct HealthFact: Codable, Equatable, Sendable {
         infections: [String] = [], vaccine: String? = nil, dose: String? = nil,
         vaccinationStage: String? = nil, administeredDose: String? = nil, doseUnit: String? = nil,
         lot: String? = nil, manufacturer: String? = nil, reaction: String? = nil, quickMark: Bool? = nil,
-        vaccineDose: HealthVaccineDose? = nil
+        vaccineDose: HealthVaccineDose? = nil, titleIsAutomatic: Bool? = nil
     ) {
         self.title = title
         self.kind = kind
@@ -255,6 +258,7 @@ public struct HealthFact: Codable, Equatable, Sendable {
         self.reaction = reaction
         self.quickMark = quickMark
         self.vaccineDose = vaccineDose
+        self.titleIsAutomatic = titleIsAutomatic
     }
 }
 

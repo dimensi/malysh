@@ -190,7 +190,10 @@ final class HealthVaccinationScheduleTests: XCTestCase {
         let buboKeys = HealthVaccinePlanMatcher.suggestedKeys(
             drug: buboM, candidates: candidates, referenceDay: referenceDay, completedKeys: []
         )
-        XCTAssertFalse(buboKeys.contains("vaccine-dtp-d1"))
+        // Бубо-М adds diphtheria and tetanus on top of hepatitis B; the calendar has no separate
+        // items for those infections, so full composition coverage is impossible and the picker
+        // must stay manual instead of preselecting the hepatitis B item.
+        XCTAssertTrue(buboKeys.isEmpty)
         let withoutDTP = HealthVaccinePlanMatcher.suggestedKeys(
             drug: penta, candidates: candidates, referenceDay: referenceDay, completedKeys: ["vaccine-dtp-d1"]
         )
@@ -199,6 +202,29 @@ final class HealthVaccinationScheduleTests: XCTestCase {
             drug: penta, candidates: candidates, referenceDay: referenceDay, completedKeys: ["vaccine-pcv-d1"]
         )
         XCTAssertEqual(completedOtherStage, pentaKeys)
+
+        // A partial composition is never suggested: an infection without a candidate keeps the
+        // picker manual even when other infections match.
+        let hbvOnly = HealthPlanItem(key: "manual-hbv", title: "Гепатит B", kind: .vaccine,
+                                     recommended: day(2026, 4, 1), infections: ["Вирусный гепатит B"])
+        let partialBubo = HealthVaccinePlanMatcher.suggestedKeys(
+            drug: buboM, candidates: [hbvOnly], referenceDay: referenceDay, completedKeys: []
+        )
+        XCTAssertTrue(partialBubo.isEmpty)
+
+        // Distance to a future period counts to its start, not to its end.
+        let bcg = try XCTUnwrap(HealthVaccineReference.drug(named: "БЦЖ"))
+        let earlyPoint = HealthPlanItem(key: "tb-early", title: "БЦЖ рано", kind: .vaccine,
+                                        recommended: day(2026, 6, 7), infections: ["Туберкулёз"])
+        let period = HealthPlanItem(key: "tb-period", title: "БЦЖ период", kind: .vaccine,
+                                    recommended: day(2026, 6, 10), recommendedUntil: day(2026, 6, 30),
+                                    infections: ["Туберкулёз"])
+        XCTAssertEqual(
+            HealthVaccinePlanMatcher.suggestedKeys(
+                drug: bcg, candidates: [earlyPoint, period], referenceDay: day(2026, 6, 9), completedKeys: []
+            ),
+            ["tb-period"]
+        )
 
         let dose = HealthVaccineDose(direction: .rotavirus, productID: "rota-v-aid", schemeID: "primary",
                                      ordinal: 1, rulesVersion: 1)

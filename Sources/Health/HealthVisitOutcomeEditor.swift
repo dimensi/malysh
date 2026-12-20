@@ -13,6 +13,9 @@ struct HealthVisitOutcomeEditor: View {
     @State private var initialDay: Date
     @State private var selected: Set<String> = []
     @State private var drafts: [UUID: HealthRecord] = [:]
+    /// IDs that were present in the store when their draft was staged. They stay updates even if
+    /// the record disappears later; a vanished update must fail the whole package, not resurrect.
+    @State private var stagedAsUpdates: Set<UUID> = []
     @State private var activeEditor: EditorRoute?
     @State private var confirmsClose = false
     @State private var confirmsEmptySave = false
@@ -145,10 +148,12 @@ struct HealthVisitOutcomeEditor: View {
 
     @ViewBuilder
     private func editorDestination(_ route: EditorRoute) -> some View {
+        let occupied = siblingOccupiedKeys(excluding: route.record?.id)
         if let fact = route.fact, let record = route.record {
             HealthFactEditor(
                 store: store, baby: baby, fact: fact, record: record,
                 showsCancelButton: false, allowsVisitChanges: false,
+                occupiedPlanKeys: occupied,
                 onDraftSave: { stageDraft($0) }
             )
         } else {
@@ -156,16 +161,40 @@ struct HealthVisitOutcomeEditor: View {
                 store: store, baby: baby, kind: route.kind ?? .vaccine, items: route.items,
                 visitID: record.id, initialDay: outcomeDay,
                 showsCancelButton: false, allowsVisitChanges: false,
+                occupiedPlanKeys: occupied,
                 onDraftSave: { stageDraft($0) }
             )
         }
     }
 
+    /// Plan keys closed by other drafts or selected items of this outcome, excluding the editor
+    /// being opened, so the nested picker cannot record one plan item twice.
+    private func siblingOccupiedKeys(excluding recordID: UUID?) -> Set<String> {
+        let projection = projection
+        var keys = Set<String>()
+        for entry in visitFacts(projection) where entry.record.id != recordID {
+            for item in entry.fact.items where !item.isReferenceOnly {
+                keys.insert(item.key)
+                keys.insert(item.referenceKey)
+            }
+        }
+        keys.formUnion(selected.subtracting(projection.completedKeys))
+
+        return keys
+    }
+
     private func stageDraft(_ drafted: HealthRecord) {
-        if let original = store.records.first(where: { $0.id == drafted.id }), original.body == drafted.body {
+        let wasStored = store.records.contains { $0.id == drafted.id }
+        if wasStored, let original = store.records.first(where: { $0.id == drafted.id }),
+           original.body == drafted.body
+        {
             drafts.removeValue(forKey: drafted.id)
+            stagedAsUpdates.remove(drafted.id)
         } else {
             drafts[drafted.id] = drafted
+            if wasStored {
+                stagedAsUpdates.insert(drafted.id)
+            }
         }
         activeEditor = nil
     }
@@ -512,8 +541,11 @@ struct HealthVisitOutcomeEditor: View {
 
         let storedIDs = Set(store.records.map(\.id))
         let draftRecords = Array(drafts.values)
-        let creating = examFacts + draftRecords.filter { !storedIDs.contains($0.id) }
-        let updating = draftRecords.filter { storedIDs.contains($0.id) } + [replacement]
+        let (draftCreating, draftUpdating) = Self.draftSavePlan(
+            drafts: draftRecords, stagedAsUpdates: stagedAsUpdates, storedIDs: storedIDs
+        )
+        let creating = examFacts + draftCreating
+        let updating = draftUpdating + [replacement]
 
         operation = Task {
             defer { operation = nil }
@@ -527,5 +559,17 @@ struct HealthVisitOutcomeEditor: View {
                 self.error = error.localizedDescription
             }
         }
+    }
+
+    /// Splits outcome drafts into create and update intents. A draft staged against a stored
+    /// record stays an update when that record later disappears: the commit then fails on the
+    /// missing row and rolls back the whole package instead of resurrecting the deleted fact.
+    static func draftSavePlan(
+        drafts: [HealthRecord], stagedAsUpdates: Set<UUID>, storedIDs: Set<UUID>
+    ) -> (creating: [HealthRecord], updating: [HealthRecord]) {
+        let creating = drafts.filter { !storedIDs.contains($0.id) && !stagedAsUpdates.contains($0.id) }
+        let updating = drafts.filter { storedIDs.contains($0.id) || stagedAsUpdates.contains($0.id) }
+
+        return (creating, updating)
     }
 }

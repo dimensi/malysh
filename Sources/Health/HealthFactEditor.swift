@@ -8,6 +8,9 @@ struct HealthFactEditor: View {
     private let startsWithChoice: Bool
     private let allowsVisitChanges: Bool
     private let onDraftSave: ((HealthRecord) -> Void)?
+    /// Plan keys and reference keys already closed by sibling drafts or selected items in the
+    /// host outcome editor; offered plan choices exclude them so one item cannot be recorded twice.
+    private let occupiedPlanKeys: Set<String>
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.healthDraftPresented) private var draftPresented
@@ -33,7 +36,8 @@ struct HealthFactEditor: View {
     init(
         store: HealthStore, baby: Baby, kind: HealthKind, items: [HealthPlanItem],
         visitID: UUID? = nil, initialDay: CivilDay? = nil, showsCancelButton: Bool = true,
-        allowsVisitChanges: Bool = true, onDraftSave: ((HealthRecord) -> Void)? = nil
+        allowsVisitChanges: Bool = true, occupiedPlanKeys: Set<String> = [],
+        onDraftSave: ((HealthRecord) -> Void)? = nil
     ) {
         let projection = HealthProjection(baby: baby, records: store.records)
         let linkedVisit: HealthRecord?
@@ -61,13 +65,14 @@ struct HealthFactEditor: View {
         self.init(
             store: store, baby: baby, fact: fact, record: nil, initialDay: initialDay,
             showsCancelButton: showsCancelButton, allowsVisitChanges: allowsVisitChanges,
-            onDraftSave: onDraftSave
+            occupiedPlanKeys: occupiedPlanKeys, onDraftSave: onDraftSave
         )
     }
 
     init(
         store: HealthStore, baby: Baby, fact: HealthFact, record: HealthRecord?, initialDay: CivilDay? = nil,
         showsCancelButton: Bool = true, allowsVisitChanges: Bool = true,
+        occupiedPlanKeys: Set<String> = [],
         onDraftSave: ((HealthRecord) -> Void)? = nil
     ) {
         self.store = store
@@ -76,6 +81,7 @@ struct HealthFactEditor: View {
         self.showsCancelButton = showsCancelButton
         self.allowsVisitChanges = allowsVisitChanges
         self.onDraftSave = onDraftSave
+        self.occupiedPlanKeys = occupiedPlanKeys
         let startsWithChoice = fact.kind == .vaccine && record == nil && fact.items.isEmpty
             && fact.vaccineDose == nil && fact.title.healthFieldValue == nil
             && fact.vaccine?.healthFieldValue == nil && fact.infections.isEmpty
@@ -449,6 +455,7 @@ struct HealthFactEditor: View {
             completedKeys: projection.completedItemKeys(for: id).union(projection.completedKeys)
         ).filter {
             !projection.completedKeys.contains($0.key) && projection.healthOptionalDoseIsActionable($0)
+                && !occupiedPlanKeys.contains($0.key) && !occupiedPlanKeys.contains($0.referenceKey)
         }
     }
 
@@ -458,6 +465,7 @@ struct HealthFactEditor: View {
         return projection.linkablePlanItems.filter {
             $0.kind == .vaccine && !excluded.contains($0.key) && !projection.completedKeys.contains($0.key)
                 && projection.healthOptionalDoseIsActionable($0)
+                && !occupiedPlanKeys.contains($0.key) && !occupiedPlanKeys.contains($0.referenceKey)
         }
     }
 
@@ -1056,7 +1064,9 @@ struct HealthFactEditor: View {
         let options = projection.linkablePlanItems + (visit?.items ?? []) + originalItems
         for option in options {
             let ref = option.referenceKey
-            guard !seen.contains(ref), structuredDose == nil, option.kind == fact.kind else { continue }
+            guard !seen.contains(ref), structuredDose == nil, option.kind == fact.kind,
+                  !occupiedPlanKeys.contains(option.key), !occupiedPlanKeys.contains(ref)
+            else { continue }
             if option.vaccineDose != nil, !projection.healthOptionalDoseIsActionable(option) {
                 continue
             }
@@ -1107,21 +1117,14 @@ struct HealthFactEditor: View {
                 followsPlanInfections = true
             }
         } else {
+            // Unlinking removes only the plan link and the structured-dose identifier; the recorded
+            // drug, infections and dose stay untouched, matching «Отвязать дозу от курса».
+            let hadStructuredDose = oldStructured != nil
             fact.vaccineDose = nil
-            if let old = oldStructured {
-                if let dose = old.vaccineDose,
-                   HealthVaccineReference.productTitle(forOptionalDoseProductID: dose.productID) == fact.vaccine
-                {
-                    fact.vaccine = nil
-                }
-                if old.infections == fact.infections {
-                    fact.infections = []
-                }
-                if old.dose == fact.dose {
-                    fact.dose = nil
-                }
-            }
             fact.items = deduped
+            if hadStructuredDose {
+                followsPlanInfections = false
+            }
             if followsPlanInfections {
                 fact.infections = Self.planInfections(deduped)
             }
@@ -1369,6 +1372,7 @@ struct HealthFactEditor: View {
         value.title = title
         value.quickMark = nil
         value.vaccineDose = structuredDose
+        value.titleIsAutomatic = titleIsAutomatic
         value.vaccine = value.vaccine?.healthFieldValue
         value.lot = value.lot?.healthFieldValue
         value.manufacturer = value.manufacturer?.healthFieldValue

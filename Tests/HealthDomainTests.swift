@@ -767,7 +767,7 @@ final class HealthDomainTests: XCTestCase {
     }
 
     // HE-V: a standalone vaccination title follows automatic choices, while a user title stays intact.
-    func testVaccinationTitlePolicySyncsAutomaticValuesAndPreservesUserTitles() {
+    func testVaccinationTitlePolicySyncsAutomaticValuesAndPreservesUserTitles() throws {
         let tb = HealthPlanItem(key: "tb", title: "Вакцинация против туберкулёза", kind: .vaccine,
                                 infections: ["Туберкулёз"])
         XCTAssertEqual(
@@ -789,6 +789,20 @@ final class HealthDomainTests: XCTestCase {
         XCTAssertTrue(HealthFactTitlePolicy.isAutomatic(legacyLinked))
         let changed = HealthFact(title: "Другое название", kind: .vaccine, day: day(2024, 5, 1), items: [tb])
         XCTAssertFalse(HealthFactTitlePolicy.isAutomatic(changed))
+
+        // A user title equal to the drug name stays manual when the mode is stored explicitly,
+        // while legacy records without the flag keep the heuristic resolution.
+        let userTitle = HealthFact(title: "Пентаксим", kind: .vaccine, day: day(2024, 5, 1),
+                                   vaccine: "Пентаксим", titleIsAutomatic: false)
+        XCTAssertFalse(HealthFactTitlePolicy.isAutomatic(userTitle))
+        let roundtrip = try JSONDecoder().decode(HealthFact.self, from: JSONEncoder().encode(userTitle))
+        XCTAssertEqual(roundtrip.titleIsAutomatic, false)
+        XCTAssertFalse(HealthFactTitlePolicy.isAutomatic(roundtrip))
+        var legacySameName = HealthFact(title: "Пентаксим", kind: .vaccine, day: day(2024, 5, 1), vaccine: "Пентаксим")
+        XCTAssertNil(legacySameName.titleIsAutomatic)
+        XCTAssertTrue(HealthFactTitlePolicy.isAutomatic(legacySameName))
+        legacySameName.titleIsAutomatic = true
+        XCTAssertTrue(HealthFactTitlePolicy.isAutomatic(legacySameName))
     }
 
     // HE-V: new visits default to daytime slots; historical visits inherit their civil day's noon.
@@ -803,6 +817,10 @@ final class HealthDomainTests: XCTestCase {
         }
         let utc = try XCTUnwrap(TimeZone(identifier: "UTC"))
         XCTAssertEqual(HealthVisitEditor.defaultStart(for: [], now: stamp(2026, 12, 20, 3, 51), timeZone: utc),
+                       stamp(2026, 12, 20, 9, 0))
+        XCTAssertEqual(HealthVisitEditor.defaultStart(for: [], now: stamp(2026, 12, 20, 7, 45), timeZone: utc),
+                       stamp(2026, 12, 20, 9, 0))
+        XCTAssertEqual(HealthVisitEditor.defaultStart(for: [], now: stamp(2026, 12, 20, 8, 40), timeZone: utc),
                        stamp(2026, 12, 20, 9, 0))
         XCTAssertEqual(HealthVisitEditor.defaultStart(for: [], now: stamp(2026, 12, 20, 14, 10), timeZone: utc),
                        stamp(2026, 12, 20, 14, 30))
@@ -828,6 +846,32 @@ final class HealthDomainTests: XCTestCase {
         XCTAssertEqual(HealthVisitEditor.defaultStart(for: [], now: stamp(2026, 12, 21, 4, 30, zone: yekat),
                                                       timeZone: yekat),
                        stamp(2026, 12, 21, 9, 0, zone: yekat))
+    }
+
+    // HE-V: a draft staged against a stored record stays an update when the record vanishes,
+    // so the whole package fails on the missing row instead of resurrecting a deleted fact.
+    func testOutcomeDraftSavePlanKeepsVanishedUpdateIntent() {
+        let child = baby(2024, 1, 31)
+        func fact(_ id: UUID, title: String) -> HealthRecord {
+            HealthRecord(id: id, babyID: child.id, body: .fact(HealthFact(
+                title: title, kind: .vaccine, day: day(2026, 12, 20)
+            )))
+        }
+
+        let editedID = UUID()
+        let edited = fact(editedID, title: "Изменённая прививка")
+        let fresh = fact(UUID(), title: "Новая прививка")
+        let vanished = HealthVisitOutcomeEditor.draftSavePlan(
+            drafts: [edited, fresh], stagedAsUpdates: [editedID], storedIDs: []
+        )
+        XCTAssertEqual(vanished.creating.map(\.id), [fresh.id])
+        XCTAssertEqual(vanished.updating.map(\.id), [editedID])
+
+        let stored = HealthVisitOutcomeEditor.draftSavePlan(
+            drafts: [fresh], stagedAsUpdates: [], storedIDs: [fresh.id]
+        )
+        XCTAssertTrue(stored.creating.isEmpty)
+        XCTAssertEqual(stored.updating.map(\.id), [fresh.id])
     }
 
     // HE-V: linking helpers pick the single occurred visit, keep manual fact fields, and save

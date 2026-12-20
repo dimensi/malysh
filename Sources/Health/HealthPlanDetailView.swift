@@ -155,7 +155,8 @@ struct HealthPlanDetailView: View {
         let canSchedule = !item.isReferenceOnly && !item.hasOnlyNewbornAge && !visits.contains { record in
             guard let visit = record.healthLinkedVisit else { return false }
 
-            return visit.status == .awaiting || visit.status.hasScheduledTime
+            return (visit.status == .awaiting || visit.status.hasScheduledTime)
+                && bookingIsCurrent(item, visit: visit, projection: projection)
         }
 
         return List {
@@ -404,19 +405,34 @@ struct HealthPlanDetailView: View {
             guard let visit = record.healthLinkedVisit else { return false }
 
             return visit.status.hasScheduledTime && visit.end > now
+                && bookingIsCurrent(item, visit: visit, projection: projection)
         }) {
             return .active(active)
         }
         let awaiting = visits.first { record in
             guard let visit = record.healthLinkedVisit else { return false }
 
-            return visit.status == .awaiting || (visit.status.hasScheduledTime && visit.end <= now)
+            return (visit.status == .awaiting || (visit.status.hasScheduledTime && visit.end <= now))
+                && bookingIsCurrent(item, visit: visit, projection: projection)
         }
         if let awaiting, let visit = awaiting.healthLinkedVisit {
             return .outcome(awaiting, visit)
         }
 
         return .none
+    }
+
+    /// A structured-dose booking only counts while the dose is still actionable for that visit;
+    /// a stale booking must not hide the scheduling action. The linked visit stays in the list.
+    private func bookingIsCurrent(
+        _ item: HealthPlanItem, visit: MedicalVisit, projection: HealthProjection
+    ) -> Bool {
+        guard item.vaccineDose != nil || item.key.hasPrefix("optional-vaccine:") else { return true }
+
+        return projection.healthOptionalDoseIsActionable(
+            item, visitDate: visit.start,
+            timeZone: TimeZone(identifier: visit.timeZoneID) ?? .current
+        )
     }
 
     @ViewBuilder

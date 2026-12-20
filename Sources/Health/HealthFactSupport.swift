@@ -196,6 +196,10 @@ enum HealthFactTitlePolicy {
     }
 
     static func isAutomatic(_ fact: HealthFact) -> Bool {
+        // An explicitly stored mode wins; the heuristic only resolves legacy records without it.
+        if let stored = fact.titleIsAutomatic {
+            return stored
+        }
         guard let stored = fact.title.healthFieldValue else { return true }
         let key = normalized(stored)
         return candidates(
@@ -327,7 +331,9 @@ enum HealthVaccinePlanMatcher {
             let items = eligible.filter { item in
                 item.infections.contains { HealthValueItem.inputKey(for: $0) == infection }
             }
-            guard !items.isEmpty, let closest = closestItems(items, to: referenceDate) else { continue }
+            // A suggestion is only valid with full composition coverage: an infection without
+            // a unique nearest candidate keeps the picker manual.
+            guard !items.isEmpty, let closest = closestItems(items, to: referenceDate) else { return nil }
             let closestKeys = Set(closest.map(\.referenceKey))
             guard closestKeys.count == 1, let item = closest.first else { return nil }
             if !nearest.contains(where: { $0.referenceKey == item.referenceKey }) {
@@ -385,7 +391,10 @@ enum HealthVaccinePlanMatcher {
             if refDay >= startDay, refDay <= endDay {
                 return 0
             }
-            let days = calendar.dateComponents([.day], from: min(refDay, endDay), to: max(refDay, endDay)).day
+            // Distance to the nearest period boundary: before the period counts to its start,
+            // not to its end.
+            let boundary = refDay < startDay ? startDay : endDay
+            let days = calendar.dateComponents([.day], from: min(refDay, boundary), to: max(refDay, boundary)).day
             return max(0, days ?? .max)
         }
         guard let date = item.recommended?.healthDate ?? item.recommendedUntil?.healthDate else { return .max }

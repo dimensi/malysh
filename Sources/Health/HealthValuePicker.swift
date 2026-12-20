@@ -98,7 +98,12 @@ struct HealthValuePicker: View {
         let allOptions = matching + recent + known
         let queryKey = HealthValueItem.inputKey(for: trimmedQuery)
         let hasExactOption = !queryKey.isEmpty
-            && allOptions.contains { HealthValueItem.inputKey(for: $0.value) == queryKey }
+            && allOptions.contains { item in
+                // searchTerms carry the catalog aliases; an exact alias hit is the same product,
+                // so free input must not offer a duplicate row for it.
+                HealthValueItem.inputKey(for: item.value) == queryKey
+                    || item.searchTerms.contains { HealthValueItem.inputKey(for: $0) == queryKey }
+            }
         let hasAnyMatch = !matchingMatches.isEmpty || !recentMatches.isEmpty || !knownMatches.isEmpty
 
         List {
