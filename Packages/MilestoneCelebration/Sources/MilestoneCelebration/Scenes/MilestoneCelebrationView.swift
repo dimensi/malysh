@@ -17,6 +17,7 @@ public struct MilestoneCelebrationView: View {
     @Environment(\.dynamicTypeSize) private var dynamicType
     @ScaledMetric(relativeTo: .largeTitle) private var greetingUnitSize = 47.0
     @ScaledMetric(relativeTo: .title2) private var greetingSubtitleSize = 27.0
+    @ScaledMetric(relativeTo: .body) private var minimumPaneWidth = 300.0
     @State private var defaultPlayer = CelebrationPlayer()
     @State private var defaultAssets = CelebrationAssets()
     @State private var clock = CelebrationDisplayLink()
@@ -44,20 +45,24 @@ public struct MilestoneCelebrationView: View {
     public var body: some View {
         GeometryReader { geometry in
             let size = geometry.size
-            let width = min(size.width, 480)
             ZStack(alignment: .topTrailing) {
                 Group {
                     if let effect = frame.effect {
                         gallery(effect)
+                    } else if frame.scene == .birthday {
+                        birthday(cakeOnly: false)
                     } else {
-                        switch frame.scene {
-                        case .greeting:
-                            greeting(time: frame.time, width: width, height: size.height)
-                        case .experience, .summary:
-                            results(width: width, height: size.height)
-                        case .birthday:
-                            birthday(cakeOnly: false)
+                        GeometryReader { stage in
+                            let wide = stage.size.width >= 2 * minimumPaneWidth + 52
+                                && stage.size.height >= 500 && !dynamicType.isAccessibilitySize
+                            if frame.scene == .greeting {
+                                greeting(time: frame.time, size: stage.size, wide: wide)
+                            } else {
+                                results(size: stage.size, insets: geometry.safeAreaInsets, wide: wide)
+                            }
                         }
+                        // The scene expands horizontally; the close button stays in the safe outer layer.
+                        .ignoresSafeArea(.container, edges: .horizontal)
                     }
                 }
                 .frame(width: size.width, height: size.height)
@@ -209,11 +214,12 @@ public struct MilestoneCelebrationView: View {
         .accessibilityIdentifier("celebration.close")
     }
 
-    private func greeting(time: Double, width: CGFloat, height: CGFloat, showParticles: Bool = true) -> some View {
-        ViewThatFits(in: .vertical) {
-            greetingContent(time: time, width: width, height: height)
-            scrollStage(width: width, height: height) {
-                greetingContent(time: time, width: width, height: height)
+    private func greeting(time: Double, size: CGSize, wide: Bool, showParticles: Bool = true) -> some View {
+        let width = min(size.width, wide ? 680 : 480)
+        return ViewThatFits(in: .vertical) {
+            greetingContent(time: time, width: width, height: size.height, wide: wide)
+            scrollStage(width: width, height: size.height) {
+                greetingContent(time: time, width: width, height: size.height, wide: wide)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -233,12 +239,12 @@ public struct MilestoneCelebrationView: View {
         }
     }
 
-    private func greetingContent(time: Double, width: CGFloat, height: CGFloat) -> some View {
+    private func greetingContent(time: Double, width: CGFloat, height: CGFloat, wide: Bool) -> some View {
         let controls = reduced ? Motion.smooth(0.55, 0.9, time) : Motion.smooth(2.1, 2.8, time)
         return VStack(spacing: 0) {
             VStack(spacing: 6) {
                 greetingArtwork(time: time)
-                    .frame(height: min(height * 0.42, width))
+                    .frame(height: min(height * (wide ? 0.55 : 0.42), width))
 
                 Text(theme.unit)
                     .font(.system(size: greetingUnitSize, weight: .black))
@@ -259,6 +265,7 @@ public struct MilestoneCelebrationView: View {
                 }
                 secondary("Позже", action: onClose)
             }
+            .frame(maxWidth: 432)
             .opacity(controls)
             .allowsHitTesting(controls > 0.5)
             .accessibilityHidden(controls <= 0.5)
@@ -353,11 +360,11 @@ public struct MilestoneCelebrationView: View {
         frame.scene == .summary ? 1 : Motion.smooth(0, reduced ? 0.35 : 0.8, frame.time)
     }
 
-    private func results(width: CGFloat, height: CGFloat) -> some View {
+    private func results(size: CGSize, insets: EdgeInsets, wide: Bool) -> some View {
         let time = absoluteExperienceTime
         return ZStack {
             if dissolve < 1 {
-                greeting(time: greetingExitTime, width: width, height: height, showParticles: false)
+                greeting(time: greetingExitTime, size: size, wide: wide, showParticles: false)
                     .opacity(1 - dissolve)
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
@@ -367,10 +374,10 @@ public struct MilestoneCelebrationView: View {
                 particles(.stars, at: time)
                 ViewThatFits(in: .vertical) {
                     if !dynamicType.isAccessibilitySize {
-                        resultsContent(time: time, width: width)
+                        resultsContent(time: time, size: size, insets: insets, wide: wide)
                     }
-                    scrollStage(width: width, height: height) {
-                        resultsContent(time: time, width: width)
+                    scrollStage(width: size.width, height: size.height) {
+                        resultsContent(time: time, size: size, insets: insets, wide: false)
                     }
                     .scrollClipDisabled()
                 }
@@ -379,59 +386,132 @@ public struct MilestoneCelebrationView: View {
             .allowsHitTesting(dissolve >= 0.5)
             .accessibilityHidden(dissolve < 0.5)
         }
+        .frame(width: size.width, height: size.height)
     }
 
-    private func resultsContent(time: Double, width: CGFloat) -> some View {
-        VStack(spacing: 0) {
-            resultsHeader
+    private func resultsContent(time: Double, size: CGSize, insets: EdgeInsets, wide: Bool) -> some View {
+        let width = min(size.width, 480)
+        let contentWidth = width - 36
+        let columns = wide ? ExperienceColumns(width: size.width, time: time, reduced: reduced) : nil
+        let headerWidth = wide ? size.width : width
+        let margin = (size.width - headerWidth) / 2
+        let award = wide && frame.scene == .summary
+        let headerOpacity = wide ? 1 - Motion.smooth(7.75, 8, time) : 1
+        let header = resultsHeader()
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.leading, max(18, insets.leading + 18 - margin))
+            .padding(.trailing, max(18, insets.trailing + 62 - margin))
+            .frame(width: headerWidth)
+        return VStack(spacing: 0) {
+            header
+                .opacity(headerOpacity)
+                .accessibilityHidden(headerOpacity <= 0.5)
+            if wide {
+                Spacer(minLength: 0)
+            }
             ExperienceStage(
                 payload: payload, time: time, seed: frame.seed, intensity: frame.intensity,
-                reduceMotion: reduced, effect: nil, assets: assets
-            ) { heroHeight in
-                hero(time: time, availableHeight: heroHeight)
+                reduceMotion: reduced, effect: nil, assets: assets, contentWidth: contentWidth, columns: columns
+            ) { heroHeight, origin in
+                if let columns, let origin {
+                    wideHero(time: time, columns: columns, origin: origin)
+                } else {
+                    hero(time: time, availableHeight: heroHeight)
+                        .frame(width: contentWidth)
+                        .frame(maxWidth: .infinity)
+                }
             }
-            .frame(minHeight: dynamicType.isAccessibilitySize ? 900 : 344)
-            .frame(maxHeight: .infinity)
-            resultsFooter
+            .frame(minHeight: dynamicType.isAccessibilitySize ? 900 : wide ? 304 : 344,
+                   maxHeight: wide ? 448 : .infinity)
+            resultsFooter(width: columns?.resultsWidth ?? contentWidth, wide: wide)
+                .fixedSize(horizontal: false, vertical: true)
+            if wide {
+                Spacer(minLength: 0)
+            }
         }
-        .padding(.horizontal, 18)
-        .frame(width: width)
+        .frame(width: size.width)
+        .overlay(alignment: .bottom) {
+            if wide, frame.scene != .summary, dissolve >= 0.5 {
+                skipResults
+            }
+        }
+        .overlayPreferenceValue(ExperienceAwardBounds.self) { anchor in
+            if award, let anchor {
+                GeometryReader { geometry in
+                    let bounds = geometry[anchor]
+                    let safeTop: CGFloat = 54
+                    let statusBottom: CGFloat = 155
+                    let safeTrailing = geometry.size.width - max(84, insets.trailing) - 8
+                    let safeWidth = max(0, min(bounds.width, 2 * (safeTrailing - bounds.midX)))
+                    let reveal = Motion.smooth(0, 0.25, frame.time)
+                    ViewThatFits(in: .vertical) {
+                        resultsHeader(centered: true)
+                            .multilineTextAlignment(.center)
+                            .frame(maxWidth: .infinity)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(.top, statusBottom - safeTop)
+                        resultsHeader(centered: true, titleFont: .title2.bold())
+                            .multilineTextAlignment(.center)
+                            .frame(width: safeWidth)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Color.clear.overlay(alignment: .topLeading) {
+                            header.offset(x: -bounds.minX, y: -safeTop)
+                        }
+                    }
+                    .frame(width: bounds.width, height: max(0, bounds.minY - safeTop), alignment: .bottom)
+                    .offset(x: bounds.minX, y: safeTop)
+                    .opacity(reveal)
+                    .accessibilityHidden(reveal <= 0.5)
+
+                    revealedSummaryActions
+                        .frame(width: bounds.width)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .offset(x: bounds.minX, y: bounds.maxY)
+                }
+            }
+        }
     }
 
-    private var resultsHeader: some View {
-        VStack(alignment: .leading, spacing: 4) {
+    private func resultsHeader(centered: Bool = false, titleFont: Font = .largeTitle.bold()) -> some View {
+        VStack(alignment: centered ? .center : .leading, spacing: 4) {
             Text(theme.title)
-                .font(.largeTitle.bold())
+                .font(titleFont)
                 .accessibilityAddTraits(.isHeader)
             Text(payload.period)
                 .font(.headline.weight(.regular))
                 .foregroundStyle(.white.opacity(0.88))
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.trailing, 46)
+        .frame(maxWidth: .infinity, alignment: centered ? .center : .leading)
         .padding(.top, 6)
     }
 
-    private var resultsFooter: some View {
-        let summary = frame.scene == .summary
-        let reveal = summary ? Motion.smooth(0, 0.50, frame.time) : 0
-        return ZStack(alignment: .bottom) {
-            if summary {
-                summaryActions
-                    .opacity(reveal)
-                    .accessibilityHidden(reveal <= 0.5)
-                    .allowsHitTesting(reveal > 0.5)
+    private func resultsFooter(width: CGFloat, wide: Bool) -> some View {
+        ZStack(alignment: .bottom) {
+            if frame.scene == .summary, !wide {
+                revealedSummaryActions.frame(width: width)
             } else {
-                summaryActions.hidden()
+                summaryActions.frame(width: width).hidden()
             }
 
-            if !summary, dissolve >= 0.5 {
-                secondary("Пропустить") {
-                    player.start(.summary)
-                    player.seek(0.5)
-                }
+            if !wide, frame.scene != .summary, dissolve >= 0.5 {
+                skipResults
             }
         }
+    }
+
+    private var skipResults: some View {
+        secondary("Пропустить") {
+            player.start(.summary)
+            player.seek(0.5)
+        }
+    }
+
+    private var revealedSummaryActions: some View {
+        let reveal = Motion.smooth(0, 0.50, frame.time)
+        return summaryActions
+            .opacity(reveal)
+            .accessibilityHidden(reveal <= 0.5)
+            .allowsHitTesting(reveal > 0.5)
     }
 
     private var summaryActions: some View {
@@ -473,6 +553,71 @@ public struct MilestoneCelebrationView: View {
             }
         }
         .ignoresSafeArea()
+        .accessibilityHidden(true)
+    }
+
+    private func wideHero(time: Double, columns: ExperienceColumns, origin: CGPoint) -> some View {
+        GeometryReader { geometry in
+            let height = geometry.size.height
+            let pane = CGSize(width: columns.paneWidth, height: height)
+            let side = min(pane.width * 1.08, height * 0.94)
+            let start = 6.55
+            let travel = Motion.smooth(start, start + min(theme.ascent, 1.45), time)
+            let restY = height * 0.46
+            let arc = sin(travel * .pi) * height * 0.17
+            let drift = reduced ? 0 : sin(time * 0.72) * 7
+            let x = reduced ? columns.heroX : origin.x + (columns.heroX - origin.x) * travel
+            let y = reduced ? restY : origin.y + (restY - origin.y) * travel - arc
+            let reveal = Motion.smooth(start, start + 0.35, time)
+            ZStack {
+                RadialGradient(
+                    colors: [Color(red: 1, green: 0.69, blue: 0.57).opacity(0.53), .clear],
+                    center: .center, startRadius: 0, endRadius: side * 0.66
+                )
+                .frame(width: side * 1.32, height: side * 1.32)
+                .position(x: x, y: y)
+                .opacity(reveal)
+
+                cloudBand(
+                    assets.image("\(payload.kind)/cloud_back") ?? assets.image("Shared/cloud_back"),
+                    size: pane, drift: drift * 0.45, y: 0.70
+                )
+                .frame(width: pane.width, height: height)
+                .position(x: columns.heroX, y: height / 2)
+                .opacity(Motion.smooth(start, 7.65, time))
+
+                ZStack {
+                    HeroArt(kind: payload.kind, assets: assets)
+                    ornaments(size: CGSize(width: side, height: side))
+                    if !reduced {
+                        Canvas { context, size in
+                            for index in 0 ..< 5 {
+                                let angle = time * 0.34 + Double(index) * 2 * .pi / 5
+                                let point = CGPoint(
+                                    x: size.width * (0.5 + 0.43 * cos(angle)),
+                                    y: size.height * (0.47 + 0.31 * sin(angle))
+                                )
+                                let star = ExperienceSpark.star(center: point, radius: index.isMultiple(of: 2) ? 6 : 4,
+                                                                points: 4)
+                                context.fill(star, with: .color(celebrationGold.opacity(0.68 + 0.26 * cos(angle))))
+                            }
+                        }
+                        .opacity(Motion.smooth(7.15, 7.95, time))
+                    }
+                }
+                .frame(width: side, height: side)
+                .scaleEffect(reduced ? 1 : 0.24 + 0.76 * travel)
+                .rotationEffect(.degrees(reduced ? 0 : -16 * (1 - travel)))
+                .position(x: x, y: y)
+                .opacity(reveal)
+
+                cloudBand(assets.image("\(payload.kind)/foreground"), size: pane, drift: -drift, y: 0.77)
+                    .frame(width: pane.width, height: height)
+                    .position(x: columns.heroX, y: height / 2)
+                    .opacity(Motion.smooth(6.95, 7.80, time))
+            }
+        }
+        .allowsHitTesting(false)
         .accessibilityHidden(true)
     }
 

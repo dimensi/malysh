@@ -7,7 +7,13 @@ struct MilestoneDemoApp: App {
     var body: some Scene {
         WindowGroup {
             #if DEBUG
-                if ProcessInfo.processInfo.arguments.contains("-compactPreview") {
+                let arguments = ProcessInfo.processInfo.arguments
+                if let index = arguments.firstIndex(of: "-duoPreview"),
+                   let value = arguments.dropFirst(index + 1).first,
+                   let mode = DuoPreview.Mode(rawValue: value)
+                {
+                    DuoPreview(mode: mode)
+                } else if arguments.contains("-compactPreview") {
                     DemoScreen()
                         .frame(width: 466, height: 550)
                         .clipped()
@@ -22,6 +28,61 @@ struct MilestoneDemoApp: App {
         }
     }
 }
+
+#if DEBUG
+    private struct DuoPreview: View {
+        enum Mode: String {
+            case folded, wide, portrait, resize
+
+            var size: CGSize {
+                switch self {
+                case .folded, .resize: CGSize(width: 466, height: 600)
+                case .wide: CGSize(width: 951, height: 590)
+                case .portrait: CGSize(width: 669, height: 866)
+                }
+            }
+        }
+
+        let mode: Mode
+        @State private var isWide = false
+
+        var body: some View {
+            GeometryReader { geometry in
+                let size = isWide ? Mode.wide.size : mode.size
+                let scale = min(geometry.size.width / size.width, geometry.size.height / size.height)
+
+                DemoScreen()
+                    .safeAreaInset(edge: .trailing, spacing: 0) {
+                        Color.clear
+                            .frame(width: 84)
+                            .overlay(alignment: .topTrailing) {
+                                Text(verbatim: "04:40")
+                                    .font(.caption2.monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                                    .padding(8)
+                            }
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                    }
+                    .frame(width: size.width, height: size.height)
+                    .clipped()
+                    .scaleEffect(scale)
+                    .position(x: geometry.size.width / 2, y: geometry.size.height / 2)
+            }
+            .task {
+                guard mode == .resize else { return }
+                let clock = ContinuousClock()
+                let start = clock.now
+
+                for (seconds, wide) in [(3, true), (7, false), (10, true)] {
+                    let elapsed: Void? = try? await clock.sleep(until: start + .seconds(seconds))
+                    guard elapsed != nil else { return }
+                    isWide = wide
+                }
+            }
+        }
+    }
+#endif
 
 struct DemoScreen: View {
     @Environment(\.accessibilityReduceMotion) private var systemReduceMotion

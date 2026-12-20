@@ -105,14 +105,12 @@ struct ParticleLayer: View {
 
 Владеет полосой, статистикой, тремя летящими иконками и режимами галереи `bar`, `bottle`, `moon`, `diaper`, `explosion`.
 
-```swift
-struct ExperienceStage: View {
-    init(payload: MilestoneCelebrationPayload, time: Double, seed: UInt64, intensity: Double, reduceMotion: Bool, effect: CelebrationEffect?, assets: CelebrationAssets)
-    nonisolated static func particleCount(payload: MilestoneCelebrationPayload, time: Double, seed: UInt64, intensity: Double, effect: CelebrationEffect?) -> Int
-}
-```
+В `experience` время 0…8 с; `summary` продолжает ту же сцену с `time = 8 + summaryTime`.
 
-В `experience` время 0…8 с; `summary` использует тот же `ExperienceStage` с `time = 8 + summaryTime`. При accessibility-размерах текста используется отдельная компоновка.
+- **Широкая компоновка:** при стандартном размере текста нужна ширина сцены от 652 pt и высота от 500 pt. Порог ширины масштабируется с Dynamic Type. Полоса начинается по центру, а после всплеска иллюстрация и итоги расходятся по двум колонкам. При Reduce Motion переход к двум колонкам происходит без плавного перемещения.
+- **Узкая компоновка:** иллюстрация, полоса и итоги остаются в одной колонке. Если содержимое не помещается по высоте, используется прокрутка; для accessibility-размеров текста предусмотрена отдельная одноколоночная компоновка с системным индикатором прогресса.
+
+При изменении размеров окна сцена перекомпоновывается по текущему времени воспроизведения, без перезапуска. Размещайте `MilestoneCelebrationView` как overlay на корневом представлении содержимого окна, а не внутри отдельной панели. Не привязывайте `.id` к ширине или режиму компоновки: это пересоздаст представление при изменении размеров.
 
 ## Scenes
 

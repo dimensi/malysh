@@ -1,5 +1,45 @@
 import SwiftUI
 
+struct ExperienceColumns {
+    let width: CGFloat
+    let progress: CGFloat
+
+    init(width: CGFloat, time: Double, reduced: Bool) {
+        self.width = width
+        progress = reduced ? (time >= 6.55 ? 1 : 0) : Motion.smooth(6.55, 7.53, time)
+    }
+
+    var paneWidth: CGFloat {
+        width / 2 - 36
+    }
+
+    var heroX: CGFloat {
+        width / 4 + 6
+    }
+
+    var resultsX: CGFloat {
+        width / 2 + (width / 2 - heroX) * progress
+    }
+
+    var resultsWidth: CGFloat {
+        490 + (min(490, paneWidth) - 490) * progress
+    }
+
+    func awardLift(height: CGFloat, rowsHeight: CGFloat, dayClearance: CGFloat) -> CGFloat {
+        max(0, (height - rowsHeight - dayClearance - 55) / 2) * progress
+    }
+}
+
+struct ExperienceAwardBounds: PreferenceKey {
+    static var defaultValue: Anchor<CGRect>? {
+        nil
+    }
+
+    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) {
+        value = nextValue() ?? value
+    }
+}
+
 struct ExperienceStage<Backdrop: View>: View {
     let payload: MilestoneCelebrationPayload
     let time: Double
@@ -8,7 +48,9 @@ struct ExperienceStage<Backdrop: View>: View {
     let reduceMotion: Bool
     let effect: CelebrationEffect?
     let assets: CelebrationAssets
-    private let backdrop: (CGFloat) -> Backdrop
+    private let contentWidth: CGFloat?
+    private let columns: ExperienceColumns?
+    private let backdrop: (CGFloat, CGPoint?) -> Backdrop
 
     @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -24,7 +66,8 @@ struct ExperienceStage<Backdrop: View>: View {
     init(
         payload: MilestoneCelebrationPayload, time: Double, seed: UInt64, intensity: Double,
         reduceMotion: Bool, effect: CelebrationEffect?, assets: CelebrationAssets,
-        @ViewBuilder backdrop: @escaping (CGFloat) -> Backdrop = { _ in EmptyView() }
+        contentWidth: CGFloat? = nil, columns: ExperienceColumns? = nil,
+        @ViewBuilder backdrop: @escaping (CGFloat, CGPoint?) -> Backdrop = { _, _ in EmptyView() }
     ) {
         self.payload = payload
         self.time = time
@@ -33,6 +76,8 @@ struct ExperienceStage<Backdrop: View>: View {
         self.reduceMotion = reduceMotion
         self.effect = effect
         self.assets = assets
+        self.contentWidth = contentWidth
+        self.columns = columns
         self.backdrop = backdrop
     }
 
@@ -54,29 +99,51 @@ struct ExperienceStage<Backdrop: View>: View {
         GeometryReader { geometry in
             let size = geometry.size
             if effect != nil {
-                track
+                track()
             } else if typeSize.isAccessibilitySize {
                 ZStack {
-                    backdrop(size.height * 0.45)
+                    backdrop(size.height * 0.45, nil)
                     accessibleLayout(size: size)
                 }
             } else {
                 let lift = Motion.smooth(6.65, 7.18, time)
-                let cardsTop = trackY(in: size) + 25 - lift * 8
-                let dayY = dayY(in: size)
-                let heroHeight = dayY - dayLabelClearance - (periodCaption == nil ? 0 : captionClearance)
+                let centerY = trackY(in: size)
+                let resultsX = columns?.resultsX ?? size.width / 2
+                let width = columns?.resultsWidth ?? min((contentWidth ?? size.width) * 0.88, 490)
+                let caption = periodCaption == nil ? 0 : captionClearance
+                let dayClearance = max(45, size.height * 0.09) + caption
+                let awardLift = columns?.awardLift(height: size.height, rowsHeight: layoutOffset,
+                                                   dayClearance: dayClearance) ?? 0
+                let shiftY = (columns.map { (size.height - layoutOffset - 27 - centerY) * $0.progress } ?? 0)
+                    - awardLift
+                let cardsTop = centerY + shiftY + 25 - lift * 8
+                let dayY = centerY - dayClearance + shiftY
+                let heroHeight = dayY - dayLabelClearance - caption
+                let origin = columns.map { _ in CGPoint(x: size.width / 2, y: centerY) }
+                let keepsake = columns.map { _ in CGPoint(x: resultsX, y: centerY + shiftY - 9) }
                 ZStack(alignment: .top) {
-                    backdrop(heroHeight)
-                    track
+                    backdrop(heroHeight, origin)
+                    track(keepsake: keepsake, keepsakeWidth: width)
                     dayLabel
-                        .position(x: size.width / 2, y: dayY)
+                        .frame(width: width)
+                        .position(x: resultsX, y: dayY)
                     ScrollView {
                         cards
-                            .padding(.horizontal, 1)
+                            .padding(.horizontal, columns == nil ? 1 : 0)
                     }
                     .scrollBounceBehavior(.basedOnSize)
-                    .frame(width: min(size.width * 0.88, 490), height: size.height - cardsTop)
-                    .position(x: size.width / 2, y: (cardsTop + size.height) / 2)
+                    .frame(width: width, height: size.height - cardsTop)
+                    .position(x: resultsX, y: (cardsTop + size.height) / 2)
+                    if columns != nil {
+                        let footerTop = size.height - awardLift
+                        let headerBottom = heroHeight - 12
+                        Color.clear
+                            .frame(width: width, height: footerTop - headerBottom)
+                            .anchorPreference(key: ExperienceAwardBounds.self, value: .bounds) { $0 }
+                            .position(x: resultsX, y: (footerTop + headerBottom) / 2)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                    }
                 }
             }
         }
@@ -86,7 +153,7 @@ struct ExperienceStage<Backdrop: View>: View {
         .accessibilityHidden(effect != nil)
     }
 
-    private var track: some View {
+    private func track(keepsake: CGPoint? = nil, keepsakeWidth: CGFloat? = nil) -> some View {
         let images = Dictionary(uniqueKeysWithValues: ExperienceItem.allCases.compactMap { item in
             assets.image(item.asset).map { (item, $0) }
         })
@@ -101,7 +168,9 @@ struct ExperienceStage<Backdrop: View>: View {
                 effect: effect
             ),
             images: images,
-            verticalOffset: layoutOffset
+            verticalOffset: layoutOffset,
+            barWidth: columns == nil ? contentWidth.map { min($0 * 0.88, 490) } : 490,
+            keepsakeCenter: keepsake, keepsakeWidth: keepsakeWidth
         )
     }
 
@@ -112,10 +181,6 @@ struct ExperienceStage<Backdrop: View>: View {
 
     private func trackY(in size: CGSize) -> CGFloat {
         ExperienceTrack.centerY(size.height, rowsHeight: layoutOffset)
-    }
-
-    private func dayY(in size: CGSize) -> CGFloat {
-        trackY(in: size) - max(45, size.height * 0.09) - (periodCaption == nil ? 0 : captionClearance)
     }
 
     private var daysTogether: Int {

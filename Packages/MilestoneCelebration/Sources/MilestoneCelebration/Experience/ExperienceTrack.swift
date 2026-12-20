@@ -9,6 +9,9 @@ struct ExperienceTrack: View {
     let energy: ExperienceEnergy
     let images: [ExperienceItem: UIImage]
     let verticalOffset: CGFloat
+    var barWidth: CGFloat?
+    var keepsakeCenter: CGPoint?
+    var keepsakeWidth: CGFloat?
 
     static func centerY(_ height: CGFloat, rowsHeight: CGFloat) -> CGFloat {
         max(height * 0.49, min(height * 0.62, height - rowsHeight - 27))
@@ -28,12 +31,17 @@ struct ExperienceTrack: View {
             context.translateBy(x: bleed, y: bleed)
             let charge = ExperienceProgress.days(at: time, total: days) / Double(max(days, 1))
             let y = Self.centerY(size.height, rowsHeight: effect == nil ? verticalOffset : 0)
-            let track = Track(size: size, days: days, time: time, quiet: quiet, y: y)
+            let width = barWidth ?? min(size.width * 0.88, 490)
+            let center = CGPoint(x: size.width / 2, y: y)
+            let track = Track(center: center, width: width, days: days, time: time, quiet: quiet)
             if effect == nil || effect == .bar, time < ExperienceProgress.burstEnd {
                 drawBar(context, track: track, charge: charge)
             }
             if effect == nil, time >= 7.4 {
-                let keepsake = Track(size: size, days: days, time: time, quiet: true, y: y - 9)
+                let keepsake = Track(
+                    center: keepsakeCenter ?? CGPoint(x: center.x, y: y - 9),
+                    width: keepsakeWidth ?? width, days: days, time: time, quiet: true
+                )
                 drawBar(context, track: keepsake, charge: 1, keepsake: true)
             }
             if quiet {
@@ -189,7 +197,7 @@ struct ExperienceTrack: View {
         func clearance(_ point: CGPoint, radius: CGFloat) -> Double {
             guard effect == nil else { return 1 }
 
-            let horizontal = Motion.smooth(0, 28, abs(point.x - size.width / 2) - size.width * 0.29 - radius)
+            let horizontal = Motion.smooth(0, 28, abs(point.x - size.width / 2) - track.rect.width * 0.33 - radius)
             let vertical = Motion.smooth(0, 25, abs(point.y - labelY) - 17 - radius)
             return 1 - 0.9 * (1 - horizontal) * (1 - vertical)
         }
@@ -315,12 +323,11 @@ struct ExperienceTrack: View {
         let rect: CGRect
         let segments: Int
 
-        init(size: CGSize, days: Int, time: Double, quiet: Bool, y: CGFloat) {
+        init(center: CGPoint, width: CGFloat, days: Int, time: Double, quiet: Bool) {
             let shake = quiet || time < ExperienceProgress.full || time >= ExperienceProgress
                 .burst ? 0 : sin(time * 103) * 1.6
-            let width = min(size.width * 0.88, 490)
             let height: CGFloat = 27
-            rect = CGRect(x: (size.width - width) / 2 + shake, y: y - height / 2, width: width, height: height)
+            rect = CGRect(x: center.x - width / 2 + shake, y: center.y - height / 2, width: width, height: height)
             segments = min(max(days, 1), 36)
         }
 
