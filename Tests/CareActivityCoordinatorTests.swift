@@ -20,6 +20,7 @@ final class CareActivityCoordinatorTests: XCTestCase {
         var seenRemoteEvents = Set<UUID>()
         var seenRemoteEnds = Set<UUID>()
         var pendingDirectory: URL?
+        var pendingMirrorGenerations = 0
 
         func hasSeenRemoteEvent(_ eventID: UUID) -> Bool {
             seenRemoteEvents.contains(eventID)
@@ -375,6 +376,42 @@ final class CareActivityCoordinatorTests: XCTestCase {
         await unimportedCoordinator.flush()
         XCTAssertEqual(unimported.endings, ["running", "stale"])
         XCTAssertEqual(unimported.closeReasons, [.tombstone, .tombstone])
+    }
+
+    // L/PR: a card transition mirrored into the pending cache notifies the owner
+    // once per transition so the same publication cycle refreshes the overlay;
+    // an unchanged card never re-notifies. The first enumeration of a card this
+    // process has not mirrored yet counts as a transition too.
+    func testPendingMirrorChangeNotifiesOncePerTransition() async {
+        let backend = Backend()
+        let baby = Baby(name: "Общий дневник")
+        let event = CareEvent(babyID: baby.id, kind: .sleep, start: Date().addingTimeInterval(-600))
+        backend.activities = [.init(id: "remote",
+                                    attributes: .init(eventID: event.id, babyID: baby.id, partnerPush: true),
+                                    content: .init(kind: .sleep, start: event.start, babyName: "Общий дневник"),
+                                    status: .active)]
+        let coordinator = CareActivityCoordinator(backend: backend)
+
+        var notifications = 0
+        coordinator.pendingMirrorsDidChange = { notifications += 1 }
+
+        // The backend mirrored a card it observed for the first time (a launch
+        // with an existing relay card, or a card started while suspended).
+        backend.pendingMirrorGenerations += 1
+        coordinator.reconcile(events: [], babies: [baby], allowStart: false)
+        await coordinator.flush()
+        XCTAssertEqual(notifications, 1)
+
+        // An unchanged card must not re-notify on later reconciliations.
+        coordinator.reconcile(events: [], babies: [baby], allowStart: false)
+        await coordinator.flush()
+        XCTAssertEqual(notifications, 1)
+
+        // The next mirrored state change (an end) notifies exactly once again.
+        backend.pendingMirrorGenerations += 1
+        coordinator.reconcile(events: [], babies: [baby], allowStart: false)
+        await coordinator.flush()
+        XCTAssertEqual(notifications, 2)
     }
 
     func testRestoresRunningEventsAcrossAllDiariesAndIgnoresPointEvents() async {
