@@ -37,6 +37,8 @@ final class Persistence {
     private var activeContainer: NSPersistentCloudKitContainer?
     private(set) var cloudEnabled: Bool
     private(set) var cloudStartupError: Error?
+    private(set) var milestoneCloudFallback = false
+    private(set) var milestoneCloudOpenedAt: Date?
     private let model: NSManagedObjectModel?
     private let directory: URL
     private let inMemory: Bool
@@ -63,6 +65,8 @@ final class Persistence {
     // The scalar backfill serializes concurrent callers through these fields.
     var eventScalarBackfillRunning = false
     var eventScalarBackfillWaiters: [CheckedContinuation<Void, Never>] = []
+    var milestoneOperationRunning = false
+    var milestoneOperationWaiters: [CheckedContinuation<Void, Never>] = []
 
     enum Failure: LocalizedError {
         case missingModel, notLoaded, missingBaby, missingStore, cloudDisabled, diaryChanged
@@ -164,7 +168,7 @@ final class Persistence {
             cloudStartupError = error
             // Reopen the same files locally; retain CloudKit metadata for a later launch.
             do {
-                try await openStores(cloudEnabled: false, allowsMigration: true)
+                try await openStores(cloudEnabled: false, allowsMigration: true, milestoneCloudFallback: true)
             } catch {
                 try await detachStores()
                 throw error
@@ -179,8 +183,9 @@ final class Persistence {
         defer { openingStores = false }
         let enabled = enabled && !inMemory
         let previousMode = cloudEnabled
+        let previousFallback = milestoneCloudFallback
         if isLoaded {
-            guard enabled != previousMode || (reopen && !inMemory) else {
+            guard enabled != previousMode || previousFallback || (reopen && !inMemory) else {
                 cloudStartupError = nil
                 return
             }
@@ -197,7 +202,10 @@ final class Persistence {
             let switchError = error
             do {
                 try await detachStores()
-                try await openStores(cloudEnabled: previousMode, allowsMigration: false)
+                try await openStores(
+                    cloudEnabled: previousMode, allowsMigration: false,
+                    milestoneCloudFallback: previousFallback
+                )
             } catch {
                 try? await detachStores()
                 throw Failure.cloudRollbackFailed(switchError: switchError, rollbackError: error)
@@ -209,7 +217,8 @@ final class Persistence {
     private func openStores(
         cloudEnabled: Bool,
         allowsMigration: Bool,
-        reusePreparedContainer: Bool = false
+        reusePreparedContainer: Bool = false,
+        milestoneCloudFallback: Bool = false
     ) async throws {
         let start = ContinuousClock.now
         defer {
@@ -221,6 +230,7 @@ final class Persistence {
             activeContainer = makeContainer(model: model, cloudEnabled: cloudEnabled, allowsMigration: allowsMigration)
         }
         let container = container
+        let milestoneCloudOpenedAt = cloudEnabled ? Date() : nil
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             let result = StoreLoadResult(continuation: continuation, count: container.persistentStoreDescriptions.count)
             container.loadPersistentStores { _, error in result.record(error) }
@@ -228,6 +238,8 @@ final class Persistence {
         let coordinator = container.persistentStoreCoordinator
         guard coordinator.persistentStores.count == 2 else { throw Failure.missingStore }
         self.cloudEnabled = cloudEnabled
+        self.milestoneCloudFallback = milestoneCloudFallback
+        self.milestoneCloudOpenedAt = milestoneCloudOpenedAt
         generation = UUID()
         diaryReader = DiaryReader(container: container, generation: generation, cloudEnabled: cloudEnabled)
         isLoaded = true
@@ -254,6 +266,7 @@ final class Persistence {
         // the pass sees isLoaded == false and stops after the current batch,
         // then releaseBackfillSlot resumes this waiter.
         await waitForEventScalarIndex()
+        await waitForMilestoneOperations()
         try autoreleasepool {
             guard let activeContainer else { return }
             activeContainer.viewContext.reset()
@@ -808,7 +821,7 @@ final class Persistence {
             object.setValue(root, forKey: "baby")
             return photo
         }
-        for entity in ["EventRecord", "MeasurementRecord"] {
+        for entity in ["EventRecord", "MeasurementRecord", "MilestoneRecord"] {
             for record in try rows(entity) {
                 context.delete(record)
             }
@@ -955,7 +968,7 @@ final class Persistence {
 
     private func deleteDiaryRecords(babyID: UUID?, in store: NSPersistentStore) throws {
         // The foreign key also finds legacy records without a Core Data relationship.
-        for entity in ["EventRecord", "MeasurementRecord", "PhotoRecord", "BabyRecord"] {
+        for entity in ["EventRecord", "MeasurementRecord", "PhotoRecord", "MilestoneRecord", "BabyRecord"] {
             let key = entity == "BabyRecord" ? "id" : "babyID"
             let predicate = babyID.map { NSPredicate(format: "%K == %@", key, $0 as NSUUID) }
             for record in try objects(entity: entity, predicate: predicate)

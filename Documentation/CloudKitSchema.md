@@ -59,15 +59,15 @@ Workflow [CloudKit schema tooling](../.github/workflows/cloudkit-schema.yml) н�
 Зарегистрированный workflow можно запустить через CLI с выбранной веткой, содержащей workflow и нужную схему. Для текущей ветки:
 
 ```sh
-gh workflow run cloudkit-schema.yml --ref dimensi/auto-cloudkit-deploy -f operation=prepare
+gh workflow run cloudkit-schema.yml --ref "$(git branch --show-current)" -f operation=prepare
 ```
 
-После merge используйте `--ref main`. 5 ноября 2026 GitHub принял ручной запуск `check` из ветки `dimensi/auto-cloudkit-deploy` после регистрации workflow автоматическим PR-запуском: [run 42074947610](https://github.com/dimensi/malysh/actions/runs/42074947610). Сам факт создания run не доказывает успешную проверку контейнера: смотрите результат job. Для запуска настроен repository secret `CLOUDKIT_MANAGEMENT_TOKEN`.
+После merge используйте `--ref main`. Сам факт создания run не доказывает успешную проверку контейнера: смотрите результат job. Для запуска настроен repository secret `CLOUDKIT_MANAGEMENT_TOKEN`.
 
 В завершённом run скачайте artifact `cloudkit-schema-<run_id>`; он хранится 7 дней. Отчёт находится в `report.json`. Только **успешный `prepare`** добавляет проверенный снимок `snapshot/development.ckdb`: проверьте успешный результат job, статус отчёта и diff, затем скопируйте этот снимок в `CloudKit/development.ckdb` рабочей копии и добавьте его в Git обычным commit. У `check`, остальных операций и неуспешного `prepare` artifact содержит только отчёт, если он был создан; эти запуски не дают снимок для commit. Workflow сам исходники не публикует. После ручного Deploy Schema Changes в Console выполните:
 
 ```sh
-gh workflow run cloudkit-schema.yml --ref dimensi/auto-cloudkit-deploy -f operation=verify-production
+gh workflow run cloudkit-schema.yml --ref "$(git branch --show-current)" -f operation=verify-production
 ```
 
 Доступны также `check`, `check-development` и `import-development`. Последний требует отдельного boolean-подтверждения в Run workflow или `-f confirm_development_import=true` в CLI, проходит `check-model` и импортирует только версионируемый снимок выбранного ref в Development. Production во всех операциях остаётся read-only; схема не сбрасывается, записи не изменяются. Отчёт может сохраняться и при ошибке: успех определяйте по результату job и статусу отчёта.
@@ -88,8 +88,6 @@ xcrun cktool save-token --type management --method keychain
 
 Скрипт использует штатную авторизацию cktool: `CLOUDKIT_MANAGEMENT_TOKEN` либо ранее сохранённый токен, включая Keychain. Не передавайте токен в аргументах, не сохраняйте в репозитории и не вставляйте в чат. Скрипт не читает `.env`, не использует `--token` и не печатает вывод subprocess с возможными секретами. При ошибке он указывает операцию; её диагностику смотрите локально через cktool.
 
-5 ноября 2026 проверены Xcode 27.2 (27B52), cktool 1.0.23001 и доступ к Team `YBBAN7R28K`. Живой `check` успешно экспортировал обе среды, выполнил validation и подтвердил семантическое совпадение Development и Production. Отдельная проверка заведомо неверной синтетической схемы завершилась ненулевым кодом validation. Импорт схем, прямой production-import и операции с записями не выполнялись.
-
 ## Перенос в Production
 
 После `prepare` просмотрите diff, откройте CloudKit Console → нужный контейнер → Development → Deploy Schema Changes и подтвердите перенос в Production. Затем:
@@ -104,7 +102,7 @@ bash Scripts/cloudkit-schema.sh verify-production
 
 ## Явный импорт Development
 
-Для восстановления или применения **версионируемого** файла в Development:
+Для восстановления Development из уже проверенного снимка или применения **версионируемого** файла, когда модель не менялась. В отличие от `prepare`, импорт не обновляет снимок и по умолчанию не заменяет DEBUG-подготовку новых полей:
 
 ```sh
 bash Scripts/cloudkit-schema.sh import-development --confirm-import-development --dry-run
@@ -112,6 +110,8 @@ bash Scripts/cloudkit-schema.sh import-development --confirm-import-development
 ```
 
 Импорт требует отдельного флага, validation и совместимости с обеими живыми средами. Перед импортом команда обязательно выполняет `check-model` и останавливается, если модель и снимок расходятся: импортировать можно только проверенный снимок. При совпадении с Development операция пропускается. После изменения Development повторно экспортируется и сверяется с файлом. Reset схемы и операции с записями не вызываются.
+
+Для новых полей или типов модели допустима альтернатива по прецеденту PR #61: кандидат снимка готовится в `CloudKit/development.ckdb` вручную строго по текущей Core Data-модели, проверяется `check-model` и `--dry-run`, применяется этим же импортом с подтверждением и подтверждается `prepare`; все гейты сохраняются. Политика — в [AGENTS.md](../AGENTS.md), раздел «Схема CloudKit».
 
 ## Границы проверки
 

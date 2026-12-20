@@ -63,6 +63,13 @@ struct MalyshApp: App {
                         delegate.registerForCloudNotifications()
                     }
                 }
+                .onChange(of: store.launchState == .welcome && WidgetRouteInbox.shared.pendingMilestone != nil,
+                          initial: true)
+                { _, unavailable in
+                    if unavailable {
+                        _ = WidgetRouteInbox.shared.takeMilestone()
+                    }
+                }
                 .onChange(of: healthReminderInput, initial: true) { _, input in
                     if let input {
                         healthOutputs.scheduleHealthReminders(input)
@@ -108,6 +115,7 @@ struct MalyshApp: App {
                             store.scheduleRefresh()
                             store.perform { try store.refreshAccess() }
                             store.resolveCurrentUserIdentityIfNeeded()
+                            store.scheduleMilestoneRefresh(.foreground)
                             store.publishOutputsNow(forceReminder: true)
                         }
                     }
@@ -223,6 +231,9 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         DiaryPDFFile.removeAbandonedFiles()
         let center = UNUserNotificationCenter.current()
         center.delegate = self
+        if !MilestoneFeature.isEnabled {
+            Task { await DiaryOutputCoordinator.removeMilestoneNotifications() }
+        }
         SystemFeedingReminderScheduler.registerCategories()
         let arguments = ProcessInfo.processInfo.arguments
         if arguments.contains("--ui-testing") {
@@ -369,6 +380,17 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
             }
             return
         }
+        if let route = MilestoneNotification.route(from: request) {
+            guard MilestoneFeature.isEnabled else {
+                completionHandler([])
+                return
+            }
+            Task { @MainActor in
+                let show = CareActivityRuntime.shared.store.shouldPresentMilestoneNotification(for: route.id)
+                completionHandler(show ? [.banner] : [])
+            }
+            return
+        }
         if PartnerEventNotification.route(from: request) != nil {
             let duplicate = PartnerPushConfiguration.current != nil && PartnerPushDelivery.received(request.identifier)
             completionHandler(duplicate ? [] : [.banner, .list, .sound])
@@ -392,6 +414,8 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         withCompletionHandler completionHandler: @escaping @Sendable () -> Void
     ) {
         let healthRoute = HealthReminderNotification.route(from: response.notification.request)
+        let milestoneRoute = MilestoneFeature.isEnabled
+            ? MilestoneNotification.route(from: response.notification.request) : nil
         let payload = Self.reminderPayload(response.notification.request)
         let partnerRoute = PartnerEventNotification.route(from: response.notification.request)
         let action = response.actionIdentifier
@@ -402,6 +426,10 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         Task { @MainActor in
             // iOS can update scene restoration as part of this completion.
             defer { completionHandler() }
+            if let milestoneRoute, action == UNNotificationDefaultActionIdentifier {
+                WidgetRouteInbox.shared.receive(milestoneRoute)
+                return
+            }
             if let healthRoute, action == UNNotificationDefaultActionIdentifier {
                 WidgetRouteInbox.shared.receive(healthRoute)
                 return

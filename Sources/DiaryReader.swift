@@ -372,10 +372,10 @@ private final class ReadQueue: @unchecked Sendable {
         var changes: [NSManagedObjectID: (type: NSPersistentHistoryChangeType, importedEvent: Bool)] = [:]
         for store in stores {
             for transaction in try history(in: store, after: cursors[store.identifier]) {
-                // A scalar-only write changes no projected payload: advance past it
+                // Scalar-only and milestone writes change no projected payload: advance past them
                 // so it neither re-decodes rows nor overwrites an import marker
                 // recorded for the same object by an earlier transaction.
-                if transaction.author == eventScalarBackfillAuthor {
+                if transaction.author == eventScalarBackfillAuthor || transaction.author == milestoneTransactionAuthor {
                     cursors[store.identifier] = transaction.token
                     continue
                 }
@@ -383,6 +383,11 @@ private final class ReadQueue: @unchecked Sendable {
                 let local = transaction.author?.hasPrefix("Malysh") == true
                 for change in transaction.changes ?? [] {
                     if let entity = change.changedObjectID.entity.name, entities.contains(entity) {
+                        if entity == "BabyRecord", change.changeType == .update,
+                           change.updatedProperties?.map(\.name) == ["milestones"]
+                        {
+                            continue
+                        }
                         changes[change.changedObjectID] = (
                             change.changeType,
                             cloudEnabled && entity == "EventRecord" && !local

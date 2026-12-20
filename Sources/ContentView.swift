@@ -128,6 +128,13 @@ struct ContentView: View {
     @State private var pendingWidgetRoute: WidgetRoute?
     @State private var activityRouteTask: Task<Void, Never>?
     @State private var widgetRouteInbox = WidgetRouteInbox.shared
+    @State private var milestonePresentation: MilestoneSnapshot?
+    @State private var milestonePresentationScope: MilestoneLifecycle.Scope?
+    @State private var milestonePresented = false
+    @State private var milestonePostcard = false
+    @State private var milestoneReplay = 0
+    @State private var milestoneSelectedRoute: MilestoneRoute?
+    @State private var activeRouteBlockingSheets: Set<RouteBlockingSheet> = []
     @State private var widgetRouteAwaitsSheetDismissal = false
     @State private var visibleWidgetActions: Set<String> = []
     @State private var widgetActionScrollRequest = 0
@@ -151,6 +158,7 @@ struct ContentView: View {
             || (profileHealthParentPath?.count ?? 0) > 0
             || todayEventID != nil
             || photoPresentationBusy || profilePhotoAddBusy || albumPresentationBusy
+            || milestonePresentation != nil || milestonePresented
     }
 
     var body: some View {
@@ -204,7 +212,15 @@ struct ContentView: View {
                 .tag(4)
             }
         }
-        .sheet(item: $todayHealthEditor, onDismiss: { didDismissHealthPlacementSheet() }, content: todayHealthSheet)
+        .fullScreenCover(item: $milestonePresentation, onDismiss: didDismissMilestone) { snapshot in
+            milestoneSheet(snapshot)
+        }
+        .sheet(item: $todayHealthEditor, onDismiss: {
+            activeRouteBlockingSheets.remove(.todayHealth)
+            didDismissHealthPlacementSheet()
+        }) { presentation in
+            todayHealthSheet(presentation).onAppear { activeRouteBlockingSheets.insert(.todayHealth) }
+        }
         .environment(\.healthDraftPresented, $healthDraftPresented)
         .environment(\.healthVisitMeasurement, healthVisitMeasurement)
         .tint(AppDesign.Palette.accent)
@@ -213,50 +229,58 @@ struct ContentView: View {
                 familyConnectionStatus
             }
         }
-        .sheet(item: $editing, onDismiss: didDismissSheet) { presentation in
+        .sheet(item: $editing, onDismiss: {
+            activeRouteBlockingSheets.remove(.event)
+            didDismissSheet()
+        }) { presentation in
             let event = presentation.event
-            if presentation.mode == .pendingRecord {
-                let pending = store.isPendingPartnerEvent(event.id) ? store.selectedEvent(id: event.id) : nil
-                ZStack {
-                    if let pending {
-                        pendingEventDetail(pending)
+            Group {
+                if presentation.mode == .pendingRecord {
+                    let pending = store.isPendingPartnerEvent(event.id) ? store.selectedEvent(id: event.id) : nil
+                    ZStack {
+                        if let pending {
+                            pendingEventDetail(pending)
+                        }
                     }
-                }
-                // Reopen from history after import rather than editing the push snapshot.
-                .onChange(of: pending == nil, initial: true) { _, unavailable in
-                    if unavailable {
-                        editing = nil
+                    // Reopen from history after import rather than editing the push snapshot.
+                    .onChange(of: pending == nil, initial: true) { _, unavailable in
+                        if unavailable {
+                            editing = nil
+                        }
                     }
+                } else if event.babyID == store.selectedID, store.isPendingPartnerEvent(event.id) {
+                    pendingEventDetail(store.selectedEvent(id: event.id) ?? event)
+                } else if event.babyID == store.selectedID {
+                    let isStored = presentation.mode == .stored ||
+                        (presentation.mode == .standard && store.selectedEvent(id: event.id) != nil)
+                    let original = presentation.mode == .stored ? event : nil
+                    EventEditor(event: event,
+                                isNew: !isStored,
+                                opensStoolDetails: presentation.opensStoolDetails,
+                                store: store,
+                                creatorLabel: store.authorLabel(for: event.createdBy, babyID: event.babyID),
+                                lastEditorLabel: event.lastEditedBy.map { store.authorLabel(
+                                    for: $0,
+                                    babyID: event.babyID
+                                ) },
+                                onSave: { saved in
+                                    try store.save(saved, replacing: original)
+                                    if !isStored {
+                                        showSavedConfirmation(for: saved)
+                                    }
+                                },
+                                onDelete: isStored ? { try store.delete(event) } : nil)
+                        .id(event.id)
                 }
-            } else if event.babyID == store.selectedID, store.isPendingPartnerEvent(event.id) {
-                pendingEventDetail(store.selectedEvent(id: event.id) ?? event)
-            } else if event.babyID == store.selectedID {
-                let isStored = presentation.mode == .stored ||
-                    (presentation.mode == .standard && store.selectedEvent(id: event.id) != nil)
-                let original = presentation.mode == .stored ? event : nil
-                EventEditor(event: event,
-                            isNew: !isStored,
-                            opensStoolDetails: presentation.opensStoolDetails,
-                            store: store,
-                            creatorLabel: store.authorLabel(for: event.createdBy, babyID: event.babyID),
-                            lastEditorLabel: event.lastEditedBy.map { store.authorLabel(
-                                for: $0,
-                                babyID: event.babyID
-                            ) },
-                            onSave: { saved in
-                                try store.save(saved, replacing: original)
-                                if !isStored {
-                                    showSavedConfirmation(for: saved)
-                                }
-                            },
-                            onDelete: isStored ? { try store.delete(event) } : nil)
-                    .id(event.id)
             }
+            .onAppear { activeRouteBlockingSheets.insert(.event) }
         }
-        .sheet(item: $adjustingStart) { event in
+        .sheet(item: $adjustingStart, onDismiss: { activeRouteBlockingSheets.remove(.timer) }) { event in
             ActiveTimerStartEditor(store: store, event: event)
+                .onAppear { activeRouteBlockingSheets.insert(.timer) }
         }
         .sheet(item: $editingMeasurement, onDismiss: {
+            activeRouteBlockingSheets.remove(.measurement)
             let wasHealthMeasurement = healthMeasurementID != nil
             healthMeasurementID = nil
             if wasHealthMeasurement {
@@ -267,15 +291,19 @@ struct ContentView: View {
         }) { presentation in
             if presentation.id != healthMeasurementID || store.healthProAccess.allowsHealth {
                 MeasurementEditor(store: store, measurement: presentation.measurement, isNew: presentation.isNew)
+                    .onAppear { activeRouteBlockingSheets.insert(.measurement) }
             }
         }
         .sheet(isPresented: $showSettings, onDismiss: {
+            activeRouteBlockingSheets.remove(.settings)
             inviteOnOpen = false
             didDismissHealthPlacementSheet()
         }) {
             SettingsView(store: store, inviteOnOpen: inviteOnOpen)
+                .onAppear { activeRouteBlockingSheets.insert(.settings) }
         }
         .sheet(isPresented: $showHealthSettings, onDismiss: {
+            activeRouteBlockingSheets.remove(.healthSettings)
             didDismissHealthPlacementSheet(fromHealthSettings: true)
             openPendingHealthLink()
         }) {
@@ -288,12 +316,17 @@ struct ContentView: View {
                         }
                     }
             }
+            .onAppear { activeRouteBlockingSheets.insert(.healthSettings) }
         }
-        .sheet(isPresented: $showPhotos, onDismiss: didDismissSheet) {
+        .sheet(isPresented: $showPhotos, onDismiss: {
+            activeRouteBlockingSheets.remove(.photos)
+            didDismissSheet()
+        }) {
             NavigationStack {
                 PhotoGalleryView(store: store, isPresentedModally: true, isPresenting: .constant(false))
             }
             .presentationSizing(.page)
+            .onAppear { activeRouteBlockingSheets.insert(.photos) }
         }
         .fullScreenCover(isPresented: $showsProPaywall, onDismiss: didDismissProPaywall) {
             HealthEntryCover(
@@ -383,6 +416,22 @@ struct ContentView: View {
             activityRouteTask = nil
         }
         .onChange(of: widgetRouteInbox.pending) { receiveWidgetRoute() }
+        .onChange(of: widgetRouteInbox.pendingMilestone, initial: true) { _, route in
+            guard store.milestonesEnabled else { return }
+            milestoneSelectedRoute = nil
+            guard route != nil else { return }
+            activityRouteTask?.cancel()
+            activityRouteTask = nil
+            pendingWidgetRoute = nil
+        }
+        .onChange(of: milestoneRouteAction, initial: true) { _, action in
+            handleMilestoneRoute(action)
+        }
+        .onChange(of: store.milestoneScope) {
+            if milestonePresentation != nil, milestonePresentationScope != store.milestoneScope {
+                milestonePresentation = nil
+            }
+        }
         .onChange(of: healthSeparateTab, initial: true) { updateHealthTab() }
         .onChange(of: store.healthProAccess, initial: true) {
             updateHealthTab()
@@ -402,7 +451,14 @@ struct ContentView: View {
             }
         }
         .onChange(of: store.health.epoch) { todayHealthEditor = nil }
-        .onChange(of: widgetRouteInbox.pendingHealth, initial: true) { openPendingHealthLink() }
+        .onChange(of: widgetRouteInbox.pendingHealth, initial: true) { _, route in
+            if route != nil {
+                pendingWidgetRoute = nil
+                activityRouteTask?.cancel()
+                activityRouteTask = nil
+            }
+            openPendingHealthLink()
+        }
         .onChange(of: canHandleHealthLink) { openPendingHealthLink() }
         .alert(
             "Не удалось выполнить действие",
@@ -571,6 +627,7 @@ struct ContentView: View {
                         CareObservationHomeCard(observation: observation)
                             .revealEffect(hasRevealedToday, delay: 0.32)
                     }
+                    milestoneTodayCard
                     if !isExpanded {
                         TodayRecentEvents(store: store, openHistory: { tab = 1 }, openEvent: edit)
                             .revealEffect(hasRevealedToday, delay: 0.34)
@@ -1183,7 +1240,7 @@ struct ContentView: View {
             hasBlockingPresentation: healthDraftPresented || todayHealthEditor != nil || editing != nil
                 || editingMeasurement != nil || showSettings || showHealthSettings || showPhotos
                 || photoPresentationBusy || profilePhotoAddBusy || albumPresentationBusy || hasCareDialog
-                || widgetRouteAwaitsSheetDismissal || proPaywallSource != nil,
+                || widgetRouteAwaitsSheetDismissal || proPaywallSource != nil || milestonePresented,
             healthAccessPending: store.healthAccessPending,
             selectedBabyID: store.baby?.id,
             healthBabyID: store.health.babyID,
@@ -1191,6 +1248,101 @@ struct ContentView: View {
             healthHasError: store.health.error != nil,
             records: store.health.records
         )
+    }
+
+    private enum RouteBlockingSheet {
+        case todayHealth, event, timer, measurement, settings, healthSettings, photos
+    }
+
+    @ViewBuilder private var milestoneTodayCard: some View {
+        if let snapshot = store.todayMilestone {
+            MilestoneTodayCard(snapshot: snapshot) {
+                widgetRouteInbox.receive(MilestoneRoute(id: snapshot.id))
+            } dismiss: {
+                store.dismissTodayMilestone(snapshot.id)
+            }
+        }
+    }
+
+    private enum MilestoneRouteAction: Equatable {
+        case wait, discard, select(MilestoneRoute), generate(MilestoneRoute, CivilDay), open(MilestoneRoute)
+    }
+
+    private var milestoneRouteAction: MilestoneRouteAction {
+        guard store.milestonesEnabled, let route = widgetRouteInbox.pendingMilestone, store.ready,
+              !store.cloudSwitchInProgress,
+              !store.diaryRemovalInProgress, store.replacingDiaryID == nil, !store.milestoneRouteAccessPending,
+              activeRouteBlockingSheets.isEmpty, !milestonePresented, !hasCareDialog, pendingBottle == nil,
+              adjustingStart == nil, !healthDraftPresented, todayHealthEditor == nil, editing == nil,
+              editingMeasurement == nil, !showSettings, !showHealthSettings, !showPhotos, !photoPresentationBusy,
+              !profilePhotoAddBusy, !albumPresentationBusy, !widgetRouteAwaitsSheetDismissal,
+              proPaywallSource == nil
+        else { return .wait }
+        guard store.canOpenMilestones(for: route.id.babyID) else { return .discard }
+        if store.selectedID != route.id.babyID {
+            return milestoneSelectedRoute == route ? .discard : .select(route)
+        }
+        if store.milestoneSnapshot(for: route.id) != nil {
+            return .open(route)
+        }
+        let day = CivilDay(date: Date(), timeZone: .current)
+        return store.milestonesGenerated(on: day) ? .discard : .generate(route, day)
+    }
+
+    private func handleMilestoneRoute(_ action: MilestoneRouteAction) {
+        switch action {
+        case .wait:
+            break
+        case .discard:
+            _ = widgetRouteInbox.takeMilestone()
+        case let .select(route):
+            milestoneSelectedRoute = route
+            store.select(route.id.babyID)
+            todayObservationPath.removeAll()
+            tab = 0
+        case .generate:
+            store.scheduleMilestoneRefresh(.foreground)
+        case let .open(route):
+            guard let snapshot = store.milestoneSnapshot(for: route.id) else { return }
+            _ = widgetRouteInbox.takeMilestone()
+            store.appReview.cancelScheduledRequest()
+            todayObservationPath.removeAll()
+            tab = 0
+            milestoneReplay = 0
+            milestonePresented = true
+            milestonePresentationScope = store.milestoneScope
+            milestonePresentation = snapshot
+        }
+    }
+
+    @ViewBuilder private func milestoneSheet(_ snapshot: MilestoneSnapshot) -> some View {
+        if store.milestoneScope == milestonePresentationScope {
+            NavigationStack {
+                MilestoneCelebrationView(
+                    payload: snapshot.payload,
+                    onClose: { milestonePresentation = nil },
+                    onCreatePostcard: { milestonePostcard = true },
+                    onReplay: { milestoneReplay += 1 }
+                )
+                .id(milestoneReplay)
+                .navigationDestination(isPresented: $milestonePostcard) {
+                    MilestonePostcardView(payload: snapshot.payload, viewer: store.milestoneViewer, isPushed: true)
+                        .toolbar {
+                            ToolbarItem(placement: .confirmationAction) {
+                                Button("Готово") { milestonePresentation = nil }
+                            }
+                        }
+                }
+            }
+            .onAppear { store.markMilestoneViewed(snapshot.id) }
+        }
+    }
+
+    private func didDismissMilestone() {
+        milestonePresented = false
+        milestonePostcard = false
+        milestonePresentationScope = nil
+        didDismissSheet()
     }
 
     private var canHandleHealthLink: Bool {
@@ -1222,7 +1374,7 @@ struct ContentView: View {
     }
 
     private func openPendingWidgetRoute() {
-        guard store.ready, todayHealthEditor == nil, !showHealthSettings,
+        guard store.ready, todayHealthEditor == nil, !showHealthSettings, !milestonePresented,
               !widgetRouteAwaitsSheetDismissal, proPaywallSource == nil,
               let route = pendingWidgetRoute else { return }
         guard route.destination == .activity || route.babyID == nil || route.babyID == store.baby?.id else {
