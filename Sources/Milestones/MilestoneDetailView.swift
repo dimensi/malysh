@@ -45,6 +45,7 @@ private struct MilestoneDetailContent: View {
     @State private var refreshError: String?
     @State private var keepsake: Keepsake?
     @Environment(\.locale) private var locale
+    @ScaledMetric(relativeTo: .headline) private var replayIconSize: CGFloat = 24
 
     private struct PhotoScope: Equatable {
         let diary: MilestoneLifecycle.Scope?
@@ -66,6 +67,18 @@ private struct MilestoneDetailContent: View {
         PhotoScope(diary: store.milestoneScope, window: payload.window, revision: store.photoGallery.revision)
     }
 
+    private var visibleKeepsake: Keepsake? {
+        guard let keepsake, keepsake.scope == photoScope else { return nil }
+        return keepsake
+    }
+
+    private var hasSummary: Bool {
+        if let yearlyStatistics = payload.yearlyStatistics {
+            return yearlyStatistics.hasDetailMetrics || payload.months.contains { $0.metrics.hasDetailMetrics }
+        }
+        return payload.totals.hasDetailMetrics
+    }
+
     private var postcardSettingsKey: String? {
         guard let viewer = store.milestoneViewer else { return nil }
         let id = payload.id
@@ -77,14 +90,15 @@ private struct MilestoneDetailContent: View {
         GeometryReader { geometry in
             // Measure the whole window before the postcard inset reduces the scroll viewport.
             let screenHeight = geometry.size.height + geometry.safeAreaInsets.top + geometry.safeAreaInsets.bottom
+            let tallerHero = !hasSummary && visibleKeepsake == nil
             ScrollView {
                 VStack(spacing: 0) {
-                    hero(height: min(screenHeight * 0.42, 370))
+                    hero(height: min(screenHeight * (tallerHero ? 0.48 : 0.42), tallerHero ? 410 : 370))
                     VStack(spacing: AppDesign.Spacing.row) {
                         header
                         summary
-                        if let keepsake, keepsake.scope == photoScope {
-                            personalPhoto(keepsake)
+                        if let visibleKeepsake {
+                            personalPhoto(visibleKeepsake)
                         }
                     }
                     .padding(.horizontal, AppDesign.Spacing.contentInset)
@@ -195,7 +209,7 @@ private struct MilestoneDetailContent: View {
                 .accessibilityIdentifier("milestone.detail.title")
             Text("\(payload.babyName) · \(milestoneDate)")
                 .font(.body.weight(.medium))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(CardAppearance.meta)
             if payload.status == .preliminary {
                 Text("Предварительные итоги")
                     .font(.caption)
@@ -206,10 +220,10 @@ private struct MilestoneDetailContent: View {
             } label: {
                 Label {
                     Text("Повторить поздравление")
-                        .font(.body.weight(.semibold))
+                        .font(.headline)
                 } icon: {
                     Image(systemName: "play.circle.fill")
-                        .font(.title2)
+                        .font(.system(size: replayIconSize))
                 }
                 .foregroundStyle(AppDesign.Palette.accent)
                 .frame(minHeight: AppDesign.Metrics.minimumTouch)
@@ -290,7 +304,7 @@ private struct MilestoneDetailContent: View {
             if yearlyStatistics.hasDetailMetrics || !months.isEmpty {
                 VStack(alignment: .leading, spacing: AppDesign.Spacing.row) {
                     if yearlyStatistics.hasDetailMetrics {
-                        metricsSection(yearlyStatistics, title: "Итоги первого года")
+                        metricsSection(yearlyStatistics, title: "За первый год")
                     }
                     if !months.isEmpty {
                         DisclosureGroup("По месяцам") {
@@ -308,13 +322,9 @@ private struct MilestoneDetailContent: View {
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-            } else {
-                emptySummary
             }
         } else if payload.totals.hasDetailMetrics {
             metricsSection(payload.totals, title: periodTitle)
-        } else {
-            emptySummary
         }
     }
 
@@ -336,16 +346,9 @@ private struct MilestoneDetailContent: View {
         }
     }
 
-    private var emptySummary: some View {
-        Label("За этот период в дневнике нет записей для итогов", systemImage: "book.closed")
-            .font(.subheadline)
-            .foregroundStyle(.secondary)
-            .diaryCard(color: AppDesign.Palette.cardBackground)
-    }
-
     private func metricsSection(_ metrics: MilestoneMetrics, title: LocalizedStringKey) -> some View {
         VStack(alignment: .leading, spacing: AppDesign.Spacing.group) {
-            Text(title).font(.title3.bold()).accessibilityAddTraits(.isHeader)
+            Text(title).font(.title2.bold()).accessibilityAddTraits(.isHeader)
             MilestoneDetailMetrics(metrics: metrics, window: payload.window)
         }
     }

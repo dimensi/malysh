@@ -5,10 +5,11 @@ import SwiftUI
     let store: AppStore
     let babyID: UUID
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.colorScheme) private var colorScheme
     @State private var columnCount = 2
 
     var body: some View {
-        DiaryRootScroll {
+        ScrollView {
             if store.baby?.id == babyID, store.canOpenMilestones(for: babyID), !store.milestonesLoaded {
                 ProgressView("Загружаем достижения")
             } else if let baby = store.baby, baby.id == babyID, baby.birthDateConfirmed,
@@ -44,6 +45,10 @@ import SwiftUI
                 ContentUnavailableView("Достижения недоступны", systemImage: "calendar")
             }
         }
+        .contentMargins(.horizontal, AppDesign.Spacing.contentInset, for: .scrollContent)
+        .contentMargins(.top, AppDesign.Spacing.related, for: .scrollContent)
+        .contentMargins(.bottom, AppDesign.Spacing.contentInset, for: .scrollContent)
+        .background(AppDesign.Palette.groupedBackground)
         .navigationTitle("Достижения")
         .navigationBarTitleDisplayMode(.large)
     }
@@ -67,7 +72,7 @@ import SwiftUI
                 ForEach(windows) { window in
                     Capsule()
                         .fill(AppDesign.Palette.accent.opacity(received.contains(window.id) ? 1 : 0.16))
-                        .frame(height: 4)
+                        .frame(height: 7)
                 }
             }
             .accessibilityHidden(true)
@@ -76,13 +81,13 @@ import SwiftUI
 
     private var progressTitle: some View {
         Text("Первый год")
-            .font(AppDesign.Typography.itemTitle)
+            .font(.title3.bold())
             .accessibilityAddTraits(.isHeader)
     }
 
     private func progressCount(_ count: Int, total: Int) -> some View {
         Text("\(count) из \(total)")
-            .font(AppDesign.Typography.detail)
+            .font(.body.weight(.medium))
             .monospacedDigit()
             .foregroundStyle(.secondary)
     }
@@ -115,9 +120,12 @@ import SwiftUI
     ) -> some View {
         let kind = window.id.kind
         let peach = kind == .month01 && received
-        let scrim: Color = peach ? .white : .black
+        let darkInk = peach || (!received && colorScheme == .light)
+        let scrim: Color = darkInk ? .white : .black
+        let scrimStrength = received ? (peach ? 0.92 : 0.64) : (darkInk ? 0.34 : 0.54)
+        let aspectRatio = kind == .month12 ? 1.8 : dynamicTypeSize.isAccessibilitySize ? 0.95 : 1.04
         return ZStack(alignment: .bottomLeading) {
-            Color.clear.aspectRatio(kind == .month12 ? 1.8 : 0.95, contentMode: .fit)
+            Color.clear.aspectRatio(aspectRatio, contentMode: .fit)
             VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
                 Text(kind == .week01 ? kind.displayTitle : kind.ageTitle)
                     .font(kind == .month12 ? .title2.bold() : AppDesign.Typography.itemTitle)
@@ -126,11 +134,11 @@ import SwiftUI
                 if !received, !future {
                     Text(status)
                         .font(AppDesign.Typography.note)
-                        .foregroundStyle(.white.opacity(0.85))
+                        .opacity(0.85)
                         .accessibilityHidden(true)
                 }
             }
-            .foregroundStyle(peach ? Color.black : Color.white)
+            .foregroundStyle(darkInk ? Color.black : Color.white)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(AppDesign.Spacing.row)
@@ -142,8 +150,8 @@ import SwiftUI
                 .overlay {
                     LinearGradient(stops: [
                         .init(color: .clear, location: 0.52),
-                        .init(color: scrim.opacity(peach ? 0.56 : 0.48), location: 0.78),
-                        .init(color: scrim.opacity(peach ? 0.92 : 0.78), location: 1),
+                        .init(color: scrim.opacity(scrimStrength * 0.64), location: 0.78),
+                        .init(color: scrim.opacity(scrimStrength), location: 1),
                     ], startPoint: .top, endPoint: .bottom)
                 }
         }
@@ -189,7 +197,11 @@ struct MilestonePosterArt: View {
     private func scene(in size: CGSize) -> some View {
         let edge = min(size.width, size.height)
         let flying = kind == .month01
-        let bearFrame = CGSize(width: size.width * (flying ? 0.90 : 0.87), height: size.height * (hero ? 0.80 : 0.68))
+        let flightHero = flying && hero
+        let bearFrame = CGSize(
+            width: size.width * (flightHero ? 0.78 : flying ? 0.90 : 0.87),
+            height: size.height * (flightHero ? 0.66 : hero ? 0.80 : 0.68)
+        )
         return ZStack {
             MilestoneSurface(kind: kind, subdued: locked)
             if let sky = layers?.sky {
@@ -197,7 +209,16 @@ struct MilestonePosterArt: View {
                     .scaledToFill()
                     .frame(width: size.width, height: size.height)
                     .clipped()
-                    .saturation(locked ? 0.52 : 1)
+                    .saturation(locked ? 0.58 : flightHero ? 0.73 : 1)
+            }
+            if flightHero {
+                RadialGradient(
+                    colors: [.white.opacity(0.38), .white.opacity(0.13), .clear],
+                    center: .init(x: 0.57, y: 0.44), startRadius: 0, endRadius: edge * 0.65
+                )
+                LinearGradient(
+                    colors: [.clear, .white.opacity(0.22)], startPoint: .center, endPoint: .bottom
+                )
             }
             if let clouds = layers?.clouds {
                 raster(clouds)
@@ -205,48 +226,45 @@ struct MilestonePosterArt: View {
                     .frame(width: size.width)
                     .frame(height: size.height, alignment: .bottom)
             }
-            if let cloud = layers?.flankCloud {
-                raster(cloud)
-                    .scaledToFit()
-                    .frame(width: edge * 0.52)
-                    .opacity(0.84)
-                    .position(x: size.width * 0.08, y: size.height * 0.70)
-                raster(cloud)
-                    .scaledToFit()
-                    .frame(width: edge * 0.47)
+            if !locked, let cloud = layers?.flankCloud {
+                flank(cloud, width: edge * (flightHero ? 0.66 : 0.52), soft: flightHero)
+                    .position(x: size.width * 0.08, y: size.height * (flightHero ? 0.92 : 0.70))
+                flank(cloud, width: edge * (flightHero ? 0.65 : 0.47), soft: flightHero)
                     .scaleEffect(x: -1, y: 1)
-                    .opacity(0.75)
-                    .position(x: size.width * 0.91, y: size.height * 0.65)
+                    .position(x: size.width * 0.91, y: size.height * (flightHero ? 0.88 : 0.65))
             }
-            if let moon = layers?.moon {
+            if !locked, let moon = layers?.moon {
                 raster(moon)
                     .scaledToFit()
                     .frame(width: edge * 0.17, height: edge * 0.17)
-                    .position(x: size.width * 0.17, y: size.height * (hero ? 0.28 : 0.18))
+                    .position(x: size.width * 0.17, y: size.height * (flightHero ? 0.40 : 0.18))
             }
-            if let decoration = layers?.decoration {
+            if !locked, let decoration = layers?.decoration {
                 let bunting = kind == .month12
                 raster(decoration)
                     .scaledToFit()
-                    .frame(width: edge * (bunting ? 0.40 : 0.12), height: edge * 0.16)
+                    .frame(width: edge * (bunting ? 0.40 : 0.075), height: edge * 0.16)
                     .rotationEffect(.degrees(-9))
-                    .position(x: size.width * (bunting ? 0.22 : 0.28), y: size.height * (bunting ? 0.08 : 0.12))
+                    .position(
+                        x: size.width * (bunting ? 0.22 : kind == .week01 ? 0.55 : 0.29),
+                        y: size.height * (bunting ? 0.08 : flightHero ? 0.28 : 0.12)
+                    )
                 raster(decoration)
                     .scaledToFit()
                     .frame(width: edge * (bunting ? 0.40 : 0.08), height: edge * 0.16)
                     .rotationEffect(.degrees(11))
-                    .position(x: size.width * (bunting ? 0.78 : 0.86), y: size.height * (bunting ? 0.08 : 0.39))
-                if hero, flying {
-                    raster(decoration)
-                        .scaledToFit()
-                        .frame(width: edge * 0.055, height: edge * 0.055)
-                        .position(x: size.width * 0.07, y: size.height * 0.39)
-                }
+                    .position(x: size.width * (bunting ? 0.78 : 0.88),
+                              y: size.height * (bunting ? 0.08 : flightHero ? 0.52 : 0.39))
             }
-            Color.black.opacity(colorScheme == .dark ? 0.16 : 0)
+            if locked, colorScheme == .light {
+                Color.white.opacity(0.73)
+            } else if colorScheme == .dark {
+                Color.black.opacity(0.16)
+            }
             bear
                 .frame(width: bearFrame.width, height: bearFrame.height)
-                .position(x: size.width / 2, y: size.height * (hero ? 0.49 : 0.40))
+                .position(x: size.width * (flightHero ? 0.46 : 0.50),
+                          y: size.height * (flightHero ? 0.59 : hero ? 0.49 : 0.40))
         }
         .frame(width: size.width, height: size.height)
         .clipped()
@@ -256,16 +274,41 @@ struct MilestonePosterArt: View {
         Image(decorative: image, scale: 1).resizable()
     }
 
+    private func flank(_ image: CGImage, width: CGFloat, soft: Bool) -> some View {
+        raster(image)
+            .scaledToFit()
+            .frame(width: width)
+            .brightness(soft ? 0.16 : 0)
+            .blur(radius: soft ? 3 : 0)
+            .opacity(soft ? 0.72 : 0.82)
+    }
+
     @ViewBuilder private var bear: some View {
         if let image = layers?.bear {
             if locked {
-                AppDesign.Palette.accent.opacity(0.62)
+                silhouetteTint
                     .mask { raster(image).scaledToFit() }
             } else {
                 raster(image).scaledToFit()
             }
         } else if layers != nil {
             MilestoneBear(kind: kind, silhouette: locked)
+        }
+    }
+
+    private var silhouetteTint: some View {
+        GeometryReader { geometry in
+            ZStack {
+                MilestoneSurface(kind: kind)
+                if let sky = layers?.sky {
+                    raster(sky)
+                        .scaledToFill()
+                        .frame(width: geometry.size.width, height: geometry.size.height)
+                        .clipped()
+                        .saturation(0.58)
+                }
+                Color.white.opacity(colorScheme == .light ? 0.48 : 0.22)
+            }
         }
     }
 

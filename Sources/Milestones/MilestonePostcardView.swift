@@ -176,7 +176,7 @@ private struct MilestonePostcardEditor: View {
             if isWide {
                 HStack(spacing: AppDesign.Spacing.group) {
                     preview
-                    controls(panelHeight: max(0, size.height - 84))
+                    controls(panelHeight: max(0, size.height - 88))
                         .frame(width: min(420, size.width * 0.52))
                         .frame(maxHeight: .infinity, alignment: .bottom)
                 }
@@ -191,7 +191,7 @@ private struct MilestonePostcardEditor: View {
             AppDesign.Palette.groupedBackground
                 .overlay {
                     LinearGradient(
-                        colors: [AppDesign.Palette.accent.opacity(0.05), AppDesign.Palette.accent.opacity(0.12)],
+                        colors: [AppDesign.Palette.accent.opacity(0.04), AppDesign.Palette.accent.opacity(0.09)],
                         startPoint: .top,
                         endPoint: .bottom
                     )
@@ -224,6 +224,7 @@ private struct MilestonePostcardEditor: View {
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
                     .frame(width: width, height: width / ratio)
+                    .clipShape(.rect(cornerRadius: 5))
                     .shadow(color: .black.opacity(0.14), radius: 7, y: 4)
                     .contentShape(.rect)
             }
@@ -254,7 +255,7 @@ private struct MilestonePostcardEditor: View {
                     .id(tool)
             }
             toolBar
-                .padding(.top, AppDesign.Spacing.group)
+                .padding(.top, AppDesign.Spacing.row)
                 .padding(.horizontal, AppDesign.Spacing.group)
                 .padding(.bottom, AppDesign.Spacing.group)
         }
@@ -297,10 +298,10 @@ private struct MilestonePostcardEditor: View {
                 } label: {
                     VStack(spacing: AppDesign.Spacing.related) {
                         Image(systemName: item.icon)
-                            .font(.body)
+                            .font(.title3)
                             .accessibilityHidden(true)
                         Text(item.label)
-                            .font(AppDesign.Typography.note)
+                            .font(AppDesign.Typography.detail)
                             .multilineTextAlignment(.center)
                             .fixedSize(horizontal: false, vertical: true)
                     }
@@ -364,16 +365,16 @@ private struct MilestonePostcardEditor: View {
             } else if templates.count > 3 {
                 ScrollView(.horizontal) {
                     HStack(alignment: .top, spacing: AppDesign.Spacing.group) {
-                        templateTiles(width: 104)
+                        templateTiles(width: 96)
                     }
-                    .padding(.horizontal, AppDesign.Spacing.group)
+                    .padding(.horizontal, AppDesign.Spacing.actionInset)
                 }
                 .scrollBounceBehavior(.basedOnSize)
             } else {
                 HStack(alignment: .top, spacing: AppDesign.Spacing.group) {
                     templateTiles()
                 }
-                .padding(.horizontal, AppDesign.Spacing.group)
+                .padding(.horizontal, AppDesign.Spacing.actionInset)
             }
         }
         .id(previewPhotos)

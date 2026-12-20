@@ -1,3 +1,4 @@
+import ImageIO
 import SwiftUI
 
 extension MilestonePhotoProvider {
@@ -25,10 +26,10 @@ enum MilestonePostcardTool: String, Identifiable, CaseIterable {
 
     var icon: String {
         switch self {
-        case .template: "rectangle.on.rectangle"
+        case .template: "sparkles"
         case .photo: "photo"
         case .content: "textformat"
-        case .format: "aspectratio"
+        case .format: "crop"
         }
     }
 }
@@ -50,7 +51,7 @@ struct MilestonePostcardTemplateTile: View {
             VStack(spacing: AppDesign.Spacing.related) {
                 thumbnail
                 Text(label)
-                    .font(AppDesign.Typography.note.weight(selected ? .semibold : .regular))
+                    .font(AppDesign.Typography.detail.weight(selected ? .semibold : .regular))
                     .foregroundStyle(selected ? AppDesign.Palette.accent : AppDesign.Palette.primaryText)
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
@@ -74,17 +75,17 @@ struct MilestonePostcardTemplateTile: View {
     }
 
     private var thumbnail: some View {
-        let size = artwork.options.format.size
-        let shape = RoundedRectangle(cornerRadius: AppDesign.Spacing.group)
-        return GeometryReader { geometry in
-            let width = geometry.size.width
-            let height = width * size.height / size.width
-            let y = geometry.size.height / 2 + max(0, height - geometry.size.height) * (0.5 - cropPosition)
-            MilestonePostcardPreview(artwork: artwork)
-                .frame(width: width, height: height)
-                .position(x: geometry.size.width / 2, y: y)
+        let shape = RoundedRectangle(cornerRadius: 10)
+        return Group {
+            if template == .minimal {
+                minimalFragment
+            } else if template == .photo, artwork.photo == nil {
+                emptyPhotoFragment
+            } else {
+                artworkFragment
+            }
         }
-        .frame(height: 64)
+        .frame(height: 78)
         .clipShape(shape)
         .overlay {
             shape.strokeBorder(selected ? AppDesign.Palette.accent : Color.secondary.opacity(0.25),
@@ -95,12 +96,93 @@ struct MilestonePostcardTemplateTile: View {
         .accessibilityHidden(true)
     }
 
+    private var artworkFragment: some View {
+        let size = artwork.options.format.size
+        return GeometryReader { geometry in
+            let width = geometry.size.width
+            let height = width * size.height / size.width
+            let y = geometry.size.height / 2 + max(0, height - geometry.size.height) * (0.5 - cropPosition)
+            MilestonePostcardPreview(artwork: artwork)
+                .frame(width: width, height: height)
+                .position(x: geometry.size.width / 2, y: y)
+        }
+    }
+
+    private var emptyPhotoFragment: some View {
+        Color.clear
+            .background {
+                fragmentPaper(Self.photoPaper, fallback: AppDesign.Palette.sleep)
+                    .overlay(AppDesign.Palette.sleep.opacity(0.24))
+            }
+            .overlay {
+                ZStack {
+                    Image(systemName: "photo")
+                        .font(.title2)
+                        .foregroundStyle(AppDesign.Palette.sleepInk)
+                    if let frame = Self.photoFrame {
+                        Image(uiImage: frame).resizable().scaledToFit()
+                    }
+                }
+                .padding(5)
+            }
+    }
+
+    private var minimalFragment: some View {
+        Color.clear
+            .background {
+                fragmentPaper(Self.cottonPaper, fallback: AppDesign.Palette.feeding)
+            }
+            .overlay {
+                ZStack {
+                    Ellipse()
+                        .strokeBorder(lineWidth: 0.7)
+                        .frame(width: 52, height: 19)
+                        .rotationEffect(.degrees(-22))
+                    Image(systemName: "heart")
+                        .font(.body)
+                        .offset(y: -12)
+                    Image(systemName: "sparkle")
+                        .font(.caption2)
+                        .offset(x: 26, y: -13)
+                }
+                .foregroundStyle(AppDesign.Palette.feedingInk.opacity(0.85))
+            }
+    }
+
+    private func fragmentPaper(_ image: UIImage?, fallback: Color) -> some View {
+        fallback.overlay {
+            if let image {
+                GeometryReader { geometry in
+                    Image(uiImage: image).resizable().scaledToFill()
+                        .frame(width: geometry.size.width, height: geometry.size.height)
+                        .clipped()
+                }
+            }
+        }
+    }
+
+    private static let photoFrame = fragmentImage("photo/square/photo-frame.png")
+    private static let photoPaper = fragmentImage("album/story/background.webp")
+    private static let cottonPaper = fragmentImage("circle/square/background.webp")
+
+    private static func fragmentImage(_ path: String) -> UIImage? {
+        guard let url = Bundle.main.resourceURL?.appendingPathComponent("Milestones/Cards/\(path)"),
+              let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let raster = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                  kCGImageSourceCreateThumbnailFromImageAlways: true,
+                  kCGImageSourceThumbnailMaxPixelSize: 320,
+              ] as CFDictionary)
+        else { return nil }
+        return UIImage(cgImage: raster)
+    }
+
     /// Frames the illustration, portrait or photo arrangement rather than the surrounding paper.
     private var cropPosition: CGFloat {
         switch template {
-        case .fairytale, .circle: 0.5
+        case .fairytale: 0.54
+        case .circle: 0.5
         case .photo, .album: 0.35
-        case .minimal: 0.65
+        case .minimal: 0.5
         }
     }
 }

@@ -61,7 +61,7 @@ struct MilestoneDetailMetrics: View {
                 .diaryCard(color: AppDesign.Palette.cardBackground, inset: 0)
             }
             if nursing > 0 || feeding.formulaML > 0 || feeding.expressedML > 0 || sleep.totalSeconds > 0 {
-                DisclosureGroup("Подробнее") {
+                DisclosureGroup {
                     VStack(alignment: .leading, spacing: AppDesign.Spacing.group) {
                         if nursing > 0 {
                             value(duration(nursing), label: "Грудное вскармливание")
@@ -83,8 +83,12 @@ struct MilestoneDetailMetrics: View {
                         }
                     }
                     .padding(.top, AppDesign.Spacing.group)
+                } label: {
+                    Text("Подробнее")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
                 }
-                .font(.subheadline)
+                .tint(.secondary)
             }
             if growth.weight.last != nil || growth.height.last != nil || growth.headCircumference.last != nil {
                 VStack(alignment: .leading, spacing: AppDesign.Spacing.group) {
