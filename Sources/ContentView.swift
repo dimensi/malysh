@@ -1040,7 +1040,8 @@ struct ContentView: View {
             Group {
                 switch route {
                 case let .page(page):
-                    HealthHomeListView(store: store.health, baby: baby, page: page, title: page.title)
+                    HealthHomeListView(store: store.health, baby: baby, page: page, title: page.title,
+                                       appStore: store)
                 case .facilities:
                     HealthFacilitiesView(store: store.health)
                 }
@@ -1087,7 +1088,7 @@ struct ContentView: View {
         let baby = presentation.baby
         let health = store.health
         if store.healthProAccess.allowsHealth, store.selectedID == baby.id, health.epoch == presentation.epoch {
-            NavigationStack {
+            HealthFormStack {
                 switch presentation.editor {
                 case let .book(item):
                     HealthVisitEditor(store: health, baby: baby, items: [item])

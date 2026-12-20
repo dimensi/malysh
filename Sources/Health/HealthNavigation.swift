@@ -168,4 +168,7 @@ enum HealthTodayEditor {
 extension EnvironmentValues {
     /// Health editors keep this true until their draft is saved or dismissed.
     @Entry var healthDraftPresented: Binding<Bool> = .constant(false)
+
+    /// Stack of the currently open health form; helper screens push inside it instead of nested sheets.
+    @Entry var healthFormRouter: HealthFormRouter?
 }

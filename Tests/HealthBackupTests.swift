@@ -4,7 +4,8 @@ import XCTest
 
 @MainActor
 final class HealthBackupTests: XCTestCase {
-    // HE-S: a same-diary transfer retains the full medical payload and is safe to repeat.
+    // HE-S: a same-diary transfer retains the full medical payload — including personalization and
+    // vaccine details — and is safe to repeat.
     func testRoundTripPreservesCombinedVaccineAndFacilitySnapshot() async throws {
         let babyID = UUID()
         let day = CivilDay(date: Date(timeIntervalSince1970: 1_704_067_200), timeZone: .gmt)
@@ -20,27 +21,49 @@ final class HealthBackupTests: XCTestCase {
                 HealthPlanItem(key: "mumps", title: "Паротит", kind: .vaccine),
                 HealthPlanItem(key: "rubella", title: "Краснуха", kind: .vaccine),
             ],
-            facility: snapshot, infections: ["Корь", "Паротит", "Краснуха"], vaccine: "КПК", lot: "A123"
+            facility: snapshot, infections: ["Корь", "Паротит", "Краснуха"], vaccine: "КПК", dose: "Первая",
+            vaccinationStage: "Первая", administeredDose: "0,5", doseUnit: "мл", lot: "A123"
+        )))
+        let planRecord = HealthRecord(babyID: babyID, body: .plan(HealthPlanItem(
+            key: "vaccine-dtp-d2", title: "АКДС", kind: .vaccine,
+            personalization: HealthPlanPersonalization(
+                disposition: .deferred, date: day, reason: "Причина", note: "Заметка", facility: snapshot
+            )
+        )))
+        let exemptRecord = HealthRecord(babyID: babyID, body: .plan(HealthPlanItem(
+            key: "routine-exempt", title: "Медотвод", kind: .vaccine,
+            personalization: HealthPlanPersonalization(
+                disposition: .exempt, reason: "Причина", exemptionUntil: day
+            )
         )))
         let backup = HealthBackup()
-        let export = try await backup.makeExport(babyID: babyID, records: [record])
+        let export = try await backup.makeExport(babyID: babyID, records: [record, planRecord, exemptRecord])
         let url = try writeFile(export.data)
         let destination = try await openStore(babyID: babyID)
 
         let preview = try await backup.preview(url: url, key: export.key, babyID: babyID, existing: destination.records)
-        XCTAssertEqual(preview.additions, [record])
+        XCTAssertEqual(Set(preview.additions.map(\.id)), Set([record, planRecord, exemptRecord].map(\.id)))
         XCTAssertTrue(destination.records.isEmpty)
         try await destination.restore(preview.additions, epoch: destination.epoch)
 
         let reopened = try await openStore(babyID: babyID, cleanUp: false)
-        let restored = try XCTUnwrap(reopened.records.first)
-        var expected = record
-        expected.revision = restored.revision
-        XCTAssertEqual(reopened.records, [expected])
+        XCTAssertEqual(Set(reopened.records.map(\.id)), Set([record, planRecord, exemptRecord].map(\.id)))
+        let restoredFact = try XCTUnwrap(reopened.records.first { $0.id == record.id })
+        var expectedFact = record
+        expectedFact.revision = restoredFact.revision
+        XCTAssertEqual(restoredFact, expectedFact)
+        let restoredPlan = try XCTUnwrap(reopened.records.first { $0.id == planRecord.id })
+        var expectedPlan = planRecord
+        expectedPlan.revision = restoredPlan.revision
+        XCTAssertEqual(restoredPlan, expectedPlan)
 
+        let restoredExempt = try XCTUnwrap(reopened.records.first { $0.id == exemptRecord.id })
+        var expectedExempt = exemptRecord
+        expectedExempt.revision = restoredExempt.revision
+        XCTAssertEqual(restoredExempt, expectedExempt)
         let repeated = try await backup.preview(url: url, key: export.key, babyID: babyID, existing: reopened.records)
         XCTAssertTrue(repeated.additions.isEmpty)
-        XCTAssertEqual(repeated.unchangedCount, 1)
+        XCTAssertEqual(repeated.unchangedCount, 3)
     }
 
     // HE-S: v2 keeps per-diary course records and dose metadata in encrypted copies.
@@ -126,6 +149,19 @@ final class HealthBackupTests: XCTestCase {
             .facility(MedicalFacility(name: "Клиника", latitude: 91, longitude: 0)),
             .facility(MedicalFacility(name: "Клиника", latitude: 0, longitude: -181)),
             .calendar("unknown"),
+            .plan(HealthPlanItem(
+                key: "deferred", title: "План", kind: .vaccine,
+                personalization: HealthPlanPersonalization(date: invalidDay)
+            )),
+            .plan(HealthPlanItem(
+                key: "facility", title: "План", kind: .vaccine,
+                personalization: HealthPlanPersonalization(
+                    facility: HealthFacilitySnapshot(
+                        id: UUID(),
+                        facility: MedicalFacility(name: "Клиника", latitude: 91)
+                    )
+                )
+            )),
         ]
         for body in invalidBodies {
             let record = HealthRecord(babyID: babyID, body: body)
