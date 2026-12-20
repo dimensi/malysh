@@ -22,29 +22,36 @@ struct HealthHomeView: View {
 
     private func home(_ projection: HealthProjection?) -> some View {
         DiaryAdaptiveLayout(paneInset: AppDesign.Spacing.contentInset) { isExpanded in
-            let layout = isExpanded
-                ? AnyLayout(HStackLayout(alignment: .top, spacing: AppDesign.Spacing.section))
-                : AnyLayout(VStackLayout(alignment: .leading, spacing: AppDesign.Spacing.section))
-            DiaryRootScroll {
-                if store.babyID == baby.id {
-                    profile
-                    if let error = store.error {
-                        errorCard(error)
-                    }
-                    attention(projection)
-                    if let projection {
-                        layout {
-                            categoryGrid
-                                .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-                            upcoming(projection)
-                                .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+            // Без готовой проекции правая панель осталась бы пустой половиной экрана.
+            let panesExpanded = isExpanded && projection != nil
+            DiaryPanes(isExpanded: panesExpanded) {
+                DiaryRootScroll {
+                    if store.babyID == baby.id {
+                        profile
+                        if let error = store.error {
+                            errorCard(error)
                         }
-                    } else if store.isReady || store.error == nil {
-                        ProgressView("Загрузка записей")
+                        attention(projection)
+                        if let projection {
+                            categoryGrid
+                            if !panesExpanded {
+                                upcoming(projection)
+                            }
+                        } else if store.isReady || store.error == nil {
+                            ProgressView("Загрузка записей")
+                        }
+                    } else {
+                        Text("Записи здоровья недоступны для этого дневника.")
+                            .foregroundStyle(.secondary)
                     }
-                } else {
-                    Text("Записи здоровья недоступны для этого дневника.")
-                        .foregroundStyle(.secondary)
+                }
+            } detail: {
+                if let projection {
+                    ScrollView {
+                        upcoming(projection)
+                            .padding(AppDesign.Spacing.contentInset)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                 }
             }
         }
