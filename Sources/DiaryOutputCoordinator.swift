@@ -1,4 +1,5 @@
 import Foundation
+import UserNotifications
 
 @MainActor
 final class DiaryOutputCoordinator {
@@ -10,6 +11,16 @@ final class DiaryOutputCoordinator {
     private var milestoneInput: MilestoneNotificationInput?
     private var milestoneRevision = 0
     private var milestoneReset = false
+
+    static func removeMilestoneNotifications() async {
+        let center = UNUserNotificationCenter.current()
+        let pending = await center.pendingNotificationRequests()
+        center.removePendingNotificationRequests(withIdentifiers: pending.map(\.identifier)
+            .filter { $0.hasPrefix(MilestoneNotification.prefix) })
+        let delivered = await center.deliveredNotifications()
+        center.removeDeliveredNotifications(withIdentifiers: delivered.map(\.request.identifier)
+            .filter { $0.hasPrefix(MilestoneNotification.prefix) })
+    }
 
     func scheduleMilestoneReminders(_ input: MilestoneNotificationInput, reset: Bool,
                                     didAdd: @escaping (MilestoneID, MilestoneViewerID) -> Void)

@@ -417,6 +417,7 @@ struct ContentView: View {
         }
         .onChange(of: widgetRouteInbox.pending) { receiveWidgetRoute() }
         .onChange(of: widgetRouteInbox.pendingMilestone, initial: true) { _, route in
+            guard store.milestonesEnabled else { return }
             milestoneSelectedRoute = nil
             guard route != nil else { return }
             activityRouteTask?.cancel()
@@ -1268,7 +1269,8 @@ struct ContentView: View {
     }
 
     private var milestoneRouteAction: MilestoneRouteAction {
-        guard let route = widgetRouteInbox.pendingMilestone, store.ready, !store.cloudSwitchInProgress,
+        guard store.milestonesEnabled, let route = widgetRouteInbox.pendingMilestone, store.ready,
+              !store.cloudSwitchInProgress,
               !store.diaryRemovalInProgress, store.replacingDiaryID == nil, !store.milestoneRouteAccessPending,
               activeRouteBlockingSheets.isEmpty, !milestonePresented, !hasCareDialog, pendingBottle == nil,
               adjustingStart == nil, !healthDraftPresented, todayHealthEditor == nil, editing == nil,
@@ -1324,7 +1326,7 @@ struct ContentView: View {
                 )
                 .id(milestoneReplay)
                 .navigationDestination(isPresented: $milestonePostcard) {
-                    MilestonePostcardView(payload: snapshot.payload, viewer: store.milestoneViewer)
+                    MilestonePostcardView(payload: snapshot.payload, viewer: store.milestoneViewer, isPushed: true)
                         .toolbar {
                             ToolbarItem(placement: .confirmationAction) {
                                 Button("Готово") { milestonePresentation = nil }

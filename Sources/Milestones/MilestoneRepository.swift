@@ -66,7 +66,7 @@ final class CoreDataMilestoneRepository: MilestoneRepository {
         defer { persistence.finishMilestoneOperation() }
 
         let transaction = MilestoneRepositoryTransaction(container: persistence.container)
-        let cloudEnabled = persistence.cloudEnabled
+        let cloudOpenedAt = persistence.milestoneCloudOpenedAt
         let cloudFallback = persistence.milestoneCloudFallback
         return try await withTaskCancellationHandler {
             let result: [MilestoneSnapshot]
@@ -79,7 +79,7 @@ final class CoreDataMilestoneRepository: MilestoneRepository {
                 let effectiveOperation = writable ? operation : .fetch
                 result = try await transaction.stage(
                     root: root, operation: effectiveOperation, asOf: asOf,
-                    cloudEnabled: cloudEnabled, cloudFallback: cloudFallback
+                    cloudOpenedAt: cloudOpenedAt, cloudFallback: cloudFallback
                 )
                 try await transaction.verify(root: root)
                 if effectiveOperation != .fetch {

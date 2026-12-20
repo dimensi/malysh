@@ -231,6 +231,9 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         DiaryPDFFile.removeAbandonedFiles()
         let center = UNUserNotificationCenter.current()
         center.delegate = self
+        if !MilestoneFeature.isEnabled {
+            Task { await DiaryOutputCoordinator.removeMilestoneNotifications() }
+        }
         SystemFeedingReminderScheduler.registerCategories()
         let arguments = ProcessInfo.processInfo.arguments
         if arguments.contains("--ui-testing") {
@@ -377,8 +380,15 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
             }
             return
         }
-        if MilestoneNotification.route(from: request) != nil {
-            completionHandler([])
+        if let route = MilestoneNotification.route(from: request) {
+            guard MilestoneFeature.isEnabled else {
+                completionHandler([])
+                return
+            }
+            Task { @MainActor in
+                let show = CareActivityRuntime.shared.store.shouldPresentMilestoneNotification(for: route.id)
+                completionHandler(show ? [.banner] : [])
+            }
             return
         }
         if PartnerEventNotification.route(from: request) != nil {
@@ -404,7 +414,8 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         withCompletionHandler completionHandler: @escaping @Sendable () -> Void
     ) {
         let healthRoute = HealthReminderNotification.route(from: response.notification.request)
-        let milestoneRoute = MilestoneNotification.route(from: response.notification.request)
+        let milestoneRoute = MilestoneFeature.isEnabled
+            ? MilestoneNotification.route(from: response.notification.request) : nil
         let payload = Self.reminderPayload(response.notification.request)
         let partnerRoute = PartnerEventNotification.route(from: response.notification.request)
         let action = response.actionIdentifier

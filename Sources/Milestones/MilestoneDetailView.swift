@@ -109,9 +109,10 @@ private struct MilestoneDetailContent: View {
 
     private var header: some View {
         VStack(alignment: .leading, spacing: AppDesign.Spacing.group) {
-            MilestoneArtView(kind: payload.id.kind, role: .hero)
+            MilestoneArtView(kind: payload.id.kind, role: .thumbnail)
+                .frame(width: 144, height: 144)
+                .clipShape(.rect(cornerRadius: AppDesign.Radius.card))
                 .frame(maxWidth: .infinity)
-                .frame(height: 150)
             Text(payload.babyName)
                 .font(.title.bold())
                 .accessibilityAddTraits(.isHeader)

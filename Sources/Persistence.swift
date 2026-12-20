@@ -38,6 +38,7 @@ final class Persistence {
     private(set) var cloudEnabled: Bool
     private(set) var cloudStartupError: Error?
     private(set) var milestoneCloudFallback = false
+    private(set) var milestoneCloudOpenedAt: Date?
     private let model: NSManagedObjectModel?
     private let directory: URL
     private let inMemory: Bool
@@ -229,6 +230,7 @@ final class Persistence {
             activeContainer = makeContainer(model: model, cloudEnabled: cloudEnabled, allowsMigration: allowsMigration)
         }
         let container = container
+        let milestoneCloudOpenedAt = cloudEnabled ? Date() : nil
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             let result = StoreLoadResult(continuation: continuation, count: container.persistentStoreDescriptions.count)
             container.loadPersistentStores { _, error in result.record(error) }
@@ -237,6 +239,7 @@ final class Persistence {
         guard coordinator.persistentStores.count == 2 else { throw Failure.missingStore }
         self.cloudEnabled = cloudEnabled
         self.milestoneCloudFallback = milestoneCloudFallback
+        self.milestoneCloudOpenedAt = milestoneCloudOpenedAt
         generation = UUID()
         diaryReader = DiaryReader(container: container, generation: generation, cloudEnabled: cloudEnabled)
         isLoaded = true

@@ -2,6 +2,14 @@ import Foundation
 import Observation
 import OSLog
 
+enum MilestoneFeature {
+    #if DEBUG
+        static let isEnabled = ProcessInfo.processInfo.arguments.contains("--enable-milestones")
+    #else
+        static let isEnabled = false
+    #endif
+}
+
 enum MilestoneRefreshReason: Sendable {
     case bootstrap, foreground, calendar, selection, profile, diary, access, remote
 }

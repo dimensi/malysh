@@ -50,7 +50,7 @@ final class MilestoneRepositoryTransaction: Sendable {
     }
 
     func stage(root: MilestoneRepositoryRoot, operation: MilestoneRepositoryOperation, asOf: Date,
-               cloudEnabled: Bool, cloudFallback: Bool = false) async throws -> [MilestoneSnapshot]
+               cloudOpenedAt: Date?, cloudFallback: Bool = false) async throws -> [MilestoneSnapshot]
     {
         let localDay = CivilDay(date: asOf)
         return try await context.perform {
@@ -64,8 +64,8 @@ final class MilestoneRepositoryTransaction: Sendable {
                 let end = $0.period.endDayExclusive
                 return (end.year, end.month, end.day) <= (localDay.year, localDay.month, localDay.day)
             }
-            let imported = try !cloudFallback
-                && (operation == .fetch || !cloudEnabled || self.hasCompletedImport(store: store))
+            let imported = try !cloudFallback && (operation == .fetch
+                || cloudOpenedAt.map { try self.hasCompletedImport(store: store, since: $0) } != false)
             if case let .refresh(kind) = operation {
                 guard windows.contains(where: { $0.id.kind == kind })
                 else { throw MilestoneRepositoryFailure.notReached }
@@ -206,7 +206,6 @@ final class MilestoneRepositoryTransaction: Sendable {
     private struct Candidate {
         let object: NSManagedObject
         let snapshot: MilestoneSnapshot
-        let canonicalBytes: Data
     }
 
     private func candidates(babyID: UUID, store: NSPersistentStore) throws -> [MilestoneKind: [Candidate]] {
@@ -219,15 +218,12 @@ final class MilestoneRepositoryTransaction: Sendable {
             let snapshot = try MilestoneJSON.decode(Self.payload(of: object))
             guard snapshot.id.babyID == babyID, object.value(forKey: "kind") as? String == snapshot.id.kind.rawValue
             else { throw CocoaError(.coderReadCorrupt) }
-            let bytes = try MilestoneJSON.encodePayload(snapshot.payload)
-            result[snapshot.id.kind, default: []].append(
-                Candidate(object: object, snapshot: snapshot, canonicalBytes: bytes)
-            )
+            result[snapshot.id.kind, default: []].append(Candidate(object: object, snapshot: snapshot))
         }
-        return result.mapValues { $0.sorted(by: Self.preferred) }
+        return try result.mapValues { try $0.sorted(by: Self.preferred) }
     }
 
-    private static func preferred(_ lhs: Candidate, _ rhs: Candidate) -> Bool {
+    private static func preferred(_ lhs: Candidate, _ rhs: Candidate) throws -> Bool {
         if lhs.snapshot.revision != rhs.snapshot.revision {
             return lhs.snapshot.revision > rhs.snapshot.revision
         }
@@ -237,7 +233,9 @@ final class MilestoneRepositoryTransaction: Sendable {
         if lhs.snapshot.payload.asOf != rhs.snapshot.payload.asOf {
             return lhs.snapshot.payload.asOf > rhs.snapshot.payload.asOf
         }
-        return lhs.canonicalBytes.lexicographicallyPrecedes(rhs.canonicalBytes)
+        let lhsBytes = try MilestoneJSON.encodePayload(lhs.snapshot.payload)
+        let rhsBytes = try MilestoneJSON.encodePayload(rhs.snapshot.payload)
+        return lhsBytes.lexicographicallyPrecedes(rhsBytes)
     }
 
     private static func sameContent(_ lhs: MilestonePayload, _ rhs: MilestonePayload) -> Bool {
@@ -247,15 +245,13 @@ final class MilestoneRepositoryTransaction: Sendable {
             && lhs.daily == rhs.daily && lhs.months == rhs.months && lhs.yearlyStatistics == rhs.yearlyStatistics
     }
 
-    private func hasCompletedImport(store: NSPersistentStore) throws -> Bool {
+    private func hasCompletedImport(store: NSPersistentStore, since openedAt: Date) throws -> Bool {
         let events = NSPersistentCloudKitContainerEventRequest.fetchForEvents()
         events.predicate = NSPredicate(
-            format: "type == %d AND endDate != nil AND succeeded == YES",
-            NSPersistentCloudKitContainer.EventType.import.rawValue
+            format: "type == %d AND startDate >= %@ AND endDate != nil AND succeeded == YES",
+            NSPersistentCloudKitContainer.EventType.import.rawValue, openedAt as NSDate
         )
-        events.fetchLimit = 1
         let request = NSPersistentCloudKitContainerEventRequest.fetchEvents(matchingFetch: events)
-        request.affectedStores = [store]
         guard let result = try context.execute(request) as? NSPersistentCloudKitContainerEventResult,
               let imports = result.result as? [NSPersistentCloudKitContainer.Event]
         else { return false }

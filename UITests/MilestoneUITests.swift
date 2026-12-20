@@ -6,17 +6,43 @@ final class MilestoneUITests: XCTestCase {
     func testTodayCelebrationCollectionDetailAndPostcard() {
         continueAfterFailure = false
         let app = XCUIApplication()
-        app.launchArguments = ["--ui-testing", "--reset-data", "--milestone-fixture"]
+        app.launchArguments = ["--ui-testing", "--reset-data", "--milestone-fixture", "--enable-milestones"]
         app.launch()
 
         let today = app.buttons["milestone.today.open"]
-        XCTAssertTrue(app.tabBars.buttons["Сегодня"].waitUntilHittable(timeout: 10))
+        let todayTab = app.tabBars.buttons["Сегодня"]
+        XCTAssertTrue(todayTab.waitUntilHittable(timeout: 10))
         reveal(today, in: app)
         today.tap()
         let closeCelebration = app.buttons["milestone.celebration.close"]
         XCTAssertTrue(closeCelebration.waitUntilHittable())
+
+        let celebrationPostcard = app.buttons["milestone.celebration.postcard"]
+        reveal(celebrationPostcard, in: app)
+        celebrationPostcard.tap()
+        let postcardEditor = app.navigationBars["Открытка"]
+        XCTAssertTrue(postcardEditor.waitUntilExists())
+        XCTAssertTrue(app.staticTexts["Предпросмотр"].waitUntilExists())
+        let done = postcardEditor.buttons["Готово"]
+        XCTAssertTrue(done.waitUntilHittable())
+        done.tap()
+        XCTAssertTrue(postcardEditor.waitUntilGone())
+        XCTAssertTrue(closeCelebration.waitUntilGone())
+        XCTAssertTrue(todayTab.waitUntilHittable())
+        XCTAssertTrue(todayTab.isSelected)
+        XCTAssertTrue(app.buttons["settings.open"].waitUntilHittable())
+        XCTAssertFalse(today.exists)
+
+        // «Готово» dismisses the whole sheet and consumes the Today card; reset to exercise «Закрыть» separately.
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(todayTab.waitUntilHittable(timeout: 10))
+        reveal(today, in: app)
+        today.tap()
+        XCTAssertTrue(closeCelebration.waitUntilHittable())
         closeCelebration.tap()
         XCTAssertTrue(closeCelebration.waitUntilGone())
+        XCTAssertTrue(todayTab.waitUntilHittable())
         XCTAssertFalse(today.exists)
 
         let profile = app.tabBars.buttons["Малыш"]
@@ -26,14 +52,40 @@ final class MilestoneUITests: XCTestCase {
         reveal(openCollection, in: app)
         openCollection.tap()
         let week = app.buttons["milestone.collection.week01"]
-        XCTAssertTrue(week.waitUntilHittable())
+        reveal(week, in: app)
         week.tap()
         let postcard = app.buttons["milestone.detail.postcard"]
         XCTAssertTrue(app.navigationBars["Первая неделя"].waitUntilExists())
         reveal(postcard, in: app)
         postcard.tap()
-        XCTAssertTrue(app.navigationBars["Открытка"].waitUntilExists())
+        XCTAssertTrue(postcardEditor.waitUntilExists())
         XCTAssertTrue(app.staticTexts["Предпросмотр"].waitUntilExists())
+    }
+
+    // MI-U: the same confirmed-child fixture remains navigable without exposing milestone entry points.
+    func testWithoutFlagHidesMilestonesAndKeepsDiaryNavigation() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--ui-testing", "--reset-data", "--milestone-fixture"]
+        app.launch()
+
+        let openProfile = app.buttons["child.profile.open"]
+        XCTAssertTrue(openProfile.waitUntilHittable(timeout: 10))
+        XCTAssertFalse(app.buttons["milestone.today.open"].exists)
+
+        openProfile.tap()
+        XCTAssertTrue(app.staticTexts["child.profile.age"].waitUntilExists())
+        reveal(app.buttons["child.profile.report"], in: app)
+        XCTAssertFalse(app.buttons["child.profile.milestones"].exists)
+
+        let today = app.tabBars.buttons["Сегодня"]
+        XCTAssertTrue(today.waitUntilHittable())
+        today.tap()
+        let settings = app.buttons["settings.open"]
+        XCTAssertTrue(settings.waitUntilHittable())
+        settings.tap()
+        reveal(app.buttons["settings.feeding"], in: app)
+        XCTAssertFalse(app.switches["settings.milestones.notifications"].exists)
     }
 
     private func reveal(_ element: XCUIElement, in app: XCUIApplication) {

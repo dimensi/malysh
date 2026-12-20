@@ -55,9 +55,20 @@ struct ChildProfileView: View {
         case let .holdingGuidePose(id):
             holdingGuidePoseDestination(id: id)
         case let .milestones(babyID):
-            MilestoneCollectionView(store: store, babyID: babyID)
+            milestoneDestination {
+                MilestoneCollectionView(store: store, babyID: babyID)
+            }
         case let .milestone(id):
-            MilestoneDetailView(store: store, id: id)
+            milestoneDestination {
+                MilestoneDetailView(store: store, id: id)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func milestoneDestination(@ViewBuilder _ content: () -> some View) -> some View {
+        if store.milestonesEnabled {
+            content()
         }
     }
 

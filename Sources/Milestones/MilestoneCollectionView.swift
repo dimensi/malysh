@@ -51,8 +51,11 @@ import SwiftUI
         let kind = window.id.kind
         return VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
             MilestoneArtView(kind: kind, role: .thumbnail)
-                .frame(height: 64)
-                .opacity(received ? 1 : 0.45)
+                .frame(width: 80, height: 80)
+                .background(AppDesign.Palette.groupedBackground)
+                .clipShape(.rect(cornerRadius: AppDesign.Radius.card))
+                .saturation(received ? 1 : 0.35)
+                .opacity(received ? 1 : 0.55)
             Text(kind.displayTitle)
                 .font(.headline)
                 .foregroundStyle(AppDesign.Palette.primaryText)

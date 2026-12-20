@@ -6,9 +6,7 @@ import SwiftUI
     let onCreatePostcard: @MainActor () -> Void
     let onReplay: @MainActor () -> Void
 
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @State private var revealed = false
 
     var body: some View {
         ScrollView {
@@ -62,28 +60,16 @@ import SwiftUI
             .frame(maxWidth: .infinity)
         }
         .background(AppDesign.Palette.groupedBackground)
-        .task {
-            guard !reduceMotion, AppDesign.Motion.animationsEnabled else {
-                revealed = true
-                return
-            }
-            await Task.yield()
-            guard !Task.isCancelled else { return }
-            withAnimation(AppDesign.Motion.reveal) { revealed = true }
-        }
     }
 
     private var artwork: some View {
-        let kind = payload.id.kind
-        return ZStack {
-            MilestoneArtView(kind: kind, role: .background)
-            MilestoneArtView(kind: kind, role: .hero)
-                .padding(AppDesign.Spacing.contentInset)
-            MilestoneArtView(kind: kind, role: .foreground)
-        }
-        .frame(height: 230)
-        .scaleEffect(reduceMotion || revealed ? 1 : 0.92)
-        .opacity(reduceMotion || revealed ? 1 : 0)
-        .accessibilityHidden(true)
+        AppDesign.Palette.cardBackground
+            .aspectRatio(480.0 / 400, contentMode: .fit)
+            .overlay {
+                MilestoneArtView(kind: payload.id.kind, role: .postcard)
+            }
+            .clipShape(.rect(cornerRadius: AppDesign.Radius.card))
+            .frame(maxWidth: 320)
+            .accessibilityHidden(true)
     }
 }

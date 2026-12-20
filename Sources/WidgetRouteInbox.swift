@@ -9,6 +9,11 @@ final class WidgetRouteInbox {
     private(set) var pending: WidgetRoute?
     private(set) var pendingHealth: HealthLink?
     private(set) var pendingMilestone: MilestoneRoute?
+    private let milestonesEnabled: Bool
+
+    init(milestonesEnabled: Bool = MilestoneFeature.isEnabled) {
+        self.milestonesEnabled = milestonesEnabled
+    }
 
     func receive(_ url: URL) {
         if let link = HealthLink(url: url) {
@@ -33,6 +38,7 @@ final class WidgetRouteInbox {
     }
 
     func receive(_ route: MilestoneRoute) {
+        guard milestonesEnabled else { return }
         pending = nil
         pendingHealth = nil
         pendingMilestone = route

@@ -136,7 +136,9 @@ struct SettingsView: View {
                         )
                     }
                     .accessibilityIdentifier("settings.feeding")
-                    MilestoneNotificationSettings(store: store)
+                    if store.milestonesEnabled {
+                        MilestoneNotificationSettings(store: store)
+                    }
                     if store.family != nil {
                         NavigationLink {
                             Form { PartnerEventSettings(notifier: store.partnerEventNotifier) }

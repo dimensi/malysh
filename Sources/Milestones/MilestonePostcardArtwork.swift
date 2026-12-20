@@ -106,17 +106,25 @@ struct MilestonePostcardArtwork {
             return gain(totals.growth.height, unit: "см")
         case .feedings:
             let feeding = totals.feeding
-            return (feeding.breastCount + feeding.formulaCount + feeding.expressedCount).formatted()
+            let count = feeding.breastCount + feeding.formulaCount + feeding.expressedCount
+            return count > 0 ? count.formatted() : nil
         case .diapers:
             let diapers = totals.diapers
-            return (diapers.wetOnlyCount + diapers.dirtyOnlyCount + diapers.mixedCount).formatted()
+            let count = diapers.wetOnlyCount + diapers.dirtyOnlyCount + diapers.mixedCount
+            return count > 0 ? count.formatted() : nil
         case .sleep:
-            return DateComponentsFormatter.localizedString(
-                from: DateComponents(minute: Int(totals.sleep.totalSeconds / 60)), unitsStyle: .abbreviated
-            )
+            return sleepDuration(totals.sleep)
         default:
             return nil
         }
+    }
+
+    private func sleepDuration(_ sleep: MilestoneSleepMetrics) -> String? {
+        guard sleep.count > 0 else { return nil }
+        guard sleep.totalSeconds >= 60 else { return "меньше минуты" }
+        return DateComponentsFormatter.localizedString(
+            from: DateComponents(minute: Int(sleep.totalSeconds / 60)), unitsStyle: .abbreviated
+        )
     }
 
     func png(colorScheme: ColorScheme) async -> Data? {
@@ -203,8 +211,6 @@ struct MilestonePostcardArtwork {
     private func drawPicture(in context: CGContext, frame: CGRect) {
         context.saveGState()
         context.clip(to: frame)
-        UIColor.secondarySystemGroupedBackground.setFill()
-        context.fill(frame)
 
         if let photo {
             let size = crop.imageSize(for: photo, in: frame.size)

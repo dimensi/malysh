@@ -198,6 +198,7 @@ final class MilestonePersistenceTests: XCTestCase {
         await repository.waitForPendingOperations()
         XCTAssertTrue(try storedRows(in: persistence).isEmpty)
 
+        XCTAssertNil(persistence.milestoneCloudOpenedAt)
         try await persistence.switchCloud(to: true)
         XCTAssertNotEqual(persistence.generation, previous)
         do {
@@ -216,6 +217,17 @@ final class MilestonePersistenceTests: XCTestCase {
         } catch MilestoneRepositoryFailure.importPending {}
         let retained = try await repository.fetch(babyID: fixture.baby.id, generation: persistence.generation)
         XCTAssertEqual(retained, [preliminary])
+
+        try await persistence.switchCloud(to: false)
+        XCTAssertNil(persistence.milestoneCloudOpenedAt)
+        let beforeReopen = Date()
+        try await persistence.switchCloud(to: true)
+        let openedAt = try XCTUnwrap(persistence.milestoneCloudOpenedAt)
+        XCTAssertGreaterThanOrEqual(openedAt, beforeReopen)
+        do {
+            _ = try await repository.refresh(id: preliminary.id, generation: persistence.generation, asOf: fixture.asOf)
+            XCTFail("Manual refresh completed before the reopened store imported")
+        } catch MilestoneRepositoryFailure.importPending {}
     }
 
     // MI-P: migrate both V6 SQLite files with care payloads, preserving their physical store.
@@ -282,7 +294,7 @@ final class MilestonePersistenceTests: XCTestCase {
         let transaction = MilestoneRepositoryTransaction(container: persistence.container)
         let sharedID = pairs[1].0.id
         let root = try await transaction.prepare(babyID: sharedID)
-        let shared = try await transaction.stage(root: root, operation: .generate, asOf: asOf, cloudEnabled: false)
+        let shared = try await transaction.stage(root: root, operation: .generate, asOf: asOf, cloudOpenedAt: nil)
         try await transaction.save()
         await transaction.reset()
         XCTAssertEqual(shared.first?.payload.totals.feeding.formulaML, 75)

@@ -11,8 +11,13 @@ enum MilestoneArt {
     }
 
     @concurrent
-    fileprivate static func image(for kind: MilestoneKind, role: MilestoneArtRole) async -> CGImage? {
-        load(kind, role: role, bundle: .main, maxPixelSize: role == .thumbnail ? 160 : 960)?.image
+    static func image(for kind: MilestoneKind, role: MilestoneArtRole) async -> CGImage? {
+        let maxPixelSize = switch role {
+        case .thumbnail: 256
+        case .postcard: 1080
+        case .hero, .background, .foreground: 960
+        }
+        return load(kind, role: role, bundle: .main, maxPixelSize: maxPixelSize)?.image
     }
 
     private static func load(
@@ -23,6 +28,7 @@ enum MilestoneArt {
     ) -> (url: URL, image: CGImage)? {
         // Shared contains temporary artwork; period-specific art takes precedence.
         for directory in [kind.rawValue, "Shared"] {
+            guard !Task.isCancelled else { return nil }
             guard let url = bundle.url(
                       forResource: role.rawValue,
                       withExtension: "png",

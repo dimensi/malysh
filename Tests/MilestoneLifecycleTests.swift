@@ -19,6 +19,7 @@ final class MilestoneLifecycleTests: XCTestCase {
         let repository = MilestoneRepositoryStub(snapshots: [firstSnapshot, secondSnapshot])
         let store = AppStore(
             persistence: persistence,
+            milestonesEnabled: true,
             milestoneRepository: repository,
             milestonePersonalStore: personalStore()
         )
@@ -30,7 +31,7 @@ final class MilestoneLifecycleTests: XCTestCase {
         defer { repository.release() }
         await fulfillment(of: [started], timeout: 5)
 
-        let inbox = WidgetRouteInbox()
+        let inbox = WidgetRouteInbox(milestonesEnabled: true)
         inbox.receive(MilestoneRoute(id: firstSnapshot.id))
         try store.selectAndReload(second.id)
         XCTAssertNil(store.todayMilestone)
@@ -62,6 +63,7 @@ final class MilestoneLifecycleTests: XCTestCase {
         let repository = MilestoneRepositoryStub(snapshots: [snapshot])
         let store = AppStore(
             persistence: persistence,
+            milestonesEnabled: true,
             milestoneRepository: repository,
             milestonePersonalStore: personalStore()
         )
@@ -137,7 +139,7 @@ final class MilestoneLifecycleTests: XCTestCase {
             trigger.dateComponents
         )
 
-        let inbox = WidgetRouteInbox()
+        let inbox = WidgetRouteInbox(milestonesEnabled: true)
         let widget = WidgetRoute(.today, babyID: baby.id)
         inbox.receive(route)
         XCTAssertEqual(inbox.pendingMilestone, route)
@@ -147,6 +149,53 @@ final class MilestoneLifecycleTests: XCTestCase {
         XCTAssertNil(inbox.pending)
         XCTAssertEqual(inbox.takeMilestone(), route)
         XCTAssertNil(inbox.takeMilestone())
+    }
+
+    // MI-U: a confirmed child and ordinary diary activity must not start milestone repository work.
+    func testDisabledMilestonesDoNotUseRepositoryDuringDiaryLifecycle() async throws {
+        let baby = try childWithWeekEndingToday(now: Date(), key: 1)
+        let persistence = Persistence(inMemory: true)
+        try await persistence.load()
+        try persistence.saveBaby(baby)
+        let repository = MilestoneRepositoryStub(snapshots: [])
+        let called = expectation(description: "disabled milestone repository was called")
+        called.isInverted = true
+        called.assertForOverFulfill = false
+        repository.onCall = { called.fulfill() }
+        defer { repository.onCall = nil }
+        let store = AppStore(persistence: persistence, milestonesEnabled: false, milestoneRepository: repository)
+
+        await store.load(checkCloudAccount: false)
+        XCTAssertEqual(store.baby?.id, baby.id)
+        let event = CareEvent(babyID: baby.id, kind: .diaper, diaperType: .wet)
+        try store.save(event)
+        XCTAssertEqual(store.eventsByID[event.id]?.id, event.id)
+        store.scheduleMilestoneRefresh(.foreground)
+
+        await fulfillment(of: [called], timeout: 1)
+        XCTAssertFalse(store.canOpenMilestones(for: baby.id))
+        XCTAssertFalse(store.milestonesLoaded)
+        XCTAssertNil(store.todayMilestone)
+    }
+
+    // MI-U: ignoring a stale notification must leave ordinary cold-launch navigation intact.
+    func testDisabledMilestoneRoutePreservesPendingWidgetAndHealthRoutes() throws {
+        let babyID = MilestoneFixture.uuid(1)
+        let milestone = MilestoneRoute(id: MilestoneID(babyID: babyID, kind: .week01))
+        let widget = WidgetRoute(.today, babyID: babyID)
+        let healthURL = HealthLink.visitURL(babyID: babyID, visitID: MilestoneFixture.uuid(2))
+        let health = try XCTUnwrap(HealthLink(url: healthURL))
+        let inbox = WidgetRouteInbox(milestonesEnabled: false)
+
+        inbox.receive(widget)
+        inbox.receive(milestone)
+        XCTAssertNil(inbox.takeMilestone())
+        XCTAssertEqual(inbox.take(), widget)
+
+        inbox.receive(healthURL)
+        inbox.receive(milestone)
+        XCTAssertNil(inbox.takeMilestone())
+        XCTAssertEqual(inbox.pendingHealth, health)
     }
 
     private func waitForMilestones(in store: AppStore) async {
@@ -197,6 +246,7 @@ private final class MilestoneRepositoryStub: MilestoneRepository {
     let snapshots: [MilestoneSnapshot]
     var holdBabyID: UUID?
     var onHold: (() -> Void)?
+    var onCall: (() -> Void)?
     private var held: CheckedContinuation<Void, Never>?
     private var waiters: [CheckedContinuation<Void, Never>] = []
 
@@ -205,10 +255,12 @@ private final class MilestoneRepositoryStub: MilestoneRepository {
     }
 
     func fetch(babyID _: UUID, generation _: UUID) async throws -> [MilestoneSnapshot] {
-        []
+        onCall?()
+        return []
     }
 
     func generate(babyID: UUID, generation _: UUID, asOf _: Date) async throws -> [MilestoneSnapshot] {
+        onCall?()
         if babyID == holdBabyID {
             await withCheckedContinuation {
                 held = $0
@@ -219,10 +271,12 @@ private final class MilestoneRepositoryStub: MilestoneRepository {
     }
 
     func refresh(id: MilestoneID, generation _: UUID, asOf _: Date) async throws -> MilestoneSnapshot {
-        try XCTUnwrap(snapshots.first { $0.id == id })
+        onCall?()
+        return try XCTUnwrap(snapshots.first { $0.id == id })
     }
 
     func waitForPendingOperations() async {
+        onCall?()
         if held != nil {
             await withCheckedContinuation { waiters.append($0) }
         }

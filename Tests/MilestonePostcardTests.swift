@@ -5,12 +5,22 @@ import XCTest
 
 @MainActor
 final class MilestonePostcardTests: XCTestCase {
-    // MI-U: share/save must export the selected PNG size and respect hidden personal details in the rendered content.
+    // MI-U: share/save must export the selected PNG size without hidden details or statistics for an empty diary.
     func testPNGExportDimensionsAndHiddenPersonalDetails() async throws {
         let fixture = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("docs/milestones/fixtures/long-name.json")
-        let payload = try MilestoneJSON.decodePayload(Data(contentsOf: fixture))
+            .appendingPathComponent("docs/milestones/fixtures", isDirectory: true)
+        let payload = try MilestoneJSON
+            .decodePayload(Data(contentsOf: fixture.appendingPathComponent("long-name.json")))
+        let empty = try MilestoneJSON.decodePayload(Data(contentsOf: fixture.appendingPathComponent("empty.json")))
+        let emptyArtwork = MilestonePostcardArtwork(
+            payload: empty, options: .init(), photo: nil, illustration: nil, crop: .init()
+        )
+        for field in [MilestonePostcardField.feedings, .diapers, .sleep] {
+            XCTAssertNil(emptyArtwork.value(for: field), field.rawValue)
+            XCTAssertFalse(emptyArtwork.accessibilityText.contains("\(field.label):"), field.rawValue)
+        }
+
         let caption = "Личная подпись"
         let formats: [(MilestonePostcardFormat, CGSize)] = [
             (.portrait, CGSize(width: 1080, height: 1920)),

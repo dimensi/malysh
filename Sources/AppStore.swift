@@ -5,7 +5,19 @@ import Observation
 import OSLog
 import SwiftUI
 import UIKit
+import UserNotifications
 import WidgetKit
+
+private extension DiaryOutputCoordinator {
+    func removeMilestoneNotifications(for babyID: UUID) {
+        let ids = MilestoneKind.allCases.map {
+            MilestoneNotification.identifier(for: MilestoneID(babyID: babyID, kind: $0))
+        }
+        let center = UNUserNotificationCenter.current()
+        center.removePendingNotificationRequests(withIdentifiers: ids)
+        center.removeDeliveredNotifications(withIdentifiers: ids)
+    }
+}
 
 @MainActor @Observable
 final class AppStore {
@@ -152,8 +164,10 @@ final class AppStore {
     @ObservationIgnored private var milestoneInitialImportDirty = false
     @ObservationIgnored private var milestoneImportedStores: Set<String> = []
     @ObservationIgnored private var outputCoordinator = DiaryOutputCoordinator()
-    @ObservationIgnored private let milestoneLifecycle: MilestoneLifecycle
+    let milestonesEnabled: Bool
+    @ObservationIgnored private let milestoneLifecycle: MilestoneLifecycle?
     @ObservationIgnored private var lastMilestoneNotificationInput: MilestoneNotificationInput?
+    @ObservationIgnored private var milestoneCloudAccountDenied = false
     private(set) var milestoneNotificationsEnabled: Bool
     @ObservationIgnored private var pendingPartnerNotifications: [PartnerEventChange] = []
     @ObservationIgnored private var localWriteKeys: Set<DiaryRecord.Key> = []
@@ -429,7 +443,7 @@ final class AppStore {
         if familyRosterImportCutover.map({ event.startDate >= $0 }) ?? true {
             familyRosterImportedStores.insert(event.storeIdentifier)
         }
-        if milestoneImportedStores.insert(event.storeIdentifier).inserted {
+        if milestonesEnabled, milestoneImportedStores.insert(event.storeIdentifier).inserted {
             milestoneInitialImportDirty = true
         }
     }
@@ -460,10 +474,12 @@ final class AppStore {
          careObservationDefaults: UserDefaults? = nil,
          lastBottleVolumeDefaults: UserDefaults? = nil,
          photoGallery: PhotoGalleryStore? = nil,
+         milestonesEnabled: Bool = MilestoneFeature.isEnabled,
          milestoneRepository: (any MilestoneRepository)? = nil,
          milestonePersonalStore: (any MilestonePersonalStoring)? = nil)
     {
         self.activityCoordinator = activityCoordinator
+        self.milestonesEnabled = milestonesEnabled
         let arguments = ProcessInfo.processInfo.arguments
         var testing = arguments.contains("--ui-testing")
         var widgetTesting = false
@@ -498,8 +514,8 @@ final class AppStore {
             lastBottleVolume = try? JSONDecoder().decode(LastBottleVolume.self, from: data)
         }
         storesPreferences = injectedPersistence == nil && !testing
-        milestoneNotificationsEnabled = UserDefaults.standard.object(forKey: MilestoneNotification.preferenceKey)
-            as? Bool ?? true
+        milestoneNotificationsEnabled = milestonesEnabled
+            && (UserDefaults.standard.object(forKey: MilestoneNotification.preferenceKey) as? Bool ?? true)
         partnerEventNotifier = PartnerEventNotifier(defaults: storesPreferences ? .standard : nil,
                                                     useSystemNotifications: storesPreferences)
         self.feedingReminders = feedingReminders ?? Self.makeFeedingReminders(
@@ -515,7 +531,8 @@ final class AppStore {
         ))
         if let injectedPersistence {
             persistence = injectedPersistence
-            milestoneLifecycle = MilestoneLifecycle(repository: milestoneRepository, personal: milestonePersonalStore)
+            milestoneLifecycle = milestonesEnabled
+                ? MilestoneLifecycle(repository: milestoneRepository, personal: milestonePersonalStore) : nil
             hadHealthAccount = persistence.currentUserRecordName != nil
             appReview = AppReview(defaults: nil,
                                   firstLaunchEvidence: injectedPersistence.earliestStoreCreationDate)
@@ -549,10 +566,10 @@ final class AppStore {
             configureStoreDescription: testing ? { $0.cloudKitContainerOptions = nil } : nil
         )
         persistence = productionPersistence
-        milestoneLifecycle = MilestoneLifecycle.production(
+        milestoneLifecycle = milestonesEnabled ? MilestoneLifecycle.production(
             persistence: productionPersistence, repository: milestoneRepository, personal: milestonePersonalStore,
             testing: testing, reset: arguments.contains("--reset-data")
-        )
+        ) : nil
         hadHealthAccount = persistence.currentUserRecordName != nil
             || (storesPreferences && UserDefaults.standard.bool(forKey: Self.hadHealthAccountKey))
         if storesPreferences, hadHealthAccount {
@@ -1094,10 +1111,12 @@ final class AppStore {
         guard persistence.isLoaded else { throw Persistence.Failure.missingStore }
         defer {
             bindHealth()
-            if milestoneLifecycle.scope != milestoneScope {
-                scheduleMilestoneRefresh(.selection)
-            } else {
-                reconcileMilestoneNotifications()
+            if let milestoneLifecycle {
+                if milestoneLifecycle.scope != milestoneScope {
+                    scheduleMilestoneRefresh(.selection)
+                } else {
+                    reconcileMilestoneNotifications()
+                }
             }
         }
         let previousSelection = selectedID
@@ -1149,6 +1168,9 @@ final class AppStore {
         for (id, revoked) in persistence.resolvedRevocations(sharedDiaryIDs) {
             if revoked {
                 if revokedDiaryIDs.insert(id).inserted {
+                    if milestonesEnabled, storesPreferences {
+                        outputCoordinator.removeMilestoneNotifications(for: id)
+                    }
                     invalidateAutoExport(for: id)
                     queueHealthDeletion(id, shared: true)
                 }
@@ -1481,29 +1503,81 @@ final class AppStore {
     }
 
     private func selectedMilestoneInputsChanged(in result: DiaryRead) -> Bool {
-        guard let id = selectedID else { return false }
+        guard let milestoneLifecycle, let id = selectedID else { return false }
+        let now = Date()
+        let ranges: [Range<Date>]? = if milestoneLifecycle.loaded, milestoneLifecycle.scope == milestoneScope {
+            milestoneLifecycle.snapshots.compactMap {
+                guard $0.payload.status == .preliminary else { return nil }
+                let window = $0.payload.window
+                return (window.monthPeriods.first?.start ?? window.period.start) ..< window.period.endExclusive
+            }
+        } else {
+            nil
+        }
+        return milestoneWindowReached(since: milestoneLifecycle.generatedDay, at: now)
+            || milestoneDeltaChangesInputs(result, babyID: id, profile: milestoneLifecycle.scope?.profile,
+                                           ranges: ranges, now: now)
+    }
+
+    private func milestoneWindowReached(since generatedDay: CivilDay?, at now: Date) -> Bool {
+        let day = CivilDay(date: now)
+        guard day != generatedDay, let baby else { return false }
+        let today = (day.year, day.month, day.day)
+        return MilestoneCalendar.windows(for: baby).contains {
+            let end = $0.period.endDayExclusive
+            let boundary = (end.year, end.month, end.day)
+            guard boundary <= today else { return false }
+            return generatedDay.map { boundary > ($0.year, $0.month, $0.day) } ?? true
+        }
+    }
+
+    private func milestoneDeltaChangesInputs(_ result: DiaryRead, babyID id: UUID, profile: MilestoneLifecycle.Profile?,
+                                             ranges: [Range<Date>]?, now: Date) -> Bool
+    {
+        func affectsEvent(_ event: CareEvent?) -> Bool {
+            guard let event, event.babyID == id else { return false }
+            guard let ranges else { return true }
+            return ranges.contains { range in
+                switch event.kind {
+                case .sleep:
+                    event.start < range.upperBound && (event.end ?? now) > range.lowerBound
+                case .breast where event.end == nil:
+                    // An open feeding can keep the snapshot preliminary even if it began before the range.
+                    event.start < range.upperBound && event.start < now
+                default:
+                    range.contains(event.start)
+                }
+            }
+        }
+
+        func affectsMeasurement(_ measurement: ChildMeasurement?) -> Bool {
+            guard let measurement, measurement.babyID == id else { return false }
+            return ranges?.contains { $0.contains(measurement.measuredAt) } ?? true
+        }
+
         return result.replacesProjection || result.upserts.contains {
             switch $0 {
             case let .baby(baby, _):
-                baby.id == id && milestoneLifecycle.scope?.profile != MilestoneLifecycle.Profile(baby)
+                baby.id == id && profile != MilestoneLifecycle.Profile(baby)
             case let .event(event, _):
-                event.babyID == id || canonicalEventsByID[event.id]?.babyID == id
+                affectsEvent(event) || affectsEvent(canonicalEventsByID[event.id])
             case let .measurement(measurement):
-                measurement.babyID == id || measurementsByID[measurement.id]?.babyID == id
+                affectsMeasurement(measurement) || affectsMeasurement(measurementsByID[measurement.id])
             default:
                 false
             }
         } || result.removals.contains {
             switch $0.entity {
             case "BabyRecord": $0.id == id
-            case "EventRecord": canonicalEventsByID[$0.id]?.babyID == id
-            case "MeasurementRecord": measurementsByID[$0.id]?.babyID == id
+            case "EventRecord": affectsEvent(canonicalEventsByID[$0.id])
+            case "MeasurementRecord": affectsMeasurement(measurementsByID[$0.id])
             default: false
             }
         }
     }
 
     var milestoneViewer: MilestoneViewerID? {
+        guard milestonesEnabled, !cloudSwitchInProgress else { return nil }
         if !persistence.cloudEnabled, !persistence.milestoneCloudFallback {
             return MilestoneViewerID(rawValue: "local")
         }
@@ -1513,13 +1587,20 @@ final class AppStore {
     }
 
     var milestoneRouteAccessPending: Bool {
-        (persistence.cloudEnabled || persistence.milestoneCloudFallback)
+        milestonesEnabled && (persistence.cloudEnabled || persistence.milestoneCloudFallback)
             && milestoneViewer == nil && !healthAccountResolutionFinished
     }
 
     func canOpenMilestones(for id: UUID) -> Bool {
         milestoneViewer != nil && !persistence.milestoneCloudFallback && milestoneDiaryAccess(id)
             && canExportDiary(id, generation: persistence.generation)
+    }
+
+    func shouldPresentMilestoneNotification(for id: MilestoneID) -> Bool {
+        guard let milestoneLifecycle, canOpenMilestones(for: id.babyID), let viewer = milestoneViewer else {
+            return false
+        }
+        return todayMilestone?.id != id && !milestoneLifecycle.isViewed(id, viewer: viewer)
     }
 
     private func milestoneDiaryAccess(_ id: UUID) -> Bool {
@@ -1534,19 +1615,22 @@ final class AppStore {
     }
 
     var milestones: [MilestoneSnapshot] {
-        milestoneScope == milestoneLifecycle.scope ? milestoneLifecycle.snapshots : []
+        guard let milestoneLifecycle, milestoneScope == milestoneLifecycle.scope else { return [] }
+        return milestoneLifecycle.snapshots
     }
 
     var todayMilestone: MilestoneSnapshot? {
-        milestoneScope == milestoneLifecycle.scope ? milestoneLifecycle.today : nil
+        guard let milestoneLifecycle, milestoneScope == milestoneLifecycle.scope else { return nil }
+        return milestoneLifecycle.today
     }
 
     var milestonesLoaded: Bool {
-        milestoneScope != nil && milestoneScope == milestoneLifecycle.scope && milestoneLifecycle.loaded
+        guard let milestoneLifecycle, let scope = milestoneScope else { return false }
+        return scope == milestoneLifecycle.scope && milestoneLifecycle.loaded
     }
 
     func milestonesGenerated(on day: CivilDay) -> Bool {
-        milestonesLoaded && milestoneLifecycle.generatedDay == day
+        milestonesLoaded && milestoneLifecycle?.generatedDay == day
     }
 
     func milestoneSnapshot(for id: MilestoneID) -> MilestoneSnapshot? {
@@ -1556,19 +1640,21 @@ final class AppStore {
 
     func markMilestoneViewed(_ id: MilestoneID) {
         guard milestoneSnapshot(for: id) != nil else { return }
-        milestoneLifecycle.viewed(id, at: Date())
+        milestoneLifecycle?.viewed(id, at: Date())
         reconcileMilestoneNotifications()
     }
 
     func dismissTodayMilestone(_ id: MilestoneID) {
-        milestoneLifecycle.dismiss(id)
+        milestoneLifecycle?.dismiss(id)
     }
 
     func refreshMilestone(_ id: MilestoneID) async throws {
+        guard let milestoneLifecycle else { throw MilestoneLifecycleError.unavailable }
         try await milestoneLifecycle.refresh(id, store: self)
     }
 
     func scheduleMilestoneRefresh(_ reason: MilestoneRefreshReason) {
+        guard let milestoneLifecycle else { return }
         milestoneLifecycle.schedule(reason, store: self)
         if reason != .diary, reason != .remote {
             reconcileMilestoneNotifications(force: reason == .bootstrap || reason == .foreground || reason == .calendar)
@@ -1576,6 +1662,7 @@ final class AppStore {
     }
 
     func setMilestoneNotificationsEnabled(_ enabled: Bool) {
+        guard milestonesEnabled else { return }
         milestoneNotificationsEnabled = enabled
         if storesPreferences {
             UserDefaults.standard.set(enabled, forKey: MilestoneNotification.preferenceKey)
@@ -1584,10 +1671,15 @@ final class AppStore {
     }
 
     private func reconcileMilestoneNotifications(force: Bool = false) {
-        guard storesPreferences, ready else { return }
-        let viewer = milestoneViewer
+        guard let milestoneLifecycle, storesPreferences, ready else { return }
+        let usesCloud = persistence.cloudEnabled || persistence.milestoneCloudFallback
+        let turningOffCloud = cloudSwitchInProgress && !cloudRequested && usesCloud
+        let accountDenied = usesCloud && milestoneCloudAccountDenied
+        let viewer = accountDenied ? nil : milestoneViewer
         let previous = milestoneLifecycle.notificationViewer
-        if milestoneRouteAccessPending, !healthAccountBlocked, milestoneNotificationsEnabled {
+        let waitingForAccess = cloudSwitchInProgress || persistence
+            .milestoneCloudFallback || (usesCloud && viewer == nil)
+        if waitingForAccess, milestoneNotificationsEnabled, !turningOffCloud, !accountDenied {
             return
         }
         let windows: [MilestoneWindow] = if milestoneNotificationsEnabled, !cloudSwitchInProgress,
@@ -1608,8 +1700,12 @@ final class AppStore {
             UserDefaults.standard.set(viewer?.rawValue, forKey: MilestoneNotification.ownerKey)
         }
         let reset = previous != nil && viewer != previous
-        outputCoordinator.scheduleMilestoneReminders(input, reset: reset) { [weak milestoneLifecycle] id, viewer in
-            milestoneLifecycle?.offered(id, viewer: viewer)
+        outputCoordinator.scheduleMilestoneReminders(input, reset: reset) { [weak self] id, viewer in
+            if let self, revokedDiaryIDs.contains(id.babyID) {
+                outputCoordinator.removeMilestoneNotifications(for: id.babyID)
+                return
+            }
+            self?.milestoneLifecycle?.offered(id, viewer: viewer)
         }
     }
 
@@ -1978,6 +2074,7 @@ final class AppStore {
         healthAccountBlocked = persistence.cloudEnabled
         verifiedHealthAccount = nil
         healthAccountResolutionFinished = false
+        milestoneCloudAccountDenied = false
         health.bind(babyID: nil, scope: nil)
         clearPartnerDiaryNames()
         scheduleMilestoneRefresh(.access)
@@ -2082,7 +2179,7 @@ final class AppStore {
         if target != nil {
             bindHealth()
             reconcileMilestoneNotifications()
-            await milestoneLifecycle.suspend()
+            await milestoneLifecycle?.suspend()
         }
         defer { finishDiaryImport() }
 
@@ -2219,7 +2316,7 @@ final class AppStore {
         if let refreshTask {
             _ = try? await refreshTask.value
         }
-        await milestoneLifecycle.suspend()
+        await milestoneLifecycle?.suspend()
         do {
             try await persistence.switchCloud(to: enabled, reopen: reopen)
             saveCloudPreference()
@@ -2238,6 +2335,7 @@ final class AppStore {
                 healthAccountBlocked = false
             }
             healthAccountResolutionFinished = false
+            milestoneCloudAccountDenied = false
             cloudSetup = CloudSetupState()
             cloudImport = CloudSetupState()
             cloudAccountCheckID = nil
@@ -2759,7 +2857,7 @@ final class AppStore {
             scheduleMilestoneRefresh(.access)
             scheduleRefresh()
         }
-        await milestoneLifecycle.suspend()
+        await milestoneLifecycle?.suspend()
         let occupied = try await health.occupiedDiaries(ids)
         try refreshAccess()
         let removable = Set(redundantBabies.map(\.id)).intersection(ids).subtracting(occupied)
@@ -2838,7 +2936,7 @@ final class AppStore {
                 scheduleCloudSwitch()
             }
         }
-        await milestoneLifecycle.suspend()
+        await milestoneLifecycle?.suspend()
         try await stopAutoExportForRemoval(removal)
         switch removal {
         case let .one(id, invited):
@@ -3530,10 +3628,15 @@ final class AppStore {
             verifiedHealthAccount = account
             rememberHealthAccount()
             healthAccountBlocked = false
+            milestoneCloudAccountDenied = false
             bindHealth()
         case .success(.noAccount), .success(.restricted):
             verifiedHealthAccount = nil
             bindHealth()
+            if persistence.milestoneCloudFallback {
+                milestoneCloudAccountDenied = true
+                reconcileMilestoneNotifications()
+            }
             if case .success(.noAccount) = result {
                 await clearHealthCalendarLinksAfterSignOut()
             }
@@ -3572,6 +3675,7 @@ final class AppStore {
             if status == .noAccount || status == .restricted {
                 healthAccessUpdates?.setAccount(nil)
                 healthAccountBlocked = true
+                milestoneCloudAccountDenied = true
                 verifiedHealthAccount = nil
                 bindHealth()
                 clearPartnerDiaryNames()
@@ -3598,6 +3702,7 @@ final class AppStore {
     func applyVerifiedPartnerAccount(_ account: String, previous: String?) {
         healthSyncAccount = account
         healthAccountBlocked = false
+        milestoneCloudAccountDenied = false
         verifiedHealthAccount = account
         healthAccessUpdates?.setAccount(persistence.cloudEnabled ? account : nil)
         rememberHealthAccount()

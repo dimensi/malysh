@@ -6,16 +6,18 @@ import SwiftUI
 struct MilestonePostcardView: View {
     let payload: MilestonePayload
     let viewer: MilestoneViewerID?
+    let isPushed: Bool
 
-    init(payload: MilestonePayload, viewer: MilestoneViewerID? = nil) {
+    init(payload: MilestonePayload, viewer: MilestoneViewerID? = nil, isPushed: Bool = false) {
         self.payload = payload
         self.viewer = viewer
+        self.isPushed = isPushed
     }
 
     var body: some View {
         let id = payload.id
         let key = viewer.map { "milestone.postcard.viewer.\(id.babyID.uuidString).\(id.kind.rawValue).\($0.rawValue)" }
-        MilestonePostcardEditor(payload: payload, settingsKey: key)
+        MilestonePostcardEditor(payload: payload, settingsKey: key, isPushed: isPushed)
             .id(Scope(id: id, viewer: viewer))
     }
 
@@ -29,13 +31,16 @@ struct MilestonePostcardView: View {
 private struct MilestonePostcardEditor: View {
     let payload: MilestonePayload
     let settingsKey: String?
+    let isPushed: Bool
     @State private var options = MilestonePostcardOptions()
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dismiss) private var dismiss
     @State private var pickerItem: PhotosPickerItem?
     @State private var photo: UIImage?
     @State private var illustration: UIImage?
+    @State private var illustrationLoaded = false
     @State private var crop = MilestonePostcardCrop()
+    @State private var previousPhoto: PhotoSelection?
     @GestureState private var pan: CGSize = .zero
     @GestureState private var magnification: CGFloat = 1
     @State private var export: ExportRequest?
@@ -43,20 +48,30 @@ private struct MilestonePostcardEditor: View {
     @State private var feedback: Feedback?
 
     var body: some View {
-        NavigationStack {
-            editor
-                .navigationTitle("Открытка")
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button("Закрыть") {
-                            stopEditing()
-                            dismiss()
+        Group {
+            if isPushed {
+                titledEditor
+            } else {
+                NavigationStack {
+                    titledEditor
+                        .toolbar {
+                            ToolbarItem(placement: .cancellationAction) {
+                                Button("Закрыть") {
+                                    stopEditing()
+                                    dismiss()
+                                }
+                            }
                         }
-                    }
                 }
+            }
         }
         .onDisappear(perform: stopEditing)
+    }
+
+    private var titledEditor: some View {
+        editor
+            .navigationTitle("Открытка")
+            .navigationBarTitleDisplayMode(.inline)
     }
 
     private var editor: some View {
@@ -75,16 +90,22 @@ private struct MilestonePostcardEditor: View {
                 PhotosPicker(selection: photoSelection, matching: .images) {
                     Label(pickerTitle, systemImage: "photo")
                 }
+                .disabled(previousPhoto != nil)
                 if pickerItem != nil {
                     ProgressView("Загрузка фото…")
                 }
                 if photo != nil {
                     cropControls
-                    Button("Вернуть иллюстрацию") {
-                        export = nil
-                        pickerItem = nil
-                        photo = nil
-                        crop = MilestonePostcardCrop()
+                    if previousPhoto != nil {
+                        Button("Применить кадрирование") { previousPhoto = nil }
+                        Button("Отменить кадрирование", role: .cancel) { cancelCrop() }
+                    } else {
+                        Button("Вернуть иллюстрацию") {
+                            export = nil
+                            pickerItem = nil
+                            photo = nil
+                            crop = MilestonePostcardCrop()
+                        }
                     }
                 }
             }
@@ -107,7 +128,7 @@ private struct MilestonePostcardEditor: View {
                     ProgressView("Подготовка открытки…")
                 }
             }
-            .disabled(export != nil || pickerItem != nil)
+            .disabled(!illustrationLoaded || export != nil || pickerItem != nil || previousPhoto != nil)
         }
         .onAppear {
             if let settingsKey, let data = UserDefaults.standard.data(forKey: settingsKey),
@@ -117,8 +138,10 @@ private struct MilestonePostcardEditor: View {
             }
         }
         .task(id: payload.id) {
-            illustration = MilestoneArt.url(for: payload.id.kind, role: .postcard, bundle: .main)
-                .flatMap { UIImage(contentsOfFile: $0.path) }
+            let image = await MilestoneArt.image(for: payload.id.kind, role: .postcard)
+            guard !Task.isCancelled else { return }
+            illustration = image.map { UIImage(cgImage: $0) }
+            illustrationLoaded = true
         }
         .task(id: pickerItem) { [pickerItem] in
             if let pickerItem {
@@ -159,6 +182,14 @@ private struct MilestonePostcardEditor: View {
         export = nil
         pickerItem = nil
         shareFile = nil
+        cancelCrop()
+    }
+
+    private func cancelCrop() {
+        guard let previousPhoto else { return }
+        photo = previousPhoto.image
+        crop = previousPhoto.crop
+        self.previousPhoto = nil
     }
 
     private var preview: some View {
@@ -282,6 +313,7 @@ private struct MilestonePostcardEditor: View {
                 feedback = .error("Не удалось открыть выбранное фото.")
                 return
             }
+            previousPhoto = PhotoSelection(image: photo, crop: crop)
             photo = UIImage(cgImage: thumbnail)
             crop = MilestonePostcardCrop()
         } catch {
@@ -332,7 +364,12 @@ private struct MilestonePostcardEditor: View {
     }
 
     private func isCurrent(_ request: ExportRequest) -> Bool {
-        !Task.isCancelled && export == request && pickerItem == nil
+        !Task.isCancelled && export == request && pickerItem == nil && previousPhoto == nil
+    }
+
+    private struct PhotoSelection {
+        let image: UIImage?
+        let crop: MilestonePostcardCrop
     }
 
     private func saveToPhotos(_ data: Data, request: ExportRequest) async {
