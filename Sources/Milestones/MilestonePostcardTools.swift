@@ -79,8 +79,10 @@ struct MilestonePostcardTemplateTile: View {
         return Group {
             if template == .minimal {
                 minimalFragment
+                    .environment(\.colorScheme, .light)
             } else if template == .photo, artwork.photo == nil {
                 emptyPhotoFragment
+                    .environment(\.colorScheme, .light)
             } else {
                 artworkFragment
             }
@@ -234,6 +236,7 @@ struct MilestonePostcardFullscreen: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Закрыть", systemImage: "xmark") { dismiss() }
+                        .accessibilityIdentifier("milestone.postcard.close")
                 }
             }
         }

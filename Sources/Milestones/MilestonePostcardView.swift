@@ -48,8 +48,7 @@ private struct MilestonePostcardEditor: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var options: MilestonePostcardOptions
     @State private var tool: MilestonePostcardTool = .template
-    @State private var showsFullscreen = false
-    @State private var fullscreenPhotoRequest: PhotoRequest?
+    @State private var fullscreen: FullscreenPresentation?
     @State private var pickerItem: PhotosPickerItem?
     @State private var photo: UIImage?
     @State private var usesDiaryPhoto = false
@@ -139,13 +138,11 @@ private struct MilestonePostcardEditor: View {
             export = nil
             shareFile = nil
             choosingMonth = nil
-            fullscreenPhotoRequest = nil
-            showsFullscreen = false
+            fullscreen = nil
         }
-        .fullScreenCover(isPresented: $showsFullscreen, onDismiss: { fullscreenPhotoRequest = nil }) {
-            if fullscreenPhotoRequest == photoRequest {
-                MilestonePostcardFullscreen(artwork: artwork())
-                    .id(previewPhotos)
+        .fullScreenCover(item: $fullscreen) { presentation in
+            if presentation.photos == photoRequest {
+                MilestonePostcardFullscreen(artwork: presentation.artwork)
             } else {
                 AppDesign.Palette.groupedBackground.ignoresSafeArea()
             }
@@ -216,8 +213,7 @@ private struct MilestonePostcardEditor: View {
             let width = min(geometry.size.width, geometry.size.height * ratio)
             Button {
                 guard canOpenFullscreen else { return }
-                fullscreenPhotoRequest = photoRequest
-                showsFullscreen = true
+                fullscreen = FullscreenPresentation(photos: photoRequest, artwork: artwork())
             } label: {
                 MilestonePostcardPreview(artwork: rendered, showsLoadingIndicator: true)
                     .id(previewPhotos)
@@ -828,6 +824,12 @@ private struct MilestonePostcardEditor: View {
         let scope: MilestoneLifecycle.Scope?
         let window: MilestoneWindow
         let revision: Int?
+    }
+
+    private struct FullscreenPresentation: Identifiable {
+        let photos: PhotoRequest
+        let artwork: MilestonePostcardArtwork
+        let id = UUID()
     }
 
     private struct MonthRequest: Equatable {
