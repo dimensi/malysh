@@ -26,9 +26,7 @@ final class MilestoneUITests: XCTestCase {
         let celebrationReplay = app.buttons["milestone.celebration.replay"]
         XCTAssertTrue(celebrationReplay.waitUntilHittable())
         celebrationReplay.tap()
-        let viewResults = app.buttons["celebration.viewResults"]
-        XCTAssertTrue(viewResults.waitUntilHittable())
-        viewResults.tap()
+        XCTAssertTrue(celebrationPostcard.waitUntilGone())
         XCTAssertTrue(skip.waitUntilHittable(timeout: 15))
         skip.tap()
         XCTAssertTrue(celebrationPostcard.waitUntilHittable())
