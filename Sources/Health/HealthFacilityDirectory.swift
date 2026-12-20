@@ -361,7 +361,7 @@ struct HealthFacilityPicker: View {
         }
         .onAppear {
             // The editor has saved and popped itself; finish returning to the host form.
-            if let pending = pendingCreatedRecord {
+            if pendingCreatedRecord != nil {
                 pendingCreatedRecord = nil
                 dismiss()
                 return
