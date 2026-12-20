@@ -394,22 +394,18 @@ struct PhotoGalleryView: View {
     @State private var photos: [BabyPhoto] = []
     @State private var loadError: String?
     @State private var selectedID: UUID?
+    @State private var topVisiblePhotoID: UUID?
+    @State private var selecting = false
+    @State private var markedIDs: Set<UUID> = []
+    @State private var confirmingDeletion = false
     @State private var showingViewer = false
+    @Namespace private var photoTransition
+    @State private var gridPosition = ScrollPosition(idType: UUID.self)
     @State private var adding = false
     @State private var recoveryPhoto: BabyPhoto?
     @State private var recoveryItem: PhotosPickerItem?
     @State private var recoveryPicker = false
-    @State private var sharedFile: URL?
-    @State private var sharing = false
-
-    private var dates: [Date] {
-        Array(Set(photos.map { Calendar.current.startOfDay(for: $0.capturedAt) })).sorted(by: >)
-    }
-
-    private var selectedPhoto: BabyPhoto? {
-        guard loadError == nil else { return nil }
-        return photos.first { $0.id == selectedID } ?? photos.first
-    }
+    @State private var sharedFiles: PhotoShareFiles?
 
     var body: some View {
         PhotoAddPresentation(store: store, isPresenting: $adding, onDismiss: presentationDidDismiss) { actions in
@@ -420,16 +416,26 @@ struct PhotoGalleryView: View {
                     }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("Сфотографировать", systemImage: "camera.fill", action: actions.openCamera)
-                        .accessibilityIdentifier("photo.source.camera")
-                        .disabled(actions.isImporting)
-                }
-                ToolbarItem(placement: .topBarTrailing) {
-                    if actions.isImporting {
-                        ProgressView().accessibilityLabel("Загружаем фотографии")
-                    } else {
-                        Button("Выбрать из Фото", systemImage: "photo.on.rectangle", action: actions.openLibrary)
+                    Button(action: actions.chooseSource) {
+                        if actions.isImporting {
+                            ProgressView()
+                        } else {
+                            Image(systemName: "plus")
+                        }
+                    }
+                    .accessibilityLabel(actions.isImporting ? "Загружаем фотографии" : "Добавить фотографию")
+                    .accessibilityIdentifier("photo.gallery.add")
+                    .disabled(actions.isImporting || selecting)
+                    .confirmationDialog(
+                        "Добавить фотографию",
+                        isPresented: actions.sourceDialog,
+                        titleVisibility: .visible
+                    ) {
+                        Button("Сфотографировать", action: actions.openCamera)
+                            .accessibilityIdentifier("photo.source.camera")
+                        Button("Выбрать из Фото", action: actions.openLibrary)
                             .accessibilityIdentifier("photo.source.library")
+                        Button("Отмена", role: .cancel) { adding = false }
                     }
                 }
             }
@@ -437,24 +443,22 @@ struct PhotoGalleryView: View {
     }
 
     private var gallery: some View {
-        DiaryAdaptiveLayout { isExpanded in
-            let showsPreview = isExpanded && selectedPhoto != nil
-            DiaryPanes(isExpanded: showsPreview) {
-                thumbnails(showsPreview: showsPreview)
-            } detail: {
-                if let photo = selectedPhoto {
-                    preview(photo)
+        GeometryReader { geometry in
+            let columnCount = dynamicTypeSize.isAccessibilitySize ? 1 : (geometry.size.width >= 560 ? 5 : 3)
+            thumbnails(columnCount: columnCount)
+                .safeAreaInset(edge: .top, spacing: 0) { galleryHeader }
+                .onChange(of: columnCount) {
+                    if showingViewer, let selectedID {
+                        gridPosition.scrollTo(id: selectedID)
+                    } else if let topVisiblePhotoID {
+                        gridPosition.scrollTo(id: topVisiblePhotoID, anchor: .top)
+                    }
                 }
-            }
-            .onChange(of: showsPreview, initial: true) { _, visible in
-                if visible, selectedID == nil {
-                    selectedID = selectedPhoto?.id
-                }
-            }
         }
         .background(AppDesign.Palette.groupedBackground)
-        .navigationTitle("Фотографии малыша")
+        .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(.hidden, for: .navigationBar)
         .photosPicker(isPresented: $recoveryPicker, selection: $recoveryItem, matching: .images,
                       preferredItemEncoding: .current)
         .onChange(of: recoveryItem) { _, item in
@@ -471,6 +475,7 @@ struct PhotoGalleryView: View {
         .onAppear { reload() }
         .onChange(of: store.photoGallery.revision) { reload() }
         .onChange(of: store.selectedID) {
+            endSelection()
             selectedID = nil
             showingViewer = false
             adding = false
@@ -491,20 +496,26 @@ struct PhotoGalleryView: View {
                 recoveryPhoto = nil
                 recoveryPicker = false
                 adding = false
-                sharing = false
+                sharedFiles = nil
                 showingViewer = false
             }
         }
-        .sheet(isPresented: $sharing, onDismiss: {
-            cleanupShare()
-            presentationDidDismiss()
-        }) {
-            if let sharedFile {
-                PhotoShareSheet(url: sharedFile)
-            }
+        .sheet(item: $sharedFiles, onDismiss: presentationDidDismiss) { files in
+            PhotoShareSheet(urls: files.urls)
         }
-        .fullScreenCover(isPresented: $showingViewer, onDismiss: presentationDidDismiss) {
-            PhotoViewer(store: store, selection: $selectedID)
+        .navigationDestination(isPresented: $showingViewer) {
+            PhotoViewer(store: store, photos: photos, selection: $selectedID)
+                .navigationTransition(.zoom(sourceID: selectedID, in: photoTransition))
+                .onChange(of: isPresenting) { _, presenting in
+                    if !presenting {
+                        showingViewer = false
+                    }
+                }
+                .onDisappear {
+                    if !showingViewer {
+                        presentationDidDismiss()
+                    }
+                }
         }
         .alert("Не удалось выполнить действие", isPresented: Binding(
             get: { store.photoGallery.errorMessage != nil },
@@ -518,12 +529,16 @@ struct PhotoGalleryView: View {
         } message: { Text(store.photoGallery.errorMessage ?? "") }
     }
 
-    private func thumbnails(showsPreview: Bool) -> some View {
-        let highlightedID = showsPreview ? selectedPhoto?.id : selectedID
+    private func thumbnails(columnCount: Int) -> some View {
+        let columns = Array(
+            repeating: GridItem(.flexible(minimum: 0), spacing: 2),
+            count: columnCount
+        )
         return ScrollView {
-            VStack(alignment: .leading, spacing: AppDesign.Spacing.section) {
+            LazyVStack(alignment: .leading, spacing: 2) {
                 if store.photoGallery.isBusy {
                     ProgressView("Сохраняем фотографии…").accessibilityIdentifier("photo.loading")
+                        .padding(AppDesign.Spacing.contentInset)
                 }
                 if let loadError {
                     ContentUnavailableView {
@@ -531,80 +546,19 @@ struct PhotoGalleryView: View {
                     } description: { Text(loadError) } actions: {
                         Button("Попробовать снова") { reload() }.accessibilityIdentifier("photo.retry")
                     }
+                    .padding(AppDesign.Spacing.contentInset)
                 } else if photos.isEmpty {
                     ContentUnavailableView("Первые фотографии малыша", systemImage: "photo.on.rectangle",
                                            description: Text("Сфотографируйте малыша или выберите снимки из Фото."))
                         .accessibilityIdentifier("photo.empty")
+                        .padding(AppDesign.Spacing.contentInset)
                 } else {
-                    ForEach(dates, id: \.self) { date in
-                        VStack(alignment: .leading, spacing: AppDesign.Spacing.row) {
-                            Text(date, format: .dateTime.day().month(.wide).year()).font(.headline)
-                                .accessibilityIdentifier("photo.date.group")
-                            LazyVGrid(
-                                columns: dynamicTypeSize
-                                    .isAccessibilitySize ? [GridItem(.flexible())] :
-                                    [GridItem(.adaptive(minimum: 100))],
-                                spacing: AppDesign.Spacing.group
-                            ) {
-                                ForEach(photos
-                                    .filter { Calendar.current.isDate($0.capturedAt, inSameDayAs: date) })
-                                { photo in
-                                    let isSelected = photo.id == highlightedID
-                                    let shape = RoundedRectangle(cornerRadius: 12)
-                                    Button {
-                                        if showsPreview {
-                                            selectedID = photo.id
-                                        } else {
-                                            openViewer(photo)
-                                        }
-                                    } label: {
-                                        PhotoImage(gallery: store.photoGallery, photo: photo, thumbnail: true)
-                                            .frame(height: 120).frame(maxWidth: .infinity).clipped()
-                                            .overlay(alignment: .bottomTrailing) {
-                                                if photo.isFavorite {
-                                                    Image(systemName: "heart.fill").padding(6)
-                                                        .background(.regularMaterial, in: Circle()).padding(4)
-                                                }
-                                            }
-                                            .clipShape(shape)
-                                            .overlay {
-                                                if isSelected {
-                                                    shape.strokeBorder(AppDesign.Palette.accent, lineWidth: 3)
-                                                        .allowsHitTesting(false)
-                                                }
-                                            }
-                                    }
-                                    .buttonStyle(.plain)
-                                    .contextMenu {
-                                        Button(
-                                            photo.isFavorite ? "Убрать из избранного" : "В избранное",
-                                            systemImage: "heart"
-                                        ) {
-                                            perform { try store.photoGallery.toggleFavorite(photo) }
-                                        }
-                                        Button("Сделать главным", systemImage: "person.crop.square") {
-                                            perform {
-                                                try store.photoGallery.pin(photo, babyID: photo.babyID)
-                                                store.scheduleRefresh()
-                                            }
-                                        }
-                                        Button("Поделиться", systemImage: "square.and.arrow.up") { share(photo) }
-                                        Button("Сохранить в Фото", systemImage: "square.and.arrow.down") {
-                                            Task { await store.photoGallery.saveToPhotos(photo) }
-                                        }.disabled(store.photoGallery.hasLocalAsset(photo))
-                                        Button("Удалить из галереи", systemImage: "trash", role: .destructive) {
-                                            perform { try store.photoGallery.delete(photo) }
-                                        }
-                                    }
-                                    .accessibilityLabel(
-                                        "Фотография, \(photo.capturedAt.formatted(date: .long, time: .shortened))"
-                                    )
-                                    .accessibilityAddTraits(isSelected ? .isSelected : [])
-                                    .accessibilityIdentifier("photo.grid.\(photo.id)")
-                                }
-                            }
+                    LazyVGrid(columns: columns, spacing: 2) {
+                        ForEach(photos) { photo in
+                            thumbnail(photo)
                         }
                     }
+                    .scrollTargetLayout()
                 }
                 if store.photoGallery.pendingCount > 0 {
                     VStack(alignment: .leading, spacing: AppDesign.Spacing.row) {
@@ -627,62 +581,203 @@ struct PhotoGalleryView: View {
                         Button("Повторить сохранение") { Task { await store.photoGallery.retryPending() } }
                             .accessibilityIdentifier("photo.pending.retry")
                     }
-                }
-            }.padding(AppDesign.Spacing.contentInset)
-        }
-    }
-
-    private func preview(_ photo: BabyPhoto) -> some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: AppDesign.Spacing.row) {
-                Text(photo.capturedAt, format: .dateTime.day().month(.wide).year().hour().minute())
-                    .font(.headline)
-                    .accessibilityAddTraits(.isHeader)
-                PhotoImage(gallery: store.photoGallery, photo: photo, thumbnail: false)
-                    .frame(maxWidth: .infinity)
-                    .containerRelativeFrame(.vertical) { height, _ in height * 0.6 }
-                    .background(AppDesign.Palette.cardBackground,
-                                in: RoundedRectangle(cornerRadius: AppDesign.Radius.card))
-                    .clipShape(RoundedRectangle(cornerRadius: AppDesign.Radius.card))
-                    .accessibilityIdentifier("photo.preview.\(photo.id)")
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: AppDesign.Spacing.group) {
-                        previewActions(photo)
-                            .fixedSize(horizontal: true, vertical: false)
-                    }
-                    VStack(alignment: .leading, spacing: AppDesign.Spacing.group) {
-                        previewActions(photo)
-                    }
+                    .padding(AppDesign.Spacing.contentInset)
                 }
             }
-            .padding(AppDesign.Spacing.contentInset)
+        }
+        .scrollPosition($gridPosition)
+        .onChange(of: selectedID) { previous, id in
+            if showingViewer, previous != nil, let id {
+                gridPosition.scrollTo(id: id)
+            }
+        }
+        .onScrollTargetVisibilityChange(idType: UUID.self, threshold: 0.01) { visibleIDs in
+            let visibleIDs = Set(visibleIDs)
+            if let firstVisiblePhoto = photos.first(where: { visibleIDs.contains($0.id) }) {
+                topVisiblePhotoID = firstVisiblePhoto.id
+            }
+        }
+        .safeAreaInset(edge: .bottom) {
+            if selecting {
+                selectionBar
+            }
         }
     }
 
     @ViewBuilder
-    private func previewActions(_ photo: BabyPhoto) -> some View {
-        Button {
-            openViewer(photo)
-        } label: {
-            Label("На весь экран", systemImage: "arrow.up.left.and.arrow.down.right")
-                .frame(minHeight: AppDesign.Metrics.minimumTouch)
+    private var galleryHeader: some View {
+        if loadError == nil, let first = photos.first {
+            albumHeader
+                .foregroundStyle(.white)
+                .environment(\.colorScheme, .dark)
+                .background {
+                    Color.black
+                        .overlay {
+                            PhotoImage(gallery: store.photoGallery, photo: first)
+                                .blur(radius: 18, opaque: true)
+                                .opacity(0.5)
+                        }
+                        .clipped()
+                        .overlay { Rectangle().fill(.ultraThinMaterial).opacity(0.45) }
+                        .accessibilityHidden(true)
+                        .allowsHitTesting(false)
+                }
+        } else {
+            albumHeader
         }
-        .buttonStyle(.bordered)
-        .accessibilityIdentifier("photo.preview.fullscreen")
-        Button {
-            share(photo)
-        } label: {
-            Label("Поделиться", systemImage: "square.and.arrow.up")
-                .frame(minHeight: AppDesign.Metrics.minimumTouch)
-        }
-        .buttonStyle(.bordered)
-        .accessibilityIdentifier("photo.preview.share")
     }
 
-    private func openViewer(_ photo: BabyPhoto) {
-        selectedID = photo.id
-        isPresenting = true
-        showingViewer = true
+    private var albumHeader: some View {
+        let layout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout(alignment: .center))
+        return layout {
+            VStack(alignment: .leading, spacing: 0) {
+                Text("Фото")
+                    .font(.largeTitle.bold())
+                    .accessibilityAddTraits(.isHeader)
+                    .accessibilityIdentifier("photo.gallery.title")
+                if loadError == nil, let photo = photos.first(where: { $0.id == topVisiblePhotoID }) ?? photos.first {
+                    Text(photo.capturedAt, format: .dateTime.day().month(.abbreviated).year())
+                        .font(.subheadline.bold())
+                        .accessibilityIdentifier("photo.date.group")
+                }
+            }
+            .allowsHitTesting(false)
+            if !dynamicTypeSize.isAccessibilitySize {
+                Spacer(minLength: 0)
+            }
+            if loadError == nil, !photos.isEmpty {
+                Button(selecting ? "Отмена" : "Выбрать") {
+                    if selecting {
+                        endSelection()
+                    } else {
+                        selecting = true
+                    }
+                }
+                .buttonStyle(.glass)
+                .controlSize(.large)
+                .accessibilityIdentifier("photo.gallery.select")
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.leading, AppDesign.Spacing.contentInset)
+        .padding(.trailing, AppDesign.Spacing.group)
+        .padding(.vertical, AppDesign.Spacing.group)
+    }
+
+    private var selectionBar: some View {
+        HStack {
+            Button("Поделиться", systemImage: "square.and.arrow.up") {
+                share(photos.filter { markedIDs.contains($0.id) })
+            }
+            .accessibilityIdentifier("photo.selection.share")
+            Spacer()
+            Text("Выбрано: \(markedIDs.count)").font(.headline)
+            Spacer()
+            Button("Удалить", systemImage: "trash", role: .destructive) {
+                confirmingDeletion = true
+            }
+            .accessibilityIdentifier("photo.selection.delete")
+            .alert("Удалить из альбома: \(markedIDs.count)?", isPresented: $confirmingDeletion) {
+                Button("Удалить", role: .destructive) {
+                    let count = markedIDs.count
+                    var deleted = 0
+                    do {
+                        for photo in photos where markedIDs.contains(photo.id) {
+                            try store.photoGallery.delete(photo)
+                            deleted += 1
+                        }
+                        endSelection()
+                    } catch {
+                        store.photoGallery.errorMessage = "Удалено \(deleted) из \(count). \(error.localizedDescription)"
+                    }
+                }.accessibilityIdentifier("photo.selection.confirmDelete")
+                Button("Отмена", role: .cancel) {}.accessibilityIdentifier("photo.selection.cancelDelete")
+            } message: {
+                Text("Оригиналы в приложении «Фото» останутся.")
+            }
+        }
+        .labelStyle(.iconOnly)
+        .buttonStyle(.glass)
+        .controlSize(.large)
+        .disabled(markedIDs.isEmpty)
+        .padding(.horizontal, AppDesign.Spacing.contentInset)
+        .padding(.vertical, AppDesign.Spacing.group)
+        .background(.regularMaterial)
+    }
+
+    private func endSelection() {
+        selecting = false
+        confirmingDeletion = false
+        markedIDs.removeAll()
+    }
+
+    private func thumbnail(_ photo: BabyPhoto) -> some View {
+        let isSelected = markedIDs.contains(photo.id)
+        return Button {
+            if selecting {
+                if !markedIDs.insert(photo.id).inserted {
+                    markedIDs.remove(photo.id)
+                }
+            } else {
+                selectedID = photo.id
+                isPresenting = true
+                showingViewer = true
+            }
+        } label: {
+            AppDesign.Palette.cardBackground
+                .aspectRatio(1, contentMode: .fit)
+                .overlay {
+                    PhotoImage(gallery: store.photoGallery, photo: photo)
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 2))
+                .overlay(alignment: .bottomTrailing) {
+                    if selecting {
+                        Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                            .font(.title2)
+                            .foregroundStyle(.white, Color.accentColor)
+                            .background(.black.opacity(0.3), in: Circle())
+                            .padding(AppDesign.Spacing.related)
+                    } else if photo.isFavorite {
+                        Image(systemName: "heart.fill").padding(6)
+                            .background(.regularMaterial, in: Circle()).padding(4)
+                    }
+                }
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .contextMenu {
+            if !selecting {
+                thumbnailActions(photo)
+            }
+        }
+        .accessibilityLabel("Фотография, \(photo.capturedAt.formatted(date: .long, time: .shortened))")
+        .accessibilityValue(photo.isFavorite ? "В избранном" : "")
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .accessibilityIdentifier("photo.grid.\(photo.id)")
+        .matchedTransitionSource(id: Optional(photo.id), in: photoTransition)
+    }
+
+    @ViewBuilder private func thumbnailActions(_ photo: BabyPhoto) -> some View {
+        Button(
+            photo.isFavorite ? "Убрать из избранного" : "В избранное",
+            systemImage: "heart"
+        ) {
+            perform { try store.photoGallery.toggleFavorite(photo) }
+        }
+        Button("Сделать главным", systemImage: "person.crop.square") {
+            perform {
+                try store.photoGallery.pin(photo, babyID: photo.babyID)
+                store.scheduleRefresh()
+            }
+        }
+        Button("Поделиться", systemImage: "square.and.arrow.up") { share(photo) }
+        Button("Сохранить в Фото", systemImage: "square.and.arrow.down") {
+            Task { await store.photoGallery.saveToPhotos(photo) }
+        }.disabled(store.photoGallery.hasLocalAsset(photo))
+        Button("Удалить из галереи", systemImage: "trash", role: .destructive) {
+            perform { try store.photoGallery.delete(photo) }
+        }
     }
 
     private func perform(_ action: () throws -> Void) {
@@ -690,58 +785,50 @@ struct PhotoGalleryView: View {
     }
 
     private func presentationDidDismiss() {
-        guard !showingViewer, !sharing, !recoveryPicker, !adding else { return }
+        guard !showingViewer, sharedFiles == nil, !recoveryPicker, !adding else { return }
         isPresenting = false
         onDismiss()
     }
 
-    private func cleanupShare() {
-        if let sharedFile {
-            try? FileManager.default.removeItem(at: sharedFile)
-        }
-        sharedFile = nil
+    private func share(_ photo: BabyPhoto) {
+        share([photo])
     }
 
-    private func share(_ photo: BabyPhoto) {
-        guard let data = store.photoGallery.data(for: photo, thumbnail: false) else {
-            store.photoGallery.errorMessage = "Не удалось подготовить фотографию. Попробуйте снова."
-            return
-        }
+    private func share(_ photos: [BabyPhoto]) {
+        guard !photos.isEmpty, sharedFiles == nil else { return }
         do {
-            let directory = FileManager.default.temporaryDirectory.appendingPathComponent(
-                "PhotoShares",
-                isDirectory: true
-            )
-            try? FileManager.default.removeItem(at: directory)
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            let suffix = data.starts(with: [0xFF, 0xD8]) ? "jpg" : "heic"
-            let url = directory.appendingPathComponent("\(photo.id).\(suffix)")
-            try data.write(to: url, options: .atomic)
-            sharedFile = url
+            sharedFiles = try PhotoShareFiles(photos: photos, gallery: store.photoGallery)
             isPresenting = true
-            sharing = true
-        } catch { store.photoGallery.errorMessage = "Не удалось подготовить фотографию. Попробуйте снова." }
+        } catch { store.photoGallery.errorMessage = error.localizedDescription }
     }
 
     private func reload() {
         guard let id = store.baby?.id else { photos = []; return }
         do {
             photos = try store.photoGallery.photos(babyID: id)
+            markedIDs.formIntersection(photos.map(\.id))
+            if photos.isEmpty {
+                endSelection()
+                showingViewer = false
+            }
             if let selectedID, !photos.contains(where: { $0.id == selectedID }) {
                 self.selectedID = photos.first?.id
             }
             loadError = nil
-        } catch { loadError = "Попробуйте открыть галерею снова." }
+        } catch {
+            endSelection()
+            showingViewer = false
+            loadError = "Попробуйте открыть галерею снова."
+        }
     }
 }
 
 private struct PhotoImage: View {
     let gallery: PhotoGalleryStore
     let photo: BabyPhoto
-    let thumbnail: Bool
     var body: some View {
-        if let data = gallery.data(for: photo, thumbnail: thumbnail), let image = UIImage(data: data) {
-            Image(uiImage: image).resizable().aspectRatio(contentMode: thumbnail ? .fill : .fit)
+        if let data = gallery.data(for: photo, thumbnail: true), let image = UIImage(data: data) {
+            Image(uiImage: image).resizable().scaledToFill()
         } else {
             ContentUnavailableView("Снимок недоступен", systemImage: "photo")
         }
@@ -750,94 +837,284 @@ private struct PhotoImage: View {
 
 private struct PhotoViewer: View {
     let store: AppStore
-    @Environment(\.dismiss) private var dismiss
+    let photos: [BabyPhoto]
+    @State private var details: BabyPhoto?
+    @State private var deletion: BabyPhoto?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Binding var selection: UUID?
-    @State private var sharedFile: URL?
+    @State private var sharedFiles: PhotoShareFiles?
     @State private var errorMessage: String?
-
-    private var photos: [BabyPhoto] {
-        _ = store.photoGallery.revision
-        return (try? store.photoGallery.photos(babyID: store.baby?.id ?? UUID())) ?? []
+    @State private var controlsVisible = true
+    @State private var zoomResetToken = UUID()
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    private let stripThumbnailHeight: CGFloat = 30
+    private var stripStride: CGFloat {
+        dynamicTypeSize.isAccessibilitySize ? AppDesign.Metrics.minimumTouch : 28
     }
+
+    @State private var isStripScrollingByUser = false
+    @State private var isZoomed = false
+    @Environment(\.dismiss) private var dismiss
 
     private var current: BabyPhoto? {
         photos.first { $0.id == selection }
     }
 
     var body: some View {
-        NavigationStack {
-            TabView(selection: $selection) {
-                ForEach(photos) { photo in
-                    PhotoImage(gallery: store.photoGallery, photo: photo, thumbnail: false)
-                        .tag(Optional(photo.id))
-                        .accessibilityIdentifier("photo.full.\(photo.id)")
-                }
-            }
-            .tabViewStyle(.page)
-            .navigationTitle(current?.capturedAt.formatted(date: .abbreviated, time: .shortened) ?? "Фотография")
-            .navigationBarTitleDisplayMode(.inline)
-            .safeAreaInset(edge: .bottom) {
-                if let photo = current, let age = store.baby?.ageLabel(now: photo.capturedAt) {
-                    Text(age).font(.subheadline).padding().frame(maxWidth: .infinity).background(.regularMaterial)
-                }
-            }
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Готово") { dismiss() }.accessibilityIdentifier("photo.viewer.close")
-                }
-                ToolbarItem(placement: .topBarTrailing) {
-                    if let photo = current {
-                        Menu {
-                            Button(photo.isFavorite ? "Убрать из избранного" : "В избранное", systemImage: "heart") {
-                                perform { try store.photoGallery.toggleFavorite(photo) }
-                            }.accessibilityIdentifier("photo.favorite")
-                            Button("Сделать главным", systemImage: "person.crop.square") {
-                                if let id = store.baby?.id {
-                                    perform { try store.photoGallery.pin(
-                                        photo,
-                                        babyID: id
-                                    ); store.scheduleRefresh() }
-                                }
-                            }.accessibilityIdentifier("photo.pin")
-                            Button("Поделиться", systemImage: "square.and.arrow.up") { share(photo) }
-                                .accessibilityIdentifier("photo.share")
-                            Button("Сохранить в Фото", systemImage: "square.and.arrow.down") {
-                                Task { await store.photoGallery.saveToPhotos(photo) }
-                            }.disabled(store.photoGallery.hasLocalAsset(photo)).accessibilityIdentifier("photo.save")
-                            Button("Удалить из галереи", systemImage: "trash", role: .destructive) {
-                                perform { try store.photoGallery.delete(photo) }
-                                if photos.isEmpty {
-                                    dismiss()
-                                } else {
-                                    selection = photos.first?.id
-                                }
-                            }.accessibilityIdentifier("photo.delete")
-                        } label: { Image(systemName: "ellipsis.circle").frame(minWidth: 44, minHeight: 44) }
-                            .accessibilityLabel("Действия с фотографией").accessibilityIdentifier("photo.actions")
+        GeometryReader { viewport in
+            ScrollView(.horizontal) {
+                LazyHStack(spacing: 0) {
+                    ForEach(photos) { photo in
+                        page(photo)
+                            .frame(width: viewport.size.width, height: viewport.size.height)
+                            .clipped()
+                            .id(photo.id)
                     }
                 }
+                .scrollTargetLayout()
             }
-            .sheet(
-                isPresented: Binding(get: { sharedFile != nil }, set: {
-                    if !$0 {
-                        cleanupShare()
+            .scrollIndicators(.hidden)
+            .defaultScrollAnchor(initialAnchor, for: .initialOffset)
+            .scrollTargetBehavior(.paging)
+            .scrollDisabled(isZoomed)
+            .scrollPosition(id: $selection, anchor: .center)
+            .frame(width: viewport.size.width, height: viewport.size.height)
+            .clipped()
+        }
+        .ignoresSafeArea()
+        .overlay(alignment: .bottom) {
+            if controlsVisible {
+                bottomControls.transition(.opacity)
+            }
+        }
+        .background(Color.black.ignoresSafeArea())
+        .navigationTitle("")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbarVisibility(.hidden, for: .tabBar)
+        .toolbarVisibility(controlsVisible ? .visible : .hidden, for: .navigationBar, .bottomBar, .statusBar)
+        .toolbarBackground(.hidden, for: .navigationBar, .bottomBar)
+        .toolbar {
+            if let photo = current, controlsVisible {
+                ToolbarItem(placement: .principal) {
+                    caption(photo)
+                }
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    Button("Поделиться", systemImage: "square.and.arrow.up") { share(photo) }
+                        .accessibilityIdentifier("photo.share")
+                    actionsMenu(photo)
+                }
+                ToolbarItemGroup(placement: .bottomBar) {
+                    Button(photo.isFavorite ? "Убрать из избранного" : "В избранное",
+                           systemImage: photo.isFavorite ? "heart.fill" : "heart")
+                    {
+                        perform { try store.photoGallery.toggleFavorite(photo) }
                     }
-                }),
-                onDismiss: cleanupShare
-            ) {
-                if let sharedFile {
-                    PhotoShareSheet(url: sharedFile)
+                    .accessibilityIdentifier("photo.favorite")
+                    Button("Информация", systemImage: "info.circle") { details = photo }
+                        .accessibilityIdentifier("photo.info")
+                }
+                ToolbarSpacer(.flexible, placement: .bottomBar)
+                ToolbarItem(placement: .bottomBar) {
+                    Button("Удалить", systemImage: "trash", role: .destructive) { deletion = photo }
+                        .accessibilityIdentifier("photo.delete")
                 }
             }
-            .alert("Не удалось выполнить действие", isPresented: Binding(
-                get: { errorMessage != nil || store.photoGallery.errorMessage != nil },
-                set: {
-                    if !$0 {
-                        errorMessage = nil; store.photoGallery.errorMessage = nil
+        }
+        .sheet(item: $details) { photo in
+            PhotoDetailsView(photo: photo, baby: store.baby)
+        }
+        .alert("Удалить фото из альбома?", isPresented: Binding(
+            get: { deletion != nil },
+            set: {
+                if !$0 {
+                    deletion = nil
+                }
+            }
+        ), presenting: deletion) { photo in
+            Button("Удалить", role: .destructive) {
+                perform { try store.photoGallery.delete(photo) }
+            }.accessibilityIdentifier("photo.delete.confirm")
+            Button("Отмена", role: .cancel) {}
+        }
+        .onChange(of: selection) { _, _ in
+            isZoomed = false
+            zoomResetToken = UUID()
+        }
+        .sheet(item: $sharedFiles) { files in
+            PhotoShareSheet(urls: files.urls)
+        }
+        .alert("Не удалось выполнить действие", isPresented: Binding(
+            get: { errorMessage != nil || store.photoGallery.errorMessage != nil },
+            set: {
+                if !$0 {
+                    errorMessage = nil; store.photoGallery.errorMessage = nil
+                }
+            }
+        )) { Button("Понятно", role: .cancel) { errorMessage = nil; store.photoGallery.errorMessage = nil } }
+        message: { Text(errorMessage ?? store.photoGallery.errorMessage ?? "") }
+    }
+
+    private var initialAnchor: UnitPoint {
+        guard photos.count > 1, let index = photos.firstIndex(where: { $0.id == selection }) else { return .leading }
+        return UnitPoint(x: CGFloat(index) / CGFloat(photos.count - 1), y: 0.5)
+    }
+
+    private func caption(_ photo: BabyPhoto) -> some View {
+        let date = photo.capturedAt
+        return VStack(spacing: 0) {
+            Group {
+                if Calendar.current.isDateInToday(date) {
+                    Text("Сегодня")
+                } else if Calendar.current.isDateInYesterday(date) {
+                    Text("Вчера")
+                } else {
+                    Text(date, format: .dateTime.day().month(.abbreviated).year())
+                }
+            }
+            .font(.subheadline.bold())
+            .accessibilityAddTraits(.isHeader)
+            .accessibilityIdentifier("photo.viewer.date")
+            Text(date, format: .dateTime.hour().minute())
+                .font(.caption2.weight(.medium))
+        }
+        .padding(.horizontal, AppDesign.Spacing.row)
+        .frame(minWidth: 158, minHeight: AppDesign.Metrics.minimumTouch)
+        .glassEffect(.regular, in: .capsule)
+    }
+
+    private var bottomControls: some View {
+        thumbnailStrip
+            .padding(.bottom, AppDesign.Spacing.group)
+    }
+
+    private var thumbnailStrip: some View {
+        GeometryReader { geometry in
+            ScrollViewReader { proxy in
+                ScrollView(.horizontal, showsIndicators: false) {
+                    LazyHStack(spacing: 0) {
+                        ForEach(photos) { photo in
+                            thumbnailButton(photo)
+                                .id(photo.id)
+                        }
+                    }
+                    .padding(.horizontal, max(0, (geometry.size.width - stripStride) / 2))
+                }
+                .onScrollGeometryChange(for: Int.self) { scrollGeometry in
+                    Int(((scrollGeometry.contentOffset.x + scrollGeometry.contentInsets.leading) / stripStride)
+                        .rounded())
+                } action: { _, index in
+                    guard isStripScrollingByUser, photos.indices.contains(index) else { return }
+                    selection = photos[index].id
+                }
+                .onScrollPhaseChange { oldPhase, newPhase in
+                    let wasUserScrolling = oldPhase == .tracking || oldPhase == .interacting || oldPhase ==
+                        .decelerating
+                    let isUserScrolling = newPhase == .tracking || newPhase == .interacting || newPhase == .decelerating
+                    isStripScrollingByUser = isUserScrolling
+                    if wasUserScrolling, !isUserScrolling {
+                        scrollStrip(proxy, animated: true)
                     }
                 }
-            )) { Button("Понятно", role: .cancel) { errorMessage = nil; store.photoGallery.errorMessage = nil } }
-            message: { Text(errorMessage ?? store.photoGallery.errorMessage ?? "") }
+                .onAppear { scrollStrip(proxy, animated: false) }
+                .onChange(of: selection) { _, _ in
+                    guard !isStripScrollingByUser else { return }
+                    scrollStrip(proxy, animated: true)
+                }
+            }
+        }
+        .frame(height: AppDesign.Metrics.minimumTouch)
+        .clipped()
+    }
+
+    private func thumbnailButton(_ photo: BabyPhoto) -> some View {
+        let isSelected = photo.id == selection
+        let aspect = photo.pixelWidth > 0 && photo.pixelHeight > 0
+            ? CGFloat(photo.pixelWidth) / CGFloat(photo.pixelHeight) : 1
+        let width = min(max(stripThumbnailHeight * aspect, 19), 24)
+        let shape = RoundedRectangle(cornerRadius: 5, style: .continuous)
+        return Button {
+            selection = photo.id
+        } label: {
+            PhotoImage(gallery: store.photoGallery, photo: photo)
+                .frame(width: width, height: stripThumbnailHeight)
+                .clipped()
+                .clipShape(shape)
+                .scaleEffect(isSelected ? 1.2 : 1)
+                .frame(width: AppDesign.Metrics.minimumTouch, height: AppDesign.Metrics.minimumTouch)
+                .contentShape(Rectangle())
+                .frame(width: stripStride)
+                .animation(
+                    reduceMotion || !AppDesign.Motion.animationsEnabled ? nil : AppDesign.Motion.press,
+                    value: isSelected
+                )
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Фотография, \(photo.capturedAt.formatted(date: .long, time: .shortened))")
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .accessibilityIdentifier("photo.strip.\(photo.id)")
+    }
+
+    private func actionsMenu(_ photo: BabyPhoto) -> some View {
+        Menu {
+            Button("Сделать главным", systemImage: "person.crop.square") {
+                if let id = store.baby?.id {
+                    perform { try store.photoGallery.pin(photo, babyID: id); store.scheduleRefresh() }
+                }
+            }.accessibilityIdentifier("photo.pin")
+            Button("Сохранить в Фото", systemImage: "square.and.arrow.down") {
+                Task { await store.photoGallery.saveToPhotos(photo) }
+            }.disabled(store.photoGallery.hasLocalAsset(photo)).accessibilityIdentifier("photo.save")
+        } label: {
+            Image(systemName: "ellipsis")
+        }
+        .accessibilityLabel("Действия с фотографией")
+        .accessibilityIdentifier("photo.actions")
+    }
+
+    @ViewBuilder
+    private func page(_ photo: BabyPhoto) -> some View {
+        if let data = store.photoGallery.data(for: photo, thumbnail: false),
+           let image = UIImage(data: data)
+        {
+            PhotoZoomView(
+                photoID: photo.id,
+                image: image,
+                accessibilityIdentifier: "photo.full.\(photo.id)",
+                accessibilityLabel: "Фотография, \(photo.capturedAt.formatted(date: .long, time: .shortened))",
+                resetToken: zoomResetToken,
+                onZoomChange: { zoomed in
+                    if selection == photo.id {
+                        isZoomed = zoomed
+                    }
+                },
+                onTap: toggleControls,
+                onSwipeDown: { dismiss() }
+            )
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            ContentUnavailableView("Снимок недоступен", systemImage: "photo")
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Color.black)
+                .contentShape(Rectangle())
+                .onTapGesture { toggleControls() }
+                .accessibilityIdentifier("photo.full.\(photo.id)")
+        }
+    }
+
+    private func toggleControls() {
+        withAnimation(AppDesign.Motion.state) {
+            controlsVisible.toggle()
+        }
+    }
+
+    private func scrollStrip(_ proxy: ScrollViewProxy, animated: Bool) {
+        guard let selection, photos.contains(where: { $0.id == selection }) else { return }
+        if animated, !reduceMotion, AppDesign.Motion.animationsEnabled {
+            withAnimation(AppDesign.Motion.state) {
+                proxy.scrollTo(selection, anchor: .center)
+            }
+        } else {
+            proxy.scrollTo(selection, anchor: .center)
         }
     }
 
@@ -845,34 +1122,54 @@ private struct PhotoViewer: View {
         do { try action() } catch { errorMessage = error.localizedDescription }
     }
 
-    private func cleanupShare() {
-        if let sharedFile {
-            try? FileManager.default.removeItem(at: sharedFile)
+    private func share(_ photo: BabyPhoto) {
+        guard sharedFiles == nil else { return }
+        do {
+            sharedFiles = try PhotoShareFiles(photos: [photo], gallery: store.photoGallery)
+        } catch { errorMessage = error.localizedDescription }
+    }
+}
+
+private final class PhotoShareFiles: Identifiable {
+    private let directory: URL
+    let urls: [URL]
+
+    @MainActor
+    init(photos: [BabyPhoto], gallery: PhotoGalleryStore) throws {
+        let fileManager = FileManager.default
+        let root = fileManager.temporaryDirectory.appendingPathComponent("PhotoShares", isDirectory: true)
+        let directory = root.appendingPathComponent(UUID().uuidString, isDirectory: true)
+
+        do {
+            try? fileManager.removeItem(at: root)
+            try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
+            urls = try photos.map { photo in
+                guard let data = gallery.data(for: photo, thumbnail: false) else {
+                    throw CocoaError(.fileReadUnknown)
+                }
+                let suffix = data.starts(with: [0xFF, 0xD8]) ? "jpg" : "heic"
+                let url = directory.appendingPathComponent("\(photo.id).\(suffix)")
+                try data.write(to: url, options: .atomic)
+                return url
+            }
+            self.directory = directory
+        } catch {
+            try? fileManager.removeItem(at: directory)
+            throw CocoaError(.fileWriteUnknown, userInfo: [
+                NSLocalizedDescriptionKey: "Не удалось подготовить фотографию. Попробуйте снова.",
+            ])
         }
-        sharedFile = nil
     }
 
-    private func share(_ photo: BabyPhoto) {
-        guard let data = store.photoGallery.data(for: photo, thumbnail: false) else { return }
-        do {
-            let directory = FileManager.default.temporaryDirectory.appendingPathComponent(
-                "PhotoShares",
-                isDirectory: true
-            )
-            try? FileManager.default.removeItem(at: directory)
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            let suffix = data.starts(with: [0xFF, 0xD8]) ? "jpg" : "heic"
-            let url = directory.appendingPathComponent("\(photo.id).\(suffix)")
-            try data.write(to: url, options: .atomic)
-            sharedFile = url
-        } catch { errorMessage = "Не удалось подготовить фотографию. Попробуйте снова." }
+    deinit {
+        try? FileManager.default.removeItem(at: directory)
     }
 }
 
 private struct PhotoShareSheet: UIViewControllerRepresentable {
-    let url: URL
+    let urls: [URL]
     func makeUIViewController(context _: Context) -> UIActivityViewController {
-        UIActivityViewController(activityItems: [url], applicationActivities: nil)
+        UIActivityViewController(activityItems: urls, applicationActivities: nil)
     }
 
     func updateUIViewController(_: UIActivityViewController, context _: Context) {}

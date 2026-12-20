@@ -32,7 +32,7 @@ final class StorefrontScenes: XCTestCase {
 
         tap(tabs["Сегодня"])
         tap(app.buttons["photo.gallery.open"])
-        tap(app.navigationBars["Фотографии малыша"], open: false)
+        tap(app.staticTexts["photo.gallery.title"], open: false)
         shot("08-gallery")
         tap(app.buttons["photo.gallery.close"])
 
