@@ -52,9 +52,11 @@ import SwiftUI
                 ForEach(windows) { window in
                     let isOpen = received.contains(window.id)
                     VStack(spacing: AppDesign.Spacing.related) {
-                        Image(systemName: window.id.kind.milestoneSymbol)
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(isOpen ? AppDesign.Palette.accent : AppDesign.Palette.secondaryText)
+                        if !dynamicTypeSize.isAccessibilitySize {
+                            Image(systemName: window.id.kind.milestoneSymbol)
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(isOpen ? AppDesign.Palette.accent : AppDesign.Palette.secondaryText)
+                        }
                         Capsule()
                             .fill(isOpen ? AppDesign.Palette.accent : Color.secondary.opacity(0.2))
                             .frame(height: 4)
@@ -66,6 +68,8 @@ import SwiftUI
             if let latest {
                 NavigationLink(value: ChildProfileView.Destination.milestone(latest.id)) {
                     Label("Последнее достижение", systemImage: "arrow.right.circle")
+                        .lineLimit(nil)
+                        .fixedSize(horizontal: false, vertical: true)
                         .frame(minHeight: AppDesign.Metrics.minimumTouch, alignment: .leading)
                 }
             }

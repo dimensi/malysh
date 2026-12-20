@@ -458,7 +458,10 @@ private struct MilestonePostcardEditor: View {
                     .buttonStyle(.borderedProminent)
                 }
                 .fixedSize(horizontal: true, vertical: false)
-                Menu("Сохранить или поделиться", systemImage: "square.and.arrow.up") {
+                Menu(
+                    dynamicTypeSize.isAccessibilitySize ? "Экспорт" : "Сохранить или поделиться",
+                    systemImage: "square.and.arrow.up"
+                ) {
                     Button("Сохранить в «Фото»", systemImage: "square.and.arrow.down") {
                         export = ExportRequest(action: .save, photos: photoRequest)
                     }
@@ -466,6 +469,7 @@ private struct MilestonePostcardEditor: View {
                         export = ExportRequest(action: .share, photos: photoRequest)
                     }
                 }
+                .accessibilityLabel("Сохранить открытку в «Фото» или поделиться PNG")
             }
             .controlSize(.large)
             .font(AppDesign.Typography.detail)
