@@ -326,8 +326,6 @@ struct AudioLab: View {
             Button("Сбросить настройки звука", systemImage: "arrow.counterclockwise") {
                 stopAuditions()
                 settings.resetToBuiltIn()
-                player.soundEnabled = true
-                allowAuditionsAfterDisconnect()
                 player.audioLoop = nil
                 onApply()
             }

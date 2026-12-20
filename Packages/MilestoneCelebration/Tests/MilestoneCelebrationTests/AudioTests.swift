@@ -310,6 +310,22 @@ final class AudioTests: XCTestCase {
             managesSession: false
         )
         XCTAssertFalse(player.soundEnabled)
+
+        let preferenceKey = "MilestoneCelebration.soundEnabled.\(users[1])"
+        UserDefaults.standard.set(true, forKey: preferenceKey)
+        player.configureAudio(
+            theme: AudioTheme(),
+            provider: provider,
+            userID: users[1],
+            defaultEnabled: true,
+            managesSession: false,
+            manualPlayback: true
+        )
+        XCTAssertFalse(player.soundEnabled)
+        player.soundEnabled = true
+        XCTAssertTrue(player.soundEnabled)
+        player.soundEnabled = false
+        XCTAssertTrue(UserDefaults.standard.bool(forKey: preferenceKey))
     }
 
     @MainActor

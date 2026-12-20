@@ -84,7 +84,7 @@ public enum CelebrationEffect: String, CaseIterable, Sendable {
     public var soundEnabled = false {
         didSet {
             guard soundEnabled != oldValue else { return }
-            if let audioConfiguration {
+            if let audioConfiguration, !audioConfiguration.manualPlayback {
                 UserDefaults.standard.set(soundEnabled, forKey: audioConfiguration.preferenceKey)
             }
             if soundEnabled {
@@ -119,16 +119,23 @@ public enum CelebrationEffect: String, CaseIterable, Sendable {
     }
 
     /// Configure the soundtrack before presenting this player in a celebration view.
+    /// Manual playback starts muted and does not read or write the user's sound preference.
     public func configureAudio(
         theme: AudioTheme, provider: AudioAssetProvider, userID: String,
-        defaultEnabled: Bool = false, managesSession: Bool = true
+        defaultEnabled: Bool = false, managesSession: Bool = true, manualPlayback: Bool = false
     ) {
+        let keepConsent = audioConfiguration?.manualPlayback == true && audioConfiguration?.userID == userID
         releaseAudio()
         let configuration = AudioConfiguration(
-            theme: theme, provider: provider, userID: userID, managesSession: managesSession
+            theme: theme, provider: provider, userID: userID, managesSession: managesSession,
+            manualPlayback: manualPlayback
         )
         audioConfiguration = configuration
-        soundEnabled = UserDefaults.standard.object(forKey: configuration.preferenceKey) as? Bool ?? defaultEnabled
+        if manualPlayback {
+            soundEnabled = keepConsent && soundEnabled
+        } else {
+            soundEnabled = UserDefaults.standard.object(forKey: configuration.preferenceKey) as? Bool ?? defaultEnabled
+        }
     }
 
     var showsSoundControl: Bool {
@@ -158,7 +165,9 @@ public enum CelebrationEffect: String, CaseIterable, Sendable {
               preparedAudio != request else { return }
 
         releaseAudio()
-        let director = AudioDirector(managesSession: audioConfiguration.managesSession)
+        let director = AudioDirector(
+            managesSession: audioConfiguration.managesSession, manualPlayback: audioConfiguration.manualPlayback
+        )
         audioDirector = director
         await director.prepare(
             timeline: AudioTimeline(
@@ -198,6 +207,13 @@ public enum CelebrationEffect: String, CaseIterable, Sendable {
         audioDirector = nil
         preparedAudio = nil
         activeVoices = 0
+    }
+
+    func endAudioPresentation() {
+        releaseAudio()
+        if audioConfiguration?.manualPlayback == true {
+            soundEnabled = false
+        }
     }
 
     public func play() {
@@ -368,6 +384,7 @@ public enum CelebrationEffect: String, CaseIterable, Sendable {
         let provider: AudioAssetProvider
         let userID: String
         let managesSession: Bool
+        let manualPlayback: Bool
 
         var preferenceKey: String {
             "MilestoneCelebration.soundEnabled.\(userID)"

@@ -22,6 +22,16 @@ VoiceOver to restore it.
 Closing the animation or tapping **Открыть открытку** returns to the launcher
 with the selection retained. The demo does not present a postcard.
 
+The demo opts into manual playback, so every interactive presentation starts
+muted, even with the ringer on: iOS has no reliable public API to detect the
+silent switch. Tap **Включить звук** to
+enable sound until you mute it again or close the animation. The managed
+session uses `.playback` with `.mixWithOthers`, so manually enabled sound
+plays in Silent Mode without silencing other audio, then returns to `.ambient`
+when manual output ends. The Audio Lab follows
+the same policy, including previews. Debug recording (`-audioCapture`) and
+probes (`-audioProbe`) retain the normal host's `.ambient` policy.
+
 ## Recordings
 
 Arguments also work as Xcode scheme launch arguments:

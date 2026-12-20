@@ -171,6 +171,9 @@ struct DemoScreen: View {
                 DemoLauncher(section: $section, kind: $kind, selected: selected) { item in
                     showSettings = false
                     showAudioLab = false
+                    if audio.manualPlayback {
+                        player.soundEnabled = false
+                    }
                     play(item)
                 } onSettings: {
                     showAudioLab = false
@@ -215,6 +218,11 @@ struct DemoScreen: View {
         }
         .onChange(of: systemReduceMotion, initial: true) { _, reduced in
             player.reduceMotion = reduced || launch.reduceMotion
+        }
+        .onChange(of: showAudioLab) { _, showing in
+            if !showing, !isShowing, audio.manualPlayback {
+                player.soundEnabled = false
+            }
         }
     }
 

@@ -14,8 +14,10 @@ import UIKit
     private var loadID = 0
     private var revision = 0
 
-    public init(managesSession: Bool = true) {
-        output = AudioOutput(managesSession: managesSession, resignActive: UIApplication.willResignActiveNotification)
+    /// In manual playback mode, request warmup, playing syncs, and auditions only after explicit unmute.
+    public init(managesSession: Bool = true, manualPlayback: Bool = false) {
+        output = AudioOutput(managesSession: managesSession, manualPlayback: manualPlayback,
+                             resignActive: UIApplication.willResignActiveNotification)
         output.enqueue { [weak self] output in
             output.reportVoices = { [weak self] revision, count in
                 DispatchQueue.main.async { [weak self] in
@@ -33,6 +35,7 @@ import UIKit
 
     deinit {
         preparation?.cancel()
+        output.invalidateTransport()
         output.enqueue { $0.release() }
     }
 
@@ -153,7 +156,7 @@ import UIKit
                         auditionFinished?()
                         return
                     }
-                    $0.install(mixer, auditionFinished: auditionFinished, warmUpID: shouldWarm ? warmUpID : nil)
+                    $0.install(mixer, auditionFinished: auditionFinished, preparationID: warmUpID, warmUp: shouldWarm)
                 }
             }
         } onCancel: {
@@ -185,9 +188,14 @@ private final class AudioOutput: @unchecked Sendable {
     private static let staleInterval = 0.25
     private static let driftTolerance = 0.04
 
-    private let queue = DispatchQueue(label: "MilestoneCelebration.audio", qos: .userInitiated)
+    // The process has one audio session, including when the Lab has multiple engines.
+    private static let queue = DispatchQueue(label: "MilestoneCelebration.audio", qos: .userInitiated)
+    private nonisolated(unsafe) static var sessionUsers: [ObjectIdentifier: AudioOutput] = [:]
+    private nonisolated(unsafe) static var ownsPlaybackCategory = false
+
     private let input = OSAllocatedUnfairLock(initialState: TransportInput())
     private let managesSession: Bool
+    private let manualPlayback: Bool
     private let resignActive: Notification.Name
     private var engine: AVAudioEngine?
     private var node: AVAudioPlayerNode?
@@ -218,13 +226,14 @@ private final class AudioOutput: @unchecked Sendable {
     var reportVoices: (@Sendable (Int, Int) -> Void)?
     var headphonesDisconnected: (@Sendable () -> Void)?
 
-    init(managesSession: Bool, resignActive: Notification.Name) {
+    init(managesSession: Bool, manualPlayback: Bool, resignActive: Notification.Name) {
         self.managesSession = managesSession
+        self.manualPlayback = manualPlayback
         self.resignActive = resignActive
     }
 
     func enqueue(_ work: @escaping @Sendable (AudioOutput) -> Void) {
-        queue.async { work(self) }
+        Self.queue.async { work(self) }
     }
 
     func noteTransport(playing: Bool, uptime: Double) {
@@ -290,7 +299,7 @@ private final class AudioOutput: @unchecked Sendable {
         auditionFinished != nil
     }
 
-    func install(_ mixer: AudioMixer, auditionFinished: (@Sendable () -> Void)?, warmUpID: Int?) {
+    func install(_ mixer: AudioMixer, auditionFinished: (@Sendable () -> Void)?, preparationID: Int, warmUp: Bool) {
         guard !mixer.isEmpty else {
             auditionFinished?()
             return
@@ -299,7 +308,7 @@ private final class AudioOutput: @unchecked Sendable {
         visualTime = nil
         self.auditionFinished = auditionFinished
         if auditioning, interruptedAt == nil, !resumeBlocked, !routeBlocked {
-            start(frame: 0, limit: frame(at: mixer.duration))
+            start(frame: 0, limit: frame(at: mixer.duration), auditionID: manualPlayback ? preparationID : nil)
             if run == nil {
                 finishAudition()
             } else {
@@ -307,12 +316,12 @@ private final class AudioOutput: @unchecked Sendable {
             }
         } else {
             finishAudition()
-            if let warmUpID, interruptedAt == nil, !resumeBlocked, !routeBlocked,
-               input.withLock({ $0.warmUpID == warmUpID })
+            if warmUp, interruptedAt == nil, !resumeBlocked, !routeBlocked,
+               input.withLock({ $0.warmUpID == preparationID })
             {
-                warmedFor = warmUpID
+                warmedFor = preparationID
                 let started = ensureEngineRunning()
-                if !started || !input.withLock({ $0.warmUpID == warmUpID }) {
+                if !started || !input.withLock({ $0.warmUpID == preparationID }) {
                     halt()
                 }
             }
@@ -359,7 +368,13 @@ private final class AudioOutput: @unchecked Sendable {
             return
         }
         guard let mixer, interruptedAt == nil, !resumeBlocked, !routeBlocked, !startFailed,
-              now - uptime <= Self.staleInterval, input.withLock({ $0.latestSync == uptime }) else { return }
+              input.withLock({ $0.latestSync == uptime }) else { return }
+        guard now - uptime <= Self.staleInterval else {
+            if run == nil {
+                halt()
+            }
+            return
+        }
 
         guard position < limit else {
             halt()
@@ -456,12 +471,22 @@ private final class AudioOutput: @unchecked Sendable {
     }
 
     private func start(
-        frame requestedFrame: Int, limit: Int, transportUptime: Double? = nil, catchUpFrom: Double? = nil
+        frame requestedFrame: Int, limit: Int, transportUptime: Double? = nil, catchUpFrom: Double? = nil,
+        auditionID: Int? = nil
     ) {
-        guard requestedFrame < limit, ensureEngineRunning(), let node else { return }
+        guard requestedFrame < limit, auditionID.map(isCurrentPreparation) != false else {
+            halt()
+            return
+        }
+        guard ensureEngineRunning(), let node else { return }
         if let transportUptime {
-            // A cold start can block while newer display ticks or a pause are queued.
-            guard input.withLock({ $0.latestSync == transportUptime }) else { return }
+            // A newer playing tick can reuse the engine at its own position; a pause revokes it.
+            let transport = input.withLock { $0 }
+            guard transport.lastPause <= transportUptime else {
+                halt()
+                return
+            }
+            guard transport.latestSync == transportUptime else { return }
             guard now - transportUptime <= Self.staleInterval else {
                 halt()
                 return
@@ -486,11 +511,13 @@ private final class AudioOutput: @unchecked Sendable {
         let hasHeadphones = Self.hasHeadphones(session.currentRoute)
         run = Run(startFrame: frame, startedAt: setupStarted, limit: limit, nextFrame: frame)
         fill(upTo: 1)
-        if let transportUptime, input.withLock({ $0.lastPause > transportUptime }) {
+        if auditionID.map(isCurrentPreparation) == false
+            || transportUptime.map({ uptime in input.withLock { $0.lastPause > uptime } }) == true
+        {
             halt()
             return
         }
-        guard session.category == .ambient else {
+        guard acceptsSession(session) else {
             startFailed = true
             halt()
             return
@@ -514,6 +541,10 @@ private final class AudioOutput: @unchecked Sendable {
         }
     }
 
+    private func isCurrentPreparation(_ id: Int) -> Bool {
+        input.withLock { $0.warmUpID == id }
+    }
+
     private func ensureEngineRunning() -> Bool {
         let session = AVAudioSession.sharedInstance()
         if hadHeadphones, !Self.hasHeadphones(session.currentRoute) {
@@ -525,13 +556,18 @@ private final class AudioOutput: @unchecked Sendable {
             halt()
             return false
         }
+        Self.sessionUsers[ObjectIdentifier(self)] = self
         configureEngine(session: session)
-        guard let engine else { return false }
+        guard let engine else {
+            halt()
+            return false
+        }
         if !engine.isRunning {
             do {
                 try engine.start()
             } catch {
                 startFailed = true
+                halt()
                 return false
             }
         }
@@ -539,19 +575,55 @@ private final class AudioOutput: @unchecked Sendable {
     }
 
     private func configureSession(_ session: AVAudioSession) -> Bool {
-        // Managed mode may promote the default .soloAmbient configuration. The session API
-        // cannot distinguish it from a host explicitly choosing those same defaults.
-        // Host-managed mode never sets a category, and playback in either mode requires .ambient.
-        if managesSession, session.category == .soloAmbient, session.mode == .default,
-           session.categoryOptions.isEmpty
-        {
-            do {
+        Self.checkSessionOwnership(session)
+        guard !acceptsSession(session) else { return true }
+        guard managesSession, session.mode == .default, session.routeSharingPolicy == .default else { return false }
+        // The API cannot distinguish the system default from a host explicitly choosing it.
+        let defaultSolo = session.category == .soloAmbient && session.categoryOptions.isEmpty
+        let defaultAmbient = session.category == .ambient
+            && (session.categoryOptions.isEmpty || session.categoryOptions == .mixWithOthers)
+        do {
+            if manualPlayback, defaultSolo || defaultAmbient {
+                // An existing ambient engine must not continue under the silent-switch override.
+                for output in Array(Self.sessionUsers.values) where !output.manualPlayback {
+                    output.invalidatePlayback(at: now)
+                }
+                try session.setCategory(.playback, options: .mixWithOthers)
+                Self.ownsPlaybackCategory = true
+            } else if !manualPlayback, defaultSolo {
                 try session.setCategory(.ambient)
-            } catch {
-                return false
             }
+        } catch {
+            return false
         }
-        return session.category == .ambient
+        return acceptsSession(session)
+    }
+
+    private func acceptsSession(_ session: AVAudioSession) -> Bool {
+        manualPlayback ? Self.isMixingPlayback(session) : session.category == .ambient
+    }
+
+    private static func isMixingPlayback(_ session: AVAudioSession) -> Bool {
+        session.category == .playback && session.mode == .default && session.routeSharingPolicy == .default
+            && session.categoryOptions == .mixWithOthers
+    }
+
+    private static func checkSessionOwnership(_ session: AVAudioSession) {
+        if ownsPlaybackCategory, !isMixingPlayback(session) {
+            ownsPlaybackCategory = false
+        }
+    }
+
+    private func leaveSession() {
+        Self.sessionUsers.removeValue(forKey: ObjectIdentifier(self))
+        guard Self.ownsPlaybackCategory else { return }
+        let session = AVAudioSession.sharedInstance()
+        Self.checkSessionOwnership(session)
+        guard Self.ownsPlaybackCategory, !Self.sessionUsers.values.contains(where: \.manualPlayback) else { return }
+        Self.ownsPlaybackCategory = false
+        // Keep the original managed promotion from default soloAmbient to ambient:
+        // restoring a nonmixable category on an active session could interrupt other audio.
+        try? session.setCategory(.ambient)
     }
 
     private func configureEngine(session: AVAudioSession) {
@@ -625,6 +697,7 @@ private final class AudioOutput: @unchecked Sendable {
             if let engine, engine.isRunning {
                 engine.stop()
             }
+            leaveSession()
             updateVoices(0)
         }
     }
@@ -677,7 +750,9 @@ private final class AudioOutput: @unchecked Sendable {
             if reason == .categoryChange {
                 self?.enqueue {
                     guard $0.observationID == observationID else { return }
-                    if AVAudioSession.sharedInstance().category != .ambient {
+                    let session = AVAudioSession.sharedInstance()
+                    Self.checkSessionOwnership(session)
+                    if !$0.acceptsSession(session) {
                         $0.invalidatePlayback(at: uptime)
                         $0.startFailed = true
                     } else {

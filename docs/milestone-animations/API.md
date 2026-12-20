@@ -62,7 +62,7 @@ public enum CelebrationEffect: String, CaseIterable {
 
     public func configureAudio(
         theme: AudioTheme, provider: AudioAssetProvider, userID: String,
-        defaultEnabled: Bool = false, managesSession: Bool = true
+        defaultEnabled: Bool = false, managesSession: Bool = true, manualPlayback: Bool = false
     )
     public func play()
     public func pause()
@@ -94,13 +94,13 @@ struct SeededRandom {
 
 ## Audio
 
-Штатный путь — `configureAudio` на плеере, затем передача плеера в представление. `soundEnabled` по умолчанию `false`; конфигурация читает выбор для `userID` или использует `defaultEnabled`. `activeVoices` — диагностический счётчик. `audioLoop` зацикливает воспроизведение в локальном времени сцены, если `0 ≤ lowerBound < upperBound ≤ duration`; это не `loop` самих WAV. Тема, файлы, аудиосессия и пример подключения — в [Audio.md](Audio.md).
+Штатный путь — `configureAudio` на плеере, затем передача плеера в представление. `soundEnabled` по умолчанию `false`; обычная конфигурация читает выбор для `userID` или использует `defaultEnabled` и сохраняет политику `.ambient`. При `manualPlayback: true` звук изначально выключен независимо от `defaultEnabled` и сохранённого выбора; явное включение не записывается в настройки и при управляемой сессии использует `.playback` с `.mixWithOthers`. `activeVoices` — диагностический счётчик. `audioLoop` зацикливает воспроизведение в локальном времени сцены, если `0 ≤ lowerBound < upperBound ≤ duration`; это не `loop` самих WAV. Тема, файлы, аудиосессия и пример подключения — в [Audio.md](Audio.md).
 
 - `AudioTheme` (`Codable`, `Sendable`): `init()`, `validate() throws`, `assetNames`. Вложенные настройки описывают отдельные типы `AudioMapping`, `AudioTrack`, `AudioSteps`; `AudioChannel` и `AudioEvent` — строковые перечисления.
 - `AudioAssetProvider` (`Sendable`): `init(directory: URL)` или `init(resolve: @escaping @Sendable (String) -> URL?)`; `url(for:)` принимает ключ без расширения.
 - `AudioTimeline(payload:birthday:seed:intensity:reduced:silence:)`: `seed = 1`, `intensity = 1`, `reduced = false`, `silence = 0.17`. Возвращает неизменяемый таймлайн с `cues: [AudioCue]`, `duration` и `birthday`. `AudioCue` — публичное `Codable` событие, отсортированное в таймлайне по абсолютному времени, затем по убыванию приоритета и по ID.
 - `AudioMixer(timeline:theme:provider:) throws`: декодирует файлы синхронно, вызывайте вне `MainActor`. Предоставляет `duration`, `isEmpty`, `missingAssets`, `activeVoices(at:ignoreEffectsBefore:)`, `render(startFrame:count:ignoreEffectsBefore:)` (стерео Float32, 48 кГц) и `exportWAV(to:) throws` (синхронно, также вне `MainActor`). `ignoreEffectsBefore: Double = 0` задаёт нижнюю границу запуска `sfx` и `accents` в секундах таймлайна и одинаково учитывается при подсчёте голосов и рендеринге.
-- `@MainActor AudioDirector(managesSession: Bool = true)` нужен при самостоятельном управлении выводом. `prepare(timeline:theme:provider:warmUp:) async` готовит микс; `warmUp: Bool = false` — опциональная предварительная подготовка вывода. `sync(time:playing:speed:until:discontinuity:effectsFrom:)` синхронизирует вывод; при разрыве (`discontinuity: Bool = false`) граница запуска эффектов задаётся `effectsFrom: Double? = nil`, а при `nil` используется `time`. `allowSoundAfterDisconnect()` снимает блокировку вывода после отключения наушников, но сам не запускает воспроизведение. `stop()` останавливает вывод, `release()` также отменяет подготовку и освобождает ресурсы.
+- `@MainActor AudioDirector(managesSession: Bool = true, manualPlayback: Bool = false)` нужен при самостоятельном управлении выводом; `manualPlayback` выбирает политику аудиосессии, а разрешение на вывод задаёт вызывающий код. `prepare(timeline:theme:provider:warmUp:) async` готовит микс; `warmUp: Bool = false` — опциональная предварительная подготовка вывода. `sync(time:playing:speed:until:discontinuity:effectsFrom:)` синхронизирует вывод; при разрыве (`discontinuity: Bool = false`) граница запуска эффектов задаётся `effectsFrom: Double? = nil`, а при `nil` используется `time`. `allowSoundAfterDisconnect()` снимает блокировку вывода после отключения наушников, но сам не запускает воспроизведение. `stop()` останавливает вывод, `release()` также отменяет подготовку и освобождает ресурсы.
 - `AudioDirector.audition(asset:provider:gain:pitch:) async` заменяет подготовленный микс предпрослушиванием. Как и в `AudioMixer.audition(asset:provider:gain:pitch:) throws -> AudioMixer` и в теме, `pitch` задаётся в полутонах (`−24…24`, `0` без изменения).
 
 ## Effects

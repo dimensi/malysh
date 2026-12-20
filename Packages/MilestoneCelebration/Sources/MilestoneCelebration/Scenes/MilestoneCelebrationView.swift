@@ -985,7 +985,7 @@ private final class CelebrationDisplayLink: NSObject {
     func stop() {
         invalidate()
         player?.setActive(false)
-        player?.releaseAudio()
+        player?.endAudioPresentation()
         player?.activeParticles = 0
         player = nil
     }

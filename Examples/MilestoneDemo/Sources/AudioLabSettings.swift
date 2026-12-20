@@ -39,8 +39,17 @@ final class AudioLabSettings {
     var event = AudioEvent.celebrationAppeared
     var assetSlot = 0
     var trackIndex = 0
-    @ObservationIgnored lazy var eventAudio = AudioDirector()
-    @ObservationIgnored lazy var musicAudio = AudioDirector()
+    @ObservationIgnored lazy var eventAudio = AudioDirector(manualPlayback: manualPlayback)
+    @ObservationIgnored lazy var musicAudio = AudioDirector(manualPlayback: manualPlayback)
+
+    var manualPlayback: Bool {
+        #if DEBUG
+            if probe != nil {
+                return false
+            }
+        #endif
+        return !capture
+    }
 
     var kitChoices: [(id: UUID, name: String)] {
         kits.map { ($0.id, $0.name) }
@@ -142,7 +151,10 @@ final class AudioLabSettings {
                 override = probe == .on
             }
         #endif
-        player.configureAudio(theme: theme, provider: provider, userID: userID, defaultEnabled: override ?? true)
+        player.configureAudio(
+            theme: theme, provider: provider, userID: userID, defaultEnabled: override ?? true,
+            manualPlayback: manualPlayback
+        )
         if let override, player.soundEnabled != override {
             player.soundEnabled = override
         }
