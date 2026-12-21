@@ -54,7 +54,7 @@ struct HealthVisitDetailView: View {
                 }
                 if awaitsOutcome(visit) {
                     Section {
-                        Button("Записать итог") { show(.outcome) }
+                        Button("Записать результат") { show(.outcome) }
                             .font(.headline)
                     }
                 }
@@ -104,7 +104,7 @@ struct HealthVisitDetailView: View {
                 }
             }
             .sheet(item: $sheet, onDismiss: { draftPresented.wrappedValue = false }) { sheet in
-                NavigationStack {
+                HealthFormStack {
                     switch sheet {
                     case .edit, .reschedule:
                         HealthVisitEditor(
@@ -114,8 +114,14 @@ struct HealthVisitDetailView: View {
                     case .outcome:
                         HealthVisitOutcomeEditor(store: store, baby: baby, record: record, visit: visit)
                     case .vaccine:
+                        let remaining = HealthVisitLinking.uncompletedItems(
+                            of: .vaccine, in: visit,
+                            completedKeys: projection.completedItemKeys(for: id).union(projection.completedKeys)
+                        ).filter { !projection.completedKeys.contains($0.key) }
                         HealthFactEditor(
-                            store: store, baby: baby, kind: .vaccine, items: [], visitID: id
+                            store: store, baby: baby, kind: .vaccine,
+                            items: remaining.count == 1 ? remaining : [],
+                            visitID: id
                         )
                     }
                 }
@@ -141,7 +147,10 @@ struct HealthVisitDetailView: View {
                 Text(visit.healthHomeStatus(at: Date())).foregroundStyle(.primary)
             }
             LabeledContent("Часовой пояс", value: zoneLabel(zone, at: visit.start))
-            LabeledContent("Длительность", value: "\(visit.durationMinutes) мин")
+            LabeledContent(
+                "Длительность",
+                value: Duration.seconds(Double(visit.durationMinutes) * 60).formatted(.units(width: .wide))
+            )
             if let reminder = visit.reminderMinutes {
                 LabeledContent("Напоминание", value: "За \(reminder) мин")
             }
@@ -196,7 +205,7 @@ struct HealthVisitDetailView: View {
     private func actions(_ record: HealthRecord, visit: MedicalVisit) -> some View {
         Section("Действия") {
             if !awaitsOutcome(visit), visit.status == .partial || visit.status == .completed {
-                Button("Уточнить итог") { show(.outcome) }
+                Button("Уточнить результат") { show(.outcome) }
             }
             if awaitsOutcome(visit) || visit.status == .partial || visit.status == .completed {
                 Button("Записать прививку") { show(.vaccine) }

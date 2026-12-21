@@ -446,7 +446,13 @@ struct PhotoGalleryView: View {
         GeometryReader { geometry in
             let columnCount = dynamicTypeSize.isAccessibilitySize ? 1 : (geometry.size.width >= 560 ? 5 : 3)
             thumbnails(columnCount: columnCount)
-                .safeAreaInset(edge: .top, spacing: 0) { galleryHeader }
+                .safeAreaBar(edge: .top, spacing: 0) {
+                    // The system soft scroll edge effect (this safe-area bar
+                    // plus scrollEdgeEffectStyle on the grid) provides the
+                    // Photos-like backdrop: the moving grid stays visible
+                    // under it in both themes, without a custom material.
+                    albumHeader
+                }
                 .onChange(of: columnCount) {
                     if showingViewer, let selectedID {
                         gridPosition.scrollTo(id: selectedID)
@@ -586,6 +592,10 @@ struct PhotoGalleryView: View {
             }
         }
         .scrollPosition($gridPosition)
+        // Photos-style native top: the header above is a safe-area bar, so
+        // the system soft scroll edge effect backs the moving grid beneath
+        // it; no custom material or gradient tail.
+        .scrollEdgeEffectStyle(.soft, for: .top)
         .onChange(of: selectedID) { previous, id in
             if showingViewer, previous != nil, let id {
                 gridPosition.scrollTo(id: id)
@@ -601,29 +611,6 @@ struct PhotoGalleryView: View {
             if selecting {
                 selectionBar
             }
-        }
-    }
-
-    @ViewBuilder
-    private var galleryHeader: some View {
-        if loadError == nil, let first = photos.first {
-            albumHeader
-                .foregroundStyle(.white)
-                .environment(\.colorScheme, .dark)
-                .background {
-                    Color.black
-                        .overlay {
-                            PhotoImage(gallery: store.photoGallery, photo: first)
-                                .blur(radius: 18, opaque: true)
-                                .opacity(0.5)
-                        }
-                        .clipped()
-                        .overlay { Rectangle().fill(.ultraThinMaterial).opacity(0.45) }
-                        .accessibilityHidden(true)
-                        .allowsHitTesting(false)
-                }
-        } else {
-            albumHeader
         }
     }
 

@@ -63,6 +63,28 @@ struct WidgetAvatarInput: Sendable {
     let awaitsLoad: Bool
 }
 
+/// Publication result with the WidgetKit contract: only `published` and
+/// `verifiedUnchanged` permit a timeline re-request — `unchanged` skips one,
+/// and `failed` must never request one because the shared file may be stale.
+enum WidgetSnapshotPublication: Sendable, Equatable {
+    /// Content changed and the file was written (including a housekeeping
+    /// restore of a stale file).
+    case published
+    /// Content unchanged; the throttled verification found the file correct.
+    /// No rewrite, but the timeline re-request is still the recovery for a
+    /// dropped WidgetKit reload.
+    case verifiedUnchanged
+    /// Content unchanged; the file was not verified (outside the window).
+    case unchanged
+    /// The write (or restore) failed; the caller must neither reload the
+    /// timeline nor consume the throttle window.
+    case failed
+
+    var needsTimelineReload: Bool {
+        self == .published || self == .verifiedUnchanged
+    }
+}
+
 actor WidgetSnapshotWriter {
     private let store: WidgetSnapshotStore
     private var lastPublished: WidgetSnapshot?
@@ -74,7 +96,8 @@ actor WidgetSnapshotWriter {
     }
 
     func publish(baby: Baby?, events: [CareEvent], feeding: (dueAt: Date?, includesBreastfeeding: Bool),
-                 avatar: WidgetAvatarInput?, pendingPartnerEventIDs: Set<UUID>) -> Bool
+                 avatar: WidgetAvatarInput?, pendingPartnerEventIDs: Set<UUID>,
+                 verifyCachedFile: Bool = false) -> WidgetSnapshotPublication
     {
         let coldStart = !didReadBaseline
         if coldStart {
@@ -95,13 +118,27 @@ actor WidgetSnapshotWriter {
                                        includesBreastfeeding: feeding.includesBreastfeeding)
         if lastPublished?.hasSameContent(as: candidate) == true {
             lastAvatarKey = avatar?.key
-            return false
+            // The in-memory projection is unchanged, but the shared file can still
+            // be missing or stale: a dropped write, a system purge, a previous
+            // process. A throttled verification restores it without churning the
+            // action token; unchanged content never rewrites the file.
+            if verifyCachedFile {
+                let cached = try? store.read()
+                if cached?.hasSameContent(as: candidate, includingAvatar: false) != true {
+                    let snapshot = candidate.forPublication(keepingCommandsFrom: lastPublished)
+                    guard (try? store.write(snapshot)) == true else { return .failed }
+                    lastPublished = snapshot
+                    return .published
+                }
+                return .verifiedUnchanged
+            }
+            return .unchanged
         }
         let snapshot = candidate.forPublication(keepingCommandsFrom: lastPublished)
         // A failed cache write must never fail a successful diary save.
-        guard (try? store.write(snapshot)) == true else { return false }
+        guard (try? store.write(snapshot)) == true else { return .failed }
         lastPublished = snapshot
         lastAvatarKey = avatar?.key
-        return true
+        return .published
     }
 }

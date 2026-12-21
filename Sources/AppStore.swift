@@ -95,6 +95,10 @@ final class AppStore {
     private var widgetRefreshObservers: Set<AnyCancellable> = []
     @ObservationIgnored private var widgetSnapshotBatchDepth = 0
     @ObservationIgnored private var widgetSnapshotRefreshPending = false
+    /// Last throttled stale-widget housekeeping pass (see `widgetHousekeepingDue`).
+    /// Internal for the recovery regression test.
+    @ObservationIgnored var lastWidgetHousekeepingAt: Date?
+    private static let widgetHousekeepingInterval: TimeInterval = 600
     @ObservationIgnored var watchSnapshotDidChange: (() -> Void)?
     @ObservationIgnored var activeTimersDidChange: ((Set<UUID>) -> Void)?
     /// Blocks starting a timer kind that a partner runs before its CloudKit import.
@@ -761,18 +765,38 @@ final class AppStore {
                 }
                 let feeding = (dueAt: widgetFeedingDeadline(babyID: baby?.id),
                                includesBreastfeeding: feedingReminders.includesBreastfeeding)
-                guard await widgetSnapshotWriter.publish(baby: baby, events: events, feeding: feeding,
-                                                         avatar: avatar, pendingPartnerEventIDs: pendingPartnerEventIDs)
-                else { continue }
-                #if DEBUG
-                    WidgetCommandTiming.current?.mark("snapshotPublished")
-                #endif
-                if reloadsWidgetTimelines {
-                    WidgetCenter.shared.reloadAllTimelines()
-                    ControlCenter.shared.reloadAllControls()
+                let housekeepingDue = widgetHousekeepingDue
+                let outcome = await widgetSnapshotWriter.publish(baby: baby, events: events, feeding: feeding,
+                                                                 avatar: avatar,
+                                                                 pendingPartnerEventIDs: pendingPartnerEventIDs,
+                                                                 verifyCachedFile: housekeepingDue)
+                if outcome == .published {
+                    #if DEBUG
+                        WidgetCommandTiming.current?.mark("snapshotPublished")
+                    #endif
+                }
+                // Timeline contract: a verified file or a real write re-requests the
+                // timeline and consumes the throttle window; a failed write must do
+                // neither, so the next foreground retries it.
+                if outcome.needsTimelineReload {
+                    lastWidgetHousekeepingAt = Date()
+                    if reloadsWidgetTimelines {
+                        WidgetCenter.shared.reloadAllTimelines()
+                        ControlCenter.shared.reloadAllControls()
+                    }
                 }
             }
         }
+    }
+
+    /// While a timer runs on the selected diary, a foreground publication that
+    /// changed nothing still verifies the shared snapshot and re-requests the
+    /// widget timeline — at most once per interval, so repeated openings do not
+    /// spam WidgetKit.
+    private var widgetHousekeepingDue: Bool {
+        guard ready, persistence.isLoaded, !active.isEmpty else { return false }
+        guard let last = lastWidgetHousekeepingAt else { return true }
+        return Date().timeIntervalSince(last) >= Self.widgetHousekeepingInterval
     }
 
     private func widgetFeedingDeadline(babyID: UUID?) -> Date? {
@@ -927,6 +951,10 @@ final class AppStore {
                 try await prepareHealthNavigationFixture()
                 return
             }
+            if arguments.contains("--reset-data"), arguments.contains("--health-no-birthday-fixture") {
+                try await prepareHealthNoBirthdayFixture()
+                return
+            }
             guard !arguments.contains("--test-onboarding") else { return }
             if arguments.contains("--reset-data"), try persistence.babies().isEmpty {
                 try persistence.saveBaby(Baby(name: "Малыш"))
@@ -959,6 +987,8 @@ final class AppStore {
             let birthday = calendar.date(byAdding: .month, value: -1, to: today)!
             let tomorrow = calendar.date(byAdding: .day, value: 1, to: today)!
             let appointment = calendar.date(bySettingHour: 10, minute: 0, second: 0, of: tomorrow)!
+            let yesterday = calendar.date(byAdding: .day, value: -1, to: today)!
+            let pastAppointment = calendar.date(bySettingHour: 10, minute: 0, second: 0, of: yesterday)!
             if try persistence.baby(id: id) == nil {
                 try persistence.saveBaby(Baby(id: id, name: "Малыш", birthDate: birthday, birthDateConfirmed: true))
             }
@@ -967,14 +997,43 @@ final class AppStore {
             let clinic = MedicalFacility(name: "Северный сад")
             let place = HealthFacilitySnapshot(id: facilityID, facility: clinic)
             let visit = MedicalVisit(title: "Контрольный визит", start: appointment, facility: place)
-            let fact = HealthFact(title: "Демонстрационная прививка", kind: .vaccine, day: CivilDay(date: today),
-                                  facility: place)
+            let pastVisit = MedicalVisit(
+                title: "Прививочный приём", start: pastAppointment, durationMinutes: 60,
+                doctor: "Петрова", facility: place, items: [
+                    HealthPlanItem(key: "doctor-pediatrician-1m", title: "Педиатр", kind: .doctor,
+                                   source: "ru-checkups", age: "1 месяц"),
+                    HealthPlanItem(key: "doctor-neurologist-3m", title: "Невролог", kind: .doctor,
+                                   source: "ru-checkups", age: "3 месяца"),
+                    HealthPlanItem(key: "fixture-vaccine-hb-d2", title: "Вакцинация против вирусного гепатита B",
+                                   kind: .vaccine, infections: ["Вирусный гепатит B"], dose: "2-я доза",
+                                   source: "ru-vaccines", age: "1 месяц"),
+                ]
+            )
+            let twelveDaysAgo = calendar.date(byAdding: .day, value: -12, to: today)!
+            let fact = HealthFact(title: "Демонстрационная прививка", kind: .vaccine,
+                                  day: CivilDay(date: twelveDaysAgo), facility: place)
             try await health.seedNavigationFixture([
                 HealthRecord(id: UUID(uuidString: "11111111-1111-4111-8111-111111111111")!,
                              babyID: id, createdAt: today, body: .visit(visit)),
+                HealthRecord(id: UUID(uuidString: "66666666-6666-4666-8666-666666666666")!,
+                             babyID: id, createdAt: today, body: .visit(pastVisit)),
                 HealthRecord(id: facilityID, babyID: id, createdAt: today, body: .facility(clinic)),
                 HealthRecord(id: UUID(uuidString: "55555555-5555-4555-8555-555555555555")!,
                              babyID: id, createdAt: today, body: .fact(fact)),
+            ], babyID: id)
+        }
+
+        private func prepareHealthNoBirthdayFixture() async throws {
+            UserDefaults.standard.set(true, forKey: healthOnboardingCompletedKey)
+            let id = UUID(uuidString: "22222222-2222-4222-8222-222222222222")!
+            if try persistence.baby(id: id) == nil {
+                try persistence.saveBaby(Baby(id: id, name: "Малыш"))
+            }
+            UserDefaults.standard.set(id.uuidString, forKey: selectionPreferenceKey)
+            let facilityID = UUID(uuidString: "44444444-4444-4444-8444-444444444444")!
+            try await health.seedNavigationFixture([
+                HealthRecord(id: facilityID, babyID: id, createdAt: Date(),
+                             body: .facility(MedicalFacility(name: "Северный сад"))),
             ], babyID: id)
         }
     #endif

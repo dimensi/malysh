@@ -255,8 +255,31 @@ extension HealthDisposition {
         case .normal: "По плану"
         case .deferred: "Перенесено"
         case .exempt: "Медотвод"
-        case .notApplicable: "Не применимо"
+        case .notApplicable: "Неприменимо"
         }
+    }
+}
+
+/// Read-only interpretation of an exemption end date. Expiry is only a prompt to review the
+/// status with a doctor; it never closes the item or implies permission to vaccinate.
+enum HealthExemptionPolicy {
+    static func isExpired(_ until: CivilDay?, today: CivilDay = CivilDay(date: Date(), timeZone: .current)) -> Bool {
+        guard let until, let end = until.healthDate, let current = today.healthDate else { return false }
+        return end < current
+    }
+
+    static func defaultEnd(from today: CivilDay = CivilDay(date: Date(), timeZone: .current)) -> CivilDay {
+        let calendar = CivilDay.healthCalendar
+        let base = today.healthDate ?? Date()
+        let date = calendar.date(byAdding: .month, value: 1, to: base) ?? base
+        return CivilDay(date: date, timeZone: calendar.timeZone)
+    }
+
+    static func summary(until: CivilDay?, today: CivilDay = CivilDay(date: Date(), timeZone: .current)) -> String? {
+        guard let until else { return nil }
+        return isExpired(until, today: today)
+            ? "Срок истёк \(HealthDateFormatting.day(until))"
+            : "до \(HealthDateFormatting.day(until))"
     }
 }
 

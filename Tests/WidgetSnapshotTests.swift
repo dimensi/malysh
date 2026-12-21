@@ -246,6 +246,83 @@ final class WidgetSnapshotTests: XCTestCase {
         XCTAssertEqual(imported.activeEvents.map(\.pending), [nil, true])
     }
 
+    // W/H: «Сегодня» already shows a running timer the home widget missed. A foreground
+    // publish whose snapshot is semantically unchanged must still re-request the
+    // timeline — WidgetKit can drop the one reload a content change requests, and
+    // later no-op publications never ask again — and restore a stale on-disk file.
+    // The pass is throttled, keeps the published action token, and reports the
+    // reload signal for a verified-correct file as well; system delivery itself
+    // remains the manual «Виджет или ссылка» check.
+    @MainActor
+    func testForegroundHousekeepingRestoresStaleSnapshotWhileTimerRuns() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let cache = WidgetSnapshotStore(directory: directory)
+        let store = AppStore(persistence: Persistence(inMemory: true), widgetSnapshotStore: cache)
+        await store.load()
+        try store.createFirstDiary(name: "Малыш", birthDate: nil)
+        let baby = try XCTUnwrap(store.baby)
+        let sleep = CareEvent(babyID: baby.id, kind: .sleep, start: Date().addingTimeInterval(-3600))
+        try store.save(sleep)
+        await store.flushWidgetSnapshot()
+        let fresh = try XCTUnwrap(cache.read())
+        XCTAssertEqual(fresh.activeEvents.first?.id, sleep.id)
+        let commandID = fresh.commandID(for: .startSleep)
+
+        // The shared file lost the running timer (a dropped write, a purge, a previous
+        // process) while the warm process still holds the correct projection. Inside
+        // the throttle window nothing is rewritten: repeated openings do not spam.
+        let awake = WidgetSnapshot(baby: baby, events: [CareEvent(babyID: baby.id, kind: .sleep,
+                                                                  start: sleep.start.addingTimeInterval(-1800),
+                                                                  end: sleep.start)])
+        XCTAssertTrue(try cache.write(awake))
+        store.publishOutputsNow()
+        await store.flushWidgetSnapshot()
+        XCTAssertNil(try XCTUnwrap(cache.read()).activeEvents.first)
+
+        // The next foreground after the window verifies the file, restores the
+        // running timer in place and re-requests the timeline without churning
+        // the action token the widget's buttons were built from.
+        store.lastWidgetHousekeepingAt = Date().addingTimeInterval(-3600)
+        store.publishOutputsNow()
+        await store.flushWidgetSnapshot()
+        let restored = try XCTUnwrap(cache.read())
+        XCTAssertEqual(restored.activeEvents.first?.id, sleep.id)
+        XCTAssertEqual(restored.activeEvents.first?.start, sleep.start)
+        XCTAssertEqual(restored.commandID(for: .startSleep), commandID)
+        XCTAssertNotNil(store.lastWidgetHousekeepingAt)
+        XCTAssertGreaterThan(try XCTUnwrap(store.lastWidgetHousekeepingAt), Date().addingTimeInterval(-60))
+
+        // A correct file reports the same reload signal — the re-request itself is
+        // the recovery for a dropped reload — and is left unwritten.
+        store.lastWidgetHousekeepingAt = Date().addingTimeInterval(-3600)
+        store.publishOutputsNow()
+        await store.flushWidgetSnapshot()
+        let verified = try XCTUnwrap(cache.read())
+        XCTAssertEqual(verified.commandID(for: .startSleep), commandID)
+        XCTAssertEqual(verified.activeEvents.first?.start, sleep.start)
+        XCTAssertNotNil(store.lastWidgetHousekeepingAt)
+        XCTAssertGreaterThan(try XCTUnwrap(store.lastWidgetHousekeepingAt), Date().addingTimeInterval(-60))
+    }
+
+    // W/H: a failed snapshot write must neither re-request the timeline nor
+    // consume the throttle window, so the next foreground retries it.
+    @MainActor
+    func testFailedSnapshotWriteKeepsTimelineRequestAndWindowBack() async throws {
+        let store = AppStore(persistence: Persistence(inMemory: true),
+                             widgetSnapshotStore: WidgetSnapshotStore(directory: nil))
+        await store.load()
+        try store.createFirstDiary(name: "Малыш", birthDate: nil)
+        let baby = try XCTUnwrap(store.baby)
+        try store.save(CareEvent(babyID: baby.id, kind: .sleep, start: Date().addingTimeInterval(-600)))
+        await store.flushWidgetSnapshot()
+        let window = Date().addingTimeInterval(-3600)
+        store.lastWidgetHousekeepingAt = window
+        store.publishOutputsNow()
+        await store.flushWidgetSnapshot()
+        XCTAssertEqual(store.lastWidgetHousekeepingAt, window)
+    }
+
     // W: A DST jump must not move points or fill the skipped hour; completed and active sleep share their overlap.
     func testDayPlotsMergeSleepAcrossMidnightAndDSTWithoutSerializingPrivateFields() throws {
         let baby = Baby(name: "Малыш")
