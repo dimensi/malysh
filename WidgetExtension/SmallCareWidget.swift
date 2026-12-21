@@ -87,9 +87,13 @@ struct SmallCareWidget: View {
 
     @ViewBuilder private var sleepSceneStatus: some View {
         if let sleep = scene.sleep {
-            let caption = Text("Спит с \(sleep.start, format: .dateTime.hour().minute())")
-            sessionClock(sleep.start, size: sceneTimerSize, narrow: typeSize == .xLarge)
-            sceneCaption(typeSize.isAccessibilitySize ? Text("Спит") : caption)
+            let caption = if let pause = sleep.sleepPauseStartedAt {
+                Text("Пауза с \(pause, format: .dateTime.hour().minute())")
+            } else {
+                Text("Спит с \(sleep.start, format: .dateTime.hour().minute())")
+            }
+            sessionClock(sleep.displayClockStart, size: sceneTimerSize, narrow: typeSize == .xLarge)
+            sceneCaption(typeSize.isAccessibilitySize ? Text(sleep.isSleepPaused ? "Пауза" : "Спит") : caption)
                 .accessibilityLabel(caption)
         } else if let last = scene.summary.lastSleep {
             let endTime = calendar.isDate(last.end, inSameDayAs: scene.entry.date)
@@ -231,8 +235,8 @@ struct SmallCareWidget: View {
 
     @ViewBuilder private func sleepStatus(artSize: CGFloat) -> some View {
         if let sleep = scene.sleep {
-            sleepHeading("Спит", awake: false, artSize: artSize)
-            sessionClock(sleep.start)
+            sleepHeading(sleep.isSleepPaused ? "Пауза" : "Спит", awake: sleep.isSleepPaused, artSize: artSize)
+            sessionClock(sleep.displayClockStart)
         } else if let last = scene.summary.lastSleep {
             sleepHeading("Бодрствует", awake: true, artSize: artSize)
             sleepElapsedClock(last.end)

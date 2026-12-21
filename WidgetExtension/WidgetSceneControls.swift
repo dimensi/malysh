@@ -50,7 +50,9 @@ struct SceneButton<Label: View>: View {
             case .sleep:
                 if let sleep = scene.sleep {
                     finish(sleep, label: "Завершить сон", id: "widget.sleep.finish")
-                        .accessibilityValue(Text("Спит \(sleep.start, style: .timer)"))
+                        .accessibilityValue(sleep.isSleepPaused
+                            ? Text("Пауза \(sleep.displayClockStart, style: .timer)")
+                            : Text("Спит \(sleep.displayClockStart, style: .timer)"))
                 } else {
                     start(.startSleep, label: "Начать сон", id: "widget.sleep.start")
                 }

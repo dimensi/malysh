@@ -31,7 +31,9 @@ enum MilestoneAggregation {
             guard event.babyID == babyID, event.start <= asOf, event.start < inputRange.upperBound else { return false }
             switch event.kind {
             case .sleep:
-                return min(event.end ?? asOf, asOf) > max(event.start, inputRange.lowerBound)
+                return event.sleepIntervals(asOf: asOf).contains {
+                    $0.upperBound > inputRange.lowerBound && $0.lowerBound < inputRange.upperBound
+                }
             case .breast:
                 return event.start >= inputRange.lowerBound && event.end.map { $0 <= asOf } == true
             case .bottle, .diaper:
@@ -44,20 +46,20 @@ enum MilestoneAggregation {
 
             return $0.start < $1.start
         }
-        for event in orderedEvents {
-            if event.kind == .sleep {
-                let end = min(event.end ?? asOf, asOf)
-                let sleep = event.start ..< end
-                totals.addSleep(sleep)
-                daily.addSleep(sleep)
-                months.addSleep(sleep)
-                year.addSleep(sleep)
-            } else {
-                totals.addEvent(event)
-                daily.addEvent(event)
-                months.addEvent(event)
-                year.addEvent(event)
-            }
+        for event in orderedEvents where event.kind != .sleep {
+            totals.addEvent(event)
+            daily.addEvent(event)
+            months.addEvent(event)
+            year.addEvent(event)
+        }
+        let sleepSegments = orderedEvents.flatMap { event -> [(Range<Date>, UUID)] in
+            event.sleepIntervals(asOf: asOf).map { ($0, event.sleepSessionID ?? event.id) }
+        }.sorted { $0.0.lowerBound < $1.0.lowerBound }
+        for (sleep, sessionID) in sleepSegments {
+            totals.addSleep(sleep, sessionID: sessionID)
+            daily.addSleep(sleep, sessionID: sessionID)
+            months.addSleep(sleep, sessionID: sessionID)
+            year.addSleep(sleep, sessionID: sessionID)
         }
 
         let orderedMeasurements = measurements.filter {

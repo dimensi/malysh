@@ -51,6 +51,7 @@ private enum WatchComplicationState {
     case empty
     case active(start: Date)
     case sleeping(start: Date)
+    case sleepPaused(since: Date, slept: TimeInterval)
     case remaining(since: Date, due: Date)
     case due(at: Date)
     case elapsed(since: Date)
@@ -79,8 +80,11 @@ private struct WatchComplicationEntry: TimelineEntry {
             return .stale
         }
         guard diaryID != nil else { return .unavailable }
-        if sleepFallback, let active {
-            return .sleeping(start: active.start)
+        if let active, sleepFallback || surface == .sleep {
+            if let pause = active.sleepSession?.pauseStartedAt {
+                return .sleepPaused(since: pause, slept: active.sleepElapsed(at: date))
+            }
+            return .sleeping(start: active.sleepTimerOrigin ?? active.start)
         }
         switch surface {
         case .feeding:
@@ -96,9 +100,6 @@ private struct WatchComplicationEntry: TimelineEntry {
             }
             return .empty
         case .sleep:
-            if let active {
-                return .active(start: active.start)
-            }
             if let lastSleepEnd {
                 return .awake(since: lastSleepEnd)
             }
@@ -177,6 +178,7 @@ private extension WatchComplicationState {
         case .unavailable, .empty: surface == .feeding ? "drop.fill" : "moon.zzz.fill"
         case .active: surface == .feeding ? "timer" : "moon.zzz.fill"
         case .sleeping: "moon.zzz.fill"
+        case .sleepPaused: "pause.circle.fill"
         case .remaining: "drop.fill"
         case .due: "bell.fill"
         case .elapsed: "clock.arrow.circlepath"
@@ -190,6 +192,7 @@ private extension WatchComplicationState {
         case .unavailable, .empty: surface == .feeding ? "Кормление" : "Сон"
         case .active: surface == .feeding ? "Кормление" : "Спит"
         case .sleeping: "Спит"
+        case .sleepPaused: "Пауза"
         case .remaining, .due, .elapsed: "Кормление"
         case .awake: "Бодрствует"
         }
@@ -203,7 +206,7 @@ private extension WatchComplicationState {
             Self.clock(minutes: Self.elapsedMinutes(since: start, at: date))
         case let .remaining(_, due):
             Self.clock(minutes: Self.remainingMinutes(until: due, at: date))
-        case let .elapsed(since), let .awake(since):
+        case let .elapsed(since), let .awake(since), let .sleepPaused(since, _):
             Self.clock(minutes: Self.elapsedMinutes(since: since, at: date))
         }
     }
@@ -227,6 +230,8 @@ private extension WatchComplicationState {
             return Self.named(name, "было в \(Self.shortTime(since))")
         case let .awake(since):
             return Self.named(name, "после сна в \(Self.shortTime(since))")
+        case let .sleepPaused(_, slept):
+            return Self.named(name, "сна: \(Self.clock(minutes: Int(slept / 60)))")
         }
     }
 
@@ -237,6 +242,7 @@ private extension WatchComplicationState {
         case .empty: surface == .feeding ? "Нет кормлений" : "Нет данных о сне"
         case .active: surface == .feeding ? "Кормление \(value(at: date))" : "Спит \(value(at: date))"
         case .sleeping: "Спит \(value(at: date))"
+        case .sleepPaused: "Пауза \(value(at: date))"
         case .remaining: "До ориентира \(value(at: date))"
         case .due: "Кормление · ориентир"
         case .elapsed: "Кормление \(value(at: date)) назад"
@@ -266,6 +272,10 @@ private extension WatchComplicationState {
                 : prefix + "спит, прошло \(elapsed)."
         case let .sleeping(start):
             return prefix + "спит, прошло \(Self.spoken(minutes: Self.elapsedMinutes(since: start, at: date)))."
+        case let .sleepPaused(since, slept):
+            let pause = Self.spoken(minutes: Self.elapsedMinutes(since: since, at: date))
+            let total = Self.spoken(minutes: Int(slept / 60))
+            return prefix + "пауза \(pause). Время сна \(total)."
         case let .elapsed(since):
             let elapsed = Self.spoken(minutes: Self.elapsedMinutes(since: since, at: date))
             return prefix + "с последнего кормления прошло \(elapsed)."
@@ -443,7 +453,7 @@ private struct WatchComplicationTimeline: TimelineProvider {
         let dates: [Date] = switch entry.state {
         case let .active(start), let .sleeping(start): strideDates(base: start, after: now, until: limit)
         case let .elapsed(since): strideDates(base: since, after: now, until: limit)
-        case let .awake(since): strideDates(base: since, after: now, until: limit)
+        case let .awake(since), let .sleepPaused(since, _): strideDates(base: since, after: now, until: limit)
         case let .remaining(_, due): countdownDates(due: due, after: now, until: limit)
         case .stale, .unavailable, .empty, .due: []
         }

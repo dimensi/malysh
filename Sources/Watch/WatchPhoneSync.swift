@@ -74,6 +74,13 @@ final class WatchPhoneSync {
             var diary = WatchDiary(id: baby.id, name: baby.name, canWrite: canWrite, events: events,
                                    supportsStoolDetails: true, birthDay: baby.watchBirthDay,
                                    includesBreastfeeding: store.feedingReminders.includesBreastfeeding)
+            // A new Watch start can wait for its phone snapshot before arming
+            // pause. Never advertise this against an unproven existing root.
+            diary.supportsSleepPauses = if canWrite, let sleep = diary.active(.sleep), store.canPauseSleep(sleep) {
+                true
+            } else {
+                nil
+            }
             let completedFeed = diary.latestCompletedFeeding(at: now)
             if store.feedingReminders.showsInterval {
                 diary.feedingInterval = .init(
@@ -237,14 +244,27 @@ final class WatchPhoneSync {
         if operation.date > Date(), operation.date.timeIntervalSinceNow < 60 {
             throw Retry.clockSkew
         }
-        let event: CareEvent
         do {
-            event = try operation.applying(to: events)
+            let updates = try operation.applyingEvents(to: events)
+            switch operation.action {
+            case let .setSleepPaused(paused, expected):
+                guard let original = events.first(where: { $0.id == operation.eventID }),
+                      store.canPauseSleep(original)
+                else { throw WatchRejection.timerChanged }
+                try store.setSleepPaused(eventID: operation.eventID, babyID: operation.babyID,
+                                         paused: paused, expectedRevision: expected.sleepRevision,
+                                         at: operation.date, transactionAuthor: author, commandID: operation.id)
+            case .finish where events.contains(where: { $0.id == operation.eventID && $0.sleepSession != nil }):
+                try store.finish(eventID: operation.eventID, babyID: operation.babyID,
+                                 at: operation.date, transactionAuthor: author)
+            default:
+                guard let event = updates.first else { throw WatchRejection.invalidOperation }
+                try store.save(event, transactionAuthor: author, chosenAt: operation.volumeChosenAt ?? operation.date)
+            }
         } catch WatchRejection.timerChanged {
             // The rejected receipt still carries fresh full events for the Watch snapshot.
             return try store.persistence.events(babyID: operation.babyID)
         }
-        try store.save(event, transactionAuthor: author, chosenAt: operation.volumeChosenAt ?? operation.date)
         return nil
     }
 

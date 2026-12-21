@@ -209,6 +209,11 @@ struct EventRow: View {
     @ViewBuilder
     private var eventDetails: some View {
         Text(event.detail).font(AppDesign.Typography.detail).foregroundStyle(.secondary)
+        if event.kind == .sleep, event.sleepSessionID != nil {
+            Label("Часть сна с паузами", systemImage: "link")
+                .font(AppDesign.Typography.note)
+                .foregroundStyle(.secondary)
+        }
         if let details = event.stoolDetails {
             HStack(alignment: .firstTextBaseline, spacing: AppDesign.Spacing.related) {
                 if let color = details.color {

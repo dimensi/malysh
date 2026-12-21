@@ -42,7 +42,7 @@ extension CareEvent {
             return "Л \(durationText(sides.left)) · П \(durationText(sides.right))"
         case .bottle: return "\(bottleType.label) · \(volumeML) мл"
         case .diaper: return diaperType.label
-        case .sleep: return end.map { sleepDurationText(from: start, to: $0) } ?? "Спит сейчас"
+        case .sleep: return end.map { sleepDurationText(from: start, to: $0) } ?? (isSleepPaused ? "Сон на паузе" : "Спит сейчас")
         }
     }
 
@@ -936,6 +936,14 @@ struct ContentView: View {
                         } else {
                             visibleActiveIDs.remove(event.id)
                         }
+                    },
+                    canPauseSleep: { store.canPauseSleep($0) },
+                    changeSleepPause: { event in
+                        if event.isSleepPaused {
+                            store.resumeSleep(event)
+                        } else {
+                            store.pauseSleep(event)
+                        }
                     }
                 ),
                 isRevealed: hasRevealedToday,
@@ -963,9 +971,22 @@ struct ContentView: View {
         store.perform {
             try store.finish(eventID: event.id, babyID: event.babyID, at: requestedEnd)
             guard event.babyID == store.selectedID,
-                  let saved = store.selectedEvent(id: event.id), saved.end == requestedEnd
+                  let saved = store.selectedEvent(id: event.id), saved.end != nil
             else { return }
-            showSavedConfirmation(for: saved)
+            if event.sleepSession != nil, saved.sleepSessionID == event.id, saved.modifiedAt == requestedEnd {
+                if let expected = event.finishingSleep(at: requestedEnd),
+                   expected.allSatisfy({ store.selectedEvent(id: $0.id)?.end == $0.end })
+                {
+                    let seconds = expected.reduce(0.0) { total, interval in
+                        total + (interval.end ?? interval.start).timeIntervalSince(interval.start)
+                    }
+                    showSavedConfirmation(for: saved, detailOverride: "Время сна: \(durationText(seconds))")
+                } else {
+                    showSavedConfirmation(for: saved, detailOverride: "Интервалы записаны в дневник")
+                }
+            } else if saved.end == requestedEnd {
+                showSavedConfirmation(for: saved)
+            }
         }
     }
 
@@ -986,7 +1007,9 @@ struct ContentView: View {
         }
     }
 
-    private func showSavedConfirmation(for event: CareEvent, offersStoolDetails: Bool = false) {
+    private func showSavedConfirmation(
+        for event: CareEvent, offersStoolDetails: Bool = false, detailOverride: String? = nil
+    ) {
         guard event.babyID == store.selectedID else { return }
         let title: String
         let detail: String
@@ -1012,7 +1035,7 @@ struct ContentView: View {
         }
         let confirmation = SavedConfirmation(
             title: title,
-            detail: detail,
+            detail: detailOverride ?? detail,
             color: event.kind.tint,
             accessibilityIdentifier: identifier,
             stoolEventID: offersStoolDetails ? event.id : nil

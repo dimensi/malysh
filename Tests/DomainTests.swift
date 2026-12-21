@@ -6,6 +6,43 @@ final class DomainTests: XCTestCase {
     private let babyID = UUID()
     private let origin = Date(timeIntervalSince1970: 1_700_000_000)
 
+    // D: Pause state survives payload reopening; stale WS/Activity replays cannot
+    // split or resume a newer phase. Grouped terminal spans preserve the initial ID.
+    func testSleepSessionIntervalsAndRevisionAcrossPauseRestart() throws {
+        func time(_ minutes: Double) -> Date { origin.addingTimeInterval(minutes * 60) }
+        let root = UUID()
+        let firstPause = UUID()
+        let firstResume = UUID()
+        let secondPause = UUID()
+        let secondResume = UUID()
+        var timer = CareEvent(id: root, babyID: babyID, kind: .sleep, start: time(0), note: "root note")
+        var uninterrupted = timer
+        uninterrupted.finish(at: time(60))
+        XCTAssertNil(uninterrupted.sleepSessionID)
+        XCTAssertEqual(uninterrupted.elapsed(now: time(90)), 3600)
+        XCTAssertFalse(timer.setSleepPaused(true, at: time(0), expectedRevision: nil, newRevision: firstPause))
+        XCTAssertTrue(timer.setSleepPaused(true, at: time(60), expectedRevision: nil, newRevision: firstPause))
+        XCTAssertFalse(timer.setSleepPaused(true, at: time(61), expectedRevision: nil, newRevision: firstPause))
+        XCTAssertNil(timer.sleepTimerOrigin)
+        XCTAssertEqual(timer.sleepElapsed(at: time(70)), 3600)
+        timer = try JSONDecoder().decode(CareEvent.self, from: JSONEncoder().encode(timer))
+        XCTAssertEqual(timer.sleepSession?.pauseStartedAt, time(60))
+        XCTAssertEqual(timer.finishingSleep(at: time(65))?.map(\.end), [time(60)])
+        XCTAssertTrue(timer.setSleepPaused(false, at: time(72), expectedRevision: firstPause, newRevision: firstResume))
+        XCTAssertFalse(timer.setSleepPaused(true, at: time(73), expectedRevision: firstPause, newRevision: UUID()))
+        XCTAssertEqual(timer.sleepTimerOrigin, time(12))
+        XCTAssertTrue(timer.setSleepPaused(true, at: time(126), expectedRevision: firstResume, newRevision: secondPause))
+        XCTAssertTrue(timer.setSleepPaused(false, at: time(135), expectedRevision: secondPause, newRevision: secondResume))
+        let intervals = try XCTUnwrap(timer.finishingSleep(at: time(160)))
+        XCTAssertEqual(intervals.map(\.id), [root, firstResume, secondResume])
+        XCTAssertEqual(intervals.map(\.sleepSessionID), [root, root, root])
+        XCTAssertEqual(intervals.map(\.note), ["root note", "", ""])
+        XCTAssertEqual(intervals.map { $0.elapsed(now: time(160)) }, [3600, 3240, 1500])
+        XCTAssertEqual(timer.sleepElapsed(at: time(160)), 139 * 60)
+        XCTAssertEqual(intervals, timer.finishingSleep(at: time(160)))
+        for interval in intervals { try interval.validate(now: time(160)) }
+    }
+
     func testSwitchingSidesAndFinishingAccumulatesOnce() throws {
         var event = CareEvent(babyID: babyID, kind: .breast, start: origin)
         event.switchSide(at: origin.addingTimeInterval(60))
@@ -112,6 +149,75 @@ final class DomainTests: XCTestCase {
         XCTAssertEqual(stool.colors.map(\.count), [2])
         XCTAssertEqual(stool.observations.map(\.id), [withMucus.id, withBlood.id])
         XCTAssertEqual(stool.observations.first?.facts, [StoolColor.brown.label, "Заметна слизь"])
+    }
+
+    func testSleepInterruptionIsSplitAtMidnightAndCountedOnlyAtOnset() {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .gmt
+        let midnight = calendar.startOfDay(for: origin)
+        func minute(_ value: Int) -> Date { midnight.addingTimeInterval(Double(value * 60)) }
+        let group = UUID()
+        let events = [(-30, -5), (5, 20)].map { start, end -> CareEvent in
+            var event = CareEvent(babyID: babyID, kind: .sleep, start: minute(start), end: minute(end))
+            event.sleepSessionID = group
+            return event
+        }
+        let previous = DailyStatistics(events: events, day: minute(-1), calendar: calendar, now: minute(30))
+        let current = DailyStatistics(events: events, day: midnight, calendar: calendar, now: minute(30))
+        XCTAssertEqual(previous.sleepInterruptionCount, 1)
+        XCTAssertEqual(current.sleepInterruptionCount, 0)
+        XCTAssertEqual(previous.sleepInterruptionSeconds, 300)
+        XCTAssertEqual(current.sleepInterruptionSeconds, 300)
+        XCTAssertEqual(previous.sleepSeconds, 1500)
+        XCTAssertEqual(current.sleepSeconds, 900)
+        XCTAssertEqual(current.awakeWindowSeconds, [])
+    }
+
+    // D / SP: grouped intervals count as one sleep, not one per awakening. Day
+    // clipping and timezone shifts must not sum the pauses back into sleep.
+    func testInterruptedSleepCountsGroupsNotIntervalsAcrossMidnight() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .gmt
+        let midnight = calendar.startOfDay(for: origin)
+        func minute(_ value: Int) -> Date { midnight.addingTimeInterval(Double(value * 60)) }
+        let group = UUID()
+        let segmented = [(-20, 10), (20, 50), (59, 75)].map { start, end -> CareEvent in
+            var event = CareEvent(babyID: babyID, kind: .sleep, start: minute(start), end: minute(end))
+            event.sleepSessionID = group
+            return event
+        }
+        let ordinary = CareEvent(babyID: babyID, kind: .sleep, start: minute(90), end: minute(110))
+        let result = DailyStatistics(events: segmented + [ordinary], day: midnight, calendar: calendar, now: minute(120))
+        XCTAssertEqual(result.sleepSeconds, 76 * 60)
+        XCTAssertEqual(result.sleepSessionCount, 2)
+        XCTAssertEqual(result.averageSleepSessionSeconds, 38 * 60)
+        XCTAssertEqual(result.longestContinuousSleepSeconds, 30 * 60)
+        XCTAssertEqual(result.sleepInterruptionCount, 2)
+        XCTAssertEqual(result.sleepInterruptionSeconds, 19 * 60)
+        XCTAssertEqual(result.awakeWindowSeconds, [15 * 60])
+        XCTAssertEqual(result.nighttimeSleepSeconds, result.sleepSeconds)
+
+        let previous = DailyStatistics(events: segmented, day: minute(-30), calendar: calendar, now: minute(120))
+        XCTAssertEqual(previous.sleepSeconds, 20 * 60)
+        XCTAssertEqual(previous.sleepSessionCount, 1)
+        XCTAssertEqual(previous.sleepInterruptionSeconds, 0)
+
+        calendar.timeZone = try XCTUnwrap(TimeZone(secondsFromGMT: 3600))
+        let shifted = DailyStatistics(events: segmented, day: midnight, calendar: calendar, now: minute(120))
+        XCTAssertEqual(shifted.sleepSeconds, 76 * 60)
+        XCTAssertEqual(shifted.sleepSessionCount, 1)
+        calendar.timeZone = .gmt
+
+        var sleeping = CareEvent(babyID: babyID, kind: .sleep, start: minute(-20))
+        XCTAssertTrue(sleeping.setSleepPaused(true, at: minute(10), expectedRevision: nil, newRevision: UUID()))
+        XCTAssertTrue(sleeping.setSleepPaused(false, at: minute(20), expectedRevision: sleeping.sleepSession?.revision,
+                                             newRevision: UUID()))
+        XCTAssertTrue(sleeping.setSleepPaused(true, at: minute(50), expectedRevision: sleeping.sleepSession?.revision,
+                                             newRevision: UUID()))
+        let beforeFinish = DailyStatistics(events: [sleeping], day: midnight, calendar: calendar, now: minute(60))
+        XCTAssertEqual(beforeFinish.sleepSeconds, 40 * 60)
+        XCTAssertEqual(beforeFinish.sleepSessionCount, 1)
+        XCTAssertEqual(beforeFinish.awakeWindowSeconds, [])
     }
 
     func testSleepDisplayMatchesTimesShownWithoutSeconds() throws {

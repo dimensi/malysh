@@ -78,6 +78,8 @@ private struct DiaryExport: Encodable {
         let stoolDetails: StoolDetails?
         /// `true` only for a feed excluded from reminders; absent in older archives.
         let excludedFromReminders: Bool?
+        let sleepSessionID: UUID?
+        let sleepSession: ActiveSleepSession?
         let note: String
 
         init(_ event: CareEvent) {
@@ -99,6 +101,8 @@ private struct DiaryExport: Encodable {
             diaperType = event.kind == .diaper ? event.diaperType : nil
             stoolDetails = event.kind == .diaper ? event.stoolDetails : nil
             excludedFromReminders = event.excludedFromReminders ? true : nil
+            sleepSessionID = event.kind == .sleep ? event.sleepSessionID : nil
+            sleepSession = event.kind == .sleep ? event.sleepSession : nil
             note = event.note
         }
     }
@@ -125,7 +129,9 @@ private struct DiaryExport: Encodable {
         }
     }
 
-    private static let currentSchemaVersion = 1
+    // V1 readers can use finished intervals but cannot restore a paused timer safely.
+    private static let legacySchemaVersion = 1
+    private static let activeSleepSchemaVersion = 2
     let schemaVersion: Int
     let exportedAt: Date
     let profile: Profile
@@ -133,7 +139,8 @@ private struct DiaryExport: Encodable {
     let measurements: [Measurement]
 
     init(snapshot: DiarySnapshot) {
-        schemaVersion = Self.currentSchemaVersion
+        schemaVersion = snapshot.events.contains { $0.sleepSession != nil }
+            ? Self.activeSleepSchemaVersion : Self.legacySchemaVersion
         exportedAt = Date()
         profile = Profile(snapshot.baby)
         events = snapshot.events.map(Event.init)
@@ -184,10 +191,13 @@ extension DiaryExport: Decodable {
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         schemaVersion = try values.decode(Int.self, forKey: .schemaVersion)
-        guard schemaVersion == Self.currentSchemaVersion else { throw DiaryImportError.unsupportedVersion }
+        guard schemaVersion == Self.legacySchemaVersion || schemaVersion == Self.activeSleepSchemaVersion
+        else { throw DiaryImportError.unsupportedVersion }
         exportedAt = try values.decode(Date.self, forKey: .exportedAt)
         profile = try values.decode(Profile.self, forKey: .profile)
         events = try values.decode([Event].self, forKey: .events)
+        guard schemaVersion == Self.activeSleepSchemaVersion || events.allSatisfy({ $0.sleepSession == nil })
+        else { throw DiaryImportError.invalidExport }
         measurements = try values.decode([Measurement].self, forKey: .measurements)
     }
 }
@@ -242,7 +252,10 @@ extension DiaryExport.Author: Decodable {
 }
 
 extension DiaryExport.Event: Decodable {
-    func importedCopy(babyID: UUID, now: Date) throws -> CareEvent {
+    func importedCopy(babyID: UUID, now: Date, sleepGroups: inout [UUID: UUID]) throws -> CareEvent {
+        guard sleepSessionID == nil || (kind == .sleep && end != nil),
+              sleepSession == nil || (kind == .sleep && end == nil)
+        else { throw DiaryImportError.invalidExport }
         switch kind {
         case .breast:
             guard side != nil, leftSeconds != nil, rightSeconds != nil else {
@@ -269,6 +282,26 @@ extension DiaryExport.Event: Decodable {
         )
         // The initializer supplies a start for a new breast timer; restore the exported value instead.
         event.sideStartedAt = sideStartedAt
+        if let group = sleepSessionID {
+            let imported = sleepGroups[group] ?? UUID()
+            sleepGroups[group] = imported
+            event.sleepSessionID = imported
+        }
+        if var state = sleepSession {
+            // Reject invalid source IDs before remapping (otherwise duplicate IDs
+            // could become distinct and accidentally sanitize a bad backup).
+            var source = event
+            source.id = id
+            source.sleepSession = state
+            try source.validate(now: now)
+            // The first segment still belongs to the root event, whose UUID changed on import.
+            state.closed = state.closed.map {
+                SleepSessionInterval(id: $0.id == id ? event.id : UUID(), start: $0.start, end: $0.end)
+            }
+            state.currentID = state.currentID.map { $0 == id ? event.id : UUID() }
+            state.revision = UUID()
+            event.sleepSession = state
+        }
         try event.validate(now: now)
         if event.kind == .breast, event.end == nil {
             var finished = event
@@ -315,7 +348,8 @@ extension DiarySnapshot {
 
         let now = Date()
         let baby = try export.profile.importedCopy(now: now)
-        let events = try export.events.map { try $0.importedCopy(babyID: baby.id, now: now) }
+        var sleepGroups: [UUID: UUID] = [:]
+        let events = try export.events.map { try $0.importedCopy(babyID: baby.id, now: now, sleepGroups: &sleepGroups) }
         let measurements = try export.measurements.map { try $0.importedCopy(babyID: baby.id, now: now) }
 
         return DiarySnapshot(baby: baby, events: events, measurements: measurements)

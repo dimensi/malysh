@@ -149,10 +149,12 @@ enum CareShortcutQueries {
         var sleeps: [DateInterval] = []
         for event in events {
             if event.kind == .sleep {
-                let start = max(event.start, range.start)
-                let end = min(event.end ?? now, cutoff)
-                if end > start {
-                    sleeps.append(DateInterval(start: start, end: end))
+                for interval in event.sleepIntervals(asOf: cutoff) {
+                    let start = max(interval.lowerBound, range.start)
+                    let end = min(interval.upperBound, cutoff)
+                    if end > start {
+                        sleeps.append(DateInterval(start: start, end: end))
+                    }
                 }
             } else if range.contains(event.start, asOf: now) {
                 switch event.kind {

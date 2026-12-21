@@ -157,6 +157,40 @@ final class CareActivityActionTests: XCTestCase {
         }
     }
 
+    // I/L: a captured pause intent cannot pause the resumed session again, and Stop still writes each segment once.
+    func testSleepPauseIntentReplayAndSplitFinish() async throws {
+        let runtime = CareActivityRuntime(persistence: Persistence(inMemory: true, cloudEnabled: false),
+                                          coordinator: RecordingCareCoordinator())
+        await runtime.ensureReady(checkCloudAccount: false)
+        try runtime.store.createFirstDiary(name: "Малыш", birthDate: nil)
+        let babyID = try XCTUnwrap(runtime.store.selectedID)
+        let timer = CareEvent(babyID: babyID, kind: .sleep, start: Date().addingTimeInterval(-600))
+        try runtime.store.save(timer)
+        try await CareActivityRuntime.$actionRuntime.withValue(runtime) {
+            let pause = SetSleepPauseActivityIntent(eventID: timer.id, babyID: babyID, paused: true, revision: nil)
+            _ = try await pause.perform()
+            let paused = try XCTUnwrap(runtime.store.selectedEvent(id: timer.id))
+            XCTAssertTrue(paused.isSleepPaused)
+            _ = try await pause.perform()
+            XCTAssertEqual(runtime.store.selectedEvent(id: timer.id)?.sleepSession?.revision, paused.sleepSession?.revision)
+
+            let resume = SetSleepPauseActivityIntent(eventID: timer.id, babyID: babyID, paused: false,
+                                                     revision: paused.sleepSession?.revision)
+            _ = try await resume.perform()
+            let resumed = try XCTUnwrap(runtime.store.selectedEvent(id: timer.id))
+            XCTAssertFalse(resumed.isSleepPaused)
+            _ = try await pause.perform()
+            XCTAssertEqual(runtime.store.selectedEvent(id: timer.id)?.sleepSession?.revision, resumed.sleepSession?.revision)
+
+            let finish = FinishCareActivityIntent(eventID: timer.id, babyID: babyID)
+            _ = try await finish.perform()
+            _ = try await finish.perform()
+            let intervals = runtime.store.events.filter { $0.sleepSessionID == timer.id }
+            XCTAssertEqual(intervals.count, 2)
+            XCTAssertTrue(intervals.allSatisfy { $0.end != nil })
+        }
+    }
+
     // W/I/S/L: Small sleep and Medium quick-actions submit WidgetCareIntent.startSleep and finish
     // the captured UUID through FinishCareActivityIntent. Replay must not duplicate a timer or
     // finish a newer one, and the snapshot plus coordinator must reconcile the completed sleep.

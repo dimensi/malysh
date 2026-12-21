@@ -52,10 +52,18 @@ struct CareActivityIslandTimerRow: View {
 
     private func timer(alignment: TextAlignment) -> some View {
         VStack(alignment: alignment == .trailing ? .trailing : .leading, spacing: 2) {
-            CareActivityTimer(start: state.start, end: state.end, alignment: alignment)
+            CareActivityTimer(start: state.clockStart, end: state.clockEnd, alignment: alignment)
                 .font(.title.weight(.semibold))
                 .foregroundStyle(state.appearance.islandAccent)
-            if let subtitle = state.subtitle {
+            if let pause = state.sleepPauseStartedAt, state.end == nil {
+                HStack(spacing: AppDesign.Spacing.related) {
+                    Text("Пауза")
+                    CareActivityTimer(start: pause)
+                        .accessibilityLabel("Продолжительность паузы")
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            } else if let subtitle = state.subtitle {
                 Text(subtitle)
                     .font(.caption.weight(.medium))
                     .foregroundStyle(.white.opacity(0.75))
@@ -72,7 +80,7 @@ struct CareActivityLockScreen: View {
     let state: CareActivityAttributes.ContentState
 
     var body: some View {
-        CareActivityLockScreenRow(stacksAtAccessibilitySize: state.kind == .breast) {
+        CareActivityLockScreenRow(stacksAtAccessibilitySize: state.kind == .breast || state.allowsSleepPause == true) {
             HStack(spacing: AppDesign.Spacing.row) {
                 CareActivityBrandMark()
                 information
@@ -91,9 +99,17 @@ struct CareActivityLockScreen: View {
             Text(state.headline(replacing: CareActivityNameLookup.name(for: attributes, state: state)))
                 .font(AppDesign.Typography.detail.weight(.semibold))
                 .fixedSize(horizontal: false, vertical: true)
-            CareActivityTimer(start: state.start, end: state.end)
+            CareActivityTimer(start: state.clockStart, end: state.clockEnd)
                 .font(.largeTitle.weight(.semibold))
-            if let subtitle = state.subtitle {
+            if let pause = state.sleepPauseStartedAt, state.end == nil {
+                HStack(spacing: AppDesign.Spacing.related) {
+                    Text("Пауза")
+                    CareActivityTimer(start: pause)
+                        .accessibilityLabel("Продолжительность паузы")
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            } else if let subtitle = state.subtitle {
                 Text(subtitle)
                     .font(AppDesign.Typography.note.weight(.medium))
                     .foregroundStyle(state.kind == .breast ? Color.white.opacity(0.72) : .secondary)
@@ -214,7 +230,7 @@ struct CareActivitySmallCard: View {
     }
 
     private var showsMinuteOffset: Bool {
-        isLuminanceReduced && state.end == nil
+        isLuminanceReduced && state.end == nil && state.sleepFixedSeconds == nil
     }
 
     private var row: some View {
@@ -278,11 +294,11 @@ struct CareActivitySmallCard: View {
         Group {
             if showsMinuteOffset {
                 // Always On keeps a dynamic minute offset without a second-by-second timer.
-                Text(.currentDate, format: .timer(countingUpIn: state.start ..< Date.distantFuture,
+                Text(.currentDate, format: .timer(countingUpIn: state.clockStart ..< Date.distantFuture,
                                                   showsHours: true, maxFieldCount: 2,
                                                   maxPrecision: .seconds(60)))
             } else {
-                CareActivityTimer(start: state.start, end: state.end, alignment: alignment)
+                CareActivityTimer(start: state.clockStart, end: state.clockEnd, alignment: alignment)
             }
         }
         .lineLimit(showsMinuteOffset ? 2 : 1)
@@ -329,6 +345,19 @@ struct CareActivityControls: View {
                 .disabled(pending)
                 .accessibilityLabel(side == .left ? "Переключить на правую грудь" : "Переключить на левую грудь")
                 .accessibilityHint(pending ? "Смена груди станет доступна после синхронизации" : "")
+            }
+            if state.kind == .sleep, state.allowsSleepPause == true, state.pending != true {
+                let resume = state.sleepPauseStartedAt != nil
+                CareActivityCircleButton(
+                    intent: SetSleepPauseActivityIntent(
+                        eventID: attributes.eventID, babyID: attributes.babyID,
+                        paused: !resume, revision: state.sleepRevision
+                    ),
+                    prominent: false
+                ) {
+                    Image(systemName: resume ? "play.fill" : "pause.fill")
+                }
+                .accessibilityLabel(resume ? "Продолжить сон" : "Пауза сна")
             }
             CareActivityCircleButton(
                 intent: FinishCareActivityIntent(
@@ -407,18 +436,28 @@ enum CareActivityAppearance {
 struct CareActivityIslandIcon: View {
     let title: String
     let appearance: CareActivityAppearance
+    var isPaused = false
 
     var body: some View {
-        Image(systemName: appearance.symbol)
+        Image(systemName: isPaused ? "pause.circle.fill" : appearance.symbol)
             .foregroundStyle(appearance.islandAccent)
             .accessibilityLabel(title)
     }
 }
 
 extension CareActivityAttributes.ContentState {
+    var clockStart: Date { sleepTimerOrigin ?? start }
+
+    var clockEnd: Date? {
+        if let sleepFixedSeconds {
+            return clockStart.addingTimeInterval(sleepFixedSeconds)
+        }
+        return end
+    }
+
     var subtitle: String? {
         if kind == .sleep {
-            return end == nil ? "Идёт сон" : "Сон завершён"
+            return end != nil ? "Сон завершён" : sleepPauseStartedAt == nil ? "Идёт сон" : "Сон на паузе"
         }
         if end != nil {
             return "Кормление завершено"
@@ -439,7 +478,7 @@ extension CareActivityAttributes.ContentState {
     /// so the label never truncates next to the timer.
     var smallTitle: String {
         if kind == .sleep {
-            return end == nil ? "Спит" : "Сон"
+            return end != nil ? "Сон" : sleepPauseStartedAt == nil ? "Спит" : "Пауза"
         }
         return "Грудь"
     }

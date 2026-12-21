@@ -17,6 +17,12 @@ struct WidgetSnapshot: Codable, Equatable, Sendable {
     let avatarPhotoID: UUID?
     private let activeEventValues: [WidgetActiveEvent]?
     private let earliestAdditionalActiveSleepStart: Date?
+    private let activeSleepProjection: ActiveSleepProjection?
+
+    private struct ActiveSleepProjection: Codable, Equatable, Sendable {
+        let closed: [SleepSessionInterval]
+        let runningStart: Date?
+    }
     private let actionToken: UUID?
     var activeEvents: [WidgetActiveEvent] {
         activeEventValues ?? []
@@ -57,6 +63,16 @@ struct WidgetSnapshot: Codable, Equatable, Sendable {
         let earliestSleepStart = active.last { $0.kind == .sleep }?.start
         // All running sleeps end at the projection date, so the earliest start covers their union.
         earliestAdditionalActiveSleepStart = earliestSleepStart != latestSleepStart ? earliestSleepStart : nil
+        let activeSleeps = active.filter { $0.kind == .sleep }
+        if activeSleeps.contains(where: { $0.sleepSession != nil }) {
+            let closed = activeSleeps.flatMap { $0.sleepSession?.closed ?? [] }
+            let runningStart = activeSleeps.compactMap { event in
+                event.sleepSession == nil ? event.start : event.sleepSession?.currentStart
+            }.min()
+            activeSleepProjection = .init(closed: closed, runningStart: runningStart)
+        } else {
+            activeSleepProjection = nil
+        }
         countsBreastfeeding = includesBreastfeeding ? nil : false
         let blocksFeedingInterval = includesBreastfeeding && active.contains { $0.kind == .breast }
         self.nextFeedingAt = baby != nil && !blocksFeedingInterval ? nextFeedingAt : nil
@@ -123,6 +139,7 @@ struct WidgetSnapshot: Codable, Equatable, Sendable {
         events = content.events
         activeEventValues = content.activeEventValues
         earliestAdditionalActiveSleepStart = content.earliestAdditionalActiveSleepStart
+        activeSleepProjection = content.activeSleepProjection
         self.actionToken = actionToken
     }
 
@@ -137,6 +154,7 @@ struct WidgetSnapshot: Codable, Equatable, Sendable {
         babyID == other.babyID && babyName == other.babyName && birthDate == other.birthDate &&
             birthDay == other.birthDay && events == other.events && activeEvents == other.activeEvents &&
             earliestAdditionalActiveSleepStart == other.earliestAdditionalActiveSleepStart &&
+            activeSleepProjection == other.activeSleepProjection &&
             nextFeedingAt == other.nextFeedingAt && includesBreastfeeding == other.includesBreastfeeding &&
             (!includingAvatar || (avatarJPEG == other.avatarJPEG && avatarPhotoID == other.avatarPhotoID))
     }
@@ -157,8 +175,13 @@ struct WidgetSnapshot: Codable, Equatable, Sendable {
             $0.excludedFromReminders != true && $0.kind.isFeed(includesBreastfeeding: includesBreastfeeding)
         }
         .max { Self.earlier($0.end, $0.id, than: $1.end, $1.id) }
-        let activeSleepStart = earliestAdditionalActiveSleepStart ?? activeEvents.first { $0.kind == .sleep }?.start
+        let activeSleepStart = if let activeSleepProjection {
+            activeSleepProjection.runningStart
+        } else {
+            earliestAdditionalActiveSleepStart ?? activeEvents.first { $0.kind == .sleep }?.start
+        }
         let day = WidgetDayProjection(completed: completed, activeSleepStart: activeSleepStart,
+                                      activeSleepClosed: activeSleepProjection?.closed ?? [],
                                       date: date, calendar: calendar)
         let feedingProgress: Double? = if let nextFeedingAt, let feedingAnchor, nextFeedingAt > feedingAnchor.end,
                                           !activeEvents.contains(where: { $0.kind == .breast })
@@ -240,7 +263,9 @@ struct WidgetDayProjection: Equatable, Sendable {
     private(set) var sleepSeconds: TimeInterval = 0
     private(set) var completedSleepSeconds: TimeInterval = 0
 
-    init(completed: [WidgetSnapshotEvent], activeSleepStart: Date?, date: Date, calendar: Calendar) {
+    init(completed: [WidgetSnapshotEvent], activeSleepStart: Date?,
+         activeSleepClosed: [SleepSessionInterval] = [], date: Date, calendar: Calendar)
+    {
         guard let day = calendar.dateInterval(of: .day, for: date) else { return }
         var completedSleeps: [Range<Date>] = []
         for event in completed {
@@ -262,8 +287,11 @@ struct WidgetDayProjection: Equatable, Sendable {
 
         let mergedCompleted = Self.merged(completedSleeps)
         completedSleepSeconds = Self.duration(mergedCompleted)
-        let activeSleep = activeSleepStart.flatMap { Self.clippedSleep(from: $0, to: date, day: day) }
-        let merged = activeSleep.map { Self.merged(mergedCompleted + [$0]) } ?? mergedCompleted
+        var projected = activeSleepClosed.compactMap { Self.clippedSleep(from: $0.start, to: min($0.end, date), day: day) }
+        if let start = activeSleepStart, let span = Self.clippedSleep(from: start, to: date, day: day) {
+            projected.append(span)
+        }
+        let merged = projected.isEmpty ? mergedCompleted : Self.merged(mergedCompleted + projected)
         sleepSeconds = Self.duration(merged)
         sleepHours = Self.merged(merged.flatMap { Self.wallHours($0, calendar: calendar) })
     }
@@ -325,6 +353,11 @@ struct WidgetActiveEvent: Codable, Equatable, Identifiable, Sendable {
     let leftSeconds: TimeInterval
     let rightSeconds: TimeInterval
     let pending: Bool?
+    let sleepTimerOrigin: Date?
+    let sleepPauseStartedAt: Date?
+
+    var displayClockStart: Date { sleepPauseStartedAt ?? sleepTimerOrigin ?? start }
+    var isSleepPaused: Bool { sleepPauseStartedAt != nil }
 
     init(_ event: CareEvent, pending: Bool) {
         id = event.id
@@ -335,6 +368,8 @@ struct WidgetActiveEvent: Codable, Equatable, Identifiable, Sendable {
         leftSeconds = event.leftSeconds
         rightSeconds = event.rightSeconds
         self.pending = pending ? true : nil
+        sleepTimerOrigin = event.sleepSession == nil ? nil : event.sleepTimerOrigin
+        sleepPauseStartedAt = event.sleepSession?.pauseStartedAt
     }
 }
 

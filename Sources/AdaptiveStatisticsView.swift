@@ -175,6 +175,18 @@ struct AdaptiveStatisticsView: View {
                         metric("Стул", value: "\(summary.dirtyDiapers)", symbol: "checkmark.circle.fill")
                         metric("Сон", value: durationText(summary.sleepSeconds), symbol: "moon.zzz.fill")
                     }
+                    if summary.sleepSessionCount > 0 || summary.sleepInterruptionSeconds > 0 {
+                        Section("Подробнее о сне") {
+                            metric("Сессии сна", value: "\(summary.sleepSessionCount)", symbol: "moon.zzz")
+                            metric("Дневной сон", value: durationText(summary.daytimeSleepSeconds), symbol: "sun.max")
+                            metric("Ночной сон", value: durationText(summary.nighttimeSleepSeconds), symbol: "moon")
+                            metric("В среднем за сон", value: durationText(summary.averageSleepSessionSeconds), symbol: "clock")
+                            metric("Самый долгий отрезок", value: durationText(summary.longestContinuousSleepSeconds), symbol: "timer")
+                            if summary.sleepInterruptionSeconds > 0 {
+                                metric("Паузы внутри сна", value: durationText(summary.sleepInterruptionSeconds), symbol: "pause.circle")
+                            }
+                        }
+                    }
                     if stool.total > 0 {
                         StatisticsStool(summary: stool) { id in
                             viewedEvent = ViewedEvent(id: id)
@@ -214,6 +226,7 @@ struct RhythmEvent: Identifiable {
     let event: CareEvent
     let start: Date
     let end: Date
+    let sleepSpans: [Range<Date>]
 
     var id: UUID {
         event.id
@@ -230,11 +243,18 @@ struct RhythmEvent: Identifiable {
     init?(event: CareEvent, day: DateInterval, now: Date) {
         guard event.start <= now else { return nil }
         if event.kind == .sleep {
-            start = max(event.start, day.start)
-            end = min(event.end ?? now, now, day.end)
-            guard start < end else { return nil }
+            let spans = event.sleepIntervals(asOf: now).compactMap { span -> Range<Date>? in
+                let start = max(span.lowerBound, day.start)
+                let end = min(span.upperBound, day.end)
+                return start < end ? start ..< end : nil
+            }
+            guard let first = spans.first, let last = spans.last else { return nil }
+            sleepSpans = spans
+            start = first.lowerBound
+            end = last.upperBound
         } else {
             guard event.start >= day.start, event.start < day.end else { return nil }
+            sleepSpans = []
             start = event.start
             end = event.start
         }
@@ -423,13 +443,15 @@ private struct StatisticsRhythm: View {
                 let kind = item.event.kind
                 let lane = lane(for: kind)
                 if kind == .sleep {
-                    RuleMark(
-                        xStart: .value("Начало", item.start),
-                        xEnd: .value("Конец", item.end),
-                        y: .value("Событие", lane)
-                    )
-                    .lineStyle(StrokeStyle(lineWidth: 8, lineCap: .butt))
-                    .foregroundStyle(item.chartColor.opacity(hasSelectedSleep && item.id != selectedID ? 0.6 : 1))
+                    ForEach(item.sleepSpans, id: \.lowerBound) { span in
+                        RuleMark(
+                            xStart: .value("Начало", span.lowerBound),
+                            xEnd: .value("Конец", span.upperBound),
+                            y: .value("Событие", lane)
+                        )
+                        .lineStyle(StrokeStyle(lineWidth: 8, lineCap: .butt))
+                        .foregroundStyle(item.chartColor.opacity(hasSelectedSleep && item.id != selectedID ? 0.6 : 1))
+                    }
                 } else {
                     PointMark(x: .value("Время", item.start), y: .value("Событие", lane))
                         .foregroundStyle(item.chartColor)
@@ -514,7 +536,7 @@ private struct StatisticsRhythm: View {
 
     private func displayedDetail(_ item: RhythmEvent) -> String {
         guard item.event.kind == .sleep, !item.event.isActive || currentTime == nil else { return item.event.detail }
-        return sleepDurationText(from: item.start, to: item.end)
+        return durationText(item.sleepSpans.reduce(0) { $0 + $1.upperBound.timeIntervalSince($1.lowerBound) })
     }
 
     private func lane(for kind: EventKind) -> Double {
@@ -525,15 +547,18 @@ private struct StatisticsRhythm: View {
         let hitRadius = AppDesign.Metrics.minimumTouch / 2
         var best: (event: UUID, distance: CGFloat)?
         for item in events {
-            guard let start = chart.position(forX: item.start),
-                  let end = chart.position(forX: item.end),
-                  let row = chart.position(forY: lane(for: item.event.kind))
-            else { continue }
-            let dx = max(min(start, end) - point.x, point.x - max(start, end), 0)
-            let dy = point.y - row
-            let distance = dx * dx + dy * dy
-            if distance <= hitRadius * hitRadius, distance < (best?.distance ?? .infinity) {
-                best = (item.id, distance)
+            guard let row = chart.position(forY: lane(for: item.event.kind)) else { continue }
+            let spans = item.sleepSpans.isEmpty ? [item.start ..< item.end] : item.sleepSpans
+            for span in spans {
+                guard let start = chart.position(forX: span.lowerBound),
+                      let end = chart.position(forX: span.upperBound)
+                else { continue }
+                let dx = max(min(start, end) - point.x, point.x - max(start, end), 0)
+                let dy = point.y - row
+                let distance = dx * dx + dy * dy
+                if distance <= hitRadius * hitRadius, distance < (best?.distance ?? .infinity) {
+                    best = (item.id, distance)
+                }
             }
         }
         return best?.event

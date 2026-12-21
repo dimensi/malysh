@@ -103,3 +103,39 @@ struct SwitchCareSideIntent: LiveActivityIntent {
         #endif
     }
 }
+
+/// Sets the state shown by that card, never blindly toggles a later state.
+struct SetSleepPauseActivityIntent: LiveActivityIntent {
+    static let title: LocalizedStringResource = "Пауза сна"
+    static let openAppWhenRun = false
+    static let isDiscoverable = false
+
+    @Parameter(title: "Запись") var eventID: String
+    @Parameter(title: "Ребёнок") var babyID: String
+    @Parameter(title: "Пауза") var paused: Bool
+    @Parameter(title: "Версия") var revision: String
+
+    init() {}
+
+    init(eventID: UUID, babyID: UUID, paused: Bool, revision: UUID?) {
+        self.eventID = eventID.uuidString
+        self.babyID = babyID.uuidString
+        self.paused = paused
+        self.revision = revision?.uuidString ?? ""
+    }
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        guard let eventID = UUID(uuidString: eventID), let babyID = UUID(uuidString: babyID),
+              revision.isEmpty || UUID(uuidString: revision) != nil
+        else { throw CareIntentFailure.invalidParameters }
+        #if MALYSH_WIDGET_EXTENSION
+            throw CareIntentFailure.appUnavailable
+        #else
+            try await CareActivityRuntime.current.setSleepPaused(
+                eventID: eventID, babyID: babyID, paused: paused, expectedRevision: UUID(uuidString: revision)
+            )
+            return .result()
+        #endif
+    }
+}

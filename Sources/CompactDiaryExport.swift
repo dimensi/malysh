@@ -159,6 +159,29 @@ struct CompactDiaryBody: Encodable {
         var diaperType: DiaperType?
         var stoolDetails: StoolDetails?
 
+        /// A paused/continued timer has multiple actual spans but compact JSON v1
+        /// has no session IDs. Export those spans using the existing timer shape.
+        static func projection(_ event: CareEvent, range: DiaryExportRange, asOf: Date) -> [Self] {
+            guard event.kind == .sleep, let session = event.sleepSession else {
+                return Event(event, range: range, asOf: asOf).map { [$0] } ?? []
+            }
+            var ordinary = event
+            ordinary.sleepSession = nil
+            var spans = session.closed.compactMap { span in
+                ordinary.start = span.start
+                ordinary.end = span.end
+                return Event(ordinary, range: range, asOf: asOf)
+            }
+            if let current = session.currentStart {
+                ordinary.start = current
+                ordinary.end = nil
+                if let open = Event(ordinary, range: range, asOf: asOf) {
+                    spans.append(open)
+                }
+            }
+            return spans
+        }
+
         init?(_ event: CareEvent, range: DiaryExportRange, asOf: Date) {
             guard event.start < range.endExclusive, event.start <= asOf else { return nil }
             kind = event.kind

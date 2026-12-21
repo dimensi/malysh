@@ -21,6 +21,12 @@ struct CareActivityAttributes: ActivityAttributes, Sendable {
         var sideStartedAt: Date?
         var relayDeliveryID: String?
         var relayTransition: String?
+        // Scalars only: an unbounded interval history does not belong in ActivityKit content.
+        var sleepTimerOrigin: Date?
+        var sleepPauseStartedAt: Date?
+        var sleepFixedSeconds: Double?
+        var sleepRevision: UUID?
+        var allowsSleepPause: Bool?
 
         var withoutRelayDelivery: Self {
             var content = self

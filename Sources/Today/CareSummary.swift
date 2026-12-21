@@ -7,6 +7,8 @@ struct CareSummaryActions {
     let editStart: (CareEvent) -> Void
     let openFeedingReminder: () -> Void
     let activityVisibilityChanged: (CareEvent, Bool) -> Void
+    var canPauseSleep: (CareEvent) -> Bool = { _ in false }
+    var changeSleepPause: (CareEvent) -> Void = { _ in }
 }
 
 struct CareSummary<FeedingDialog: View>: View {
@@ -203,7 +205,8 @@ struct CareSummary<FeedingDialog: View>: View {
             isPending: isPending,
             editStart: isPending ? nil : { actions.editStart(event) },
             finish: { actions.finish(event) },
-            fixedNow: fixedNow
+            fixedNow: fixedNow,
+            changePause: !isPending && actions.canPauseSleep(event) ? { actions.changeSleepPause(event) } : nil
         )
         .activeCardAppearance(enabled: isRevealed, backdrop: .clear)
         .id("activity.\(event.id.uuidString)")

@@ -4,6 +4,66 @@ import XCTest
 
 @MainActor
 final class PersistenceTests: XCTestCase {
+    // P: A paused root, its accumulated spans, and stale command revision survive
+    // restart; finishing while paused swaps the root and inserts spans exactly once.
+    func testPausedSleepFinishesDurablyFromReopenedLocalStore() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        addTeardownBlock { try FileManager.default.removeItem(at: folder) }
+        let baby = Baby(name: "Тест")
+        let start = Date().addingTimeInterval(-3_600)
+        let pause = UUID()
+        let resumed = UUID()
+        let secondPause = UUID()
+        let timer = CareEvent(babyID: baby.id, kind: .sleep, start: start)
+        do {
+            let store = AppStore(persistence: Persistence(directory: folder))
+            await store.load()
+            try store.persistence.saveBaby(baby)
+            try await store.refresh()
+            // Turning mirroring off may leave an older owner root in the same
+            // SQLite store. An unmarked root cannot acquire pause state.
+            let older = CareEvent(babyID: baby.id, kind: .sleep, start: start.addingTimeInterval(-60))
+            try store.persistence.saveEvent(older)
+            XCTAssertFalse(store.canPauseSleep(older))
+            XCTAssertThrowsError(try store.setSleepPaused(eventID: older.id, babyID: baby.id,
+                                                            paused: true, expectedRevision: nil,
+                                                            at: start.addingTimeInterval(100)))
+            try store.delete(older)
+            try store.save(timer)
+            let armed = try XCTUnwrap(store.persistence.event(id: timer.id, babyID: baby.id))
+            XCTAssertEqual(armed.sleepPauseLocalOnly, true)
+            store.requestCloud(true)
+            XCTAssertFalse(store.cloudRequested)
+            try store.setSleepPaused(eventID: timer.id, babyID: baby.id, paused: true,
+                                     expectedRevision: nil, at: start.addingTimeInterval(300), commandID: pause)
+            try store.setSleepPaused(eventID: timer.id, babyID: baby.id, paused: false,
+                                     expectedRevision: pause, at: start.addingTimeInterval(360), commandID: resumed)
+            try store.setSleepPaused(eventID: timer.id, babyID: baby.id, paused: true,
+                                     expectedRevision: resumed, at: start.addingTimeInterval(480), commandID: secondPause)
+        }
+        let reopened = AppStore(persistence: Persistence(directory: folder))
+        await reopened.load()
+        let saved = try XCTUnwrap(reopened.persistence.event(id: timer.id, babyID: baby.id))
+        XCTAssertTrue(saved.isSleepPaused)
+        XCTAssertEqual(saved.sleepSession?.revision, secondPause)
+        XCTAssertEqual(saved.sleepElapsed(at: start.addingTimeInterval(600)), 420)
+        // A share invitation asks for the same cloud transition after local bootstrap.
+        reopened.requestCloud(true)
+        XCTAssertFalse(reopened.cloudRequested)
+        XCTAssertFalse(reopened.cloudSwitchInProgress)
+        XCTAssertFalse(reopened.persistence.cloudEnabled)
+        try reopened.setSleepPaused(eventID: timer.id, babyID: baby.id, paused: false,
+                                   expectedRevision: pause, at: start.addingTimeInterval(600))
+        XCTAssertEqual(try reopened.persistence.event(id: timer.id, babyID: baby.id), saved)
+        try reopened.finish(eventID: timer.id, babyID: baby.id, at: start.addingTimeInterval(601))
+        try reopened.finish(eventID: timer.id, babyID: baby.id, at: start.addingTimeInterval(602))
+        let finished = try reopened.persistence.events(babyID: baby.id).sorted { $0.start < $1.start }
+        XCTAssertEqual(finished.map(\.id), [timer.id, resumed])
+        XCTAssertEqual(finished.map(\.sleepSessionID), [timer.id, timer.id])
+        XCTAssertEqual(finished.map(\.end), [start.addingTimeInterval(300), start.addingTimeInterval(480)])
+        XCTAssertTrue(finished.allSatisfy { $0.sleepSession == nil && $0.sleepPauseLocalOnly == nil })
+    }
+
     func testCloudModeReopensBothSQLiteStoresAndSavesPendingChanges() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         addTeardownBlock { try FileManager.default.removeItem(at: directory) }

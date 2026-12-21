@@ -111,12 +111,16 @@ struct CurrentCareWidget: View {
 
     private var sleep: Status {
         if let sleep = scene.sleep {
+            if let pause = sleep.sleepPauseStartedAt {
+                return Status(value: careSessionTimer(pause), detail: Text("Пауза сна"), isTimer: true,
+                              symbol: "pause.circle")
+            }
             let start = sleep.start
             let detail = dashboard
                 ? Text("Спит с \(start.formatted(date: .omitted, time: .shortened))")
                 : Text("Спит с \(recordedTime(start, today: calendar.isDate(start, inSameDayAs: scene.entry.date)))")
 
-            return Status(value: careSessionTimer(start), detail: detail, isTimer: true, symbol: "moon")
+            return Status(value: careSessionTimer(sleep.displayClockStart), detail: detail, isTimer: true, symbol: "moon")
         }
         if let last = scene.summary.lastSleep {
             return Status(value: careElapsedTimer(last.end), detail: Text("Бодрствует"), isTimer: true,

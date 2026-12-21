@@ -90,10 +90,10 @@ private struct CompactDiaryRead: Sendable {
             try Self.readPages(context, request: eventRequest, checkCancellation: checkCancellation) { payload in
                 let event = try decoder.decode(CareEvent.self, from: payload)
                 guard event.babyID == id else { throw CocoaError(.coderReadCorrupt) }
-                guard let exported = CompactDiaryBody.Event(event, range: range, asOf: asOf) else { return }
-                eventCount += 1
+                let exported = CompactDiaryBody.Event.projection(event, range: range, asOf: asOf)
+                eventCount += exported.count
                 if includeBody {
-                    events.append(exported)
+                    events.append(contentsOf: exported)
                 }
             }
 
@@ -116,7 +116,11 @@ private struct CompactDiaryRead: Sendable {
         }
         try checkCancellation()
         summary = DiaryExportSummary(eventCount: eventCount, measurementCount: measurementCount)
-        self.events = events
+        // A later interval of an active sleep can follow another event in the same page.
+        self.events = events.enumerated().sorted { left, right in
+            left.element.start == right.element.start ? left.offset < right.offset
+                : left.element.start < right.element.start
+        }.map(\.element)
         self.measurements = measurements
     }
 

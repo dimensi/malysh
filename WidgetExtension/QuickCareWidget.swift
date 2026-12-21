@@ -78,7 +78,8 @@ struct QuickCareWidget: View {
 
             column(("SceneMoonMini", "moon.stars"), action: .sleep, artSize: artSize) {
                 if let sleep = scene.sleep {
-                    WidgetSceneTimer(start: sleep.start, size: sleepTimerSize, label: "Спит",
+                    WidgetSceneTimer(start: sleep.displayClockStart, size: sleepTimerSize,
+                                     label: sleep.isSleepPaused ? "Пауза сна" : "Спит",
                                      alignment: .center, fontWidth: .condensed)
                 } else {
                     lastTime(scene.summary.lastSleep?.end, label: "Последний сон закончился")
@@ -178,7 +179,8 @@ struct QuickCareWidget: View {
     @ViewBuilder private var compactSleep: some View {
         if let sleep = scene.sleep {
             HStack(spacing: 4) {
-                WidgetSceneTimer(start: sleep.start, size: sleepTimerSize, label: "Спит",
+                WidgetSceneTimer(start: sleep.displayClockStart, size: sleepTimerSize,
+                                     label: sleep.isSleepPaused ? "Пауза сна" : "Спит",
                                  alignment: .center, fontWidth: .condensed)
                 SceneCircle(.sleep, scene: scene)
             }

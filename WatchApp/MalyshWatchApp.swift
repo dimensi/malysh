@@ -517,6 +517,7 @@ private struct WatchDiaryView: View {
             {
                 WatchTimerView(store: store, event: event, canWrite: diary.canWrite,
                                pendingSync: diary.isPendingPartnerEvent(event.id),
+                               allowsSleepPauses: diary.supportsSleepPauses == true,
                                onAdjustStart: {
                                    path.append(.timerStart(diaryID: diaryID, eventID: eventID))
                                }) {
@@ -710,8 +711,8 @@ private struct WatchRunningTimer: View {
                     .frame(width: 34, height: 34)
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
-                    let elapsed = event.elapsed(now: .now)
-                    Text(sleeping ? "Спит уже" : "Кормление")
+                    let elapsed = sleeping ? event.sleepElapsed(at: .now) : event.elapsed(now: .now)
+                    Text(sleeping ? (event.isSleepPaused ? "Сон на паузе" : "Спит уже") : "Кормление")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                     ViewThatFits(in: .horizontal) {
@@ -722,7 +723,9 @@ private struct WatchRunningTimer: View {
                     .monospacedDigit()
                     .accessibilityLabel(watchMinutes(elapsed))
                     Group {
-                        if sleeping {
+                        if let pause = event.sleepSession?.pauseStartedAt {
+                            Text("Пауза: \(watchMinutes(Date.now.timeIntervalSince(pause), compact: true))")
+                        } else if sleeping {
                             Text("с \(event.start.formatted(date: .omitted, time: .shortened))")
                         } else {
                             Text(event.side.label)
@@ -1172,6 +1175,7 @@ private struct WatchTimerView: View {
     /// A partner timer that waits for its CloudKit import: the phone cannot
     /// finish or switch it yet, so the Watch keeps it read-only.
     let pendingSync: Bool
+    let allowsSleepPauses: Bool
     let onAdjustStart: () -> Void
     let onFinish: () -> Void
 
@@ -1179,8 +1183,10 @@ private struct WatchTimerView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: AppDesign.Spacing.group) {
                 Label(
-                    event.kind == .sleep ? "Малыш спит" : "\(event.side.label) грудь",
-                    systemImage: event.kind == .sleep ? "moon.zzz.fill" : "heart.fill"
+                    event.kind == .sleep
+                        ? (event.isSleepPaused ? "Сон на паузе" : "Малыш спит") : "\(event.side.label) грудь",
+                    systemImage: event.kind == .sleep
+                        ? (event.isSleepPaused ? "pause.circle.fill" : "moon.zzz.fill") : "heart.fill"
                 )
                 .font(AppDesign.Typography.itemTitle)
                 .accessibilityAddTraits(.isHeader)
@@ -1194,9 +1200,23 @@ private struct WatchTimerView: View {
                         .accessibilityIdentifier("watch.timer.pending")
                 }
 
-                WatchElapsedText(start: event.start)
-                    .font(.largeTitle.bold())
-                    .accessibilityIdentifier("watch.timer.elapsed")
+                Group {
+                    if event.isSleepPaused {
+                        Text(watchMinutes(event.sleepElapsed(at: .now)))
+                    } else {
+                        WatchElapsedText(start: event.sleepTimerOrigin ?? event.start)
+                    }
+                }
+                .font(.largeTitle.bold())
+                .accessibilityIdentifier("watch.timer.elapsed")
+                if let pause = event.sleepSession?.pauseStartedAt {
+                    HStack {
+                        Text("Пауза")
+                        WatchElapsedText(start: pause)
+                    }
+                    .font(.caption)
+                    .accessibilityIdentifier("watch.timer.sleep.pauseElapsed")
+                }
 
                 if event.kind == .breast {
                     TimelineView(.periodic(from: .now, by: isLuminanceReduced ? 60 : 1)) { context in
@@ -1237,6 +1257,19 @@ private struct WatchTimerView: View {
                     .accessibilityHint(pendingSync ? "Таймер запущен партнёром и ждёт синхронизации" : "")
                 }
 
+                if event.kind == .sleep, allowsSleepPauses {
+                    Button {
+                        _ = store.record(.setSleepPaused(!event.isSleepPaused, expected: WatchTimerVersion(event)),
+                                         eventID: event.id)
+                    } label: {
+                        Label(event.isSleepPaused ? "Продолжить сон" : "Пауза",
+                              systemImage: event.isSleepPaused ? "play.fill" : "pause.fill")
+                            .frame(maxWidth: .infinity, minHeight: AppDesign.Metrics.minimumTouch)
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(!canWrite || isLuminanceReduced || pendingSync)
+                    .accessibilityIdentifier("watch.timer.sleep.pause")
+                }
                 Button {
                     onAdjustStart()
                 } label: {

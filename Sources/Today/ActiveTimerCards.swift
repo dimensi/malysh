@@ -238,6 +238,7 @@ struct SleepTimerCard: View {
     let editStart: (() -> Void)?
     let finish: () -> Void
     var fixedNow: Date?
+    var changePause: (() -> Void)? = nil
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 1)) { context in
@@ -245,8 +246,8 @@ struct SleepTimerCard: View {
             VStack(alignment: .leading, spacing: 0) {
                 TimerCardHeader(
                     event: event,
-                    symbol: "moon.zzz.fill",
-                    title: "Малыш спит",
+                    symbol: event.isSleepPaused ? "pause.circle.fill" : "moon.zzz.fill",
+                    title: event.isSleepPaused ? "Сон на паузе" : "Малыш спит",
                     isPending: isPending,
                     editStart: editStart,
                     now: now
@@ -256,22 +257,43 @@ struct SleepTimerCard: View {
                         .padding(.top, AppDesign.Spacing.related)
                 }
                 Group {
-                    if fixedNow != nil {
-                        Text(timerClockText(event.elapsed(now: now)))
+                    if let origin = event.sleepTimerOrigin, fixedNow == nil {
+                        Text(origin, style: .timer)
                     } else {
-                        Text(event.start, style: .timer)
+                        Text(timerClockText(event.sleepElapsed(at: now)))
                     }
                 }
                 .font(.largeTitle.bold())
                 .monospacedDigit()
                 .padding(.top, AppDesign.Spacing.group)
-                .accessibilityLabel("Прошло \(durationText(event.elapsed(now: now)))")
+                .accessibilityLabel("Время сна: \(durationText(event.sleepElapsed(at: now)))")
+                if let pauseStartedAt = event.sleepSession?.pauseStartedAt {
+                    Text("Пауза: \(durationText(now.timeIntervalSince(pauseStartedAt)))")
+                        .foregroundStyle(.secondary)
+                        .padding(.top, AppDesign.Spacing.related)
+                }
+                if let count = event.sleepSession?.completedPauseCount, count > 0 {
+                    Label("\(count) пробужд.", systemImage: "sun.horizon")
+                        .font(AppDesign.Typography.detail)
+                        .foregroundStyle(.secondary)
+                        .padding(.top, AppDesign.Spacing.related)
+                }
                 ActiveTimerStartLine(
                     start: event.start,
                     now: now,
                     isHiddenFromAccessibility: editStart != nil && !isPending
                 )
                 .padding(.top, AppDesign.Spacing.related)
+                if let changePause {
+                    Button(action: changePause) {
+                        Label(event.isSleepPaused ? "Продолжить сон" : "Пауза",
+                              systemImage: event.isSleepPaused ? "play.fill" : "pause.fill")
+                            .frame(maxWidth: .infinity, minHeight: AppDesign.Metrics.minimumTouch)
+                    }
+                    .buttonStyle(.bordered)
+                    .accessibilityIdentifier("timer.sleep.pause")
+                    .padding(.top, AppDesign.Spacing.contentInset)
+                }
                 PrimaryCardButton(
                     "Завершить сон",
                     symbol: "sun.max.fill",

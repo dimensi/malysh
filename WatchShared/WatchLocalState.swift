@@ -55,9 +55,10 @@ struct WatchLocalState: Codable, Equatable, Sendable {
                 if case .stoolDetails = operation.action, diary.isPendingPartnerEvent(operation.eventID) {
                     continue
                 }
-                if let event = try? operation.applying(to: diary.events, now: max(now, operation.date)) {
-                    diary.events.removeAll { $0.id == event.id }
-                    diary.events.append(event)
+                if let updated = try? operation.applyingEvents(to: diary.events, now: max(now, operation.date)) {
+                    let replaced = Set(updated.map(\.id)).union([operation.eventID])
+                    diary.events.removeAll { replaced.contains($0.id) }
+                    diary.events.append(contentsOf: updated)
                 }
             }
             return diary
@@ -98,7 +99,12 @@ struct WatchLocalState: Codable, Equatable, Sendable {
                 try operation.validateStoolDetailsCommand()
             }
         } else {
-            _ = try operation.applying(to: diary.events)
+            if case .setSleepPaused = operation.action {
+                guard diary.supportsSleepPauses == true,
+                      !diary.isPendingPartnerEvent(operation.eventID)
+                else { throw WatchRejection.invalidOperation }
+            }
+            _ = try operation.applyingEvents(to: diary.events)
         }
         pending.append(operation)
         acknowledgeRejection()

@@ -71,6 +71,7 @@ final class Persistence {
     enum Failure: LocalizedError {
         case missingModel, notLoaded, missingBaby, missingStore, cloudDisabled, diaryChanged
         case diaryAlreadyImported
+        case localSleepInProgress
         case cloudRollbackFailed(switchError: Error, rollbackError: Error)
 
         var errorDescription: String? {
@@ -84,6 +85,7 @@ final class Persistence {
                 "Не удалось открыть базу данных после переключения iCloud. Повторите попытку."
             case .diaryChanged: "Список дневников изменился. Проверьте его и повторите действие."
             case .diaryAlreadyImported: "Этот дневник уже импортирован."
+            case .localSleepInProgress: "Завершите локальный сон, прежде чем использовать синхронизацию iCloud."
             }
         }
     }
@@ -191,6 +193,20 @@ final class Persistence {
             }
             if container.viewContext.hasChanges {
                 try container.viewContext.save()
+            }
+            if enabled, !previousMode {
+                // New pause-capable roots always have the V6 scalars, so no
+                // unrelated event history or legacy payload is fetched here.
+                let sleeps = try objects(
+                    entity: "EventRecord",
+                    predicate: NSPredicate(format: "kind == %@ AND endAt == nil", EventKind.sleep.rawValue)
+                )
+                for row in sleeps {
+                    let event: CareEvent = try decode(row)
+                    if event.end == nil, event.sleepPauseLocalOnly == true || event.sleepSession != nil {
+                        throw Failure.localSleepInProgress
+                    }
+                }
             }
         }
 
@@ -871,6 +887,47 @@ final class Persistence {
             }
         }
         try? eventAuthorBackfillCache.remove(eventIDs: [event.id])
+    }
+
+    /// One durable local transaction. Mirrored rows would need a server-side
+    /// authority: distinct Core Data inserts with the same domain UUID are not unique in CloudKit.
+    func finishLocalSleepSession(
+        replacing original: CareEvent, with intervals: [CareEvent], transactionAuthor: String? = nil
+    ) throws {
+        guard isLoaded, !cloudEnabled, cloudStartupError == nil, original.sleepSession != nil,
+              intervals.first?.id == original.id,
+              Set(intervals.map(\.id)).count == intervals.count,
+              intervals.allSatisfy({ $0.babyID == original.babyID && $0.kind == .sleep
+                  && $0.sleepSessionID == original.id && $0.sleepSession == nil
+                  && ($0.end ?? $0.start) > $0.start })
+        else { throw ChildProfileError.conflict }
+        let context = container.viewContext
+        let previousAuthor = context.transactionAuthor
+        let previousMergePolicy = context.mergePolicy
+        if let transactionAuthor { context.transactionAuthor = transactionAuthor }
+        context.mergePolicy = NSErrorMergePolicy
+        defer {
+            context.transactionAuthor = previousAuthor
+            context.mergePolicy = previousMergePolicy
+        }
+        do {
+            try transaction {
+                guard let baby = try babyObject(id: original.babyID),
+                      let store = baby.objectID.persistentStore, store == privateStore else { throw Failure.missingStore }
+                let keys = intervals.map { $0.id as NSUUID }
+                let rows = try objects(entity: "EventRecord", predicate: NSPredicate(format: "id IN %@", keys))
+                guard rows.count == 1, let root = rows.first, root.objectID.persistentStore == store,
+                      try decode(root) == original else { throw ChildProfileError.conflict }
+                for event in intervals {
+                    try event.validate()
+                    let row = event.id == original.id ? root : try insert(entity: "EventRecord", store: store)
+                    try Self.writeEventFields(event, to: row, baby: baby)
+                }
+            }
+        } catch where isEventSaveConflict(error) {
+            throw ChildProfileError.conflict
+        }
+        try? eventAuthorBackfillCache.remove(eventIDs: intervals.map(\.id))
     }
 
     private func isEventSaveConflict(_ error: Error) -> Bool {

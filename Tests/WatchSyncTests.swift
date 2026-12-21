@@ -48,6 +48,50 @@ final class WatchSyncTests: XCTestCase {
         XCTAssertEqual(state.pending, [breast, sleep, switchSide, finishBreast, finishSleep])
     }
 
+    // AW: a resumed interval uses the persisted command ID across every optimistic replay.
+    func testSleepPauseQueueReopensAndSplitIDsStayStable() throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appending(path: "WatchDiary.json")
+        let babyID = UUID()
+        let start = Date().addingTimeInterval(-600)
+        let timer = CareEvent(babyID: babyID, kind: .sleep, start: start)
+        var diary = WatchDiary(id: babyID, name: "Малыш", canWrite: true, events: [timer])
+        diary.supportsSleepPauses = true
+        var state = WatchLocalState()
+        state.receive(WatchSnapshot(streamID: streamID, revision: 1, generatedAt: .now,
+                                    selectedID: babyID, diaries: [diary]))
+        let pause = WatchOperation(babyID: babyID, eventID: timer.id, date: start.addingTimeInterval(180),
+                                   action: .setSleepPaused(true, expected: WatchTimerVersion(timer)))
+        try state.enqueue(pause)
+        let paused = try XCTUnwrap(state.selectedDiary?.active(.sleep))
+        XCTAssertTrue(paused.isSleepPaused)
+        XCTAssertEqual(paused.sleepElapsed(at: .now), 180)
+        let adjust = WatchOperation(babyID: babyID, eventID: timer.id, date: start.addingTimeInterval(210),
+                                    action: .adjustStart(start.addingTimeInterval(-30), expected: WatchTimerVersion(paused)))
+        try state.enqueue(adjust)
+        let adjusted = try XCTUnwrap(state.selectedDiary?.active(.sleep))
+        XCTAssertEqual(adjusted.sleepSession?.revision, adjust.id)
+        XCTAssertEqual(adjusted.sleepElapsed(at: .now), 210)
+        let resume = WatchOperation(babyID: babyID, eventID: timer.id, date: start.addingTimeInterval(240),
+                                    action: .setSleepPaused(false, expected: WatchTimerVersion(adjusted)))
+        try state.enqueue(resume)
+        let resumed = try XCTUnwrap(state.selectedDiary?.active(.sleep))
+        XCTAssertEqual(resumed.sleepSession?.currentID, resume.id)
+        XCTAssertEqual(state.selectedDiary?.active(.sleep)?.sleepSession?.currentID, resume.id)
+        let finish = WatchOperation(babyID: babyID, eventID: timer.id, date: start.addingTimeInterval(420),
+                                    action: .finish(expected: WatchTimerVersion(resumed)))
+        try state.enqueue(finish)
+        try state.write(to: url)
+        state = try WatchLocalState.read(from: url)
+        let saved = try XCTUnwrap(state.selectedDiary).events.sorted { $0.start < $1.start }
+        XCTAssertEqual(saved.map(\.id), [timer.id, resume.id])
+        XCTAssertEqual(saved.map(\.sleepSessionID), [timer.id, timer.id])
+        XCTAssertEqual(saved.map { $0.sleepElapsed(at: .now) }, [210, 180])
+        XCTAssertNil(state.selectedDiary?.active(.sleep))
+        XCTAssertEqual(state.pending, [pause, adjust, resume, finish])
+    }
+
     func testStaleAndOutOfOrderReceiptsCannotRestoreRevokedDiaryOrAdvanceTheWrongHead() throws {
         let babyID = UUID()
         let authorized = snapshot(1, babyID: babyID)

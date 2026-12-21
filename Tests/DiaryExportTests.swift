@@ -153,7 +153,7 @@ final class DiaryExportTests: XCTestCase {
             let document = try await persistence.exportDiary(id: baby.id)
             let archive = try XCTUnwrap(JSONSerialization.jsonObject(with: document.data) as? [String: Any])
             var unknownVersion = archive
-            unknownVersion["schemaVersion"] = 2
+            unknownVersion["schemaVersion"] = 3
             let unsupported = try JSONSerialization.data(withJSONObject: unknownVersion)
             XCTAssertThrowsError(
                 try DiarySnapshot.importedCopy(from: unsupported),
@@ -210,6 +210,47 @@ final class DiaryExportTests: XCTestCase {
         try reopenedStore.selectAndReload(baby.id)
         XCTAssertEqual(reopenedStore.events, [snack, event])
         XCTAssertEqual(reopenedStore.measurements, [measurement])
+    }
+
+    // SP/E: existing v1 readers keep exact finished intervals; only an active
+    // paused root requires v2 because a legacy timer would count the pause.
+    func testSleepArchivePreservesGroupsAndPausedStateWithFreshIDs() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        addTeardownBlock { try FileManager.default.removeItem(at: directory) }
+        let persistence = Persistence(directory: directory)
+        try await persistence.load()
+        let baby = Baby(name: "Сон")
+        try persistence.saveBaby(baby)
+        let start = Date(timeIntervalSince1970: 1_704_067_200)
+        let group = UUID()
+        for (lower, upper) in [(0.0, 600.0), (900.0, 1200.0)] {
+            var segment = CareEvent(babyID: baby.id, kind: .sleep, start: start + lower, end: start + upper)
+            segment.sleepSessionID = group
+            try persistence.saveEvent(segment)
+        }
+
+        let finishedDocument = try await persistence.exportDiary(id: baby.id)
+        let finishedJSON = try XCTUnwrap(JSONSerialization.jsonObject(with: finishedDocument.data) as? [String: Any])
+        XCTAssertEqual(finishedJSON["schemaVersion"] as? Int, 1)
+        let finishedCopy = try DiarySnapshot.importedCopy(from: finishedDocument.data)
+        let copyGroup = try XCTUnwrap(finishedCopy.events.first?.sleepSessionID)
+        XCTAssertNotEqual(copyGroup, group)
+        XCTAssertEqual(finishedCopy.events.compactMap(\.sleepSessionID), [copyGroup, copyGroup])
+
+        var pause = CareEvent(babyID: baby.id, kind: .sleep, start: start + 1800)
+        XCTAssertTrue(pause.setSleepPaused(true, at: start + 2400, expectedRevision: nil, newRevision: UUID()))
+        try persistence.saveEvent(pause)
+        let pausedDocument = try await persistence.exportDiary(id: baby.id)
+        var pausedJSON = try XCTUnwrap(JSONSerialization.jsonObject(with: pausedDocument.data) as? [String: Any])
+        XCTAssertEqual(pausedJSON["schemaVersion"] as? Int, 2)
+        let pauseCopy = try XCTUnwrap(DiarySnapshot.importedCopy(from: pausedDocument.data).events.first { $0.end == nil })
+        XCTAssertNotEqual(pauseCopy.id, pause.id)
+        XCTAssertNotEqual(pauseCopy.sleepSession?.revision, pause.sleepSession?.revision)
+        XCTAssertEqual(pauseCopy.sleepSession?.closed.first?.id, pauseCopy.id)
+        XCTAssertTrue(pauseCopy.isSleepPaused)
+        XCTAssertEqual(pauseCopy.sleepElapsed(at: start + 3000), 600)
+        pausedJSON["schemaVersion"] = 1
+        XCTAssertThrowsError(try DiarySnapshot.importedCopy(from: JSONSerialization.data(withJSONObject: pausedJSON)))
     }
 
     // E: replacement must never mix another diary's data or lose the current diary's photos on failure.

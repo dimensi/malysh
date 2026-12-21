@@ -41,8 +41,16 @@ struct WatchOperation: Codable, Equatable, Sendable {
             event.switchSide(at: date)
         case let .adjustStart(newStart, expected: expected):
             event = try adjustedStart(in: events, newStart: newStart, expected: expected, now: now)
+        case let .setSleepPaused(paused, expected):
+            event = try activeTimer(in: events, expected: expected)
+            guard event.setSleepPaused(paused, at: date, expectedRevision: expected.sleepRevision, newRevision: id)
+            else { throw WatchRejection.timerChanged }
         case let .finish(expected: expected):
             event = try activeTimer(in: events, expected: expected)
+            if event.sleepSession != nil {
+                // Callers that support a split finish use applyingEvents.
+                throw WatchRejection.invalidOperation
+            }
             event.finish(at: date)
         }
         do {
@@ -53,12 +61,28 @@ struct WatchOperation: Codable, Equatable, Sendable {
         return event
     }
 
+    func applyingEvents(to events: [CareEvent], now: Date = Date()) throws -> [CareEvent] {
+        if case let .finish(expected) = action {
+            let event = try activeTimer(in: events, expected: expected)
+            if event.sleepSession != nil {
+                guard let segments = event.finishingSleep(at: date) else { throw WatchRejection.invalidOperation }
+                do {
+                    for segment in segments { try segment.validate(now: now) }
+                } catch {
+                    throw WatchRejection.invalidOperation
+                }
+                return segments
+            }
+        }
+        return [try applying(to: events, now: now)]
+    }
+
     private func adjustedStart(in events: [CareEvent], newStart: Date, expected: WatchTimerVersion,
                                now: Date) throws -> CareEvent
     {
         let event = try activeTimer(in: events, expected: expected)
         do {
-            return try event.adjustingActiveStart(to: newStart, now: now)
+            return try event.adjustingActiveStart(to: newStart, now: now, sleepRevision: id)
         } catch {
             throw WatchRejection.invalidOperation
         }
@@ -108,12 +132,13 @@ enum WatchAction: Codable, Equatable, Sendable {
     case startSleep
     case switchBreast(to: BreastSide, expected: WatchTimerVersion)
     case adjustStart(Date, expected: WatchTimerVersion)
+    case setSleepPaused(Bool, expected: WatchTimerVersion)
     case finish(expected: WatchTimerVersion)
 
     var createsEvent: Bool {
         switch self {
         case .startBreast, .startSleep, .bottle, .diaper: true
-        case .switchBreast, .adjustStart, .finish, .stoolDetails: false
+        case .switchBreast, .adjustStart, .setSleepPaused, .finish, .stoolDetails: false
         }
     }
 
@@ -134,6 +159,7 @@ struct WatchTimerVersion: Codable, Equatable, Sendable {
     private let sideStartedAt: Date?
     private let leftSeconds: TimeInterval
     private let rightSeconds: TimeInterval
+    let sleepRevision: UUID?
 
     init(_ event: CareEvent) {
         kind = event.kind
@@ -142,6 +168,7 @@ struct WatchTimerVersion: Codable, Equatable, Sendable {
         sideStartedAt = event.sideStartedAt
         leftSeconds = event.leftSeconds
         rightSeconds = event.rightSeconds
+        sleepRevision = event.sleepSession?.revision
     }
 }
 
@@ -170,6 +197,7 @@ struct WatchDiary: Codable, Equatable, Identifiable, Sendable {
         let kind: EventKind
         let start: Date
         let sleepEnd: Date?
+        let sleepSessionID: UUID?
         let bottleML: Int?
         let diaperType: DiaperType?
 
@@ -178,13 +206,16 @@ struct WatchDiary: Codable, Equatable, Identifiable, Sendable {
             kind = event.kind
             start = event.start
             sleepEnd = event.kind == .sleep ? event.end : nil
+            sleepSessionID = event.sleepSessionID
             bottleML = event.kind == .bottle ? event.volumeML : nil
             diaperType = event.kind == .diaper ? event.diaperType : nil
         }
 
         func event(babyID: UUID) -> CareEvent {
-            CareEvent(id: id, babyID: babyID, kind: kind, start: start, end: sleepEnd, createdAt: start,
-                      volumeML: bottleML ?? 0, diaperType: diaperType ?? .wet)
+            var event = CareEvent(id: id, babyID: babyID, kind: kind, start: start, end: sleepEnd, createdAt: start,
+                                  volumeML: bottleML ?? 0, diaperType: diaperType ?? .wet)
+            event.sleepSessionID = sleepSessionID
+            return event
         }
     }
 
@@ -203,6 +234,7 @@ struct WatchDiary: Codable, Equatable, Identifiable, Sendable {
     var feedingInterval: FeedingInterval?
     var statisticsWindow: StatisticsWindow?
     var supportsStoolDetails: Bool?
+    var supportsSleepPauses: Bool?
     let birthDay: CivilDay?
     private let countsBreastfeeding: Bool?
 

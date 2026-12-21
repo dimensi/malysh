@@ -84,6 +84,26 @@ final class CompactDiaryExportTests: XCTestCase {
         XCTAssertEqual(clippedAtNow.end, cutoff)
         XCTAssertEqual(clippedAtNow.durationSeconds, 3600)
 
+        // SP/E: a paused sleep yields only actual intervals in compact JSON,
+        // not one continuous fallback span, and never exports internal IDs.
+        var paused = CareEvent(babyID: babyID, kind: .sleep, start: yesterday.start)
+        XCTAssertTrue(paused.setSleepPaused(true, at: yesterday.start + 600, expectedRevision: nil, newRevision: UUID()))
+        XCTAssertTrue(paused.setSleepPaused(false, at: yesterday.start + 900,
+                                           expectedRevision: paused.sleepSession?.revision, newRevision: UUID()))
+        XCTAssertTrue(paused.setSleepPaused(true, at: yesterday.start + 1200,
+                                           expectedRevision: paused.sleepSession?.revision, newRevision: UUID()))
+        let projections = CompactDiaryBody.Event.projection(paused, range: yesterday, asOf: cutoff)
+        XCTAssertEqual(projections.compactMap(\.durationSeconds), [600, 300])
+        XCTAssertEqual(projections.compactMap(\.activeAtCutoff), [false, false])
+        let interrupted = try CompactDiaryBody(
+            range: yesterday, asOf: cutoff, events: projections, measurements: []
+        ).encoded()
+        let interruptedWire = try object(interrupted)
+        XCTAssertEqual(interruptedWire["schemaVersion"] as? Int, 1)
+        let exported = try XCTUnwrap(interruptedWire["events"] as? [[String: Any]])
+        XCTAssertEqual(exported.count, 2)
+        XCTAssertTrue(exported.allSatisfy { $0["id"] == nil && $0["sleepSessionID"] == nil })
+
         let breast = CareEvent(babyID: UUID(), kind: .breast, start: yesterday.start.addingTimeInterval(-900),
                                side: .right, sideStartedAt: cutoff.addingTimeInterval(-600), leftSeconds: 3900)
         let active = try XCTUnwrap(CompactDiaryBody.Event(breast, range: yesterday, asOf: cutoff))

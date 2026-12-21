@@ -56,7 +56,8 @@ struct CareLiveActivityWidget: Widget {
                 }
             } compactLeading: {
                 if context.state.removed != true {
-                    CareActivityIslandIcon(title: context.state.title, appearance: context.state.appearance)
+                    CareActivityIslandIcon(title: context.state.smallTitle, appearance: context.state.appearance,
+                                            isPaused: context.state.sleepPauseStartedAt != nil)
                 }
             } compactTrailing: {
                 if context.state.removed != true {
@@ -64,7 +65,8 @@ struct CareLiveActivityWidget: Widget {
                 }
             } minimal: {
                 if context.state.removed != true {
-                    CareActivityIslandIcon(title: context.state.title, appearance: context.state.appearance)
+                    CareActivityIslandIcon(title: context.state.smallTitle, appearance: context.state.appearance,
+                                            isPaused: context.state.sleepPauseStartedAt != nil)
                 }
             }
             .widgetURL(activityURL(context))
@@ -107,7 +109,8 @@ private struct CompactCareActivityTimer: View {
 
     var body: some View {
         if !isLimitedInWidth {
-            CareActivityTimer(start: state.start, alignment: .trailing)
+            CareActivityTimer(start: state.sleepPauseStartedAt ?? state.clockStart,
+                              end: state.sleepPauseStartedAt == nil ? state.clockEnd : nil, alignment: .trailing)
                 .font(.caption2.weight(.medium))
                 .frame(width: 64, alignment: .trailing)
                 .foregroundStyle(.white)

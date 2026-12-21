@@ -127,6 +127,7 @@ final class CareActivityCoordinator: CareActivityCoordinating {
     /// bump observed during a drain notifies the owner once per transition.
     private var observedMirrorGenerations = 0
     var pendingMirrorsDidChange: (() -> Void)?
+    var allowsSleepPause: (CareEvent) -> Bool = { _ in false }
 
     init(backend: any CareActivityBackend = SystemCareActivityBackend()) {
         self.backend = backend
@@ -137,18 +138,35 @@ final class CareActivityCoordinator: CareActivityCoordinating {
         visibleDiaryIDs = Set(names.keys)
         let previous = desired
         desired = [:]
+        var completedSleepGroups: [UUID: (seconds: TimeInterval, end: Date)] = [:]
+        for event in events where event.kind == .sleep {
+            guard let group = event.sleepSessionID, let end = event.end else { continue }
+            let previous = completedSleepGroups[group] ?? (seconds: 0, end: end)
+            completedSleepGroups[group] = (previous.seconds + max(0, end.timeIntervalSince(event.start)),
+                                          max(previous.end, end))
+        }
         for event in events where event.kind == .breast || event.kind == .sleep {
             guard let name = names[event.babyID] else { continue }
             let breast = event.kind == .breast
+            let sleep = !breast && event.end == nil ? event.sleepSession : nil
+            let completedGroup = event.sleepSessionID.flatMap { completedSleepGroups[$0] }
+            let canPause = !breast && event.end == nil && !pendingPartnerEventIDs.contains(event.id)
+                && allowsSleepPause(event)
             desired[event.id] = Desired(
                 attributes: CareActivityAttributes(eventID: event.id, babyID: event.babyID),
                 content: .init(kind: event.kind, start: event.start,
                                side: breast ? event.side : nil,
                                babyName: PartnerDiaryNames.display(name),
-                               end: event.end, pending: pendingPartnerEventIDs.contains(event.id),
+                               end: completedGroup?.end ?? event.end, pending: pendingPartnerEventIDs.contains(event.id),
                                leftSeconds: breast ? event.leftSeconds : nil,
                                rightSeconds: breast ? event.rightSeconds : nil,
-                               sideStartedAt: breast ? event.sideStartedAt : nil),
+                               sideStartedAt: breast ? event.sideStartedAt : nil,
+                               sleepTimerOrigin: sleep == nil ? nil : event.sleepTimerOrigin,
+                               sleepPauseStartedAt: sleep?.pauseStartedAt,
+                               sleepFixedSeconds: completedGroup?.seconds
+                                   ?? (event.isSleepPaused ? sleep?.closedSleepSeconds : nil),
+                               sleepRevision: sleep?.revision,
+                               allowsSleepPause: canPause ? true : nil),
                 modifiedAt: event.modifiedAt
             )
         }

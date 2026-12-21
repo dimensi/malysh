@@ -126,8 +126,12 @@ struct DiaryEventDetail: View {
                 if let end = event.end {
                     field("Пробуждение", value: formattedDate(end))
                 }
+                if event.sleepSessionID != nil {
+                    Label("Часть сна с паузами", systemImage: "link")
+                        .foregroundStyle(AppDesign.Palette.secondaryText)
+                }
                 field(
-                    event.isActive ? "Спит сейчас" : "Продолжительность",
+                    event.isActive ? (event.isSleepPaused ? "Сон на паузе" : "Спит сейчас") : "Продолжительность",
                     value: event.end == nil ? durationText(event.elapsed(now: now)) : event.detail
                 )
             case .breast:

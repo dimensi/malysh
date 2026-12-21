@@ -4,6 +4,36 @@ import UIKit
 import XCTest
 
 final class WidgetSnapshotTests: XCTestCase {
+    // W: the widget's next minute tick must not count an active wake pause as sleep.
+    func testSleepPauseProjectionKeepsClosedSpanWithoutCountingPause() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try XCTUnwrap(TimeZone(secondsFromGMT: 0))
+        let day = Date(timeIntervalSince1970: 1_767_225_600)
+        let start = day.addingTimeInterval(43_200)
+        let baby = Baby(name: "Малыш")
+        var timer = CareEvent(babyID: baby.id, kind: .sleep, start: start)
+        let pause = start.addingTimeInterval(1800)
+        let revision = UUID()
+        XCTAssertTrue(timer.setSleepPaused(true, at: pause, expectedRevision: nil, newRevision: revision))
+        let paused = WidgetSnapshot(baby: baby, events: [timer], generatedAt: pause)
+        for after in [120.0, 900.0] {
+            let projected = paused.summary(at: pause.addingTimeInterval(after), calendar: calendar)
+            XCTAssertEqual(projected.day.sleepSeconds, 1800)
+            XCTAssertEqual(projected.day.sleepHours.count, 1)
+            XCTAssertEqual(projected.activeEvents.first?.displayClockStart, pause)
+        }
+
+        let resume = pause.addingTimeInterval(900)
+        XCTAssertTrue(timer.setSleepPaused(false, at: resume, expectedRevision: revision, newRevision: UUID()))
+        let running = WidgetSnapshot(baby: baby, events: [timer], generatedAt: resume)
+        let roundTrip = try JSONDecoder().decode(WidgetSnapshot.self, from: JSONEncoder().encode(running))
+        let projected = roundTrip.summary(at: resume.addingTimeInterval(600), calendar: calendar)
+        XCTAssertEqual(projected.day.sleepSeconds, 2400)
+        XCTAssertEqual(projected.day.sleepHours.count, 2)
+        XCTAssertEqual(projected.activeEvents.first?.displayClockStart, resume.addingTimeInterval(-1800))
+        XCTAssertFalse(paused.hasSameContent(as: running))
+    }
+
     func testFullHistoryPreservesDiaperAnchorsAlongsideFeedAndSleep() throws {
         let baby = Baby(name: "Малыш")
         let now = Date()

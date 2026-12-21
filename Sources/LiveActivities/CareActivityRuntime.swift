@@ -67,6 +67,9 @@ final class CareActivityRuntime {
         // the same cycle; the snapshot's semantic comparison suppresses no-op
         // writes and WidgetKit reloads.
         Self.observePendingMirrors(coordinator, store: store)
+        (coordinator as? CareActivityCoordinator)?.allowsSleepPause = { [weak store] event in
+            store?.canPauseSleep(event) == true
+        }
         NotificationCenter.default.publisher(for: .NSPersistentStoreRemoteChange)
             .merge(with: NotificationCenter.default.publisher(for: .malyshSharingChanged))
             .map { @Sendable in (name: $0.name, sender: NotificationSender($0)) }
@@ -366,6 +369,14 @@ final class CareActivityRuntime {
             WidgetCommandTiming.current?.mark("coordinatorFlushComplete")
         #endif
         await store.feedingReminders.flush()
+    }
+
+    func setSleepPaused(eventID: UUID, babyID: UUID, paused: Bool, expectedRevision: UUID?) async throws {
+        await ensureReady(checkCloudAccount: false)
+        try await performShortcutMutation {
+            try store.setSleepPaused(eventID: eventID, babyID: babyID, paused: paused,
+                                     expectedRevision: expectedRevision, at: .now, transactionAuthor: nil)
+        }
     }
 
     func switchSide(eventID: UUID, babyID: UUID, to side: BreastSide) async throws {

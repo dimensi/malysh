@@ -316,7 +316,7 @@ public struct Baby: Identifiable, Codable, Sendable, Equatable {
 }
 
 public enum EventValidationError: Error, LocalizedError, Sendable {
-    case futureStart, invalidEnd, invalidDuration, invalidVolume, invalidSideStart
+    case futureStart, invalidEnd, invalidDuration, invalidVolume, invalidSideStart, invalidSleepSession
     public var errorDescription: String? {
         switch self {
         case .futureStart: "Начало события не может быть в будущем."
@@ -324,6 +324,7 @@ public enum EventValidationError: Error, LocalizedError, Sendable {
         case .invalidDuration: "Длительность должна быть конечной и неотрицательной."
         case .invalidVolume: "Объём должен быть от 1 до 2000 мл."
         case .invalidSideStart: "Время начала кормления не соответствует событию."
+        case .invalidSleepSession: "Интервалы сна и пауз не согласованы."
         }
     }
 }
@@ -363,6 +364,65 @@ public struct EventAuthor: Codable, Sendable, Equatable {
     }
 }
 
+public struct SleepSessionInterval: Codable, Sendable, Equatable {
+    public var id: UUID
+    public var start: Date
+    public var end: Date
+
+    public init(id: UUID, start: Date, end: Date) {
+        self.id = id
+        self.start = start
+        self.end = end
+    }
+}
+
+/// Persisted on the addressed active event, never projected as another diary event.
+/// Allocating the next interval ID on resume makes a retried finish use identical IDs.
+public struct ActiveSleepSession: Codable, Sendable, Equatable {
+    public var closed: [SleepSessionInterval]
+    public var currentStart: Date?
+    public var currentID: UUID?
+    public var pauseStartedAt: Date?
+    public var revision: UUID
+
+    public init(closed: [SleepSessionInterval], currentStart: Date?, currentID: UUID?,
+                pauseStartedAt: Date?, revision: UUID)
+    {
+        self.closed = closed
+        self.currentStart = currentStart
+        self.currentID = currentID
+        self.pauseStartedAt = pauseStartedAt
+        self.revision = revision
+    }
+
+    public var closedSleepSeconds: TimeInterval {
+        closed.reduce(0) { $0 + $1.end.timeIntervalSince($1.start) }
+    }
+
+    public var completedPauseCount: Int {
+        max(0, closed.count - (pauseStartedAt == nil ? 0 : 1))
+    }
+
+    fileprivate func isValid(rootID: UUID, rootStart: Date, now: Date) -> Bool {
+        guard let first = closed.first, first.id == rootID, first.start == rootStart else { return false }
+        var previousEnd: Date?
+        var ids = Set<UUID>()
+        for interval in closed {
+            guard interval.start < interval.end, interval.end <= now,
+                  interval.start.timeIntervalSinceReferenceDate.isFinite,
+                  interval.end.timeIntervalSinceReferenceDate.isFinite,
+                  previousEnd.map({ $0 <= interval.start }) ?? true,
+                  ids.insert(interval.id).inserted else { return false }
+            previousEnd = interval.end
+        }
+        if let pauseStartedAt {
+            return pauseStartedAt == previousEnd && currentStart == nil && currentID == nil
+        }
+        guard let currentStart, let currentID, let previousEnd else { return false }
+        return previousEnd <= currentStart && currentStart <= now && !ids.contains(currentID)
+    }
+}
+
 public struct CareEvent: Identifiable, Codable, Sendable, Equatable {
     public var id: UUID
     public var babyID: UUID
@@ -373,6 +433,12 @@ public struct CareEvent: Identifiable, Codable, Sendable, Equatable {
     public var createdBy: EventAuthor?
     public var lastEditedBy: EventAuthor?
     public var endedBy: EventAuthor?
+    /// Group link for ordinary finished intervals. Absent on pre-pause records.
+    public var sleepSessionID: UUID?
+    /// The only active pause state; cleared when durable finish creates the actual intervals.
+    public var sleepSession: ActiveSleepSession?
+    /// Set only for a new local-only timer. Mirroring cannot start while such a root is active.
+    public var sleepPauseLocalOnly: Bool?
     public var kind: EventKind {
         didSet {
             if !allowsStoolDetails {
@@ -380,6 +446,11 @@ public struct CareEvent: Identifiable, Codable, Sendable, Equatable {
             }
             if !allowsReminderExclusion {
                 excludedFromRemindersMarker = nil
+            }
+            if kind != .sleep {
+                sleepSessionID = nil
+                sleepSession = nil
+                sleepPauseLocalOnly = nil
             }
         }
     }
@@ -417,7 +488,7 @@ public struct CareEvent: Identifiable, Codable, Sendable, Equatable {
     private enum CodingKeys: String, CodingKey {
         case id, babyID, start, end, createdAt, modifiedAt, createdBy, lastEditedBy, endedBy
         case kind, side, sideStartedAt, leftSeconds, rightSeconds, breastSwitchTimes
-        case volumeML, bottleType, diaperType, note, stoolDetails
+        case volumeML, bottleType, diaperType, note, stoolDetails, sleepSessionID, sleepSession, sleepPauseLocalOnly
         case excludedFromRemindersMarker = "excludedFromReminders"
     }
 
@@ -437,7 +508,8 @@ public struct CareEvent: Identifiable, Codable, Sendable, Equatable {
                 volumeML: Int = 60, bottleType: BottleType = .formula,
                 diaperType: DiaperType = .wet, stoolDetails: StoolDetails? = nil, note: String = "",
                 createdBy: EventAuthor? = nil, lastEditedBy: EventAuthor? = nil, endedBy: EventAuthor? = nil,
-                excludedFromReminders: Bool = false)
+                excludedFromReminders: Bool = false, sleepSessionID: UUID? = nil,
+                sleepSession: ActiveSleepSession? = nil)
     {
         self.id = id
         self.babyID = babyID
@@ -449,6 +521,9 @@ public struct CareEvent: Identifiable, Codable, Sendable, Equatable {
         self.createdBy = createdBy
         self.lastEditedBy = lastEditedBy
         self.endedBy = endedBy
+        self.sleepSessionID = kind == .sleep ? sleepSessionID : nil
+        self.sleepSession = kind == .sleep ? sleepSession : nil
+        sleepPauseLocalOnly = nil
         self.side = side
         self.sideStartedAt = sideStartedAt ?? (kind == .breast && end == nil ? start : nil)
         self.leftSeconds = leftSeconds
@@ -474,6 +549,10 @@ public struct CareEvent: Identifiable, Codable, Sendable, Equatable {
         lastEditedBy = try values.decodeIfPresent(EventAuthor.self, forKey: .lastEditedBy)
         endedBy = try values.decodeIfPresent(EventAuthor.self, forKey: .endedBy)
         kind = try values.decode(EventKind.self, forKey: .kind)
+        sleepSessionID = kind == .sleep ? try values.decodeIfPresent(UUID.self, forKey: .sleepSessionID) : nil
+        sleepSession = kind == .sleep ? try values.decodeIfPresent(ActiveSleepSession.self, forKey: .sleepSession) : nil
+        let localPause = try values.decodeIfPresent(Bool.self, forKey: .sleepPauseLocalOnly)
+        sleepPauseLocalOnly = kind == .sleep && end == nil && localPause == true ? true : nil
         side = try values.decode(BreastSide.self, forKey: .side)
         sideStartedAt = try values.decodeIfPresent(Date.self, forKey: .sideStartedAt)
         leftSeconds = try values.decode(TimeInterval.self, forKey: .leftSeconds)
@@ -523,7 +602,91 @@ public struct CareEvent: Identifiable, Codable, Sendable, Equatable {
     }
 
     public func elapsed(now: Date = Date()) -> TimeInterval {
-        max(0, min(end ?? now, now).timeIntervalSince(start))
+        if kind == .sleep, sleepSession != nil { return sleepElapsed(at: now) }
+        return max(0, min(end ?? now, now).timeIntervalSince(start))
+    }
+
+    public var isSleepPaused: Bool {
+        kind == .sleep && end == nil && sleepSession?.pauseStartedAt != nil
+    }
+
+    /// A system text timer can tick from this synthetic origin without per-second state updates.
+    public var sleepTimerOrigin: Date? {
+        guard kind == .sleep, end == nil else { return nil }
+        guard let session = sleepSession else { return start }
+        return session.currentStart?.addingTimeInterval(-session.closedSleepSeconds)
+    }
+
+    public func sleepIntervals(asOf date: Date) -> [Range<Date>] {
+        guard kind == .sleep else { return [] }
+        func interval(from start: Date, until end: Date) -> Range<Date>? {
+            let upper = min(end, date)
+            return start < upper ? start ..< upper : nil
+        }
+        guard let session = sleepSession, end == nil else {
+            return interval(from: start, until: end ?? date).map { [$0] } ?? []
+        }
+        var intervals = session.closed.compactMap { interval(from: $0.start, until: $0.end) }
+        if let currentStart = session.currentStart, let current = interval(from: currentStart, until: date) {
+            intervals.append(current)
+        }
+        return intervals
+    }
+
+    public func sleepElapsed(at date: Date) -> TimeInterval {
+        sleepIntervals(asOf: date).reduce(0) { $0 + $1.upperBound.timeIntervalSince($1.lowerBound) }
+    }
+
+    /// The revision is the caller's rendered state. Repeated and stale commands are no-ops.
+    @discardableResult
+    public mutating func setSleepPaused(
+        _ paused: Bool, at date: Date, expectedRevision: UUID?, newRevision: UUID
+    ) -> Bool {
+        guard kind == .sleep, end == nil, expectedRevision == sleepSession?.revision,
+              paused != isSleepPaused, date.timeIntervalSinceReferenceDate.isFinite else { return false }
+        if let existing = sleepSession, !existing.isValid(rootID: id, rootStart: start, now: date) { return false }
+        var session = sleepSession ?? .init(closed: [], currentStart: start, currentID: id,
+                                           pauseStartedAt: nil, revision: newRevision)
+        if paused {
+            guard let currentStart = session.currentStart, let currentID = session.currentID,
+                  currentStart < date else { return false }
+            session.closed.append(.init(id: currentID, start: currentStart, end: date))
+            session.currentStart = nil
+            session.currentID = nil
+            session.pauseStartedAt = date
+        } else {
+            guard let pausedAt = session.pauseStartedAt, date > pausedAt,
+                  !session.closed.contains(where: { $0.id == newRevision }) else { return false }
+            session.currentStart = date
+            session.currentID = newRevision
+            session.pauseStartedAt = nil
+        }
+        session.revision = newRevision
+        sleepSession = session
+        modifiedAt = date
+        return true
+    }
+
+    public func finishingSleep(at date: Date) -> [CareEvent]? {
+        guard kind == .sleep, end == nil, let session = sleepSession,
+              session.isValid(rootID: id, rootStart: start, now: date) else { return nil }
+        var intervals = session.closed
+        if let currentStart = session.currentStart, let currentID = session.currentID, currentStart < date {
+            intervals.append(.init(id: currentID, start: currentStart, end: date))
+        }
+        return intervals.map { interval in
+            var result = self
+            result.id = interval.id
+            result.start = interval.start
+            result.end = interval.end
+            result.sleepSession = nil
+            result.sleepPauseLocalOnly = nil
+            result.sleepSessionID = id
+            result.modifiedAt = date
+            // A note stored on the active timer belongs to its root, not every interval.
+            if interval.id != id { result.note = "" }
+            return result
+        }
     }
 
     public func breastDurations(now: Date = Date()) -> (left: TimeInterval, right: TimeInterval) {
@@ -563,6 +726,7 @@ public struct CareEvent: Identifiable, Codable, Sendable, Equatable {
             sideStartedAt = nil
         }
         end = date
+        sleepPauseLocalOnly = nil
         modifiedAt = date
     }
 
@@ -587,7 +751,9 @@ public struct CareEvent: Identifiable, Codable, Sendable, Equatable {
     /// interval absorbs the shift; every recorded switch stays at its absolute
     /// time and the current side keeps running. Accumulated per-side seconds
     /// are adjusted instead of being redistributed proportionally.
-    public func adjustingActiveStart(to newStart: Date, now: Date = Date()) throws -> CareEvent {
+    public func adjustingActiveStart(to newStart: Date, now: Date = Date(),
+                                     sleepRevision: UUID = UUID()) throws -> CareEvent
+    {
         guard end == nil, kind == .sleep || kind == .breast else {
             throw ActiveTimerStartAdjustmentError.notActiveTimer
         }
@@ -598,6 +764,13 @@ public struct CareEvent: Identifiable, Codable, Sendable, Equatable {
         var adjusted = self
         switch kind {
         case .sleep:
+            if adjusted.sleepSession != nil {
+                guard let first = adjusted.sleepSession?.closed.first, newStart < first.end else {
+                    throw ActiveTimerStartAdjustmentError.invalidDuration
+                }
+                adjusted.sleepSession?.closed[0].start = newStart
+                adjusted.sleepSession?.revision = sleepRevision
+            }
             adjusted.start = newStart
         case .breast:
             guard let history = breastSwitchHistoryForStartAdjustment() else {
@@ -687,6 +860,14 @@ public struct CareEvent: Identifiable, Codable, Sendable, Equatable {
         if let sideStartedAt, sideStartedAt < start || sideStartedAt > (end ?? now) {
             throw EventValidationError.invalidSideStart
         }
+        if let sleepSession {
+            guard kind == .sleep, end == nil, sleepSessionID == nil,
+                  sleepSession.isValid(rootID: id, rootStart: start, now: now)
+            else { throw EventValidationError.invalidSleepSession }
+        }
+        if sleepSessionID != nil, kind != .sleep || end == nil {
+            throw EventValidationError.invalidSleepSession
+        }
         if let breastSwitchTimes {
             guard kind == .breast else { throw EventValidationError.invalidSideStart }
             var previous = start
@@ -733,20 +914,28 @@ public struct DailyStatistics: Sendable, Equatable {
     public var wetDiapers = 0
     public var dirtyDiapers = 0
     public var sleepSeconds: TimeInterval = 0
+    public var sleepSessionCount = 0
+    public var averageSleepSessionSeconds: TimeInterval = 0
+    public var longestContinuousSleepSeconds: TimeInterval = 0
+    public var daytimeSleepSeconds: TimeInterval = 0
+    public var nighttimeSleepSeconds: TimeInterval = 0
+    public var sleepInterruptionCount = 0
+    public var sleepInterruptionSeconds: TimeInterval = 0
+    public var awakeWindowSeconds: [TimeInterval] = []
     public var bottleML = 0
     /// Volume of the last bottle that started today; nil when there was none.
     public var latestBottleML: Int?
 
     public init(events: [CareEvent], day: Date, calendar: Calendar = .current, now: Date = Date()) {
         guard let interval = calendar.dateInterval(of: .day, for: day) else { return }
-        var sleeps: [(Date, Date)] = []
+        var sleeps: [SleepGroup: [Range<Date>]] = [:]
         var latestBottle: CareEvent?
         for event in events where event.start <= now {
             if event.kind == .sleep {
-                let start = max(event.start, interval.start)
-                let end = min(event.end ?? now, now, interval.end)
-                if end > start {
-                    sleeps.append((start, end))
+                let spans = event.sleepIntervals(asOf: now)
+                if !spans.isEmpty {
+                    let group = SleepGroup(babyID: event.babyID, sessionID: event.sleepSessionID ?? event.id)
+                    sleeps[group, default: []].append(contentsOf: spans)
                 }
             }
             guard event.start >= interval.start, event.start < interval.end else { continue }
@@ -755,8 +944,66 @@ public struct DailyStatistics: Sendable, Equatable {
                 latestBottle = event
             }
         }
-        sleepSeconds = Self.unionDuration(sleeps)
+        tallySleep(sleeps, day: interval, calendar: calendar)
         latestBottleML = latestBottle.map { max(0, $0.volumeML) }
+    }
+
+    private struct SleepGroup: Hashable {
+        let babyID: UUID
+        let sessionID: UUID
+    }
+
+    private mutating func tallySleep(
+        _ groups: [SleepGroup: [Range<Date>]], day: DateInterval, calendar: Calendar
+    ) {
+        func clip(_ span: Range<Date>) -> Range<Date>? {
+            let start = max(span.lowerBound, day.start)
+            let end = min(span.upperBound, day.end)
+            return start < end ? start ..< end : nil
+        }
+        let asleep = Self.union(groups.values.flatMap { $0.compactMap(clip) })
+        sleepSeconds = Self.duration(asleep)
+        longestContinuousSleepSeconds = asleep.map { $0.upperBound.timeIntervalSince($0.lowerBound) }.max() ?? 0
+
+        // Civil 07:00–19:00 is a display convention, not an assessment of sleep.
+        if let start = calendar.date(bySettingHour: 7, minute: 0, second: 0, of: day.start),
+           let end = calendar.date(bySettingHour: 19, minute: 0, second: 0, of: day.start)
+        {
+            daytimeSleepSeconds = asleep.reduce(0) { sum, span in
+                sum + max(0, min(end, span.upperBound).timeIntervalSince(max(start, span.lowerBound)))
+            }
+        }
+        nighttimeSleepSeconds = max(0, sleepSeconds - daytimeSleepSeconds)
+
+        var sessionDurations: TimeInterval = 0
+        var sessionSpans: [Range<Date>] = []
+        for spans in groups.values {
+            let intervals = Self.union(spans)
+            guard let first = intervals.first, let last = intervals.last else { continue }
+            let duration = Self.duration(intervals.compactMap(clip))
+            if duration > 0 {
+                sleepSessionCount += 1
+                sessionDurations += duration
+            }
+            // Count the waking once, on its start day, but apportion its duration by day.
+            for (left, right) in zip(intervals, intervals.dropFirst()) {
+                let onset = left.upperBound
+                if day.start <= onset, onset < day.end { sleepInterruptionCount += 1 }
+                if let gap = clip(onset ..< right.lowerBound) {
+                    sleepInterruptionSeconds += gap.upperBound.timeIntervalSince(gap.lowerBound)
+                }
+            }
+            // A session may span the day without any sleep inside it. Its internal
+            // pause still isn't an awake window between distinct sleep sessions.
+            if let span = clip(first.lowerBound ..< last.upperBound) { sessionSpans.append(span) }
+        }
+        if sleepSessionCount > 0 {
+            averageSleepSessionSeconds = sessionDurations / Double(sleepSessionCount)
+        }
+        let sessions = Self.union(sessionSpans)
+        awakeWindowSeconds = zip(sessions, sessions.dropFirst()).map { left, right in
+            right.lowerBound.timeIntervalSince(left.upperBound)
+        }
     }
 
     private mutating func tally(_ event: CareEvent) {
@@ -784,23 +1031,19 @@ public struct DailyStatistics: Sendable, Equatable {
         return lhs.id.uuidString < rhs.id.uuidString
     }
 
-    private static func unionDuration(_ intervals: [(Date, Date)]) -> TimeInterval {
-        var duration: TimeInterval = 0
-        var merged: (Date, Date)?
-        for span in intervals.sorted(by: { $0.0 < $1.0 }) {
-            if let current = merged {
-                if span.0 <= current.1 {
-                    merged = (current.0, max(current.1, span.1))
-                } else {
-                    duration += current.1.timeIntervalSince(current.0); merged = span
-                }
+    private static func duration(_ intervals: [Range<Date>]) -> TimeInterval {
+        intervals.reduce(0) { $0 + $1.upperBound.timeIntervalSince($1.lowerBound) }
+    }
+
+    private static func union(_ intervals: [Range<Date>]) -> [Range<Date>] {
+        var merged: [Range<Date>] = []
+        for span in intervals.sorted(by: { $0.lowerBound < $1.lowerBound }) {
+            if let last = merged.last, span.lowerBound <= last.upperBound {
+                merged[merged.count - 1] = last.lowerBound ..< max(last.upperBound, span.upperBound)
             } else {
-                merged = span
+                merged.append(span)
             }
         }
-        if let merged {
-            duration += merged.1.timeIntervalSince(merged.0)
-        }
-        return duration
+        return merged
     }
 }

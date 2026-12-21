@@ -406,9 +406,11 @@ struct DashboardCareWidget: View {
 
     private func activeRow(_ event: WidgetActiveEvent, height: CGFloat, showIcon: Bool) -> some View {
         let feeding = event.kind == .breast
-        let title = feeding ? (event.side == .left ? "Левая" : "Правая") : "Спит"
-        let spokenTitle = feeding ? (event.side == .left ? "Кормление, левая грудь" : "Кормление, правая грудь") : "Спит"
-        let clock = WidgetSceneTimer(start: event.start, size: clockSize, label: spokenTitle)
+        let title = feeding ? (event.side == .left ? "Левая" : "Правая") : (event.isSleepPaused ? "Пауза" : "Спит")
+        let spokenTitle = feeding
+            ? (event.side == .left ? "Кормление, левая грудь" : "Кормление, правая грудь")
+            : (event.isSleepPaused ? "Пауза сна" : "Спит")
+        let clock = WidgetSceneTimer(start: event.displayClockStart, size: clockSize, label: spokenTitle)
         return HStack(spacing: AppDesign.Spacing.related) {
             Group {
                 if typeSize.isAccessibilitySize {

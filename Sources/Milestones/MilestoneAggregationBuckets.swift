@@ -23,10 +23,10 @@ struct MilestoneBuckets {
         }
     }
 
-    mutating func addSleep(_ sleep: Range<Date>) {
+    mutating func addSleep(_ sleep: Range<Date>, sessionID: UUID) {
         var index = firstEnding(after: sleep.lowerBound)
         while index < ranges.count, ranges[index].lowerBound < sleep.upperBound {
-            values[index].addSleep(sleep.clamped(to: ranges[index]))
+            values[index].addSleep(sleep.clamped(to: ranges[index]), sessionID: sessionID)
             index += 1
         }
     }
@@ -62,7 +62,8 @@ struct MilestoneAccumulator {
     private var stoolConsistencies: [String: Int] = [:]
     private var bloodReportedCount = 0
     private var mucusReportedCount = 0
-    private var sleepCount = 0
+    private var sleepSessions: Set<UUID> = []
+    private var sleepCount: Int { sleepSessions.count }
     private var closedSleepSeconds = 0.0
     private var longestClosedSleep = 0.0
     private var openSleep: Range<Date>?
@@ -154,8 +155,8 @@ struct MilestoneAccumulator {
     }
 
     /// Starts arrive in ascending order, so only the last union can overlap the new interval.
-    mutating func addSleep(_ sleep: Range<Date>) {
-        sleepCount += 1
+    mutating func addSleep(_ sleep: Range<Date>, sessionID: UUID) {
+        sleepSessions.insert(sessionID)
         if let openSleep {
             if sleep.lowerBound < openSleep.upperBound {
                 self.openSleep = openSleep.lowerBound ..< max(openSleep.upperBound, sleep.upperBound)

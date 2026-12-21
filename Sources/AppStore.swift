@@ -287,7 +287,7 @@ final class AppStore {
         if !ready {
             return loadFailed ? .loadFailed : .loading
         }
-        if baby != nil, invitation == nil || hasOpenedDiary {
+        if baby != nil, invitation == nil || hasOpenedDiary || (!persistence.cloudEnabled && hasLocalOnlyActiveSleep) {
             return .diary
         }
         if invitation != nil || invitationFailure != nil {
@@ -309,6 +309,10 @@ final class AppStore {
     }
 
     private var hasOpenedDiary = false
+
+    private var hasLocalOnlyActiveSleep: Bool {
+        activeEvents.values.contains { $0.sleepPauseLocalOnly == true || $0.sleepSession != nil }
+    }
 
     var canChangeCloudMode: Bool {
         ready && !cloudSwitchInProgress && !cloudBusy && !acceptingInvitation && !diaryRemovalInProgress
@@ -569,8 +573,9 @@ final class AppStore {
         }
         let savedInvitation = testing ? nil : Self.savedInvitation()
         let cachedFamilyFixture = testing && arguments.contains("--cached-family-fixture")
-        let requested = cachedFamilyFixture || (!testing &&
-            (UserDefaults.standard.bool(forKey: "cloudEnabled") || (try? savedInvitation?.get()) != nil))
+        // A saved invitation is pending intent, not proof that the local diary
+        // has no interrupted sleep. Bootstrap local data before enabling mirroring.
+        let requested = cachedFamilyFixture || (!testing && UserDefaults.standard.bool(forKey: "cloudEnabled"))
         let productionPersistence = Persistence(
             directory: directory,
             cloudEnabled: requested,
@@ -924,7 +929,9 @@ final class AppStore {
             scheduleEventScalarBackfill()
             scheduleRefresh()
             updateCloudStatus()
-            if cloudRequested != persistence.cloudEnabled, persistence.cloudStartupError == nil {
+            if invitation != nil, !persistence.cloudEnabled, persistence.cloudStartupError == nil {
+                requestCloud(true)
+            } else if cloudRequested != persistence.cloudEnabled, persistence.cloudStartupError == nil {
                 scheduleCloudSwitch()
             } else if checkCloudAccount, persistence.cloudEnabled || storesPreferences {
                 await checkAccount()
@@ -1972,6 +1979,7 @@ final class AppStore {
     }
 
     private func commitProjection(_ records: [DiaryRecord] = [], removing: Set<DiaryRecord.Key> = []) {
+        let invitationWasDeferredBySleep = invitation != nil && hasLocalOnlyActiveSleep
         if refreshTask != nil {
             localWriteKeys.formUnion(records.map(\.key))
             localWriteKeys.formUnion(removing)
@@ -1980,6 +1988,12 @@ final class AppStore {
             try apply(DiaryRead(generation: persistence.generation, revision: 0, replacesProjection: false,
                                 upserts: records, removals: removing), reconcileProfiles: false)
             publishOutputsNow()
+            if invitationWasDeferredBySleep, !hasLocalOnlyActiveSleep, !persistence.cloudEnabled {
+                // Ordinary finish, split finish and removal can each release
+                // the last timer that deferred this previously opened invite.
+                hasOpenedDiary = baby != nil
+                requestCloud(true)
+            }
         } catch {
             readFailure = "Запись сохранена, но не удалось обновить дневник: \(error.localizedDescription)"
             scheduleRefresh()
@@ -2432,6 +2446,9 @@ final class AppStore {
     func importDiary(_ snapshot: DiarySnapshot, replacing target: UUID? = nil) async throws {
         appReview.cancelScheduledRequest()
         guard canChangeCloudMode, persistence.isLoaded else { throw ActivityActionFailure.unavailable }
+        if snapshot.events.contains(where: { $0.sleepSession != nil }), !isLocalSleepSessionStore {
+            throw ActivityActionFailure.extendedSleepCloudSwitch
+        }
         if let target, target != selectedID || !canReplaceSelectedDiary {
             throw Persistence.Failure.diaryChanged
         }
@@ -2520,6 +2537,10 @@ final class AppStore {
     }
 
     func requestCloud(_ enabled: Bool) {
+        if enabled, hasLocalOnlyActiveSleep {
+            errorMessage = ActivityActionFailure.extendedSleepCloudSwitch.errorDescription
+            return
+        }
         cloudRequested = enabled
         cloudSwitchFailure = nil
         failedCloudTarget = nil
@@ -2532,6 +2553,12 @@ final class AppStore {
 
     private func scheduleCloudSwitch(reopen: Bool = false) {
         guard ready, cloudSwitchTask == nil else { return }
+        guard !cloudRequested || !hasLocalOnlyActiveSleep else {
+            cloudRequested = false
+            saveCloudPreference()
+            errorMessage = ActivityActionFailure.extendedSleepCloudSwitch.errorDescription
+            return
+        }
         if !reopen, cloudRequested == persistence.cloudEnabled, persistence.cloudStartupError == nil {
             saveCloudPreference()
             updateCloudStatus()
@@ -3421,6 +3448,24 @@ final class AppStore {
         }
         try normalized.validate()
         let existing = try persistence.event(id: normalized.id, babyID: normalized.babyID)
+        if normalized.kind == .sleep, normalized.end == nil {
+            // Never arm an existing unproven timer: turning mirroring off may
+            // reopen a previously uploaded private/owner record in this store.
+            normalized.sleepPauseLocalOnly = if let existing {
+                existing.sleepPauseLocalOnly
+            } else {
+                canPauseSleep(in: normalized.babyID) && normalized.sleepSession == nil ? true : nil
+            }
+        } else {
+            normalized.sleepPauseLocalOnly = nil
+        }
+        if normalized.sleepSession != nil, !isLocalSleepSessionStore {
+            throw ActivityActionFailure.extendedSleepCloudSwitch
+        }
+        if existing?.sleepSession != nil, normalized.sleepSession == nil {
+            // Only the addressed batch writer can end this active session.
+            throw ActivityActionFailure.wrongKind
+        }
         var expected = original
         // The displayed copy can have a recovered creator absent from the payload.
         expected?.createdBy = existing?.createdBy
@@ -3611,6 +3656,54 @@ final class AppStore {
         return saved ? event : nil
     }
 
+    /// No Core Data reads in view rendering. Rechecked against the addressed
+    /// persisted row and its store before an actual transition.
+    var isLocalSleepSessionStore: Bool {
+        ready && !cloudRequested && !persistence.cloudEnabled && persistence.cloudStartupError == nil
+            && !cloudSwitchInProgress && !diaryRemovalInProgress
+    }
+
+    func canPauseSleep(in babyID: UUID) -> Bool {
+        isLocalSleepSessionStore && !sharedDiaryIDs.contains(babyID)
+            && !revokedDiaryIDs.contains(babyID) && replacingDiaryID != babyID
+    }
+
+    func canPauseSleep(_ event: CareEvent) -> Bool {
+        canPauseSleep(in: event.babyID) && event.kind == .sleep && event.end == nil
+            && !isPendingPartnerEvent(event.id)
+            && (event.sleepPauseLocalOnly == true || event.sleepSession != nil)
+    }
+
+    func pauseSleep(_ event: CareEvent) {
+        perform {
+            try setSleepPaused(eventID: event.id, babyID: event.babyID, paused: true,
+                               expectedRevision: event.sleepSession?.revision)
+        }
+    }
+
+    func resumeSleep(_ event: CareEvent) {
+        perform {
+            try setSleepPaused(eventID: event.id, babyID: event.babyID, paused: false,
+                               expectedRevision: event.sleepSession?.revision)
+        }
+    }
+
+    func setSleepPaused(
+        eventID: UUID, babyID: UUID, paused: Bool, expectedRevision: UUID?,
+        at date: Date = Date(), transactionAuthor: String? = nil, commandID: UUID = UUID()
+    ) throws {
+        var event = try latestActivityEvent(eventID: eventID, babyID: babyID)
+        if event.end != nil { return }
+        guard canPauseSleep(event), !persistence.isInvitedDiary(id: babyID) else {
+            throw ActivityActionFailure.unavailable
+        }
+        let original = event
+        guard date <= Date() else { throw EventValidationError.futureStart }
+        guard event.setSleepPaused(paused, at: date, expectedRevision: expectedRevision, newRevision: commandID)
+        else { return }
+        try save(event, transactionAuthor: transactionAuthor, replacing: original)
+    }
+
     func finish(_ event: CareEvent) {
         perform { try finish(eventID: event.id, babyID: event.babyID) }
     }
@@ -3621,12 +3714,13 @@ final class AppStore {
     }
 
     enum ActivityActionFailure: LocalizedError {
-        case unavailable, wrongKind, pendingPartnerEvent
+        case unavailable, wrongKind, pendingPartnerEvent, extendedSleepCloudSwitch
 
         var errorDescription: String? {
             switch self {
             case .unavailable: "Запись больше недоступна. Откройте дневник и проверьте синхронизацию."
             case .wrongKind: "Это действие недоступно для выбранной записи."
+            case .extendedSleepCloudSwitch: "Завершите локальный сон, прежде чем использовать синхронизацию iCloud."
             case .pendingPartnerEvent: "Запись ещё синхронизируется с iCloud. Действие станет доступно после обновления."
             }
         }
@@ -3707,7 +3801,7 @@ final class AppStore {
         UserDefaults.standard.set(Array(([commandID.uuidString] + receipts).prefix(512)), forKey: receiptKey)
     }
 
-    func finish(eventID: UUID, babyID: UUID, at date: Date = Date()) throws {
+    func finish(eventID: UUID, babyID: UUID, at date: Date = Date(), transactionAuthor: String? = nil) throws {
         widgetSnapshotBatchDepth += 1
         defer { finishWidgetSnapshotBatch() }
         var event = try latestActivityEvent(eventID: eventID, babyID: babyID)
@@ -3715,8 +3809,23 @@ final class AppStore {
             commitProjection([.event(event, origin: eventOrigins[event.id])])
             return
         }
-        event.finish(at: date)
-        try save(event)
+        if event.sleepSession != nil {
+            guard !persistence.cloudEnabled, !persistence.isInvitedDiary(id: babyID),
+                  date <= Date(), var intervals = event.finishingSleep(at: date)
+            else { throw ActivityActionFailure.unavailable }
+            appReview.cancelScheduledRequest()
+            let author = try? persistence.currentEventAuthor(babyID: babyID)
+            for index in intervals.indices {
+                intervals[index].lastEditedBy = author
+                intervals[index].endedBy = author
+            }
+            try persistence.finishLocalSleepSession(replacing: event, with: intervals, transactionAuthor: transactionAuthor)
+            commitProjection(intervals.map { .event($0, origin: eventOrigins[event.id]) })
+            appReview.noteSuccessfulUserAction()
+        } else {
+            event.finish(at: date)
+            try save(event, transactionAuthor: transactionAuthor)
+        }
         // The finished timer releases the partner marker even if the projection
         // apply fails: the store mutation is the authority.
         PartnerPushDelivery.forgetPartnerTimer(eventID: eventID)
@@ -3742,6 +3851,7 @@ final class AppStore {
             throw ActivityActionFailure.unavailable
         }
         guard remote.event.end == nil else { return remote.event }
+        guard remote.event.sleepSession == nil else { throw ActivityActionFailure.pendingPartnerEvent }
         let author = try? persistence.currentEventAuthor(babyID: babyID)
         do {
             let ended = endedEvent(remote.event, author: author, at: date)
@@ -3758,6 +3868,7 @@ final class AppStore {
                   event.babyID == babyID
             else { throw error }
             guard event.end == nil else { return event }
+            guard event.sleepSession == nil else { throw ActivityActionFailure.pendingPartnerEvent }
             let ended = endedEvent(event, author: author, at: date)
             try applyEnd(ended, to: record)
             _ = try await remote.database.save(record)
@@ -3829,7 +3940,9 @@ final class AppStore {
             comparable.createdBy = current.createdBy
             comparable.modifiedAt = current.modifiedAt
             comparable.lastEditedBy = current.lastEditedBy
-            let produced = try comparable.adjustingActiveStart(to: newStart, now: now)
+            let produced = try comparable.adjustingActiveStart(
+                to: newStart, now: now, sleepRevision: current.sleepSession?.revision ?? UUID()
+            )
             guard Self.sameActiveTimerContent(current, produced) else {
                 throw ChildProfileError.conflict
             }
@@ -4249,7 +4362,9 @@ final class AppStore {
                 try saveInvitation(PendingFamilyInvitation(metadata: metadata))
             }
             invitationFailure = nil
-            requestCloud(true)
+            // A deep link can arrive before bootstrap; load() will apply the
+            // same post-read gate before opening mirroring.
+            if ready { requestCloud(true) }
         } catch {
             invitationFailure = Self.invalidInvitationMessage
         }
