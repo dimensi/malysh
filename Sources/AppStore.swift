@@ -157,6 +157,7 @@ final class AppStore {
     @ObservationIgnored private var photosByID: [UUID: BabyPhoto] = [:]
     @ObservationIgnored private var sharedDiaryIDs: Set<UUID> = []
     @ObservationIgnored private var revokedDiaryIDs: Set<UUID> = []
+    @ObservationIgnored private var milestoneRevocationCleanupViewers: [UUID: MilestoneViewerID] = [:]
     @ObservationIgnored private var refreshTask: Task<Void, Error>?
     @ObservationIgnored private var scheduledRefresh: Task<Void, Never>?
     @ObservationIgnored private var eventScalarBackfillTask: Task<Void, Never>?
@@ -943,6 +944,10 @@ final class AppStore {
         private func prepareLaunchFixtures() async throws {
             let arguments = ProcessInfo.processInfo.arguments
             if arguments.contains("--milestone-year-demo-data") {
+                guard !persistence.cloudEnabled else {
+                    print("MILESTONE_YEAR_DEMO_SKIPPED: CloudKit-enabled store")
+                    return
+                }
                 var calendar = Calendar(identifier: .gregorian)
                 calendar.timeZone = .current
                 try prepareMilestoneYearDemoData(calendar: calendar, now: Date())
@@ -1356,18 +1361,27 @@ final class AppStore {
                     if milestonesEnabled, storesPreferences {
                         outputCoordinator.removeMilestoneNotifications(for: id)
                     }
-                    if storesPreferences, let viewer = verifiedCloudMilestoneViewer {
-                        MilestonePostcardDraft.removeDrafts(for: id, viewer: viewer)
-                        MilestonePhotoOverrideStore.removeOverrides(for: id, viewer: viewer)
-                    }
                     invalidateAutoExport(for: id)
                     queueHealthDeletion(id, shared: true)
                 }
             } else {
                 revokedDiaryIDs.remove(id)
+                milestoneRevocationCleanupViewers.removeValue(forKey: id)
             }
         }
+        for id in revokedDiaryIDs {
+            cleanUpRevokedMilestoneMedia(for: id)
+        }
         scheduleHealthRevocationCleanup()
+    }
+
+    private func cleanUpRevokedMilestoneMedia(for id: UUID) {
+        guard storesPreferences, let viewer = verifiedCloudMilestoneViewer,
+              milestoneRevocationCleanupViewers[id] != viewer
+        else { return }
+        MilestonePostcardDraft.removeDrafts(for: id, viewer: viewer)
+        MilestonePhotoOverrideStore.removeOverrides(for: id, viewer: viewer)
+        milestoneRevocationCleanupViewers[id] = viewer
     }
 
     private func reconcileSettingsFamily(_ read: Result<FamilySnapshot?, Error>) {
@@ -3277,6 +3291,7 @@ final class AppStore {
                     return false
                 }
                 if !removed.isEmpty {
+                    removeMilestonePostcardDrafts(for: removed)
                     await cleanUpAutoExportProfiles(for: removed)
                 }
             }

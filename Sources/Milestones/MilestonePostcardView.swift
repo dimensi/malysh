@@ -843,74 +843,20 @@ private struct MilestonePostcardEditor: View {
         _ request: MonthRequest, store: AppStore
     ) async throws -> (images: [Int: UIImage], ids: [Int: UUID]) {
         let provider = MilestonePhotoProvider(store: store, payload: payload)
-        let overrides = await MilestonePhotoOverrideStore.overrides(
-            for: payload.id.babyID, viewer: scope?.viewer
+        let loadRequest = MilestonePostcardMonthPhotoRequest(
+            payload: payload,
+            viewer: scope?.viewer,
+            pins: request.overrides,
+            illustrated: request.illustrated,
+            maxPixelSize: 960,
+            canReuse: loadedMonths?.photos == request.photos,
+            reusableImages: monthPhotos.compactMapValues(\.cgImage),
+            reusableIDs: monthPhotoIDs
         )
+        let result = try await MilestonePostcardMonthPhotoLoader.load(provider: provider, request: loadRequest)
         try Task.checkCancellation()
         guard request == monthRequest else { throw CancellationError() }
-        // A postcard pin wins only while it still points to a photo of its month;
-        // otherwise the achievement override and then the automatic pick apply.
-        var sources = MilestonePostcardMonthResolver.sources(
-            pins: request.overrides, illustrated: request.illustrated, achievement: overrides
-        )
-        var selection = try await provider.selection(overrides: sources.diary)
-        guard request == monthRequest else { throw CancellationError() }
-        let adjusted = MilestonePostcardMonthResolver.corrected(
-            sources, pins: request.overrides, illustrated: request.illustrated,
-            achievement: overrides, selectedIDs: selection.months.mapValues(\.id)
-        )
-        if adjusted.needsReselection {
-            sources = adjusted.sources
-            selection = try await provider.selection(overrides: sources.diary)
-            guard request == monthRequest else { throw CancellationError() }
-        } else {
-            sources = adjusted.sources
-        }
-        try Task.checkCancellation()
-        let diary = try await loadDiaryMonthImages(
-            selection: selection, request: request, libraryMonths: sources.library, provider: provider
-        )
-        var images = diary.images
-        try await loadLibraryMonthImages(sources.library, request: request, images: &images)
-        return (images, diary.ids)
-    }
-
-    private func loadDiaryMonthImages(
-        selection: MilestonePhotoSelection, request: MonthRequest, libraryMonths: [Int: Data],
-        provider: MilestonePhotoProvider
-    ) async throws -> (images: [Int: UIImage], ids: [Int: UUID]) {
-        var images: [Int: UIImage] = [:]
-        var ids: [Int: UUID] = [:]
-        for (month, photo) in selection.months.sorted(by: { $0.key < $1.key }) {
-            guard !request.illustrated.contains(month), libraryMonths[month] == nil else { continue }
-            try Task.checkCancellation()
-            if loadedMonths?.photos == request.photos, monthPhotoIDs[month] == photo.id,
-               let previous = monthPhotos[month]
-            {
-                images[month] = previous
-            } else if let image = try await provider.image(for: photo, maxPixelSize: 960) {
-                images[month] = UIImage(cgImage: image)
-            }
-            ids[month] = photo.id
-        }
-        return (images, ids)
-    }
-
-    private func loadLibraryMonthImages(
-        _ libraryMonths: [Int: Data], request: MonthRequest, images: inout [Int: UIImage]
-    ) async throws {
-        for (month, data) in libraryMonths.sorted(by: { $0.key < $1.key }) {
-            guard !request.illustrated.contains(month) else { continue }
-            try Task.checkCancellation()
-            do {
-                let image = try await MilestonePhotoOverrideStore.decodeLibraryPhoto(data, maxPixelSize: 960)
-                images[month] = UIImage(cgImage: image)
-            } catch is CancellationError {
-                throw CancellationError()
-            } catch {
-                continue
-            }
-        }
+        return (result.images.mapValues { UIImage(cgImage: $0) }, result.diaryIDs)
     }
 
     private func restorePhoto(_ request: SinglePhotoRequest) async {

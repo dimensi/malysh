@@ -1,6 +1,7 @@
 import CoreGraphics
 import Foundation
 import ImageIO
+import os
 
 /// Local photo chosen for one milestone achievement instead of the automatic album pick.
 enum MilestonePhotoOverride: Equatable, Sendable {
@@ -45,7 +46,9 @@ enum MilestonePhotoOverrideStore {
     private static let rootDirectoryName = "MilestonePhotoOverrides"
     private static let schemaVersion = "v1"
     private static let settingsKeyPrefix = "milestone.photo.viewer."
+    private static let maxLibraryDataBytes = 24_000_000
     private static let fileQueue = DispatchQueue(label: "MilestonePhotoOverrideStore.files")
+    private static let storageRootOverride = OSAllocatedUnfairLock<URL?>(initialState: nil)
     @MainActor private static var babyGenerations: [UUID: UUID] = [:]
     @MainActor private static var scopedGenerations: [String: UUID] = [:]
     @MainActor private static var fullGeneration: UUID?
@@ -106,10 +109,18 @@ enum MilestonePhotoOverrideStore {
         guard let viewer, removalGeneration(for: id, viewer: viewer) == generation else { return false }
         try Task.checkCancellation()
         let url = try fileURL(for: id, viewer: viewer)
-        try await enqueue {
-            try writeRecord(override, to: url)
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            // Enqueue synchronously on MainActor; cleanup enqueued afterwards runs later on this queue.
+            fileQueue.async {
+                do {
+                    try writeRecord(override, to: url)
+                    continuation.resume()
+                } catch {
+                    continuation.resume(throwing: error)
+                }
+            }
         }
-        return true
+        return removalGeneration(for: id, viewer: viewer) == generation
     }
 
     @MainActor
@@ -148,19 +159,38 @@ enum MilestonePhotoOverrideStore {
         _ = try? await enqueue { () }
     }
 
+    /// Isolates tests from the app's Application Support directory.
+    static func setStorageRootForTesting(_ root: URL?) {
+        storageRootOverride.withLock { $0 = root }
+    }
+
     @concurrent
     static func prepareLibraryPhoto(_ data: Data) async throws -> (image: CGImage, encoded: Data) {
         try Task.checkCancellation()
         let prepared = try await MilestonePostcardDraft.prepareLibraryPhoto(data, persist: true)
         guard let encoded = prepared.encoded else { throw Failure.invalidImage }
-        try Task.checkCancellation()
-        return (prepared.image, encoded)
+        if encoded.count <= maxLibraryDataBytes {
+            try Task.checkCancellation()
+            return (prepared.image, encoded)
+        }
+        for edge in [2048, 1440, 1080, 720] {
+            try Task.checkCancellation()
+            let resized = try await MilestonePostcardDraft.prepareLibraryPhoto(
+                data, persist: true, maxPixelSize: edge
+            )
+            guard let bytes = resized.encoded else { throw Failure.invalidImage }
+            if bytes.count <= maxLibraryDataBytes {
+                try Task.checkCancellation()
+                return (resized.image, bytes)
+            }
+        }
+        throw Failure.imageTooLarge
     }
 
     @concurrent
     static func decodeLibraryPhoto(_ data: Data, maxPixelSize: Int) async throws -> CGImage {
         try Task.checkCancellation()
-        guard maxPixelSize > 0, data.count <= 24_000_000,
+        guard maxPixelSize > 0, data.count <= maxLibraryDataBytes,
               let source = CGImageSourceCreateWithData(
                   data as CFData,
                   [kCGImageSourceShouldCache: false] as CFDictionary
@@ -230,8 +260,11 @@ enum MilestonePhotoOverrideStore {
     }
 
     private nonisolated static func rootDirectoryURL() throws -> URL {
-        try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
-                                    appropriateFor: nil, create: false)
+        if let override = storageRootOverride.withLock({ $0 }) {
+            return override
+        }
+        return try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
+                                           appropriateFor: nil, create: false)
             .appending(path: rootDirectoryName, directoryHint: .isDirectory)
             .appending(path: schemaVersion, directoryHint: .isDirectory)
     }
@@ -259,5 +292,6 @@ enum MilestonePhotoOverrideStore {
 
     private enum Failure: Error {
         case invalidImage
+        case imageTooLarge
     }
 }

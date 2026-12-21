@@ -81,50 +81,6 @@ final class MilestonePostcardTests: XCTestCase {
         }
     }
 
-    // MI-PHOTO: catch postcard months losing the achievement fallback or a stale pin winning.
-    func testPostcardMonthSourcesPreferIllustrationThenPinThenAchievement() {
-        let validPin = UUID()
-        let pin = UUID()
-        let diaryAchievement = UUID()
-        let invalidPin = UUID()
-        let replacementDiary = UUID()
-        let libraryData = Data([7, 8, 9])
-        let overrides: [MilestoneKind: MilestonePhotoOverride] = [
-            .month02: .library(libraryData),
-            .month03: .diary(diaryAchievement),
-            .month05: .library(Data([1])),
-            .month07: .diary(replacementDiary),
-        ]
-        let sources = MilestonePostcardMonthResolver.sources(
-            pins: [1: validPin, 2: pin, 7: invalidPin], illustrated: [5], achievement: overrides
-        )
-        XCTAssertEqual(sources.diary[1], validPin)
-        XCTAssertEqual(sources.diary[2], pin)
-        XCTAssertNil(sources.library[2])
-        XCTAssertEqual(sources.diary[3], diaryAchievement)
-        XCTAssertNil(sources.library[5])
-        XCTAssertNil(sources.diary[5])
-        let libraryFallback = MilestonePostcardMonthResolver.corrected(
-            sources, pins: [1: validPin, 2: pin, 7: invalidPin], illustrated: [5],
-            achievement: overrides, selectedIDs: [1: validPin, 2: UUID(), 3: diaryAchievement, 7: invalidPin]
-        )
-        XCTAssertEqual(libraryFallback.sources.diary[1], validPin)
-        XCTAssertNil(libraryFallback.sources.diary[2])
-        XCTAssertEqual(libraryFallback.sources.library[2], libraryData)
-        XCTAssertFalse(libraryFallback.needsReselection)
-        let diaryFallback = MilestonePostcardMonthResolver.corrected(
-            sources, pins: [1: validPin, 2: pin, 7: invalidPin], illustrated: [5],
-            achievement: overrides, selectedIDs: [1: validPin, 2: pin, 7: UUID()]
-        )
-        XCTAssertEqual(diaryFallback.sources.diary[7], replacementDiary)
-        XCTAssertTrue(diaryFallback.needsReselection)
-        let autoFallback = MilestonePostcardMonthResolver.corrected(
-            sources, pins: [7: invalidPin], illustrated: [], achievement: [:], selectedIDs: [7: UUID()]
-        )
-        XCTAssertNil(autoFallback.sources.diary[7])
-        XCTAssertFalse(autoFallback.needsReselection)
-    }
-
     // MI-U: catch layout fallback, photo choice regressions, hidden data leaks, and missing annual month labels.
     func testPNGExportDimensionsAndHiddenPersonalDetails() async throws {
         let fixture = URL(fileURLWithPath: #filePath)

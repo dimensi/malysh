@@ -406,6 +406,25 @@ final class AudioTests: XCTestCase {
         }
     }
 
+    func testLegacyChannelThemesKeepVolumesAndAccentDucking() throws {
+        let json = """
+        {"version":1,"master":1,"volumes":{"music":1,"ambience":0.78,"sfx":0.92,"accents":0.92},"muted":["sfx"],"solo":["ambience"],"events":{"levelUpExplosion":{"assets":[],"channel":"accents","gain":1,"pitch":0,"offsetMS":0,"enabled":true,"overlays":[{"assets":[],"channel":"accents","gain":0.5,"pitch":0,"offsetMS":0,"enabled":true}]},"cakeAppeared":{"assets":[],"channel":"sfx","gain":1,"pitch":0,"offsetMS":0,"enabled":true}},"tracks":[],"silence":0.17,"maxVoices":12,"duckGain":0.45,"attack":0.04,"release":0.35}
+        """
+        let theme = try JSONDecoder().decode(AudioTheme.self, from: Data(json.utf8))
+        XCTAssertNoThrow(try theme.validate())
+        XCTAssertEqual(theme.volumes, ["music": 1, "ui": 0.92, "celebration": 0.78, "reward": 0.92])
+        XCTAssertEqual(theme.muted, [.ui])
+        XCTAssertEqual(theme.solo, [.celebration])
+        XCTAssertEqual(theme.events["levelUpExplosion"]?.channel, .reward)
+        XCTAssertEqual(theme.events["levelUpExplosion"]?.ducksMusic, true)
+        XCTAssertEqual(theme.events["levelUpExplosion"]?.overlays?.first?.channel, .reward)
+        XCTAssertEqual(theme.events["levelUpExplosion"]?.overlays?.first?.ducksMusic, true)
+        XCTAssertEqual(theme.events["cakeAppeared"]?.channel, .ui)
+        XCTAssertNil(theme.events["cakeAppeared"]?.ducksMusic)
+        let reopened = try JSONDecoder().decode(AudioTheme.self, from: JSONEncoder().encode(theme))
+        XCTAssertEqual(reopened, theme)
+    }
+
     @MainActor
     func testLoopCarriesRemainderRestartResetsAndMuteIsPerUser() {
         let users = [UUID().uuidString, UUID().uuidString]

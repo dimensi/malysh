@@ -2,6 +2,29 @@ import Foundation
 
 public enum AudioChannel: String, Codable, CaseIterable, Sendable {
     case music, ui, celebration, reward
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        let raw = try container.decode(String.self)
+        guard let channel = AudioChannel(rawValue: raw) ?? Self.migrated(raw) else {
+            throw DecodingError.dataCorruptedError(in: container, debugDescription: "Unknown audio channel")
+        }
+        self = channel
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
+
+    private static func migrated(_ raw: String) -> AudioChannel? {
+        switch raw {
+        case "ambience": .celebration
+        case "sfx": .ui
+        case "accents": .reward
+        default: nil
+        }
+    }
 }
 
 public struct AudioMapping: Codable, Equatable, Sendable {
@@ -95,6 +118,50 @@ public struct AudioTheme: Codable, Equatable, Sendable {
     public var release = 0.5
 
     public init() {}
+
+    private enum CodingKeys: String, CodingKey {
+        case version, master, volumes, muted, solo, events, tracks, steps
+        case silence, maxVoices, duckGain, attack, release
+    }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        version = try values.decode(Int.self, forKey: .version)
+        master = try values.decode(Double.self, forKey: .master)
+        let rawVolumes = try values.decode([String: Double].self, forKey: .volumes)
+        let legacy = rawVolumes.keys.contains(where: Self.isLegacyChannel)
+        volumes = Self.migratedVolumes(rawVolumes)
+        muted = try values.decode(Set<AudioChannel>.self, forKey: .muted)
+        solo = try values.decode(Set<AudioChannel>.self, forKey: .solo)
+        events = try values.decode([String: AudioMapping].self, forKey: .events).mapValues { mapping in
+            var mapping = mapping
+            if legacy {
+                mapping.applyLegacyAccentDucking()
+            }
+            return mapping
+        }
+        tracks = try values.decode([AudioTrack].self, forKey: .tracks)
+        steps = try values.decodeIfPresent(AudioSteps.self, forKey: .steps)
+        silence = try values.decode(Double.self, forKey: .silence)
+        maxVoices = try values.decode(Int.self, forKey: .maxVoices)
+        duckGain = try values.decode(Double.self, forKey: .duckGain)
+        attack = try values.decode(Double.self, forKey: .attack)
+        release = try values.decode(Double.self, forKey: .release)
+    }
+
+    private static func isLegacyChannel(_ key: String) -> Bool {
+        key == "ambience" || key == "sfx" || key == "accents"
+    }
+
+    private static func migratedVolumes(_ raw: [String: Double]) -> [String: Double] {
+        var result = raw
+        for (legacy, channel) in [("ambience", AudioChannel.celebration), ("sfx", .ui), ("accents", .reward)] {
+            if let value = result.removeValue(forKey: legacy), result[channel.rawValue] == nil {
+                result[channel.rawValue] = value
+            }
+        }
+        return result
+    }
 
     public var assetNames: Set<String> {
         Set(tracks.map(\.asset) + events.values.flatMap(\.assetNames))
@@ -199,5 +266,18 @@ public struct AudioTheme: Codable, Equatable, Sendable {
 private extension AudioMapping {
     var assetNames: [String] {
         assets + (overlays ?? []).flatMap(\.assetNames)
+    }
+
+    mutating func applyLegacyAccentDucking() {
+        if ducksMusic == nil, channel == .reward {
+            ducksMusic = true
+        }
+        if let overlays {
+            self.overlays = overlays.map { overlay in
+                var overlay = overlay
+                overlay.applyLegacyAccentDucking()
+                return overlay
+            }
+        }
     }
 }

@@ -104,6 +104,8 @@ final class MilestonePhotoProviderTests: XCTestCase {
 
     /// MI-U / DR: catch lost local achievement photos, cross-viewer visibility and writes racing cleanup.
     func testAchievementOverridesStayLocalPerViewerAndPurgeSafely() async throws {
+        let storage = try beginTemporaryOverrideStorage()
+        defer { endTemporaryOverrideStorage(storage) }
         let viewer = MilestoneViewerID(rawValue: "test:\(UUID().uuidString)")
         let otherViewer = MilestoneViewerID(rawValue: "test:\(UUID().uuidString)")
         let babyID = UUID()
@@ -163,7 +165,19 @@ final class MilestonePhotoProviderTests: XCTestCase {
             .library(libraryData), for: delayedID, viewer: viewer, ifCurrent: delayedGeneration
         )
         XCTAssertFalse(stale)
+        let raceID = MilestoneID(babyID: babyID, kind: .month06)
+        let raceGeneration = MilestonePhotoOverrideStore.removalGeneration(for: raceID, viewer: otherViewer)
+        let raceWrite = Task { @MainActor in
+            try await MilestonePhotoOverrideStore.set(
+                .library(libraryData), for: raceID, viewer: otherViewer, ifCurrent: raceGeneration
+            )
+        }
+        await Task.yield()
+        MilestonePhotoOverrideStore.removeOverrides(for: babyID, viewer: otherViewer)
+        _ = try await raceWrite.value
         await MilestonePhotoOverrideStore.waitForPendingOperations()
+        let raceResult = await MilestonePhotoOverrideStore.override(for: raceID, viewer: otherViewer)
+        XCTAssertNil(raceResult)
         let purgedViewer = await MilestonePhotoOverrideStore.override(for: id, viewer: viewer)
         let purgedLibrary = await MilestonePhotoOverrideStore.override(for: otherKind, viewer: viewer)
         let staleResult = await MilestonePhotoOverrideStore.override(for: delayedID, viewer: viewer)
@@ -194,6 +208,8 @@ final class MilestonePhotoProviderTests: XCTestCase {
 
     // MI-PHOTO: catch wrong achievement slot mapping, library overrides lost in the film, or stale sources winning.
     func testAchievementOverridesMapToPersonalAndFilmSlotsWithFallback() async throws {
+        let storage = try beginTemporaryOverrideStorage()
+        defer { endTemporaryOverrideStorage(storage) }
         let fixture = try await makeFixture()
         let store = fixture.store
         let viewer = try XCTUnwrap(store.milestoneViewer)
@@ -213,6 +229,9 @@ final class MilestonePhotoProviderTests: XCTestCase {
         let autoMonth05Color = RGB(r: 140, g: 40, b: 240)
         let autoMonth06Color = RGB(r: 160, g: 100, b: 80)
         let autoMonth07Color = RGB(r: 200, g: 200, b: 200)
+        let autoMonth08Color = RGB(r: 120, g: 220, b: 200)
+        let autoMonth09Color = RGB(r: 180, g: 100, b: 140)
+        let autoMonth10Color = RGB(r: 90, g: 150, b: 90)
         let autoMonth12Color = RGB(r: 80, g: 200, b: 120)
         let customMonth12Color = RGB(r: 200, g: 120, b: 40)
         let autoLastColor = RGB(r: 100, g: 120, b: 200)
@@ -223,8 +242,8 @@ final class MilestonePhotoProviderTests: XCTestCase {
                                   data: solidImageData(customWeekColor))
         let autoMonth01 = try save(103, child: fixture.baby, at: time(periods[0], 0.8), in: store,
                                    data: solidImageData(autoMonth01Color), favorite: true)
-        _ = try save(104, child: fixture.baby, at: time(periods[1], 0.1), in: store,
-                     data: solidImageData(autoMonth02Color), favorite: true)
+        let autoMonth02 = try save(104, child: fixture.baby, at: time(periods[1], 0.1), in: store,
+                                   data: solidImageData(autoMonth02Color), favorite: true)
         let customMonth02 = try save(105, child: fixture.baby, at: time(periods[1], 0.2), in: store,
                                      data: solidImageData(customMonth02Color))
         _ = try save(106, child: fixture.baby, at: time(periods[2], 0.1), in: store,
@@ -237,11 +256,19 @@ final class MilestonePhotoProviderTests: XCTestCase {
                                       data: solidImageData(RGB(r: 20, g: 20, b: 20)))
         let autoMonth07 = try save(110, child: fixture.baby, at: time(periods[6], 0.1), in: store,
                                    data: solidImageData(autoMonth07Color), favorite: true)
-        let autoMonth12 = try save(111, child: fixture.baby, at: time(periods[11], 0.05), in: store,
+        _ = try save(111, child: fixture.baby, at: time(periods[7], 0.1), in: store,
+                     data: solidImageData(autoMonth08Color), favorite: true)
+        let brokenMonth08 = try save(112, child: fixture.baby, at: time(periods[7], 0.2), in: store)
+        let autoMonth09 = try save(113, child: fixture.baby, at: time(periods[8], 0.1), in: store,
+                                   data: solidImageData(autoMonth09Color), favorite: true)
+        let brokenPinMonth09 = try save(114, child: fixture.baby, at: time(periods[8], 0.2), in: store)
+        _ = try save(115, child: fixture.baby, at: time(periods[9], 0.1), in: store,
+                     data: solidImageData(autoMonth10Color), favorite: true)
+        let autoMonth12 = try save(116, child: fixture.baby, at: time(periods[11], 0.05), in: store,
                                    data: solidImageData(autoMonth12Color), favorite: true)
-        let customMonth12 = try save(112, child: fixture.baby, at: time(periods[11], 0.2), in: store,
+        let customMonth12 = try save(117, child: fixture.baby, at: time(periods[11], 0.2), in: store,
                                      data: solidImageData(customMonth12Color))
-        _ = try save(113, child: fixture.baby, at: time(periods[11], 0.8), in: store,
+        _ = try save(118, child: fixture.baby, at: time(periods[11], 0.8), in: store,
                      data: solidImageData(autoLastColor))
         let preparedLibrary = try await MilestonePhotoOverrideStore.prepareLibraryPhoto(
             solidImageData(libraryMonth03Color)
@@ -254,6 +281,7 @@ final class MilestonePhotoProviderTests: XCTestCase {
             (.month05, .diary(autoMonth12.id)),
             (.month06, .diary(foreignMonth06.id)),
             (.month07, .library(Data([1, 2, 3]))),
+            (.month08, .diary(brokenMonth08.id)),
             (.month12, .diary(customMonth12.id)),
         ]
         for (kind, override) in overrides {
@@ -274,8 +302,32 @@ final class MilestonePhotoProviderTests: XCTestCase {
         assertColor(film.months[5], autoMonth05Color, "foreign-month override falls back")
         assertColor(film.months[6], autoMonth06Color, "foreign-child override falls back")
         assertColor(film.months[7], autoMonth07Color, "corrupt library override falls back")
+        assertColor(film.months[8], autoMonth08Color, "unreadable diary override falls back to automatic")
         assertColor(film.months[12], customMonth12Color, "month 12 override")
         assertColor(film.last, customMonth12Color, "finale last uses month 12 override")
+
+        let postcard = try await MilestonePostcardMonthPhotoLoader.load(
+            provider: MilestonePhotoProvider(store: store, payload: payload),
+            request: MilestonePostcardMonthPhotoRequest(
+                payload: payload, viewer: viewer,
+                pins: [2: autoMonth02.id, 9: brokenPinMonth09.id],
+                illustrated: [10], maxPixelSize: 300,
+                canReuse: false, reusableImages: [:], reusableIDs: [:]
+            )
+        )
+        assertColor(postcard.images[1], autoMonth01Color, "postcard month 1 automatic")
+        assertColor(postcard.images[2], autoMonth02Color, "postcard pin wins over achievement")
+        assertColor(postcard.images[3], libraryMonth03Color, "postcard library achievement")
+        assertColor(postcard.images[5], autoMonth05Color, "postcard foreign-month fallback")
+        assertColor(postcard.images[6], autoMonth06Color, "postcard foreign-child fallback")
+        assertColor(postcard.images[7], autoMonth07Color, "postcard corrupt library fallback")
+        assertColor(postcard.images[8], autoMonth08Color, "postcard unreadable diary fallback")
+        assertColor(postcard.images[9], autoMonth09Color, "postcard unreadable pin falls back")
+        XCTAssertNil(postcard.images[10])
+        assertColor(postcard.images[12], customMonth12Color, "postcard month 12 override")
+        XCTAssertEqual(postcard.diaryIDs[2], autoMonth02.id)
+        XCTAssertEqual(postcard.diaryIDs[9], autoMonth09.id)
+        XCTAssertNil(postcard.diaryIDs[3])
 
         let weekWindow = try XCTUnwrap(MilestoneCalendar.windows(for: fixture.baby).first { $0.id.kind == .week01 })
         let weekPayload = Self.payload(for: weekWindow, baby: fixture.baby)
@@ -365,6 +417,19 @@ final class MilestonePhotoProviderTests: XCTestCase {
         }
         context.draw(image, in: CGRect(x: 0, y: 0, width: 1, height: 1))
         return RGB(r: Int(bytes[0]), g: Int(bytes[1]), b: Int(bytes[2]))
+    }
+
+    private func beginTemporaryOverrideStorage() throws -> URL {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("MilestonePhotoOverrides-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        MilestonePhotoOverrideStore.setStorageRootForTesting(root)
+        return root
+    }
+
+    private func endTemporaryOverrideStorage(_ root: URL) {
+        MilestonePhotoOverrideStore.setStorageRootForTesting(nil)
+        try? FileManager.default.removeItem(at: root)
     }
 
     private func setOverride(

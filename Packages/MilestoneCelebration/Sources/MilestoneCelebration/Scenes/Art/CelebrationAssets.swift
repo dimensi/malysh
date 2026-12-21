@@ -109,6 +109,11 @@ public final class CelebrationAssets {
                 request("\(kit)/thumbnail", 280)
             }
             for prop in heroProps(kit) {
+                if birthday, kit != "week01", kit != "month12",
+                   prop.key.hasSuffix("/foreground") || prop.key.hasSuffix("/cloud_back")
+                {
+                    continue
+                }
                 request(prop.key, propLength(prop.key, birthday: birthday))
             }
         }

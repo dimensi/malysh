@@ -95,9 +95,11 @@ struct MilestonePostcardDraft: Codable {
     }
 
     @concurrent
-    static func prepareLibraryPhoto(_ data: Data, persist: Bool) async throws -> (image: CGImage, encoded: Data?) {
+    static func prepareLibraryPhoto(
+        _ data: Data, persist: Bool, maxPixelSize: Int = 3240
+    ) async throws -> (image: CGImage, encoded: Data?) {
         try Task.checkCancellation()
-        guard let image = decode(data) else { throw ImageFailure.invalidImage }
+        guard let image = decode(data, maxPixelSize: maxPixelSize) else { throw ImageFailure.invalidImage }
         guard persist else { return (image, nil) }
         let format: UTType = switch image.alphaInfo {
         case .first, .last, .premultipliedFirst, .premultipliedLast, .alphaOnly: .png
@@ -113,7 +115,7 @@ struct MilestonePostcardDraft: Codable {
         CGImageDestinationAddImage(destination, image, properties)
         guard CGImageDestinationFinalize(destination) else { throw ImageFailure.invalidImage }
         let bytes = encoded as Data
-        guard let normalized = decode(bytes) else { throw ImageFailure.invalidImage }
+        guard let normalized = decode(bytes, maxPixelSize: maxPixelSize) else { throw ImageFailure.invalidImage }
         return (normalized, bytes)
     }
 
@@ -152,12 +154,12 @@ struct MilestonePostcardDraft: Codable {
         directory.appending(path: "\(id.uuidString).image", directoryHint: .notDirectory)
     }
 
-    private nonisolated static func decode(_ data: Data) -> CGImage? {
+    private nonisolated static func decode(_ data: Data, maxPixelSize: Int = 3240) -> CGImage? {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
         return CGImageSourceCreateThumbnailAtIndex(source, 0, [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceThumbnailMaxPixelSize: 3240,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
             kCGImageSourceShouldCacheImmediately: true,
         ] as CFDictionary)
     }

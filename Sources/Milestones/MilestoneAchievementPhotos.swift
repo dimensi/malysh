@@ -28,50 +28,141 @@ struct MilestoneCelebrationPhotoSet {
     }
 }
 
-struct MilestoneMonthPhotoSources: Equatable {
-    var diary: [Int: UUID]
-    var library: [Int: Data]
+struct MilestonePostcardMonthPhotoRequest {
+    let payload: MilestonePayload
+    let viewer: MilestoneViewerID?
+    let pins: [Int: UUID]
+    let illustrated: Set<Int>
+    let maxPixelSize: Int
+    let canReuse: Bool
+    let reusableImages: [Int: CGImage]
+    let reusableIDs: [Int: UUID]
 }
 
-enum MilestonePostcardMonthResolver {
-    static func sources(
-        pins: [Int: UUID], illustrated: Set<Int>, achievement: [MilestoneKind: MilestonePhotoOverride]
-    ) -> MilestoneMonthPhotoSources {
-        var result = MilestoneMonthPhotoSources(diary: pins, library: [:])
-        for month in 1 ... 12 where !illustrated.contains(month) {
-            guard pins[month] == nil, let kind = MilestoneKind(month: month),
-                  let override = achievement[kind]
+struct MilestonePostcardMonthPhotoResult {
+    let images: [Int: CGImage]
+    let diaryIDs: [Int: UUID]
+}
+
+@MainActor
+enum MilestonePostcardMonthPhotoLoader {
+    static func load(
+        provider: MilestonePhotoProvider,
+        request: MilestonePostcardMonthPhotoRequest
+    ) async throws -> MilestonePostcardMonthPhotoResult {
+        let overrides = await MilestonePhotoOverrideStore.overrides(
+            for: request.payload.id.babyID, viewer: request.viewer
+        )
+        try Task.checkCancellation()
+        let automatic = try await provider.selection()
+        try Task.checkCancellation()
+        var images: [Int: CGImage] = [:]
+        var ids: [Int: UUID] = [:]
+        for month in 1 ... 12 where !request.illustrated.contains(month) {
+            try Task.checkCancellation()
+            guard request.payload.window.monthPeriods.indices.contains(month - 1),
+                  let kind = MilestoneKind(month: month)
             else { continue }
-            switch override {
-            case let .diary(id):
-                result.diary[month] = id
-            case let .library(data):
-                result.library[month] = data
+            let context = MonthContext(
+                month: month,
+                period: request.payload.window.monthPeriods[month - 1],
+                provider: provider,
+                request: request
+            )
+            guard let loaded = try await monthImage(
+                context, automatic: automatic.months[month], override: overrides[kind]
+            ) else { continue }
+            images[month] = loaded.image
+            if let diaryID = loaded.diaryID {
+                ids[month] = diaryID
             }
         }
-        return result
+        return MilestonePostcardMonthPhotoResult(images: images, diaryIDs: ids)
     }
 
-    static func corrected(
-        _ sources: MilestoneMonthPhotoSources, pins: [Int: UUID], illustrated: Set<Int>,
-        achievement: [MilestoneKind: MilestonePhotoOverride], selectedIDs: [Int: UUID]
-    ) -> (sources: MilestoneMonthPhotoSources, needsReselection: Bool) {
-        var result = sources
-        var needsReselection = false
-        for month in 1 ... 12 where !illustrated.contains(month) {
-            guard let pin = pins[month], selectedIDs[month] != pin else { continue }
-            result.diary.removeValue(forKey: month)
-            result.library.removeValue(forKey: month)
-            guard let kind = MilestoneKind(month: month), let override = achievement[kind] else { continue }
-            switch override {
-            case let .diary(id):
-                result.diary[month] = id
-                needsReselection = true
-            case let .library(data):
-                result.library[month] = data
+    private struct MonthContext {
+        let month: Int
+        let period: MilestonePeriod
+        let provider: MilestonePhotoProvider
+        let request: MilestonePostcardMonthPhotoRequest
+    }
+
+    private static func monthImage(
+        _ context: MonthContext, automatic: BabyPhoto?, override: MilestonePhotoOverride?
+    ) async throws -> (image: CGImage, diaryID: UUID?)? {
+        if let pin = context.request.pins[context.month],
+           let image = try await diaryImage(id: pin, context: context)
+        {
+            return (image, pin)
+        }
+        if let override, let image = try await achievementImage(override, context: context) {
+            return (image, diaryOverrideID(override))
+        }
+        guard let automatic else { return nil }
+        if let reused = reusableImage(id: automatic.id, month: context.month, request: context.request) {
+            return (reused, automatic.id)
+        }
+        do {
+            guard let image = try await context.provider.image(
+                for: automatic, maxPixelSize: context.request.maxPixelSize
+            ) else { return nil }
+            return (image, automatic.id)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            return nil
+        }
+    }
+
+    private static func diaryImage(id: UUID, context: MonthContext) async throws -> CGImage? {
+        if let reused = reusableImage(id: id, month: context.month, request: context.request) {
+            return reused
+        }
+        do {
+            return try await context.provider.photoImage(
+                id: id, in: context.period, maxPixelSize: context.request.maxPixelSize
+            )?.image
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            return nil
+        }
+    }
+
+    private static func achievementImage(
+        _ override: MilestonePhotoOverride, context: MonthContext
+    ) async throws -> CGImage? {
+        switch override {
+        case let .diary(id):
+            return try await diaryImage(id: id, context: context)
+        case let .library(data):
+            do {
+                let image = try await MilestonePhotoOverrideStore.decodeLibraryPhoto(
+                    data, maxPixelSize: context.request.maxPixelSize
+                )
+                try Task.checkCancellation()
+                return image
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                return nil
             }
         }
-        return (result, needsReselection)
+    }
+
+    private static func diaryOverrideID(_ override: MilestonePhotoOverride) -> UUID? {
+        if case let .diary(id) = override {
+            id
+        } else {
+            nil
+        }
+    }
+
+    private static func reusableImage(
+        id: UUID, month: Int, request: MilestonePostcardMonthPhotoRequest
+    ) -> CGImage? {
+        guard request.canReuse, request.reusableIDs[month] == id else { return nil }
+        return request.reusableImages[month]
     }
 }
 
@@ -107,8 +198,7 @@ enum MilestoneAchievementPhotoLoader {
     ) async throws -> MilestoneCelebrationPhotoSet {
         let overrides = await MilestonePhotoOverrideStore.overrides(for: payload.id.babyID, viewer: viewer)
         try Task.checkCancellation()
-        let diaryMonthOverrides = diaryMonthOverrides(from: overrides)
-        let selection = try await automaticSelection(provider: provider, overrides: diaryMonthOverrides)
+        let selection = try await automaticSelection(provider: provider)
         let overrideImages = try await celebrationOverrideImages(overrides: overrides, provider: provider)
         let automatic = try await automaticCelebrationImages(
             selection: selection, overrideImages: overrideImages, provider: provider
@@ -125,21 +215,11 @@ enum MilestoneAchievementPhotoLoader {
         let images: [UUID: CGImage]
     }
 
-    private static func diaryMonthOverrides(from overrides: [MilestoneKind: MilestonePhotoOverride]) -> [Int: UUID] {
-        var result: [Int: UUID] = [:]
-        for month in 1 ... 12 {
-            if let kind = MilestoneKind(month: month), case let .diary(id) = overrides[kind] {
-                result[month] = id
-            }
-        }
-        return result
-    }
-
     private static func automaticSelection(
-        provider: MilestonePhotoProvider, overrides: [Int: UUID]
+        provider: MilestonePhotoProvider
     ) async throws -> MilestonePhotoSelection? {
         do {
-            return try await provider.selection(overrides: overrides)
+            return try await provider.selection()
         } catch is CancellationError {
             throw CancellationError()
         } catch {
@@ -239,9 +319,9 @@ enum MilestoneAchievementPhotoLoader {
     ) async throws -> Resolved? {
         switch override {
         case let .diary(id):
-            guard let period = provider.period(for: kind),
-                  let resolved = try await provider.photoImage(id: id, in: period, maxPixelSize: maxPixelSize)
-            else { return nil }
+            guard let resolved = try await diaryImage(
+                id: id, kind: kind, provider: provider, maxPixelSize: maxPixelSize
+            ) else { return nil }
             return Resolved(image: resolved.image, date: resolved.date, source: .diary(id))
         case let .library(data):
             do {
@@ -265,9 +345,9 @@ enum MilestoneAchievementPhotoLoader {
         let image: CGImage
         switch override {
         case let .diary(id):
-            guard let period = provider.period(for: kind),
-                  let resolved = try await provider.photoImage(id: id, in: period, maxPixelSize: maxPixelSize)
-            else { return nil }
+            guard let resolved = try await diaryImage(
+                id: id, kind: kind, provider: provider, maxPixelSize: maxPixelSize
+            ) else { return nil }
             image = resolved.image
         case let .library(data):
             do {
@@ -282,5 +362,18 @@ enum MilestoneAchievementPhotoLoader {
         let cropped = await MilestonePhotoCropper.cropped(image)
         try Task.checkCancellation()
         return cropped
+    }
+
+    private static func diaryImage(
+        id: UUID, kind: MilestoneKind, provider: MilestonePhotoProvider, maxPixelSize: Int
+    ) async throws -> (image: CGImage, date: Date)? {
+        do {
+            guard let period = provider.period(for: kind) else { return nil }
+            return try await provider.photoImage(id: id, in: period, maxPixelSize: maxPixelSize)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            return nil
+        }
     }
 }
