@@ -5,6 +5,17 @@ import SwiftUI
 extension EnvironmentValues {
     @Entry var milestoneCelebrationStore: AppStore?
     @Entry var milestoneReplayHandoff: MilestoneReplayHandoff?
+    @Entry var milestoneInitialSound = false
+}
+
+extension View {
+    func milestoneSoundAlert(isPresented: Binding<Bool>, onChoose: @escaping @MainActor (Bool) -> Void) -> some View {
+        alert("Открыть поздравление?", isPresented: isPresented) {
+            Button("Со звуком") { onChoose(true) }
+            Button("Без звука") { onChoose(false) }
+            Button("Отмена", role: .cancel) {}
+        }
+    }
 }
 
 struct PreparedMilestoneCelebration {
@@ -14,20 +25,25 @@ struct PreparedMilestoneCelebration {
 }
 
 @MainActor final class MilestoneReplayHandoff {
+    struct Playback {
+        let content: PreparedMilestoneCelebration
+        let soundEnabled: Bool
+    }
+
     private struct Pending {
         let payload: MilestonePayload
         let scope: MilestoneLifecycle.Scope
-        let content: PreparedMilestoneCelebration
+        let playback: Playback
     }
 
     private var pending: Pending?
     private var expiration: Task<Void, Never>?
 
     func stage(
-        _ content: PreparedMilestoneCelebration, for payload: MilestonePayload, scope: MilestoneLifecycle.Scope
+        _ playback: Playback, for payload: MilestonePayload, scope: MilestoneLifecycle.Scope
     ) {
         clear()
-        pending = Pending(payload: payload, scope: scope, content: content)
+        pending = Pending(payload: payload, scope: scope, playback: playback)
         // The replacement normally consumes this on appearance. If the cover vanishes
         // before it mounts, don't hold album images for the lifetime of ContentView.
         expiration = Task { [weak self] in
@@ -41,11 +57,11 @@ struct PreparedMilestoneCelebration {
         }
     }
 
-    func take(for payload: MilestonePayload, scope: MilestoneLifecycle.Scope?) -> PreparedMilestoneCelebration? {
+    func take(for payload: MilestonePayload, scope: MilestoneLifecycle.Scope?) -> Playback? {
         guard let pending else { return nil }
         clear()
         guard pending.payload == payload, pending.scope == scope else { return nil }
-        return pending.content
+        return pending.playback
     }
 
     func clear() {
@@ -63,6 +79,7 @@ struct PreparedMilestoneCelebration {
 
     @Environment(\.milestoneCelebrationStore) private var store
     @Environment(\.milestoneReplayHandoff) private var replayHandoff
+    @Environment(\.milestoneInitialSound) private var initialSound
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @State private var session: Session?
     @State private var unavailable = false
@@ -168,8 +185,8 @@ struct PreparedMilestoneCelebration {
             unavailable = true
             return
         }
-        if let content = replayHandoff?.take(for: payload, scope: scope) {
-            start(content, scope: scope)
+        if let playback = replayHandoff?.take(for: payload, scope: scope) {
+            start(playback.content, scope: scope, soundEnabled: playback.soundEnabled)
             return
         }
         let themeURL = MilestoneCelebrationAssets.audioThemeURL()
@@ -198,7 +215,8 @@ struct PreparedMilestoneCelebration {
             try Task.checkCancellation()
             guard !closing, scope == store?.milestoneScope else { return }
 
-            start(PreparedMilestoneCelebration(payload: decoded, photos: photos, theme: theme), scope: scope)
+            start(PreparedMilestoneCelebration(payload: decoded, photos: photos, theme: theme), scope: scope,
+                  soundEnabled: initialSound)
         } catch is CancellationError {
             return
         } catch {
@@ -207,13 +225,17 @@ struct PreparedMilestoneCelebration {
         }
     }
 
-    private func start(_ content: PreparedMilestoneCelebration, scope: MilestoneLifecycle.Scope?) {
+    private func start(
+        _ content: PreparedMilestoneCelebration, scope: MilestoneLifecycle.Scope?, soundEnabled: Bool
+    ) {
         let birthday = payload.id.kind == .month12
         let player = CelebrationPlayer(scene: birthday ? .birthday : .greeting)
         if let theme = content.theme, let viewer = scope?.viewer {
             player.configureAudio(
-                theme: theme, provider: MilestoneCelebrationAssets.audio(), userID: viewer.rawValue
+                theme: theme, provider: MilestoneCelebrationAssets.audio(), userID: viewer.rawValue,
+                manualPlayback: true
             )
+            player.soundEnabled = soundEnabled
         }
         session = Session(content: content, player: player, assets: MilestoneCelebrationAssets.make(), scope: scope)
     }
@@ -221,7 +243,9 @@ struct PreparedMilestoneCelebration {
     private func replay() {
         guard !closing, let session, session.scope == store?.milestoneScope else { return }
         if let scope = session.scope {
-            replayHandoff?.stage(session.content, for: payload, scope: scope)
+            replayHandoff?.stage(
+                .init(content: session.content, soundEnabled: session.player.soundEnabled), for: payload, scope: scope
+            )
         }
         stop(then: onReplay)
     }

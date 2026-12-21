@@ -301,7 +301,6 @@ final class AudioTests: XCTestCase {
         player.restart()
         XCTAssertTrue(player.isPlaying)
         XCTAssertEqual(player.time, 0)
-        player.audioLoop = nil
 
         player.configureAudio(
             theme: AudioTheme(),
@@ -311,79 +310,6 @@ final class AudioTests: XCTestCase {
             managesSession: false
         )
         XCTAssertFalse(player.soundEnabled)
-
-        let payload = payload()
-        let ambientRequest = player.audioRequest(for: payload, reduced: false)
-        XCTAssertEqual(ambientRequest?.manualPlayback, false)
-        for (reduced, waitingDuration) in [(false, 8.0), (true, CelebrationScene.greeting.duration)] {
-            player.reduceMotion = reduced
-            let position = waitingDuration - 0.5
-            player.start(.greeting, at: position)
-
-            player.toggleHostSound()
-            XCTAssertTrue(player.soundEnabled)
-            XCTAssertEqual(player.scene, .greeting)
-            XCTAssertEqual(player.time, position)
-            XCTAssertTrue(player.isPlaying)
-            XCTAssertFalse(player.autoAdvance)
-            let request = player.audioRequest(for: payload, reduced: reduced)
-            XCTAssertEqual(request?.manualPlayback, true)
-            XCTAssertFalse(player.waitsForAudio(request))
-            XCTAssertTrue(UserDefaults.standard.bool(forKey: "MilestoneCelebration.soundEnabled.\(users[0])"))
-
-            player.tick(20, days: 7)
-            player.tick(20.25, days: 7)
-            XCTAssertEqual(player.time, waitingDuration - 0.25, accuracy: 1e-9)
-            XCTAssertTrue(player.isPlaying)
-            player.tick(21, days: 7)
-            XCTAssertEqual(player.time, waitingDuration)
-            XCTAssertFalse(player.isPlaying)
-
-            player.toggleHostSound()
-            player.toggleHostSound()
-            let settledRequest = player.audioRequest(for: payload, reduced: reduced)
-            XCTAssertEqual(settledRequest?.manualPlayback, true)
-            XCTAssertFalse(player.waitsForAudio(settledRequest))
-            player.tick(22, days: 7)
-            XCTAssertEqual(player.scene, .greeting)
-            XCTAssertEqual(player.time, waitingDuration)
-            XCTAssertFalse(player.isPlaying)
-
-            player.toggleHostSound()
-        }
-        player.reduceMotion = false
-        XCTAssertFalse(player.soundEnabled)
-        let mutedRequest = player.audioRequest(for: payload, reduced: false)
-        XCTAssertNotEqual(mutedRequest, ambientRequest)
-        XCTAssertEqual(mutedRequest?.manualPlayback, false)
-        for scene in [CelebrationScene.greeting, .summary, .birthday] {
-            player.start(scene, at: scene == .greeting ? 2 : scene.duration)
-            let position = player.time
-            player.toggleHostSound()
-            XCTAssertEqual(player.scene, scene)
-            XCTAssertEqual(player.time, position)
-            XCTAssertEqual(player.isPlaying, scene == .greeting)
-            player.toggleHostSound()
-        }
-
-        player.toggleHostSound()
-        player.endAudioPresentation()
-        XCTAssertTrue(player.soundEnabled)
-        let reopenedRequest = player.audioRequest(for: payload, reduced: false)
-        XCTAssertEqual(reopenedRequest?.manualPlayback, false)
-        XCTAssertTrue(player.waitsForAudio(reopenedRequest))
-        player.configureAudio(theme: AudioTheme(), provider: provider, userID: users[0], managesSession: false)
-        XCTAssertTrue(player.soundEnabled)
-        XCTAssertEqual(player.audioRequest(for: payload, reduced: false)?.manualPlayback, false)
-        player.toggleHostSound()
-        player.toggleHostSound()
-        let explicitRequest = player.audioRequest(for: payload, reduced: false)
-        XCTAssertEqual(explicitRequest?.manualPlayback, true)
-        player.configureAudio(theme: AudioTheme(), provider: provider, userID: users[1], managesSession: false)
-        XCTAssertTrue(player.soundEnabled)
-        let reconfiguredRequest = player.audioRequest(for: payload, reduced: false)
-        XCTAssertNotEqual(reconfiguredRequest, explicitRequest)
-        XCTAssertEqual(reconfiguredRequest?.manualPlayback, false)
 
         let preferenceKey = "MilestoneCelebration.soundEnabled.\(users[1])"
         UserDefaults.standard.set(true, forKey: preferenceKey)

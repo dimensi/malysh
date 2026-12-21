@@ -2,7 +2,7 @@ import XCTest
 
 @MainActor
 final class MilestoneUITests: XCTestCase {
-    // MI-U: viewing consumes the Today card without losing its detail, replay, or postcard.
+    /// MI-U / MA-A: cancelling leaves Today unconsumed; fresh openings always ask about sound.
     func testTodayCelebrationCollectionDetailAndPostcard() {
         continueAfterFailure = false
         let app = XCUIApplication()
@@ -13,14 +13,26 @@ final class MilestoneUITests: XCTestCase {
         let todayTab = app.tabBars.buttons["Сегодня"]
         XCTAssertTrue(todayTab.waitUntilHittable(timeout: 10))
         reveal(today, in: app)
-        today.tap()
         let closeCelebration = app.buttons["milestone.celebration.close"]
+        let opening = app.alerts["Открыть поздравление?"]
+        today.tap()
+        chooseSound("Отмена", in: opening)
+        XCTAssertTrue(today.waitUntilHittable())
+        XCTAssertFalse(closeCelebration.exists)
+        today.tap()
+        chooseSound("Без звука", in: opening)
         XCTAssertTrue(closeCelebration.waitUntilHittable())
 
         let celebrationPostcard = app.buttons["milestone.celebration.postcard"]
         let viewResults = app.buttons["celebration.viewResults"]
         let skip = app.buttons["Пропустить"]
         let sound = app.buttons["milestone.celebration.sound"]
+        let enableSound = "Включить звук"
+        let disableSound = "Выключить звук"
+        XCTAssertTrue(sound.waitUntilHittable())
+        XCTAssertEqual(sound.label, enableSound)
+        sound.tap()
+        XCTAssertTrue(sound.wait(for: \.label, toEqual: disableSound, timeout: 5))
         openResults(viewResults)
         XCTAssertTrue(skip.waitUntilHittable(timeout: 15))
         skip.tap()
@@ -29,6 +41,9 @@ final class MilestoneUITests: XCTestCase {
         XCTAssertTrue(celebrationReplay.waitUntilHittable())
         celebrationReplay.tap()
         XCTAssertTrue(celebrationPostcard.waitUntilGone())
+        XCTAssertTrue(sound.waitUntilHittable())
+        XCTAssertFalse(opening.exists)
+        XCTAssertEqual(sound.label, disableSound)
         openResults(viewResults)
         XCTAssertTrue(skip.waitUntilHittable(timeout: 15))
         skip.tap()
@@ -55,7 +70,9 @@ final class MilestoneUITests: XCTestCase {
         XCTAssertTrue(todayTab.waitUntilHittable(timeout: 10))
         reveal(today, in: app)
         today.tap()
+        chooseSound("Со звуком", in: opening)
         XCTAssertTrue(sound.waitUntilHittable(timeout: 15))
+        XCTAssertEqual(sound.label, disableSound)
         XCTAssertTrue(closeCelebration.waitUntilHittable())
         closeCelebration.tap()
         XCTAssertTrue(closeCelebration.waitUntilGone())
@@ -79,22 +96,29 @@ final class MilestoneUITests: XCTestCase {
         let replay = app.buttons["milestone.detail.replay"]
         reveal(replay, in: app)
         replay.tap()
+        chooseSound("Отмена", in: opening)
+        XCTAssertTrue(replay.waitUntilHittable())
+        XCTAssertFalse(closeCelebration.exists)
+
+        replay.tap()
+        chooseSound("Со звуком", in: opening)
         XCTAssertTrue(closeCelebration.waitUntilHittable())
         XCTAssertTrue(sound.waitUntilHittable())
-        let initialSound = sound.label
-        XCTAssertTrue(["Включить звук", "Выключить звук"].contains(initialSound))
-        let changedSound = initialSound == "Включить звук" ? "Выключить звук" : "Включить звук"
+        XCTAssertEqual(sound.label, disableSound)
         sound.tap()
-        XCTAssertTrue(sound.wait(for: \.label, toEqual: changedSound, timeout: 5))
+        XCTAssertTrue(sound.wait(for: \.label, toEqual: enableSound, timeout: 5))
+        sound.tap()
+        XCTAssertTrue(sound.wait(for: \.label, toEqual: disableSound, timeout: 5))
         closeCelebration.tap()
         XCTAssertTrue(closeCelebration.waitUntilGone())
         XCTAssertTrue(replay.waitUntilHittable())
 
         replay.tap()
+        chooseSound("Без звука", in: opening)
         XCTAssertTrue(sound.waitUntilHittable())
-        XCTAssertEqual(sound.label, changedSound)
+        XCTAssertEqual(sound.label, enableSound)
         sound.tap()
-        XCTAssertTrue(sound.wait(for: \.label, toEqual: initialSound, timeout: 5))
+        XCTAssertTrue(sound.wait(for: \.label, toEqual: disableSound, timeout: 5))
         XCTAssertTrue(closeCelebration.waitUntilHittable())
         closeCelebration.tap()
         XCTAssertTrue(closeCelebration.waitUntilGone())
@@ -135,6 +159,14 @@ final class MilestoneUITests: XCTestCase {
         settings.tap()
         reveal(app.buttons["settings.feeding"], in: app)
         XCTAssertFalse(app.switches["settings.milestones.notifications"].exists)
+    }
+
+    private func chooseSound(_ choice: String, in alert: XCUIElement) {
+        XCTAssertTrue(alert.waitUntilExists())
+        let button = alert.buttons[choice]
+        XCTAssertTrue(button.waitUntilHittable())
+        button.tap()
+        XCTAssertTrue(alert.waitUntilGone())
     }
 
     private func openResults(_ viewResults: XCUIElement) {
