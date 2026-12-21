@@ -110,9 +110,9 @@ private struct MilestoneDetailContent: View {
             .ignoresSafeArea(.container, edges: .top)
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 postcardAction
-                    .frame(maxWidth: 600)
                     .padding(.horizontal, AppDesign.Spacing.contentInset)
                     .padding(.vertical, AppDesign.Spacing.row)
+                    .frame(maxWidth: 600)
                     .frame(maxWidth: .infinity)
                     .background(AppDesign.Palette.groupedBackground)
             }
