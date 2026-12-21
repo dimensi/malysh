@@ -325,28 +325,41 @@ struct HeroArt: View {
         let tileHeight = tileWidth * image.size.height / max(image.size.width, 1)
         let centerX = origin.x + prop.x * unit
         let centerY = origin.y + prop.y * unit
-        if let targetWidth, targetWidth > tileWidth + 0.5 {
-            let copies = max(1, Int(ceil((targetWidth - tileWidth) / (2 * tileWidth))))
-            let span = CGFloat(2 * copies + 1) * tileWidth
-            ZStack {
-                ForEach(-copies ... copies, id: \.self) { index in
-                    Image(uiImage: image)
-                        .resizable()
-                        .scaledToFit()
-                        .frame(width: tileWidth, height: tileHeight)
-                        .scaleEffect(x: index.isMultiple(of: 2) ? 1 : -1, y: 1)
-                        .offset(x: CGFloat(index) * tileWidth)
+        Group {
+            if let targetWidth, targetWidth > tileWidth + 0.5 {
+                let copies = max(1, Int(ceil((targetWidth - tileWidth) / (2 * tileWidth))))
+                let span = CGFloat(2 * copies + 1) * tileWidth
+                ZStack {
+                    ForEach(-copies ... copies, id: \.self) { index in
+                        Image(uiImage: image)
+                            .resizable()
+                            .scaledToFit()
+                            .frame(width: tileWidth, height: tileHeight)
+                            .scaleEffect(x: index.isMultiple(of: 2) ? 1 : -1, y: 1)
+                            .offset(x: CGFloat(index) * tileWidth)
+                    }
                 }
+                .frame(width: span, height: tileHeight)
+            } else {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: tileWidth, height: tileHeight)
             }
-            .frame(width: span, height: tileHeight)
-            .position(x: centerX, y: centerY)
-        } else {
-            Image(uiImage: image)
-                .resizable()
-                .scaledToFit()
-                .frame(width: tileWidth, height: tileHeight)
-                .position(x: centerX, y: centerY)
         }
+        .mask {
+            LinearGradient(
+                stops: [
+                    .init(color: .black, location: 0),
+                    .init(color: .black, location: 0.56),
+                    .init(color: .black.opacity(0.55), location: 0.78),
+                    .init(color: .clear, location: 0.97),
+                    .init(color: .clear, location: 1),
+                ],
+                startPoint: .top, endPoint: .bottom
+            )
+        }
+        .position(x: centerX, y: centerY)
     }
 
     private func resolve(_ prop: HeroProp, animated: Bool, time t: Double) -> HeroLayerTransform {

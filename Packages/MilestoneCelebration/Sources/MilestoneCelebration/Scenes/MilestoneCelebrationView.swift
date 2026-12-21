@@ -836,6 +836,7 @@ public struct MilestoneCelebrationView: View {
             }
             .ignoresSafeArea()
         }
+        .ignoresSafeArea(.container, edges: .horizontal)
     }
 
     private var wishButton: some View {
