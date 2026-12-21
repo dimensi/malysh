@@ -41,6 +41,7 @@ struct HealthPlanDetailView: View {
     @State private var noteError: String?
 
     private struct NoteEdit {
+        let original: String?
         var text: String?
     }
 
@@ -366,7 +367,7 @@ struct HealthPlanDetailView: View {
                 VStack(spacing: AppDesign.Spacing.group) {
                     switch state {
                     case let .completed(record):
-                        primaryLink("Посмотреть запись", symbol: "doc.text", route: .fact(record.id))
+                        recordLink(record.id)
                     case let .active(record):
                         primaryLink("Открыть визит", symbol: "calendar", route: .visit(record.id))
                         if projection.healthOptionalDoseIsActionable(item) {
@@ -541,11 +542,22 @@ struct HealthPlanDetailView: View {
             .accessibilityIdentifier("health.plan.secondary")
     }
 
+    private func recordLink(_ id: UUID) -> some View {
+        HealthDetailLink(store: store, baby: baby, route: .fact(id), path: path) {
+            Label("Посмотреть запись", systemImage: "doc.text")
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .accessibilityIdentifier("health.plan.primary")
+    }
+
     private func primaryLink(_ title: String, symbol: String, route: HealthRoute) -> some View {
         HealthDetailLink(store: store, baby: baby, route: route, path: path) {
             Label(title, systemImage: symbol)
                 .fixedSize(horizontal: false, vertical: true)
+                .cardButtonSurface(fill: AppDesign.Palette.accent, foreground: AppDesign.Palette.onAccent)
         }
+        .buttonStyle(CardPressStyle())
+        .accessibilityLabel(Text(title))
         .accessibilityIdentifier("health.plan.primary")
     }
 
@@ -599,15 +611,29 @@ struct HealthPlanDetailView: View {
         let canEdit = !manual && !legacy && !item.isReferenceOnly && !isOptionalDose(item)
         if canEdit {
             Section {
-                HealthNotesField(
+                HealthInlineNotesField(
                     text: Binding(
                         get: { noteEdit == nil ? item.note : noteEdit?.text },
-                        set: { noteEdit = NoteEdit(text: $0) }
+                        set: { value in
+                            if value == item.note {
+                                noteEdit = nil
+                            } else if var draft = noteEdit {
+                                draft.text = value
+                                noteEdit = draft
+                            } else {
+                                noteEdit = NoteEdit(original: item.note?.healthFieldValue, text: value)
+                            }
+                        }
                     ),
-                    accessibilityIdentifier: "health.plan.note"
+                    accessibilityIdentifier: "health.plan.note",
+                    onEditingEnded: {
+                        if let noteEdit, noteEdit.text?.healthFieldValue == item.note?.healthFieldValue {
+                            self.noteEdit = nil
+                        }
+                    }
                 )
                 if let noteEdit, noteEdit.text?.healthFieldValue != item.note?.healthFieldValue {
-                    Button("Сохранить заметку") { saveNote(item, text: noteEdit.text) }
+                    Button("Сохранить заметку") { saveNote(item, edit: noteEdit) }
                     Button("Отменить изменения") { self.noteEdit = nil }
                 }
             }
@@ -618,16 +644,34 @@ struct HealthPlanDetailView: View {
         }
     }
 
-    private func saveNote(_ item: HealthPlanItem, text: String?) {
+    private func saveNote(_ item: HealthPlanItem, edit: NoteEdit) {
         guard operation == nil, store.epoch == epoch else { return }
         operation = Task {
             defer { operation = nil }
             do {
+                let projection = HealthProjection(baby: baby, records: store.records)
+                guard store.epoch == epoch,
+                      let current = projection.planItem(for: item.key),
+                      !current.healthIsManualPlan,
+                      !projection.legacyCalendarKeys.contains(item.key),
+                      !current.isReferenceOnly,
+                      !isOptionalDose(current)
+                else { return }
                 let target = HealthPlanPersonalizationWriter.target(
-                    for: item.key, baby: baby, store: store, fallback: item
+                    for: item.key, baby: baby, store: store, fallback: current
                 )
+                let saved = target.personalization.note?.healthFieldValue
+                let proposed = edit.text?.healthFieldValue
+                guard saved != proposed else {
+                    noteEdit = nil
+                    return
+                }
+                guard saved == edit.original else {
+                    noteError = String(localized: "Заметка уже изменилась. Скопируйте свой текст, затем отмените изменения, чтобы увидеть сохранённую версию.")
+                    return
+                }
                 var draft = target.personalization
-                draft.note = text?.healthFieldValue
+                draft.note = proposed
                 try await HealthPlanPersonalizationWriter.commit(
                     draft, target: target, baby: baby, store: store, epoch: epoch
                 )

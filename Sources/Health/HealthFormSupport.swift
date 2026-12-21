@@ -121,11 +121,70 @@ enum HealthDateFormatting {
     }
 }
 
-/// Persistent label with a native multiline prompt. Nothing is prefilled or focused automatically.
+/// Unified medical-form note: add button when empty, persistent labeled field once a note exists.
 struct HealthNotesField: View {
     var title = "Заметка"
     @Binding var text: String?
     var accessibilityIdentifier: String?
+    var alwaysShowsField = false
+
+    @FocusState private var isFieldFocused: Bool
+    @State private var showsField = false
+
+    private var hasText: Bool {
+        !(text ?? "").isEmpty
+    }
+
+    var body: some View {
+        if alwaysShowsField || showsField || isFieldFocused || hasText {
+            VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
+                Text(title)
+                    .font(AppDesign.Typography.note)
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+
+                TextField(title, text: noteBinding, axis: .vertical)
+                    .lineLimit(3 ... 12)
+                    .focused($isFieldFocused)
+                    .accessibilityLabel(title)
+                    .healthAccessibilityIdentifier(accessibilityIdentifier)
+            }
+            .onAppear {
+                guard alwaysShowsField || showsField else { return }
+                isFieldFocused = true
+            }
+            .onChange(of: isFieldFocused) { _, focused in
+                // Collapse back to the add button only when the user leaves an empty note.
+                if !focused, !hasText, !alwaysShowsField {
+                    showsField = false
+                }
+            }
+        } else {
+            Button {
+                showsField = true
+            } label: {
+                Label("Добавить заметку", systemImage: "plus")
+                    .frame(maxWidth: .infinity, minHeight: AppDesign.Metrics.minimumTouch, alignment: .leading)
+            }
+        }
+    }
+
+    private var noteBinding: Binding<String> {
+        Binding {
+            text ?? ""
+        } set: { value in
+            text = value.isEmpty ? nil : value
+        }
+    }
+}
+
+/// Persistent label with a native multiline prompt. Nothing is prefilled or focused automatically.
+struct HealthInlineNotesField: View {
+    var title = "Заметка"
+    @Binding var text: String?
+    var accessibilityIdentifier: String?
+    var onEditingEnded: (() -> Void)? = nil
+    @FocusState private var isFocused: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
@@ -135,6 +194,10 @@ struct HealthNotesField: View {
                 .accessibilityHidden(true)
             TextField(title, text: noteBinding, prompt: Text("Необязательно"), axis: .vertical)
                 .lineLimit(3 ... 12)
+                .focused($isFocused)
+                .onChange(of: isFocused) { _, focused in
+                    if !focused { onEditingEnded?() }
+                }
                 .accessibilityLabel(title)
                 .healthAccessibilityIdentifier(accessibilityIdentifier)
         }

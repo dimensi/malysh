@@ -974,7 +974,7 @@ struct HealthFactEditor: View {
                     accessibilityIdentifier: "health.fact.reaction"
                 )
             }
-            HealthNotesField(text: $fact.note, accessibilityIdentifier: "health.fact.note")
+            HealthInlineNotesField(text: $fact.note, accessibilityIdentifier: "health.fact.note")
         }
     }
 
