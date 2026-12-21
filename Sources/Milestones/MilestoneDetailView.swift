@@ -1,3 +1,4 @@
+import PhotosUI
 import SwiftUI
 
 @MainActor struct MilestoneDetailView: View {
@@ -45,6 +46,14 @@ private struct MilestoneDetailContent: View {
     @State private var refreshRequested = false
     @State private var refreshError: String?
     @State private var keepsake: Keepsake?
+    @State private var keepsakeLoaded: PhotoScope?
+    @State private var photoChoice = 0
+    @State private var photoError: String?
+    @State private var showsPhotoLibrary = false
+    @State private var pickerItem: PhotosPickerItem?
+    @State private var photoImport: PhotoImportRequest?
+    @State private var isImportingPhoto = false
+    @State private var choosingDiaryPhoto = false
     @Environment(\.milestoneReplayHandoff) private var replayHandoff
     @Environment(\.locale) private var locale
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -52,28 +61,56 @@ private struct MilestoneDetailContent: View {
     @Environment(\.colorSchemeContrast) private var contrast
     @ScaledMetric(relativeTo: .headline) private var replayIconSize: CGFloat = 24
 
-    private struct PhotoScope: Equatable {
+    private struct PhotoBaseScope: Equatable {
         let diary: MilestoneLifecycle.Scope?
         let window: MilestoneWindow
         let revision: Int
     }
 
+    private struct PhotoScope: Equatable {
+        let base: PhotoBaseScope
+        let choice: Int
+    }
+
     private struct Keepsake {
-        let scope: PhotoScope
+        let base: PhotoBaseScope
         let image: CGImage
-        let date: Date
+        let date: Date?
+        let source: MilestonePersonalPhotoSource
+
+        var diaryID: UUID? {
+            if case let .diary(id) = source {
+                id
+            } else {
+                nil
+            }
+        }
+    }
+
+    private struct PhotoImportRequest: Equatable {
+        let scope: MilestoneLifecycle.Scope?
+        let window: MilestoneWindow
+
+        @MainActor
+        func isCurrent(store: AppStore, payload: MilestonePayload) -> Bool {
+            scope == store.milestoneScope && window == payload.window
+        }
     }
 
     private var payload: MilestonePayload {
         snapshot.payload
     }
 
+    private var photoBaseScope: PhotoBaseScope {
+        PhotoBaseScope(diary: store.milestoneScope, window: payload.window, revision: store.photoGallery.revision)
+    }
+
     private var photoScope: PhotoScope {
-        PhotoScope(diary: store.milestoneScope, window: payload.window, revision: store.photoGallery.revision)
+        PhotoScope(base: photoBaseScope, choice: photoChoice)
     }
 
     private var visibleKeepsake: Keepsake? {
-        guard let keepsake, keepsake.scope == photoScope else { return nil }
+        guard let keepsake, keepsake.base == photoBaseScope else { return nil }
         return keepsake
     }
 
@@ -99,8 +136,8 @@ private struct MilestoneDetailContent: View {
                     VStack(spacing: AppDesign.Spacing.row) {
                         header
                         summary
-                        if let visibleKeepsake {
-                            personalPhoto(visibleKeepsake)
+                        if photoBaseScope.diary != nil {
+                            personalPhotoSection
                         }
                     }
                     .padding(.horizontal, AppDesign.Spacing.contentInset)
@@ -137,14 +174,50 @@ private struct MilestoneDetailContent: View {
             }
         }
         .task(id: photoScope) { [request = photoScope] in
-            guard !Task.isCancelled, request.diary != nil, request == photoScope else { return }
-            keepsake = nil
+            guard !Task.isCancelled, request.base.diary != nil, request == photoScope else { return }
             let provider = MilestonePhotoProvider(store: store, payload: payload)
-            guard let photo = try? await provider.personalPhoto(for: payload.id.kind),
-                  let image = try? await provider.image(for: photo, maxPixelSize: 1000),
-                  !Task.isCancelled, request == photoScope
-            else { return }
-            keepsake = Keepsake(scope: request, image: image, date: photo.capturedAt)
+            do {
+                let result = try await MilestoneAchievementPhotoLoader.personalPhoto(
+                    provider: provider, payload: payload, viewer: request.base.diary?.viewer,
+                    maxPixelSize: 1000
+                )
+                guard !Task.isCancelled, request == photoScope else { return }
+                keepsake = result.map {
+                    Keepsake(base: request.base, image: $0.image, date: $0.date, source: $0.source)
+                }
+                keepsakeLoaded = request
+            } catch is CancellationError {
+                return
+            } catch {
+                guard !Task.isCancelled, request == photoScope else { return }
+                keepsake = nil
+                keepsakeLoaded = request
+            }
+        }
+        .task(id: pickerItem) {
+            if let pickerItem {
+                await importLibraryPhoto(pickerItem)
+            }
+        }
+        .photosPicker(isPresented: $showsPhotoLibrary, selection: $pickerItem, matching: .images)
+        .sheet(isPresented: $choosingDiaryPhoto) {
+            if photoBaseScope.diary != nil {
+                let selected = visibleKeepsake
+                MilestoneDiaryPhotoPicker(
+                    title: "Фото достижения",
+                    period: payload.window.period,
+                    provider: MilestonePhotoProvider(store: store, payload: payload),
+                    selectedID: selected?.diaryID,
+                    autoSelected: selected == nil || selected?.source == .automatic,
+                    emptyMessage: "В дневнике нет снимков за этот период.",
+                    failureMessage: "Не удалось загрузить снимки из дневника."
+                ) { photoID in
+                    chooseDiaryPhoto(photoID)
+                }
+                .id(photoChoice)
+            } else {
+                ContentUnavailableView("Дневник недоступен", systemImage: "photo")
+            }
         }
         .fullScreenCover(item: $presentation, onDismiss: openPendingPostcard) { item in
             switch item {
@@ -168,6 +241,11 @@ private struct MilestoneDetailContent: View {
             if celebrationPromptScope != store.milestoneScope {
                 celebrationPromptScope = nil
             }
+            showsPhotoLibrary = false
+            pickerItem = nil
+            photoImport = nil
+            isImportingPhoto = false
+            choosingDiaryPhoto = false
         }
         .task(id: refreshRequested) {
             guard refreshRequested else { return }
@@ -299,22 +377,163 @@ private struct MilestoneDetailContent: View {
         return date.dropLast(2).trimmingCharacters(in: .whitespaces)
     }
 
-    private func personalPhoto(_ keepsake: Keepsake) -> some View {
+    private var personalPhotoSection: some View {
         VStack(alignment: .leading, spacing: AppDesign.Spacing.group) {
-            Text("На память")
-                .font(.title3.bold())
-                .accessibilityAddTraits(.isHeader)
-            Image(keepsake.image, scale: 1, label: Text("Фотография ребёнка"))
-                .resizable()
-                .scaledToFit()
-                .frame(maxHeight: 300)
+            HStack(alignment: .firstTextBaseline) {
+                Text("На память")
+                    .font(.title3.bold())
+                    .accessibilityAddTraits(.isHeader)
+                Spacer(minLength: AppDesign.Spacing.related)
+                if visibleKeepsake != nil {
+                    photoActionsMenu(label: "Заменить", systemImage: "photo.on.rectangle.angled", prominent: false)
+                }
+            }
+            if let keepsake = visibleKeepsake {
+                Image(keepsake.image, scale: 1, label: Text("Фотография ребёнка"))
+                    .resizable()
+                    .scaledToFit()
+                    .frame(maxHeight: 300)
+                    .frame(maxWidth: .infinity)
+                    .clipShape(.rect(cornerRadius: AppDesign.Radius.card))
+                    .accessibilityIdentifier("milestone.detail.photo.image")
+                if let date = keepsake.date {
+                    Text(payload.window.displayDate(date))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else if keepsake.source == .library {
+                    Text("Выбрано из «Фото»")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            } else if keepsakeLoaded == photoScope {
+                VStack(spacing: AppDesign.Spacing.related) {
+                    Image(systemName: "photo.badge.plus")
+                        .font(.title2)
+                        .foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
+                    Text("В дневнике пока нет фото за этот период.")
+                        .font(.body)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                    photoActionsMenu(label: "Выбрать фото", systemImage: "photo.badge.plus", prominent: true)
+                }
                 .frame(maxWidth: .infinity)
-                .clipShape(.rect(cornerRadius: AppDesign.Radius.card))
-            Text(payload.window.displayDate(keepsake.date))
-                .font(.caption)
-                .foregroundStyle(.secondary)
+                .padding(.vertical, AppDesign.Spacing.group)
+            } else {
+                ProgressView("Подбираем фото…")
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, AppDesign.Spacing.group)
+            }
         }
         .diaryCard(color: AppDesign.Palette.cardBackground)
+        .alert("Не удалось выбрать фото", isPresented: Binding(
+            get: { photoError != nil },
+            set: {
+                if !$0 {
+                    photoError = nil
+                }
+            }
+        )) {
+            Button("Понятно", role: .cancel) {}
+        } message: {
+            Text(photoError ?? "")
+        }
+    }
+
+    private func photoActionsMenu(label: String, systemImage: String, prominent: Bool) -> some View {
+        Menu {
+            Button("Выбрать из «Фото»", systemImage: "photo") {
+                startLibraryImport()
+            }
+            .accessibilityIdentifier("milestone.detail.photo.library")
+            Button("Выбрать из дневника", systemImage: "photo.on.rectangle") {
+                choosingDiaryPhoto = true
+            }
+            .accessibilityIdentifier("milestone.detail.photo.diary")
+            if let keepsake = visibleKeepsake, keepsake.source != .automatic {
+                Divider()
+                Button("Вернуть автовыбор", systemImage: "arrow.uturn.backward") {
+                    restoreAutomaticPhoto()
+                }
+                .accessibilityIdentifier("milestone.detail.photo.reset")
+            }
+        } label: {
+            Label(label, systemImage: systemImage)
+                .font(prominent ? .headline : .subheadline.weight(.semibold))
+                .foregroundStyle(AppDesign.Palette.accent)
+                .frame(minHeight: AppDesign.Metrics.minimumTouch)
+                .contentShape(.rect)
+        }
+        .disabled(isImportingPhoto || pickerItem != nil)
+        .accessibilityLabel("Выбрать или заменить фото")
+        .accessibilityIdentifier("milestone.detail.photo")
+    }
+
+    private func startLibraryImport() {
+        guard let scope = store.milestoneScope else { return }
+        photoError = nil
+        photoImport = PhotoImportRequest(scope: scope, window: payload.window)
+        showsPhotoLibrary = true
+    }
+
+    private func importLibraryPhoto(_ item: PhotosPickerItem) async {
+        guard let request = photoImport, request.isCurrent(store: store, payload: payload),
+              let viewer = store.milestoneViewer
+        else { return }
+        let generation = MilestonePhotoOverrideStore.removalGeneration(for: payload.id, viewer: viewer)
+        isImportingPhoto = true
+        defer {
+            isImportingPhoto = false
+            if pickerItem == item {
+                pickerItem = nil
+            }
+            photoImport = nil
+        }
+        do {
+            let data = try await item.loadTransferable(type: Data.self)
+            try Task.checkCancellation()
+            guard let data else {
+                photoError = "Не удалось открыть выбранное фото."
+                return
+            }
+            let prepared = try await MilestonePhotoOverrideStore.prepareLibraryPhoto(data)
+            try Task.checkCancellation()
+            guard request.isCurrent(store: store, payload: payload) else { return }
+            let committed = try await MilestonePhotoOverrideStore.set(
+                .library(prepared.encoded), for: payload.id, viewer: viewer, ifCurrent: generation
+            )
+            guard committed, request.isCurrent(store: store, payload: payload), !Task.isCancelled else { return }
+            photoChoice += 1
+        } catch is CancellationError {
+            return
+        } catch {
+            guard !Task.isCancelled, request.isCurrent(store: store, payload: payload) else { return }
+            photoError = "Фото недоступно. Выберите снимок, сохранённый на устройстве."
+        }
+    }
+
+    private func chooseDiaryPhoto(_ photoID: UUID?) {
+        guard let scope = store.milestoneScope, let viewer = store.milestoneViewer else { return }
+        let generation = MilestonePhotoOverrideStore.removalGeneration(for: payload.id, viewer: viewer)
+        let override = photoID.map(MilestonePhotoOverride.diary)
+        Task { @MainActor in
+            do {
+                let committed = try await MilestonePhotoOverrideStore.set(
+                    override, for: payload.id, viewer: viewer, ifCurrent: generation
+                )
+                guard committed, store.milestoneScope == scope, store.milestoneViewer == viewer else { return }
+                photoChoice += 1
+            } catch is CancellationError {
+                return
+            } catch {
+                guard store.milestoneScope == scope else { return }
+                photoError = "Не удалось сохранить выбранное фото."
+            }
+        }
+    }
+
+    private func restoreAutomaticPhoto() {
+        chooseDiaryPhoto(nil)
     }
 
     private var postcardAction: some View {

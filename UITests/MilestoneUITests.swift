@@ -123,6 +123,21 @@ final class MilestoneUITests: XCTestCase {
         closeCelebration.tap()
         XCTAssertTrue(closeCelebration.waitUntilGone())
 
+        // MI-PHOTO: an album without a photo still offers diary/library choices for the achievement.
+        let choosePhoto = app.buttons["milestone.detail.photo"]
+        reveal(choosePhoto, in: app)
+        XCTAssertTrue(choosePhoto.waitUntilHittable())
+        choosePhoto.tap()
+        XCTAssertTrue(app.buttons["milestone.detail.photo.library"].waitUntilHittable())
+        let chooseFromDiary = app.buttons["milestone.detail.photo.diary"]
+        XCTAssertTrue(chooseFromDiary.waitUntilHittable())
+        chooseFromDiary.tap()
+        XCTAssertTrue(app.staticTexts["В дневнике нет снимков за этот период."].waitForExistence(timeout: 5))
+        let cancelPhotoPicker = app.buttons["Отмена"]
+        XCTAssertTrue(cancelPhotoPicker.waitUntilHittable())
+        cancelPhotoPicker.tap()
+        XCTAssertTrue(choosePhoto.waitUntilHittable())
+
         reveal(postcard, in: app)
         postcard.tap()
         XCTAssertTrue(preview.waitUntilExists())

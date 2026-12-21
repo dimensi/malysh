@@ -1358,6 +1358,7 @@ final class AppStore {
                     }
                     if storesPreferences, let viewer = verifiedCloudMilestoneViewer {
                         MilestonePostcardDraft.removeDrafts(for: id, viewer: viewer)
+                        MilestonePhotoOverrideStore.removeOverrides(for: id, viewer: viewer)
                     }
                     invalidateAutoExport(for: id)
                     queueHealthDeletion(id, shared: true)
@@ -3066,6 +3067,7 @@ final class AppStore {
         guard storesPreferences else { return }
         for id in ids {
             MilestonePostcardDraft.removeDrafts(for: id)
+            MilestonePhotoOverrideStore.removeOverrides(for: id)
         }
     }
 
@@ -3160,6 +3162,7 @@ final class AppStore {
             if invited {
                 if storesPreferences, let viewer = invitedDraftViewer {
                     MilestonePostcardDraft.removeDrafts(for: id, viewer: viewer)
+                    MilestonePhotoOverrideStore.removeOverrides(for: id, viewer: viewer)
                 }
             } else {
                 removeMilestonePostcardDrafts(for: [id])
@@ -3261,6 +3264,7 @@ final class AppStore {
             try await persistence.resetDiaries()
             if storesPreferences {
                 MilestonePostcardDraft.removeAllDrafts()
+                MilestonePhotoOverrideStore.removeAllOverrides()
             }
         } catch {
             if persistence.generation == generation, persistence.authorBackfillAccountToken == accountToken,
