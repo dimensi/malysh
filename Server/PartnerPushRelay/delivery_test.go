@@ -383,11 +383,15 @@ func TestLocalizedAlertCapabilityUsesKeysAndKeepsOldFingerprint(t *testing.T) {
 		t.Fatalf("localized alert is not a dictionary: %v", f.push.messages[0].payload)
 	}
 	if alert["title-loc-key"] != "notification.partner.title" ||
-		alert["loc-key"] != "notification.partner.local.mother.bottle.recordedWithVolume" {
+		alert["loc-key"] != "notification.partner.mother.bottle.recorded" {
 		t.Fatalf("localized alert keys: %v", alert)
 	}
-	if args, ok := alert["loc-args"].([]string); !ok || len(args) != 1 || args[0] != "120" {
-		t.Fatalf("localized bottle args: %v", alert)
+	if _, exists := alert["loc-args"]; exists {
+		t.Fatalf("remote preview must not expose volume: %v", alert)
+	}
+	if partnerEvent, ok := f.push.messages[0].payload["partnerEvent"].(map[string]any); !ok ||
+		partnerEvent["volumeML"] != 120 {
+		t.Fatalf("partnerEvent must still carry volume: %v", f.push.messages[0].payload)
 	}
 	if _, exists := alert["title"]; exists {
 		t.Fatalf("localized alert kept plain title: %v", alert)

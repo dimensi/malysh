@@ -37,8 +37,12 @@ enum MilestoneNotification {
         case .month12:
             return NSString.localizedUserNotificationString(forKey: "Первый день рождения! 🎉", arguments: nil)
         default:
-            let month = kind.monthNumber ?? 1
-            return String(localized: "Уже \(month) месяцев! 🎉")
+            // One stable plain-string key per month because notification localization resolves
+            // strings at delivery time and does not process stringsdict plural variables.
+            let month = min(11, max(1, kind.monthNumber ?? 1))
+            return NSString.localizedUserNotificationString(
+                forKey: "milestone.month.\(month).title", arguments: nil
+            )
         }
     }
 
@@ -153,6 +157,8 @@ enum MilestoneNotificationScheduler {
     }
 
     private static func matches(_ request: UNNotificationRequest, _ expected: UNNotificationRequest?) -> Bool {
-        scheduleMatches(request, expected) && request.content.title == expected?.content.title
+        scheduleMatches(request, expected)
+            && request.content.title == expected?.content.title
+            && request.content.body == expected?.content.body
     }
 }

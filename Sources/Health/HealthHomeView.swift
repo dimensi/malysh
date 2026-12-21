@@ -357,7 +357,7 @@ struct HealthHomeView: View {
         case let .plan(item):
             NavigationLink(value: HealthRoute.plan(item.key)) {
                 let name = item.kind == .vaccine && !item.healthIsManualPlan && !item.infections.isEmpty
-                    ? item.displayInfections.formatted(.list(type: .and)) : item.displayTitle
+                    ? HealthLocalization.joinedInfections(item.displayInfections) : item.displayTitle
                 let dose = item.kind == .vaccine ? item.displayDose : nil
                 let title = [name, dose?.healthUnbreakableDose].compactMap(\.self).joined(separator: " · ")
                 let date = item.recommended?.healthDate

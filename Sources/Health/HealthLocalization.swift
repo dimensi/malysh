@@ -346,10 +346,11 @@ enum HealthLocalization {
         if fact.kind == .vaccine, fact.items.isEmpty {
             if let vaccine = fact.vaccine, fact.title == "Прививка: \(vaccine)" {
                 // The prefix is app copy; an unrecognized vaccine name stays user content.
-                return String(localized: "Прививка: \(localizedDrugName(vaccine, bundle: bundle))", bundle: bundle)
+                let displayed = factVaccine(fact, bundle: bundle) ?? vaccine
+                return String(localized: "Прививка: \(displayed)", bundle: bundle)
             }
             if let vaccine = fact.vaccine, fact.title == vaccine, knownDrugNames.contains(vaccine) {
-                return localizedDrugName(vaccine, bundle: bundle)
+                return factVaccine(fact, bundle: bundle) ?? vaccine
             }
             let canonical = fact.infections.joined(separator: ", ")
             if !fact.infections.isEmpty, fact.title == "Прививка: \(canonical)" {
@@ -457,8 +458,18 @@ enum HealthLocalization {
         factVaccine(fact, bundle: .main)
     }
 
+    private static func linkedProductTitle(for fact: HealthFact) -> String? {
+        let dose = fact.vaccineDose ?? fact.items.compactMap(\.vaccineDose).first
+        guard let productID = dose?.productID else { return nil }
+        return HealthVaccineReference.productTitle(forOptionalDoseProductID: productID)
+    }
+
     static func factVaccine(_ fact: HealthFact, bundle: Bundle) -> String? {
-        fact.vaccine.map { localizedDrugName($0, bundle: bundle) }
+        guard let vaccine = fact.vaccine else { return nil }
+        if let linked = linkedProductTitle(for: fact), linked != vaccine {
+            return vaccine
+        }
+        return localizedDrugName(vaccine, bundle: bundle)
     }
 
     static func factDose(_ fact: HealthFact) -> String? {
@@ -485,7 +496,7 @@ enum HealthLocalization {
         if let item = fact.items.first(where: { $0.dose == dose }), confirmsReference(item) {
             return planDose(item, bundle: bundle)
         }
-        return localizedStage(dose, bundle: bundle)
+        return dose
     }
 
     static func factVaccinationStage(_ fact: HealthFact) -> String? {
@@ -505,10 +516,6 @@ enum HealthLocalization {
     }
 
     static func factManufacturer(_ fact: HealthFact) -> String? {
-        factManufacturer(fact, bundle: .main)
-    }
-
-    static func factManufacturer(_ fact: HealthFact, bundle _: Bundle) -> String? {
         // The manufacturer field is free text; only catalog rows may show a translated spelling.
         fact.manufacturer
     }
@@ -590,7 +597,7 @@ extension MedicalVisit {
         {
             return HealthLocalization.planTitle(linked, bundle: bundle)
         }
-        if title == "Визит", titleIsAutomatic != false {
+        if title == "Визит", titleIsAutomatic == true {
             return String(localized: "Визит", bundle: bundle)
         }
         return title

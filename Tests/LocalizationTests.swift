@@ -245,7 +245,7 @@ final class LocalizationTests: XCTestCase {
         // Free-text manufacturer input is never translated, even when it matches a catalog name.
         var manualManufacturer = manualFact
         manualManufacturer.manufacturer = "ГлаксоСмитКляйн"
-        XCTAssertEqual(HealthLocalization.factManufacturer(manualManufacturer, bundle: en),
+        XCTAssertEqual(HealthLocalization.factManufacturer(manualManufacturer),
                        "ГлаксоСмитКляйн")
 
         let unconfirmedFact = HealthFact(
@@ -262,7 +262,7 @@ final class LocalizationTests: XCTestCase {
         let autoVisit = MedicalVisit(title: "Визит", start: Date(), titleIsAutomatic: true)
         XCTAssertEqual(autoVisit.displayTitle(in: en), "Visit")
         let legacyVisit = MedicalVisit(title: "Визит", start: Date())
-        XCTAssertEqual(legacyVisit.displayTitle(in: en), "Visit")
+        XCTAssertEqual(legacyVisit.displayTitle(in: en), "Визит")
         let userVisit = MedicalVisit(title: "Визит", start: Date(), titleIsAutomatic: false)
         XCTAssertEqual(userVisit.displayTitle(in: en), "Визит")
         var manualLinkedVisit = visit
@@ -279,6 +279,26 @@ final class LocalizationTests: XCTestCase {
                      timeZone: deferredCalendar.timeZone)
         )
         XCTAssertTrue(range.contains("6") && range.contains("10") && range.contains("2026"), range)
+        let reversedRange = try HealthDateFormatting.range(
+            CivilDay(date: XCTUnwrap(deferredCalendar.date(from: DateComponents(year: 2026, month: 12, day: 10))),
+                     timeZone: deferredCalendar.timeZone),
+            CivilDay(date: XCTUnwrap(deferredCalendar.date(from: DateComponents(year: 2026, month: 12, day: 6))),
+                     timeZone: deferredCalendar.timeZone)
+        )
+        XCTAssertTrue(reversedRange.contains("10") && reversedRange.contains("6"), reversedRange)
+
+        var unconfirmedBoosterFact = manualFact
+        unconfirmedBoosterFact.dose = "Ревакцинация"
+        unconfirmedBoosterFact.vaccineDose = nil
+        unconfirmedBoosterFact.items = []
+        XCTAssertEqual(HealthLocalization.factDose(unconfirmedBoosterFact, bundle: en), "Ревакцинация")
+        var mismatchedVaccineFact = manualFact
+        mismatchedVaccineFact.vaccine = optionalProduct.title
+        mismatchedVaccineFact.vaccineDose = HealthVaccineDose(
+            direction: menquadfi.direction, productID: "menquadfi", schemeID: "under12",
+            ordinal: 2, rulesVersion: 1
+        )
+        XCTAssertEqual(HealthLocalization.factVaccine(mismatchedVaccineFact, bundle: en), optionalProduct.title)
     }
 
     func testLegacyFamilyRosterStatusTextDecodesAsTypedAcceptance() throws {
@@ -319,6 +339,8 @@ final class LocalizationTests: XCTestCase {
         XCTAssertFalse(FamilyMember(id: "legacy", name: "Другой родитель", role: "Родитель",
                                     isCurrentUser: false).hasCustomName)
         XCTAssertTrue(FamilyMember(id: "role-name", name: "Mom", role: "Mom",
+                                   isCurrentUser: true).hasCustomName)
+        XCTAssertTrue(FamilyMember(id: "english-name", name: "You", role: "Родитель",
                                    isCurrentUser: true).hasCustomName)
 
         let roleNamed = """

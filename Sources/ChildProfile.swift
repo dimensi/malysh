@@ -15,9 +15,12 @@ public extension Baby {
             let minutes = Int(end.timeIntervalSince(start) / 60)
             days = minutes / 1440
             if days == 0 {
-                let hours = minutes / 60
-                return hours == 0 ? String(localized: "\(minutes) мин.") :
-                    String(localized: "\(hours) ч. \(minutes % 60) мин.")
+                return Duration.seconds(end.timeIntervalSince(start)).formatted(
+                    .units(
+                        allowed: [.hours, .minutes], width: .narrow,
+                        fractionalPart: .hide(rounded: .towardZero)
+                    )
+                )
             }
         } else {
             guard let birthday = day.date(calendar: gregorian) else { return nil }

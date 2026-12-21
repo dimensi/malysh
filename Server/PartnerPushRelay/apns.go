@@ -259,38 +259,28 @@ func partnerEventPayload(d registration, e eventInput) map[string]any {
 // Regular alerts use title-loc-key/loc-key at the alert dictionary level;
 // ActivityKit uses its own alert.title/alert.body objects with loc-key.
 func localizedAlert(e eventInput, activityKit bool) any {
-	key, args := localizedBody(e)
+	key := localizedBodyKey(e)
 	if activityKit {
 		body := map[string]any{"loc-key": key}
-		if len(args) > 0 {
-			body["loc-args"] = args
-		}
 		return map[string]any{
 			"title": map[string]any{"loc-key": "notification.partner.title"},
 			"body":  body,
 		}
 	}
-	alert := map[string]any{
+	return map[string]any{
 		"title-loc-key": "notification.partner.title",
 		"loc-key":       key,
 	}
-	if len(args) > 0 {
-		alert["loc-args"] = args
-	}
-	return alert
 }
 
-// localizedBody selects the system-localized body key and its arguments. A bottle volume
-// is language-independent, so it travels as loc-args. Timer duration is intentionally not
-// sent: formatting it server-side would need the recipient's locale; local fallbacks format it.
-func localizedBody(e eventInput) (string, []string) {
+// localizedBodyKey keeps the remote preview at the legacy disclosure level: role, kind and
+// action only. Volume/duration stay in the event payload and local device fallback, not in an
+// APNs alert preview.
+func localizedBodyKey(e eventInput) string {
 	if role := alertActorRole(e); role != "" {
-		if e.Kind == "bottle" && e.VolumeML > 0 {
-			return "notification.partner.local." + role + ".bottle.recordedWithVolume", []string{strconv.Itoa(e.VolumeML)}
-		}
-		return "notification.partner." + role + "." + kindKey(e.Kind) + "." + actionKey(e, false), nil
+		return "notification.partner." + role + "." + kindKey(e.Kind) + "." + actionKey(e, false)
 	}
-	return "notification.partner.generic." + kindKey(e.Kind) + "." + actionKey(e, true), nil
+	return "notification.partner.generic." + kindKey(e.Kind) + "." + actionKey(e, true)
 }
 
 func alertActorRole(e eventInput) string {

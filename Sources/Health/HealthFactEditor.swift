@@ -415,7 +415,7 @@ struct HealthFactEditor: View {
             return item.displayTitle
         }
         if item.kind == .vaccine, item.source != nil, !item.infections.isEmpty {
-            return item.displayInfections.formatted(.list(type: .and))
+            return HealthLocalization.joinedInfections(item.displayInfections)
         }
 
         return item.displayTitle
@@ -440,7 +440,8 @@ struct HealthFactEditor: View {
 
     private func matches(_ item: HealthPlanItem, query: String) -> Bool {
         [item.title, item.infections.joined(separator: ", "), item.age, item.dose, item.condition,
-         item.displayTitle, item.displayInfections.formatted(.list(type: .and)), item.displayAge, item.displayDose,
+         item.displayTitle, HealthLocalization.joinedInfections(item.displayInfections), item.displayAge,
+         item.displayDose,
          item.displayCondition]
             .compactMap(\.self)
             .contains { matches($0, query: query) }
@@ -506,7 +507,7 @@ struct HealthFactEditor: View {
             return HealthLocalization.localizedDrugName(vaccine)
         }
         if fact.infections.joined(separator: ", ").healthFieldValue != nil {
-            return fact.displayInfections.formatted(.list(type: .and))
+            return HealthLocalization.joinedInfections(fact.displayInfections)
         }
         return fact.items.first.map(itemTitle)
     }
@@ -750,7 +751,7 @@ struct HealthFactEditor: View {
         if structuredDose != nil {
             LabeledContent(
                 "Инфекции",
-                value: fact.displayInfections.formatted(.list(type: .and))
+                value: HealthLocalization.joinedInfections(fact.displayInfections)
             )
             LabeledContent("Препарат", value: fact.vaccine.map { HealthLocalization.localizedDrugName($0) } ?? "")
             LabeledContent("Доза", value: displayedStructuredDose ?? "")
@@ -761,7 +762,7 @@ struct HealthFactEditor: View {
             if fact.items.isEmpty {
                 HealthSelectionRow(
                     label: "Инфекция",
-                    value: fact.displayInfections.formatted(.list(type: .and)),
+                    value: HealthLocalization.joinedInfections(fact.displayInfections),
                     placeholder: "Выбрать"
                 ) {
                     infectionPicker
@@ -1159,7 +1160,7 @@ struct HealthFactEditor: View {
             return item.displayTitle
         }
         if item.kind == .vaccine, item.source != nil, !item.infections.isEmpty {
-            return item.displayInfections.formatted(.list(type: .and))
+            return HealthLocalization.joinedInfections(item.displayInfections)
         }
 
         return item.displayTitle

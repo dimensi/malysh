@@ -5137,6 +5137,248 @@
         }
       }
     },
+    "milestone.month.1.title": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "1 month old! 🎉"
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "1 ай! 🎉"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Уже 1 месяц! 🎉"
+          }
+        }
+      }
+    },
+    "milestone.month.10.title": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "10 months old! 🎉"
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "10 ай! 🎉"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Уже 10 месяцев! 🎉"
+          }
+        }
+      }
+    },
+    "milestone.month.11.title": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "11 months old! 🎉"
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "11 ай! 🎉"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Уже 11 месяцев! 🎉"
+          }
+        }
+      }
+    },
+    "milestone.month.2.title": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "2 months old! 🎉"
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "2 ай! 🎉"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Уже 2 месяца! 🎉"
+          }
+        }
+      }
+    },
+    "milestone.month.3.title": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "3 months old! 🎉"
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "3 ай! 🎉"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Уже 3 месяца! 🎉"
+          }
+        }
+      }
+    },
+    "milestone.month.4.title": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "4 months old! 🎉"
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "4 ай! 🎉"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Уже 4 месяца! 🎉"
+          }
+        }
+      }
+    },
+    "milestone.month.5.title": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "5 months old! 🎉"
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "5 ай! 🎉"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Уже 5 месяцев! 🎉"
+          }
+        }
+      }
+    },
+    "milestone.month.6.title": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "6 months old! 🎉"
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "6 ай! 🎉"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Уже 6 месяцев! 🎉"
+          }
+        }
+      }
+    },
+    "milestone.month.7.title": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "7 months old! 🎉"
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "7 ай! 🎉"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Уже 7 месяцев! 🎉"
+          }
+        }
+      }
+    },
+    "milestone.month.8.title": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "8 months old! 🎉"
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "8 ай! 🎉"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Уже 8 месяцев! 🎉"
+          }
+        }
+      }
+    },
+    "milestone.month.9.title": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "9 months old! 🎉"
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "9 ай! 🎉"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Уже 9 месяцев! 🎉"
+          }
+        }
+      }
+    },
     "notification.partner.event.title": {
       "localizations": {
         "en-US": {
@@ -5969,6 +6211,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "Общий дневник"
+          }
+        }
+      }
+    },
+    "notification.partner.summary.body": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "More partner events: %@. Open the diary to view them."
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Серіктестің тағы оқиғалары: %@. Көру үшін күнделікті ашыңыз."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ещё события партнёра: %@. Откройте дневник, чтобы посмотреть."
           }
         }
       }
@@ -14255,64 +14519,6 @@
           "stringUnit": {
             "state": "needs_review",
             "value": "Тағы"
-          }
-        }
-      }
-    },
-    "Ещё %lld события партнёра. Откройте дневник, чтобы посмотреть.": {
-      "localizations": {
-        "en-US": {
-          "variations": {
-            "plural": {
-              "one": {
-                "stringUnit": {
-                  "state": "needs_review",
-                  "value": "%lld more partner event. Open the diary to view it."
-                }
-              },
-              "other": {
-                "stringUnit": {
-                  "state": "needs_review",
-                  "value": "%lld more partner events. Open the diary to view them."
-                }
-              }
-            }
-          }
-        },
-        "kk-Cyrl": {
-          "stringUnit": {
-            "state": "needs_review",
-            "value": "Серіктестің тағы %lld оқиғасы. Көру үшін күнделікті ашыңыз."
-          }
-        },
-        "ru": {
-          "variations": {
-            "plural": {
-              "one": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "Ещё %lld событие партнёра. Откройте дневник, чтобы посмотреть."
-                }
-              },
-              "few": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "Ещё %lld события партнёра. Откройте дневник, чтобы посмотреть."
-                }
-              },
-              "many": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "Ещё %lld событий партнёра. Откройте дневник, чтобы посмотреть."
-                }
-              },
-              "other": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "Ещё %lld события партнёра. Откройте дневник, чтобы посмотреть."
-                }
-              }
-            }
           }
         }
       }
@@ -39239,64 +39445,6 @@
           "stringUnit": {
             "state": "needs_review",
             "value": "Параметр жойылуда…"
-          }
-        }
-      }
-    },
-    "Уже %lld месяцев! 🎉": {
-      "localizations": {
-        "en-US": {
-          "variations": {
-            "plural": {
-              "one": {
-                "stringUnit": {
-                  "state": "needs_review",
-                  "value": "%lld month old! 🎉"
-                }
-              },
-              "other": {
-                "stringUnit": {
-                  "state": "needs_review",
-                  "value": "%lld months old! 🎉"
-                }
-              }
-            }
-          }
-        },
-        "kk-Cyrl": {
-          "stringUnit": {
-            "state": "needs_review",
-            "value": "%lld ай! 🎉"
-          }
-        },
-        "ru": {
-          "variations": {
-            "plural": {
-              "one": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "Уже %lld месяц! 🎉"
-                }
-              },
-              "few": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "Уже %lld месяца! 🎉"
-                }
-              },
-              "many": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "Уже %lld месяцев! 🎉"
-                }
-              },
-              "other": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "Уже %lld месяца! 🎉"
-                }
-              }
-            }
           }
         }
       }

@@ -264,8 +264,8 @@ struct HealthSyncView: View {
         }
     }
 
-    private func syncIssueDetail(_: String) -> String? {
-        switch sync.phase {
+    private func syncIssueDetail(_: String, phase: HealthSyncPhase? = nil) -> String? {
+        switch phase ?? sync.phase {
         case .invalidCode:
             String(localized: "Попросите владельца прислать действующий код и введите его снова.")
         case .failure:
@@ -440,9 +440,9 @@ struct HealthSyncView: View {
         Form {
             Section {
                 if sync.hasConflict, sync.phase != .conflict {
-                    statusLabel(String(localized: "Есть конфликт изменений"))
+                    statusLabel(String(localized: "Есть конфликт изменений"), phase: .conflict)
                 }
-                statusLabel(sync.status)
+                statusLabel(sync.status, phase: sync.phase)
                 LabeledContent("Последнее обновление") {
                     if let date = sync.lastSuccessfulSync {
                         if calendar.isDateInToday(date) {
@@ -512,8 +512,9 @@ struct HealthSyncView: View {
         .buttonStyle(.plain)
     }
 
-    private func statusLabel(_ status: String) -> some View {
-        let (symbol, tint): (String, Color) = switch sync.phase {
+    private func statusLabel(_ status: String, phase: HealthSyncPhase? = nil) -> some View {
+        let phase = phase ?? sync.phase
+        let (symbol, tint): (String, Color) = switch phase {
         case .synced: ("checkmark.circle.fill", AppDesign.Palette.success)
         case .readOnly: ("lock.circle", .secondary)
         case .conflict: ("exclamationmark.circle", AppDesign.Palette.error)
@@ -522,12 +523,12 @@ struct HealthSyncView: View {
 
         return Label {
             VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
-                if sync.phase == .synced, dynamicTypeSize.isAccessibilitySize {
+                if phase == .synced, dynamicTypeSize.isAccessibilitySize {
                     Text("Обновлено")
                 } else {
                     Text(status)
                 }
-                if let detail = syncIssueDetail(status) {
+                if let detail = syncIssueDetail(status, phase: phase) {
                     Text(detail)
                         .font(AppDesign.Typography.detail)
                         .foregroundStyle(.secondary)

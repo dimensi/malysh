@@ -234,7 +234,7 @@ private struct HealthChecklistPlanLink: View {
 
     private var title: String {
         guard item.kind == .vaccine, item.source != nil, !item.infections.isEmpty else { return item.displayTitle }
-        let infection = item.displayInfections.formatted(.list(type: .and))
+        let infection = HealthLocalization.joinedInfections(item.displayInfections)
         guard let dose = item.displayDose else { return infection }
         return "\(infection) · \(dose.components(separatedBy: " (")[0].healthUnbreakableDose)"
     }

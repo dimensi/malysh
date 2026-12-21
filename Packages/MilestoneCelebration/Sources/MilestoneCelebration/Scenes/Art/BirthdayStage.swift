@@ -112,7 +112,7 @@ struct BirthdayStage: View {
                     .font(.title)
                     .foregroundStyle(celebrationGold)
                     .accessibilityHidden(true)
-                Text("Кажется, это было совсем недавно…")
+                Text("Кажется, это было совсем недавно…", bundle: .module)
                     .font(.system(.largeTitle, design: .serif).weight(.semibold))
             }
         case .week:
@@ -128,7 +128,7 @@ struct BirthdayStage: View {
                     HeroArt(kind: "week01", assets: assets, cloudWidth: width, showsCloudLayers: false)
                         .frame(width: artSize, height: artSize)
                 }
-                Text("Первая неделя").font(.system(.title, design: .serif).weight(.semibold))
+                Text("Первая неделя", bundle: .module).font(.system(.title, design: .serif).weight(.semibold))
             }
         case let .month(month):
             let kind = monthArtKey(month)
@@ -159,7 +159,7 @@ struct BirthdayStage: View {
                 constellation(size: artSize, progress: reduceMotion ? 1 : Motion.smooth(
                     BirthdayBeat.collectTime, BirthdayBeat.circleEnd, time
                 ))
-                Text("Двенадцать маленьких глав")
+                Text("Двенадцать маленьких глав", bundle: .module)
                     .font(.system(.title, design: .serif).weight(.semibold))
             }
         case .cake:
@@ -171,7 +171,7 @@ struct BirthdayStage: View {
             let nowOpacity = finaleReveal(BirthdayBeat.finaleNowTime, 0.55)
             let greetingOpacity = finaleReveal(BirthdayBeat.finaleGreetingTime, 0.65)
             content(height: height) {
-                Text("А ведь совсем недавно…")
+                Text("А ведь совсем недавно…", bundle: .module)
                     .font(.system(.title, design: .serif).weight(.semibold))
                     .accessibilityAddTraits(.isHeader)
                 if let photos {
@@ -202,13 +202,13 @@ struct BirthdayStage: View {
                 }
                 VStack(spacing: 10) {
                     if payload.livedDays > 0 {
-                        Text(daysTogether).font(.system(.title, design: .serif).weight(.semibold))
+                        Text(daysTogether, bundle: .module).font(.system(.title, design: .serif).weight(.semibold))
                             .foregroundStyle(celebrationGold)
                     }
                     Text(verbatim: finaleMessage)
                         .font(.body)
                         .foregroundStyle(.white.opacity(0.9))
-                    Text(greeting)
+                    Text(greeting, bundle: .module)
                         .font(.system(.title2, design: .serif).weight(.semibold))
                         .accessibilityAddTraits(.isHeader)
                 }
@@ -257,7 +257,7 @@ struct BirthdayStage: View {
                 }
             }
             .frame(height: size * 1.13)
-            Text(caption)
+            Text(caption, bundle: .module)
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(celebrationGold)
         }
@@ -375,19 +375,19 @@ struct BirthdayStage: View {
 
     private var facts: some View {
         VStack(spacing: 14) {
-            Text("Наш первый год")
+            Text("Наш первый год", bundle: .module)
                 .font(.system(.largeTitle, design: .serif).weight(.semibold))
                 .accessibilityAddTraits(.isHeader)
 
             if payload.livedDays > 0 {
-                Text(daysTogether)
+                Text(daysTogether, bundle: .module)
                     .font(.title2.weight(.semibold))
                     .foregroundStyle(celebrationGold)
             }
             if let stats = payload.yearlyStatistics {
                 let lines = warmFacts(stats)
                 if lines.isEmpty {
-                    Text("Самое важное не измерить цифрами.").font(.body)
+                    Text("Самое важное не измерить цифрами.", bundle: .module).font(.body)
                 } else {
                     VStack(spacing: 10) {
                         ForEach(lines, id: \.self) { line in
@@ -400,7 +400,7 @@ struct BirthdayStage: View {
                     .padding(.horizontal, 8)
                 }
             } else {
-                Text("Самое важное не измерить цифрами.").font(.body)
+                Text("Самое важное не измерить цифрами.", bundle: .module).font(.body)
             }
         }
     }
@@ -424,7 +424,7 @@ struct BirthdayStage: View {
         return VStack(spacing: 12) {
             BirthdayCakeArt(time: time, reduceMotion: reduceMotion, assets: assets)
                 .frame(width: artSize, height: artSize * 1.08)
-            Text(title)
+            Text(title, bundle: .module)
                 .font(.system(.title2, design: .serif).weight(.semibold))
         }
     }

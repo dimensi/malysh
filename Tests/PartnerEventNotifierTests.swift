@@ -170,7 +170,7 @@ final class PartnerEventNotifierTests: XCTestCase {
             let summary = try XCTUnwrap(requests.last)
             XCTAssertEqual(PartnerEventNotification.route(from: summary), .init(.today, babyID: id))
             XCTAssertEqual(summary.content.title, "Другие события партнёра: 3")
-            XCTAssertEqual(summary.content.body, "Ещё 3 события партнёра. Откройте дневник, чтобы посмотреть.")
+            XCTAssertEqual(summary.content.body, "Ещё события партнёра: 3. Откройте дневник, чтобы посмотреть.")
         }
 
         let restarted = PartnerEventNotifier(defaults: defaults, scheduler: scheduler)
@@ -242,6 +242,25 @@ final class PartnerEventNotifierTests: XCTestCase {
         XCTAssertEqual(legacyPending.identifier, identifier)
         XCTAssertEqual(legacyPending.content.title, "Событие партнёра")
         XCTAssertEqual(legacyPending.content.body, "Добавлена запись о кормлении из бутылочки")
+
+        // A pre-PR pending request has neither deadline nor body key; leave its trigger untouched.
+        let prePRScheduler = RecordingScheduler()
+        let prePRContent = UNMutableNotificationContent()
+        prePRContent.title = "Old title"
+        prePRContent.body = "Old body"
+        prePRContent.userInfo = [
+            PartnerPushDelivery.kindsKey: [identifier: "bottle"],
+        ]
+        try await prePRScheduler.add(UNNotificationRequest(
+            identifier: identifier, content: prePRContent,
+            trigger: UNTimeIntervalNotificationTrigger(timeInterval: 60, repeats: false)
+        ))
+        let prePRNotifier = PartnerEventNotifier(defaults: defaults, scheduler: prePRScheduler)
+        prePRNotifier.refreshPendingFallback()
+        await prePRNotifier.flushPendingFallback()
+        XCTAssertEqual(prePRScheduler.requests.count, 1)
+        let prePRPendingRequests = await prePRScheduler.pendingRequests()
+        XCTAssertEqual(try XCTUnwrap(prePRPendingRequests.first).content.body, "Old body")
 
         // An expired fallback must not be re-added with a new trigger.
         let expiredScheduler = RecordingScheduler()

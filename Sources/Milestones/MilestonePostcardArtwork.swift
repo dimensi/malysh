@@ -207,9 +207,17 @@ struct MilestonePostcardArtwork: Sendable, Equatable {
     }
 
     private var dateLine: String? {
-        guard let end = visibleValue(for: .date) else { return nil }
-        guard isYearTemplate, let start = payload.window.monthPeriods.first?.start else { return end }
-        return String(localized: "\(formattedDate(start)) — \(end)")
+        guard !options.hidden.contains(.date) else { return nil }
+        guard isYearTemplate, let start = payload.window.monthPeriods.first?.start else {
+            return value(for: .date)
+        }
+        let end = payload.window.period.endExclusive
+        guard end > start else { return formattedDate(end) }
+        let style = Date.IntervalFormatStyle(
+            locale: .current, calendar: Calendar(identifier: .gregorian),
+            timeZone: TimeZone(identifier: payload.window.timeZoneIdentifier) ?? .gmt
+        ).year().month(.wide).day()
+        return style.format(start ..< end)
     }
 
     private func formattedDate(_ date: Date) -> String {
@@ -224,13 +232,13 @@ struct MilestonePostcardArtwork: Sendable, Equatable {
         let totals = payload.yearlyStatistics ?? payload.totals
         switch field {
         case .weight:
-            return totals.growth.weight.last.map { String(localized: "\(number($0.value)) г") }
+            return totals.growth.weight.last.map { measurement($0.value, type: .weight) }
         case .height:
-            return totals.growth.height.last.map { String(localized: "\(number($0.value)) см") }
+            return totals.growth.height.last.map { measurement($0.value, type: .height) }
         case .weightGain:
-            return gain(totals.growth.weight).map { String(localized: "\($0) г") }
+            return gain(totals.growth.weight, type: .weight)
         case .heightGain:
-            return gain(totals.growth.height).map { String(localized: "\($0) см") }
+            return gain(totals.growth.height, type: .height)
         case .feedings:
             let feeding = totals.feeding
             let count = feeding.breastCount + feeding.formulaCount + feeding.expressedCount
@@ -403,18 +411,26 @@ struct MilestonePostcardArtwork: Sendable, Equatable {
         }
     }
 
-    private func number(_ value: Double) -> String {
-        value.formatted(.number.precision(.fractionLength(0 ... 1)))
+    private func measurement(_ value: Double, type: MeasurementType, signed: Bool = false) -> String {
+        var number = FloatingPointFormatStyle<Double>.number.precision(.fractionLength(0 ... 1))
+        if signed {
+            number = number.sign(strategy: .always(includingZero: false))
+        }
+        return switch type {
+        case .weight:
+            Measurement(value: value, unit: UnitMass.grams)
+                .formatted(.measurement(width: .abbreviated, usage: .asProvided, numberFormatStyle: number))
+        case .height, .headCircumference:
+            Measurement(value: value, unit: UnitLength.centimeters)
+                .formatted(.measurement(width: .abbreviated, usage: .asProvided, numberFormatStyle: number))
+        }
     }
 
-    private func gain(_ summary: MilestoneMeasurementSummary) -> String? {
+    private func gain(_ summary: MilestoneMeasurementSummary, type: MeasurementType) -> String? {
         guard summary.count > 1, let first = summary.first, let last = summary.last else { return nil }
         let difference = last.value - first.value
         guard abs(difference) >= 0.05 else { return nil }
-        return difference.formatted(
-            .number.precision(.fractionLength(0 ... 1))
-                .sign(strategy: .always(includingZero: false))
-        )
+        return measurement(difference, type: type, signed: true)
     }
 
     private func drawScene(in frame: CGRect, context: CGContext) {

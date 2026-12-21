@@ -23,6 +23,28 @@
         }
       }
     },
+    "CFBundleDisplayNameDev": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Малыш Dev"
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Malysh Dev"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Malysh Dev"
+          }
+        }
+      }
+    },
     "NSCalendarsFullAccessUsageDescription": {
       "localizations": {
         "en-US": {

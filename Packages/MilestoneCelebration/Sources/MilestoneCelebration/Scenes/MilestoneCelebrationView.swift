@@ -275,13 +275,17 @@ public struct MilestoneCelebrationView: View {
     private static func controlLabel(
         _ title: LocalizedStringKey, symbol: String, sky: Color, reduceTransparency: Bool
     ) -> some View {
-        Label(title, systemImage: symbol)
-            .labelStyle(.iconOnly)
-            .font(.body.weight(.semibold))
-            .frame(width: 44, height: 44)
-            .background(sky.opacity(reduceTransparency ? 1 : 0.70), in: Circle())
-            .overlay { Circle().strokeBorder(.white.opacity(0.35)) }
-            .contentShape(Rectangle())
+        Label {
+            Text(title, bundle: .module)
+        } icon: {
+            Image(systemName: symbol)
+        }
+        .labelStyle(.iconOnly)
+        .font(.body.weight(.semibold))
+        .frame(width: 44, height: 44)
+        .background(sky.opacity(reduceTransparency ? 1 : 0.70), in: Circle())
+        .overlay { Circle().strokeBorder(.white.opacity(0.35)) }
+        .contentShape(Rectangle())
     }
 
     private func close() {
@@ -912,7 +916,7 @@ public struct MilestoneCelebrationView: View {
         _ title: LocalizedStringKey, id: String, action: @escaping @MainActor () -> Void
     ) -> some View {
         Button(action: action) {
-            Text(title)
+            Text(title, bundle: .module)
                 .font(.headline)
                 .foregroundStyle(theme.sky)
                 .padding(.horizontal, 18)
@@ -926,7 +930,7 @@ public struct MilestoneCelebrationView: View {
 
     private func secondary(_ title: LocalizedStringKey, action: @escaping @MainActor () -> Void) -> some View {
         Button(action: action) {
-            Text(title)
+            Text(title, bundle: .module)
                 .font(.subheadline.weight(.semibold))
                 .padding(.horizontal, 12)
                 .frame(minHeight: 44)
@@ -1057,7 +1061,7 @@ private func celebrationPreview(_ scene: CelebrationScene, at time: Double) -> s
     return ZStack {
         Color(uiColor: .systemGroupedBackground).ignoresSafeArea()
         VStack(alignment: .leading, spacing: 12) {
-            Text("Сегодня").font(.largeTitle.bold())
+            Text("Сегодня", bundle: .module).font(.largeTitle.bold())
             Text(payload.babyName).font(.headline)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)

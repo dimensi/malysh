@@ -19,9 +19,9 @@ struct CelebrationTheme {
         }
     }
 
-    let title: LocalizedStringKey
-    let subtitle: LocalizedStringKey
-    let unit: LocalizedStringKey
+    let title: String
+    let subtitle: String
+    let unit: String
     let digits: String
     let sky: Color
     let horizon: Color
@@ -37,61 +37,179 @@ struct CelebrationTheme {
             : month.formatted(.number.grouping(.never))
         switch kind {
         case "week01":
-            title = "Первая неделя"
-            subtitle = "\(name), с первой неделей!"
-            unit = "неделя"
+            title = CelebrationLocalization.string(LocalizedStringResource(
+                "Первая неделя",
+                locale: .current,
+                bundle: .module
+            ))
+            subtitle = CelebrationLocalization.string(LocalizedStringResource(
+                "\(name), с первой неделей!",
+                locale: .current,
+                bundle: .module
+            ))
+            unit = CelebrationLocalization.string(LocalizedStringResource("неделя", locale: .current, bundle: .module))
         case "month01":
-            title = "Первый месяц"
-            subtitle = "\(name), с первым месяцем!"
-            unit = "месяц"
+            title = CelebrationLocalization.string(LocalizedStringResource(
+                "Первый месяц",
+                locale: .current,
+                bundle: .module
+            ))
+            subtitle = CelebrationLocalization.string(LocalizedStringResource(
+                "\(name), с первым месяцем!",
+                locale: .current,
+                bundle: .module
+            ))
+            unit = CelebrationLocalization.string(LocalizedStringResource("месяц", locale: .current, bundle: .module))
         case "month02":
-            title = "Второй месяц"
-            subtitle = "\(name), со вторым месяцем!"
-            unit = "месяца"
+            title = CelebrationLocalization.string(LocalizedStringResource(
+                "Второй месяц",
+                locale: .current,
+                bundle: .module
+            ))
+            subtitle = CelebrationLocalization.string(LocalizedStringResource(
+                "\(name), со вторым месяцем!",
+                locale: .current,
+                bundle: .module
+            ))
+            unit = CelebrationLocalization.string(LocalizedStringResource("месяца", locale: .current, bundle: .module))
         case "month03":
-            title = "Третий месяц"
-            subtitle = "\(name), с третьим месяцем!"
-            unit = "месяца"
+            title = CelebrationLocalization.string(LocalizedStringResource(
+                "Третий месяц",
+                locale: .current,
+                bundle: .module
+            ))
+            subtitle = CelebrationLocalization.string(LocalizedStringResource(
+                "\(name), с третьим месяцем!",
+                locale: .current,
+                bundle: .module
+            ))
+            unit = CelebrationLocalization.string(LocalizedStringResource("месяца", locale: .current, bundle: .module))
         case "month04":
-            title = "Четвёртый месяц"
-            subtitle = "\(name), с четвёртым месяцем!"
-            unit = "месяца"
+            title = CelebrationLocalization.string(LocalizedStringResource(
+                "Четвёртый месяц",
+                locale: .current,
+                bundle: .module
+            ))
+            subtitle = CelebrationLocalization.string(LocalizedStringResource(
+                "\(name), с четвёртым месяцем!",
+                locale: .current,
+                bundle: .module
+            ))
+            unit = CelebrationLocalization.string(LocalizedStringResource("месяца", locale: .current, bundle: .module))
         case "month05":
-            title = "Пятый месяц"
-            subtitle = "\(name), с пятым месяцем!"
-            unit = "месяцев"
+            title = CelebrationLocalization.string(LocalizedStringResource(
+                "Пятый месяц",
+                locale: .current,
+                bundle: .module
+            ))
+            subtitle = CelebrationLocalization.string(LocalizedStringResource(
+                "\(name), с пятым месяцем!",
+                locale: .current,
+                bundle: .module
+            ))
+            unit = CelebrationLocalization.string(LocalizedStringResource("месяцев", locale: .current, bundle: .module))
         case "month06":
-            title = "Шестой месяц"
-            subtitle = "\(name), с шестым месяцем!"
-            unit = "месяцев"
+            title = CelebrationLocalization.string(LocalizedStringResource(
+                "Шестой месяц",
+                locale: .current,
+                bundle: .module
+            ))
+            subtitle = CelebrationLocalization.string(LocalizedStringResource(
+                "\(name), с шестым месяцем!",
+                locale: .current,
+                bundle: .module
+            ))
+            unit = CelebrationLocalization.string(LocalizedStringResource("месяцев", locale: .current, bundle: .module))
         case "month07":
-            title = "Седьмой месяц"
-            subtitle = "\(name), с седьмым месяцем!"
-            unit = "месяцев"
+            title = CelebrationLocalization.string(LocalizedStringResource(
+                "Седьмой месяц",
+                locale: .current,
+                bundle: .module
+            ))
+            subtitle = CelebrationLocalization.string(LocalizedStringResource(
+                "\(name), с седьмым месяцем!",
+                locale: .current,
+                bundle: .module
+            ))
+            unit = CelebrationLocalization.string(LocalizedStringResource("месяцев", locale: .current, bundle: .module))
         case "month08":
-            title = "Восьмой месяц"
-            subtitle = "\(name), с восьмым месяцем!"
-            unit = "месяцев"
+            title = CelebrationLocalization.string(LocalizedStringResource(
+                "Восьмой месяц",
+                locale: .current,
+                bundle: .module
+            ))
+            subtitle = CelebrationLocalization.string(LocalizedStringResource(
+                "\(name), с восьмым месяцем!",
+                locale: .current,
+                bundle: .module
+            ))
+            unit = CelebrationLocalization.string(LocalizedStringResource("месяцев", locale: .current, bundle: .module))
         case "month09":
-            title = "Девятый месяц"
-            subtitle = "\(name), с девятым месяцем!"
-            unit = "месяцев"
+            title = CelebrationLocalization.string(LocalizedStringResource(
+                "Девятый месяц",
+                locale: .current,
+                bundle: .module
+            ))
+            subtitle = CelebrationLocalization.string(LocalizedStringResource(
+                "\(name), с девятым месяцем!",
+                locale: .current,
+                bundle: .module
+            ))
+            unit = CelebrationLocalization.string(LocalizedStringResource("месяцев", locale: .current, bundle: .module))
         case "month10":
-            title = "Десятый месяц"
-            subtitle = "\(name), с десятым месяцем!"
-            unit = "месяцев"
+            title = CelebrationLocalization.string(LocalizedStringResource(
+                "Десятый месяц",
+                locale: .current,
+                bundle: .module
+            ))
+            subtitle = CelebrationLocalization.string(LocalizedStringResource(
+                "\(name), с десятым месяцем!",
+                locale: .current,
+                bundle: .module
+            ))
+            unit = CelebrationLocalization.string(LocalizedStringResource("месяцев", locale: .current, bundle: .module))
         case "month11":
-            title = "Одиннадцатый месяц"
-            subtitle = "\(name), с одиннадцатым месяцем!"
-            unit = "месяцев"
+            title = CelebrationLocalization.string(LocalizedStringResource(
+                "Одиннадцатый месяц",
+                locale: .current,
+                bundle: .module
+            ))
+            subtitle = CelebrationLocalization.string(LocalizedStringResource(
+                "\(name), с одиннадцатым месяцем!",
+                locale: .current,
+                bundle: .module
+            ))
+            unit = CelebrationLocalization.string(LocalizedStringResource("месяцев", locale: .current, bundle: .module))
         case "month12":
-            title = "Двенадцатый месяц"
-            subtitle = name.isEmpty ? "С первым днём рождения!" : "\(name), с первым днём рождения!"
-            unit = "год"
+            title = CelebrationLocalization.string(LocalizedStringResource(
+                "Двенадцатый месяц",
+                locale: .current,
+                bundle: .module
+            ))
+            subtitle = name.isEmpty
+                ? CelebrationLocalization.string(LocalizedStringResource(
+                    "С первым днём рождения!",
+                    locale: .current,
+                    bundle: .module
+                ))
+                : CelebrationLocalization.string(LocalizedStringResource(
+                    "\(name), с первым днём рождения!",
+                    locale: .current,
+                    bundle: .module
+                ))
+            unit = CelebrationLocalization.string(LocalizedStringResource("год", locale: .current, bundle: .module))
         default:
-            title = "Двенадцатый месяц"
-            subtitle = "\(name), с двенадцатым месяцем!"
-            unit = "месяцев"
+            title = CelebrationLocalization.string(LocalizedStringResource(
+                "Двенадцатый месяц",
+                locale: .current,
+                bundle: .module
+            ))
+            subtitle = CelebrationLocalization.string(LocalizedStringResource(
+                "\(name), с двенадцатым месяцем!",
+                locale: .current,
+                bundle: .module
+            ))
+            unit = CelebrationLocalization.string(LocalizedStringResource("месяцев", locale: .current, bundle: .module))
         }
 
         let style = Self.styles[kind] ?? Self.flight

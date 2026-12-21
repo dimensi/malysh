@@ -346,8 +346,9 @@ final class PartnerEventNotifier {
         if let stored = request.content.userInfo[PartnerEventNotification.fallbackDeadlineKey] as? Double {
             return Date(timeIntervalSince1970: stored)
         }
-        // Legacy pending requests created before the deadline key was added.
-        return (request.trigger as? UNTimeIntervalNotificationTrigger)?.nextTriggerDate()
+        // Pre-PR pending requests have no absolute deadline. Replacing them would compute a
+        // fresh trigger window from nextTriggerDate(), so leave their original schedule intact.
+        return nil
     }
 
     private func updateSummaryFallbackContent(
@@ -567,8 +568,8 @@ final class PartnerEventNotifier {
         content.title = NSString.localizedUserNotificationString(
             forKey: "notification.partner.summary.title", arguments: [String(count)]
         )
-        content.body = String(
-            localized: "Ещё \(count) события партнёра. Откройте дневник, чтобы посмотреть."
+        content.body = NSString.localizedUserNotificationString(
+            forKey: "notification.partner.summary.body", arguments: [String(count)]
         )
     }
 }

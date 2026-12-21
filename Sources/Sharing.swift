@@ -101,7 +101,7 @@ struct FamilyMember: Identifiable, Equatable {
     /// presentation fallbacks, never user names; comparing only the current language would
     /// leak Russian placeholders after switching language.
     private static let legacyPlaceholderNames: Set<String> = [
-        "Вы", "You", "Сіз", "Другой родитель", "Other parent", "Басқа ата-ана",
+        "Вы", "Другой родитель",
     ]
 
     static func inferredHasCustomName(_ name: String) -> Bool {

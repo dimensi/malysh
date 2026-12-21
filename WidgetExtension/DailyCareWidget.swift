@@ -122,9 +122,6 @@ private struct DayTotals: View {
         let compactValue = duration.formatted(
             .units(allowed: [.hours, .minutes], width: .narrow)
         )
-        let dashboardValue = duration.formatted(
-            .units(allowed: [.hours, .minutes], width: .abbreviated)
-        )
         let durationSize = symbolSize + (allowsStackedUnits && !dashboard ? 1 : 4)
 
         return accessibleRow(label: String(localized: "Сон сегодня: \(spoken)")) {
@@ -140,7 +137,7 @@ private struct DayTotals: View {
                             }
                             .fixedSize()
                         } else {
-                            numeral(dashboardValue, color: SceneColor.sleep)
+                            numeral(spokenValue, color: SceneColor.sleep)
                         }
                     }
                     numeral(spokenValue, color: SceneColor.sleep, size: durationSize)

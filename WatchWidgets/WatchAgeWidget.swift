@@ -100,6 +100,10 @@ private struct WatchAgeView: View {
     private struct PrimaryAge {
         let phrase: AttributedString
         let compactText: String
+
+        var parts: (number: String, unit: String) {
+            WidgetLocalizedPhrase.components(phrase)
+        }
     }
 
     let entry: WatchAgeEntry
@@ -117,17 +121,9 @@ private struct WatchAgeView: View {
             case .accessoryCircular:
                 ZStack {
                     AccessoryWidgetBackground()
-                    ViewThatFits {
-                        Text(WidgetLocalizedPhrase.styled(
-                            primary.phrase,
-                            numberFont: .title2.bold(),
-                            unitFont: .caption2.weight(.semibold)
-                        ))
-                        .fixedSize()
-                        compactPrimary
-                    }
-                    .monospacedDigit()
-                    .widgetAccentable()
+                    circularPrimary
+                        .monospacedDigit()
+                        .widgetAccentable()
                 }
             case .accessoryCorner:
                 ViewThatFits {
@@ -206,6 +202,25 @@ private struct WatchAgeView: View {
             .font(.headline)
             .monospacedDigit()
             .widgetAccentable()
+    }
+
+    private var circularPrimary: some View {
+        let age = primary
+        let parts = age.parts
+        return ViewThatFits {
+            VStack(spacing: 0) {
+                Text(parts.number).font(.title2.bold())
+                Text(parts.unit).font(.caption2.weight(.semibold))
+            }
+            .fixedSize()
+            Text(WidgetLocalizedPhrase.styled(
+                age.phrase,
+                numberFont: .title2.bold(),
+                unitFont: .caption2.weight(.semibold)
+            ))
+            .fixedSize()
+            compactPrimary
+        }
     }
 
     private var cornerPrimary: some View {

@@ -522,12 +522,6 @@ struct SmallCareWidget: View {
             .foregroundStyle(renderingMode == .fullColor ? SceneColor.text : .primary)
     }
 
-    private func heading(verbatim title: String) -> some View {
-        Text(verbatim: title)
-            .font((typeSize >= .accessibility3 ? Font.caption2 : .subheadline).weight(.semibold))
-            .foregroundStyle(renderingMode == .fullColor ? SceneColor.text : .primary)
-    }
-
     private func note(_ text: Text) -> some View {
         text.font(.footnote.weight(.medium))
             .foregroundStyle(renderingMode == .fullColor ? SceneColor.secondary : .primary)

@@ -1070,6 +1070,23 @@ final class MalyshUITests: XCTestCase {
             XCTAssertTrue(language.waitUntilHittable(timeout: 5),
                           "\(item.language): language row is not reachable")
             XCTAssertEqual(language.label, item.languageSettingsLabel)
+            if item.language == "en", item.region == "DE" {
+                let done = app.buttons["settings.done"].firstMatch
+                XCTAssertTrue(done.waitUntilHittable(timeout: 5))
+                done.tap()
+                tap(app, id: "action.diaper")
+                tap(app, id: "diaper.wet", label: "Wet")
+                let event = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "event.")).firstMatch
+                XCTAssertTrue(event.waitUntilExists(timeout: 5))
+                reveal(event, in: app)
+                event.tap()
+                let timeValue = app.staticTexts.matching(
+                    NSPredicate(format: "label MATCHES %@", ".*\\d{1,2}:\\d{2}.*")
+                ).firstMatch
+                XCTAssertTrue(timeValue.waitUntilExists(timeout: 5), app.debugDescription)
+                XCTAssertFalse(timeValue.label.contains("AM") || timeValue.label.contains("PM"),
+                               "English/DE must keep 24-hour regional time: \(timeValue.label)")
+            }
             app.terminate()
         }
     }

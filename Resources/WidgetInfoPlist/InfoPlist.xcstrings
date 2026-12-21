@@ -22,6 +22,28 @@
           }
         }
       }
+    },
+    "CFBundleDisplayNameDev": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Малыш Dev · виджеты"
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Malysh Dev · виджеттер"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Malysh Dev · Widgets"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

@@ -205,7 +205,7 @@ enum DiaryPDFRenderer {
             let dateLabel = measurement.measuredAt < report.startDate
                 ? String(localized: "\(latest) · до периода") : latest
             guard let delta = item.change, let first = item.firstInPeriod else { return dateLabel }
-            let change = "\(signedNumber(delta)) \(measurement.type.unit)"
+            let change = measurementText(value: delta, type: measurement.type, digits: 10, signed: true)
             return "\(dateLabel)\n" + String(localized: "\(change) с \(measurementDate(first.measuredAt))")
         }
 
@@ -555,16 +555,25 @@ enum DiaryPDFRenderer {
             value.formatted(.number.precision(.fractionLength(0 ... digits)).locale(locale))
         }
 
-        private func signedNumber(_ value: Double, digits: Int = 10) -> String {
-            value.formatted(
-                .number.precision(.fractionLength(0 ... digits))
-                    .sign(strategy: .always(includingZero: false))
-                    .locale(locale)
-            )
+        private func measurementText(_ measurement: ChildMeasurement) -> String {
+            measurementText(value: measurement.value, type: measurement.type, digits: 340)
         }
 
-        private func measurementText(_ measurement: ChildMeasurement) -> String {
-            "\(number(measurement.value, digits: 340)) \(measurement.type.unit)"
+        private func measurementText(
+            value: Double, type: MeasurementType, digits: Int = 10, signed: Bool = false
+        ) -> String {
+            var number = FloatingPointFormatStyle<Double>.number.precision(.fractionLength(0 ... digits))
+            if signed {
+                number = number.sign(strategy: .always(includingZero: false))
+            }
+            return switch type {
+            case .weight:
+                Measurement(value: value, unit: UnitMass.grams)
+                    .formatted(.measurement(width: .abbreviated, usage: .asProvided, numberFormatStyle: number))
+            case .height, .headCircumference:
+                Measurement(value: value, unit: UnitLength.centimeters)
+                    .formatted(.measurement(width: .abbreviated, usage: .asProvided, numberFormatStyle: number))
+            }
         }
 
         private func duration(_ value: TimeInterval, seconds: Bool = false) -> String {

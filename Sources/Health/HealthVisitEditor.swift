@@ -366,7 +366,7 @@ struct HealthVisitEditor: View {
             return item.displayTitle
         }
         if item.kind == .vaccine, item.source != nil, !item.infections.isEmpty {
-            return item.displayInfections.formatted(.list(type: .and))
+            return HealthLocalization.joinedInfections(item.displayInfections)
         }
 
         return item.displayTitle

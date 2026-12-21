@@ -2,21 +2,27 @@ import Foundation
 import OSLog
 
 private enum FamilyRosterRowCodingKeys: String, CodingKey {
-    case name, role, acceptance, status, isCurrentUser, hasCustomName
+    case name, role, parentRole, acceptance, status, isCurrentUser, hasCustomName
 }
 
 /// A single last-viewed roster. It cannot identify CloudKit participants or grant access.
 struct FamilyRosterCache {
     struct Row: Codable, Equatable {
         let name: String
-        let role: String
+        let parentRole: ParentRole?
+        let legacyRole: String
         let acceptance: FamilyMemberAcceptance
         let isCurrentUser: Bool
         let hasCustomName: Bool
 
+        var roleLabel: String {
+            parentRole?.label ?? legacyRole
+        }
+
         init(_ member: FamilyMember) {
             name = member.name
-            role = member.role
+            parentRole = ParentRole(displayLabel: member.role)
+            legacyRole = member.role
             acceptance = member.acceptance ?? .unknown
             isCurrentUser = member.isCurrentUser
             hasCustomName = member.hasCustomName
@@ -25,7 +31,15 @@ struct FamilyRosterCache {
         init(from decoder: any Decoder) throws {
             let values = try decoder.container(keyedBy: FamilyRosterRowCodingKeys.self)
             name = try values.decode(String.self, forKey: .name)
-            role = try values.decode(String.self, forKey: .role)
+            if let typed = try values.decodeIfPresent(ParentRole.self, forKey: .parentRole) {
+                parentRole = typed
+                legacyRole = try values.decodeIfPresent(String.self, forKey: .role) ?? typed.label
+            } else {
+                // Older caches stored a visible role label; parse it only for legacy decoding.
+                let label = try values.decode(String.self, forKey: .role)
+                parentRole = ParentRole(displayLabel: label)
+                legacyRole = label
+            }
             isCurrentUser = try values.decode(Bool.self, forKey: .isCurrentUser)
             hasCustomName = try values.decodeIfPresent(Bool.self, forKey: .hasCustomName)
                 ?? FamilyMember.inferredHasCustomName(name)
@@ -42,9 +56,10 @@ struct FamilyRosterCache {
         func encode(to encoder: any Encoder) throws {
             var values = encoder.container(keyedBy: FamilyRosterRowCodingKeys.self)
             try values.encode(name, forKey: .name)
-            try values.encode(role, forKey: .role)
+            try values.encodeIfPresent(parentRole, forKey: .parentRole)
+            // Preserve a readable label for an older build reading the same presentation cache.
+            try values.encode(legacyRole, forKey: .role)
             try values.encode(acceptance, forKey: .acceptance)
-            // Preserve a readable fallback for an older build reading the same presentation cache.
             try values.encode(acceptance.legacyStatus, forKey: .status)
             try values.encode(isCurrentUser, forKey: .isCurrentUser)
             try values.encode(hasCustomName, forKey: .hasCustomName)
@@ -59,10 +74,9 @@ struct FamilyRosterCache {
 
         var members: [FamilyMember] {
             rows.enumerated().map { index, row in
-                let role = ParentRole(displayLabel: row.role)?.label ?? row.role
-                return FamilyMember(id: "cached-\(index)", name: row.name, role: role,
-                                    acceptance: row.acceptance, isCurrentUser: row.isCurrentUser, canEdit: false,
-                                    hasCustomName: row.hasCustomName)
+                FamilyMember(id: "cached-\(index)", name: row.name, role: row.roleLabel,
+                             acceptance: row.acceptance, isCurrentUser: row.isCurrentUser, canEdit: false,
+                             hasCustomName: row.hasCustomName)
             }
         }
     }

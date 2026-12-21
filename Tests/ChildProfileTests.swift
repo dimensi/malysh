@@ -62,7 +62,7 @@ final class ChildProfileTests: XCTestCase {
         baby.birthTimeZoneIdentifier = atBirth.timeZone.identifier
 
         for calendar in [atBirth, elsewhere] {
-            XCTAssertEqual(baby.ageLabel(now: birth.addingTimeInterval(86340), calendar: calendar), "23 ч. 59 мин.")
+            XCTAssertEqual(baby.ageLabel(now: birth.addingTimeInterval(86340), calendar: calendar), "23 ч 59 мин")
             XCTAssertEqual(baby.ageLabel(now: birth.addingTimeInterval(86400), calendar: calendar), "1 дн.")
         }
 

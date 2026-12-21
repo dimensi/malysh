@@ -17,25 +17,41 @@ let watchResources: ResourceFileElements = [
 ]
 
 let devDisplayNameScript = """
+set -euo pipefail
 if [ "${CONFIGURATION}" = "Dev" ]; then
     root="${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}"
+    count=0
     for strings in "$root"/*.lproj/InfoPlist.strings; do
         [ -f "$strings" ] || continue
         tmp="$(mktemp)"
-        if plutil -convert xml1 -o "$tmp" "$strings" 2>/dev/null; then
-            value="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleDisplayName' "$tmp" 2>/dev/null || true)"
-            if [ -n "$value" ] && [[ "$value" != *" Dev"* ]]; then
-                case "$value" in
-                    *" · "*) prefix="${value%% · *}"; rest="${value#* · }"; new="$prefix Dev · $rest" ;;
-                    *) new="$value Dev" ;;
-                esac
-                if /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName $new" "$tmp" >/dev/null 2>&1; then
-                    plutil -convert binary1 -o "$strings" "$tmp"
-                fi
-            fi
+        if ! plutil -convert xml1 -o "$tmp" "$strings"; then
+            rm -f "$tmp"
+            echo "error: Could not decode $strings" >&2
+            exit 1
+        fi
+        value="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleDisplayNameDev' "$tmp" 2>/dev/null || true)"
+        if [ -z "$value" ]; then
+            rm -f "$tmp"
+            echo "error: Missing CFBundleDisplayNameDev in $strings" >&2
+            exit 1
+        fi
+        if ! /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName $value" "$tmp"; then
+            rm -f "$tmp"
+            echo "error: Could not set CFBundleDisplayName in $strings" >&2
+            exit 1
+        fi
+        if ! plutil -convert binary1 -o "$strings" "$tmp"; then
+            rm -f "$tmp"
+            echo "error: Could not write $strings" >&2
+            exit 1
         fi
         rm -f "$tmp"
+        count=$((count + 1))
     done
+    if [ "$count" -eq 0 ]; then
+        echo "error: No localized InfoPlist.strings found in $root" >&2
+        exit 1
+    fi
 fi
 """
 
