@@ -231,7 +231,7 @@ struct HealthPlanPersonalizationEditor: View {
                 }
             case .note:
                 Section {
-                    HealthNotesField(text: $note, alwaysShowsField: true)
+                    HealthNotesField(text: $note)
                 }
             }
         }

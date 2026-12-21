@@ -26,8 +26,6 @@ struct HealthFactEditor: View {
     @State private var facilityIsManual: Bool
     @State private var doctorIsManual: Bool
     @State private var followsPlanInfections: Bool
-    @State private var showsManufacturerField: Bool
-    @State private var showsReactionField: Bool
     @State private var draftVisit: HealthPastVisitDraft?
     @State private var confirmsClose = false
     @State private var operation: Task<Void, Never>?
@@ -115,8 +113,6 @@ struct HealthFactEditor: View {
         _facilityIsManual = State(initialValue: facilityIsManual)
         _doctorIsManual = State(initialValue: doctorIsManual)
         _followsPlanInfections = State(initialValue: Self.followsPlanInfections(fact: fact))
-        _showsManufacturerField = State(initialValue: fact.manufacturer?.healthFieldValue != nil)
-        _showsReactionField = State(initialValue: fact.reaction?.healthFieldValue != nil)
     }
 
     private var projection: HealthProjection {
@@ -495,8 +491,6 @@ struct HealthFactEditor: View {
         )
         titleIsAutomatic = true
         followsPlanInfections = false
-        showsManufacturerField = false
-        showsReactionField = false
         draftVisit = nil
     }
 
@@ -942,6 +936,7 @@ struct HealthFactEditor: View {
         return HealthValuePicker(
             title: "Врач",
             searchPrompt: "Поиск врача",
+            emptySearchHint: "Введите фамилию врача. Если его нет в истории, можно использовать введённое имя.",
             knownTitle: "Из истории",
             recentTitle: "Из истории",
             known: suggestions,
@@ -965,35 +960,19 @@ struct HealthFactEditor: View {
     private var additionalSection: some View {
         Section {
             if fact.kind == .vaccine {
-                if showsManufacturerField {
-                    HealthInputField(
-                        label: "Производитель",
-                        text: $fact.manufacturer.healthOptionalText(),
-                        prompt: "",
-                        accessibilityIdentifier: "health.fact.manufacturer"
-                    )
-                } else {
-                    Button {
-                        showsManufacturerField = true
-                    } label: {
-                        Label("Указать производителя", systemImage: "plus")
-                    }
-                }
-                if showsReactionField {
-                    HealthInputField(
-                        label: "Реакция",
-                        text: $fact.reaction.healthOptionalText(),
-                        prompt: "",
-                        axis: .vertical,
-                        accessibilityIdentifier: "health.fact.reaction"
-                    )
-                } else {
-                    Button {
-                        showsReactionField = true
-                    } label: {
-                        Label("Указать реакцию", systemImage: "plus")
-                    }
-                }
+                HealthInputField(
+                    label: "Производитель",
+                    text: $fact.manufacturer.healthOptionalText(),
+                    prompt: "Необязательно",
+                    accessibilityIdentifier: "health.fact.manufacturer"
+                )
+                HealthInputField(
+                    label: "Реакция",
+                    text: $fact.reaction.healthOptionalText(),
+                    prompt: "Необязательно",
+                    axis: .vertical,
+                    accessibilityIdentifier: "health.fact.reaction"
+                )
             }
             HealthNotesField(text: $fact.note, accessibilityIdentifier: "health.fact.note")
         }

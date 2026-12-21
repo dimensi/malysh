@@ -231,8 +231,13 @@ final class HealthNavigationUITests: XCTestCase {
         openFormPicker(app, labelContains: "Врач", title: "Врач", searchPrompt: "Иванова", result: "Иванова")
         XCTAssertTrue(row(app, labelContains: "Иванова").waitUntilExists())
 
-        let addNote = row(app, labelContains: "Добавить заметку")
-        scrollToAndTap(addNote, in: app)
+        let manufacturer = app.textFields["health.fact.manufacturer"]
+        scrollToAndTap(manufacturer, in: app)
+        manufacturer.typeText("Производитель из сертификата")
+        dismissKeyboard(app)
+        XCTAssertFalse(app.buttons["Указать производителя"].exists)
+        XCTAssertFalse(app.buttons["Указать реакцию"].exists)
+        XCTAssertFalse(app.buttons["Добавить заметку"].exists)
         let note = app.textFields["health.fact.note"]
         scrollToAndTap(note, in: app)
         note.typeText("Заметка из сертификата")

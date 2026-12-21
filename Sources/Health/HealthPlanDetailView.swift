@@ -14,7 +14,6 @@ struct HealthPlanDetailView: View {
         case deferred(HealthPlanItem)
         case exempt(HealthPlanItem)
         case notApplicable(HealthPlanItem)
-        case note(HealthPlanItem)
         case outcome(HealthRecord, MedicalVisit)
 
         var id: String {
@@ -26,7 +25,6 @@ struct HealthPlanDetailView: View {
             case .deferred: "deferred"
             case .exempt: "exempt"
             case .notApplicable: "notApplicable"
-            case .note: "note"
             case .outcome: "outcome"
             }
         }
@@ -39,6 +37,12 @@ struct HealthPlanDetailView: View {
     @State private var operation: Task<Void, Never>?
     @State private var error: String?
     @State private var confirmsReset = false
+    @State private var noteEdit: NoteEdit?
+    @State private var noteError: String?
+
+    private struct NoteEdit {
+        var text: String?
+    }
 
     init(store: HealthStore, baby: Baby, key: String, path: Set<HealthRoute>) {
         self.store = store
@@ -88,8 +92,6 @@ struct HealthPlanDetailView: View {
                     HealthPlanPersonalizationEditor(store: store, baby: baby, item: item, mode: .exempt)
                 case let .notApplicable(item):
                     HealthPlanPersonalizationEditor(store: store, baby: baby, item: item, mode: .notApplicable)
-                case let .note(item):
-                    HealthPlanPersonalizationEditor(store: store, baby: baby, item: item, mode: .note)
                 case let .outcome(record, visit):
                     HealthVisitOutcomeEditor(store: store, baby: baby, record: record, visit: visit)
                 }
@@ -104,6 +106,11 @@ struct HealthPlanDetailView: View {
             Button("Отмена", role: .cancel) {}
         } message: {
             Text(resetMessage)
+        }
+        .alert("Не удалось сохранить заметку", isPresented: .healthError($noteError)) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(noteError ?? "")
         }
         .alert("Не удалось вернуть пункт к календарю", isPresented: .healthError($error)) {
             Button("OK", role: .cancel) {}
@@ -538,10 +545,7 @@ struct HealthPlanDetailView: View {
         HealthDetailLink(store: store, baby: baby, route: route, path: path) {
             Label(title, systemImage: symbol)
                 .fixedSize(horizontal: false, vertical: true)
-                .cardButtonSurface(fill: AppDesign.Palette.accent, foreground: AppDesign.Palette.onAccent)
         }
-        .buttonStyle(CardPressStyle())
-        .accessibilityLabel(Text(title))
         .accessibilityIdentifier("health.plan.primary")
     }
 
@@ -593,20 +597,47 @@ struct HealthPlanDetailView: View {
     @ViewBuilder
     private func notes(_ item: HealthPlanItem, manual: Bool, legacy: Bool) -> some View {
         let canEdit = !manual && !legacy && !item.isReferenceOnly && !isOptionalDose(item)
-        if let note = item.note, !note.isEmpty {
-            Section("Заметка") {
-                Text(note)
-                if canEdit {
-                    Button("Изменить заметку") { editor = .note(item) }
+        if canEdit {
+            Section {
+                HealthNotesField(
+                    text: Binding(
+                        get: { noteEdit == nil ? item.note : noteEdit?.text },
+                        set: { noteEdit = NoteEdit(text: $0) }
+                    ),
+                    accessibilityIdentifier: "health.plan.note"
+                )
+                if let noteEdit, noteEdit.text?.healthFieldValue != item.note?.healthFieldValue {
+                    Button("Сохранить заметку") { saveNote(item, text: noteEdit.text) }
+                    Button("Отменить изменения") { self.noteEdit = nil }
                 }
             }
-        } else if canEdit {
-            Section {
-                Button {
-                    editor = .note(item)
-                } label: {
-                    Label("Добавить заметку", systemImage: "plus")
-                }
+        } else if let note = item.note, !note.isEmpty {
+            Section("Заметка") {
+                Text(note)
+            }
+        }
+    }
+
+    private func saveNote(_ item: HealthPlanItem, text: String?) {
+        guard operation == nil, store.epoch == epoch else { return }
+        operation = Task {
+            defer { operation = nil }
+            do {
+                let target = HealthPlanPersonalizationWriter.target(
+                    for: item.key, baby: baby, store: store, fallback: item
+                )
+                var draft = target.personalization
+                draft.note = text?.healthFieldValue
+                try await HealthPlanPersonalizationWriter.commit(
+                    draft, target: target, baby: baby, store: store, epoch: epoch
+                )
+                try Task.checkCancellation()
+                noteEdit = nil
+                healthDismissKeyboard()
+            } catch is CancellationError {
+                // This view or its diary is no longer active.
+            } catch {
+                noteError = error.localizedDescription
             }
         }
     }
