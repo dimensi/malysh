@@ -1,15 +1,16 @@
 # Графика демо достижений
 
-Готовые PNG лежат в `Examples/MilestoneDemo/Milestones/`. Это отдельные
-слои для сборки сцен, а не готовые открытки. Пути совпадают с утверждённым
-экспортом из `../../Milestones` (относительно корня worktree); `Originals`,
-`Match`, архивы, превью и `postcard.png` не входят в демо.
+Общие PNG приложения и демо лежат в `Resources/MilestoneAnimation/`.
+Миниатюры демо остаются в `Examples/MilestoneDemo/Milestones/`; приложение
+использует миниатюры своей коллекции. Это отдельные слои для сборки сцен,
+а не готовые открытки. `Originals`, `Match`, архивы, превью и
+`postcard.png` не входят в демо.
 
-| Путь внутри `Milestones/` | Длинная сторона, не более | Кодирование |
+| Относительный путь | Длинная сторона, не более | Кодирование |
 |---|---:|---|
 | `{week01,month01…month12}/hero.png`, `month09/hide.png` | 920 | Индексированный PNG с альфой |
 | `{week01,month01…month12}/background.png` | 1440 | Индексированный PNG |
-| `{week01,month01…month12}/foreground.png`, `{month03,month04}/cloud_back.png`, `Shared/cloud_{back,front}.png` | 980 | Без принудительной индексации |
+| `{Shared,month03}/{foreground,cloud_back}.png` | 980 | Без принудительной индексации |
 | `{week01,month01…month12}/thumbnail.png` | 280 | Без принудительной индексации |
 | `month05/mat.png` | 980 | Индексированный PNG с альфой |
 | `month06/{bowl,spoon,grip}.png` | 600 (`grip` остаётся 254) | Индексированные миска и ложка; полноцветная лапка |
@@ -22,8 +23,8 @@
 ## Замена и сборка слоёв
 
 - Базовый комплект каждой сцены: фон, медвежонок, передний план и отдельная
-  миниатюра. Для третьего и четвёртого месяцев берите светлый `cloud_back.png`
-  из папки сцены; для остальных — `Shared/cloud_back.png`.
+  миниатюра. Третий и четвёртый месяцы используют светлые слои `foreground.png`
+  и `cloud_back.png` из `month03/`; остальные используют слои из `Shared/`.
 - Для первой недели используется `moon_sleep.png`, для первого месяца —
   `moon.png` и отдельная `wand.png`; точка хвата палочки в сетке исходного
   README — `(338, 144)`. Для статистики — `bottle_mini`, `moon_mini`, `diaper`.
@@ -46,12 +47,13 @@
   не меняйте композицию и не растягивайте слой. Порядок, центры и ширины
   слоёв сверяйте с README конкретной сцены из исходного пакета (480 × 400).
 
-Команда замены одного файла (`cap` из таблицы, `path` — относительный путь):
+Команда замены общего слоя (`cap` из таблицы, `path` — относительный путь
+исходника, `destination` — относительный путь общего слоя по таблице):
 
 ```bash
-magick "../../Milestones/$path" -filter Lanczos -resize "${cap}x${cap}>" \
+magick "Milestones/$path" -filter Lanczos -resize "${cap}x${cap}>" \
   -strip -depth 8 -define png:compression-level=9 \
-  "Examples/MilestoneDemo/Milestones/$path"
+  "Resources/MilestoneAnimation/$destination"
 ```
 
 Для индексированных копий добавьте `-dither Riemersma -colors 256` после

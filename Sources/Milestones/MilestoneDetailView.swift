@@ -26,7 +26,7 @@ import SwiftUI
 @MainActor
 private struct MilestoneDetailContent: View {
     private enum Presentation: Identifiable {
-        case celebration(MilestonePayload), postcard(MilestonePayload)
+        case celebration(MilestonePayload, soundEnabled: Bool), postcard(MilestonePayload)
 
         var id: String {
             switch self {
@@ -38,12 +38,14 @@ private struct MilestoneDetailContent: View {
 
     let store: AppStore
     let snapshot: MilestoneSnapshot
+    @State private var celebrationPromptScope: MilestoneLifecycle.Scope?
     @State private var presentation: Presentation?
     @State private var pendingPostcard: MilestonePayload?
     @State private var replay = 0
     @State private var refreshRequested = false
     @State private var refreshError: String?
     @State private var keepsake: Keepsake?
+    @Environment(\.milestoneReplayHandoff) private var replayHandoff
     @Environment(\.locale) private var locale
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @ScaledMetric(relativeTo: .headline) private var replayIconSize: CGFloat = 24
@@ -108,9 +110,9 @@ private struct MilestoneDetailContent: View {
             .ignoresSafeArea(.container, edges: .top)
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 postcardAction
-                    .frame(maxWidth: 600)
                     .padding(.horizontal, AppDesign.Spacing.contentInset)
                     .padding(.vertical, AppDesign.Spacing.row)
+                    .frame(maxWidth: 600)
                     .frame(maxWidth: .infinity)
                     .background(AppDesign.Palette.groupedBackground)
             }
@@ -144,7 +146,7 @@ private struct MilestoneDetailContent: View {
         }
         .fullScreenCover(item: $presentation, onDismiss: openPendingPostcard) { item in
             switch item {
-            case let .celebration(payload):
+            case let .celebration(payload, soundEnabled):
                 MilestoneCelebrationView(
                     payload: payload,
                     onClose: { presentation = nil },
@@ -154,9 +156,15 @@ private struct MilestoneDetailContent: View {
                     },
                     onReplay: { replay += 1 }
                 )
+                .environment(\.milestoneInitialSound, soundEnabled)
                 .id(replay)
             case let .postcard(payload):
                 MilestonePostcardView(payload: payload, viewer: store.milestoneViewer, store: store)
+            }
+        }
+        .onChange(of: store.milestoneScope) {
+            if celebrationPromptScope != store.milestoneScope {
+                celebrationPromptScope = nil
             }
         }
         .task(id: refreshRequested) {
@@ -225,7 +233,7 @@ private struct MilestoneDetailContent: View {
                     .foregroundStyle(.secondary)
             }
             Button {
-                presentation = .celebration(payload)
+                celebrationPromptScope = store.milestoneScope
             } label: {
                 Label {
                     Text("Повторить поздравление")
@@ -240,6 +248,14 @@ private struct MilestoneDetailContent: View {
             }
             .buttonStyle(.plain)
             .accessibilityIdentifier("milestone.detail.replay")
+            .milestoneSoundAlert(isPresented: Binding(
+                get: { celebrationPromptScope != nil },
+                set: {
+                    if !$0 {
+                        celebrationPromptScope = nil
+                    }
+                }
+            ), onChoose: openCelebration)
             if refreshRequested {
                 ProgressView("Обновляем итоги")
             }
@@ -367,6 +383,17 @@ private struct MilestoneDetailContent: View {
         pendingPostcard = nil
         guard store.baby?.id == snapshot.id.babyID, store.milestoneSnapshot(for: snapshot.id) != nil else { return }
         presentation = .postcard(payload)
+    }
+
+    private func openCelebration(soundEnabled: Bool) {
+        guard let scope = celebrationPromptScope else { return }
+        celebrationPromptScope = nil
+        guard scope == store.milestoneScope, presentation == nil,
+              let snapshot = store.milestoneSnapshot(for: snapshot.id)
+        else { return }
+        replayHandoff?.clear()
+        replay = 0
+        presentation = .celebration(snapshot.payload, soundEnabled: soundEnabled)
     }
 
     private struct PostcardAction: View {

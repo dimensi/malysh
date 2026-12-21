@@ -123,9 +123,15 @@ public final class CelebrationAssets {
         let name = String(parts[1])
         for directory in folder == "Shared" ? [folder] : [folder, "Shared"] {
             let candidate = "\(directory)/\(name)"
+            // Months three and four share the same two cloud layers.
+            let animationDirectory = directory == "month04" && (name == "foreground" || name == "cloud_back")
+                ? "month03" : directory
             let urls = [
                 candidate == "Shared/familyPhoto" ? photo : nil,
                 provider?(candidate),
+                bundle.url(
+                    forResource: name, withExtension: "png", subdirectory: "MilestoneAnimation/\(animationDirectory)"
+                ),
                 bundle.url(forResource: name, withExtension: "png", subdirectory: "Milestones/\(directory)"),
                 bundle.url(forResource: name, withExtension: "png", subdirectory: directory),
             ]

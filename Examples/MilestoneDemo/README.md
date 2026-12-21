@@ -3,8 +3,8 @@
 Open `MilestoneDemo.xcodeproj` and select the shared **MilestoneDemo** scheme
 (Swift 6, iOS 27). Regenerate with `xcodegen generate` from this directory.
 The app ID is `dev.dimensi.malysh.milestonedemo`. The app copies the blue
-`Milestones/` and `MilestoneAudio/` folder references into its bundle without flattening them and links
-`../../Packages/MilestoneCelebration` directly.
+`Milestones/`, `MilestoneAudio/`, and the shared `../../Resources/MilestoneAnimation/`
+folder references into its bundle without flattening them and links `../../Packages/MilestoneCelebration` directly.
 
 - **Вехи**: tap **1 месяц** for the full greeting → experience → summary run.
   The list also includes the first week, months 2–12, and a separate

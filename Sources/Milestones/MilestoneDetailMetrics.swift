@@ -20,6 +20,7 @@ extension MilestoneMetrics {
 struct MilestoneDetailMetrics: View {
     let metrics: MilestoneMetrics
     let window: MilestoneWindow
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
         let feeding = metrics.feeding
@@ -57,38 +58,12 @@ struct MilestoneDetailMetrics: View {
                         }
                         value(diaperCount.formatted(), label: "Подгузники", artwork: "WidgetDiaperArt")
                     }
+                    if nursing > 0 || feeding.formulaML > 0 || feeding.expressedML > 0 || sleep.totalSeconds > 0 {
+                        Divider().padding(.horizontal, AppDesign.Spacing.actionInset)
+                        details(nursing: nursing)
+                    }
                 }
                 .diaryCard(color: AppDesign.Palette.cardBackground, inset: 0)
-            }
-            if nursing > 0 || feeding.formulaML > 0 || feeding.expressedML > 0 || sleep.totalSeconds > 0 {
-                DisclosureGroup {
-                    VStack(alignment: .leading, spacing: AppDesign.Spacing.group) {
-                        if nursing > 0 {
-                            value(duration(nursing), label: "Грудное вскармливание")
-                        }
-                        if feeding.formulaML > 0 {
-                            value("\(feeding.formulaML) мл", label: "Смесь")
-                        }
-                        if feeding.expressedML > 0 {
-                            value("\(feeding.expressedML) мл", label: "Сцеженное молоко")
-                        }
-                        if sleep.totalSeconds > 0 {
-                            value(duration(sleep.totalSeconds), label: "Всего сна")
-                        }
-                        if sleep.totalSeconds > 0, sleep.count > 0 {
-                            value("\(sleep.count)", label: "Снов")
-                        }
-                        if sleep.longestSeconds > 0, sleep.longestSeconds < sleep.totalSeconds {
-                            value(duration(sleep.longestSeconds), label: "Самый долгий сон")
-                        }
-                    }
-                    .padding(.top, AppDesign.Spacing.group)
-                } label: {
-                    Text("Подробнее")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                }
-                .tint(.secondary)
             }
             if growth.weight.last != nil || growth.height.last != nil || growth.headCircumference.last != nil {
                 VStack(alignment: .leading, spacing: AppDesign.Spacing.group) {
@@ -104,7 +79,46 @@ struct MilestoneDetailMetrics: View {
         }
     }
 
-    private func value(_ text: String, label: LocalizedStringKey, artwork: String? = nil) -> some View {
+    private func details(nursing: Double) -> some View {
+        let feeding = metrics.feeding
+        let sleep = metrics.sleep
+        return DisclosureGroup {
+            VStack(alignment: .leading, spacing: AppDesign.Spacing.group) {
+                if nursing > 0 {
+                    value(duration(nursing), label: "Грудное вскармливание", detail: true)
+                }
+                if feeding.formulaML > 0 {
+                    value("\(feeding.formulaML) мл", label: "Смесь", detail: true)
+                }
+                if feeding.expressedML > 0 {
+                    value("\(feeding.expressedML) мл", label: "Сцеженное молоко", detail: true)
+                }
+                if sleep.totalSeconds > 0 {
+                    value(duration(sleep.totalSeconds), label: "Всего сна", detail: true)
+                }
+                if sleep.totalSeconds > 0, sleep.count > 0 {
+                    value("\(sleep.count)", label: "Снов", detail: true)
+                }
+                if sleep.longestSeconds > 0, sleep.longestSeconds < sleep.totalSeconds {
+                    value(duration(sleep.longestSeconds), label: "Самый долгий сон", detail: true)
+                }
+            }
+            .padding(.top, AppDesign.Spacing.related)
+            .padding(.bottom, AppDesign.Spacing.actionInset)
+        } label: {
+            Text("Подробнее")
+                .font(AppDesign.Typography.detail.weight(.semibold))
+                .foregroundStyle(AppDesign.Palette.accent)
+                .frame(maxWidth: .infinity, minHeight: AppDesign.Metrics.minimumTouch, alignment: .leading)
+                .contentShape(.rect)
+        }
+        .tint(AppDesign.Palette.accent)
+        .padding(.horizontal, AppDesign.Spacing.actionInset)
+    }
+
+    private func value(_ text: String, label: LocalizedStringKey, artwork: String? = nil,
+                       detail: Bool = false) -> some View
+    {
         let title = HStack(spacing: AppDesign.Spacing.group) {
             if let artwork {
                 Image(artwork)
@@ -115,19 +129,23 @@ struct MilestoneDetailMetrics: View {
             }
             Text(label)
                 .font(artwork == nil ? .subheadline : .body.weight(.medium))
+                .foregroundStyle(detail ? AppDesign.Palette.secondaryText : AppDesign.Palette.primaryText)
         }
         let amount = Text(text)
-            .font((artwork == nil ? Font.subheadline : .title2).bold().monospacedDigit())
+            .font((artwork == nil ? Font.subheadline : .title2).weight(detail ? .semibold : .bold).monospacedDigit())
         return ViewThatFits(in: .horizontal) {
-            HStack(spacing: AppDesign.Spacing.group) {
-                title.fixedSize(horizontal: true, vertical: false)
-                Spacer(minLength: AppDesign.Spacing.group)
-                amount.fixedSize(horizontal: true, vertical: false)
+            if !detail || !dynamicTypeSize.isAccessibilitySize {
+                HStack(spacing: AppDesign.Spacing.group) {
+                    title.fixedSize(horizontal: true, vertical: false)
+                    Spacer(minLength: AppDesign.Spacing.group)
+                    amount.fixedSize(horizontal: true, vertical: false)
+                }
             }
             VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
                 title
                 amount
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(.horizontal, artwork == nil ? 0 : AppDesign.Spacing.actionInset)
         .padding(.vertical, artwork == nil ? 0 : AppDesign.Spacing.related)

@@ -16,6 +16,7 @@
 		74FDEF4BF10399D7C410C1AE /* MilestoneCelebration in Frameworks */ = {isa = PBXBuildFile; productRef = F9398B34DE244574E9039F97 /* MilestoneCelebration */; };
 		7D9DC1D45AFB40CD4558548E /* DemoLauncher.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8C598417C5ECBFFE134BEA1F /* DemoLauncher.swift */; };
 		A5C8BE673D5030094845F101 /* MilestoneAudio in Resources */ = {isa = PBXBuildFile; fileRef = B3A5379061D9BCEFB209205D /* MilestoneAudio */; };
+		A6F2A67E6004E34DA5BA3D0E /* MilestoneAnimation in Resources */ = {isa = PBXBuildFile; fileRef = CF7C967AE87FFAAA714DE6A2 /* MilestoneAnimation */; };
 		B123B06C102C8BABA32DE6F2 /* MilestoneDemoUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E36E829C2BEF6C0E6A31A3C /* MilestoneDemoUITests.swift */; };
 		CC41544528D411CB7371DFF3 /* DemoControls.swift in Sources */ = {isa = PBXBuildFile; fileRef = F61CE19DDC3166738FB0C132 /* DemoControls.swift */; };
 		D7FC0EE301EF94FCB3781C52 /* MilestoneDemoApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = F08703EA38B0C3B99BCB615F /* MilestoneDemoApp.swift */; };
@@ -44,6 +45,7 @@
 		7E36E829C2BEF6C0E6A31A3C /* MilestoneDemoUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MilestoneDemoUITests.swift; sourceTree = "<group>"; };
 		8C598417C5ECBFFE134BEA1F /* DemoLauncher.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DemoLauncher.swift; sourceTree = "<group>"; };
 		B3A5379061D9BCEFB209205D /* MilestoneAudio */ = {isa = PBXFileReference; lastKnownFileType = folder; path = MilestoneAudio; sourceTree = SOURCE_ROOT; };
+		CF7C967AE87FFAAA714DE6A2 /* MilestoneAnimation */ = {isa = PBXFileReference; lastKnownFileType = folder; name = MilestoneAnimation; path = ../../Resources/MilestoneAnimation; sourceTree = SOURCE_ROOT; };
 		E3662D809D329AAE5124F554 /* AudioLabSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioLabSettings.swift; sourceTree = "<group>"; };
 		F08703EA38B0C3B99BCB615F /* MilestoneDemoApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MilestoneDemoApp.swift; sourceTree = "<group>"; };
 		F43527FB10BD696F317015E7 /* MilestoneDemo.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = MilestoneDemo.app; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -82,6 +84,7 @@
 		7FAB51E9147B4E940C69F9D9 = {
 			isa = PBXGroup;
 			children = (
+				CF7C967AE87FFAAA714DE6A2 /* MilestoneAnimation */,
 				B3A5379061D9BCEFB209205D /* MilestoneAudio */,
 				1453EC24DD0A1CF4E7914D04 /* Milestones */,
 				0A433A6C0289906A5AAAF771 /* Packages */,
@@ -198,6 +201,7 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				A6F2A67E6004E34DA5BA3D0E /* MilestoneAnimation in Resources */,
 				A5C8BE673D5030094845F101 /* MilestoneAudio in Resources */,
 				D9BDBD6B42CB24CE66BA8D00 /* Milestones in Resources */,
 			);

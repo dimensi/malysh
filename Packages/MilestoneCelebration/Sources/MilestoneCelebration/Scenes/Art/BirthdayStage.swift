@@ -32,6 +32,9 @@ struct BirthdayStage: View {
     let reduceMotion: Bool
     let assets: CelebrationAssets
     let cakeOnly: Bool
+    let photos: CelebrationPhotos?
+
+    @Environment(\.dynamicTypeSize) private var dynamicType
 
     var body: some View {
         GeometryReader { geometry in
@@ -94,14 +97,35 @@ struct BirthdayStage: View {
             }
         case .week:
             content(height: height) {
-                HeroArt(kind: "week01", assets: assets).frame(width: artSize, height: artSize)
+                if let newborn = photos?.newborn {
+                    framedPhoto(newborn, size: artSize * 0.88, elapsed: time - 3, angle: -4)
+                        .overlay(alignment: .bottomTrailing) {
+                            HeroArt(kind: "week01", assets: assets)
+                                .frame(width: artSize * 0.40, height: artSize * 0.40)
+                                .offset(x: artSize * 0.06, y: artSize * 0.06)
+                        }
+                        .frame(height: artSize)
+                } else {
+                    HeroArt(kind: "week01", assets: assets).frame(width: artSize, height: artSize)
+                }
                 Text("Первая неделя").font(.system(.title, design: .serif).weight(.semibold))
             }
         case let .month(month):
             let kind = monthArtKey(month)
             content(height: height) {
-                HeroArt(kind: kind, assets: assets, peekabooProgress: time - BirthdayBeat.monthTime(month))
-                    .frame(width: artSize, height: artSize)
+                let elapsed = time - BirthdayBeat.monthTime(month)
+                if let photo = photos?.months[month] {
+                    framedPhoto(photo, size: artSize * 0.91, elapsed: elapsed * 3,
+                                angle: month.isMultiple(of: 2) ? 3 : -3)
+                        .overlay(alignment: .bottomTrailing) {
+                            medallion(month: month, size: artSize * 0.26, usePhoto: false)
+                                .offset(x: artSize * 0.04, y: artSize * 0.04)
+                        }
+                        .frame(height: artSize)
+                } else {
+                    HeroArt(kind: kind, assets: assets, peekabooProgress: elapsed)
+                        .frame(width: artSize, height: artSize)
+                }
                 Text(CelebrationTheme(kind: kind, name: payload.babyName).title)
                     .font(.system(.title, design: .serif).weight(.semibold))
             }
@@ -117,18 +141,76 @@ struct BirthdayStage: View {
             content(height: height) { statistics }
         case .finale:
             content(height: height) {
-                ring(size: artSize * 0.77, progress: 1)
+                if let photos {
+                    let side = artSize * 0.43
+                    let layout = dynamicType.isAccessibilitySize
+                        ? AnyLayout(VStackLayout(spacing: 12))
+                        : AnyLayout(HStackLayout(alignment: .top, spacing: artSize * 0.05))
+                    layout {
+                        let last = photos.first === photos.last ? nil : photos.last
+                        finaleMemory(photos.first, kind: "week01", caption: "Тогда", size: side, angle: -5)
+                        finaleMemory(last, kind: "month12", caption: "Сейчас", size: side, angle: 5)
+                    }
+                    .padding(.bottom, 4)
+                } else {
+                    ring(size: artSize * 0.77, progress: 1)
+                }
                 if payload.livedDays > 0 {
                     Text(daysTogether).font(.system(.title, design: .serif).weight(.semibold))
                         .foregroundStyle(celebrationGold)
                 }
-                Text("Когда-то ты целиком помещался у нас на руках. А теперь в тебе помещается целый мир.")
-                    .font(.body)
-                    .foregroundStyle(.white.opacity(0.9))
+                Group {
+                    if let photos {
+                        Text(verbatim: photos.finale)
+                            .frame(maxWidth: 450)
+                    } else {
+                        Text("Когда-то ты целиком помещался у нас на руках. А теперь в тебе помещается целый мир.")
+                    }
+                }
+                .font(.body)
+                .foregroundStyle(.white.opacity(0.9))
                 Text(greeting)
                     .font(.system(.title2, design: .serif).weight(.semibold))
                     .accessibilityAddTraits(.isHeader)
             }
+        }
+    }
+
+    private func framedPhoto(_ image: CGImage, size: CGFloat, elapsed: Double, angle: Double) -> some View {
+        let drift = reduceMotion ? 0 : Motion.smooth(0, 3, elapsed)
+        let border = size * 0.035
+        let shape = RoundedRectangle(cornerRadius: size * 0.055)
+
+        return Image(decorative: image, scale: 1)
+            .resizable()
+            .scaledToFill()
+            .frame(width: size, height: size)
+            .scaleEffect(1 + 0.07 * drift)
+            .clipShape(shape)
+            .padding(border)
+            .background(.white, in: RoundedRectangle(cornerRadius: size * 0.075))
+            .shadow(color: .black.opacity(0.32), radius: 12, y: 6)
+            .rotationEffect(.degrees(reduceMotion ? 0 : angle * (1 - 0.32 * drift)))
+            .accessibilityHidden(true)
+    }
+
+    private func finaleMemory(
+        _ photo: CGImage?, kind: String, caption: LocalizedStringKey, size: CGFloat, angle: Double
+    ) -> some View {
+        VStack(spacing: 8) {
+            Group {
+                if let photo {
+                    framedPhoto(photo, size: size, elapsed: time - 34, angle: angle)
+                } else {
+                    HeroArt(kind: kind, assets: assets)
+                        .frame(width: size, height: size)
+                        .accessibilityHidden(true)
+                }
+            }
+            .frame(height: size * 1.13)
+            Text(caption)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(celebrationGold)
         }
     }
 
@@ -165,7 +247,7 @@ struct BirthdayStage: View {
             Circle().strokeBorder(celebrationGold.opacity(0.24), lineWidth: 1).padding(size * 0.105)
             Circle().strokeBorder(.white.opacity(0.12), style: StrokeStyle(lineWidth: 1, dash: [2, 5]))
                 .padding(size * 0.14)
-            if let photo = assets.image("Shared/familyPhoto") {
+            if photos == nil, let photo = assets.image("Shared/familyPhoto") {
                 Image(uiImage: photo).resizable().scaledToFill()
                     .frame(width: size * 0.44, height: size * 0.44)
                     .clipShape(Circle())
@@ -188,14 +270,16 @@ struct BirthdayStage: View {
         .accessibilityHidden(true)
     }
 
-    private func medallion(month: Int, size: CGFloat) -> some View {
+    private func medallion(month: Int, size: CGFloat, usePhoto: Bool = true) -> some View {
         let kind = monthArtKey(month)
         return ZStack {
             Circle().fill(.radialGradient(
                 colors: [Color(red: 0.46, green: 0.32, blue: 0.65), Color(red: 0.17, green: 0.10, blue: 0.32)],
                 center: .topLeading, startRadius: 0, endRadius: size
             ))
-            if let image = assets.image("\(kind)/thumbnail") {
+            if usePhoto, let photo = photos?.months[month] {
+                Image(decorative: photo, scale: 1).resizable().scaledToFill()
+            } else if let image = assets.image("\(kind)/thumbnail") {
                 Image(uiImage: image).resizable().scaledToFill()
             } else if assets.image("\(kind)/hero") != nil || month == 9 && assets.image("month09/hide") != nil {
                 HeroArt(kind: kind, assets: assets)

@@ -128,11 +128,15 @@ struct ContentView: View {
     @State private var pendingWidgetRoute: WidgetRoute?
     @State private var activityRouteTask: Task<Void, Never>?
     @State private var widgetRouteInbox = WidgetRouteInbox.shared
+    @State private var milestonePrompt: MilestonePrompt?
+    @State private var milestoneInitialSound = false
     @State private var milestonePresentation: MilestoneSnapshot?
     @State private var milestonePresentationScope: MilestoneLifecycle.Scope?
     @State private var milestonePresented = false
+    @State private var milestoneDismissing = false
     @State private var milestonePostcard = false
     @State private var milestoneReplay = 0
+    @State private var milestoneReplayHandoff = MilestoneReplayHandoff()
     @State private var milestoneSelectedRoute: MilestoneRoute?
     @State private var activeRouteBlockingSheets: Set<RouteBlockingSheet> = []
     @State private var widgetRouteAwaitsSheetDismissal = false
@@ -158,13 +162,28 @@ struct ContentView: View {
             || (profileHealthParentPath?.count ?? 0) > 0
             || todayEventID != nil
             || photoPresentationBusy || profilePhotoAddBusy || albumPresentationBusy
-            || milestonePresentation != nil || milestonePresented
+            || milestonePrompt != nil || milestonePresentation != nil || milestonePresented
     }
 
     var body: some View {
         TabView(selection: manualTabSelection) {
-            NavigationStack(path: $todayObservationPath) { today }
-                .tabItem { Label("Сегодня", systemImage: "sun.max.fill") }.tag(0)
+            NavigationStack(path: $todayObservationPath) {
+                today.navigationDestination(isPresented: $milestonePostcard) {
+                    if let snapshot = milestonePresentation, milestonePresentationScope == store.milestoneScope {
+                        MilestonePostcardView(
+                            payload: snapshot.payload, viewer: store.milestoneViewer, isPushed: true, store: store
+                        )
+                        .toolbarVisibility(.hidden, for: .tabBar)
+                        .toolbar {
+                            ToolbarItem(placement: .topBarLeading) {
+                                Button("Закрыть", systemImage: "xmark", action: dismissMilestone)
+                                    .accessibilityIdentifier("milestone.postcard.close")
+                            }
+                        }
+                    }
+                }
+            }
+            .tabItem { Label("Сегодня", systemImage: "sun.max.fill") }.tag(0)
             NavigationStack {
                 AdaptiveHistoryView(
                     store: store,
@@ -212,9 +231,6 @@ struct ContentView: View {
                 .tag(4)
             }
         }
-        .fullScreenCover(item: $milestonePresentation, onDismiss: didDismissMilestone) { snapshot in
-            milestoneSheet(snapshot)
-        }
         .sheet(item: $todayHealthEditor, onDismiss: {
             activeRouteBlockingSheets.remove(.todayHealth)
             didDismissHealthPlacementSheet()
@@ -229,6 +245,16 @@ struct ContentView: View {
                 familyConnectionStatus
             }
         }
+        .allowsHitTesting(!showsMilestoneOverlay)
+        .accessibilityHidden(showsMilestoneOverlay)
+        .overlay {
+            if showsMilestoneOverlay, let snapshot = milestonePresentation {
+                milestoneOverlay(snapshot)
+                    .transition(.opacity)
+            }
+        }
+        .environment(\.milestoneCelebrationStore, store)
+        .environment(\.milestoneReplayHandoff, milestoneReplayHandoff)
         .sheet(item: $editing, onDismiss: {
             activeRouteBlockingSheets.remove(.event)
             didDismissSheet()
@@ -419,6 +445,7 @@ struct ContentView: View {
             guard store.milestonesEnabled else { return }
             milestoneSelectedRoute = nil
             guard route != nil else { return }
+            milestonePrompt = nil
             activityRouteTask?.cancel()
             activityRouteTask = nil
             pendingWidgetRoute = nil
@@ -426,9 +453,24 @@ struct ContentView: View {
         .onChange(of: milestoneRouteAction, initial: true) { _, action in
             handleMilestoneRoute(action)
         }
+        .onChange(of: canPromptMilestone) { _, canPrompt in
+            if !canPrompt {
+                milestonePrompt = nil
+            }
+        }
+        .onChange(of: milestonePrompt != nil) { _, isPrompting in
+            if !isPrompting {
+                openPendingWidgetRoute()
+                presentShortcutPaywallIfNeeded()
+            }
+        }
         .onChange(of: store.milestoneScope) {
+            if milestonePrompt?.scope != store.milestoneScope {
+                milestonePrompt = nil
+            }
+            milestoneReplayHandoff.clear()
             if milestonePresentation != nil, milestonePresentationScope != store.milestoneScope {
-                milestonePresentation = nil
+                dismissMilestone()
             }
         }
         .onChange(of: healthSeparateTab, initial: true) { updateHealthTab() }
@@ -459,6 +501,14 @@ struct ContentView: View {
             openPendingHealthLink()
         }
         .onChange(of: canHandleHealthLink) { openPendingHealthLink() }
+        .milestoneSoundAlert(isPresented: Binding(
+            get: { milestonePrompt != nil },
+            set: {
+                if !$0 {
+                    milestonePrompt = nil
+                }
+            }
+        ), onChoose: openConfirmedMilestone)
         .alert(
             "Не удалось выполнить действие",
             isPresented: Binding(get: { store.errorMessage != nil }, set: {
@@ -1240,7 +1290,8 @@ struct ContentView: View {
             hasBlockingPresentation: healthDraftPresented || todayHealthEditor != nil || editing != nil
                 || editingMeasurement != nil || showSettings || showHealthSettings || showPhotos
                 || photoPresentationBusy || profilePhotoAddBusy || albumPresentationBusy || hasCareDialog
-                || widgetRouteAwaitsSheetDismissal || proPaywallSource != nil || milestonePresented,
+                || widgetRouteAwaitsSheetDismissal || proPaywallSource != nil || milestonePrompt != nil
+                || milestonePresented,
             healthAccessPending: store.healthAccessPending,
             selectedBabyID: store.baby?.id,
             healthBabyID: store.health.babyID,
@@ -1264,26 +1315,35 @@ struct ContentView: View {
         }
     }
 
+    private struct MilestonePrompt {
+        let route: MilestoneRoute
+        let scope: MilestoneLifecycle.Scope
+    }
+
     private enum MilestoneRouteAction: Equatable {
-        case wait, discard, select(MilestoneRoute), generate(MilestoneRoute, CivilDay), open(MilestoneRoute)
+        case wait, discard, select(MilestoneRoute), generate(MilestoneRoute, CivilDay), prompt(MilestoneRoute)
+    }
+
+    private var canPromptMilestone: Bool {
+        store.milestonesEnabled && store.ready && !store.cloudSwitchInProgress
+            && !store.diaryRemovalInProgress && store.replacingDiaryID == nil && !store.milestoneRouteAccessPending
+            && activeRouteBlockingSheets.isEmpty && !milestonePresented && !hasCareDialog && pendingBottle == nil
+            && adjustingStart == nil && !healthDraftPresented && todayHealthEditor == nil && editing == nil
+            && editingMeasurement == nil && !showSettings && !showHealthSettings && !showPhotos &&
+            !photoPresentationBusy
+            && !profilePhotoAddBusy && !albumPresentationBusy && !widgetRouteAwaitsSheetDismissal
+            && proPaywallSource == nil
     }
 
     private var milestoneRouteAction: MilestoneRouteAction {
-        guard store.milestonesEnabled, let route = widgetRouteInbox.pendingMilestone, store.ready,
-              !store.cloudSwitchInProgress,
-              !store.diaryRemovalInProgress, store.replacingDiaryID == nil, !store.milestoneRouteAccessPending,
-              activeRouteBlockingSheets.isEmpty, !milestonePresented, !hasCareDialog, pendingBottle == nil,
-              adjustingStart == nil, !healthDraftPresented, todayHealthEditor == nil, editing == nil,
-              editingMeasurement == nil, !showSettings, !showHealthSettings, !showPhotos, !photoPresentationBusy,
-              !profilePhotoAddBusy, !albumPresentationBusy, !widgetRouteAwaitsSheetDismissal,
-              proPaywallSource == nil
+        guard canPromptMilestone, milestonePrompt == nil, let route = widgetRouteInbox.pendingMilestone
         else { return .wait }
         guard store.canOpenMilestones(for: route.id.babyID) else { return .discard }
         if store.selectedID != route.id.babyID {
             return milestoneSelectedRoute == route ? .discard : .select(route)
         }
         if store.milestoneSnapshot(for: route.id) != nil {
-            return .open(route)
+            return .prompt(route)
         }
         let day = CivilDay(date: Date(), timeZone: .current)
         return store.milestonesGenerated(on: day) ? .discard : .generate(route, day)
@@ -1302,50 +1362,72 @@ struct ContentView: View {
             tab = 0
         case .generate:
             store.scheduleMilestoneRefresh(.foreground)
-        case let .open(route):
-            guard let snapshot = store.milestoneSnapshot(for: route.id) else { return }
+        case let .prompt(route):
+            guard milestoneRouteAction == .prompt(route),
+                  let scope = store.milestoneScope, scope.babyID == route.id.babyID
+            else { return }
             _ = widgetRouteInbox.takeMilestone()
             store.appReview.cancelScheduledRequest()
             todayObservationPath.removeAll()
             tab = 0
-            milestoneReplay = 0
-            milestonePresented = true
-            milestonePresentationScope = store.milestoneScope
+            milestonePrompt = MilestonePrompt(route: route, scope: scope)
+        }
+    }
+
+    private func openConfirmedMilestone(soundEnabled: Bool) {
+        guard let prompt = milestonePrompt else { return }
+        milestonePrompt = nil
+        guard canPromptMilestone, prompt.scope == store.milestoneScope,
+              widgetRouteInbox.pendingMilestone == nil, widgetRouteInbox.pendingHealth == nil,
+              widgetRouteInbox.pending == nil, pendingWidgetRoute == nil,
+              let snapshot = store.milestoneSnapshot(for: prompt.route.id)
+        else { return }
+
+        milestoneReplayHandoff.clear()
+        milestoneReplay = 0
+        milestoneInitialSound = soundEnabled
+        milestonePresented = true
+        milestonePresentationScope = prompt.scope
+        withAnimation(milestoneAnimation) {
             milestonePresentation = snapshot
         }
+        store.markMilestoneViewed(snapshot.id)
     }
 
-    @ViewBuilder private func milestoneSheet(_ snapshot: MilestoneSnapshot) -> some View {
-        if store.milestoneScope == milestonePresentationScope {
-            NavigationStack {
-                MilestoneCelebrationView(
-                    payload: snapshot.payload,
-                    onClose: { milestonePresentation = nil },
-                    onCreatePostcard: { milestonePostcard = true },
-                    onReplay: { milestoneReplay += 1 }
-                )
-                .id(milestoneReplay)
-                .navigationDestination(isPresented: $milestonePostcard) {
-                    MilestonePostcardView(
-                        payload: snapshot.payload, viewer: store.milestoneViewer, isPushed: true, store: store
-                    )
-                    .toolbar {
-                        ToolbarItem(placement: .topBarLeading) {
-                            Button("Закрыть", systemImage: "xmark") { milestonePresentation = nil }
-                                .accessibilityIdentifier("milestone.postcard.close")
-                        }
-                    }
-                }
-            }
-            .onAppear { store.markMilestoneViewed(snapshot.id) }
+    private var showsMilestoneOverlay: Bool {
+        milestonePresentation != nil && milestonePresentationScope == store.milestoneScope
+            && !milestonePostcard && !milestoneDismissing
+    }
+
+    private var milestoneAnimation: Animation? {
+        guard AppDesign.Motion.animationsEnabled else { return nil }
+        return reduceMotion ? .linear(duration: 0.15) : AppDesign.Motion.state
+    }
+
+    private func milestoneOverlay(_ snapshot: MilestoneSnapshot) -> some View {
+        MilestoneCelebrationView(
+            payload: snapshot.payload,
+            onClose: dismissMilestone,
+            onCreatePostcard: { milestonePostcard = true },
+            onReplay: { milestoneReplay += 1 }
+        )
+        .environment(\.milestoneInitialSound, milestoneInitialSound)
+        .id(milestoneReplay)
+    }
+
+    private func dismissMilestone() {
+        guard milestonePresentation != nil, !milestoneDismissing else { return }
+        milestoneReplayHandoff.clear()
+        withAnimation(milestoneAnimation, completionCriteria: .removed) {
+            milestoneDismissing = true
+            milestonePostcard = false
+        } completion: {
+            milestonePresentation = nil
+            milestonePresented = false
+            milestoneDismissing = false
+            milestonePresentationScope = nil
+            didDismissSheet()
         }
-    }
-
-    private func didDismissMilestone() {
-        milestonePresented = false
-        milestonePostcard = false
-        milestonePresentationScope = nil
-        didDismissSheet()
     }
 
     private var canHandleHealthLink: Bool {
@@ -1377,7 +1459,7 @@ struct ContentView: View {
     }
 
     private func openPendingWidgetRoute() {
-        guard store.ready, todayHealthEditor == nil, !showHealthSettings, !milestonePresented,
+        guard store.ready, todayHealthEditor == nil, !showHealthSettings, milestonePrompt == nil, !milestonePresented,
               !widgetRouteAwaitsSheetDismissal, proPaywallSource == nil,
               let route = pendingWidgetRoute else { return }
         guard route.destination == .activity || route.babyID == nil || route.babyID == store.baby?.id else {
@@ -1572,8 +1654,9 @@ struct ContentView: View {
             pro.showsShortcutPaywall = false
             return
         }
-        guard !hasCareDialog, editing == nil, editingMeasurement == nil, !showSettings, !showHealthSettings,
-              !showPhotos, !photoPresentationBusy, !profilePhotoAddBusy, !albumPresentationBusy,
+        guard milestonePrompt == nil, !milestonePresented, !hasCareDialog, editing == nil, editingMeasurement == nil,
+              !showSettings,
+              !showHealthSettings, !showPhotos, !photoPresentationBusy, !profilePhotoAddBusy, !albumPresentationBusy,
               !healthDraftPresented, todayHealthEditor == nil, !widgetRouteAwaitsSheetDismissal else { return }
 
         presentProPaywall(.shortcut)
