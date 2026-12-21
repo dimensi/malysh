@@ -161,7 +161,7 @@ final class MilestoneUITests: XCTestCase {
         XCTAssertFalse(app.switches["settings.milestones.notifications"].exists)
     }
 
-    /// MA (MI-U): year fixture reaches the wish, cancels one export, then exports and shares.
+    /// MA (MI-U): year fixture reaches the wish, cancels one export, then saves and shares.
     func testYearVideoExportCancelAndShare() {
         continueAfterFailure = false
         let app = XCUIApplication()
@@ -183,31 +183,59 @@ final class MilestoneUITests: XCTestCase {
         XCTAssertTrue(saveVideo.waitUntilHittable(timeout: 25))
         saveVideo.tap()
         let cancel = app.buttons["milestone.video.cancel"]
-        XCTAssertTrue(cancel.waitUntilHittable(timeout: 10))
-        XCTAssertTrue(app.otherElements["milestone.video.progress"].exists)
+        XCTAssertTrue(waitForHittable(cancel, timeout: 10))
+        let progressLabel = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Готовим видео"))
+            .firstMatch
+        XCTAssertTrue(progressLabel.waitForExistence(timeout: 2))
+        XCTAssertGreaterThanOrEqual(cancel.frame.height, 44)
         cancel.tap()
-        XCTAssertTrue(cancel.waitUntilGone(timeout: 10))
+        XCTAssertTrue(waitForDisappearance(cancel, timeout: 10))
         XCTAssertTrue(saveVideo.waitUntilHittable(timeout: 10))
 
         saveVideo.tap()
-        XCTAssertTrue(cancel.waitUntilHittable(timeout: 10))
-        let shareButton = app.alerts.buttons["Поделиться"]
+        XCTAssertTrue(waitForHittable(cancel, timeout: 10))
+        let savedAlert = app.alerts["Видео сохранено в «Фото»"]
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
-        let deadline = Date().addingTimeInterval(180)
-        while Date() < deadline, !shareButton.exists {
-            for label in ["Allow", "Разрешить", "OK", "ОК", "Allow Full Access"] {
-                let button = springboard.buttons[label].firstMatch
-                if button.exists, button.isHittable {
-                    button.tap()
-                    break
-                }
-            }
-            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+        let addOnlyPrompt = springboard.staticTexts[addOnlyUsageDescription]
+        XCTAssertTrue(waitForEither(savedAlert, addOnlyPrompt, timeout: 120))
+        if addOnlyPrompt.exists {
+            let alert = springboard.alerts.firstMatch
+            XCTAssertTrue(alert.waitForExistence(timeout: 5))
+            XCTAssertTrue(alert.staticTexts[addOnlyUsageDescription].exists)
+            let allow = alert.buttons.matching(
+                NSPredicate(format: "label IN %@", ["Allow", "Разрешить"])
+            ).firstMatch
+            XCTAssertTrue(waitForHittable(allow, timeout: 10))
+            allow.tap()
         }
-        XCTAssertTrue(shareButton.waitUntilHittable(timeout: 30))
+        XCTAssertTrue(savedAlert.waitForExistence(timeout: 30))
+        XCTAssertFalse(cancel.exists)
+        let shareButton = savedAlert.buttons["Поделиться"]
+        XCTAssertTrue(waitForHittable(shareButton, timeout: 10))
         shareButton.tap()
-        let shareSheet = app.otherElements["ActivityListView"]
-        XCTAssertTrue(shareSheet.waitUntilExists(timeout: 15))
+        XCTAssertTrue(app.otherElements["ActivityListView"].waitForExistence(timeout: 15))
+    }
+
+    private let addOnlyUsageDescription = "Сохранять фото и видео в «Фото» на этом iPhone."
+
+    private func waitForEither(_ first: XCUIElement, _ second: XCUIElement, timeout: TimeInterval) -> Bool {
+        let predicate = NSPredicate { _, _ in first.exists || second.exists }
+        let expectation = XCTNSPredicateExpectation(predicate: predicate, object: nil)
+        return XCTWaiter.wait(for: [expectation], timeout: timeout) == .completed
+    }
+
+    private func waitForHittable(_ element: XCUIElement, timeout: TimeInterval) -> Bool {
+        let expectation = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "exists == true AND hittable == true"), object: element
+        )
+        return XCTWaiter.wait(for: [expectation], timeout: timeout) == .completed
+    }
+
+    private func waitForDisappearance(_ element: XCUIElement, timeout: TimeInterval) -> Bool {
+        let expectation = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "exists == false"), object: element
+        )
+        return XCTWaiter.wait(for: [expectation], timeout: timeout) == .completed
     }
 
     private func chooseSound(_ choice: String, in alert: XCUIElement) {

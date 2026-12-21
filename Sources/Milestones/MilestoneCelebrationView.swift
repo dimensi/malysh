@@ -88,6 +88,7 @@ struct PreparedMilestoneCelebration {
     @State private var videoRequest: VideoExportRequest?
     @State private var completedVideoRequest: VideoExportRequest?
     @State private var videoProgress = 0.0
+    @State private var videoSavingToPhotos = false
     @State private var videoAlert: VideoExportAlert?
     @State private var pendingShare: PendingVideoShare?
     @State private var sharedVideo: MilestoneVideoFile?
@@ -117,6 +118,8 @@ struct PreparedMilestoneCelebration {
                 fallback
             }
         }
+        .accessibilityHidden(videoRequest != nil)
+        .allowsHitTesting(videoRequest == nil)
         .background {
             ZStack {
                 if reduceTransparency {
@@ -167,14 +170,18 @@ struct PreparedMilestoneCelebration {
                 guard isActive(request, session: session), !Task.isCancelled else { return }
                 var alert: VideoExportAlert
                 if authorized {
+                    guard isActive(request, session: session), !Task.isCancelled else { return }
+                    videoSavingToPhotos = true
                     do {
                         _ = try await library.saveVideo(file.url, requestPermission: false)
+                        videoSavingToPhotos = false
                         guard isActive(request, session: session), !Task.isCancelled else { return }
                         alert = VideoExportAlert(
                             request: request, scope: session.scope,
                             title: "Видео сохранено в «Фото»", message: "", file: file
                         )
                     } catch {
+                        videoSavingToPhotos = false
                         guard isActive(request, session: session), !Task.isCancelled else { return }
                         alert = VideoExportAlert(
                             request: request, scope: session.scope,
@@ -197,8 +204,10 @@ struct PreparedMilestoneCelebration {
                 videoRequest = nil
                 videoAlert = alert
             } catch is CancellationError {
+                videoSavingToPhotos = false
                 return
             } catch {
+                videoSavingToPhotos = false
                 guard isActive(request, session: session), !Task.isCancelled else { return }
                 completedVideoRequest = nil
                 videoRequest = nil
@@ -241,31 +250,47 @@ struct PreparedMilestoneCelebration {
         ZStack {
             Color.black.opacity(0.55).ignoresSafeArea()
             VStack(spacing: 14) {
-                ProgressView(value: videoProgress)
-                    .frame(maxWidth: 260)
-                Text("Готовим видео… \(Int((videoProgress * 100).rounded()))%")
-                    .font(.headline)
-                    .monospacedDigit()
-                Button("Отмена") {
-                    videoRequest = nil
+                if videoSavingToPhotos {
+                    ProgressView()
+                        .controlSize(.large)
+                    Text("Сохраняем в Фото…")
+                        .font(.headline)
+                } else {
+                    ProgressView(value: videoProgress)
+                        .frame(maxWidth: 260)
+                    Text("Готовим видео… \(Int((videoProgress * 100).rounded()))%")
+                        .font(.headline)
+                        .monospacedDigit()
+                    Button("Отмена") {
+                        cancelVideoExport()
+                    }
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
+                    .accessibilityIdentifier("milestone.video.cancel")
                 }
-                .accessibilityIdentifier("milestone.video.cancel")
             }
             .padding(24)
             .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 22))
             .accessibilityElement(children: .contain)
+            .accessibilityAddTraits(.isModal)
             .accessibilityIdentifier("milestone.video.progress")
         }
     }
 
     private func startVideoExport() {
         guard videoRequest == nil, let session else { return }
-        session.player.pause()
         completedVideoRequest = nil
         pendingShare = nil
         videoAlert = nil
         videoProgress = 0
+        videoSavingToPhotos = false
         videoRequest = VideoExportRequest()
+    }
+
+    private func cancelVideoExport() {
+        guard !videoSavingToPhotos else { return }
+        videoRequest = nil
+        videoProgress = 0
     }
 
     private func isActive(_ request: VideoExportRequest, session: Session) -> Bool {
@@ -297,6 +322,7 @@ struct PreparedMilestoneCelebration {
 
     private func clearVideoExport() {
         videoRequest = nil
+        videoSavingToPhotos = false
         completedVideoRequest = nil
         pendingShare = nil
         videoAlert = nil

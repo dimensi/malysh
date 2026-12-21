@@ -50,7 +50,7 @@ let project = Project(name: "Malysh", packages: packages, settings: settings, ta
             infoPlist: .extendingDefault(with: [
                 "NSCameraUsageDescription": "Сфотографировать малыша и добавить снимок в семейный дневник.",
                 "NSCalendarsFullAccessUsageDescription": "Выбрать существующее событие календаря для связи с визитом в разделе «Здоровье».",
-                "NSPhotoLibraryAddUsageDescription": "Сохранить оригинал снимка в Фото на этом iPhone.",
+                "NSPhotoLibraryAddUsageDescription": "Сохранять фото и видео в «Фото» на этом iPhone.",
                 "CFBundleDisplayName": "$(INFOPLIST_KEY_CFBundleDisplayName)", "CFBundleDevelopmentRegion": "ru",
                 "CFBundleShortVersionString": "$(MARKETING_VERSION)",
                 "CFBundleVersion": "$(CURRENT_PROJECT_VERSION)",

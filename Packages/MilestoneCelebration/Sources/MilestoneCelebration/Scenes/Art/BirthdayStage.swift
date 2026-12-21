@@ -196,7 +196,7 @@ struct BirthdayStage: View {
                         Text(daysTogether).font(.system(.title, design: .serif).weight(.semibold))
                             .foregroundStyle(celebrationGold)
                     }
-                    Text("Целый год твоих улыбок, открытий и наших первых разов.")
+                    Text(verbatim: finaleMessage)
                         .font(.body)
                         .foregroundStyle(.white.opacity(0.9))
                     Text(greeting)
@@ -252,6 +252,11 @@ struct BirthdayStage: View {
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(celebrationGold)
         }
+    }
+
+    private var finaleMessage: String {
+        let custom = photos?.finale.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return custom.isEmpty ? "Целый год твоих улыбок, открытий и наших первых разов." : custom
     }
 
     private var greeting: LocalizedStringKey {

@@ -1018,7 +1018,7 @@ public struct MilestoneCelebrationView: View {
         self.payload = payload
         self.time = time
         self.assets = assets
-        self.photos = photos
+        self.photos = photos?.hasImages == true ? photos : nil
         self.seed = seed
         self.intensity = intensity
         self.reduceMotion = reduceMotion

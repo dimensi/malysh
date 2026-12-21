@@ -150,7 +150,9 @@ struct BirthdayWishArt: View {
     private var candleEffects: some View {
         if time >= CelebrationCue.birthdayCandleIgniteTime, elapsed < 0 {
             let breath = reduced ? 0 : Motion.smooth(-0.24, 0, elapsed)
-            let light = Motion.smooth(22.8, 22.98, time) * (1 - Motion.smooth(-0.13, 0, elapsed))
+            let light = Motion.smooth(
+                CelebrationCue.birthdayCandleIgniteTime, CelebrationCue.birthdayCandleIgniteTime + 0.18, time
+            ) * (1 - Motion.smooth(-0.13, 0, elapsed))
             Circle().fill(.radialGradient(colors: [.orange.opacity(0.78), .clear], center: .center,
                                           startRadius: 0, endRadius: 300))
                 .frame(width: 600, height: 600)
