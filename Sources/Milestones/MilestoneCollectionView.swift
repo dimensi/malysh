@@ -186,6 +186,7 @@ struct MilestonePosterArt: View {
     let hero: Bool
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.displayScale) private var displayScale
     @State private var layers: Layers?
 
     var body: some View {
@@ -228,10 +229,7 @@ struct MilestonePosterArt: View {
                 )
             }
             if let clouds = layers?.clouds {
-                raster(clouds)
-                    .scaledToFit()
-                    .frame(width: size.width)
-                    .frame(height: size.height, alignment: .bottom)
+                cloudStrip(clouds, in: size)
             }
             if !locked, let cloud = layers?.flankCloud {
                 flank(cloud, width: edge * (flightHero ? 0.66 : 0.52), soft: flightHero)
@@ -279,6 +277,37 @@ struct MilestonePosterArt: View {
 
     private func raster(_ image: CGImage) -> Image {
         Image(decorative: image, scale: 1).resizable()
+    }
+
+    @ViewBuilder private func cloudStrip(_ image: CGImage, in size: CGSize) -> some View {
+        let fitWidth = size.height * CGFloat(image.width) / CGFloat(image.height)
+        if hero, fitWidth > 0, fitWidth < size.width {
+            let tileWidth = max(1, (fitWidth * displayScale).rounded()) / displayScale
+            let centerStart = ((size.width - tileWidth) * displayScale / 2).rounded() / displayScale
+            let sideCount = Int(ceil(max(centerStart, size.width - centerStart - tileWidth) / tileWidth))
+            Canvas { context, _ in
+                let tile = context.resolve(raster(image))
+                let bounds = CGRect(x: 0, y: 0, width: tileWidth, height: size.height)
+                // Share pixel-aligned edges and alternate direction so adjacent tiles meet on matching image edges.
+                for index in -sideCount ... sideCount {
+                    let start = centerStart + CGFloat(index) * tileWidth
+                    var copy = context
+                    if index.isMultiple(of: 2) {
+                        copy.translateBy(x: start, y: 0)
+                    } else {
+                        copy.translateBy(x: start + tileWidth, y: 0)
+                        copy.scaleBy(x: -1, y: 1)
+                    }
+                    copy.draw(tile, in: bounds)
+                }
+            }
+            .frame(width: size.width, height: size.height)
+        } else {
+            raster(image)
+                .scaledToFit()
+                .frame(width: size.width)
+                .frame(height: size.height, alignment: .bottom)
+        }
     }
 
     private func flank(_ image: CGImage, width: CGFloat, soft: Bool) -> some View {
