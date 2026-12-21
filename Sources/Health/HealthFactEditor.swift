@@ -497,14 +497,14 @@ struct HealthFactEditor: View {
     }
 
     private var draftSummary: String? {
-        if let vaccine = fact.vaccine?.healthFieldValue, !fact.items.isEmpty {
-            return "\(HealthLocalization.localizedDrugName(vaccine)) · \(HealthPlanCount.label(fact.items.count))"
+        if let vaccine = fact.displayVaccine?.healthFieldValue, !fact.items.isEmpty {
+            return "\(vaccine) · \(HealthPlanCount.label(fact.items.count))"
         }
         if fact.title.healthFieldValue != nil {
             return fact.displayTitle
         }
-        if let vaccine = fact.vaccine?.healthFieldValue {
-            return HealthLocalization.localizedDrugName(vaccine)
+        if let vaccine = fact.displayVaccine?.healthFieldValue {
+            return vaccine
         }
         if fact.infections.joined(separator: ", ").healthFieldValue != nil {
             return HealthLocalization.joinedInfections(fact.displayInfections)
@@ -753,7 +753,7 @@ struct HealthFactEditor: View {
                 "Инфекции",
                 value: HealthLocalization.joinedInfections(fact.displayInfections)
             )
-            LabeledContent("Препарат", value: fact.vaccine.map { HealthLocalization.localizedDrugName($0) } ?? "")
+            LabeledContent("Препарат", value: fact.displayVaccine ?? "")
             LabeledContent("Доза", value: displayedStructuredDose ?? "")
             Button("Отвязать дозу от курса") {
                 detachStructuredDose()
@@ -770,7 +770,7 @@ struct HealthFactEditor: View {
             }
             HealthSelectionRow(
                 label: "Препарат",
-                value: fact.vaccine.map { HealthLocalization.localizedDrugName($0) } ?? "",
+                value: fact.displayVaccine ?? "",
                 placeholder: "Выбрать"
             ) {
                 vaccinePicker
@@ -798,14 +798,14 @@ struct HealthFactEditor: View {
         }
 
         if record != nil, structuredDose == nil, let legacy = fact.dose?.healthFieldValue {
-            Text("Сохранённое значение из старой записи: \(HealthLocalization.localizedStage(legacy))")
+            Text("Сохранённое значение из старой записи: \(fact.displayDose ?? legacy)")
                 .font(AppDesign.Typography.detail)
                 .foregroundStyle(.secondary)
         }
         if fact.items.isEmpty, structuredDose == nil {
             HealthSelectionRow(
                 label: "Этап вакцинации",
-                value: fact.vaccinationStage.map { HealthLocalization.localizedStage($0) } ?? "",
+                value: fact.displayVaccinationStage ?? "",
                 placeholder: "Выбрать"
             ) {
                 stagePicker

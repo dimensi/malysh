@@ -363,10 +363,14 @@ struct ExperienceStage<Backdrop: View>: View {
 
 private enum ExperienceMetricText {
     static func styled(_ phrase: AttributedString, numberFont: Font, unitFont: Font) -> AttributedString {
-        var result = phrase
-        let runs = result.runs.map { ($0.range, $0.replacementIndex) }
-        for (range, index) in runs {
-            result[range].font = index == 1 ? numberFont : unitFont
+        let runs = phrase.runs.map { run in
+            (AttributedString(phrase[run.range]), run.replacementIndex)
+        }
+        var result = AttributedString()
+        for (slice, index) in runs {
+            var styled = slice
+            styled.font = index == 1 ? numberFont : unitFont
+            result.append(styled)
         }
         return result
     }

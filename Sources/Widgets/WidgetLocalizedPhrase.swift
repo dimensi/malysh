@@ -12,16 +12,20 @@ enum WidgetLocalizedPhrase {
         numberColor: Color? = nil,
         unitColor: Color? = nil
     ) -> AttributedString {
-        var result = phrase
-        let runs = result.runs.map { ($0.range, $0.replacementIndex != nil) }
-        for (range, isNumber) in runs {
-            result[range].font = isNumber ? numberFont : unitFont
+        let runs = phrase.runs.map { run in
+            (AttributedString(phrase[run.range]), run.replacementIndex != nil)
+        }
+        var result = AttributedString()
+        for (slice, isNumber) in runs {
+            var styled = slice
+            styled.font = isNumber ? numberFont : unitFont
             if isNumber, let numberColor {
-                result[range].foregroundColor = numberColor
+                styled.foregroundColor = numberColor
             }
             if !isNumber, let unitColor {
-                result[range].foregroundColor = unitColor
+                styled.foregroundColor = unitColor
             }
+            result.append(styled)
         }
         return result
     }

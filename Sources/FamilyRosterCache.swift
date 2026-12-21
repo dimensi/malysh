@@ -21,7 +21,7 @@ struct FamilyRosterCache {
 
         init(_ member: FamilyMember) {
             name = member.name
-            parentRole = ParentRole(displayLabel: member.role)
+            parentRole = member.parentRole
             legacyRole = member.role
             acceptance = member.acceptance ?? .unknown
             isCurrentUser = member.isCurrentUser
@@ -31,23 +31,29 @@ struct FamilyRosterCache {
         init(from decoder: any Decoder) throws {
             let values = try decoder.container(keyedBy: FamilyRosterRowCodingKeys.self)
             name = try values.decode(String.self, forKey: .name)
-            if let typed = try values.decodeIfPresent(ParentRole.self, forKey: .parentRole) {
+            let legacyLabel = (try? values.decodeIfPresent(String.self, forKey: .role)) ?? nil
+            let typedRoleValue = (try? values.decodeIfPresent(String.self, forKey: .parentRole)) ?? nil
+            if let typed = typedRoleValue.flatMap(ParentRole.init(rawValue:)) {
                 parentRole = typed
-                legacyRole = try values.decodeIfPresent(String.self, forKey: .role) ?? typed.label
+                legacyRole = legacyLabel ?? typed.label
             } else {
                 // Older caches stored a visible role label; parse it only for legacy decoding.
-                let label = try values.decode(String.self, forKey: .role)
-                parentRole = ParentRole(displayLabel: label)
-                legacyRole = label
+                // Unrecognized additive values fall back to the legacy field per row.
+                parentRole = legacyLabel.flatMap(ParentRole.init(displayLabel:))
+                legacyRole = legacyLabel ?? ""
             }
             isCurrentUser = try values.decode(Bool.self, forKey: .isCurrentUser)
-            hasCustomName = try values.decodeIfPresent(Bool.self, forKey: .hasCustomName)
-                ?? FamilyMember.inferredHasCustomName(name)
-            if let typed = try values.decodeIfPresent(FamilyMemberAcceptance.self, forKey: .acceptance) {
+            let storedCustomName = (try? values.decodeIfPresent(Bool.self, forKey: .hasCustomName)) ?? nil
+            hasCustomName = storedCustomName ?? FamilyMember.inferredHasCustomName(name)
+            let typedAcceptance = ((try? values.decodeIfPresent(String.self, forKey: .acceptance)) ?? nil)
+                .flatMap(FamilyMemberAcceptance.init(rawValue:))
+            if let typed = typedAcceptance {
                 acceptance = typed
-            } else if let legacy = try values.decodeIfPresent(String.self, forKey: .status) {
+            } else if let legacy = (try? values.decodeIfPresent(String.self, forKey: .status)) ?? nil,
+                      let mapped = FamilyMemberAcceptance(legacyStatus: legacy)
+            {
                 // Older caches stored the visible status text; map known labels and keep unknowns.
-                acceptance = FamilyMemberAcceptance(legacyStatus: legacy) ?? .unknown
+                acceptance = mapped
             } else {
                 acceptance = .unknown
             }
@@ -75,7 +81,8 @@ struct FamilyRosterCache {
         var members: [FamilyMember] {
             rows.enumerated().map { index, row in
                 FamilyMember(id: "cached-\(index)", name: row.name, role: row.roleLabel,
-                             acceptance: row.acceptance, isCurrentUser: row.isCurrentUser, canEdit: false,
+                             parentRole: row.parentRole, acceptance: row.acceptance,
+                             isCurrentUser: row.isCurrentUser, canEdit: false,
                              hasCustomName: row.hasCustomName)
             }
         }

@@ -1049,8 +1049,10 @@ final class MalyshUITests: XCTestCase {
         ]
         for item in cases {
             let app = testApplication(language: item.language, region: item.region)
+            let localizationFixture = item.region == "DE" ? ["--localization-fixture"] : []
             app.launchArguments = testLaunchArguments(
-                ["--ui-testing", "--reset-data", "--light-mode"] + (item.largeText ? ["--large-text"] : []),
+                ["--ui-testing", "--reset-data", "--light-mode"] + localizationFixture
+                    + (item.largeText ? ["--large-text"] : []),
                 language: item.language, region: item.region
             )
             app.launch()
@@ -1074,18 +1076,51 @@ final class MalyshUITests: XCTestCase {
                 let done = app.buttons["settings.done"].firstMatch
                 XCTAssertTrue(done.waitUntilHittable(timeout: 5))
                 done.tap()
-                tap(app, id: "action.diaper")
-                tap(app, id: "diaper.wet", label: "Wet")
-                let event = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "event.")).firstMatch
+                openTab(app, "History")
+                XCTAssertTrue(app.navigationBars["History"].waitUntilExists(timeout: 5))
+                let event = app.buttons.matching(
+                    NSPredicate(format: "identifier BEGINSWITH %@", "event.")
+                ).firstMatch
                 XCTAssertTrue(event.waitUntilExists(timeout: 5))
                 reveal(event, in: app)
                 event.tap()
                 let timeValue = app.staticTexts.matching(
-                    NSPredicate(format: "label MATCHES %@", ".*\\d{1,2}:\\d{2}.*")
+                    NSPredicate(format: "label CONTAINS %@", "14:05")
                 ).firstMatch
                 XCTAssertTrue(timeValue.waitUntilExists(timeout: 5), app.debugDescription)
                 XCTAssertFalse(timeValue.label.contains("AM") || timeValue.label.contains("PM"),
                                "English/DE must keep 24-hour regional time: \(timeValue.label)")
+                goBack(in: app)
+
+                openTab(app, "Baby")
+                let addMeasurement = app.buttons["child.measurement.add"]
+                reveal(addMeasurement, in: app)
+                XCTAssertTrue(addMeasurement.waitUntilHittable(timeout: 5))
+                addMeasurement.tap()
+                let weight = app.buttons["Weight"].firstMatch
+                XCTAssertTrue(weight.waitUntilExists(timeout: 5))
+                weight.tap()
+                let value = app.textFields["measurement.editor.value"]
+                XCTAssertTrue(value.waitUntilExists(timeout: 5))
+                value.tap()
+                value.typeText("4250,5")
+                let save = app.buttons["measurement.editor.save"]
+                XCTAssertTrue(save.waitUntilEnabled(timeout: 5))
+                save.tap()
+                let weightHistory = app.buttons["measurement.history.weight"]
+                app.swipeDown()
+                XCTAssertTrue(weightHistory.waitUntilHittable(timeout: 5))
+                XCTAssertTrue(weightHistory.label.contains("4.250,5"), weightHistory.label)
+                weightHistory.tap()
+                let row = app.buttons.matching(
+                    NSPredicate(format: "identifier BEGINSWITH %@", "measurement.row.")
+                ).firstMatch
+                reveal(row, in: app)
+                XCTAssertTrue(row.waitUntilExists(timeout: 5))
+                XCTAssertTrue(row.label.contains("4.250,5"), row.label)
+                row.tap()
+                XCTAssertTrue(value.waitUntilExists(timeout: 5))
+                XCTAssertEqual(value.value as? String, "4250.5")
             }
             app.terminate()
         }

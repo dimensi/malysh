@@ -358,6 +358,34 @@ final class LocalizationTests: XCTestCase {
         XCTAssertEqual(roleCache.entry?.members.first?.name, "Mom")
         XCTAssertEqual(roleCache.entry?.members.first?.role, "Мама")
         XCTAssertEqual(roleCache.entry?.members.first?.hasCustomName, true)
+
+        // Unknown additive enum values fall back per row instead of invalidating the roster.
+        let futureTyped = """
+        {
+          "account": "dad",
+          "diaryID": "\(diaryID.uuidString)",
+          "sharedStore": false,
+          "rows": [
+            {"name": "Анна", "role": "Мама", "parentRole": "grandparent",
+             "acceptance": "futureStatus", "status": "В семье", "isCurrentUser": true}
+          ]
+        }
+        """
+        try Data(futureTyped.utf8).write(to: directory.appendingPathComponent("roster.json"))
+        let tolerantCache = FamilyRosterCache(directory: directory)
+        XCTAssertEqual(tolerantCache.entry?.members.first?.role, "Мама")
+        XCTAssertEqual(tolerantCache.entry?.rows.first?.acceptance, .accepted)
+
+        // New cache writes retain the typed role rather than re-parsing translated text.
+        let typedMember = FamilyMember(id: "owner", name: "Анна", role: "Mom",
+                                       parentRole: .mother, acceptance: .accepted, isCurrentUser: true)
+        let typedSnapshot = FamilySnapshot(isOwner: true, members: [typedMember])
+        var typedCache = FamilyRosterCache(directory: directory)
+        typedCache.reconcile(account: "dad", diaryID: diaryID, sharedStore: false,
+                             read: .success(typedSnapshot), imported: true)
+        let reopenedTyped = FamilyRosterCache(directory: directory)
+        XCTAssertEqual(reopenedTyped.entry?.rows.first?.parentRole, .mother)
+        XCTAssertEqual(reopenedTyped.entry?.rows.first?.roleLabel, "Мама")
     }
 
     func testHoldingGuideResourcesAreLocalized() throws {
@@ -420,6 +448,31 @@ final class LocalizationTests: XCTestCase {
         XCTAssertEqual(FeedingReminderService.intervalLabel(180), "3 часа")
         XCTAssertEqual(FeedingReminderService.intervalLabel(300), "5 часов")
         XCTAssertEqual(FeedingReminderService.intervalLabel(125), "2 часа 5 минут")
+        let feedingBody = FeedingReminderNotification.bodyText(minutes: 125)
+        XCTAssertEqual(feedingBody.key, "notification.feeding.elapsed.hoursMinutes")
+        XCTAssertEqual(feedingBody.arguments as? [String], ["2", "5"])
+        XCTAssertEqual(localized(feedingBody.key, in: en), "It has been %@ hr %@ min since the last feeding.")
+        XCTAssertEqual(
+            String(localized: FeedingReminderNotification.alertBody(minutes: 125)),
+            "После последнего кормления прошло 2 ч 5 мин."
+        )
+        let deLocale = Locale(identifier: "en_DE")
+        var fixedCalendar = Calendar(identifier: .gregorian)
+        fixedCalendar.timeZone = try XCTUnwrap(TimeZone(identifier: "Europe/Berlin"))
+        let afternoon = try XCTUnwrap(fixedCalendar.date(
+            from: DateComponents(year: 2026, month: 12, day: 21, hour: 14, minute: 5)
+        ))
+        let time = afternoon.formatted(Date.FormatStyle(
+            date: .omitted, time: .shortened, locale: deLocale,
+            calendar: fixedCalendar, timeZone: fixedCalendar.timeZone
+        ))
+        XCTAssertTrue(time.contains("14:05"), time)
+        XCTAssertFalse(time.contains("AM") || time.contains("PM"), time)
+        let number = FloatingPointFormatStyle<Double>.number.precision(.fractionLength(0 ... 2))
+        let weight = Measurement(value: 4250.5, unit: UnitMass.grams)
+            .formatted(.measurement(width: .abbreviated, usage: .asProvided, numberFormatStyle: number)
+                .locale(deLocale))
+        XCTAssertTrue(weight.contains("4.250,5"), weight)
         XCTAssertEqual(ChildMeasurement.convertedWeightText("4,25", toKilograms: true), "0.00425")
         XCTAssertEqual(ChildMeasurement.convertedWeightText("4.25", toKilograms: false), "4250.0")
         XCTAssertEqual(HealthPlanCount.label(1), "1 пункт")

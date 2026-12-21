@@ -86,6 +86,8 @@ struct FamilyMember: Identifiable, Equatable {
     let id: String
     let name: String
     let role: String
+    /// Typed role for live presentation members so caches never infer it from translated text.
+    let parentRole: ParentRole?
     let acceptance: FamilyMemberAcceptance?
     let isCurrentUser: Bool
     let isOwner: Bool
@@ -109,13 +111,14 @@ struct FamilyMember: Identifiable, Equatable {
         return !trimmed.isEmpty && !legacyPlaceholderNames.contains(trimmed)
     }
 
-    init(id: String, name: String, role: String, acceptance: FamilyMemberAcceptance? = .accepted,
-         isCurrentUser: Bool, isOwner: Bool = false, canEdit: Bool = true,
-         hasCustomName: Bool? = nil)
+    init(id: String, name: String, role: String, parentRole: ParentRole? = nil,
+         acceptance: FamilyMemberAcceptance? = .accepted, isCurrentUser: Bool, isOwner: Bool = false,
+         canEdit: Bool = true, hasCustomName: Bool? = nil)
     {
         self.id = id
         self.name = name
         self.role = role
+        self.parentRole = parentRole
         self.acceptance = acceptance
         self.isCurrentUser = isCurrentUser
         self.isOwner = isOwner
@@ -134,10 +137,12 @@ struct FamilyMember: Identifiable, Equatable {
     ) -> FamilyMember {
         let formattedName = displayName(nameComponents) ?? ""
         let profileName = profile.flatMap { $0.name.isEmpty ? nil : $0.name }
+        let parentRole = profile?.role ?? .parent
         return FamilyMember(
             id: id,
             name: profileName ?? formattedName,
-            role: profile?.role.label ?? ParentRole.parent.label,
+            role: parentRole.label,
+            parentRole: parentRole,
             acceptance: FamilyMemberAcceptance(acceptanceStatus: acceptanceStatus),
             isCurrentUser: isCurrentUser,
             isOwner: isOwner,

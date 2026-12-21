@@ -14,6 +14,8 @@ struct HealthReminderInput: Equatable, Sendable {
 enum HealthReminderNotification {
     static let prefix = "health.reminder."
     static let authorizationChanged = Notification.Name("health.reminders.authorizationChanged")
+    static let localizationVersionKey = "localizationVersion"
+    static let currentLocalizationVersion = 1
     private static let routeKey = "healthRoute"
 
     static func route(from request: UNNotificationRequest) -> URL? {
@@ -34,11 +36,30 @@ enum HealthReminderNotification {
             forKey: "Откройте приложение, чтобы посмотреть подробности.", arguments: nil
         )
         content.sound = .default
-        content.userInfo = [routeKey: route]
+        content.userInfo = [
+            routeKey: route,
+            localizationVersionKey: currentLocalizationVersion,
+        ]
 
         let trigger = UNCalendarNotificationTrigger(dateMatching: components, repeats: false)
 
         return UNNotificationRequest(identifier: id, content: content, trigger: trigger)
+    }
+
+    static func staleLocalization(in pending: [UNNotificationRequest]) -> Set<String> {
+        let expectedTitle = NSString.localizedUserNotificationString(
+            forKey: "Напоминание", arguments: nil
+        )
+        let expectedBody = NSString.localizedUserNotificationString(
+            forKey: "Откройте приложение, чтобы посмотреть подробности.", arguments: nil
+        )
+        return Set(pending.filter { request in
+            guard request.identifier.hasPrefix(prefix) else { return false }
+            let version = request.content.userInfo[localizationVersionKey] as? Int
+            return version != currentLocalizationVersion
+                || request.content.title != expectedTitle
+                || request.content.body != expectedBody
+        }.map(\.identifier))
     }
 }
 
@@ -98,16 +119,7 @@ actor HealthReminderService {
         let delivered = await center.deliveredNotifications()
         guard !Task.isCancelled else { return }
 
-        let expectedTitle = NSString.localizedUserNotificationString(
-            forKey: "Напоминание", arguments: nil
-        )
-        let expectedBody = NSString.localizedUserNotificationString(
-            forKey: "Откройте приложение, чтобы посмотреть подробности.", arguments: nil
-        )
-        let stale = Set(pending.filter {
-            $0.identifier.hasPrefix(HealthReminderNotification.prefix)
-                && ($0.content.title != expectedTitle || $0.content.body != expectedBody)
-        }.map(\.identifier))
+        let stale = HealthReminderNotification.staleLocalization(in: pending)
         let changes = Self.changes(
             for: input, authorized: authorized, pending: pending.map(\.identifier),
             delivered: delivered.map(\.request.identifier), now: Date(), staleLocalization: stale

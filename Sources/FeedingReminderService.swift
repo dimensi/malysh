@@ -25,6 +25,44 @@ enum FeedingReminderNotification {
     static var currentLocalizationIdentifier: String {
         AppLocalizationIdentity.current
     }
+
+    static func bodyText(minutes: Int) -> (key: String, arguments: [Any]) {
+        let minutes = max(0, minutes)
+        let hours = minutes / 60
+        let remainder = minutes % 60
+        if hours > 0, remainder > 0 {
+            return (
+                "notification.feeding.elapsed.hoursMinutes",
+                [String(hours), String(remainder)]
+            )
+        }
+        if hours > 0 {
+            return ("notification.feeding.elapsed.hours", [String(hours)])
+        }
+        return ("notification.feeding.elapsed.minutes", [String(minutes)])
+    }
+
+    static func alertBody(minutes: Int) -> LocalizedStringResource {
+        let minutes = max(0, minutes)
+        let hours = minutes / 60
+        let remainder = minutes % 60
+        if hours > 0, remainder > 0 {
+            return LocalizedStringResource(
+                "notification.feeding.elapsed.hoursMinutes",
+                defaultValue: "\(String(hours)) ч \(String(remainder)) мин"
+            )
+        }
+        if hours > 0 {
+            return LocalizedStringResource(
+                "notification.feeding.elapsed.hours",
+                defaultValue: "\(String(hours)) ч"
+            )
+        }
+        return LocalizedStringResource(
+            "notification.feeding.elapsed.minutes",
+            defaultValue: "\(String(minutes)) мин"
+        )
+    }
 }
 
 enum FeedingReminderDeliveryChannel: String, Codable {
@@ -45,10 +83,6 @@ struct FeedingReminderRequest: Equatable {
     let babyName: String
     let elapsedLabel: String
     let elapsedMinutes: Int
-
-    var body: String {
-        String(localized: "После последнего кормления прошло \(elapsedLabel).")
-    }
 }
 
 struct FeedingReminderNotificationState {
@@ -123,7 +157,7 @@ struct SystemFeedingReminderScheduler: FeedingReminderScheduling {
             style: .standard,
             alertConfiguration: AlertConfiguration(
                 title: "Кормление",
-                body: LocalizedStringResource("После последнего кормления прошло \(request.elapsedLabel)."),
+                body: FeedingReminderNotification.alertBody(minutes: request.elapsedMinutes),
                 sound: .default
             ),
             start: request.due
@@ -192,10 +226,8 @@ struct SystemFeedingReminderScheduler: FeedingReminderScheduling {
     func schedule(_ request: FeedingReminderRequest) async throws {
         let content = UNMutableNotificationContent()
         content.title = NSString.localizedUserNotificationString(forKey: "Кормление", arguments: nil)
-        content.body = NSString.localizedUserNotificationString(
-            forKey: "После последнего кормления прошло %@.",
-            arguments: [request.elapsedLabel]
-        )
+        let body = FeedingReminderNotification.bodyText(minutes: request.elapsedMinutes)
+        content.body = NSString.localizedUserNotificationString(forKey: body.key, arguments: body.arguments)
         content.sound = .default
         content.categoryIdentifier = FeedingReminderNotification.categoryID
         content.userInfo = [

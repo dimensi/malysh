@@ -5379,6 +5379,72 @@
         }
       }
     },
+    "notification.feeding.elapsed.hours": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "It has been %@ hr since the last feeding."
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Соңғы тамақтандырудан бері %@ сағ өтті."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "После последнего кормления прошло %@ ч."
+          }
+        }
+      }
+    },
+    "notification.feeding.elapsed.hoursMinutes": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "It has been %@ hr %@ min since the last feeding."
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Соңғы тамақтандырудан бері %@ сағ %@ мин өтті."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "После последнего кормления прошло %@ ч %@ мин."
+          }
+        }
+      }
+    },
+    "notification.feeding.elapsed.minutes": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "It has been %@ min since the last feeding."
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Соңғы тамақтандырудан бері %@ мин өтті."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "После последнего кормления прошло %@ мин."
+          }
+        }
+      }
+    },
     "notification.partner.event.title": {
       "localizations": {
         "en-US": {
@@ -5731,46 +5797,134 @@
         }
       }
     },
-    "notification.partner.local.father.breast.endedWithDuration": {
+    "notification.partner.local.father.breast.endedWithHours": {
       "localizations": {
         "en-US": {
           "stringUnit": {
             "state": "needs_review",
-            "value": "Dad ended breastfeeding · %@"
+            "value": "Dad ended breastfeeding · %@ hr"
           }
         },
         "kk-Cyrl": {
           "stringUnit": {
             "state": "needs_review",
-            "value": "Әке емшекпен тамақтандыруды аяқтады · %@"
+            "value": "Әке емшекпен тамақтандыруды аяқтады · %@ сағ"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Папа завершил кормление грудью · %@"
+            "value": "Папа завершил кормление грудью · %@ ч"
           }
         }
       }
     },
-    "notification.partner.local.father.sleep.endedWithDuration": {
+    "notification.partner.local.father.breast.endedWithHoursMinutes": {
       "localizations": {
         "en-US": {
           "stringUnit": {
             "state": "needs_review",
-            "value": "Dad ended sleep · %@"
+            "value": "Dad ended breastfeeding · %@ hr %@ min"
           }
         },
         "kk-Cyrl": {
           "stringUnit": {
             "state": "needs_review",
-            "value": "Әке ұйқыны аяқтады · %@"
+            "value": "Әке емшекпен тамақтандыруды аяқтады · %@ сағ %@ мин"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Папа завершил сон · %@"
+            "value": "Папа завершил кормление грудью · %@ ч %@ мин"
+          }
+        }
+      }
+    },
+    "notification.partner.local.father.breast.endedWithMinutes": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Dad ended breastfeeding · %@ min"
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Әке емшекпен тамақтандыруды аяқтады · %@ мин"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Папа завершил кормление грудью · %@ мин"
+          }
+        }
+      }
+    },
+    "notification.partner.local.father.sleep.endedWithHours": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Dad ended sleep · %@ hr"
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Әке ұйқыны аяқтады · %@ сағ"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Папа завершил сон · %@ ч"
+          }
+        }
+      }
+    },
+    "notification.partner.local.father.sleep.endedWithHoursMinutes": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Dad ended sleep · %@ hr %@ min"
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Әке ұйқыны аяқтады · %@ сағ %@ мин"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Папа завершил сон · %@ ч %@ мин"
+          }
+        }
+      }
+    },
+    "notification.partner.local.father.sleep.endedWithMinutes": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Dad ended sleep · %@ min"
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Әке ұйқыны аяқтады · %@ мин"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Папа завершил сон · %@ мин"
           }
         }
       }
@@ -5797,46 +5951,134 @@
         }
       }
     },
-    "notification.partner.local.mother.breast.endedWithDuration": {
+    "notification.partner.local.mother.breast.endedWithHours": {
       "localizations": {
         "en-US": {
           "stringUnit": {
             "state": "needs_review",
-            "value": "Mom ended breastfeeding · %@"
+            "value": "Mom ended breastfeeding · %@ hr"
           }
         },
         "kk-Cyrl": {
           "stringUnit": {
             "state": "needs_review",
-            "value": "Ана емшекпен тамақтандыруды аяқтады · %@"
+            "value": "Ана емшекпен тамақтандыруды аяқтады · %@ сағ"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Мама завершила кормление грудью · %@"
+            "value": "Мама завершила кормление грудью · %@ ч"
           }
         }
       }
     },
-    "notification.partner.local.mother.sleep.endedWithDuration": {
+    "notification.partner.local.mother.breast.endedWithHoursMinutes": {
       "localizations": {
         "en-US": {
           "stringUnit": {
             "state": "needs_review",
-            "value": "Mom ended sleep · %@"
+            "value": "Mom ended breastfeeding · %@ hr %@ min"
           }
         },
         "kk-Cyrl": {
           "stringUnit": {
             "state": "needs_review",
-            "value": "Ана ұйқыны аяқтады · %@"
+            "value": "Ана емшекпен тамақтандыруды аяқтады · %@ сағ %@ мин"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Мама завершила сон · %@"
+            "value": "Мама завершила кормление грудью · %@ ч %@ мин"
+          }
+        }
+      }
+    },
+    "notification.partner.local.mother.breast.endedWithMinutes": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Mom ended breastfeeding · %@ min"
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Ана емшекпен тамақтандыруды аяқтады · %@ мин"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Мама завершила кормление грудью · %@ мин"
+          }
+        }
+      }
+    },
+    "notification.partner.local.mother.sleep.endedWithHours": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Mom ended sleep · %@ hr"
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Ана ұйқыны аяқтады · %@ сағ"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Мама завершила сон · %@ ч"
+          }
+        }
+      }
+    },
+    "notification.partner.local.mother.sleep.endedWithHoursMinutes": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Mom ended sleep · %@ hr %@ min"
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Ана ұйқыны аяқтады · %@ сағ %@ мин"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Мама завершила сон · %@ ч %@ мин"
+          }
+        }
+      }
+    },
+    "notification.partner.local.mother.sleep.endedWithMinutes": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Mom ended sleep · %@ min"
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Ана ұйқыны аяқтады · %@ мин"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Мама завершила сон · %@ мин"
           }
         }
       }
@@ -5863,46 +6105,134 @@
         }
       }
     },
-    "notification.partner.local.parent.breast.endedWithDuration": {
+    "notification.partner.local.parent.breast.endedWithHours": {
       "localizations": {
         "en-US": {
           "stringUnit": {
             "state": "needs_review",
-            "value": "Partner ended breastfeeding · %@"
+            "value": "Partner ended breastfeeding · %@ hr"
           }
         },
         "kk-Cyrl": {
           "stringUnit": {
             "state": "needs_review",
-            "value": "Серіктес емшекпен тамақтандыруды аяқтады · %@"
+            "value": "Серіктес емшекпен тамақтандыруды аяқтады · %@ сағ"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Партнёр завершил кормление грудью · %@"
+            "value": "Партнёр завершил кормление грудью · %@ ч"
           }
         }
       }
     },
-    "notification.partner.local.parent.sleep.endedWithDuration": {
+    "notification.partner.local.parent.breast.endedWithHoursMinutes": {
       "localizations": {
         "en-US": {
           "stringUnit": {
             "state": "needs_review",
-            "value": "Partner ended sleep · %@"
+            "value": "Partner ended breastfeeding · %@ hr %@ min"
           }
         },
         "kk-Cyrl": {
           "stringUnit": {
             "state": "needs_review",
-            "value": "Серіктес ұйқыны аяқтады · %@"
+            "value": "Серіктес емшекпен тамақтандыруды аяқтады · %@ сағ %@ мин"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Партнёр завершил сон · %@"
+            "value": "Партнёр завершил кормление грудью · %@ ч %@ мин"
+          }
+        }
+      }
+    },
+    "notification.partner.local.parent.breast.endedWithMinutes": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Partner ended breastfeeding · %@ min"
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Серіктес емшекпен тамақтандыруды аяқтады · %@ мин"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Партнёр завершил кормление грудью · %@ мин"
+          }
+        }
+      }
+    },
+    "notification.partner.local.parent.sleep.endedWithHours": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Partner ended sleep · %@ hr"
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Серіктес ұйқыны аяқтады · %@ сағ"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Партнёр завершил сон · %@ ч"
+          }
+        }
+      }
+    },
+    "notification.partner.local.parent.sleep.endedWithHoursMinutes": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Partner ended sleep · %@ hr %@ min"
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Серіктес ұйқыны аяқтады · %@ сағ %@ мин"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Партнёр завершил сон · %@ ч %@ мин"
+          }
+        }
+      }
+    },
+    "notification.partner.local.parent.sleep.endedWithMinutes": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Partner ended sleep · %@ min"
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Серіктес ұйқыны аяқтады · %@ мин"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Партнёр завершил сон · %@ мин"
           }
         }
       }
@@ -31005,22 +31335,6 @@
           "stringUnit": {
             "state": "needs_review",
             "value": "Мерзім аяқталғаннан кейін тармақ автоматты түрде жабылмайды; қолданба дәрігермен келесі қадамдарды талқылауды ұсынады."
-          }
-        }
-      }
-    },
-    "После последнего кормления прошло %@.": {
-      "localizations": {
-        "en-US": {
-          "stringUnit": {
-            "state": "needs_review",
-            "value": "%@ has passed since the last feeding."
-          }
-        },
-        "kk-Cyrl": {
-          "stringUnit": {
-            "state": "needs_review",
-            "value": "Соңғы тамақтандырудан бері %@ өтті."
           }
         }
       }

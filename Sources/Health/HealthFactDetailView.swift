@@ -133,7 +133,7 @@ struct HealthFactDetailView: View {
                 let displayedLegacy = fact.items.first { $0.dose?.healthFieldValue == legacy }?
                     .displayDose?.healthFieldValue
                     ?? fact.displayDose?.healthFieldValue
-                    ?? HealthLocalization.localizedStage(legacy)
+                    ?? legacy
                 LabeledContent("Доза (старая запись)", value: displayedLegacy)
             }
             if let administered = administeredDoseLabel(fact) {
@@ -173,7 +173,7 @@ struct HealthFactDetailView: View {
             }
         }
 
-        return fact.vaccinationStage?.healthFieldValue.map { HealthLocalization.localizedStage($0) }
+        return fact.displayVaccinationStage
     }
 
     private func administeredDoseLabel(_ fact: HealthFact) -> String? {

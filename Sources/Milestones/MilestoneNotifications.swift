@@ -9,6 +9,8 @@ enum MilestoneNotification {
     static let prefix = "milestone."
     static let preferenceKey = "milestones.notificationsEnabled"
     static let ownerKey = "milestones.notificationOwner"
+    static let localizationVersionKey = "localizationVersion"
+    static let currentLocalizationVersion = 1
 
     static func identifier(for id: MilestoneID) -> String {
         "\(prefix)\(id.babyID.uuidString).\(id.kind.rawValue)"
@@ -24,10 +26,18 @@ enum MilestoneNotification {
             forKey: "Откройте «Малыш», чтобы отметить ещё один важный день.", arguments: nil
         )
         content.sound = .default
-        content.userInfo = ["milestoneBabyID": window.id.babyID.uuidString, "milestoneKind": window.id.kind.rawValue]
+        content.userInfo = [
+            "milestoneBabyID": window.id.babyID.uuidString,
+            "milestoneKind": window.id.kind.rawValue,
+            localizationVersionKey: currentLocalizationVersion,
+        ]
 
         return UNNotificationRequest(identifier: identifier(for: window.id), content: content,
                                      trigger: UNCalendarNotificationTrigger(dateMatching: components, repeats: false))
+    }
+
+    static func hasCurrentLocalizationFormat(_ request: UNNotificationRequest) -> Bool {
+        request.content.userInfo[localizationVersionKey] as? Int == currentLocalizationVersion
     }
 
     private static func title(for kind: MilestoneKind) -> String {
@@ -158,6 +168,7 @@ enum MilestoneNotificationScheduler {
 
     private static func matches(_ request: UNNotificationRequest, _ expected: UNNotificationRequest?) -> Bool {
         scheduleMatches(request, expected)
+            && MilestoneNotification.hasCurrentLocalizationFormat(request)
             && request.content.title == expected?.content.title
             && request.content.body == expected?.content.body
     }

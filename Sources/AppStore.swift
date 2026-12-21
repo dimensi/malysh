@@ -271,8 +271,9 @@ final class AppStore {
     var localParent: FamilyMember? {
         guard family == nil, let baby, !sharedDiaryIDs.contains(baby.id) else { return nil }
         let profile = baby.parentProfiles["owner"]
+        let role = profile?.role ?? .parent
         return FamilyMember(id: "owner", name: profile?.name ?? "",
-                            role: (profile?.role ?? .parent).label, acceptance: nil,
+                            role: role.label, parentRole: role, acceptance: nil,
                             isCurrentUser: true, isOwner: true,
                             hasCustomName: !(profile?.name.isEmpty ?? true))
     }
@@ -997,12 +998,31 @@ final class AppStore {
             if arguments.contains("--reset-data"), try persistence.babies().isEmpty {
                 try persistence.saveBaby(Baby(name: "Малыш"))
             }
+            try prepareOptionalLaunchFixtures(arguments: arguments)
+        }
+
+        private func prepareOptionalLaunchFixtures(arguments: [String]) throws {
             if arguments.contains("--family-fixture") {
                 try prepareFamilyFixture()
             }
             if arguments.contains("--observations-fixture") {
                 try prepareCareObservationFixture(arguments: arguments)
             }
+            if arguments.contains("--localization-fixture") {
+                try prepareLocalizationFixture()
+            }
+        }
+
+        private func prepareLocalizationFixture() throws {
+            guard let baby = try persistence.babies().first else { return }
+            var calendar = Calendar(identifier: .gregorian)
+            calendar.timeZone = .current
+            guard let yesterday = calendar.date(byAdding: .day, value: -1, to: calendar.startOfDay(for: Date())),
+                  let afternoon = calendar.date(bySettingHour: 14, minute: 5, second: 0, of: yesterday)
+            else { return }
+            try persistence.saveEvent(CareEvent(
+                babyID: baby.id, kind: .diaper, start: afternoon, end: afternoon, diaperType: .wet
+            ))
         }
 
         private func prepareMilestoneLaunchFixture() throws {
@@ -1356,7 +1376,9 @@ final class AppStore {
                     let profile = baby?.parentProfiles[member.id]
                     let hasCustomName = profile.map { !$0.name.isEmpty } ?? member.hasCustomName
                     return FamilyMember(id: member.id, name: profile?.name ?? member.name,
-                                        role: profile?.role.label ?? member.role, acceptance: member.acceptance,
+                                        role: profile?.role.label ?? member.role,
+                                        parentRole: profile?.role ?? member.parentRole,
+                                        acceptance: member.acceptance,
                                         isCurrentUser: member.isCurrentUser, isOwner: member.isOwner,
                                         canEdit: member.canEdit, hasCustomName: hasCustomName)
                 })
@@ -2822,9 +2844,9 @@ final class AppStore {
             }
             testingFamily = FamilySnapshot(isOwner: false, members: [
                 FamilyMember(id: "owner", name: "Алексей", role: ParentRole.father.label,
-                             acceptance: .accepted, isCurrentUser: false, isOwner: true),
+                             parentRole: .father, acceptance: .accepted, isCurrentUser: false, isOwner: true),
                 FamilyMember(id: "participant-1", name: "Анна", role: ParentRole.mother.label,
-                             acceptance: .accepted, isCurrentUser: true),
+                             parentRole: .mother, acceptance: .accepted, isCurrentUser: true),
             ])
         }
     #endif

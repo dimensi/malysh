@@ -61,7 +61,17 @@ final class PartnerEventNotifierTests: XCTestCase {
                 XCTAssertEqual(creation.route, .init(.activity, babyID: babyID, eventID: event.id))
                 let active = event
                 event.end = start.addingTimeInterval(4800)
-                XCTAssertEqual(change(event, previous: active)?.transition, .ended)
+                let ended = try XCTUnwrap(change(event, previous: active))
+                XCTAssertEqual(ended.transition, .ended)
+                XCTAssertEqual(
+                    ended.notificationText.key,
+                    "notification.partner.local.father.\(kind == .sleep ? "sleep" : "breast").endedWithHoursMinutes"
+                )
+                XCTAssertEqual(ended.notificationText.arguments as? [String], ["1", "20"])
+                XCTAssertEqual(
+                    ended.text,
+                    "Папа завершил \(kind == .sleep ? "сон" : "кормление грудью") · 1 ч 20 мин"
+                )
                 XCTAssertEqual(change(event)?.transition, .ended)
             } else {
                 XCTAssertEqual(creation.route, .init(.today, babyID: babyID))
@@ -261,6 +271,52 @@ final class PartnerEventNotifierTests: XCTestCase {
         XCTAssertEqual(prePRScheduler.requests.count, 1)
         let prePRPendingRequests = await prePRScheduler.pendingRequests()
         XCTAssertEqual(try XCTUnwrap(prePRPendingRequests.first).content.body, "Old body")
+
+        // Preference filtering still cancels a pre-PR summary whose deadline cannot be recovered.
+        let diaperIdentifier = PartnerPushDelivery.identifier(eventID: UUID(), transition: "created")
+        let summaryContent = UNMutableNotificationContent()
+        summaryContent.title = "Old summary"
+        summaryContent.body = "Old summary body"
+        summaryContent.userInfo = [
+            PartnerPushDelivery.kindsKey: [identifier: "bottle", diaperIdentifier: "diaper"],
+            PartnerPushDelivery.summaryIdentifiersKey: [identifier, diaperIdentifier],
+        ]
+        let summaryID = "partner.\(UUID().uuidString).summary"
+        try await prePRScheduler.add(UNNotificationRequest(
+            identifier: summaryID, content: summaryContent,
+            trigger: UNTimeIntervalNotificationTrigger(timeInterval: 60, repeats: false)
+        ))
+        prePRNotifier.setKind(.diaper, enabled: false)
+        await prePRNotifier.flushPendingFallback()
+        let filteredRequests = await prePRScheduler.pendingRequests()
+        XCTAssertEqual(filteredRequests.map(\.identifier), [identifier])
+
+        // Timer fallback refreshes from language-neutral timestamps at delivery.
+        let timerScheduler = RecordingScheduler()
+        let sleepIdentifier = PartnerPushDelivery.identifier(eventID: UUID(), transition: "ended")
+        let timerContent = UNMutableNotificationContent()
+        timerContent.title = "Old title"
+        timerContent.body = "Old body"
+        let timerStart = Date().addingTimeInterval(-5000)
+        timerContent.userInfo = [
+            PartnerPushDelivery.kindsKey: [sleepIdentifier: "sleep"],
+            PartnerEventNotification.fallbackBodyKey:
+                "notification.partner.local.mother.sleep.endedWithDuration",
+            PartnerEventNotification.fallbackStartKey: timerStart.timeIntervalSince1970,
+            PartnerEventNotification.fallbackEndKey: timerStart.addingTimeInterval(4800).timeIntervalSince1970,
+            PartnerEventNotification.fallbackDeadlineKey: deadline.timeIntervalSince1970,
+        ]
+        try await timerScheduler.add(UNNotificationRequest(
+            identifier: sleepIdentifier, content: timerContent,
+            trigger: UNTimeIntervalNotificationTrigger(timeInterval: 60, repeats: false)
+        ))
+        let timerNotifier = PartnerEventNotifier(defaults: defaults, scheduler: timerScheduler)
+        timerNotifier.refreshPendingFallback()
+        await timerNotifier.flushPendingFallback()
+        let refreshedTimerRequests = await timerScheduler.pendingRequests()
+        let refreshedTimer = try XCTUnwrap(refreshedTimerRequests.first)
+        XCTAssertEqual(refreshedTimer.content.title, "Событие партнёра")
+        XCTAssertEqual(refreshedTimer.content.body, "Мама завершила сон · 1 ч 20 мин")
 
         // An expired fallback must not be re-added with a new trigger.
         let expiredScheduler = RecordingScheduler()

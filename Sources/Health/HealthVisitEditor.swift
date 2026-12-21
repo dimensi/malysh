@@ -378,6 +378,7 @@ struct HealthVisitEditor: View {
         visit.items = selected.filter { seen.insert($0.key).inserted }
         if wasEmpty, visit.title.healthFieldValue == nil, let first = visit.items.first {
             visit.title = first.title
+            visit.titleIsAutomatic = true
         }
     }
 

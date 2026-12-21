@@ -1783,7 +1783,7 @@ private struct FamilyProfileEditor: View {
         let profile = baby.parentProfiles[member.id]
         let fallbackName = member.hasCustomName ? member.name : ""
         _name = State(initialValue: profile?.name ?? fallbackName)
-        _role = State(initialValue: profile?.role ?? ParentRole(displayLabel: member.role) ?? .parent)
+        _role = State(initialValue: profile?.role ?? member.parentRole ?? .parent)
     }
 
     var body: some View {

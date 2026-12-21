@@ -21,21 +21,28 @@ extension EventKind {
 
 func durationText(_ seconds: TimeInterval) -> String {
     let minutes = max(0, Int(seconds / 60))
+    let units: Set<Duration.UnitsFormatStyle.Unit> = minutes >= 60 ? [.hours, .minutes] : [.minutes]
     return Duration.seconds(minutes * 60).formatted(
-        .units(allowed: [.hours, .minutes], width: .abbreviated)
+        .units(allowed: units, width: .abbreviated, zeroValueUnits: .show(length: 1))
     )
 }
 
-func sleepDurationText(from start: Date, to end: Date) -> String {
+func sleepDurationParts(from start: Date, to end: Date) -> (minutes: Int, approximate: Bool) {
     // The time pickers show whole minutes. Compare the same endpoints the user sees.
     let calendar = Calendar.current
     let startMinute = calendar.dateInterval(of: .minute, for: start)?.start ?? start
     let endMinute = calendar.dateInterval(of: .minute, for: end)?.start ?? end
     let displayedSeconds = endMinute.timeIntervalSince(startMinute)
     let actualSeconds = end.timeIntervalSince(start)
-    let displayed = durationText(displayedSeconds)
-    let matchesMinute = max(0, Int(displayedSeconds / 60)) == max(0, Int(actualSeconds / 60))
-    return matchesMinute ? displayed : String(localized: "≈\(displayed)")
+    let displayedMinutes = max(0, Int(displayedSeconds / 60))
+    let matchesMinute = displayedMinutes == max(0, Int(actualSeconds / 60))
+    return (displayedMinutes, !matchesMinute)
+}
+
+func sleepDurationText(from start: Date, to end: Date) -> String {
+    let duration = sleepDurationParts(from: start, to: end)
+    let displayed = durationText(Double(duration.minutes * 60))
+    return duration.approximate ? String(localized: "≈\(displayed)") : displayed
 }
 
 extension CareEvent {

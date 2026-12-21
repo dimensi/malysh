@@ -123,10 +123,19 @@ final class MilestoneLifecycleTests: XCTestCase {
                        "Уже 2 месяца! 🎉")
         XCTAssertFalse(trigger.repeats)
         XCTAssertEqual(request.identifier, "milestone.\(baby.id.uuidString).week01")
-        XCTAssertEqual(request.content.userInfo as? [String: String], [
-            "milestoneBabyID": baby.id.uuidString,
-            "milestoneKind": "week01",
-        ])
+        XCTAssertEqual(request.content.userInfo["milestoneBabyID"] as? String, baby.id.uuidString)
+        XCTAssertEqual(request.content.userInfo["milestoneKind"] as? String, "week01")
+        XCTAssertEqual(
+            request.content.userInfo[MilestoneNotification.localizationVersionKey] as? Int,
+            MilestoneNotification.currentLocalizationVersion
+        )
+        XCTAssertTrue(MilestoneNotification.hasCurrentLocalizationFormat(request))
+        let legacyContent = try XCTUnwrap(request.content.mutableCopy() as? UNMutableNotificationContent)
+        legacyContent.userInfo.removeValue(forKey: MilestoneNotification.localizationVersionKey)
+        let legacyRequest = UNNotificationRequest(
+            identifier: request.identifier, content: legacyContent, trigger: trigger
+        )
+        XCTAssertFalse(MilestoneNotification.hasCurrentLocalizationFormat(legacyRequest))
         let route = try XCTUnwrap(MilestoneNotification.route(from: request))
         XCTAssertEqual(route.id, window.id)
         let malformed = UNNotificationRequest(identifier: "foreign", content: request.content, trigger: trigger)

@@ -88,20 +88,18 @@ struct PartnerEventChange {
     /// Local notification uses stable keys resolved by the system at delivery, with the same
     /// wording as the relay keys plus the local volume/duration detail.
     var notificationText: (key: String, arguments: [Any]?) {
-        let duration = event.end.flatMap { end in
-            isTimer && transition == .ended ? sleepDurationText(from: event.start, to: end) : nil
-        }
         if event.kind == .bottle {
             return (
                 "notification.partner.local.\(roleKey).bottle.recordedWithVolume",
                 [String(event.volumeML)]
             )
         }
-        if isTimer, transition == .ended, let duration {
-            return (
-                "notification.partner.local.\(roleKey).\(kindKey).endedWithDuration",
-                [duration]
+        if isTimer, transition == .ended, let end = event.end {
+            let prefix = "notification.partner.local.\(roleKey).\(kindKey)"
+            let duration = PartnerEventNotification.timerDurationBody(
+                prefix: prefix, from: event.start, to: end
             )
+            return (duration.key, duration.arguments)
         }
         return ("notification.partner.\(roleKey).\(kindKey).\(actionKey)", nil)
     }
@@ -124,6 +122,26 @@ enum PartnerEventNotification {
 
     static var currentLocalizationIdentifier: String {
         AppLocalizationIdentity.current
+    }
+
+    /// Complete delivery-time templates keep duration units in the notification language.
+    static func timerDurationBody(
+        prefix: String, from start: Date, to end: Date
+    ) -> (key: String, arguments: [Any]) {
+        let duration = sleepDurationParts(from: start, to: end)
+        let hours = duration.minutes / 60
+        let remainder = duration.minutes % 60
+        let approximate = duration.approximate ? "≈" : ""
+        if hours > 0, remainder > 0 {
+            return (
+                "\(prefix).endedWithHoursMinutes",
+                ["\(approximate)\(hours)", String(remainder)]
+            )
+        }
+        if hours > 0 {
+            return ("\(prefix).endedWithHours", ["\(approximate)\(hours)"])
+        }
+        return ("\(prefix).endedWithMinutes", ["\(approximate)\(remainder)"])
     }
 
     nonisolated static func route(from request: UNNotificationRequest) -> WidgetRoute? {
@@ -299,9 +317,23 @@ final class PartnerEventNotifier {
         let storedLocalization = request.content.userInfo[PartnerEventNotification.localizationIdentifierKey] as? String
         let localizationChanged = forceLocalization
             && storedLocalization != PartnerEventNotification.currentLocalizationIdentifier
-        guard countChanged || localizationChanged,
-              let replacement = replacementFallbackRequest(request, remaining: remaining),
-              !Task.isCancelled else { return }
+        guard countChanged || localizationChanged, !Task.isCancelled else { return }
+        guard fallbackDeadline(for: request) != nil else {
+            // Pre-PR requests have no absolute deadline. Localization-only refresh keeps their
+            // original delivery schedule, while preference or dedup filtering must not deliver
+            // events the user disabled or already received through APNs.
+            if countChanged {
+                scheduler.removePendingRequests(withIdentifiers: [request.identifier])
+            }
+            return
+        }
+        guard !Task.isCancelled else { return }
+        guard let replacement = replacementFallbackRequest(request, remaining: remaining) else {
+            if countChanged {
+                scheduler.removePendingRequests(withIdentifiers: [request.identifier])
+            }
+            return
+        }
         try? await scheduler.add(replacement)
         if remaining.keys.allSatisfy(PartnerPushDelivery.received) {
             scheduler.removePendingRequests(withIdentifiers: [request.identifier])
@@ -373,20 +405,26 @@ final class PartnerEventNotifier {
             forKey: "notification.partner.event.title", arguments: nil
         )
         if let bodyKey = content.userInfo[PartnerEventNotification.fallbackBodyKey] as? String {
-            let arguments: [Any]? = if let volume = content.userInfo[
-                PartnerEventNotification.fallbackVolumeKey
-            ] as? Int {
-                [String(volume)]
+            if let volume = content.userInfo[PartnerEventNotification.fallbackVolumeKey] as? Int {
+                content.body = NSString.localizedUserNotificationString(
+                    forKey: bodyKey, arguments: [String(volume)]
+                )
             } else if let start = content.userInfo[PartnerEventNotification.fallbackStartKey] as? Double,
                       let end = content.userInfo[PartnerEventNotification.fallbackEndKey] as? Double
             {
-                [sleepDurationText(
-                    from: Date(timeIntervalSince1970: start), to: Date(timeIntervalSince1970: end)
-                )]
+                let prefix = bodyKey.split(separator: ".", omittingEmptySubsequences: false)
+                    .dropLast().joined(separator: ".")
+                let duration = PartnerEventNotification.timerDurationBody(
+                    prefix: String(prefix),
+                    from: Date(timeIntervalSince1970: start),
+                    to: Date(timeIntervalSince1970: end)
+                )
+                content.body = NSString.localizedUserNotificationString(
+                    forKey: duration.key, arguments: duration.arguments
+                )
             } else {
-                nil
+                content.body = NSString.localizedUserNotificationString(forKey: bodyKey, arguments: nil)
             }
-            content.body = NSString.localizedUserNotificationString(forKey: bodyKey, arguments: arguments)
             return true
         }
         // Pending requests scheduled before fallbackBodyKey was stored carry only the event
