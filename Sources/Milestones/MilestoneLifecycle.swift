@@ -4,7 +4,34 @@ import OSLog
 
 enum MilestoneFeature {
     #if DEBUG
-        static let isEnabled = ProcessInfo.processInfo.arguments.contains("--enable-milestones")
+        static let isEnabled: Bool = {
+            let process = ProcessInfo.processInfo
+            let arguments = process.arguments
+            let enabled = arguments.contains("--enable-milestones")
+            guard Bundle.main.bundleIdentifier == "dev.dimensi.malysh.dev",
+                  !arguments.contains("--ui-testing"),
+                  !arguments.contains("--widget-testing"),
+                  !arguments.contains("--end-widget-testing"),
+                  !arguments.contains("--initialize-cloudkit-schema"),
+                  NSClassFromString("XCTestCase") == nil,
+                  process.environment["XCTestConfigurationFilePath"] == nil,
+                  process.environment["MALYSH_STOREKIT_TESTS"] != "1"
+            else { return enabled }
+
+            let defaults = UserDefaults.standard
+            // Widget intents can relaunch the isolated test session without its original arguments.
+            guard !defaults.bool(forKey: "debug.widgetTestingSession") else { return enabled }
+            let key = "debug.milestonesEnabled"
+            if arguments.contains("--disable-milestones") {
+                defaults.removeObject(forKey: key)
+                return false
+            }
+            if enabled {
+                defaults.set(true, forKey: key)
+                return true
+            }
+            return defaults.bool(forKey: key)
+        }()
     #else
         static let isEnabled = false
     #endif
