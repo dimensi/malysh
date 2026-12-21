@@ -180,7 +180,7 @@ struct HealthNotesField: View {
 
 /// Persistent label with a native multiline prompt. Nothing is prefilled or focused automatically.
 struct HealthInlineNotesField: View {
-    var title = "Заметка"
+    var title: LocalizedStringKey = "Заметка"
     @Binding var text: String?
     var accessibilityIdentifier: String?
     var onEditingEnded: (() -> Void)? = nil
@@ -198,7 +198,7 @@ struct HealthInlineNotesField: View {
                 .onChange(of: isFocused) { _, focused in
                     if !focused { onEditingEnded?() }
                 }
-                .accessibilityLabel(title)
+                .accessibilityLabel(Text(title))
                 .healthAccessibilityIdentifier(accessibilityIdentifier)
         }
     }

@@ -421,7 +421,16 @@ final class HealthNavigationUITests: XCTestCase {
         scrollToAndTap(app.buttons["health.home.vaccine"], in: app)
         XCTAssertTrue(app.navigationBars["Прививки"].waitUntilExists())
         XCTAssertFalse(app.buttons["health.birthdate.set"].exists)
-        XCTAssertTrue(row(app, labelContains: "Вакцинация против вирусного гепатита B").waitUntilExists())
+        let hepatitis = row(app, labelContains: "Вакцинация против вирусного гепатита B")
+        XCTAssertTrue(hepatitis.waitUntilExists())
+
+        // This fixture has a clinic but no facts or visits with saved doctors.
+        scrollToAndTap(hepatitis, in: app)
+        scrollToAndTap(app.buttons["health.plan.primary"], in: app)
+        XCTAssertTrue(app.navigationBars["Прививка"].waitUntilExists())
+        openFormPicker(app, labelContains: "Врач", title: "Врач", searchPrompt: "Иванова",
+                       result: "Иванова", expectsEmptyDoctorSearch: true)
+        XCTAssertTrue(row(app, labelContains: "Иванова").waitUntilExists())
     }
 
     // HE-V: a standalone vaccination keeps its automatically generated title in sync with the drug.
@@ -778,7 +787,7 @@ final class HealthNavigationUITests: XCTestCase {
     /// Opens a form selection row, optionally types into the pushed search field and picks the result.
     private func openFormPicker(
         _ app: XCUIApplication, labelContains: String, title: String, searchPrompt: String? = nil,
-        result: String? = nil
+        result: String? = nil, expectsEmptyDoctorSearch: Bool = false
     ) {
         scrollToAndTap(row(app, labelContains: labelContains), in: app)
         let pickerBar = app.navigationBars[title]
@@ -786,6 +795,12 @@ final class HealthNavigationUITests: XCTestCase {
         if let searchPrompt {
             let search = app.searchFields.firstMatch
             XCTAssertTrue(search.waitUntilHittable())
+            if expectsEmptyDoctorSearch {
+                XCTAssertTrue(app.staticTexts["Врачей пока нет"].waitUntilExists())
+                XCTAssertEqual(search.placeholderValue, "Поиск врача")
+                let displayedValue = search.value as? String ?? ""
+                XCTAssertTrue(displayedValue.isEmpty || displayedValue == search.placeholderValue)
+            }
             search.tap()
             search.typeText(searchPrompt)
         }
