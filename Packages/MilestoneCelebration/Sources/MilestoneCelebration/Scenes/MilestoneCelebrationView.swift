@@ -12,6 +12,7 @@ public struct MilestoneCelebrationView: View {
     private let onClose: @MainActor () -> Void
     private let onCreatePostcard: @MainActor () -> Void
     private let onReplay: @MainActor () -> Void
+    private let onSaveVideo: (@MainActor () -> Void)?
 
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
@@ -35,7 +36,8 @@ public struct MilestoneCelebrationView: View {
         hostOverlay: Bool = false,
         onClose: @escaping @MainActor () -> Void,
         onCreatePostcard: @escaping @MainActor () -> Void,
-        onReplay: @escaping @MainActor () -> Void
+        onReplay: @escaping @MainActor () -> Void,
+        onSaveVideo: (@MainActor () -> Void)? = nil
     ) {
         self.payload = payload
         suppliedPlayer = player
@@ -46,6 +48,7 @@ public struct MilestoneCelebrationView: View {
         self.onClose = onClose
         self.onCreatePostcard = onCreatePostcard
         self.onReplay = onReplay
+        self.onSaveVideo = onSaveVideo
     }
 
     public var body: some View {
@@ -225,9 +228,10 @@ public struct MilestoneCelebrationView: View {
             mode: .stars, time: reduced ? 0 : time * 0.42, seed: frame.seed,
             intensity: frame.intensity * (reduced ? 0.20 : 0.68)
         )
-        let fireworks = !reduced && (25.3 ..< 28).contains(time) ? particleCount(.fireworks, at: time - 25.3) : 0
-
-        return stars + fireworks
+        let elapsed = time - CelebrationCue.birthdayCandleOutTime
+        guard !reduced, elapsed >= 0, time < BirthdayBeat.finaleTime else { return stars }
+        let confetti = assets.hasBirthdayLayers ? particleCount(.confetti, at: elapsed) : 0
+        return stars + particleCount(.fireworks, at: elapsed) + confetti
     }
 
     private var closeButton: some View {
@@ -488,7 +492,7 @@ public struct MilestoneCelebrationView: View {
                 if let columns, let origin {
                     wideHero(time: time, columns: columns, origin: origin)
                 } else {
-                    hero(time: time, availableHeight: heroHeight)
+                    hero(time: time, availableHeight: heroHeight, containerWidth: size.width)
                         .frame(width: contentWidth)
                         .frame(maxWidth: .infinity)
                 }
@@ -636,7 +640,6 @@ public struct MilestoneCelebrationView: View {
             let travel = Motion.smooth(start, start + min(theme.ascent, 1.45), time)
             let restY = height * 0.46
             let arc = sin(travel * .pi) * height * 0.17
-            let drift = reduced ? 0 : sin(time * 0.72) * 7
             let x = reduced ? columns.heroX : origin.x + (columns.heroX - origin.x) * travel
             let y = reduced ? restY : origin.y + (restY - origin.y) * travel - arc
             let reveal = Motion.smooth(start, start + 0.35, time)
@@ -649,16 +652,12 @@ public struct MilestoneCelebrationView: View {
                 .position(x: x, y: y)
                 .opacity(reveal)
 
-                cloudBand(
-                    assets.image("\(payload.kind)/cloud_back") ?? assets.image("Shared/cloud_back"),
-                    size: pane, drift: drift * 0.45, y: 0.70
-                )
-                .frame(width: pane.width, height: height)
-                .position(x: columns.heroX, y: height / 2)
-                .opacity(Motion.smooth(start, 7.65, time))
-
                 ZStack {
-                    HeroArt(kind: payload.kind, assets: assets)
+                    HeroArt(
+                        kind: payload.kind, assets: assets,
+                        motionTime: reduced ? nil : max(0, time - start), reduceMotion: reduced,
+                        cloudWidth: columns.paneWidth + 22
+                    )
                     ornaments(size: CGSize(width: side, height: side))
                     if !reduced {
                         Canvas { context, size in
@@ -681,18 +680,13 @@ public struct MilestoneCelebrationView: View {
                 .rotationEffect(.degrees(reduced ? 0 : -16 * (1 - travel)))
                 .position(x: x, y: y)
                 .opacity(reveal)
-
-                cloudBand(assets.image("\(payload.kind)/foreground"), size: pane, drift: -drift, y: 0.77)
-                    .frame(width: pane.width, height: height)
-                    .position(x: columns.heroX, y: height / 2)
-                    .opacity(Motion.smooth(6.95, 7.80, time))
             }
         }
         .allowsHitTesting(false)
         .accessibilityHidden(true)
     }
 
-    private func hero(time: Double, availableHeight: CGFloat? = nil) -> some View {
+    private func hero(time: Double, availableHeight: CGFloat? = nil, containerWidth: CGFloat? = nil) -> some View {
         GeometryReader { geometry in
             let size = geometry.size
             let isolated = availableHeight == nil
@@ -706,7 +700,6 @@ public struct MilestoneCelebrationView: View {
             // The square art includes transparent padding around the illustration.
             let side = min(size.width, availableHeight.map { $0 * 1.22 } ?? size.height * 0.8)
             let reveal = Motion.smooth(start, start + (reduced ? 0.45 : 0.32), time)
-            let drift = reduced ? 0 : sin(time * 0.72) * 9
             ZStack {
                 if !isolated {
                     let glowRadius = side * 0.63
@@ -717,20 +710,19 @@ public struct MilestoneCelebrationView: View {
                     .frame(width: 2 * glowRadius, height: 2 * glowRadius)
                     .position(x: size.width / 2, y: restingY)
                     .opacity(0.3 + 0.7 * reveal)
-                    cloudBand(
-                        assets.image("\(payload.kind)/cloud_back") ?? assets.image("Shared/cloud_back"),
-                        size: size, drift: drift * 0.45, y: 0.43
-                    )
                 }
-                HeroArt(kind: payload.kind, assets: assets)
-                    .frame(width: side, height: side)
-                    .rotationEffect(.degrees(reduced ? 0 : -13 * (1 - ascent)))
-                    .scaleEffect(reduced ? 1 : 0.70 + 0.30 * ascent + 0.05 * bounce)
-                    .position(x: size.width / 2, y: y)
-                    .opacity(reveal)
+                HeroArt(
+                    kind: payload.kind, assets: assets,
+                    motionTime: reduced ? nil : max(0, time - start), reduceMotion: reduced,
+                    cloudWidth: containerWidth ?? (isolated ? size.width : nil)
+                )
+                .frame(width: side, height: side)
+                .rotationEffect(.degrees(reduced ? 0 : -13 * (1 - ascent)))
+                .scaleEffect(reduced ? 1 : 0.70 + 0.30 * ascent + 0.05 * bounce)
+                .position(x: size.width / 2, y: y)
+                .opacity(reveal)
                 if !isolated {
                     ornaments(size: size)
-                    cloudBand(assets.image("\(payload.kind)/foreground"), size: size, drift: -drift, y: 0.49)
                 }
             }
         }
@@ -760,31 +752,6 @@ public struct MilestoneCelebrationView: View {
         }
     }
 
-    @ViewBuilder
-    private func cloudBand(_ image: UIImage?, size: CGSize, drift: Double, y: CGFloat) -> some View {
-        if let image {
-            Image(uiImage: image)
-                .resizable()
-                .scaledToFit()
-                .frame(width: size.width + 22, height: size.width * 0.39)
-                .clipped()
-                .mask {
-                    LinearGradient(
-                        stops: [
-                            .init(color: .black, location: 0),
-                            .init(color: .black, location: 0.48),
-                            .init(color: .black.opacity(0.28), location: 0.74),
-                            .init(color: .clear, location: 0.94),
-                            .init(color: .clear, location: 1),
-                        ],
-                        startPoint: .top, endPoint: .bottom
-                    )
-                }
-                .position(x: size.width / 2 + drift, y: size.height * y)
-                .opacity(0.88)
-        }
-    }
-
     private func experience(at time: Double, effect: CelebrationEffect? = nil) -> some View {
         ExperienceStage(
             payload: payload, time: time, seed: frame.seed, intensity: frame.intensity,
@@ -793,7 +760,7 @@ public struct MilestoneCelebrationView: View {
     }
 
     private var cakeTime: Double {
-        22 + frame.time
+        BirthdayBeat.cakeTime + frame.time
     }
 
     private func birthday(cakeOnly: Bool) -> some View {
@@ -801,15 +768,20 @@ public struct MilestoneCelebrationView: View {
         let translucent = hostOverlay && !reduceTransparency && !cakeOnly
         return BirthdayStage(
             payload: payload, time: time, seed: frame.seed, intensity: frame.intensity,
-            reduceMotion: reduced, assets: assets, cakeOnly: cakeOnly, photos: photos
+            reduceMotion: reduced, assets: assets, cakeOnly: cakeOnly, photos: photos,
+            interactiveWish: cakeOnly ? false : player.awaitingWish
         )
         .opacity(translucent ? Motion.smooth(0, 0.35, time) : 1)
         .safeAreaInset(edge: .bottom, spacing: 4) {
             if !cakeOnly {
-                let showFinalActions = time >= 39
+                let showFinalActions = time >= BirthdayBeat.outroTime
                 ZStack(alignment: .bottom) {
                     VStack(spacing: 2) {
                         pill("Открыть открытку", id: controlID("postcard"), action: onCreatePostcard)
+                        if let onSaveVideo {
+                            secondary("Сохранить видео", action: onSaveVideo)
+                                .accessibilityIdentifier(controlID("saveVideo"))
+                        }
                         replayButton
                     }
                     .opacity(showFinalActions ? 1 : 0)
@@ -817,7 +789,14 @@ public struct MilestoneCelebrationView: View {
                     .accessibilityHidden(!showFinalActions)
 
                     if !showFinalActions {
-                        secondary("Пропустить") { player.seek(CelebrationScene.birthday.duration) }
+                        VStack(spacing: 2) {
+                            if player.awaitingWish {
+                                wishButton
+                            } else if time >= BirthdayBeat.cakeTime, time < BirthdayBeat.finaleTime {
+                                wishButton.hidden()
+                            }
+                            secondary("Пропустить") { player.seek(CelebrationScene.birthday.duration) }
+                        }
                     }
                 }
                 .padding(.horizontal, 24)
@@ -830,8 +809,39 @@ public struct MilestoneCelebrationView: View {
                 center: .center, startRadius: 24, endRadius: 550
             )
             .opacity(translucent ? Motion.smooth(0, 0.5, time) * (0.48 + 0.52 * Motion.smooth(1.6, 3, time)) : 1)
+            .overlay {
+                if assets.hasBirthdayLayers, let background = assets.image("Birthday/background") {
+                    let start = BirthdayBeat.cakeTime
+                    let end = BirthdayBeat.finaleTime
+                    let blend = BirthdayBeat.blendDuration(reduced: reduced)
+                    let fadeOut = Motion.smooth(end, end + blend, time)
+                    let opacity = Motion.smooth(start, start + blend, time) * (1 - fadeOut)
+                    if opacity > 0 {
+                        GeometryReader { proxy in
+                            Image(uiImage: background).resizable().scaledToFill()
+                                .frame(width: proxy.size.width, height: proxy.size.height)
+                                .blur(radius: 22, opaque: true)
+                                .overlay {
+                                    if let foreground = assets.image("Birthday/foreground") {
+                                        Image(uiImage: foreground).resizable()
+                                            .scaleEffect(y: 1.8, anchor: .bottom)
+                                    }
+                                }
+                                .clipped()
+                        }
+                        .opacity(opacity)
+                        .accessibilityHidden(true)
+                    }
+                }
+            }
             .ignoresSafeArea()
         }
+        .ignoresSafeArea(.container, edges: .horizontal)
+    }
+
+    private var wishButton: some View {
+        pill("Желание загадано ✨", id: controlID("wish")) { player.play() }
+            .multilineTextAlignment(.center)
     }
 
     @ViewBuilder
@@ -952,6 +962,71 @@ public struct MilestoneCelebrationView: View {
         let seed: UInt64
         let intensity: Double
         let reduced: Bool
+    }
+}
+
+/// A chrome-free birthday film frame for deterministic video export.
+@MainActor public struct MilestoneCelebrationFilmView: View {
+    private let payload: MilestoneCelebrationPayload
+    private let time: Double
+    private let assets: CelebrationAssets
+    private let photos: CelebrationPhotos?
+    private let seed: UInt64
+    private let intensity: Double
+    private let reduceMotion: Bool
+    private let theme: CelebrationTheme
+
+    public init(
+        payload: MilestoneCelebrationPayload, time: Double, assets: CelebrationAssets,
+        photos: CelebrationPhotos?, seed: UInt64 = 1, intensity: Double = 1, reduceMotion: Bool = false
+    ) {
+        self.payload = payload
+        self.time = time
+        self.assets = assets
+        self.photos = photos?.hasImages == true ? photos : nil
+        self.seed = seed
+        self.intensity = intensity
+        self.reduceMotion = reduceMotion
+        theme = CelebrationTheme(kind: payload.kind, name: payload.babyName)
+    }
+
+    public var body: some View {
+        GeometryReader { proxy in
+            ZStack {
+                RadialGradient(
+                    colors: [theme.horizon, theme.sky, Color(red: 0.10, green: 0.07, blue: 0.20)],
+                    center: .center, startRadius: 24, endRadius: 550
+                )
+                .ignoresSafeArea()
+                if assets.hasBirthdayLayers, let background = assets.image("Birthday/background") {
+                    let start = BirthdayBeat.cakeTime
+                    let end = BirthdayBeat.finaleTime
+                    let blend = BirthdayBeat.blendDuration(reduced: reduceMotion)
+                    let fadeOut = Motion.smooth(end, end + blend, time)
+                    let opacity = Motion.smooth(start, start + blend, time) * (1 - fadeOut)
+                    if opacity > 0 {
+                        Image(uiImage: background).resizable().scaledToFill()
+                            .frame(width: proxy.size.width, height: proxy.size.height)
+                            .blur(radius: 22, opaque: true)
+                            .overlay {
+                                if let foreground = assets.image("Birthday/foreground") {
+                                    Image(uiImage: foreground).resizable()
+                                        .scaleEffect(y: 1.8, anchor: .bottom)
+                                }
+                            }
+                            .clipped()
+                            .opacity(opacity)
+                    }
+                }
+                BirthdayStage(
+                    payload: payload, time: time, seed: seed, intensity: intensity, reduceMotion: reduceMotion,
+                    assets: assets, cakeOnly: false, photos: photos, fixedLayout: true
+                )
+            }
+        }
+        .foregroundStyle(.white)
+        .environment(\.colorScheme, .dark)
+        .accessibilityHidden(true)
     }
 }
 

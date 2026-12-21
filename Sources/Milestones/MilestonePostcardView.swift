@@ -59,6 +59,7 @@ private struct MilestonePostcardEditor: View {
     @State private var loadedSinglePhoto: SinglePhotoRequest?
     @State private var savedSettings: Data?
     @State private var removalGeneration: UUID?
+    @State private var hasAchievementPhoto = false
     @State private var illustration: UIImage?
     @State private var illustrationLoaded = false
     @State private var monthPhotos: [Int: UIImage] = [:]
@@ -114,6 +115,14 @@ private struct MilestonePostcardEditor: View {
             guard !Task.isCancelled else { return }
             illustration = image.map { UIImage(cgImage: $0) }
             illustrationLoaded = true
+            if let store {
+                let provider = MilestonePhotoProvider(store: store, payload: payload)
+                let photo = try? await MilestoneAchievementPhotoLoader.personalPhoto(
+                    provider: provider, payload: payload, viewer: scope?.viewer, maxPixelSize: 256
+                )
+                guard !Task.isCancelled else { return }
+                hasAchievementPhoto = photo != nil
+            }
         }
         .task(id: pickerItem) {
             if let pickerItem {
@@ -478,10 +487,16 @@ private struct MilestonePostcardEditor: View {
                 showsPhotoLibrary = true
             }
             .accessibilityIdentifier("milestone.postcard.photo.library")
-            if store != nil, payload.window.monthPeriods.isEmpty {
+            if store != nil {
                 Button("Использовать фото из дневника", systemImage: "photo.on.rectangle") {
                     photoImport = SinglePhotoImport(template: template, photos: photoRequest, source: .diary)
                 }
+            }
+            if store != nil, hasAchievementPhoto {
+                Button("Использовать фото достижения", systemImage: "photo.badge.checkmark") {
+                    photoImport = SinglePhotoImport(template: template, photos: photoRequest, source: .achievement)
+                }
+                .accessibilityIdentifier("milestone.postcard.photo.achievement")
             }
             if singlePhoto != nil || photo != nil || options.template == .photo {
                 Divider()
@@ -770,7 +785,7 @@ private struct MilestonePostcardEditor: View {
     }
 
     private var diaryImport: SinglePhotoImport? {
-        guard let photoImport, photoImport.source == .diary, photoImport.photos == photoRequest else { return nil }
+        guard let photoImport, photoImport.source != .library, photoImport.photos == photoRequest else { return nil }
         return photoImport
     }
 
@@ -814,27 +829,11 @@ private struct MilestonePostcardEditor: View {
             loadedMonths = request
             return
         }
-        let provider = MilestonePhotoProvider(store: store, payload: payload)
         do {
-            let selection = try await provider.selection(overrides: request.overrides)
+            let result = try await loadMonthPhotos(request, store: store)
             guard !Task.isCancelled, request == monthRequest else { return }
-            var images: [Int: UIImage] = [:]
-            var ids: [Int: UUID] = [:]
-            for (month, photo) in selection.months.sorted(by: { $0.key < $1.key })
-                where !request.illustrated.contains(month)
-            {
-                if loadedMonths?.photos == request.photos, monthPhotoIDs[month] == photo.id,
-                   let previous = monthPhotos[month]
-                {
-                    images[month] = previous
-                } else if let image = try await provider.image(for: photo, maxPixelSize: 960) {
-                    images[month] = UIImage(cgImage: image)
-                }
-                ids[month] = photo.id
-            }
-            guard !Task.isCancelled, request == monthRequest else { return }
-            monthPhotos = images
-            monthPhotoIDs = ids
+            monthPhotos = result.images
+            monthPhotoIDs = result.ids
             loadedMonths = request
         } catch is CancellationError {
             return
@@ -845,6 +844,26 @@ private struct MilestonePostcardEditor: View {
             loadedMonths = request
             feedback = .error(String(localized: "Не удалось загрузить снимки из дневника."))
         }
+    }
+
+    private func loadMonthPhotos(
+        _ request: MonthRequest, store: AppStore
+    ) async throws -> (images: [Int: UIImage], ids: [Int: UUID]) {
+        let provider = MilestonePhotoProvider(store: store, payload: payload)
+        let loadRequest = MilestonePostcardMonthPhotoRequest(
+            payload: payload,
+            viewer: scope?.viewer,
+            pins: request.overrides,
+            illustrated: request.illustrated,
+            maxPixelSize: 960,
+            canReuse: loadedMonths?.photos == request.photos,
+            reusableImages: monthPhotos.compactMapValues(\.cgImage),
+            reusableIDs: monthPhotoIDs
+        )
+        let result = try await MilestonePostcardMonthPhotoLoader.load(provider: provider, request: loadRequest)
+        try Task.checkCancellation()
+        guard request == monthRequest else { throw CancellationError() }
+        return (result.images.mapValues { UIImage(cgImage: $0) }, result.diaryIDs)
     }
 
     private func restorePhoto(_ request: SinglePhotoRequest) async {
@@ -880,13 +899,7 @@ private struct MilestonePostcardEditor: View {
             }
         }
         do {
-            let result = try await diaryPhoto(id: nil)
-            guard isCurrent(request) else { return }
-            if let result {
-                finishPhotoImport(request, image: result.image, reference: .diary(result.id))
-            } else {
-                feedback = .notice(String(localized: "В дневнике нет доступного снимка за этот период."))
-            }
+            try await performDiaryImport(request)
         } catch is CancellationError {
             return
         } catch {
@@ -895,11 +908,64 @@ private struct MilestonePostcardEditor: View {
         }
     }
 
+    private func performDiaryImport(_ request: SinglePhotoImport) async throws {
+        switch request.source {
+        case .diary:
+            let result = try await diaryPhoto(id: nil)
+            guard isCurrent(request) else { return }
+            if let result {
+                finishPhotoImport(request, image: result.image, reference: .diary(result.id))
+            } else {
+                feedback = .notice(String(localized: "В дневнике нет доступного снимка за этот период."))
+            }
+        case .achievement:
+            let result = try await achievementPhoto()
+            guard isCurrent(request) else {
+                if case let .library(id) = result?.reference {
+                    MilestonePostcardDraft.discard(.library(id))
+                }
+                return
+            }
+            if let result {
+                finishPhotoImport(request, image: result.image, reference: result.reference)
+            } else {
+                feedback = .notice(String(localized: "Фото достижения пока недоступно."))
+            }
+        case .library:
+            return
+        }
+    }
+
+    private func achievementPhoto() async throws -> (image: CGImage, reference: MilestonePostcardDraft.Photo?)? {
+        guard let store else { return nil }
+        let provider = MilestonePhotoProvider(store: store, payload: payload)
+        guard let resolved = try await MilestoneAchievementPhotoLoader.personalPhoto(
+            provider: provider, payload: payload, viewer: scope?.viewer, maxPixelSize: 2048
+        ) else { return nil }
+        try Task.checkCancellation()
+        switch resolved.source {
+        case .automatic, .diary:
+            guard let id = resolved.diaryID else { return nil }
+            return (resolved.image, .diary(id))
+        case .library:
+            guard let override = await MilestonePhotoOverrideStore.override(for: payload.id, viewer: scope?.viewer),
+                  case let .library(data) = override
+            else { return nil }
+            try Task.checkCancellation()
+            let fileID = settingsKey == nil ? nil : UUID()
+            let reference = fileID.map(MilestonePostcardDraft.Photo.library)
+            if let fileID {
+                try await MilestonePostcardDraft.writeLibraryPhoto(data, id: fileID)
+            }
+            return (resolved.image, reference)
+        }
+    }
+
     private func diaryPhoto(id: UUID?) async throws -> (id: UUID, image: CGImage)? {
         guard let store else { return nil }
         let provider = MilestonePhotoProvider(store: store, payload: payload)
         let candidate: BabyPhoto? = if let id {
-            try await provider.photos(in: payload.window.period).first { $0.id == id }
+            try await provider.photo(id: id)
         } else {
             try await provider.personalPhoto(for: payload.id.kind)
         }
@@ -1069,7 +1135,7 @@ private struct MilestonePostcardEditor: View {
         let id = UUID()
     }
 
-    private enum SinglePhotoSource { case library, diary }
+    private enum SinglePhotoSource { case library, diary, achievement }
 
     private struct SinglePhotoImport: Equatable {
         let template: MilestonePostcardTemplate

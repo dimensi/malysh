@@ -51,7 +51,19 @@ import UIKit
         time: Double, playing: Bool, speed: Double, until: Double, discontinuity: Bool = false,
         effectsFrom: Double? = nil
     ) {
-        let uptime = ProcessInfo.processInfo.systemUptime
+        sync(
+            time: time, playing: playing, speed: speed, until: until, discontinuity: discontinuity,
+            effectsFrom: effectsFrom, transportUptime: ProcessInfo.processInfo.systemUptime
+        )
+    }
+
+    /// Display-link ticks pass their presentation timestamp so main-thread callback delay
+    /// never looks like audio clock drift. State changes use `systemUptime`.
+    func sync(
+        time: Double, playing: Bool, speed: Double, until: Double, discontinuity: Bool,
+        effectsFrom: Double?, transportUptime: Double?
+    ) {
+        let uptime = transportUptime ?? ProcessInfo.processInfo.systemUptime
         output.noteTransport(playing: playing && speed == 1, uptime: uptime)
         output.enqueue {
             $0.sync(time: time, playing: playing && speed == 1, until: until, uptime: uptime,
@@ -145,6 +157,10 @@ import UIKit
         }
 
         missingAssets = mixer.missingAssets
+        AudioDiagnostics.log(
+            "prepared duration=\(AudioDiagnostics.timecode(mixer.duration)) voices=\(mixer.voiceCount) "
+                + "missing=\(mixer.missingAssets.count) warmUp=\(warmUp) audition=\(auditionFinished != nil)"
+        )
         let output = output
         let shouldWarm = warmUp && UIApplication.shared.applicationState == .active
         await withTaskCancellationHandler {
@@ -184,9 +200,10 @@ private final class AudioOutput: @unchecked Sendable {
 
     private static let sampleRate = 48000.0
     private static let chunkFrames = 3840
-    private static let lookaheadChunks = 3
+    private static let lookaheadChunks = 6
     private static let staleInterval = 0.25
-    private static let driftTolerance = 0.04
+    private static let driftTolerance = 0.2
+    private static let driftLogThreshold = 0.04
 
     // The process has one audio session, including when the Lab has multiple engines.
     private static let queue = DispatchQueue(label: "MilestoneCelebration.audio", qos: .userInitiated)
@@ -219,6 +236,8 @@ private final class AudioOutput: @unchecked Sendable {
     private var visualTime: Double?
     private var visualLimit: Double?
     private var visualMovedAt = 0.0
+    private var lastDriftLog = -Double.infinity
+    private var lastTransportLogged: String?
     private var effectsFloor = 0.0
     private var pendingEffectsFrom: Double?
     private var completedFrame = 0
@@ -262,7 +281,7 @@ private final class AudioOutput: @unchecked Sendable {
         }
         enqueue {
             if $0.warmedFor == id {
-                $0.halt()
+                $0.halt(reason: "cancelWarmUp")
             }
         }
     }
@@ -307,6 +326,10 @@ private final class AudioOutput: @unchecked Sendable {
         self.mixer = mixer
         visualTime = nil
         self.auditionFinished = auditionFinished
+        AudioDiagnostics.log(
+            "install duration=\(AudioDiagnostics.timecode(mixer.duration)) voices=\(mixer.voiceCount) "
+                + "missing=\(mixer.missingAssets.count) audition=\(auditioning) warmUp=\(warmUp)"
+        )
         if auditioning, interruptedAt == nil, !resumeBlocked, !routeBlocked {
             start(frame: 0, limit: frame(at: mixer.duration), auditionID: manualPlayback ? preparationID : nil)
             if run == nil {
@@ -322,7 +345,7 @@ private final class AudioOutput: @unchecked Sendable {
                 warmedFor = preparationID
                 let started = ensureEngineRunning()
                 if !started || !input.withLock({ $0.warmUpID == preparationID }) {
-                    halt()
+                    halt(reason: "warmUpCancelled")
                 }
             }
         }
@@ -343,7 +366,11 @@ private final class AudioOutput: @unchecked Sendable {
             visualMovedAt = uptime
         }
         if discontinuity {
-            halt(keepEngine: playing && !routeBlocked && interruptedAt == nil && !resumeBlocked)
+            logTransport("sync discontinuity", time: time, until: until, uptime: uptime)
+            halt(
+                keepEngine: playing && !routeBlocked && interruptedAt == nil && !resumeBlocked,
+                reason: "discontinuity"
+            )
             completedFrame = 0
             effectsFloor = effectsFrom ?? time
             pendingEffectsFrom = effectsFrom
@@ -356,7 +383,7 @@ private final class AudioOutput: @unchecked Sendable {
             return
         }
         guard playing else {
-            halt()
+            halt(reason: "pause")
             completedFrame = 0
             effectsFloor = time
             pendingEffectsFrom = nil
@@ -371,13 +398,13 @@ private final class AudioOutput: @unchecked Sendable {
               input.withLock({ $0.latestSync == uptime }) else { return }
         guard now - uptime <= Self.staleInterval else {
             if run == nil {
-                halt()
+                halt(reason: "staleSync")
             }
             return
         }
 
         guard position < limit else {
-            halt()
+            halt(reason: "endOfTimeline")
             return
         }
 
@@ -385,21 +412,46 @@ private final class AudioOutput: @unchecked Sendable {
         if let run {
             let renderTime = playerTime(in: run)
             let latency = node?.outputPresentationLatency ?? 0
-            let expected = time + (now - uptime)
+            // `uptime` is the presentation time of the visual sample; extrapolate from it to
+            // audio-queue time. Main-thread callback delay cannot masquerade as clock drift.
+            let expected = AudioTransportClock.expectedTimeline(
+                time: time, transportUptime: uptime, queueUptime: now
+            )
             // hostTime dates the render sample; downstream presentation latency is separate.
             let offset = renderTime.map { $0 - latency - expected }
-            let settled = uptime - run.startedAt > max(0.12, latency)
-            if settled, run.clockOffset == nil, let offset {
-                // Measure the fixed device/transport offset once. Only changes in it indicate drift.
-                self.run?.clockOffset = offset
+            let settled = now - run.startedAt > max(0.12, latency)
+            var drifted = false
+            if settled, let offset {
+                if let baseline = run.clockOffset {
+                    let delta = offset - baseline
+                    if AudioTransportClock.exceedsDriftTolerance(delta, tolerance: Self.driftTolerance) {
+                        drifted = true
+                        AudioDiagnostics.log(
+                            "drift resync timeline=\(AudioDiagnostics.timecode(time)) "
+                                + "offset=\(String(format: "%+.3f", offset)) "
+                                + "delta=\(String(format: "%+.3f", delta))s"
+                        )
+                    } else if abs(delta) > Self.driftLogThreshold, now - lastDriftLog > 2 {
+                        lastDriftLog = now
+                        AudioDiagnostics.log(
+                            "clock jitter ignored timeline=\(AudioDiagnostics.timecode(time)) "
+                                + "delta=\(String(format: "%+.3f", delta))s"
+                        )
+                    }
+                } else {
+                    self.run?.clockOffset = offset
+                    AudioDiagnostics.log(
+                        "clock synchronized timeline=\(AudioDiagnostics.timecode(time)) "
+                            + "offset=\(String(format: "%+.3f", offset))s"
+                    )
+                }
             }
-            let moved = offset.flatMap { offset in run.clockOffset.map { abs(offset - $0) > Self.driftTolerance } }
-            let correctionFrame = settled && moved == true ? frame(at: expected + restartLead) : limit
-            let drifted = correctionFrame < limit
-            if limit < run.limit || drifted {
-                catchUp = drifted
+            let correctionFrame = drifted ? frame(at: expected + restartLead) : limit
+            let driftCorrection = drifted && correctionFrame < limit
+            if limit < run.limit || driftCorrection {
+                catchUp = driftCorrection
                 effectsFloor = max(effectsFloor, time, renderTime ?? time)
-                halt(keepEngine: true)
+                halt(keepEngine: true, reason: driftCorrection ? "drift" : "limitShrink")
             } else {
                 self.run?.limit = limit
                 fill()
@@ -411,18 +463,29 @@ private final class AudioOutput: @unchecked Sendable {
             if pendingEffectsFrom == nil, !discontinuity {
                 effectsFloor = max(effectsFloor, time)
             }
-            start(frame: startFrame, limit: limit, transportUptime: uptime, catchUpFrom: catchUp ? time : nil)
+            start(
+                frame: startFrame, limit: limit, transportUptime: uptime,
+                catchUpFrom: catchUp ? time : nil
+            )
         } else if run == nil {
-            halt()
+            halt(reason: "waitingForVisual")
         }
         if run != nil {
             updateVoices(mixer.activeVoices(at: time, ignoreEffectsBefore: effectsFloor))
         }
     }
 
+    private func logTransport(_ event: String, time: Double, until: Double, uptime: Double) {
+        let line = "\(event) timeline=\(AudioDiagnostics.timecode(time)) "
+            + "until=\(AudioDiagnostics.timecode(until)) uptime=\(AudioDiagnostics.timecode(uptime))"
+        guard lastTransportLogged != line else { return }
+        lastTransportLogged = line
+        AudioDiagnostics.log(line)
+    }
+
     func stop(revision: Int) {
         self.revision = revision
-        halt()
+        halt(reason: "stop")
         finishAudition()
         startFailed = false
         if interruptedAt == nil {
@@ -483,12 +546,12 @@ private final class AudioOutput: @unchecked Sendable {
             // A newer playing tick can reuse the engine at its own position; a pause revokes it.
             let transport = input.withLock { $0 }
             guard transport.lastPause <= transportUptime else {
-                halt()
+                halt(reason: "pausedBeforeStart")
                 return
             }
             guard transport.latestSync == transportUptime else { return }
             guard now - transportUptime <= Self.staleInterval else {
-                halt()
+                halt(reason: "staleStart")
                 return
             }
         }
@@ -500,7 +563,7 @@ private final class AudioOutput: @unchecked Sendable {
             requestedFrame
         }
         guard frame < limit else {
-            halt()
+            halt(reason: "startPastLimit")
             return
         }
         if catchUpFrom != nil {
@@ -514,12 +577,13 @@ private final class AudioOutput: @unchecked Sendable {
         if auditionID.map(isCurrentPreparation) == false
             || transportUptime.map({ uptime in input.withLock { $0.lastPause > uptime } }) == true
         {
-            halt()
+            halt(reason: "startCancelled")
             return
         }
         guard acceptsSession(session) else {
             startFailed = true
-            halt()
+            AudioDiagnostics.log("start rejected category=\(session.category.rawValue)")
+            halt(reason: "sessionRejected")
             return
         }
         let currentHeadphones = Self.hasHeadphones(session.currentRoute)
@@ -534,10 +598,17 @@ private final class AudioOutput: @unchecked Sendable {
             warmedFor = nil
             pendingEffectsFrom = nil
             hadHeadphones = currentHeadphones
+            AudioDiagnostics.log(
+                "transport start timeline=\(AudioDiagnostics.timecode(Double(frame) / Self.sampleRate)) "
+                    + "limit=\(AudioDiagnostics.timecode(Double(limit) / Self.sampleRate)) "
+                    + "setup=\(String(format: "%.1f", prePlayDuration * 1000))ms "
+                    + "lead=\(String(format: "%.1f", restartLead * 1000))ms"
+            )
             fill()
         } catch {
             startFailed = true
-            halt()
+            AudioDiagnostics.log("engine play failed error=\(error.localizedDescription)")
+            halt(reason: "playFailed")
         }
     }
 
@@ -553,21 +624,25 @@ private final class AudioOutput: @unchecked Sendable {
         }
         guard configureSession(session) else {
             startFailed = true
-            halt()
+            AudioDiagnostics.log("engine session rejected category=\(session.category.rawValue)")
+            halt(reason: "sessionUnavailable")
             return false
         }
         Self.sessionUsers[ObjectIdentifier(self)] = self
         configureEngine(session: session)
         guard let engine else {
-            halt()
+            AudioDiagnostics.log("engine setup failed")
+            halt(reason: "engineUnavailable")
             return false
         }
         if !engine.isRunning {
             do {
                 try engine.start()
+                AudioDiagnostics.log("engine started")
             } catch {
                 startFailed = true
-                halt()
+                AudioDiagnostics.log("engine start failed error=\(error.localizedDescription)")
+                halt(reason: "engineStartFailed")
                 return false
             }
         }
@@ -654,12 +729,18 @@ private final class AudioOutput: @unchecked Sendable {
                                    atRate: Self.sampleRate)
             let end = run.nextFrame + count
             let terminal = end == run.limit
+            let chunkVoices = mixer.voices(startingIn: run.nextFrame ..< end)
             // Refill on render so Bluetooth output latency doesn't exhaust the lookahead.
             // The terminal buffer waits for device playback before stopping the engine.
             node.scheduleBuffer(buffer, at: time, options: [],
                                 completionCallbackType: terminal ? .dataPlayedBack : .dataRendered)
-            { [weak self] _ in
-                self?.enqueue { $0.completedBuffer(generation: generation, terminalEnd: terminal ? end : nil) }
+            { [weak self] callbackType in
+                self?.enqueue {
+                    $0.completedBuffer(
+                        generation: generation, terminalEnd: terminal ? end : nil,
+                        callbackType: callbackType, voices: chunkVoices
+                    )
+                }
             }
             run.nextFrame += count
             run.pending += 1
@@ -667,17 +748,25 @@ private final class AudioOutput: @unchecked Sendable {
         self.run = run
     }
 
-    private func completedBuffer(generation: Int, terminalEnd: Int?) {
+    private func completedBuffer(
+        generation: Int, terminalEnd: Int?, callbackType: AVAudioPlayerNodeCompletionCallbackType,
+        voices: [AudioVoice]
+    ) {
         guard generation == self.generation, let run else { return }
+        if callbackType == .dataRendered || callbackType == .dataPlayedBack {
+            let renderedAt = String(format: "%.3f", now)
+            for voice in voices.sorted(by: { ($0.start, $0.asset) < ($1.start, $1.asset) }) {
+                AudioDiagnostics.log("\(AudioDiagnostics.describe(voice)) renderHost=\(renderedAt)")
+            }
+        }
         self.run?.pending -= 1
         if terminalEnd == run.limit {
             completedFrame = run.limit
-            halt()
+            halt(reason: "terminal")
             finishAudition()
-        } else if !auditioning, run.nextFrame < run.limit, now - lastSync > Self.staleInterval {
-            effectsFloor = max(effectsFloor, playerTime(in: run) ?? 0)
-            halt()
         } else {
+            // Keep filling even if display ticks pause: the precomputed mix is independent of
+            // main-thread frames, so a brief UI hitch must not stop continuous music.
             fill()
             if auditioning, let time = playerTime(in: run), let mixer {
                 updateVoices(mixer.activeVoices(at: time, ignoreEffectsBefore: effectsFloor))
@@ -685,7 +774,16 @@ private final class AudioOutput: @unchecked Sendable {
         }
     }
 
-    private func halt(keepEngine: Bool = false) {
+    private func halt(keepEngine: Bool = false, reason: String = "unspecified") {
+        let hadRun = run != nil
+        let hadEngine = engine?.isRunning == true
+        let position = run.map { Double($0.nextFrame) / Self.sampleRate }
+        if hadRun || (!keepEngine && hadEngine) {
+            AudioDiagnostics.log(
+                "halt reason=\(reason) timeline=\(AudioDiagnostics.timecode(position ?? 0)) "
+                    + "keepEngine=\(keepEngine) running=\(hadEngine)"
+            )
+        }
         if run != nil {
             // Invalidate before stop, which may itself deliver outstanding buffer completions.
             generation += 1
@@ -696,6 +794,7 @@ private final class AudioOutput: @unchecked Sendable {
             warmedFor = nil
             if let engine, engine.isRunning {
                 engine.stop()
+                AudioDiagnostics.log("engine stopped")
             }
             leaveSession()
             updateVoices(0)
@@ -718,12 +817,13 @@ private final class AudioOutput: @unchecked Sendable {
                 as? AVAudioSession.DeactivationContext, context.source == .system else { return }
             let uptime = ProcessInfo.processInfo.systemUptime
             let interrupted = context.interruptionContext != nil
+            AudioDiagnostics.log("session inactive interrupted=\(interrupted)")
             self?.enqueue {
                 guard $0.observationID == observationID else { return }
                 if interrupted {
                     $0.interruptedAt = uptime
                 }
-                $0.invalidatePlayback(at: uptime)
+                $0.invalidatePlayback(at: uptime, reason: "sessionInactive")
             }
         })
         observers.append(center.addObserver(
@@ -733,12 +833,13 @@ private final class AudioOutput: @unchecked Sendable {
                 as? AVAudioSession.ResumptionContext else { return }
             let shouldResume = context.recommendation == .shouldResume
             let uptime = ProcessInfo.processInfo.systemUptime
+            AudioDiagnostics.log("session resumption shouldResume=\(shouldResume)")
             self?.enqueue {
                 guard $0.observationID == observationID, let interruptedAt = $0.interruptedAt,
                       uptime >= interruptedAt else { return }
                 $0.interruptedAt = nil
                 $0.resumeBlocked = !shouldResume
-                $0.invalidatePlayback(at: uptime)
+                $0.invalidatePlayback(at: uptime, reason: "sessionResumption")
             }
         })
         observers.append(center.addObserver(
@@ -753,7 +854,8 @@ private final class AudioOutput: @unchecked Sendable {
                     let session = AVAudioSession.sharedInstance()
                     Self.checkSessionOwnership(session)
                     if !$0.acceptsSession(session) {
-                        $0.invalidatePlayback(at: uptime)
+                        AudioDiagnostics.log("route category change rejected category=\(session.category.rawValue)")
+                        $0.invalidatePlayback(at: uptime, reason: "categoryChange")
                         $0.startFailed = true
                     } else {
                         $0.startFailed = false
@@ -776,7 +878,8 @@ private final class AudioOutput: @unchecked Sendable {
             let uptime = ProcessInfo.processInfo.systemUptime
             self?.enqueue {
                 guard $0.observationID == observationID, let run = $0.run, run.startedAt <= uptime else { return }
-                $0.invalidatePlayback(at: uptime)
+                AudioDiagnostics.log("engine configuration changed")
+                $0.invalidatePlayback(at: uptime, reason: "engineConfigurationChange")
             }
         })
     }
@@ -790,16 +893,17 @@ private final class AudioOutput: @unchecked Sendable {
     private func disconnectHeadphones(at uptime: Double) {
         guard !routeBlocked else { return }
         routeBlocked = true
-        invalidatePlayback(at: uptime)
+        AudioDiagnostics.log("headphones disconnected")
+        invalidatePlayback(at: uptime, reason: "headphonesDisconnected")
         headphonesDisconnected?()
     }
 
-    private func invalidatePlayback(at uptime: Double) {
+    private func invalidatePlayback(at uptime: Double, reason: String = "invalidated") {
         acceptSyncAfter = max(acceptSyncAfter, uptime)
         if let run {
             effectsFloor = max(effectsFloor, playerTime(in: run) ?? 0)
         }
-        halt()
+        halt(reason: reason)
         finishAudition()
     }
 

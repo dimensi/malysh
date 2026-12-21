@@ -155,8 +155,15 @@ final class AppStore {
     private(set) var pendingPartnerEventIDs: Set<UUID> = []
     @ObservationIgnored private var measurementsByID: [UUID: ChildMeasurement] = [:]
     @ObservationIgnored private var photosByID: [UUID: BabyPhoto] = [:]
+    private struct MilestoneRevocationCleanup {
+        let accountHint: String?
+        var cleanedViewers: Set<MilestoneViewerID> = []
+    }
+
     @ObservationIgnored private var sharedDiaryIDs: Set<UUID> = []
     @ObservationIgnored private var revokedDiaryIDs: Set<UUID> = []
+    @ObservationIgnored private var milestoneRevocationCleanups: [UUID: MilestoneRevocationCleanup] = [:]
+    @ObservationIgnored private var milestoneDeletedSharedCleanupHints: [UUID: MilestoneViewerID] = [:]
     @ObservationIgnored private var refreshTask: Task<Void, Error>?
     @ObservationIgnored private var scheduledRefresh: Task<Void, Never>?
     @ObservationIgnored private var eventScalarBackfillTask: Task<Void, Never>?
@@ -895,6 +902,7 @@ final class AppStore {
                 }
             }
         #endif
+        prepareLaunchPreferences()
         do {
             try await photoGallery.withExclusiveAccess {
                 try await persistence.load()
@@ -942,6 +950,11 @@ final class AppStore {
         }
     }
 
+    private func prepareLaunchPreferences() {
+        guard storesPreferences else { return }
+        MilestonePostcardDraft.sweepOrphanedLibraryPhotos()
+    }
+
     #if DEBUG
         private func prepareFamilyRosterFixture() {
             guard ProcessInfo.processInfo.arguments.contains("--cached-family-fixture"), familyRosterCache != nil else {
@@ -956,6 +969,16 @@ final class AppStore {
 
         private func prepareLaunchFixtures() async throws {
             let arguments = ProcessInfo.processInfo.arguments
+            if arguments.contains("--milestone-year-demo-data") {
+                guard !persistence.cloudEnabled else {
+                    print("MILESTONE_YEAR_DEMO_SKIPPED: CloudKit-enabled store")
+                    return
+                }
+                var calendar = Calendar(identifier: .gregorian)
+                calendar.timeZone = .current
+                try prepareMilestoneYearDemoData(calendar: calendar, now: Date())
+                return
+            }
             guard arguments.contains("--ui-testing") else { return }
             if arguments.contains("--reset-data"), arguments.contains("--milestone-fixture") {
                 try prepareMilestoneLaunchFixture()
@@ -985,12 +1008,132 @@ final class AppStore {
             let date = Date()
             var calendar = Calendar(identifier: .gregorian)
             calendar.timeZone = .current
-            let birthday = calendar.date(byAdding: .day, value: -7, to: calendar.startOfDay(for: date))!
+            if ProcessInfo.processInfo.arguments.contains("--milestone-year-demo-data") {
+                try prepareMilestoneYearDemoData(calendar: calendar, now: date)
+                return
+            }
+            if ProcessInfo.processInfo.arguments.contains("--milestone-demo-data") {
+                try prepareMilestoneDemoData(calendar: calendar, now: date)
+                return
+            }
+            let birthday = if ProcessInfo.processInfo.arguments.contains("--milestone-year-fixture") {
+                calendar.date(byAdding: .year, value: -1, to: calendar.startOfDay(for: date))!
+            } else {
+                calendar.date(byAdding: .day, value: -7, to: calendar.startOfDay(for: date))!
+            }
             var child = Baby(name: "Малыш", birthDate: birthday, birthDateConfirmed: true)
             child.birthDay = CivilDay(date: birthday, timeZone: calendar.timeZone)
             child.birthTimeZoneIdentifier = calendar.timeZone.identifier
             try persistence.saveBaby(child)
             UserDefaults.standard.set(child.id.uuidString, forKey: selectionPreferenceKey)
+        }
+
+        /// DEBUG-only local QA fixture: one year-old diary with a full year of daily sample events.
+        private func prepareMilestoneYearDemoData(calendar: Calendar, now: Date) throws {
+            let today = calendar.startOfDay(for: now)
+            let birthday = calendar.date(byAdding: .year, value: -1, to: today)!
+            let birthDay = CivilDay(date: birthday, timeZone: calendar.timeZone)
+            if let existing = try persistence.babies().first(where: {
+                $0.birthDateConfirmed && $0.birthDay == birthDay
+            }) {
+                UserDefaults.standard.set(existing.id.uuidString, forKey: selectionPreferenceKey)
+                UserDefaults.standard.set(existing.id.uuidString, forKey: "selectedBaby")
+                return
+            }
+            var child = Baby(name: "Малыш", birthDate: birthday, birthDateConfirmed: true)
+            child.birthDay = CivilDay(date: birthday, timeZone: calendar.timeZone)
+            child.birthTimeZoneIdentifier = calendar.timeZone.identifier
+            try persistence.saveBaby(child)
+            UserDefaults.standard.set(child.id.uuidString, forKey: selectionPreferenceKey)
+            UserDefaults.standard.set(child.id.uuidString, forKey: "selectedBaby")
+            for offset in 1 ... 365 {
+                guard let day = calendar.date(byAdding: .day, value: -offset, to: today) else { continue }
+                let variation = offset % 5
+                let events = [
+                    CareEvent(
+                        babyID: child.id, kind: .bottle,
+                        start: calendar.date(bySettingHour: 8, minute: 30, second: 0, of: day)!,
+                        end: calendar.date(bySettingHour: 8, minute: 45, second: 0, of: day)!,
+                        volumeML: 120 + variation * 15
+                    ),
+                    CareEvent(
+                        babyID: child.id, kind: .diaper,
+                        start: calendar.date(bySettingHour: 11, minute: 0, second: 0, of: day)!,
+                        end: calendar.date(bySettingHour: 11, minute: 0, second: 0, of: day)!
+                    ),
+                    CareEvent(
+                        babyID: child.id, kind: .sleep,
+                        start: calendar.date(bySettingHour: 13, minute: 0, second: 0, of: day)!,
+                        end: calendar.date(bySettingHour: 15, minute: variation * 10, second: 0, of: day)!
+                    ),
+                ]
+                for event in events {
+                    try persistence.saveEvent(event)
+                }
+            }
+            for month in 0 ..< 12 {
+                guard let measuredAt = calendar.date(byAdding: .month, value: month, to: birthday) else { continue }
+                for measurement in [
+                    ChildMeasurement(
+                        babyID: child.id, type: .weight, measuredAt: measuredAt,
+                        value: 3200 + Double(month) * 620
+                    ),
+                    ChildMeasurement(
+                        babyID: child.id, type: .height, measuredAt: measuredAt,
+                        value: 50 + Double(month) * 2.1
+                    ),
+                ] {
+                    try persistence.saveMeasurement(measurement)
+                }
+            }
+        }
+
+        /// DEBUG-only local audio QA fixture: three isolated diaries with daily sample events.
+        private func prepareMilestoneDemoData(calendar: Calendar, now: Date) throws {
+            let today = calendar.startOfDay(for: now)
+            let fixtures: [(name: String, birthday: Date)] = [
+                ("Неделя", calendar.date(byAdding: .day, value: -7, to: today)!),
+                ("Месяц", calendar.date(byAdding: .month, value: -1, to: today)!),
+                ("Год", calendar.date(byAdding: .year, value: -1, to: today)!),
+            ]
+            var selectedID: UUID?
+            for fixture in fixtures {
+                var child = Baby(name: fixture.name, birthDate: fixture.birthday, birthDateConfirmed: true)
+                child.birthDay = CivilDay(date: fixture.birthday, timeZone: calendar.timeZone)
+                child.birthTimeZoneIdentifier = calendar.timeZone.identifier
+                try persistence.saveBaby(child)
+                if fixture.name == "Месяц" {
+                    selectedID = child.id
+                }
+                let firstDay = calendar.startOfDay(for: fixture.birthday)
+                let availableDays = calendar.dateComponents([.day], from: firstDay, to: today).day ?? 0
+                let seededDays = min(31, max(1, availableDays))
+                for offset in 1 ... seededDays {
+                    guard let day = calendar.date(byAdding: .day, value: -offset, to: today) else { continue }
+                    let events = [
+                        CareEvent(babyID: child.id, kind: .bottle,
+                                  start: calendar.date(bySettingHour: 8, minute: 30, second: 0, of: day)!,
+                                  end: calendar.date(bySettingHour: 8, minute: 45, second: 0, of: day)!,
+                                  volumeML: 120),
+                        CareEvent(babyID: child.id, kind: .diaper,
+                                  start: calendar.date(bySettingHour: 11, minute: 0, second: 0, of: day)!,
+                                  end: calendar.date(bySettingHour: 11, minute: 0, second: 0, of: day)!),
+                        CareEvent(babyID: child.id, kind: .sleep,
+                                  start: calendar.date(bySettingHour: 13, minute: 0, second: 0, of: day)!,
+                                  end: calendar.date(bySettingHour: 15, minute: 0, second: 0, of: day)!),
+                        CareEvent(babyID: child.id, kind: .bottle,
+                                  start: calendar.date(bySettingHour: 17, minute: 0, second: 0, of: day)!,
+                                  end: calendar.date(bySettingHour: 17, minute: 15, second: 0, of: day)!,
+                                  volumeML: 120),
+                    ]
+                    for event in events {
+                        try persistence.saveEvent(event)
+                    }
+                }
+            }
+            if let selectedID {
+                UserDefaults.standard.set(selectedID.uuidString, forKey: selectionPreferenceKey)
+            }
         }
 
         private func prepareHealthNavigationFixture() async throws {
@@ -1238,23 +1381,49 @@ final class AppStore {
     }
 
     private func updateResolvedRevocations() {
-        for (id, revoked) in persistence.resolvedRevocations(sharedDiaryIDs) {
+        let resolved = persistence.resolvedRevocations(sharedDiaryIDs)
+        for (id, revoked) in resolved {
             if revoked {
                 if revokedDiaryIDs.insert(id).inserted {
                     if milestonesEnabled, storesPreferences {
                         outputCoordinator.removeMilestoneNotifications(for: id)
                     }
-                    if storesPreferences, let viewer = verifiedCloudMilestoneViewer {
-                        MilestonePostcardDraft.removeDrafts(for: id, viewer: viewer)
-                    }
                     invalidateAutoExport(for: id)
                     queueHealthDeletion(id, shared: true)
                 }
+                if milestoneRevocationCleanups[id] == nil {
+                    milestoneRevocationCleanups[id] = MilestoneRevocationCleanup(
+                        accountHint: persistence.currentUserRecordName
+                    )
+                }
             } else {
                 revokedDiaryIDs.remove(id)
+                milestoneRevocationCleanups.removeValue(forKey: id)
             }
         }
+        cleanUpRevokedMilestoneMedia(resolved: resolved)
         scheduleHealthRevocationCleanup()
+    }
+
+    private func cleanUpRevokedMilestoneMedia(resolved: [UUID: Bool]) {
+        guard storesPreferences, let viewer = verifiedCloudMilestoneViewer else { return }
+        let deletedIDs = milestoneDeletedSharedCleanupHints.compactMap { $0.value == viewer ? $0.key : nil }
+        for id in deletedIDs {
+            MilestonePostcardDraft.removeDrafts(for: id, viewer: viewer)
+            MilestonePhotoOverrideStore.removeOverrides(for: id, viewer: viewer)
+            milestoneDeletedSharedCleanupHints.removeValue(forKey: id)
+        }
+        for id in revokedDiaryIDs {
+            guard var cleanup = milestoneRevocationCleanups[id],
+                  !cleanup.cleanedViewers.contains(viewer)
+            else { continue }
+            let matchesHint = cleanup.accountHint.map { viewer.rawValue == "icloud:\($0)" } ?? false
+            guard matchesHint || resolved[id] == true else { continue }
+            MilestonePostcardDraft.removeDrafts(for: id, viewer: viewer)
+            MilestonePhotoOverrideStore.removeOverrides(for: id, viewer: viewer)
+            cleanup.cleanedViewers.insert(viewer)
+            milestoneRevocationCleanups[id] = cleanup
+        }
     }
 
     private func reconcileSettingsFamily(_ read: Result<FamilySnapshot?, Error>) {
@@ -1296,6 +1465,7 @@ final class AppStore {
         let partnerCandidates = partnerEventCandidates(in: result)
         if result.replacesProjection {
             invalidateAutoExportForDroppedRoots(replacingWith: upserts)
+            cleanUpMilestoneMediaForDroppedRoots(replacingWith: upserts)
             widgetAvatarRevision += 1
             pendingPartnerNotifications.removeAll()
             babies = []
@@ -1349,6 +1519,14 @@ final class AppStore {
         let replacementKeys = Set(upserts.map(\.key))
         for baby in babies where !replacementKeys.contains(DiaryRecord.Key(entity: "BabyRecord", id: baby.id)) {
             invalidateAutoExport(for: baby.id)
+        }
+    }
+
+    private func cleanUpMilestoneMediaForDroppedRoots(replacingWith upserts: [DiaryRecord]) {
+        guard storesPreferences else { return }
+        let replacementKeys = Set(upserts.map(\.key))
+        for baby in babies where !replacementKeys.contains(DiaryRecord.Key(entity: "BabyRecord", id: baby.id)) {
+            cleanUpMilestoneMediaForRemovedRoot(baby.id, wasShared: sharedDiaryIDs.contains(baby.id))
         }
     }
 
@@ -1500,8 +1678,10 @@ final class AppStore {
 
     private func removeBabyRecord(_ id: UUID, replacing: Bool) -> Bool {
         guard babies.contains(where: { $0.id == id }) else { return false }
+        let wasShared = sharedDiaryIDs.contains(id)
         if !replacing, replacingDiaryID != id {
-            queueHealthDeletion(id, shared: sharedDiaryIDs.contains(id))
+            queueHealthDeletion(id, shared: wasShared)
+            cleanUpMilestoneMediaForRemovedRoot(id, wasShared: wasShared)
         }
         babies.removeAll { $0.id == id }
         sharedDiaryIDs.remove(id)
@@ -1509,6 +1689,22 @@ final class AppStore {
             invalidateAutoExport(for: id)
         }
         return true
+    }
+
+    private func cleanUpMilestoneMediaForRemovedRoot(_ id: UUID, wasShared: Bool) {
+        if wasShared {
+            if let viewer = verifiedCloudMilestoneViewer {
+                MilestonePostcardDraft.removeDrafts(for: id, viewer: viewer)
+                MilestonePhotoOverrideStore.removeOverrides(for: id, viewer: viewer)
+            } else if let account = persistence.currentUserRecordName {
+                milestoneDeletedSharedCleanupHints[id] = MilestoneViewerID(rawValue: "icloud:\(account)")
+            }
+            return
+        }
+        removeMilestonePostcardDrafts(for: [id])
+        revokedDiaryIDs.remove(id)
+        milestoneRevocationCleanups.removeValue(forKey: id)
+        milestoneDeletedSharedCleanupHints.removeValue(forKey: id)
     }
 
     private func upsertRecord(_ record: DiaryRecord, bulk: Bool) -> Bool {
@@ -2972,6 +3168,7 @@ final class AppStore {
         guard storesPreferences else { return }
         for id in ids {
             MilestonePostcardDraft.removeDrafts(for: id)
+            MilestonePhotoOverrideStore.removeOverrides(for: id)
         }
     }
 
@@ -2995,6 +3192,8 @@ final class AppStore {
         }
         for id in ids {
             careObservationPreferencesByBaby.removeValue(forKey: id)
+            milestoneRevocationCleanups.removeValue(forKey: id)
+            milestoneDeletedSharedCleanupHints.removeValue(forKey: id)
         }
         // Pending overlays of removed diaries must not re-enter the projection.
         pendingPartnerEventsByID = pendingPartnerEventsByID.filter { !ids.contains($0.value.babyID) }
@@ -3021,12 +3220,21 @@ final class AppStore {
     enum DiaryRemoval {
         case one(UUID, invited: Bool)
         case all
+
+        var isInvitedOne: Bool {
+            if case let .one(_, invited) = self {
+                invited
+            } else {
+                false
+            }
+        }
     }
 
     func removeDiaries(_ removal: DiaryRemoval) async throws {
         appReview.cancelScheduledRequest()
         guard canChangeCloudMode,
-              persistence.cloudStartupError == nil, !persistence.cloudEnabled || cloudSharingReady
+              persistence.cloudStartupError == nil, !persistence.cloudEnabled || cloudSharingReady,
+              !removal.isInvitedOne || verifiedCloudMilestoneViewer != nil
         else {
             throw Persistence.Failure.diaryChanged
         }
@@ -3066,6 +3274,7 @@ final class AppStore {
             if invited {
                 if storesPreferences, let viewer = invitedDraftViewer {
                     MilestonePostcardDraft.removeDrafts(for: id, viewer: viewer)
+                    MilestonePhotoOverrideStore.removeOverrides(for: id, viewer: viewer)
                 }
             } else {
                 removeMilestonePostcardDrafts(for: [id])
@@ -3167,6 +3376,7 @@ final class AppStore {
             try await persistence.resetDiaries()
             if storesPreferences {
                 MilestonePostcardDraft.removeAllDrafts()
+                MilestonePhotoOverrideStore.removeAllOverrides()
             }
         } catch {
             if persistence.generation == generation, persistence.authorBackfillAccountToken == accountToken,
@@ -3179,6 +3389,7 @@ final class AppStore {
                     return false
                 }
                 if !removed.isEmpty {
+                    removeMilestonePostcardDrafts(for: removed)
                     await cleanUpAutoExportProfiles(for: removed)
                 }
             }

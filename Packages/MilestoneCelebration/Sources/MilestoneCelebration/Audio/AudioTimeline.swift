@@ -32,7 +32,7 @@ public struct AudioTimeline: Sendable {
 
     public init(
         payload: MilestoneCelebrationPayload, birthday: Bool, seed: UInt64 = 1, intensity: Double = 1,
-        reduced: Bool = false, silence: Double = 0.17
+        reduced: Bool = false, silence: Double = 0
     ) {
         self.birthday = birthday
         duration = birthday ? CelebrationScene.birthday.duration : Self.summaryStart + CelebrationScene.summary.duration
@@ -209,7 +209,7 @@ public struct AudioTimeline: Sendable {
                     add(.monthRevealed, time, "Month \(month) panel appears", duration: blend,
                         variation: variation, ordinal: month - 1)
                 case .collect:
-                    add(.circleAssembled, time, "Twelve medallions form a circle",
+                    add(.circleAssembled, time, "Twelve memories form a constellation",
                         duration: reduced ? blend : BirthdayBeat.circleEnd - time, priority: 70)
                 case .cake:
                     add(.cakeAppeared, time, "Birthday cake panel appears", duration: blend, priority: 70)
@@ -225,10 +225,16 @@ public struct AudioTimeline: Sendable {
             add(.candleExtinguished, candleOut, "Candle flame goes out", strength: 0.45,
                 position: 0.5, priority: 80, haptic: .candleOut)
             if !reduced {
-                fireworks(birthday: true, start: candleOut, end: BirthdayBeat.statisticsTime)
+                fireworks(birthday: true, start: candleOut, end: BirthdayBeat.finaleTime)
             }
-            add(.yearOutro, 39, "Final actions become available", duration: scene.duration - 39, strength: 0.65)
-            add(.postcardAppeared, 39, "Birthday postcard action appears", strength: 0.6)
+            add(
+                .yearOutro,
+                BirthdayBeat.outroTime,
+                "Final actions become available",
+                duration: scene.duration - BirthdayBeat.outroTime,
+                strength: 0.65
+            )
+            add(.postcardAppeared, BirthdayBeat.outroTime, "Birthday postcard action appears", strength: 0.6)
         }
 
         mutating func fireworks(birthday: Bool, start: Double, end: Double) {

@@ -169,7 +169,6 @@ public struct CelebrationMetrics: Equatable, Sendable {
     }
 }
 
-
 private extension CodingUserInfoKey {
     static let milestoneLocale = CodingUserInfoKey(rawValue: "MilestoneCelebration.locale")!
 }

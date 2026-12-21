@@ -9,7 +9,7 @@ public enum CelebrationScene: String, CaseIterable, Codable, Sendable {
         case .greeting: 4
         case .experience: 8
         case .summary: 3
-        case .birthday: 40
+        case .birthday: 50
         }
     }
 }
@@ -58,8 +58,19 @@ public enum CelebrationEffect: String, CaseIterable, Sendable {
         }
     }
 
+    private var interactiveBirthday: Bool {
+        scene == .birthday && effect == nil && !autoAdvance && playbackLoop == nil
+    }
+
+    var awaitingWish: Bool {
+        interactiveBirthday && !isPlaying && time == BirthdayBeat.wishTime
+    }
+
     public var autoAdvance = false {
         didSet {
+            if autoAdvance, !oldValue, scene == .birthday, effect == nil, time == BirthdayBeat.wishTime {
+                play()
+            }
             if autoAdvance, !oldValue, effect == nil, scene == .greeting, time >= scene.duration {
                 if isPlaying, let lastUptime {
                     anchor = (lastUptime, scene.duration)
@@ -272,7 +283,7 @@ public enum CelebrationEffect: String, CaseIterable, Sendable {
         lastUptime = uptime
         guard let previousUptime else {
             anchor = (uptime, playbackTime)
-            syncAudio()
+            syncAudio(transportUptime: uptime)
             return
         }
         guard uptime > previousUptime else { return }
@@ -280,12 +291,17 @@ public enum CelebrationEffect: String, CaseIterable, Sendable {
         let elapsed = uptime - previousUptime
         fps = 1 / elapsed
         guard speed > 0 else {
-            syncAudio()
+            syncAudio(transportUptime: uptime)
             return
         }
 
         let previousTime = playbackTime
         let nextTime = anchor.sceneTime + (uptime - anchor.uptime) * speed
+        if interactiveBirthday, previousTime < BirthdayBeat.wishTime, nextTime >= BirthdayBeat.wishTime {
+            time = BirthdayBeat.wishTime
+            pause()
+            return
+        }
         let end = duration
         let loop = playbackLoop
         let wraps = loop.map { nextTime >= $0.upperBound } ?? false
@@ -318,15 +334,19 @@ public enum CelebrationEffect: String, CaseIterable, Sendable {
             isPlaying = false
             lastUptime = nil
         }
-        syncAudio(discontinuity: wraps, effectsFrom: wraps ? loop?.lowerBound : nil)
+        syncAudio(discontinuity: wraps, effectsFrom: wraps ? loop?.lowerBound : nil, transportUptime: uptime)
 
         if let cue {
-            if haptics, !prefersReducedMotion {
-                hapticPlayer.play(cue)
-            }
-            if soundEnabled {
-                onSoundCue?(cue.kind.rawValue)
-            }
+            emit(cue)
+        }
+    }
+
+    private func emit(_ cue: CelebrationCue) {
+        if haptics, !prefersReducedMotion {
+            hapticPlayer.play(cue)
+        }
+        if soundEnabled {
+            onSoundCue?(cue.kind.rawValue)
         }
     }
 
@@ -337,7 +357,9 @@ public enum CelebrationEffect: String, CaseIterable, Sendable {
         return audioLoop
     }
 
-    private func syncAudio(discontinuity: Bool = false, effectsFrom: Double? = nil) {
+    private func syncAudio(
+        discontinuity: Bool = false, effectsFrom: Double? = nil, transportUptime: Double? = nil
+    ) {
         guard let audioDirector, let preparedAudio else { return }
 
         let offset: Double = switch scene {
@@ -351,6 +373,9 @@ public enum CelebrationEffect: String, CaseIterable, Sendable {
         if waitsInGreeting {
             limit = scene.duration
         }
+        if interactiveBirthday, time < BirthdayBeat.wishTime {
+            limit = BirthdayBeat.wishTime
+        }
         if let playbackLoop {
             limit = min(limit, offset + playbackLoop.upperBound)
         }
@@ -361,7 +386,7 @@ public enum CelebrationEffect: String, CaseIterable, Sendable {
             && preparedAudio.birthday == (scene == .birthday)
         audioDirector.sync(
             time: position, playing: playing, speed: speed, until: limit, discontinuity: discontinuity,
-            effectsFrom: effectsFrom.map { offset + $0 }
+            effectsFrom: effectsFrom.map { offset + $0 }, transportUptime: transportUptime
         )
         let voices = playing ? audioDirector.activeVoices : 0
         if activeVoices != voices {

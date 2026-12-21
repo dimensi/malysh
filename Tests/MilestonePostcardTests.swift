@@ -20,12 +20,22 @@ final class MilestonePostcardTests: XCTestCase {
         let diaryID = UUID()
         let ownerPhotoID = UUID()
         let barrierID = UUID()
+        let keptID = UUID()
+        let orphanID = UUID()
+        let sweepBarrierID = UUID()
+        let sweepKey = MilestonePostcardDraft.settingsKey(
+            for: .init(babyID: UUID(), kind: .month02), viewer: viewer
+        )
         defer {
             defaults.removeObject(forKey: key)
             defaults.removeObject(forKey: ownerKey)
             defaults.removeObject(forKey: otherBabyKey)
+            defaults.removeObject(forKey: sweepKey)
             MilestonePostcardDraft.discard(.library(libraryID))
             MilestonePostcardDraft.discard(.library(barrierID))
+            MilestonePostcardDraft.discard(.library(keptID))
+            MilestonePostcardDraft.discard(.library(orphanID))
+            MilestonePostcardDraft.discard(.library(sweepBarrierID))
         }
 
         let options = MilestonePostcardOptions(
@@ -78,6 +88,21 @@ final class MilestonePostcardTests: XCTestCase {
         for (key, photoID) in retainedDrafts {
             let retained = try XCTUnwrap(defaults.data(forKey: key))
             XCTAssertEqual(try decoder.decode(MilestonePostcardDraft.self, from: retained).singlePhoto, .diary(photoID))
+        }
+        try await MilestonePostcardDraft.writeLibraryPhoto(jpeg, id: keptID)
+        try await MilestonePostcardDraft.writeLibraryPhoto(jpeg, id: orphanID)
+        try defaults.set(
+            encoder.encode(MilestonePostcardDraft(options: options, singlePhoto: .library(keptID))),
+            forKey: sweepKey
+        )
+        MilestonePostcardDraft.sweepOrphanedLibraryPhotos()
+        try await MilestonePostcardDraft.writeLibraryPhoto(jpeg, id: sweepBarrierID)
+        _ = try await MilestonePostcardDraft.libraryPhoto(keptID)
+        do {
+            _ = try await MilestonePostcardDraft.libraryPhoto(orphanID)
+            XCTFail("Orphaned private photo survived the launch sweep")
+        } catch let error as CocoaError {
+            XCTAssertEqual(error.code, .fileReadNoSuchFile)
         }
     }
 

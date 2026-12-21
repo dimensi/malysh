@@ -2247,6 +2247,64 @@
         }
       }
     },
+    "%lld тёплых кормлений": {
+      "localizations": {
+        "en-US": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "needs_review",
+                  "value": "%lld warm feeding"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "needs_review",
+                  "value": "%lld warm feedings"
+                }
+              }
+            }
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "%lld жылы тамақтандыру"
+          }
+        },
+        "ru": {
+          "variations": {
+            "plural": {
+              "few": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld тёплых кормления"
+                }
+              },
+              "many": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld тёплых кормлений"
+                }
+              },
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld тёплое кормление"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld тёплых кормления"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "%lld ч": {
       "localizations": {
         "en-US": {
@@ -2420,6 +2478,64 @@
                 "stringUnit": {
                   "state": "translated",
                   "value": "%lld часа"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld часов сладких снов": {
+      "localizations": {
+        "en-US": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "needs_review",
+                  "value": "%lld hour of sweet sleep"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "needs_review",
+                  "value": "%lld hours of sweet sleep"
+                }
+              }
+            }
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "%lld сағат тәтті ұйқы"
+          }
+        },
+        "ru": {
+          "variations": {
+            "plural": {
+              "few": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld часа сладких снов"
+                }
+              },
+              "many": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld часов сладких снов"
+                }
+              },
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld час сладких снов"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld часа сладких снов"
                 }
               }
             }
@@ -5945,6 +6061,28 @@
         }
       }
     },
+    "А ведь совсем недавно…": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "But it seems like only yesterday…"
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Ал кеше ғана болғандай…"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "А ведь совсем недавно…"
+          }
+        }
+      }
+    },
     "Автовыбор": {
       "localizations": {
         "en-US": {
@@ -7199,6 +7337,50 @@
         }
       }
     },
+    "В дневнике нет снимков за этот период.": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "There are no photos for this period in the diary."
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Күнделікте бұл кезеңге арналған суреттер жоқ."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "В дневнике нет снимков за этот период."
+          }
+        }
+      }
+    },
+    "В дневнике пока нет фото за этот период.": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "There are no photos for this period in the diary yet."
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Күнделікте бұл кезеңге арналған фотосурет әлі жоқ."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "В дневнике пока нет фото за этот период."
+          }
+        }
+      }
+    },
     "В избранное": {
       "localizations": {
         "en-US": {
@@ -8305,6 +8487,50 @@
           "stringUnit": {
             "state": "needs_review",
             "value": "Есеп түрі"
+          }
+        }
+      }
+    },
+    "Видео готово": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Video ready"
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Бейне дайын"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Видео готово"
+          }
+        }
+      }
+    },
+    "Видео сохранено в «Фото»": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Video saved to Photos"
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Бейне «Фото» қолданбасына сақталды"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Видео сохранено в «Фото»"
           }
         }
       }
@@ -10065,6 +10291,28 @@
         }
       }
     },
+    "Выбрано из «Фото»": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Selected from Photos"
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "«Фото» қолданбасынан таңдалды"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Выбрано из «Фото»"
+          }
+        }
+      }
+    },
     "Выбрано: %lld": {
       "localizations": {
         "en-US": {
@@ -10209,6 +10457,28 @@
         }
       }
     },
+    "Выбрать из дневника": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Choose from diary"
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Күнделіктен таңдау"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Выбрать из дневника"
+          }
+        }
+      }
+    },
     "Выбрать или ввести": {
       "localizations": {
         "en-US": {
@@ -10221,6 +10491,28 @@
           "stringUnit": {
             "state": "needs_review",
             "value": "Таңдау немесе енгізу"
+          }
+        }
+      }
+    },
+    "Выбрать или заменить фото": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Choose or replace photo"
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Фотосуретті таңдау немесе ауыстыру"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Выбрать или заменить фото"
           }
         }
       }
@@ -10717,6 +11009,28 @@
           "stringUnit": {
             "state": "needs_review",
             "value": "PDF дайындалуда…"
+          }
+        }
+      }
+    },
+    "Готовим видео… %lld%%": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Preparing video… %lld%%"
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Бейне дайындалуда… %lld%%"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Готовим видео… %lld%%"
           }
         }
       }
@@ -13925,6 +14239,28 @@
         }
       }
     },
+    "Желание загадано ✨": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Wish made ✨"
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Тілек тіленді ✨"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Желание загадано ✨"
+          }
+        }
+      }
+    },
     "Жидкий": {
       "localizations": {
         "en-US": {
@@ -17077,6 +17413,28 @@
         }
       }
     },
+    "Использовать фото достижения": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Use milestone photo"
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Белес фотосуретін пайдалану"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Использовать фото достижения"
+          }
+        }
+      }
+    },
     "Использовать фото из дневника": {
       "localizations": {
         "en-US": {
@@ -20081,6 +20439,50 @@
         }
       }
     },
+    "На %@ кг больше счастья": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "%@ kg more happiness"
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "%@ кг бақыт қосты"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "На %@ кг больше счастья"
+          }
+        }
+      }
+    },
+    "На %@ см ближе к звёздам": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "%@ cm closer to the stars"
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "%@ см жұлдыздарға жақын"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "На %@ см ближе к звёздам"
+          }
+        }
+      }
+    },
     "На будущее": {
       "localizations": {
         "en-US": {
@@ -21751,6 +22153,28 @@
         }
       }
     },
+    "Не удалось выбрать фото": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Couldn't choose photo"
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Фотосуретті таңдау мүмкін болмады"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не удалось выбрать фото"
+          }
+        }
+      }
+    },
     "Не удалось выполнить действие": {
       "localizations": {
         "en-US": {
@@ -21955,6 +22379,28 @@
           "stringUnit": {
             "state": "needs_review",
             "value": "Фотосуретті жүктеу мүмкін болмады. Оны қайта таңдаңыз."
+          }
+        }
+      }
+    },
+    "Не удалось записать видео.": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Couldn't write the video."
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Бейнені жазу мүмкін болмады."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не удалось записать видео."
           }
         }
       }
@@ -22429,6 +22875,50 @@
         }
       }
     },
+    "Не удалось подготовить кадр фильма.": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Couldn't prepare the film frame."
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Фильм кадрын дайындау мүмкін болмады."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не удалось подготовить кадр фильма."
+          }
+        }
+      }
+    },
+    "Не удалось подготовить музыку для видео.": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Couldn't prepare music for the video."
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Бейнеге арналған музыканы дайындау мүмкін болмады."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не удалось подготовить музыку для видео."
+          }
+        }
+      }
+    },
     "Не удалось подготовить файл для отправки.": {
       "localizations": {
         "en-US": {
@@ -22883,6 +23373,28 @@
         }
       }
     },
+    "Не удалось собрать видео со звуком.": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Couldn't assemble the video with sound."
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Дыбысты бейнені құрастыру мүмкін болмады."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не удалось собрать видео со звуком."
+          }
+        }
+      }
+    },
     "Не удалось создать PNG.": {
       "localizations": {
         "en-US": {
@@ -22895,6 +23407,28 @@
           "stringUnit": {
             "state": "needs_review",
             "value": "PNG жасау мүмкін болмады."
+          }
+        }
+      }
+    },
+    "Не удалось создать видео": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Couldn't create video"
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Бейне жасау мүмкін болмады"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не удалось создать видео"
           }
         }
       }
@@ -22915,6 +23449,28 @@
         }
       }
     },
+    "Не удалось сохранить в «Фото»: %@": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Couldn't save to Photos: %@"
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "«Фото» қолданбасына сақтау мүмкін болмады: %@"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не удалось сохранить в «Фото»: %@"
+          }
+        }
+      }
+    },
     "Не удалось сохранить выбранное фото в черновике.": {
       "localizations": {
         "en-US": {
@@ -22927,6 +23483,28 @@
           "stringUnit": {
             "state": "needs_review",
             "value": "Таңдалған фотосуретті нобайда сақтау мүмкін болмады."
+          }
+        }
+      }
+    },
+    "Не удалось сохранить выбранное фото.": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Couldn't save the selected photo."
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Таңдалған фотосуретті сақтау мүмкін болмады."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не удалось сохранить выбранное фото."
           }
         }
       }
@@ -27313,6 +27891,28 @@
         }
       }
     },
+    "Первый день рождения.mp4": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "First Birthday.mp4"
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Бірінші туған күн.mp4"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Первый день рождения.mp4"
+          }
+        }
+      }
+    },
     "Первый запуск": {
       "localizations": {
         "en-US": {
@@ -28253,6 +28853,28 @@
           "stringUnit": {
             "state": "needs_review",
             "value": "Фотолар таңдалуда…"
+          }
+        }
+      }
+    },
+    "Подбираем фото…": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Choosing photo…"
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Фотосурет таңдалуда…"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Подбираем фото…"
           }
         }
       }
@@ -32771,6 +33393,28 @@
         }
       }
     },
+    "Разрешите добавление видео в настройках iPhone, чтобы сохранить его в «Фото».": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Allow adding videos in iPhone Settings to save it to Photos."
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Оны «Фото» қолданбасына сақтау үшін iPhone параметрлерінде бейне қосуды рұқсат етіңіз."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Разрешите добавление видео в настройках iPhone, чтобы сохранить его в «Фото»."
+          }
+        }
+      }
+    },
     "Разрешите добавление фото в настройках iOS.": {
       "localizations": {
         "en-US": {
@@ -33625,6 +34269,28 @@
         }
       }
     },
+    "С первым днём рождения! ❤️": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Happy first birthday! ❤️"
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Тұңғыш туған күніңізбен! ❤️"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "С первым днём рождения! ❤️"
+          }
+        }
+      }
+    },
     "С первым днём рождения, %@!": {
       "localizations": {
         "en-US": {
@@ -33637,6 +34303,28 @@
           "stringUnit": {
             "state": "needs_review",
             "value": "Тұңғыш туған күніңізбен, %@!"
+          }
+        }
+      }
+    },
+    "С первым днём рождения, %@! ❤️": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Happy first birthday, %@! ❤️"
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Тұңғыш туған күніңізбен, %@! ❤️"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "С первым днём рождения, %@! ❤️"
           }
         }
       }
@@ -36347,6 +37035,28 @@
         }
       }
     },
+    "Сохранить видео": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Save video"
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Бейнені сақтау"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Сохранить видео"
+          }
+        }
+      }
+    },
     "Сохранить результат без отмеченных процедур?": {
       "localizations": {
         "en-US": {
@@ -36359,6 +37069,28 @@
           "stringUnit": {
             "state": "needs_review",
             "value": "Белгіленген процедураларсыз нәтижені сақтау керек пе?"
+          }
+        }
+      }
+    },
+    "Сохраняем в Фото…": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Saving to Photos…"
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "«Фото» қолданбасына сақталуда…"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Сохраняем в Фото…"
           }
         }
       }
@@ -39453,6 +40185,50 @@
         }
       }
     },
+    "Фото достижения": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Milestone photo"
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Белес фотосуреті"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Фото достижения"
+          }
+        }
+      }
+    },
+    "Фото достижения пока недоступно.": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Milestone photo isn't available yet."
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Белес фотосуреті әзірге қолжетімсіз."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Фото достижения пока недоступно."
+          }
+        }
+      }
+    },
     "Фото недоступно. Выберите снимок, сохранённый на устройстве.": {
       "localizations": {
         "en-US": {
@@ -39657,6 +40433,28 @@
           "stringUnit": {
             "state": "needs_review",
             "value": "Нәжіс түсі"
+          }
+        }
+      }
+    },
+    "Целый год твоих улыбок, открытий и наших первых разов.": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "A whole year of your smiles, discoveries, and our first times."
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Сенің күлкіңнің, жаңалықтарыңның және біздің алғашқы сәттеріміздің бүтін бір жылы."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Целый год твоих улыбок, открытий и наших первых разов."
           }
         }
       }

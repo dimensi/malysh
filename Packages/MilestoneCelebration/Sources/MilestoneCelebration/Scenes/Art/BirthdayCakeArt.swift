@@ -13,7 +13,8 @@ struct BirthdayCakeArt: View {
             let cakeY = size.height * 0.59
             let base = cakeY - cakeHeight * 0.20
             let center = size.width / 2
-            let lift = reduceMotion ? 0 : Motion.smooth(24.8, 25.17, time)
+            let liftStart = BirthdayBeat.wishTime + 0.4
+            let lift = reduceMotion ? 0 : Motion.smooth(liftStart, liftStart + 0.37, time)
             let height = width * (0.23 + 0.36 * lift)
             let flameHeight = width * (0.11 + 0.04 * lift)
             let wick = base - height
@@ -39,14 +40,24 @@ struct BirthdayCakeArt: View {
                         .position(x: center, y: base - height / 2)
                         .opacity(lift)
                 }
-                if time >= 22.8, time < 25.3 {
+                if time >= CelebrationCue.birthdayCandleIgniteTime, time < CelebrationCue.birthdayCandleOutTime {
                     flame
                         .frame(width: flameHeight * 0.61, height: flameHeight)
                         .scaleEffect(reduceMotion ? 1 : 0.95 + 0.055 * sin(time * 32), anchor: .bottom)
                         .rotationEffect(.degrees(reduceMotion ? 0 : sin(time * 20) * 8), anchor: .bottom)
                         .position(x: center, y: wick - flameHeight / 2)
-                        .opacity(Motion.smooth(22.8, 22.98, time) * (1 - Motion.smooth(25.24, 25.3, time)))
-                } else if !reduceMotion, time >= 25.3, time < 27 {
+                        .opacity(Motion.smooth(
+                            CelebrationCue.birthdayCandleIgniteTime,
+                            CelebrationCue.birthdayCandleIgniteTime + 0.18,
+                            time
+                        ) * (1 - Motion.smooth(
+                            CelebrationCue.birthdayCandleOutTime - 0.06,
+                            CelebrationCue.birthdayCandleOutTime,
+                            time
+                        )))
+                } else if !reduceMotion, time >= CelebrationCue.birthdayCandleOutTime,
+                          time < CelebrationCue.birthdayCandleOutTime + 1.7
+                {
                     smoke(width: width)
                         .position(x: center, y: wick)
                 }
@@ -142,7 +153,7 @@ struct BirthdayCakeArt: View {
     }
 
     private func smoke(width: CGFloat) -> some View {
-        let age = time - 25.3
+        let age = time - CelebrationCue.birthdayCandleOutTime
         return ZStack {
             ForEach(0 ..< 5) { index in
                 let rise = age * 0.75 - Double(index) * 0.09

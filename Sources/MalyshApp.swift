@@ -37,6 +37,9 @@ struct MalyshApp: App {
             configuredContent
                 .modifier(AppReviewPromptHost(store: store))
                 .task {
+                    await Task.detached(priority: .utility) {
+                        MilestoneVideoFileStore.cleanupOrphans()
+                    }.value
                     await CareActivityRuntime.shared.ensureReady(checkCloudAccount: false)
                     await store.resumeInvitation()
                     // The Live Activity card writer may populate the pending cache

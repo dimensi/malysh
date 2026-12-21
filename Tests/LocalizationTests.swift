@@ -73,12 +73,17 @@ final class LocalizationTests: XCTestCase {
             "Choose an existing calendar event to link to a visit in the Health section."
         )
         XCTAssertEqual(en.localizedString(forKey: "NSPhotoLibraryAddUsageDescription", value: nil, table: "InfoPlist"),
-                       "Save the original photo to Photos on this iPhone.")
+                       "Save photos and videos to Photos on this iPhone.")
         XCTAssertEqual(kk.localizedString(forKey: "NSCameraUsageDescription", value: nil, table: "InfoPlist"),
                        "Сәбиді суретке түсіріп, отбасылық күнделікке қосу үшін.")
         XCTAssertEqual(localized("Дневник Малыша.json", in: en), "Malysh Diary.json")
         XCTAssertEqual(localized("Дневник за период.json", in: en), "Period Diary.json")
         XCTAssertEqual(localized("Отчёт для педиатра.pdf", in: en), "Pediatrician Report.pdf")
+        XCTAssertEqual(localized("Фото достижения", in: en), "Milestone photo")
+        XCTAssertEqual(localized("Целый год твоих улыбок, открытий и наших первых разов.", in: kk),
+                       "Сенің күлкіңнің, жаңалықтарыңның және біздің алғашқы сәттеріміздің бүтін бір жылы.")
+        XCTAssertEqual(localized("Желание загадано\u{00a0}✨", in: en), "Wish made\u{00a0}✨")
+
         XCTAssertEqual(localized("Язык", in: en), "Language")
         XCTAssertEqual(localized("Язык", in: kk), "Тіл")
         XCTAssertEqual(localized("Язык интерфейса выбирается в настройках iOS.", in: en),

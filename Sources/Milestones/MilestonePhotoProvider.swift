@@ -39,19 +39,11 @@ final class MilestonePhotoProvider {
         let firstMonth = window.monthPeriods.isEmpty
             ? MilestoneKind.allCases.firstIndex(of: window.id.kind) ?? 0
             : 1
+        let newbornPeriod = newbornPeriod
         return try await read { album in
             let photos = try album.photos(in: periods)
-            var calendar = Calendar(identifier: .gregorian)
-            var newborn: BabyPhoto?
-            if let zone = TimeZone(identifier: window.timeZoneIdentifier) {
-                calendar.timeZone = zone
-                if let birth = window.birthDay.date(calendar: calendar),
-                   let daySeven = calendar.date(byAdding: .day, value: 7, to: birth)
-                {
-                    newborn = Self.preferred(photos.filter {
-                        $0.capturedAt >= birth && $0.capturedAt < calendar.startOfDay(for: daySeven)
-                    })
-                }
+            let newborn: BabyPhoto? = newbornPeriod.flatMap { period in
+                Self.preferred(photos.filter { period.contains($0.capturedAt) })
             }
 
             var months: [Int: BabyPhoto] = [:]
@@ -66,6 +58,44 @@ final class MilestonePhotoProvider {
         }
     }
 
+    func period(for kind: MilestoneKind) -> MilestonePeriod? {
+        switch kind {
+        case .week01:
+            return newbornPeriod
+        default:
+            guard let month = kind.monthNumber else { return nil }
+            if !window.monthPeriods.isEmpty {
+                guard window.monthPeriods.indices.contains(month - 1) else { return nil }
+                return window.monthPeriods[month - 1]
+            }
+            return kind == window.id.kind ? window.period : nil
+        }
+    }
+
+    func photo(id: UUID) async throws -> BabyPhoto? {
+        try validate()
+        let periods = window.monthPeriods.isEmpty ? [window.period] : Array(window.monthPeriods.prefix(12))
+        return try await read { album in
+            try album.photos(in: periods).first { $0.id == id }
+        }
+    }
+
+    func photoImage(
+        id: UUID, in period: MilestonePeriod, maxPixelSize: Int
+    ) async throws -> (image: CGImage, date: Date)? {
+        try validate()
+        guard maxPixelSize > 0, period.start >= authorizedStart, period.endExclusive <= authorizedEnd else {
+            return nil
+        }
+        return try await read { album in
+            guard let photo = try album.photos(in: [period]).first(where: { $0.id == id }),
+                  let image = try album.image(id: id, start: period.start, end: period.endExclusive,
+                                              edge: min(maxPixelSize, 2048))
+            else { return nil }
+            return (image, photo.capturedAt)
+        }
+    }
+
     func image(for photo: BabyPhoto, maxPixelSize: Int) async throws -> CGImage? {
         try validate()
         guard photo.babyID == window.id.babyID, maxPixelSize > 0 else { return nil }
@@ -74,6 +104,23 @@ final class MilestonePhotoProvider {
         return try await read { album in
             try album.image(id: photo.id, start: start, end: end, edge: min(maxPixelSize, 2048))
         }
+    }
+
+    private var newbornPeriod: MilestonePeriod? {
+        var calendar = Calendar(identifier: .gregorian)
+        guard let zone = TimeZone(identifier: window.timeZoneIdentifier) else { return nil }
+        calendar.timeZone = zone
+        guard let birth = window.birthDay.date(calendar: calendar),
+              let daySeven = calendar.date(byAdding: .day, value: 7, to: birth)
+        else { return nil }
+        let start = calendar.startOfDay(for: birth)
+        let end = calendar.startOfDay(for: daySeven)
+        return MilestonePeriod(
+            startDay: CivilDay(date: start, timeZone: zone),
+            endDayExclusive: CivilDay(date: end, timeZone: zone),
+            start: start,
+            endExclusive: end
+        )
     }
 
     private var authorizedStart: Date {

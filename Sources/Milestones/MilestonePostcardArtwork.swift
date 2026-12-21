@@ -433,9 +433,51 @@ struct MilestonePostcardArtwork: Sendable, Equatable {
             image.draw(in: CGRect(x: -rect.width / 2, y: -rect.height / 2, width: rect.width, height: rect.height))
             context.restoreGState()
         }
+        if payload.id.kind == .month12 {
+            drawCandleFlame(in: frame, context: context)
+        }
         if !hasBear {
             drawBear(illustration, in: frame.insetBy(dx: frame.width / 5, dy: frame.height / 5))
         }
+    }
+
+    /// The artist sheet marks the postcard wick tip at (386, 224) in the 480 × 400 scene.
+    private func drawCandleFlame(in frame: CGRect, context: CGContext) {
+        let unit = frame.width / 480
+        let x = frame.minX + 386 * unit
+        let y = frame.minY + 224 * unit
+        let width = 8 * unit
+        let height = 12 * unit
+        let path = CGMutablePath()
+        path.move(to: CGPoint(x: x, y: y - height))
+        path.addCurve(
+            to: CGPoint(x: x, y: y),
+            control1: CGPoint(x: x, y: y - height * 0.60),
+            control2: CGPoint(x: x + width * 0.50, y: y - height * 0.07)
+        )
+        path.addQuadCurve(
+            to: CGPoint(x: x, y: y - height),
+            control: CGPoint(x: x - width * 0.40, y: y - height * 0.07)
+        )
+        path.closeSubpath()
+        let colors = [
+            UIColor.orange.cgColor,
+            UIColor(red: 1, green: 0.81, blue: 0.44, alpha: 1).cgColor,
+            UIColor.white.cgColor,
+        ] as CFArray
+        guard let gradient = CGGradient(
+            colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors, locations: [0, 0.55, 1]
+        ) else { return }
+        context.saveGState()
+        context.setShadow(
+            offset: .zero, blur: 4 * unit, color: UIColor.orange.withAlphaComponent(0.75).cgColor
+        )
+        context.addPath(path)
+        context.clip()
+        context.drawLinearGradient(
+            gradient, start: CGPoint(x: x, y: y - height), end: CGPoint(x: x, y: y), options: []
+        )
+        context.restoreGState()
     }
 
     func photo(forMonth month: Int?) -> UIImage? {

@@ -425,6 +425,32 @@ struct MilestonePostcardMonthPicker: View {
     let illustrated: Bool
     let select: (UUID?) -> Void
 
+    var body: some View {
+        MilestoneDiaryPhotoPicker(
+            title: String(localized: "Месяц \(month)"),
+            period: period,
+            provider: provider,
+            selectedID: override,
+            autoSelected: override == nil && !illustrated,
+            emptyMessage: String(localized: "В дневнике нет снимков за этот месяц."),
+            failureMessage: String(localized: "Не удалось загрузить снимки этого месяца.")
+        ) { photoID in
+            select(photoID)
+        }
+    }
+}
+
+@MainActor
+struct MilestoneDiaryPhotoPicker: View {
+    let title: String
+    let period: MilestonePeriod
+    let provider: MilestonePhotoProvider
+    let selectedID: UUID?
+    let autoSelected: Bool
+    let emptyMessage: String
+    let failureMessage: String
+    let select: (UUID?) -> Void
+
     @Environment(\.dismiss) private var dismiss
     @State private var photos: [BabyPhoto]?
     @State private var failed = false
@@ -433,14 +459,14 @@ struct MilestonePostcardMonthPicker: View {
         NavigationStack {
             List {
                 Button("Автовыбор", systemImage: "wand.and.stars") { choose(nil) }
-                    .accessibilityAddTraits(override == nil && !illustrated ? .isSelected : [])
+                    .accessibilityAddTraits(autoSelected ? .isSelected : [])
                     .frame(minHeight: AppDesign.Metrics.minimumTouch)
                 if failed {
-                    Text("Не удалось загрузить снимки этого месяца.")
+                    Text(failureMessage)
                         .foregroundStyle(AppDesign.Palette.secondaryText)
                 } else if let photos {
                     if photos.isEmpty {
-                        Text("В дневнике нет снимков за этот месяц.")
+                        Text(emptyMessage)
                             .foregroundStyle(AppDesign.Palette.secondaryText)
                     }
                     ForEach(photos) { photo in
@@ -449,13 +475,13 @@ struct MilestonePostcardMonthPicker: View {
                         } label: {
                             MilestonePostcardPhotoRow(photo: photo, provider: provider)
                         }
-                        .accessibilityAddTraits(override == photo.id ? .isSelected : [])
+                        .accessibilityAddTraits(selectedID == photo.id ? .isSelected : [])
                     }
                 } else {
                     ProgressView("Загрузка снимков…")
                 }
             }
-            .navigationTitle("Месяц \(month)")
+            .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {

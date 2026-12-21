@@ -2,7 +2,7 @@
 set -euo pipefail
 
 if (( $# < 2 || $# > 3 )); then
-  echo "Usage: bash $0 UDID NEW_OUTPUT_DIR [--export-only|month|year|both]" >&2
+  echo "Usage: bash $0 UDID NEW_OUTPUT_DIR [--export-only|week|month|year|both|all]" >&2
   exit 2
 fi
 
@@ -10,10 +10,12 @@ udid=$1
 bundle_id=dev.dimensi.malysh.milestonedemo
 case "${3:-}" in
   ""|--export-only) scenarios=() ;;
+  week) scenarios=(week) ;;
   month) scenarios=(month) ;;
   year) scenarios=(year) ;;
   both) scenarios=(month year) ;;
-  *) echo "Choose --export-only, month, year or both." >&2; exit 2 ;;
+  all) scenarios=(week month year) ;;
+  *) echo "Choose --export-only, week, month, year, both or all." >&2; exit 2 ;;
 esac
 
 demo=$(cd -- "$(dirname -- "$0")" && pwd -P)
@@ -45,7 +47,7 @@ for (( attempt = 0; attempt < 120; attempt++ )); do
 done
 [[ -f "$exports/success.txt" ]] || { echo "Timed out waiting for -exportAudio." >&2; exit 1; }
 
-for file in month01-cues.json week01-cues.json month06-cues.json month12-cues.json year-cues.json month.wav year.wav; do
+for file in month01-cues.json week01-cues.json month06-cues.json month12-cues.json year-cues.json week.wav month.wav year.wav; do
   cp -- "$exports/$file" "$output/$file"
 done
 
@@ -76,12 +78,18 @@ if [[ -n ${scenarios[0]:-} ]]; then
     wait_seconds=$(awk -v duration="$duration" 'BEGIN {print int(duration) + 5}')
     rm -f -- "$anchor"
     raw=$output/.$scenario-capture.mp4
+    case "$scenario" in
+      week) launch_args=(-demo month -kind week01 -audioCapture) ;;
+      month) launch_args=(-demo month -audioCapture) ;;
+      year) launch_args=(-demo year -audioCapture) ;;
+      *) echo "Unknown scenario: $scenario" >&2; exit 2 ;;
+    esac
     xcrun simctl terminate "$udid" "$bundle_id"
     sleep 1 # Let SpringBoard replace the previous demo before recording.
     xcrun simctl io "$udid" recordVideo --codec=h264 --mask=ignored "$raw" &
     recorder=$!
     sleep 1
-    xcrun simctl launch --terminate-running-process "$udid" "$bundle_id" -demo "$scenario" -audioCapture
+    xcrun simctl launch --terminate-running-process "$udid" "$bundle_id" "${launch_args[@]}"
 
     sleep "$wait_seconds" &
     timer=$!
