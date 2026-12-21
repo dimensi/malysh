@@ -10,7 +10,7 @@
 |---|---:|---|
 | `{week01,month01…month12}/hero.png`, `month09/hide.png` | 920 | Индексированный PNG с альфой |
 | `{week01,month01…month12}/background.png` | 1440 | Индексированный PNG |
-| `{week01,month01…month12}/foreground.png`, `{month03,month04}/cloud_back.png`, `Shared/cloud_{back,front}.png` | 980 | Без принудительной индексации |
+| `{week01,month01…month12}/foreground.png`, `{month03,month04}/cloud_back.png`, `Shared/cloud_{back,front}.png` | 1152 | Без принудительной индексации |
 | `{week01,month01…month12}/thumbnail.png` | 280 | Без принудительной индексации |
 | `month05/mat.png` | 980 | Индексированный PNG с альфой |
 | `month06/{bowl,spoon,grip}.png` | 600 (`grip` остаётся 254) | Индексированные миска и ложка; полноцветная лапка |

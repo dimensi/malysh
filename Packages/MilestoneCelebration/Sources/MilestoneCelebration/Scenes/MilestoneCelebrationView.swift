@@ -492,7 +492,7 @@ public struct MilestoneCelebrationView: View {
                 if let columns, let origin {
                     wideHero(time: time, columns: columns, origin: origin)
                 } else {
-                    hero(time: time, availableHeight: heroHeight)
+                    hero(time: time, availableHeight: heroHeight, containerWidth: size.width)
                         .frame(width: contentWidth)
                         .frame(maxWidth: .infinity)
                 }
@@ -655,7 +655,8 @@ public struct MilestoneCelebrationView: View {
                 ZStack {
                     HeroArt(
                         kind: payload.kind, assets: assets,
-                        motionTime: reduced ? nil : max(0, time - start), reduceMotion: reduced
+                        motionTime: reduced ? nil : max(0, time - start), reduceMotion: reduced,
+                        cloudWidth: columns.paneWidth + 22
                     )
                     ornaments(size: CGSize(width: side, height: side))
                     if !reduced {
@@ -685,7 +686,7 @@ public struct MilestoneCelebrationView: View {
         .accessibilityHidden(true)
     }
 
-    private func hero(time: Double, availableHeight: CGFloat? = nil) -> some View {
+    private func hero(time: Double, availableHeight: CGFloat? = nil, containerWidth: CGFloat? = nil) -> some View {
         GeometryReader { geometry in
             let size = geometry.size
             let isolated = availableHeight == nil
@@ -712,7 +713,8 @@ public struct MilestoneCelebrationView: View {
                 }
                 HeroArt(
                     kind: payload.kind, assets: assets,
-                    motionTime: reduced ? nil : max(0, time - start), reduceMotion: reduced
+                    motionTime: reduced ? nil : max(0, time - start), reduceMotion: reduced,
+                    cloudWidth: containerWidth ?? (isolated ? size.width : nil)
                 )
                 .frame(width: side, height: side)
                 .rotationEffect(.degrees(reduced ? 0 : -13 * (1 - ascent)))

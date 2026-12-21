@@ -971,6 +971,10 @@ final class AppStore {
             let date = Date()
             var calendar = Calendar(identifier: .gregorian)
             calendar.timeZone = .current
+            if ProcessInfo.processInfo.arguments.contains("--milestone-year-demo-data") {
+                try prepareMilestoneYearDemoData(calendar: calendar, now: date)
+                return
+            }
             if ProcessInfo.processInfo.arguments.contains("--milestone-demo-data") {
                 try prepareMilestoneDemoData(calendar: calendar, now: date)
                 return
@@ -985,6 +989,58 @@ final class AppStore {
             child.birthTimeZoneIdentifier = calendar.timeZone.identifier
             try persistence.saveBaby(child)
             UserDefaults.standard.set(child.id.uuidString, forKey: selectionPreferenceKey)
+        }
+
+        /// DEBUG-only local QA fixture: one year-old diary with a full year of daily sample events.
+        private func prepareMilestoneYearDemoData(calendar: Calendar, now: Date) throws {
+            let today = calendar.startOfDay(for: now)
+            let birthday = calendar.date(byAdding: .year, value: -1, to: today)!
+            var child = Baby(name: "Малыш", birthDate: birthday, birthDateConfirmed: true)
+            child.birthDay = CivilDay(date: birthday, timeZone: calendar.timeZone)
+            child.birthTimeZoneIdentifier = calendar.timeZone.identifier
+            try persistence.saveBaby(child)
+            UserDefaults.standard.set(child.id.uuidString, forKey: selectionPreferenceKey)
+            UserDefaults.standard.set(child.id.uuidString, forKey: "selectedBaby")
+            for offset in 1 ... 365 {
+                guard let day = calendar.date(byAdding: .day, value: -offset, to: today) else { continue }
+                let variation = offset % 5
+                let events = [
+                    CareEvent(
+                        babyID: child.id, kind: .bottle,
+                        start: calendar.date(bySettingHour: 8, minute: 30, second: 0, of: day)!,
+                        end: calendar.date(bySettingHour: 8, minute: 45, second: 0, of: day)!,
+                        volumeML: 120 + variation * 15
+                    ),
+                    CareEvent(
+                        babyID: child.id, kind: .diaper,
+                        start: calendar.date(bySettingHour: 11, minute: 0, second: 0, of: day)!,
+                        end: calendar.date(bySettingHour: 11, minute: 0, second: 0, of: day)!
+                    ),
+                    CareEvent(
+                        babyID: child.id, kind: .sleep,
+                        start: calendar.date(bySettingHour: 13, minute: 0, second: 0, of: day)!,
+                        end: calendar.date(bySettingHour: 15, minute: variation * 10, second: 0, of: day)!
+                    ),
+                ]
+                for event in events {
+                    try persistence.saveEvent(event)
+                }
+            }
+            for month in 0 ..< 12 {
+                guard let measuredAt = calendar.date(byAdding: .month, value: month, to: birthday) else { continue }
+                for measurement in [
+                    ChildMeasurement(
+                        babyID: child.id, type: .weight, measuredAt: measuredAt,
+                        value: 3200 + Double(month) * 620
+                    ),
+                    ChildMeasurement(
+                        babyID: child.id, type: .height, measuredAt: measuredAt,
+                        value: 50 + Double(month) * 2.1
+                    ),
+                ] {
+                    try persistence.saveMeasurement(measurement)
+                }
+            }
         }
 
         /// DEBUG-only local audio QA fixture: three isolated diaries with daily sample events.

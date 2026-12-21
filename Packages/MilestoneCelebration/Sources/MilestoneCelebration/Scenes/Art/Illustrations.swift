@@ -234,6 +234,7 @@ struct HeroArt: View {
     var peekabooProgress: Double?
     var motionTime: Double?
     var reduceMotion = false
+    var cloudWidth: CGFloat?
 
     var body: some View {
         GeometryReader { geometry in
@@ -281,21 +282,28 @@ struct HeroArt: View {
                 if let prop = items[index] {
                     let key = prop.role == .peekabooHero ? heroKey : prop.key
                     if let image = assets.image(key) {
-                        let transform = resolve(prop, animated: animated, time: time)
-                        let width = prop.width * unit
-                        Image(uiImage: image)
-                            .resizable()
-                            .scaledToFit()
-                            .frame(
-                                width: width,
-                                height: width * image.size.height / max(image.size.width, 1)
+                        if isCloudLayer(prop.key) {
+                            cloudLayer(
+                                image: image, prop: prop, origin: origin, unit: unit,
+                                targetWidth: cloudWidth
                             )
-                            .rotationEffect(.degrees(transform.angle))
-                            .position(
-                                x: origin.x + CGFloat(transform.x) * unit,
-                                y: origin.y + CGFloat(transform.y) * unit
-                            )
-                            .opacity(transform.opacity)
+                        } else {
+                            let transform = resolve(prop, animated: animated, time: time)
+                            let width = prop.width * unit
+                            Image(uiImage: image)
+                                .resizable()
+                                .scaledToFit()
+                                .frame(
+                                    width: width,
+                                    height: width * image.size.height / max(image.size.width, 1)
+                                )
+                                .rotationEffect(.degrees(transform.angle))
+                                .position(
+                                    x: origin.x + CGFloat(transform.x) * unit,
+                                    y: origin.y + CGFloat(transform.y) * unit
+                                )
+                                .opacity(transform.opacity)
+                        }
                     }
                 } else {
                     candleFlame(origin: origin, unit: unit, animated: animated, time: time)
@@ -303,6 +311,42 @@ struct HeroArt: View {
             }
         }
         .frame(width: size.width, height: size.height)
+    }
+
+    private func isCloudLayer(_ key: String) -> Bool {
+        key.hasSuffix("/foreground") || key.hasSuffix("/cloud_back")
+    }
+
+    @ViewBuilder
+    private func cloudLayer(
+        image: UIImage, prop: HeroProp, origin: CGPoint, unit: CGFloat, targetWidth: CGFloat?
+    ) -> some View {
+        let tileWidth = prop.width * unit
+        let tileHeight = tileWidth * image.size.height / max(image.size.width, 1)
+        let centerX = origin.x + prop.x * unit
+        let centerY = origin.y + prop.y * unit
+        if let targetWidth, targetWidth > tileWidth + 0.5 {
+            let copies = max(1, Int(ceil((targetWidth - tileWidth) / (2 * tileWidth))))
+            let span = CGFloat(2 * copies + 1) * tileWidth
+            ZStack {
+                ForEach(-copies ... copies, id: \.self) { index in
+                    Image(uiImage: image)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: tileWidth, height: tileHeight)
+                        .scaleEffect(x: index.isMultiple(of: 2) ? 1 : -1, y: 1)
+                        .offset(x: CGFloat(index) * tileWidth)
+                }
+            }
+            .frame(width: span, height: tileHeight)
+            .position(x: centerX, y: centerY)
+        } else {
+            Image(uiImage: image)
+                .resizable()
+                .scaledToFit()
+                .frame(width: tileWidth, height: tileHeight)
+                .position(x: centerX, y: centerY)
+        }
     }
 
     private func resolve(_ prop: HeroProp, animated: Bool, time t: Double) -> HeroLayerTransform {

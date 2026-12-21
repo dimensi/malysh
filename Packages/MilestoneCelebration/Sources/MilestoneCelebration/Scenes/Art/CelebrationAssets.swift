@@ -139,7 +139,7 @@ public final class CelebrationAssets {
         case "hero", "hide":
             return birthday ? 760 : 960
         case "foreground", "cloud_back":
-            return birthday ? 900 : 1000
+            return birthday ? 960 : 1200
         case "mat":
             return birthday ? 760 : 960
         case "podium":
