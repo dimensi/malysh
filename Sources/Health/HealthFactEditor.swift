@@ -33,6 +33,74 @@ struct HealthFactEditor: View {
     @State private var operation: Task<Void, Never>?
     @State private var error: String?
 
+    private struct DraftSnapshot: Codable, Equatable, Sendable {
+        let recordRevision: UUID?
+        let creationID: UUID
+        let fact: HealthFact
+        let pastVisit: HealthPastVisitDraft?
+        let showsForm: Bool
+        let titleIsAutomatic: Bool
+        let dateIsManual: Bool
+        let facilityIsManual: Bool
+        let doctorIsManual: Bool
+        let followsPlanInfections: Bool
+        let showsManufacturerField: Bool
+        let showsReactionField: Bool
+    }
+    @State private var creationID = UUID()
+    @State private var didLoadDraft = false
+    @State private var savedDraft: DraftSnapshot?
+    @State private var offersDraft = false
+
+    private var supportsDraft: Bool { onDraftSave == nil }
+
+    private var draftContext: HealthDraftContext {
+        HealthDraftContext(
+            editor: "fact-\(initialFact.kind.rawValue)", recordID: record?.id,
+            entryItems: originalItems.map(\.key).sorted(), entryVisit: initialFact.visitID
+        )
+    }
+
+    private var draftSnapshot: DraftSnapshot {
+        DraftSnapshot(
+            recordRevision: record?.revision, creationID: creationID,
+            fact: fact, pastVisit: draftVisit, showsForm: showsForm, titleIsAutomatic: titleIsAutomatic,
+            dateIsManual: dateIsManual, facilityIsManual: facilityIsManual, doctorIsManual: doctorIsManual,
+            followsPlanInfections: followsPlanInfections, showsManufacturerField: showsManufacturerField,
+            showsReactionField: showsReactionField
+        )
+    }
+
+    private var canRestoreDraft: Bool {
+        guard let savedDraft else { return false }
+        if let id = record?.id {
+            return store.records.contains {
+                $0.id == id && $0.babyID == baby.id && $0.revision == savedDraft.recordRevision
+            }
+        }
+        return savedDraft.recordRevision == nil && !store.records.contains { $0.id == savedDraft.creationID }
+    }
+
+    private func queueDraft(_ value: DraftSnapshot?) {
+        guard didLoadDraft, supportsDraft else { return }
+        store.queueEditorDraft(value, context: draftContext, babyID: baby.id, epoch: epoch)
+    }
+
+    private func clearRecoveryDraft() async {
+        guard supportsDraft else { return }
+        didLoadDraft = false
+        let cleared = store.queueEditorDraft(
+            Optional<DraftSnapshot>.none, context: draftContext, babyID: baby.id, epoch: epoch
+        )
+        await cleared?.value
+    }
+
+    private var draftMessage: LocalizedStringKey {
+        canRestoreDraft
+            ? "Есть незаконченные изменения этой формы. В медицинскую карту они ещё не записаны."
+            : "Исходная запись изменилась. Этот черновик нельзя применить без риска перезаписи."
+    }
+
     init(
         store: HealthStore, baby: Baby, kind: HealthKind, items: [HealthPlanItem],
         visitID: UUID? = nil, initialDay: CivilDay? = nil, showsCancelButton: Bool = true,
@@ -152,6 +220,53 @@ struct HealthFactEditor: View {
         }
         .disabled(operation != nil)
         .interactiveDismissDisabled(hasChanges || operation != nil)
+        .disabled(supportsDraft && !didLoadDraft)
+        .task(id: store.isReady) {
+            guard supportsDraft, store.isReady, !didLoadDraft else { return }
+            let saved = await store.readEditorDraft(
+                DraftSnapshot.self, context: draftContext, babyID: baby.id, epoch: epoch
+            )
+            guard !Task.isCancelled, store.epoch == epoch else { return }
+            didLoadDraft = true
+            if let saved, record == nil, store.records.contains(where: { $0.id == saved.creationID }) {
+                // A crash after commit but before cleanup must not offer a duplicate.
+                queueDraft(nil)
+                return
+            }
+            savedDraft = saved
+            offersDraft = saved != nil
+        }
+        .onChange(of: draftSnapshot) { _, snapshot in
+            guard didLoadDraft, savedDraft == nil else { return }
+            queueDraft(hasChanges ? snapshot : nil)
+        }
+        .alert("Незаконченная форма", isPresented: $offersDraft) {
+            if canRestoreDraft {
+                Button("Продолжить заполнение") {
+                    guard canRestoreDraft, let snapshot = savedDraft else { return }
+                fact = snapshot.fact
+                draftVisit = snapshot.pastVisit
+                showsForm = snapshot.showsForm
+                titleIsAutomatic = snapshot.titleIsAutomatic
+                dateIsManual = snapshot.dateIsManual
+                facilityIsManual = snapshot.facilityIsManual
+                doctorIsManual = snapshot.doctorIsManual
+                followsPlanInfections = snapshot.followsPlanInfections
+                showsManufacturerField = snapshot.showsManufacturerField
+                showsReactionField = snapshot.showsReactionField
+                    creationID = snapshot.creationID
+                    savedDraft = nil
+                }
+            }
+            Button("Удалить черновик", role: .destructive) {
+                savedDraft = nil
+                queueDraft(nil)
+            }
+            Button("Закрыть форму", role: .cancel) { dismiss() }
+        } message: {
+            Text(draftMessage)
+        }
+        .onChange(of: store.epoch) { _, _ in dismiss() }
         .onAppear { draftPresented.wrappedValue = true }
         .onDisappear {
             operation?.cancel()
@@ -1370,8 +1485,11 @@ struct HealthFactEditor: View {
         .disabled(operation != nil)
         .confirmationDialog("Закрыть без сохранения?", isPresented: $confirmsClose, titleVisibility: .visible) {
             Button("Закрыть без сохранения", role: .destructive) {
-                healthDismissKeyboard()
-                dismiss()
+                Task {
+                    await clearRecoveryDraft()
+                    healthDismissKeyboard()
+                    dismiss()
+                }
             }
             Button("Остаться", role: .cancel) {}
         }
@@ -1437,7 +1555,7 @@ struct HealthFactEditor: View {
             }
         }
 
-        var updated = record ?? HealthRecord(babyID: baby.id, body: .fact(value))
+        var updated = record ?? HealthRecord(id: creationID, babyID: baby.id, body: .fact(value))
         updated.body = .fact(value)
 
         if let onDraftSave {
@@ -1450,14 +1568,20 @@ struct HealthFactEditor: View {
             creating.append(Self.draftVisitRecord(for: draft, fact: value, babyID: baby.id))
         }
 
+        let checkpoint = supportsDraft ? store.queueEditorDraft(
+            draftSnapshot, context: draftContext, babyID: baby.id, epoch: epoch
+        ) : nil
         operation = Task {
             defer { operation = nil }
             do {
+                await checkpoint?.value
+                try Task.checkCancellation()
                 if record == nil {
                     try await store.commit(creating: creating + [updated], updating: [], epoch: epoch)
                 } else {
                     try await store.commit(creating: creating, updating: [updated], epoch: epoch)
                 }
+                await clearRecoveryDraft()
                 try Task.checkCancellation()
                 if startsWithChoice {
                     showsForm = false

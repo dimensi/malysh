@@ -5,6 +5,77 @@ import XCTest
 
 @MainActor
 final class HealthStorageTests: XCTestCase {
+    // HE-DRAFT: protected recovery is independent of official medical records and store lifetime.
+    func testEditorDraftSurvivesReopenButNotAnotherContext() async throws {
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let baby = UUID()
+        let context = HealthDraftContext(
+            editor: "fact-vaccine", recordID: nil, entryItems: ["plan-item"], entryVisit: nil
+        )
+        let otherForm = HealthDraftContext(
+            editor: "visit", recordID: nil, entryItems: ["plan-item"], entryVisit: nil
+        )
+        let first = HealthStore(testing: false, directory: directory)
+        first.bind(babyID: baby, scope: "account:first")
+        await first.waitForLoad()
+        let firstEpoch = first.epoch
+        let write = try XCTUnwrap(first.queueEditorDraft("Черновик", context: context, babyID: baby, epoch: firstEpoch))
+        await write.value
+        XCTAssertTrue(first.records.isEmpty)
+
+        let reopened = HealthStore(testing: false, directory: directory)
+        reopened.bind(babyID: baby, scope: "account:first")
+        await reopened.waitForLoad()
+        let epoch = reopened.epoch
+        let resumed = await reopened.readEditorDraft(String.self, context: context, babyID: baby, epoch: epoch)
+        let unrelated = await reopened.readEditorDraft(String.self, context: otherForm, babyID: baby, epoch: epoch)
+        // Stable UUID protects the create/checkpoint cleanup window even if the draft file survives.
+        let intendedID = UUID()
+        let visit = MedicalVisit(title: "Тест", start: Date(), durationMinutes: 60)
+        let created = HealthRecord(id: intendedID, babyID: baby, body: .visit(visit))
+        try await reopened.create([created], epoch: epoch)
+        await assertError(.conflict) {
+            try await reopened.create([created], epoch: epoch)
+        }
+        XCTAssertEqual(reopened.records.map(\.id), [intendedID])
+        let anotherDiary = await reopened.readEditorDraft(String.self, context: context, babyID: UUID(), epoch: epoch)
+        XCTAssertEqual(resumed, "Черновик")
+        XCTAssertNil(unrelated)
+        XCTAssertNil(anotherDiary)
+
+        reopened.bind(babyID: baby, scope: "account:second")
+        await reopened.waitForLoad()
+        let anotherAccount = await reopened.readEditorDraft(
+            String.self, context: context, babyID: baby, epoch: reopened.epoch
+        )
+        XCTAssertNil(anotherAccount)
+        XCTAssertNil(reopened.queueEditorDraft("Не сохранять", context: context, babyID: baby, epoch: epoch))
+
+        reopened.bind(babyID: baby, scope: "account:first")
+        await reopened.waitForLoad()
+        let erase = try XCTUnwrap(reopened.queueEditorDraft(
+            Optional<String>.none, context: context, babyID: baby, epoch: reopened.epoch
+        ))
+        await erase.value
+        let discarded = await reopened.readEditorDraft(
+            String.self, context: context, babyID: baby, epoch: reopened.epoch
+        )
+        XCTAssertNil(discarded)
+
+        let savedAgain = try XCTUnwrap(reopened.queueEditorDraft(
+            "Перед удалением", context: context, babyID: baby, epoch: reopened.epoch
+        ))
+        await savedAgain.value
+        _ = try await reopened.purge([baby], scopes: ["account:first"])
+        reopened.bind(babyID: baby, scope: "account:first")
+        await reopened.waitForLoad()
+        let afterPurge = await reopened.readEditorDraft(
+            String.self, context: context, babyID: baby, epoch: reopened.epoch
+        )
+        XCTAssertNil(afterPurge)
+    }
+
     // HE-OV-S: a course is an ordinary record for the sync machinery — the pending
     // journal, checkpoint base and applied state all include it, stored in SQLite.
     func testOptionalCourseUsesOrdinarySyncBookkeeping() async throws {

@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Observation
 
@@ -13,6 +14,8 @@ final class HealthStore {
     @ObservationIgnored private var access: HealthAccess?
     @ObservationIgnored private var loadTask: Task<Void, Never>?
     @ObservationIgnored private var writeTail: Task<Void, Never>?
+    @ObservationIgnored private var draftTail: Task<Void, Never>?
+    @ObservationIgnored private let draftDisk: HealthDraftDisk
     @ObservationIgnored private var syncStates: [String: HealthSyncState] = [:]
     @ObservationIgnored var didWrite: (() -> Void)?
     @ObservationIgnored var syncNow: (() -> Void)?
@@ -21,6 +24,9 @@ final class HealthStore {
     init(inMemory: Bool = false, testing: Bool = ProcessInfo.processInfo.arguments.contains("--ui-testing"),
          directory: URL? = nil)
     {
+        draftDisk = HealthDraftDisk(directory: inMemory ? nil : (
+            directory ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+        )?.appendingPathComponent(testing ? "HealthDrafts-UI" : "HealthDrafts", isDirectory: true))
         storage = HealthStorage(inMemory: inMemory, testing: testing, directory: directory)
     }
 
@@ -181,7 +187,10 @@ final class HealthStore {
             defer { self.syncStates.removeAll() }
             return try await storage.purge(ids, scopes: scopes, unboundLocalDiaries: unboundLocalDiaries)
         }
-        return try await operation.value
+        let removed = try await operation.value
+        await draftTail?.value
+        await draftDisk.purge(ids, scopes: scopes, unbound: unboundLocalDiaries)
+        return removed
     }
 
     #if DEBUG
@@ -189,6 +198,32 @@ final class HealthStore {
             _ = try await storage.write(.restore(records), access: HealthAccess(babyID: babyID, scope: "local"))
         }
     #endif
+
+    func readEditorDraft<T: Codable & Sendable>(
+        _ type: T.Type, context: HealthDraftContext, babyID: UUID, epoch: UUID
+    ) async -> T? {
+        guard let access = try? readyAccess(epoch: epoch), access.babyID == babyID else { return nil }
+        await draftTail?.value
+        let result = await draftDisk.read(type, context: context, access: access)
+        guard self.access === access, self.epoch == epoch, !Task.isCancelled else { return nil }
+        return result
+    }
+
+    /// Keep write/remove ordering independent of SwiftUI task cancellation.
+    @discardableResult
+    func queueEditorDraft<T: Codable & Sendable>(
+        _ value: T?, context: HealthDraftContext, babyID: UUID, epoch: UUID
+    ) -> Task<Void, Never>? {
+        guard let access = try? readyAccess(epoch: epoch), access.babyID == babyID else { return nil }
+        let previous = draftTail
+        let disk = draftDisk
+        let task = Task {
+            await previous?.value
+            await disk.write(value, context: context, access: access)
+        }
+        draftTail = task
+        return task
+    }
 
     private func mutate(_ write: HealthStorage.Write, epoch: UUID) async throws {
         let access = try readyAccess(epoch: epoch)
@@ -242,5 +277,136 @@ final class HealthStore {
 
     private nonisolated static func newestFirst(_ lhs: HealthRecord, _ rhs: HealthRecord) -> Bool {
         lhs.createdAt == rhs.createdAt ? lhs.id.uuidString < rhs.id.uuidString : lhs.createdAt > rhs.createdAt
+    }
+}
+
+
+/// Entry point identity, never the mutable selections in the draft itself.
+struct HealthDraftContext: Codable, Sendable {
+    let editor: String
+    let recordID: UUID?
+    let entryItems: [String]
+    let entryVisit: UUID?
+}
+
+private actor HealthDraftDisk {
+    let directory: URL?
+    private var lastPrune = Date.distantPast
+    init(directory: URL?) { self.directory = directory }
+
+    private struct Envelope<T: Codable & Sendable>: Codable, Sendable {
+        let savedAt: Date
+        let value: T
+    }
+
+    private struct Key: Codable {
+        let context: HealthDraftContext
+        let localMode: Bool
+        let canPromote: Bool
+    }
+
+    func read<T: Codable & Sendable>(
+        _ type: T.Type, context: HealthDraftContext, access: HealthAccess
+    ) -> T? {
+        pruneExpired()
+        guard (try? access.check()) != nil, let url = file(context, access: access),
+              let data = try? Data(contentsOf: url),
+              let envelope = try? JSONDecoder().decode(Envelope<T>.self, from: data)
+        else { return nil }
+        guard Date().timeIntervalSince(envelope.savedAt) < 14 * 24 * 60 * 60 else {
+            try? FileManager.default.removeItem(at: url)
+            return nil
+        }
+        return envelope.value
+    }
+
+    func write<T: Codable & Sendable>(_ value: T?, context: HealthDraftContext, access: HealthAccess) {
+        pruneExpired()
+        guard (try? access.check()) != nil, let url = file(context, access: access) else { return }
+        if let value {
+            do {
+                guard var root = directory else { return }
+                var directoryAttributes: [FileAttributeKey: Any] = [:]
+                var options: Data.WritingOptions = [.atomic]
+                #if os(iOS)
+                directoryAttributes[.protectionKey] = FileProtectionType.complete
+                options.insert(.completeFileProtection)
+                #endif
+                let manager = FileManager.default
+                try manager.createDirectory(at: root, withIntermediateDirectories: true, attributes: directoryAttributes)
+                var excluded = URLResourceValues()
+                excluded.isExcludedFromBackup = true
+                try root.setResourceValues(excluded)
+                try manager.createDirectory(
+                    at: url.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: directoryAttributes
+                )
+                try access.check()
+                let bytes = try JSONEncoder().encode(Envelope(savedAt: Date(), value: value))
+                try bytes.write(to: url, options: options)
+            } catch {
+                // A draft is best-effort and must not prevent editing/saving a real record.
+                // Do not log private values or paths.
+            }
+        } else {
+            try? FileManager.default.removeItem(at: url)
+        }
+    }
+
+    private func file(_ context: HealthDraftContext, access: HealthAccess) -> URL? {
+        let key = Key(
+            context: context,
+            localMode: access.localMode, canPromote: access.promoteLocal
+        )
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        guard let bytes = try? encoder.encode(key) else { return nil }
+        return scopeDirectory(access.scope)?
+            .appendingPathComponent(access.babyID.uuidString, isDirectory: true)
+            .appendingPathComponent(digest(bytes) + ".json")
+    }
+
+    private func digest(_ data: Data) -> String {
+        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
+
+    private func scopeDirectory(_ scope: String) -> URL? {
+        directory?.appendingPathComponent(digest(Data(scope.utf8)), isDirectory: true)
+    }
+
+    func purge(_ ids: Set<UUID>?, scopes: Set<String>, unbound: Set<UUID>) {
+        let manager = FileManager.default
+        for scope in scopes {
+            guard let folder = scopeDirectory(scope) else { continue }
+            if let ids {
+                for id in ids {
+                    try? manager.removeItem(at: folder.appendingPathComponent(id.uuidString, isDirectory: true))
+                }
+            } else {
+                try? manager.removeItem(at: folder)
+            }
+        }
+        if let local = scopeDirectory("local") {
+            for id in unbound {
+                try? manager.removeItem(at: local.appendingPathComponent(id.uuidString, isDirectory: true))
+            }
+        }
+    }
+
+    private func pruneExpired() {
+        let now = Date()
+        guard now.timeIntervalSince(lastPrune) >= 24 * 60 * 60 else { return }
+        lastPrune = now
+        guard let directory,
+              let files = FileManager.default.enumerator(
+                  at: directory, includingPropertiesForKeys: [.contentModificationDateKey],
+                  options: [.skipsHiddenFiles]
+              )
+        else { return }
+        for case let url as URL in files where url.pathExtension == "json" {
+            let modified = try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+            if let modified, now.timeIntervalSince(modified) >= 14 * 24 * 60 * 60 {
+                try? FileManager.default.removeItem(at: url)
+            }
+        }
     }
 }
