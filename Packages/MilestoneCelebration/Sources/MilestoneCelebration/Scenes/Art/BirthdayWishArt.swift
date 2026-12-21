@@ -7,6 +7,7 @@ struct BirthdayWishArt: View {
     let intensity: Double
     let reduced: Bool
     let assets: CelebrationAssets
+    var interactiveWish = false
 
     private var elapsed: Double {
         time - CelebrationCue.birthdayCandleOutTime
@@ -159,12 +160,13 @@ struct BirthdayWishArt: View {
                 .position(x: 551, y: 845)
                 .blendMode(.screen)
                 .opacity(light)
+            let activeClock = interactiveWish && !reduced && time == BirthdayBeat.wishTime
             TimelineView(.animation(
                 minimumInterval: 1 / 24,
-                paused: reduced || time != BirthdayBeat.wishTime
+                paused: !activeClock
             )) { clock in
-                let flicker = reduced ? 0 :
-                    sin((time == BirthdayBeat.wishTime ? clock.date.timeIntervalSinceReferenceDate : time) * 14)
+                let phaseTime = activeClock ? clock.date.timeIntervalSinceReferenceDate : time
+                let flicker = reduced ? 0 : sin(phaseTime * 14)
                 Path { path in
                     path.move(to: CGPoint(x: 16, y: 0))
                     path.addCurve(

@@ -805,7 +805,8 @@ public struct MilestoneCelebrationView: View {
         let translucent = hostOverlay && !reduceTransparency && !cakeOnly
         return BirthdayStage(
             payload: payload, time: time, seed: frame.seed, intensity: frame.intensity,
-            reduceMotion: reduced, assets: assets, cakeOnly: cakeOnly, photos: photos
+            reduceMotion: reduced, assets: assets, cakeOnly: cakeOnly, photos: photos,
+            interactiveWish: cakeOnly ? false : player.awaitingWish
         )
         .opacity(translucent ? Motion.smooth(0, 0.35, time) : 1)
         .safeAreaInset(edge: .bottom, spacing: 4) {

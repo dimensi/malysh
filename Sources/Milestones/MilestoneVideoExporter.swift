@@ -51,20 +51,26 @@ enum MilestoneVideoFileStore {
     static func makeDirectory() throws -> URL {
         let manager = FileManager.default
         let root = rootDirectory()
-        if !manager.fileExists(atPath: root.path) {
+        let directory = root.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        // Reserve before creating so a concurrent cleanup cannot mistake the new directory for an orphan.
+        active.withLock { _ = $0.insert(directory) }
+        do {
+            if !manager.fileExists(atPath: root.path) {
+                try manager.createDirectory(
+                    at: root, withIntermediateDirectories: false,
+                    attributes: [.protectionKey: FileProtectionType.complete]
+                )
+            }
+            try? manager.setAttributes([.protectionKey: FileProtectionType.complete], ofItemAtPath: root.path)
             try manager.createDirectory(
-                at: root, withIntermediateDirectories: false,
+                at: directory, withIntermediateDirectories: false,
                 attributes: [.protectionKey: FileProtectionType.complete]
             )
+            return directory
+        } catch {
+            release(directory)
+            throw error
         }
-        try? manager.setAttributes([.protectionKey: FileProtectionType.complete], ofItemAtPath: root.path)
-        let directory = root.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        try manager.createDirectory(
-            at: directory, withIntermediateDirectories: false,
-            attributes: [.protectionKey: FileProtectionType.complete]
-        )
-        active.withLock { _ = $0.insert(directory) }
-        return directory
     }
 
     static func release(_ directory: URL) {

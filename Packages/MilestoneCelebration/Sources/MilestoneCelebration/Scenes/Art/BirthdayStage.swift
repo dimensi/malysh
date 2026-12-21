@@ -47,6 +47,7 @@ struct BirthdayStage: View {
     let cakeOnly: Bool
     let photos: CelebrationPhotos?
     var fixedLayout = false
+    var interactiveWish = false
 
     @Environment(\.dynamicTypeSize) private var dynamicType
 
@@ -409,7 +410,8 @@ struct BirthdayStage: View {
     @ViewBuilder
     private func cakePanel(_ artSize: CGFloat, height: CGFloat) -> some View {
         if assets.hasBirthdayLayers {
-            BirthdayWishArt(time: time, seed: seed, intensity: intensity, reduced: reduceMotion, assets: assets)
+            BirthdayWishArt(time: time, seed: seed, intensity: intensity, reduced: reduceMotion, assets: assets,
+                            interactiveWish: interactiveWish)
         } else {
             content(height: height) { cake(artSize) }
         }
