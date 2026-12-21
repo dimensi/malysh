@@ -18,6 +18,7 @@
 - [main-app-collection.jpg](main-app-collection.jpg) — коллекция достижений.
 - [main-app-detail-month12.jpg](main-app-detail-month12.jpg) — деталь 12 месяцев.
 - [main-app-summary-month07.jpg](main-app-summary-month07.jpg) — итоги 7 месяцев в основном приложении.
+- [cloud-fix-month07.jpg](cloud-fix-month07.jpg) — исправленные облака: зеркальные плитки на всю ширину экрана, без обрезки по краям иллюстрации.
 - [main-app-postcard-month12.jpg](main-app-postcard-month12.jpg) — открытка 12 месяцев (новый торт и огонёк над фитилём).
 
 ## Анимации, тени и годовой фильм
