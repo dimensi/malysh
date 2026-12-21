@@ -1171,6 +1171,9 @@ final class AppStore {
                     if milestonesEnabled, storesPreferences {
                         outputCoordinator.removeMilestoneNotifications(for: id)
                     }
+                    if storesPreferences, let viewer = verifiedCloudMilestoneViewer {
+                        MilestonePostcardDraft.removeDrafts(for: id, viewer: viewer)
+                    }
                     invalidateAutoExport(for: id)
                     queueHealthDeletion(id, shared: true)
                 }
@@ -1581,6 +1584,10 @@ final class AppStore {
         if !persistence.cloudEnabled, !persistence.milestoneCloudFallback {
             return MilestoneViewerID(rawValue: "local")
         }
+        return verifiedCloudMilestoneViewer
+    }
+
+    private var verifiedCloudMilestoneViewer: MilestoneViewerID? {
         guard !healthAccountBlocked, let account = verifiedHealthAccount,
               !storesPreferences || account == persistence.currentUserRecordName else { return nil }
         return MilestoneViewerID(rawValue: "icloud:\(account)")
@@ -2202,6 +2209,7 @@ final class AppStore {
                       try persistence.replaceableDiaryObjectID(target) == targetObjectID
                 else { throw Persistence.Failure.diaryChanged }
                 let imported = try await persistence.importDiary(snapshot, replacing: target)
+                removeMilestonePostcardDrafts(for: Set([target]).subtracting([imported.0.id]))
                 photoGallery.moveImportKeys(from: target, to: imported.0.id, preserving: Set(imported.1.map(\.id)))
                 return imported
             }
@@ -2863,9 +2871,17 @@ final class AppStore {
         let removable = Set(redundantBabies.map(\.id)).intersection(ids).subtracting(occupied)
         guard !removable.isEmpty else { return }
         try persistence.deleteBabyAndEvents(ids: removable)
+        removeMilestonePostcardDrafts(for: removable)
         diaryRemovalInProgress = false
         commitRemovedDiaries(removable)
         await cleanUpAutoExportProfiles(for: removable)
+    }
+
+    private func removeMilestonePostcardDrafts(for ids: Set<UUID>) {
+        guard storesPreferences else { return }
+        for id in ids {
+            MilestonePostcardDraft.removeDrafts(for: id)
+        }
     }
 
     private func cleanUpAutoExportProfiles(for ids: Set<UUID>? = nil) async {
@@ -2923,6 +2939,7 @@ final class AppStore {
         else {
             throw Persistence.Failure.diaryChanged
         }
+        let invitedDraftViewer = verifiedCloudMilestoneViewer
         diaryRemovalInProgress = true
         bindHealth()
         scheduleMilestoneRefresh(.access)
@@ -2955,6 +2972,13 @@ final class AppStore {
             let healthRevocations = !invited && accountToken == persistence.authorBackfillAccountToken
                 ? healthAccessContexts(for: [id]) : []
             try await persistence.removeDiary(id: id, invited: invited)
+            if invited {
+                if storesPreferences, let viewer = invitedDraftViewer {
+                    MilestonePostcardDraft.removeDrafts(for: id, viewer: viewer)
+                }
+            } else {
+                removeMilestonePostcardDrafts(for: [id])
+            }
             healthAccessUpdates?.enqueue(healthRevocations, revoke: true)
             let unboundLocalDiaries: Set<UUID> = invited ? [] : [id]
             let cleanup = await cleanupHealth([id], scopes: scopes, unboundLocalDiaries: unboundLocalDiaries)
@@ -3050,6 +3074,9 @@ final class AppStore {
         let accessRevision = autoExportAccessRevision
         do {
             try await persistence.resetDiaries()
+            if storesPreferences {
+                MilestonePostcardDraft.removeAllDrafts()
+            }
         } catch {
             if persistence.generation == generation, persistence.authorBackfillAccountToken == accountToken,
                autoExportAccessRevision == accessRevision

@@ -120,23 +120,50 @@ struct MilestonePostcardTemplateTile: View {
     }
 
     private var emptyPhotoFragment: some View {
-        Color.clear
-            .background {
-                fragmentPaper(Self.photoPaper, fallback: AppDesign.Palette.sleep)
-                    .overlay(AppDesign.Palette.sleep.opacity(0.24))
-            }
-            .overlay {
-                ZStack {
-                    Image(systemName: "photo")
-                        .font(.title2)
-                        .foregroundStyle(AppDesign.Palette.sleepInk)
-                    if let frame = Self.photoFrame {
-                        Image(uiImage: frame).resizable().scaledToFit()
-                    }
-                }
-                .padding(5)
-            }
+        let canvas = CGRect(origin: .zero, size: artwork.options.format.size)
+        let layers = artwork.layout?.layers ?? []
+        let photo = layers.first { $0.role == "photo" }?.frame(in: canvas)
+        let scene = layers.first { $0.role == "scene" && $0.when == "photo" }?.frame(in: canvas)
+        let subject = photo?.union(scene ?? .null) ?? canvas
+        let preview = MilestonePostcardArtwork(
+            payload: artwork.payload,
+            options: .init(
+                format: artwork.options.format,
+                hidden: Set(MilestonePostcardField.allCases),
+                template: .photo
+            ),
+            photo: Self.aperturePaper,
+            illustration: artwork.illustration,
+            crop: .init()
+        )
+
+        return GeometryReader { geometry in
+            // Keep the whole arch and the overlapping scene in view, even on the taller card.
+            let scale = min(geometry.size.width / canvas.width, max(0, geometry.size.height - 4) / subject.height)
+            MilestonePostcardPreview(artwork: preview)
+                .frame(width: canvas.width * scale, height: canvas.height * scale)
+                .position(x: geometry.size.width / 2,
+                          y: geometry.size.height / 2 + (canvas.midY - subject.midY) * scale)
+        }
+        .background {
+            fragmentPaper(Self.photoPaper, fallback: AppDesign.Palette.sleep)
+        }
     }
+
+    /// This paper substitute is used only by the template tile; the normal preview still has no photo.
+    private static let aperturePaper: UIImage = {
+        let size = CGSize(width: 64, height: 64)
+        return UIGraphicsImageRenderer(size: size).image { renderer in
+            let context = renderer.cgContext
+            let colors = [UIColor(white: 0.97, alpha: 1).cgColor, UIColor(white: 0.83, alpha: 1).cgColor]
+            if let gradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                                         colors: colors as CFArray, locations: nil)
+            {
+                context.drawLinearGradient(gradient, start: .zero, end: CGPoint(x: size.width, y: size.height),
+                                           options: [])
+            }
+        }
+    }()
 
     private var minimalFragment: some View {
         Color.clear
@@ -172,7 +199,6 @@ struct MilestonePostcardTemplateTile: View {
         }
     }
 
-    private static let photoFrame = fragmentImage("photo/square/photo-frame.png")
     private static let photoPaper = fragmentImage("album/story/background.webp")
     private static let cottonPaper = fragmentImage("circle/square/background.webp")
 

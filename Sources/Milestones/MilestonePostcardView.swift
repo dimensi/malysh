@@ -1,4 +1,3 @@
-import ImageIO
 import PhotosUI
 import SwiftUI
 
@@ -21,8 +20,8 @@ struct MilestonePostcardView: View {
         let scope = store?.milestoneScope
         if store == nil || (scope?.babyID == id.babyID && scope?.viewer == viewer) {
             let key = viewer
-                .map { "milestone.postcard.viewer.\(id.babyID.uuidString).\(id.kind.rawValue).\($0.rawValue)" }
-            MilestonePostcardEditor(payload: payload, settingsKey: key, isPushed: isPushed, store: store)
+                .map { MilestonePostcardDraft.settingsKey(for: id, viewer: $0) }
+            MilestonePostcardEditor(payload: payload, settingsKey: key, isPushed: isPushed, store: store, scope: scope)
                 .id(Session(id: id, viewer: viewer, generation: scope?.generation))
         } else {
             ContentUnavailableView("Достижение недоступно", systemImage: "calendar")
@@ -42,6 +41,7 @@ private struct MilestonePostcardEditor: View {
     let settingsKey: String?
     let isPushed: Bool
     let store: AppStore?
+    let scope: MilestoneLifecycle.Scope?
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dismiss) private var dismiss
@@ -55,8 +55,10 @@ private struct MilestonePostcardEditor: View {
     @State private var photoImport: SinglePhotoImport?
     @State private var pickerItem: PhotosPickerItem?
     @State private var photo: UIImage?
-    @State private var usesDiaryPhoto = false
-    @State private var loadedDiaryPhoto: PhotoRequest?
+    @State private var singlePhoto: MilestonePostcardDraft.Photo?
+    @State private var loadedSinglePhoto: SinglePhotoRequest?
+    @State private var savedSettings: Data?
+    @State private var removalGeneration: UUID?
     @State private var illustration: UIImage?
     @State private var illustrationLoaded = false
     @State private var monthPhotos: [Int: UIImage] = [:]
@@ -69,18 +71,26 @@ private struct MilestonePostcardEditor: View {
     @State private var feedback: Feedback?
     @State private var confirmReset = false
 
-    init(payload: MilestonePayload, settingsKey: String?, isPushed: Bool, store: AppStore?) {
+    init(payload: MilestonePayload, settingsKey: String?, isPushed: Bool, store: AppStore?,
+         scope: MilestoneLifecycle.Scope?)
+    {
         self.payload = payload
         self.settingsKey = settingsKey
         self.isPushed = isPushed
         self.store = store
-        let saved = settingsKey.flatMap { UserDefaults.standard.data(forKey: $0) }
-            .flatMap { try? JSONDecoder().decode(MilestonePostcardOptions.self, from: $0) }
-        var options = saved ?? MilestonePostcardOptions()
-        if options.template == .photo || (payload.id.kind != .month12 && options.template.usesMonths) {
+        self.scope = scope
+        let data = settingsKey.flatMap { UserDefaults.standard.data(forKey: $0) }
+        let saved = data.flatMap { try? JSONDecoder().decode(MilestonePostcardDraft.self, from: $0) }
+        var options = saved?.options ?? MilestonePostcardOptions()
+        if payload.id.kind != .month12, options.template.usesMonths {
             options.template = .fairytale
         }
         _options = State(initialValue: options)
+        _singlePhoto = State(initialValue: saved?.singlePhoto)
+        _savedSettings = State(initialValue: data)
+        _removalGeneration = State(initialValue: MilestonePostcardDraft.removalGeneration(
+            for: payload.id.babyID, settingsKey: settingsKey
+        ))
     }
 
     var body: some View {
@@ -113,9 +123,15 @@ private struct MilestonePostcardEditor: View {
         .task(id: monthRequest) { [request = monthRequest] in
             await loadMonths(request)
         }
-        .task(id: usesDiaryPhoto ? photoRequest : nil) { [request = photoRequest] in
-            guard usesDiaryPhoto else { return }
-            await loadDiaryPhoto(request)
+        .task(id: singlePhotoRequest) { [request = singlePhotoRequest] in
+            if let request {
+                await restorePhoto(request)
+            }
+        }
+        .task(id: diaryImport) { [request = diaryImport] in
+            if let request {
+                await importDiaryPhoto(request)
+            }
         }
         .task(id: export) { [request = export] in
             if let request {
@@ -149,11 +165,6 @@ private struct MilestonePostcardEditor: View {
                 showsPhotoLibrary = false
                 pickerItem = nil
                 photoImport = nil
-            }
-            if !sameWindow {
-                usesDiaryPhoto = false
-                loadedDiaryPhoto = nil
-                photo = nil
             }
         }
         .photosPicker(isPresented: $showsPhotoLibrary, selection: $pickerItem, matching: .images)
@@ -233,7 +244,6 @@ private struct MilestonePostcardEditor: View {
             ToolbarItem(placement: .topBarTrailing) {
                 shareMenu
             }
-            .sharedBackgroundVisibility(.hidden)
         }
     }
 
@@ -244,10 +254,10 @@ private struct MilestonePostcardEditor: View {
         let month = options.template.usesMonths ? selectedMonth : nil
         let canCrop = options.template.usesMonths || options.template.supportsSinglePhoto
         let request = photoRequest
-        let isDiaryBacked = month != nil || usesDiaryPhoto
+        let isDiaryBacked = month != nil || singlePhotoRequest?.diary != nil
         return ZStack(alignment: .topLeading) {
             Button {
-                guard canOpenFullscreen else { return }
+                guard canEditPhoto else { return }
                 fullscreen = FullscreenPresentation(photos: photoRequest, artwork: rendered)
             } label: {
                 MilestonePostcardPreview(artwork: rendered, showsLoadingIndicator: true)
@@ -260,7 +270,7 @@ private struct MilestonePostcardEditor: View {
                     .contentShape(.rect)
             }
             .buttonStyle(.plain)
-            .disabled(!canOpenFullscreen || pickerItem != nil || diaryPhotoPending)
+            .disabled(!canEditPhoto)
             .accessibilityLabel(rendered.accessibilityText)
             .accessibilityHint("Открывает открытку на весь экран")
             .accessibilityIdentifier("milestone.postcard.preview")
@@ -273,7 +283,7 @@ private struct MilestonePostcardEditor: View {
                           options.template == rendered.options.template,
                           options.format == rendered.options.format, month == nil || month == selectedMonth,
                           artwork().photo(forMonth: month) === image,
-                          canOpenFullscreen, pickerItem == nil, !diaryPhotoPending else { return }
+                          canEditPhoto else { return }
                     saveCrop(crop, month: month)
                 }
                 .id(CropIdentity(
@@ -284,8 +294,8 @@ private struct MilestonePostcardEditor: View {
                     month: month
                 ))
                 .clipShape(.rect(cornerRadius: 5))
-                .allowsHitTesting(canOpenFullscreen && pickerItem == nil && !diaryPhotoPending)
-                .accessibilityHidden(!canOpenFullscreen || pickerItem != nil || diaryPhotoPending)
+                .allowsHitTesting(canEditPhoto)
+                .accessibilityHidden(!canEditPhoto)
             }
 
             MilestonePostcardPreviewActions(
@@ -295,13 +305,17 @@ private struct MilestonePostcardEditor: View {
                 openPhoto: openPreviewPhoto,
                 openText: openText
             )
-            .disabled(!canOpenFullscreen || pickerItem != nil || diaryPhotoPending)
+            .disabled(!canEditPhoto)
         }
         .frame(width: size.width, height: size.height)
     }
 
     private var canOpenFullscreen: Bool {
-        export == nil && shareFile == nil
+        editorIsCurrent && export == nil && shareFile == nil
+    }
+
+    private var canEditPhoto: Bool {
+        canOpenFullscreen && !singlePhotoPending
     }
 
     private var controls: some View {
@@ -324,12 +338,12 @@ private struct MilestonePostcardEditor: View {
                 .pickerStyle(.segmented)
                 .accessibilityIdentifier("milestone.postcard.format")
             }
-            if pickerItem != nil || diaryPhotoPending {
+            if singlePhotoPending {
                 ProgressView("Загрузка фото…")
             }
             toolBar
         }
-        .disabled(!canOpenFullscreen || pickerItem != nil || diaryPhotoPending)
+        .disabled(!canEditPhoto)
     }
 
     @ViewBuilder
@@ -359,7 +373,7 @@ private struct MilestonePostcardEditor: View {
         Group {
             if item == .photo, !options.template.usesMonths {
                 let template = options.template.supportsSinglePhoto ? options.template : .photo
-                photoSourceMenu(template: template, hasPhoto: visiblePhoto != nil) {
+                photoSourceMenu(template: template) {
                     toolLabel(item)
                 }
             } else {
@@ -453,11 +467,11 @@ private struct MilestonePostcardEditor: View {
         MilestonePostcardTemplate.allCases.filter { payload.id.kind == .month12 || !$0.usesMonths }
     }
 
-    private func photoSourceMenu(template: MilestonePostcardTemplate, hasPhoto: Bool = false,
+    private func photoSourceMenu(template: MilestonePostcardTemplate,
                                  @ViewBuilder label: () -> some View) -> some View
     {
         Menu {
-            Button(hasPhoto ? "Заменить из «Фото»" : "Выбрать из «Фото»", systemImage: "photo") {
+            Button(visiblePhoto != nil ? "Заменить из «Фото»" : "Выбрать из «Фото»", systemImage: "photo") {
                 photoImport = SinglePhotoImport(template: template, photos: photoRequest, source: .library)
                 showsPhotoLibrary = true
             }
@@ -465,25 +479,24 @@ private struct MilestonePostcardEditor: View {
             if store != nil, payload.window.monthPeriods.isEmpty {
                 Button("Использовать фото из дневника", systemImage: "photo.on.rectangle") {
                     photoImport = SinglePhotoImport(template: template, photos: photoRequest, source: .diary)
-                    pickerItem = nil
-                    loadedDiaryPhoto = nil
-                    usesDiaryPhoto = true
                 }
-                .disabled(usesDiaryPhoto)
             }
-            if hasPhoto {
+            if singlePhoto != nil || photo != nil || options.template == .photo {
                 Divider()
-                resetCropButton(month: nil)
+                if visiblePhoto != nil {
+                    resetCropButton(month: nil)
+                }
                 Button("Вернуть иллюстрацию", systemImage: "sparkles", action: removePhoto)
                     .accessibilityIdentifier("milestone.postcard.photo.restore")
             }
         } label: {
             label()
         }
-        .disabled(pickerItem != nil || diaryPhotoPending)
+        .disabled(singlePhotoPending)
     }
 
     private func openPreviewPhoto(_ month: Int) {
+        guard canEditPhoto else { return }
         selectedMonth = month
         tool = .photo
         if visibleMonthPhotos[month] == nil {
@@ -501,6 +514,7 @@ private struct MilestonePostcardEditor: View {
     }
 
     private func saveCrop(_ crop: MilestonePostcardCrop, month: Int?) {
+        guard canEditPhoto else { return }
         if let month {
             guard crop != (options.monthCrops[month] ?? .init()) else { return }
             options.monthCrops[month] = crop == .init() ? nil : crop
@@ -562,7 +576,7 @@ private struct MilestonePostcardEditor: View {
     }
 
     private func openText(_ field: MilestonePostcardField?) {
-        guard canOpenFullscreen else { return }
+        guard canEditPhoto else { return }
         textEditor = TextPresentation(photos: photoRequest, field: field)
     }
 
@@ -591,7 +605,7 @@ private struct MilestonePostcardEditor: View {
                         MilestonePostcardTextPanel(artwork: rendered, options: Binding {
                             options
                         } set: {
-                            guard presentation.photos == photoRequest else { return }
+                            guard canEditPhoto, presentation.photos == photoRequest else { return }
                             options = $0
                             persistOptions()
                         }, focus: presentation.field, pausedCustomGreeting: $pausedCustomGreeting)
@@ -631,22 +645,22 @@ private struct MilestonePostcardEditor: View {
             }
             .disabled(!canExport)
             Divider()
+            if options.template.usesMonths, singlePhoto != nil || photo != nil {
+                Button("Удалить фото открытки", systemImage: "photo", role: .destructive, action: removePhoto)
+                    .accessibilityIdentifier("milestone.postcard.photo.restore")
+            }
             Button("Сбросить настройки", systemImage: "arrow.counterclockwise", role: .destructive) {
                 confirmReset = true
             }
         } label: {
-            Group {
-                if export != nil {
-                    ProgressView().tint(AppDesign.Palette.onAccent)
-                } else {
-                    Image(systemName: "square.and.arrow.up")
-                        .font(.body.weight(.semibold))
-                }
+            if export != nil {
+                ProgressView()
+            } else {
+                Label("Поделиться открыткой", systemImage: "square.and.arrow.up")
+                    .labelStyle(.iconOnly)
             }
-            .foregroundStyle(AppDesign.Palette.onAccent)
-            .frame(width: AppDesign.Metrics.minimumTouch, height: AppDesign.Metrics.minimumTouch)
-            .background(AppDesign.Palette.accent, in: Circle())
         }
+        .tint(AppDesign.Palette.primaryText)
         .disabled(!canOpenFullscreen || textEditor != nil || choosingMonth != nil || showsPhotoLibrary)
         .accessibilityLabel(export == nil ? "Поделиться открыткой" : "Подготовка открытки…")
         .accessibilityIdentifier("milestone.postcard.share")
@@ -660,6 +674,7 @@ private struct MilestonePostcardEditor: View {
         Binding {
             options[keyPath: keyPath]
         } set: { value in
+            guard canEditPhoto else { return }
             options[keyPath: keyPath] = value
             persistOptions()
         }
@@ -681,38 +696,56 @@ private struct MilestonePostcardEditor: View {
     }
 
     private func persistOptions() {
-        if let settingsKey, let data = try? JSONEncoder().encode(options) {
-            UserDefaults.standard.set(data, forKey: settingsKey)
-        }
+        guard editorIsCurrent, let settingsKey,
+              let data = try? JSONEncoder().encode(MilestonePostcardDraft(options: options, singlePhoto: singlePhoto))
+        else { return }
+        UserDefaults.standard.set(data, forKey: settingsKey)
+        savedSettings = data
+    }
+
+    private var editorIsCurrent: Bool {
+        guard store?.milestoneScope == scope else { return false }
+        guard let settingsKey else { return true }
+        return removalGeneration == MilestonePostcardDraft.removalGeneration(for: payload.id.babyID,
+                                                                             settingsKey: settingsKey)
+            && UserDefaults.standard.data(forKey: settingsKey) == savedSettings
     }
 
     private func reset() {
+        guard editorIsCurrent else { return }
         pausedCustomGreeting = nil
-        pickerItem = nil
-        photoImport = nil
-        usesDiaryPhoto = false
-        loadedDiaryPhoto = nil
-        photo = nil
+        let previous = clearPhoto()
         selectedMonth = 1
         tool = .template
         options = MilestonePostcardOptions()
         if let settingsKey {
             UserDefaults.standard.removeObject(forKey: settingsKey)
+            savedSettings = nil
         }
+        MilestonePostcardDraft.discard(previous)
     }
 
     private func removePhoto() {
-        pickerItem = nil
-        photoImport = nil
-        usesDiaryPhoto = false
-        loadedDiaryPhoto = nil
-        photo = nil
+        guard editorIsCurrent else { return }
+        let previous = clearPhoto()
         options.crop = MilestonePostcardCrop()
         if options.template == .photo {
             options.template = .fairytale
         }
         tool = .template
         persistOptions()
+        MilestonePostcardDraft.discard(previous)
+    }
+
+    private func clearPhoto() -> MilestonePostcardDraft.Photo? {
+        let previous = singlePhoto
+        showsPhotoLibrary = false
+        pickerItem = nil
+        photoImport = nil
+        singlePhoto = nil
+        loadedSinglePhoto = nil
+        photo = nil
+        return previous
     }
 
     private func artwork(template: MilestonePostcardTemplate? = nil) -> MilestonePostcardArtwork {
@@ -732,12 +765,25 @@ private struct MilestonePostcardEditor: View {
         PhotoRequest(scope: store?.milestoneScope, window: payload.window, revision: store?.photoGallery.revision)
     }
 
-    private var diaryPhotoPending: Bool {
-        usesDiaryPhoto && loadedDiaryPhoto != photoRequest
+    private var diaryImport: SinglePhotoImport? {
+        guard let photoImport, photoImport.source == .diary, photoImport.photos == photoRequest else { return nil }
+        return photoImport
+    }
+
+    private var singlePhotoRequest: SinglePhotoRequest? {
+        guard let singlePhoto else { return nil }
+        switch singlePhoto {
+        case .library: return SinglePhotoRequest(reference: singlePhoto, diary: nil)
+        case .diary: return SinglePhotoRequest(reference: singlePhoto, diary: photoRequest)
+        }
+    }
+
+    private var singlePhotoPending: Bool {
+        pickerItem != nil || diaryImport != nil || loadedSinglePhoto != singlePhotoRequest
     }
 
     private var visiblePhoto: UIImage? {
-        diaryPhotoPending ? nil : photo
+        editorIsCurrent && loadedSinglePhoto == singlePhotoRequest ? photo : nil
     }
 
     private var monthRequest: MonthRequest {
@@ -797,81 +843,117 @@ private struct MilestonePostcardEditor: View {
         }
     }
 
-    private func loadDiaryPhoto(_ request: PhotoRequest) async {
-        guard !Task.isCancelled, let store, usesDiaryPhoto, request == photoRequest else { return }
-        let provider = MilestonePhotoProvider(store: store, payload: payload)
+    private func restorePhoto(_ request: SinglePhotoRequest) async {
+        guard isCurrent(request), loadedSinglePhoto != request else { return }
         do {
-            let candidate = try await provider.personalPhoto(for: payload.id.kind)
-            let image = if let candidate {
-                try await provider.image(for: candidate, maxPixelSize: 2048)
-            } else {
-                nil as CGImage?
+            let image: CGImage? = switch request.reference {
+            case let .library(id):
+                try await MilestonePostcardDraft.libraryPhoto(id)
+            case let .diary(id):
+                try await diaryPhoto(id: id)?.image
             }
-            guard !Task.isCancelled, usesDiaryPhoto, request == photoRequest else { return }
-            if let image {
-                loadedDiaryPhoto = request
-                photo = UIImage(cgImage: image)
-                if let photoImport, photoImport.source == .diary {
-                    finishPhotoImport(photoImport)
-                }
-            } else {
-                failDiaryPhoto(.notice("В дневнике нет доступного снимка за этот период."))
+            guard isCurrent(request) else { return }
+            photo = image.map { UIImage(cgImage: $0) }
+            loadedSinglePhoto = request
+            if image == nil {
+                feedback = .notice("Выбранный снимок из дневника недоступен.")
             }
         } catch is CancellationError {
             return
         } catch {
-            guard !Task.isCancelled, usesDiaryPhoto, request == photoRequest else { return }
-            failDiaryPhoto(.error("Не удалось загрузить снимок из дневника."))
+            guard isCurrent(request) else { return }
+            photo = nil
+            loadedSinglePhoto = request
+            feedback = .error("Не удалось открыть сохранённое фото.")
         }
     }
 
-    private func failDiaryPhoto(_ message: Feedback) {
-        if loadedDiaryPhoto != nil {
-            photo = nil
+    private func importDiaryPhoto(_ request: SinglePhotoImport) async {
+        guard isCurrent(request) else { return }
+        defer {
+            if isCurrent(request) {
+                photoImport = nil
+            }
         }
-        loadedDiaryPhoto = nil
-        usesDiaryPhoto = false
-        // A gallery refresh may fail while the system picker is still choosing a replacement.
-        if photoImport?.source == .library {
+        do {
+            let result = try await diaryPhoto(id: nil)
+            guard isCurrent(request) else { return }
+            if let result {
+                finishPhotoImport(request, image: result.image, reference: .diary(result.id))
+            } else {
+                feedback = .notice("В дневнике нет доступного снимка за этот период.")
+            }
+        } catch is CancellationError {
             return
+        } catch {
+            guard isCurrent(request) else { return }
+            feedback = .error("Не удалось загрузить снимок из дневника.")
         }
-        photoImport = nil
-        if options.template == .photo, photo == nil {
-            removePhoto()
+    }
+
+    private func diaryPhoto(id: UUID?) async throws -> (id: UUID, image: CGImage)? {
+        guard let store else { return nil }
+        let provider = MilestonePhotoProvider(store: store, payload: payload)
+        let candidate: BabyPhoto? = if let id {
+            try await provider.photos(in: payload.window.period).first { $0.id == id }
+        } else {
+            try await provider.personalPhoto(for: payload.id.kind)
         }
-        feedback = message
+        guard let candidate, let image = try await provider.image(for: candidate, maxPixelSize: 2048)
+        else { return nil }
+        return (candidate.id, image)
     }
 
     private func loadPhoto(_ item: PhotosPickerItem) async {
         guard let request = photoImport, request.source == .library, isCurrent(request) else { return }
         defer {
-            if !Task.isCancelled, pickerItem == item, isCurrent(request) {
+            if pickerItem == item, isCurrent(request) {
                 pickerItem = nil
                 photoImport = nil
             }
         }
         do {
             let data = try await item.loadTransferable(type: Data.self)
-            guard !Task.isCancelled, pickerItem == item, isCurrent(request) else { return }
-            guard let data, let thumbnail = await Self.decodePhoto(data) else {
-                if !Task.isCancelled, pickerItem == item, isCurrent(request) {
-                    feedback = .error("Не удалось открыть выбранное фото.")
-                }
+            guard pickerItem == item, isCurrent(request) else { return }
+            guard let data else {
+                feedback = .error("Не удалось открыть выбранное фото.")
                 return
             }
-            guard !Task.isCancelled, pickerItem == item, isCurrent(request) else { return }
-            usesDiaryPhoto = false
-            loadedDiaryPhoto = nil
-            photo = UIImage(cgImage: thumbnail)
-            finishPhotoImport(request)
+            await importLibraryPhoto(data, item: item, request: request)
         } catch {
-            guard !Task.isCancelled, pickerItem == item, isCurrent(request) else { return }
+            guard pickerItem == item, isCurrent(request) else { return }
             feedback = .error("Фото недоступно. Выберите снимок, сохранённый на устройстве.")
         }
     }
 
-    private func finishPhotoImport(_ request: SinglePhotoImport) {
-        guard isCurrent(request) else { return }
+    private func importLibraryPhoto(_ data: Data, item: PhotosPickerItem, request: SinglePhotoImport) async {
+        let fileID = settingsKey == nil ? nil : UUID()
+        let reference = fileID.map(MilestonePostcardDraft.Photo.library)
+        do {
+            let prepared = try await MilestonePostcardDraft.prepareLibraryPhoto(data, persist: fileID != nil)
+            guard pickerItem == item, isCurrent(request) else { return }
+            if let fileID, let encoded = prepared.encoded {
+                try await MilestonePostcardDraft.writeLibraryPhoto(encoded, id: fileID)
+            }
+            guard pickerItem == item, isCurrent(request) else {
+                MilestonePostcardDraft.discard(reference)
+                return
+            }
+            finishPhotoImport(request, image: prepared.image, reference: reference)
+        } catch {
+            MilestonePostcardDraft.discard(reference)
+            guard pickerItem == item, isCurrent(request) else { return }
+            feedback = .error("Не удалось сохранить выбранное фото в черновике.")
+        }
+    }
+
+    private func finishPhotoImport(_ request: SinglePhotoImport, image: CGImage,
+                                   reference: MilestonePostcardDraft.Photo?)
+    {
+        let previous = singlePhoto
+        singlePhoto = reference
+        loadedSinglePhoto = singlePhotoRequest
+        photo = UIImage(cgImage: image)
         options.template = request.template
         options.crop = MilestonePostcardCrop()
         if request.source == .library {
@@ -879,27 +961,22 @@ private struct MilestonePostcardEditor: View {
         }
         photoImport = nil
         persistOptions()
+        MilestonePostcardDraft.discard(previous)
     }
 
     private func isCurrent(_ request: SinglePhotoImport) -> Bool {
         let current = photoRequest
-        guard photoImport == request else { return false }
+        guard !Task.isCancelled, editorIsCurrent, photoImport == request else { return false }
         return request.source == .library ? request.photos.hasSameWindow(as: current) : request.photos == current
     }
 
-    @concurrent
-    private static func decodePhoto(_ data: Data) async -> CGImage? {
-        guard !Task.isCancelled, let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
-        return CGImageSourceCreateThumbnailAtIndex(source, 0, [
-            kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceThumbnailMaxPixelSize: 3240,
-            kCGImageSourceShouldCacheImmediately: true,
-        ] as CFDictionary)
+    private func isCurrent(_ request: SinglePhotoRequest) -> Bool {
+        !Task.isCancelled && editorIsCurrent && request == singlePhotoRequest
     }
 
     private var canExport: Bool {
-        illustrationLoaded && pickerItem == nil && !diaryPhotoPending && choosingMonth == nil && !showsPhotoLibrary
+        editorIsCurrent && illustrationLoaded && !singlePhotoPending && choosingMonth == nil && !showsPhotoLibrary
+            && (options.template != .photo || visiblePhoto != nil)
             && (!options.template.usesMonths || loadedMonths == monthRequest)
     }
 
@@ -995,6 +1072,11 @@ private struct MilestonePostcardEditor: View {
         let photos: PhotoRequest
         let source: SinglePhotoSource
         private let id = UUID()
+    }
+
+    private struct SinglePhotoRequest: Equatable {
+        let reference: MilestonePostcardDraft.Photo
+        let diary: PhotoRequest?
     }
 
     private struct MonthRequest: Equatable {

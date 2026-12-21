@@ -6,6 +6,81 @@ import XCTest
 
 @MainActor
 final class MilestonePostcardTests: XCTestCase {
+    // MI-U: catch lost or cross-key photo drafts and deletion that leaves the private copy behind.
+    func testPhotoDraftRoundTripAndSelectiveRemoval() async throws {
+        let defaults = UserDefaults.standard
+        let viewer = MilestoneViewerID(rawValue: UUID().uuidString)
+        let owner = MilestoneViewerID(rawValue: UUID().uuidString)
+        let id = MilestoneID(babyID: UUID(), kind: .month01)
+        let otherBaby = MilestoneID(babyID: UUID(), kind: id.kind)
+        let key = MilestonePostcardDraft.settingsKey(for: id, viewer: viewer)
+        let ownerKey = MilestonePostcardDraft.settingsKey(for: id, viewer: owner)
+        let otherBabyKey = MilestonePostcardDraft.settingsKey(for: otherBaby, viewer: viewer)
+        let libraryID = UUID()
+        let diaryID = UUID()
+        let ownerPhotoID = UUID()
+        let barrierID = UUID()
+        defer {
+            defaults.removeObject(forKey: key)
+            defaults.removeObject(forKey: ownerKey)
+            defaults.removeObject(forKey: otherBabyKey)
+            MilestonePostcardDraft.discard(.library(libraryID))
+            MilestonePostcardDraft.discard(.library(barrierID))
+        }
+
+        let options = MilestonePostcardOptions(
+            caption: "Черновик", template: .photo, crop: .init(zoom: 2, x: 0.25, y: -0.5)
+        )
+        let encoder = JSONEncoder()
+        let decoder = JSONDecoder()
+        let image = UIGraphicsImageRenderer(size: CGSize(width: 8, height: 8)).image {
+            $0.cgContext.fill(CGRect(x: 0, y: 0, width: 8, height: 8))
+        }
+        let jpeg = try XCTUnwrap(image.jpegData(compressionQuality: 0.9))
+        try await MilestonePostcardDraft.writeLibraryPhoto(jpeg, id: libraryID)
+        let draft = MilestonePostcardDraft(options: options, singlePhoto: .library(libraryID))
+        try defaults.set(encoder.encode(draft), forKey: key)
+
+        let saved = try XCTUnwrap(defaults.data(forKey: key))
+        let restored = try decoder.decode(MilestonePostcardDraft.self, from: saved)
+        XCTAssertEqual(restored.options, options)
+        XCTAssertEqual(restored.singlePhoto, .library(libraryID))
+        _ = try await MilestonePostcardDraft.libraryPhoto(libraryID)
+        // Continue still reads the options directly; old options-only saves still open as drafts.
+        XCTAssertEqual(try decoder.decode(MilestonePostcardOptions.self, from: saved), options)
+        let legacy = try decoder.decode(MilestonePostcardDraft.self, from: encoder.encode(options))
+        XCTAssertEqual(legacy.options, options)
+        XCTAssertNil(legacy.singlePhoto)
+
+        for (dimension, otherKey) in [
+            ("baby", otherBabyKey),
+            ("kind", MilestonePostcardDraft.settingsKey(for: .init(babyID: id.babyID, kind: .month02), viewer: viewer)),
+            ("viewer", ownerKey),
+        ] {
+            XCTAssertNil(defaults.data(forKey: otherKey), dimension)
+        }
+        let retainedDrafts = [(ownerKey, ownerPhotoID), (otherBabyKey, diaryID)]
+        for (key, photoID) in retainedDrafts {
+            let diary = MilestonePostcardDraft(options: options, singlePhoto: .diary(photoID))
+            try defaults.set(encoder.encode(diary), forKey: key)
+        }
+
+        MilestonePostcardDraft.removeDrafts(for: id.babyID, viewer: viewer)
+        // The next write completes on the same serial queue after the pending file deletion.
+        try await MilestonePostcardDraft.writeLibraryPhoto(jpeg, id: barrierID)
+        XCTAssertNil(defaults.data(forKey: key))
+        do {
+            _ = try await MilestonePostcardDraft.libraryPhoto(libraryID)
+            XCTFail("Removing the draft left its private photo on disk")
+        } catch let error as CocoaError {
+            XCTAssertEqual(error.code, .fileReadNoSuchFile)
+        }
+        for (key, photoID) in retainedDrafts {
+            let retained = try XCTUnwrap(defaults.data(forKey: key))
+            XCTAssertEqual(try decoder.decode(MilestonePostcardDraft.self, from: retained).singlePhoto, .diary(photoID))
+        }
+    }
+
     // MI-U: catch layout fallback, photo choice regressions, hidden data leaks, and missing annual month labels.
     func testPNGExportDimensionsAndHiddenPersonalDetails() async throws {
         let fixture = URL(fileURLWithPath: #filePath)
