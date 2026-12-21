@@ -55,6 +55,7 @@ import SwiftUI
                         AppDesign.Palette.sleep.opacity(0.18)
                     }
                 }
+                .ignoresSafeArea(.container, edges: .all)
         }
         .navigationTitle("Достижения")
         .navigationBarTitleDisplayMode(.large)
@@ -161,6 +162,8 @@ import SwiftUI
                         .init(color: scrim.opacity(scrimStrength), location: 1),
                     ], startPoint: .top, endPoint: .bottom)
                 }
+                .compositingGroup()
+                .clipShape(.rect(cornerRadius: AppDesign.Radius.card))
         }
         .overlay(alignment: .topTrailing) {
             if future {
@@ -173,7 +176,6 @@ import SwiftUI
                     .accessibilityHidden(true)
             }
         }
-        .clipShape(.rect(cornerRadius: AppDesign.Radius.card))
         .contentShape(.rect(cornerRadius: AppDesign.Radius.card))
         .accessibilityElement(children: .combine)
         .accessibilityValue(Text(status))
