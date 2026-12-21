@@ -67,6 +67,10 @@ final class CareActivityRuntime {
         // the same cycle; the snapshot's semantic comparison suppresses no-op
         // writes and WidgetKit reloads.
         Self.observePendingMirrors(coordinator, store: store)
+        (coordinator as? CareActivityCoordinator)?.sharedSleepBinding = { [weak store] event in
+            guard let store, store.isSharedSleepEvent(event.id, babyID: event.babyID) else { return nil }
+            return store.sharedSleepBinding(babyID: event.babyID)
+        }
         (coordinator as? CareActivityCoordinator)?.allowsSleepPause = { [weak store] event in
             store?.canPauseSleep(event) == true
         }
@@ -285,17 +289,25 @@ final class CareActivityRuntime {
             )
     }
 
-    func performShortcutMutation(_ mutation: () throws -> Void) async throws {
+    func performShortcutMutation(_ mutation: @MainActor () async throws -> Void) async throws {
         actionsInFlight += 1
         defer { actionsInFlight -= 1 }
-        let result = Result { try mutation() }
+        let result: Result<Void, Error>
+        do {
+            try await mutation()
+            result = .success(())
+        } catch {
+            result = .failure(error)
+        }
         await store.flushWidgetSnapshot()
         await coordinator.flush()
         await store.feedingReminders.flush()
         try result.get()
     }
 
-    func recordWidgetAction(_ action: WidgetCareAction, babyID: UUID, commandID: UUID) async throws {
+    func recordWidgetAction(_ action: WidgetCareAction, babyID: UUID, commandID: UUID,
+                            expectedSleepGeneration: Int? = nil, sharedSleepBinding: String? = nil) async throws
+    {
         #if DEBUG
             WidgetCommandTiming.current?.mark("beforeLocalReady")
         #endif
@@ -307,7 +319,24 @@ final class CareActivityRuntime {
         actionsInFlight += 1
         defer { actionsInFlight -= 1 }
         do {
-            try store.recordWidgetAction(action, babyID: babyID, commandID: commandID)
+            let sharedStart = if action != .startSleep {
+                false
+            } else if sharedSleepBinding != nil {
+                true
+            } else {
+                try await store.verifySharedSleepStartMode(babyID: babyID)
+            }
+            if sharedStart {
+                try await validateSharedSleepBinding(sharedSleepBinding, babyID: babyID)
+                guard let expectedSleepGeneration else { throw SharedSleepError.conflict }
+                let date = try sharedIntentDate(for: commandID)
+                let event = CareEvent(id: commandID, babyID: babyID, kind: .sleep, start: date, createdAt: date)
+                try await store.submitSharedSleep(.init(id: commandID, babyID: babyID, eventID: event.id,
+                                                        expectedRevision: nil, action: .start(event),
+                                                        expectedGeneration: expectedSleepGeneration))
+            } else {
+                try store.recordWidgetAction(action, babyID: babyID, commandID: commandID)
+            }
         } catch {
             #if DEBUG
                 WidgetCommandTiming.current?.mark("mutationFailed")
@@ -328,7 +357,9 @@ final class CareActivityRuntime {
         await store.feedingReminders.flush()
     }
 
-    func finish(eventID: UUID, babyID: UUID) async throws {
+    func finish(eventID: UUID, babyID: UUID, expectedSleepRevision: UUID? = nil,
+                commandID: UUID? = nil, sharedSleepBinding: String? = nil) async throws
+    {
         #if DEBUG
             WidgetCommandTiming.current?.mark("beforeLocalReady")
         #endif
@@ -342,7 +373,15 @@ final class CareActivityRuntime {
         // writes the event row; that stop finishes the mirrored CloudKit record.
         let localEvent = (try? store.persistence.event(id: eventID, babyID: babyID)) ?? nil
         do {
-            if localEvent != nil {
+            if sharedSleepBinding != nil || store.isSharedSleepEvent(eventID, babyID: babyID)
+                || (localEvent == nil && expectedSleepRevision != nil && store.usesSharedSleep(in: babyID))
+            {
+                try await validateSharedSleepBinding(sharedSleepBinding, babyID: babyID)
+                guard let expectedSleepRevision, let commandID else { throw SharedSleepError.conflict }
+                let date = try sharedIntentDate(for: commandID)
+                try await store.submitSharedSleep(.init(id: commandID, babyID: babyID, eventID: eventID,
+                                                        expectedRevision: expectedSleepRevision, action: .finish(date)))
+            } else if localEvent != nil {
                 try store.finish(eventID: eventID, babyID: babyID)
             } else {
                 let ended = try await store.finishRemote(eventID: eventID, babyID: babyID)
@@ -371,12 +410,64 @@ final class CareActivityRuntime {
         await store.feedingReminders.flush()
     }
 
-    func setSleepPaused(eventID: UUID, babyID: UUID, paused: Bool, expectedRevision: UUID?) async throws {
+    func setSleepPaused(eventID: UUID, babyID: UUID, paused: Bool, expectedRevision: UUID?,
+                        commandID: UUID? = nil, sharedSleepBinding: String? = nil) async throws
+    {
         await ensureReady(checkCloudAccount: false)
+        if sharedSleepBinding != nil || store.isSharedSleepEvent(eventID, babyID: babyID) {
+            try await validateSharedSleepBinding(sharedSleepBinding, babyID: babyID)
+            guard let commandID, expectedRevision != nil else { throw SharedSleepError.conflict }
+            let date = try sharedIntentDate(for: commandID)
+            try await submitSharedSleep(.init(id: commandID, babyID: babyID, eventID: eventID,
+                                              expectedRevision: expectedRevision,
+                                              action: paused ? .pause(date) : .resume(date)))
+            return
+        }
         try await performShortcutMutation {
             try store.setSleepPaused(eventID: eventID, babyID: babyID, paused: paused,
                                      expectedRevision: expectedRevision, at: .now, transactionAuthor: nil)
         }
+    }
+
+    private func validateSharedSleepBinding(_ captured: String?, babyID: UUID) async throws {
+        guard let captured else { throw SharedSleepError.conflict }
+        if store.sharedSleepBinding(babyID: babyID) == nil {
+            try await store.refreshSharedSleep(for: babyID)
+        }
+        guard captured == store.sharedSleepBinding(babyID: babyID) else { throw SharedSleepError.conflict }
+    }
+
+    /// Widget and Live Activity timelines can be rendered long before a tap.
+    /// Stamp the first actual execution, then keep that stamp on redelivery.
+    private func sharedIntentDate(for commandID: UUID) throws -> Date {
+        let key = "Malysh.sharedSleepIntentActualExecution"
+        let defaults = UserDefaults.standard
+        let now = Date()
+        var dates = try defaults.data(forKey: key).map {
+            try JSONDecoder().decode([UUID: Date].self, from: $0)
+        } ?? [:]
+        if let date = dates[commandID] { return date }
+        dates = Dictionary(uniqueKeysWithValues: dates.sorted { $0.value > $1.value }.prefix(511).map { ($0.key, $0.value) })
+        dates[commandID] = now
+        defaults.set(try JSONEncoder().encode(dates), forKey: key)
+        return now
+    }
+
+    func submitSharedSleep(_ command: SharedSleepCommand) async throws {
+        await ensureReady(checkCloudAccount: false)
+        actionsInFlight += 1
+        defer { actionsInFlight -= 1 }
+        do {
+            try await store.submitSharedSleep(command)
+        } catch {
+            await store.flushWidgetSnapshot()
+            await coordinator.flush()
+            await store.feedingReminders.flush()
+            throw error
+        }
+        await store.flushWidgetSnapshot()
+        await coordinator.flush()
+        await store.feedingReminders.flush()
     }
 
     func switchSide(eventID: UUID, babyID: UUID, to side: BreastSide) async throws {

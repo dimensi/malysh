@@ -357,7 +357,7 @@ extension DiarySnapshot {
 }
 
 private extension DiarySnapshot {
-    init(id: UUID, context: NSManagedObjectContext) throws {
+    init(id: UUID, context: NSManagedObjectContext, sharedSleep: [CareEvent]) throws {
         let roots = NSFetchRequest<NSManagedObject>(entityName: "BabyRecord")
         roots.predicate = NSPredicate(format: "id == %@", id as NSUUID)
         roots.fetchLimit = 2
@@ -379,7 +379,8 @@ private extension DiarySnapshot {
         eventRequest.affectedStores = [store]
         let storedEvents: [CareEvent] = try context.fetch(eventRequest).map { try Self.decode($0, using: decoder) }
         guard storedEvents.allSatisfy({ $0.babyID == id }) else { throw CocoaError(.coderReadCorrupt) }
-        events = storedEvents.sorted {
+        let overriddenIDs = Set(sharedSleep.map(\.id))
+        events = (storedEvents.filter { !overriddenIDs.contains($0.id) } + sharedSleep).sorted {
             $0.start == $1.start ? $0.id.uuidString < $1.id.uuidString : $0.start < $1.start
         }
 
@@ -414,10 +415,16 @@ extension Persistence {
     ) async throws -> Result {
         guard isLoaded else { throw Failure.notLoaded }
         let context = container.newBackgroundContext()
-        return try await context.perform {
+        let generation = generation
+        let sharedSleepAccessRevision = sharedSleepAccessRevision
+        let sharedSleep = confirmedSharedSleepEvents(babyID: id).filter { $0.babyID == id && $0.kind == .sleep }
+        let result = try await context.perform {
             // Pin all three fetches to the same committed SQLite snapshot.
             try context.setQueryGenerationFrom(.current)
-            return try transform(DiarySnapshot(id: id, context: context))
+            return try transform(DiarySnapshot(id: id, context: context, sharedSleep: sharedSleep))
         }
+        guard isLoaded, self.generation == generation, self.sharedSleepAccessRevision == sharedSleepAccessRevision
+        else { throw Failure.diaryChanged }
+        return result
     }
 }

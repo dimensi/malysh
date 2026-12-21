@@ -8,6 +8,8 @@ struct WidgetSnapshot: Codable, Equatable, Sendable {
     let generatedAt: Date
     let babyID: UUID?
     let babyName: String?
+    let sharedSleepGeneration: Int?
+    let sharedSleepBinding: String?
     let events: [WidgetSnapshotEvent]
     let birthDate: Date?
     let birthDay: CivilDay?
@@ -41,12 +43,15 @@ struct WidgetSnapshot: Codable, Equatable, Sendable {
 
     init(baby: Baby?, events: [CareEvent], generatedAt: Date = Date(), makeActionToken: Bool = true,
          nextFeedingAt: Date? = nil, avatarJPEG: Data? = nil, avatarPhotoID: UUID? = nil,
-         pendingPartnerEventIDs: Set<UUID> = [], includesBreastfeeding: Bool = true)
+         pendingPartnerEventIDs: Set<UUID> = [], includesBreastfeeding: Bool = true,
+         sharedSleepGeneration: Int? = nil, sharedSleepBinding: String? = nil)
     {
         version = Self.currentVersion
         self.generatedAt = generatedAt
         babyID = baby?.id
         babyName = baby?.name
+        self.sharedSleepGeneration = sharedSleepGeneration
+        self.sharedSleepBinding = sharedSleepBinding
         birthDate = baby?.birthDateConfirmed == true ? baby?.birthDate : nil
         birthDay = baby?.birthDateConfirmed == true ? baby?.birthDay : nil
         actionToken = makeActionToken ? UUID() : nil
@@ -130,6 +135,8 @@ struct WidgetSnapshot: Codable, Equatable, Sendable {
         generatedAt = content.generatedAt
         babyID = content.babyID
         babyName = content.babyName
+        sharedSleepGeneration = content.sharedSleepGeneration
+        sharedSleepBinding = content.sharedSleepBinding
         birthDate = content.birthDate
         birthDay = content.birthDay
         nextFeedingAt = content.nextFeedingAt
@@ -152,6 +159,7 @@ struct WidgetSnapshot: Codable, Equatable, Sendable {
 
     func hasSameContent(as other: Self, includingAvatar: Bool = true) -> Bool {
         babyID == other.babyID && babyName == other.babyName && birthDate == other.birthDate &&
+            sharedSleepGeneration == other.sharedSleepGeneration && sharedSleepBinding == other.sharedSleepBinding &&
             birthDay == other.birthDay && events == other.events && activeEvents == other.activeEvents &&
             earliestAdditionalActiveSleepStart == other.earliestAdditionalActiveSleepStart &&
             activeSleepProjection == other.activeSleepProjection &&
@@ -355,6 +363,7 @@ struct WidgetActiveEvent: Codable, Equatable, Identifiable, Sendable {
     let pending: Bool?
     let sleepTimerOrigin: Date?
     let sleepPauseStartedAt: Date?
+    let sleepRevision: UUID?
 
     var displayClockStart: Date { sleepPauseStartedAt ?? sleepTimerOrigin ?? start }
     var isSleepPaused: Bool { sleepPauseStartedAt != nil }
@@ -370,6 +379,7 @@ struct WidgetActiveEvent: Codable, Equatable, Identifiable, Sendable {
         self.pending = pending ? true : nil
         sleepTimerOrigin = event.sleepSession == nil ? nil : event.sleepTimerOrigin
         sleepPauseStartedAt = event.sleepSession?.pauseStartedAt
+        sleepRevision = event.sleepSession?.revision
     }
 }
 

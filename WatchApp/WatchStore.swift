@@ -44,6 +44,10 @@ final class WatchStore: NSObject, WCSessionDelegate {
         state.pending.count
     }
 
+    func isAwaitingSleepConfirmation(babyID: UUID, eventID: UUID? = nil) -> Bool {
+        state.isAwaitingSleepConfirmation(babyID: babyID, eventID: eventID)
+    }
+
     var hasSnapshot: Bool {
         state.snapshot != nil
     }

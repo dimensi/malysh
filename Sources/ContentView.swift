@@ -125,6 +125,7 @@ struct ContentView: View {
     @State private var albumPresentationBusy = false
     @State private var editing: EventPresentation?
     @State private var adjustingStart: CareEvent?
+    @State private var sharedSleepActionID: UUID?
     @State private var pendingWidgetRoute: WidgetRoute?
     @State private var activityRouteTask: Task<Void, Never>?
     @State private var widgetRouteInbox = WidgetRouteInbox.shared
@@ -290,12 +291,12 @@ struct ContentView: View {
                                     babyID: event.babyID
                                 ) },
                                 onSave: { saved in
-                                    try store.save(saved, replacing: original)
+                                    try await store.saveEventFromUI(saved, replacing: original)
                                     if !isStored {
                                         showSavedConfirmation(for: saved)
                                     }
                                 },
-                                onDelete: isStored ? { try store.delete(event) } : nil)
+                                onDelete: isStored ? { try await store.deleteEventFromUI(event) } : nil)
                         .id(event.id)
                 }
             }
@@ -925,7 +926,10 @@ struct ContentView: View {
             CareSummary(
                 state: state,
                 actions: CareSummaryActions(
-                    isPending: { store.isPendingPartnerEvent($0.id) },
+                    isPending: { event in
+                        store.isPendingPartnerEvent(event.id) || sharedSleepActionID == event.id
+                            || (event.kind == .sleep && store.hasSharedSleepRequest(babyID: event.babyID))
+                    },
                     finish: finishTimer,
                     switchSide: { store.switchSide($0) },
                     editStart: { adjustingStart = $0 },
@@ -939,7 +943,9 @@ struct ContentView: View {
                     },
                     canPauseSleep: { store.canPauseSleep($0) },
                     changeSleepPause: { event in
-                        if event.isSleepPaused {
+                        if store.isSharedSleepEvent(event.id, babyID: event.babyID) {
+                            performConfirmedSleepAction(event, action: event.isSleepPaused ? .resume(.now) : .pause(.now))
+                        } else if event.isSleepPaused {
                             store.resumeSleep(event)
                         } else {
                             store.pauseSleep(event)
@@ -963,6 +969,10 @@ struct ContentView: View {
 
     private func finishTimer(_ event: CareEvent) {
         clearStoolConfirmation()
+        if store.isSharedSleepEvent(event.id, babyID: event.babyID) {
+            performConfirmedSleepAction(event, action: .finish(.now))
+            return
+        }
         if store.isPendingPartnerEvent(event.id) {
             finishPendingTimer(event)
             return
@@ -986,6 +996,27 @@ struct ContentView: View {
                 }
             } else if saved.end == requestedEnd {
                 showSavedConfirmation(for: saved)
+            }
+        }
+    }
+
+    private func performConfirmedSleepAction(_ event: CareEvent, action: SharedSleepAction) {
+        guard sharedSleepActionID == nil, !store.hasSharedSleepRequest(babyID: event.babyID) else { return }
+        sharedSleepActionID = event.id
+        let command = SharedSleepCommand(id: UUID(), babyID: event.babyID, eventID: event.id,
+                                         expectedRevision: event.sleepSession?.revision, action: action)
+        Task {
+            defer { sharedSleepActionID = nil }
+            do {
+                try await CareActivityRuntime.current.submitSharedSleep(command)
+                if case let .finish(date) = action,
+                   store.selectedID == event.babyID, let saved = store.selectedEvent(id: event.id), saved.end != nil
+                {
+                    let detail = "Время сна: \(durationText(event.sleepElapsed(at: date)))"
+                    showSavedConfirmation(for: saved, detailOverride: detail)
+                }
+            } catch {
+                store.errorMessage = error.localizedDescription
             }
         }
     }
@@ -1734,6 +1765,17 @@ struct ContentView: View {
                         .accessibilityIdentifier("event.detail.pending.close")
                 }
             }
+        }
+    }
+}
+
+@MainActor
+extension AppStore {
+    func deleteEventFromUIReportingErrors(_ event: CareEvent) async {
+        do {
+            try await deleteEventFromUI(event)
+        } catch {
+            errorMessage = error.localizedDescription
         }
     }
 }

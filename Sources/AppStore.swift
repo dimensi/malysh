@@ -122,6 +122,13 @@ final class AppStore {
     }
 
     var selectedID: UUID?
+    private var sharedSleepHeads: [UUID: SharedSleepSnapshot] = [:]
+    private var sharedSleepWritable: Set<UUID> = []
+    private var sharedSleepPendingIDs: Set<UUID> = []
+    @ObservationIgnored private var sharedSleepCache: [UUID: SharedSleepLocalState] = [:]
+    @ObservationIgnored private var sharedSleepWork: Set<UUID> = []
+    private(set) var sharedSleepAccessEpoch = UUID()
+    @ObservationIgnored private var sharedSleepConfirmedAbsent: Set<UUID> = []
     var events: [CareEvent] = [] {
         didSet { eventsRevision &+= 1 }
     }
@@ -311,7 +318,10 @@ final class AppStore {
     private var hasOpenedDiary = false
 
     private var hasLocalOnlyActiveSleep: Bool {
-        activeEvents.values.contains { $0.sleepPauseLocalOnly == true || $0.sleepSession != nil }
+        activeEvents.values.contains {
+            ($0.sleepPauseLocalOnly == true || $0.sleepSession != nil)
+                && !isSharedSleepEvent($0.id, babyID: $0.babyID)
+        }
     }
 
     var canChangeCloudMode: Bool {
@@ -781,7 +791,12 @@ final class AppStore {
                 let outcome = await widgetSnapshotWriter.publish(baby: baby, events: events, feeding: feeding,
                                                                  avatar: avatar,
                                                                  pendingPartnerEventIDs: pendingPartnerEventIDs,
-                                                                 verifyCachedFile: housekeepingDue)
+                                                                 verifyCachedFile: housekeepingDue,
+                                                                 sharedSleepGeneration: baby.flatMap {
+                                                                     sharedSleepGeneration(babyID: $0.id)
+                                                                 }, sharedSleepBinding: baby.flatMap {
+                                                                     sharedSleepBinding(babyID: $0.id)
+                                                                 })
                 if outcome == .published {
                     #if DEBUG
                         WidgetCommandTiming.current?.mark("snapshotPublished")
@@ -1381,6 +1396,7 @@ final class AppStore {
                     if milestonesEnabled, storesPreferences {
                         outputCoordinator.removeMilestoneNotifications(for: id)
                     }
+                    invalidateSharedSleep([id], discardFiles: true)
                     invalidateAutoExport(for: id)
                     queueHealthDeletion(id, shared: true)
                 }
@@ -1448,9 +1464,19 @@ final class AppStore {
         // Mixed-version rows detected by the reader wait for the repair pass;
         // collected before the ready gate so the initial bootstrap is included.
         pendingEventScalarRepairs.formUnion(result.scalarRepairIDs)
-        let upserts = try result.upserts.map { record in
+        var upserts = try result.upserts.map { record in
             guard reconcileProfiles, case let .baby(baby, shared) = record else { return record }
             return try DiaryRecord.baby(persistence.reconcileParentProfiles(baby), shared: shared)
+        }
+        if result.replacesProjection, cloudMirroringEnabled {
+            let visibleIDs = Set(upserts.compactMap { record -> UUID? in
+                if case let .baby(profile, _) = record { return profile.id }
+                return nil
+            })
+            let previousKeys = Set(upserts.map(\.key))
+            upserts += visibleIDs.subtracting(revokedDiaryIDs).flatMap {
+                persistence.confirmedSharedSleepEvents(babyID: $0)
+            }.map { .event($0) }.filter { !previousKeys.contains($0.key) }
         }
         claimPartnerDiaries(in: result)
         let partnerCandidates = partnerEventCandidates(in: result)
@@ -2345,6 +2371,7 @@ final class AppStore {
     }
 
     func handleCloudAccountChange() {
+        invalidateSharedSleep(discardFiles: true)
         healthAccessUpdates?.setAccount(nil)
         healthSyncAccount = nil
         healthAccountBlocked = persistence.cloudEnabled
@@ -2537,6 +2564,10 @@ final class AppStore {
     }
 
     func requestCloud(_ enabled: Bool) {
+        if !enabled, sharedSleepHeads.values.contains(where: { $0.latestSessionID != nil }) {
+            errorMessage = "Сначала завершите работу с общим дневником. Общие записи сна хранятся в iCloud."
+            return
+        }
         if enabled, hasLocalOnlyActiveSleep {
             errorMessage = ActivityActionFailure.extendedSleepCloudSwitch.errorDescription
             return
@@ -2568,6 +2599,7 @@ final class AppStore {
         cloudSwitchFailure = nil
         failedCloudTarget = nil
         cloudSwitchInProgress = true
+        invalidateSharedSleep()
         bindHealth()
         scheduleMilestoneRefresh(.access)
         if storesPreferences {
@@ -3182,6 +3214,7 @@ final class AppStore {
     }
 
     private func commitRemovedDiaries(_ ids: Set<UUID>, upserting records: [DiaryRecord] = []) {
+        invalidateSharedSleep(ids, discardFiles: true)
         if let cachedID = familyRosterCache?.entry?.diaryID, ids.contains(cachedID) {
             familyRosterCache?.replace(with: nil)
         }
@@ -3442,6 +3475,14 @@ final class AppStore {
     {
         appReview.cancelScheduledRequest()
         try requireWritableProjection(babyID: event.babyID)
+        guard !isSharedSleepEvent(event.id, babyID: event.babyID) else { throw SharedSleepError.invalid }
+        if event.kind == .sleep, event.end == nil, cloudMirroringEnabled,
+           (expectsFamilySleepScope(babyID: event.babyID)
+            || ((try? persistence.hasSharedSleepZone(babyID: event.babyID)) != false)),
+           usesSharedSleep(in: event.babyID) || !sharedSleepConfirmedAbsent.contains(event.babyID),
+           try persistence.event(id: event.id, babyID: event.babyID) == nil {
+            throw SharedSleepError.unavailable
+        }
         var normalized = event
         if normalized.kind == .bottle || normalized.kind == .diaper {
             normalized.end = normalized.start
@@ -3550,6 +3591,7 @@ final class AppStore {
     func delete(_ event: CareEvent) throws {
         appReview.cancelScheduledRequest()
         try requireWritableProjection(babyID: event.babyID)
+        guard !isSharedSleepEvent(event.id, babyID: event.babyID) else { throw SharedSleepError.invalid }
         if isPendingPartnerEvent(event.id) {
             throw ActivityActionFailure.pendingPartnerEvent
         }
@@ -3620,6 +3662,23 @@ final class AppStore {
         appReview.cancelScheduledRequest()
         await refreshPendingPartnerEvents()
         guard let baby else { return }
+        if kind == .sleep {
+            do {
+                if try await verifySharedSleepStartMode(babyID: baby.id) {
+                    guard selectedID == baby.id, let token = sharedSleepGeneration(babyID: baby.id) else {
+                        throw SharedSleepError.unavailable
+                    }
+                    let event = CareEvent(babyID: baby.id, kind: .sleep)
+                    try await submitSharedSleep(.init(id: event.id, babyID: event.babyID, eventID: event.id,
+                                                      expectedRevision: nil, action: .start(event),
+                                                      expectedGeneration: token))
+                    return
+                }
+            } catch {
+                errorMessage = error.localizedDescription
+                return
+            }
+        }
         let refreshed = await (try? refresh()) != nil
         guard !Task.isCancelled, selectedID == baby.id else { return }
         // After a successful history barrier the projection is a verified
@@ -3656,6 +3715,310 @@ final class AppStore {
         return saved ? event : nil
     }
 
+    func usesSharedSleep(in babyID: UUID) -> Bool {
+        cloudMirroringEnabled && sharedSleepHeads[babyID]?.enabled == true
+            && persistence.sharedSleepReadAccess[babyID]?.account == persistence.currentUserRecordName
+            && persistence.sharedSleepReadAccess[babyID]?.generation == persistence.generation
+            && !revokedDiaryIDs.contains(babyID) && replacingDiaryID != babyID
+    }
+
+    func sharedSleepBinding(babyID: UUID) -> String? {
+        guard usesSharedSleep(in: babyID) else { return nil }
+        return sharedSleepCache[babyID]?.clientLease?.uuidString
+    }
+
+    func sharedSleepGeneration(babyID: UUID) -> Int? {
+        usesSharedSleep(in: babyID) && sharedSleepWritable.contains(babyID) ? sharedSleepHeads[babyID]?.generation : nil
+    }
+
+    func isSharedSleepEvent(_ id: UUID, babyID: UUID) -> Bool {
+        usesSharedSleep(in: babyID) && (persistence.sharedSleepReadIDs[babyID]?.contains(id) == true)
+    }
+
+    func hasSharedSleepRequest(babyID: UUID) -> Bool { sharedSleepPendingIDs.contains(babyID) }
+
+    private func expectsFamilySleepScope(babyID: UUID) -> Bool {
+        usesSharedSleep(in: babyID) || sharedDiaryIDs.contains(babyID)
+            || (selectedID == babyID && family?.members.contains(where: { $0.isOwner == false }) == true)
+    }
+
+    func verifySharedSleepStartMode(babyID: UUID) async throws -> Bool {
+        guard cloudMirroringEnabled else { return false }
+        let hasZone = try persistence.hasSharedSleepZone(babyID: babyID)
+        guard expectsFamilySleepScope(babyID: babyID) || hasZone else { return false }
+        if usesSharedSleep(in: babyID) { return true }
+        try await refreshSharedSleep(for: babyID)
+        if usesSharedSleep(in: babyID) { return true }
+        guard sharedSleepConfirmedAbsent.contains(babyID) else { throw SharedSleepError.unavailable }
+        return false
+    }
+
+    var sharedSleepDevelopmentActivationAvailable: Bool {
+        #if DEBUG
+            ProcessInfo.processInfo.environment["MALYSH_ENABLE_DEVELOPMENT_SHARED_SLEEP"] == "1"
+        #else
+            false
+        #endif
+    }
+
+    func enableSharedSleep(for babyID: UUID) async throws {
+        guard sharedSleepDevelopmentActivationAvailable else { throw SharedSleepError.unavailable }
+        try requireWritableProjection(babyID: babyID)
+        guard cloudMirroringEnabled, !activeEvents.values.contains(where: { $0.babyID == babyID && $0.kind == .sleep }),
+              try !persistence.hasActiveEvent(babyID: babyID, kind: .sleep),
+              !hasPendingPartnerTimer(babyID: babyID, kind: .sleep),
+              activePartnerTimer?(babyID, .sleep) != true
+        else { throw SharedSleepError.conflict }
+        guard sharedSleepWork.insert(babyID).inserted else { throw SharedSleepError.unavailable }
+        defer { sharedSleepWork.remove(babyID) }
+        let scope = try await liveSharedSleepScope(babyID)
+        guard scope.isOwner, scope.canWrite else { throw SharedSleepError.unavailable }
+        let authority = SharedSleepAuthority(transport: CloudKitSharedSleepTransport(scope: scope))
+        try await authority.enable(for: babyID)
+        try await synchronizeSharedSleep(for: babyID, scope: scope, authority: authority)
+    }
+
+    @discardableResult
+    func refreshSelectedSharedSleep() async -> Bool {
+        guard let id = selectedID, ready, cloudMirroringEnabled,
+              sharedSleepDevelopmentActivationAvailable || usesSharedSleep(in: id),
+              expectsFamilySleepScope(babyID: id) || (try? persistence.hasSharedSleepZone(babyID: id)) == true
+        else { return false }
+        let revision = sharedSleepHeads[id]?.generation
+        do { try await refreshSharedSleep(for: id) }
+        catch let error as SharedSleepError where error == .conflict || error == .capacity || error == .invalid {
+            errorMessage = error.localizedDescription
+        } catch {}
+        return sharedSleepHeads[id]?.generation != revision
+    }
+
+    private func liveSharedSleepScope(_ babyID: UUID) async throws -> SharedSleepScope {
+        do {
+            return try await persistence.sharedSleepScope(babyID: babyID)
+        } catch let error as CKError where error.code == .permissionFailure || error.code == .notAuthenticated
+            || error.code == .zoneNotFound || error.code == .userDeletedZone
+        {
+            invalidateSharedSleep([babyID], discardFiles: true)
+            throw SharedSleepError.unavailable
+        }
+    }
+
+    func refreshSharedSleep(for babyID: UUID) async throws {
+        guard sharedSleepWork.insert(babyID).inserted else { throw SharedSleepError.unavailable }
+        defer { sharedSleepWork.remove(babyID) }
+        let accessEpoch = sharedSleepAccessEpoch
+        if sharedSleepCache[babyID] == nil,
+           let verifiedAccount = await persistence.resolveCurrentUserRecordName(force: true),
+           let local = try? persistence.cachedSharedSleepScope(babyID: babyID),
+           verifiedAccount == local.accountRecordName {
+            let cached = try await Task.detached(priority: .utility) { try SharedSleepLocalState.read(scope: local) }.value
+            if cached.head != nil, sharedSleepAccessEpoch == accessEpoch,
+               persistence.currentUserRecordName == local.accountRecordName, !revokedDiaryIDs.contains(babyID) {
+                let events = cached.sessions.flatMap(\.events).sorted(by: Self.newestEventFirst)
+                publishSharedSleep(cached, events: events, changed: events, removing: [])
+            }
+        }
+        let scope = try await liveSharedSleepScope(babyID)
+        guard sharedSleepAccessEpoch == accessEpoch else { throw SharedSleepError.unavailable }
+        let authority = SharedSleepAuthority(transport: CloudKitSharedSleepTransport(scope: scope))
+        try await synchronizeSharedSleep(for: babyID, scope: scope, authority: authority)
+    }
+
+    func submitSharedSleep(_ command: SharedSleepCommand) async throws {
+        let babyID = command.babyID
+        if !usesSharedSleep(in: babyID) {
+            // Cold Watch/ActivityKit actions have an addressed v2 token,
+            // but there may be no foreground scene and no projection yet.
+            try await refreshSharedSleep(for: babyID)
+        }
+        guard sharedSleepWork.insert(babyID).inserted else { throw SharedSleepError.unavailable }
+        defer { sharedSleepWork.remove(babyID) }
+        let accessEpoch = sharedSleepAccessEpoch
+        try requireWritableProjection(babyID: babyID)
+        guard usesSharedSleep(in: babyID), sharedSleepWritable.contains(babyID),
+              var cached = sharedSleepCache[babyID] else { throw SharedSleepError.unavailable }
+        if case .start = command.action {
+            guard try !persistence.hasActiveEvent(babyID: babyID, kind: .sleep),
+                  !hasPendingPartnerTimer(babyID: babyID, kind: .sleep),
+                  activePartnerTimer?(babyID, .sleep) != true else { throw SharedSleepError.conflict }
+        }
+        if let queued = cached.pending.first, queued.id != command.id {
+            // Do not queue a command that depends on a state not yet accepted.
+            throw SharedSleepError.unavailable
+        }
+        if !cached.pending.contains(where: { $0.id == command.id }) {
+            var addressed = command
+            addressed.author = try? persistence.currentEventAuthor(babyID: babyID)
+            cached.pending.append(addressed)
+            let state = cached
+            try await SharedSleepJournal.shared.store(state, seal: accessEpoch)
+            guard sharedSleepAccessEpoch == accessEpoch else { throw SharedSleepError.unavailable }
+            sharedSleepCache[babyID] = cached
+            sharedSleepPendingIDs.insert(babyID)
+        }
+        // The durable request remains queued across errors/restarts. Busy is
+        // not success; Watch keeps its own UUID until a server receipt.
+        let scope = try await liveSharedSleepScope(babyID)
+        guard sharedSleepAccessEpoch == accessEpoch, scope == cached.scope, scope.canWrite else { throw SharedSleepError.unavailable }
+        let authority = SharedSleepAuthority(transport: CloudKitSharedSleepTransport(scope: scope))
+        try await synchronizeSharedSleep(for: babyID, scope: scope, authority: authority)
+    }
+
+    private func synchronizeSharedSleep(for babyID: UUID, scope: SharedSleepScope,
+                                        authority: SharedSleepAuthority) async throws
+    {
+        let storeGeneration = persistence.generation
+        let accessEpoch = sharedSleepAccessEpoch
+        var cached: SharedSleepLocalState
+        if let existing = sharedSleepCache[babyID], existing.scope == scope {
+            cached = existing
+        } else {
+            cached = try await Task.detached(priority: .utility) { try SharedSleepLocalState.read(scope: scope) }.value
+        }
+        guard storeGeneration == persistence.generation, accessEpoch == sharedSleepAccessEpoch,
+              persistence.currentUserRecordName == scope.accountRecordName, !revokedDiaryIDs.contains(babyID)
+        else { throw SharedSleepError.unavailable }
+        var rejection: SharedSleepError?
+        if !scope.canWrite, !cached.pending.isEmpty {
+            cached.pending.removeAll()
+            rejection = .unavailable
+        }
+        if scope.canWrite, let queued = cached.pending.first {
+            do {
+                if case .start = queued.action, try persistence.hasActiveEvent(babyID: babyID, kind: .sleep),
+                   try await authority.transport.readReceipt(id: queued.id) == nil {
+                    throw SharedSleepError.conflict
+                }
+                _ = try await authority.submit(queued)
+            } catch let error as SharedSleepError where error == .invalid || error == .conflict || error == .capacity {
+                rejection = error
+            }
+            cached.pending.removeFirst()
+        }
+        let (head, sessions) = try await authority.changes(babyID: babyID, since: cached.head, sessions: cached.sessions)
+        guard storeGeneration == persistence.generation, accessEpoch == sharedSleepAccessEpoch,
+              cloudMirroringEnabled, !Task.isCancelled, persistence.currentUserRecordName == scope.accountRecordName,
+              !revokedDiaryIDs.contains(babyID), replacingDiaryID != babyID else {
+            throw SharedSleepError.unavailable
+        }
+        let priorEvents = persistence.sharedSleepReadProjection[babyID] ?? []
+        if head == sharedSleepCache[babyID]?.head, cached.pending == sharedSleepCache[babyID]?.pending,
+           head == nil || cached.clientLease != nil, let previousScope = sharedSleepCache[babyID]?.scope, previousScope == scope {
+            // Polling an unchanged head should do no projection or disk I/O.
+            if let rejection { throw rejection }
+            return
+        }
+        cached.head = head
+        if head?.enabled == true, cached.clientLease == nil { cached.clientLease = UUID() }
+        cached.sessions = sessions
+        try await SharedSleepJournal.shared.store(cached, seal: accessEpoch)
+        let (events, changed, removed) = await Task.detached(priority: .utility) {
+            let previous = Dictionary(priorEvents.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            let events = sessions.flatMap(\.events).sorted {
+                $0.start == $1.start ? $0.id.uuidString < $1.id.uuidString : $0.start > $1.start
+            }
+            let changed = events.filter { previous[$0.id] != $0 }
+            let missing = Set(previous.keys).subtracting(events.map(\.id))
+            return (events, changed, missing)
+        }.value
+        guard storeGeneration == persistence.generation, accessEpoch == sharedSleepAccessEpoch,
+              persistence.currentUserRecordName == scope.accountRecordName else { throw SharedSleepError.unavailable }
+        publishSharedSleep(cached, events: events, changed: changed, removing: removed)
+        if head?.enabled == true {
+            Task { await SharedSleepCloudHints.shared.ensureSubscribed(scope: scope) }
+        }
+        if let rejection { throw rejection }
+    }
+
+    private func publishSharedSleep(_ cached: SharedSleepLocalState, events: [CareEvent],
+                                    changed: [CareEvent], removing removed: Set<UUID>) {
+        let babyID = cached.scope.babyID
+        sharedSleepCache[babyID] = cached
+        sharedSleepHeads[babyID] = cached.head
+        if cached.scope.canWrite { sharedSleepWritable.insert(babyID) } else { sharedSleepWritable.remove(babyID) }
+        if cached.pending.isEmpty { sharedSleepPendingIDs.remove(babyID) }
+        else { sharedSleepPendingIDs.insert(babyID) }
+        if cached.head == nil { sharedSleepConfirmedAbsent.insert(babyID) }
+        else { sharedSleepConfirmedAbsent.remove(babyID) }
+        persistence.sharedSleepReadProjection[babyID] = events
+        persistence.sharedSleepReadAccess[babyID] = (cached.scope.accountRecordName, persistence.generation)
+        persistence.sharedSleepReadIDs[babyID] = Set(events.map(\.id))
+        if !changed.isEmpty || !removed.isEmpty {
+            applySharedSleepProjection(changed, removing: Set(removed.map {
+                DiaryRecord.Key(entity: "EventRecord", id: $0)
+            }))
+        } else {
+            publishOutputsNow()
+        }
+    }
+
+    private func invalidateSharedSleep(_ ids: Set<UUID>? = nil, discardFiles: Bool = false) {
+        let oldSeal = sharedSleepAccessEpoch
+        sharedSleepAccessEpoch = UUID()
+        persistence.sharedSleepAccessRevision = UUID()
+        let targets = ids ?? Set(persistence.sharedSleepReadProjection.keys).union(sharedSleepCache.keys)
+        let scopes = discardFiles ? targets.compactMap { sharedSleepCache[$0]?.scope } : []
+        Task { await SharedSleepJournal.shared.invalidate(seal: oldSeal, discarding: scopes) }
+        var removed = Set<DiaryRecord.Key>()
+        for id in targets {
+            sharedSleepHeads.removeValue(forKey: id)
+            sharedSleepWritable.remove(id)
+            sharedSleepPendingIDs.remove(id)
+            sharedSleepConfirmedAbsent.remove(id)
+            sharedSleepCache.removeValue(forKey: id)
+            persistence.sharedSleepReadAccess.removeValue(forKey: id)
+            persistence.sharedSleepReadIDs.removeValue(forKey: id)
+            removed.formUnion((persistence.sharedSleepReadProjection.removeValue(forKey: id) ?? [])
+                .map { DiaryRecord.event($0).key })
+        }
+        if !removed.isEmpty { applySharedSleepProjection([], removing: removed) }
+    }
+
+    /// Unlike Core Data commits, these keys must not be rematerialized by
+    /// DiaryReader while its history barrier is draining; there is no row.
+    private func applySharedSleepProjection(_ events: [CareEvent], removing keys: Set<DiaryRecord.Key>) {
+        try? apply(DiaryRead(generation: persistence.generation, revision: 0, replacesProjection: false,
+                             upserts: events.map { .event($0) }, removals: keys), reconcileProfiles: false)
+        publishOutputsNow()
+    }
+
+    private func sharedSleepCommand(for event: CareEvent, action: SharedSleepAction,
+                                    id: UUID = UUID()) throws -> SharedSleepCommand
+    {
+        guard let session = sharedSleepCache[event.babyID]?.sessions.first(where: {
+            $0.events.contains(where: { $0.id == event.id })
+        }), let current = session.events.first(where: { $0.id == event.id }), current == event
+        else { throw SharedSleepError.conflict }
+        return SharedSleepCommand(id: id, babyID: event.babyID, eventID: event.id,
+                                  expectedRevision: session.revision, action: action, sessionID: session.id)
+    }
+
+    func saveEventFromUI(_ event: CareEvent, replacing original: CareEvent? = nil) async throws {
+        if let original, isSharedSleepEvent(original.id, babyID: original.babyID) {
+            try await submitSharedSleep(sharedSleepCommand(for: original, action: .edit(event)))
+        } else { try save(event, replacing: original) }
+    }
+
+    func deleteEventFromUI(_ event: CareEvent) async throws {
+        if isSharedSleepEvent(event.id, babyID: event.babyID) {
+            try await submitSharedSleep(sharedSleepCommand(for: event, action: .remove))
+        } else { try delete(event) }
+    }
+
+    func adjustActiveStartFromUI(eventID: UUID, babyID: UUID, to date: Date, expected: CareEvent) async throws -> CareEvent {
+        guard isSharedSleepEvent(eventID, babyID: babyID) else {
+            return try adjustActiveStart(eventID: eventID, babyID: babyID, to: date, expected: expected)
+        }
+        if expected.start == date { return expected }
+        try await submitSharedSleep(sharedSleepCommand(for: expected, action: .adjustStart(date)))
+        guard let current = eventsByID[eventID] else { throw SharedSleepError.unavailable }
+        return current
+    }
+
+    func finishSharedSleepFromUI(_ event: CareEvent) async throws {
+        try await submitSharedSleep(sharedSleepCommand(for: event, action: .finish(Date())))
+    }
+
     /// No Core Data reads in view rendering. Rechecked against the addressed
     /// persisted row and its store before an actual transition.
     var isLocalSleepSessionStore: Bool {
@@ -3669,12 +4032,23 @@ final class AppStore {
     }
 
     func canPauseSleep(_ event: CareEvent) -> Bool {
-        canPauseSleep(in: event.babyID) && event.kind == .sleep && event.end == nil
+        if isSharedSleepEvent(event.id, babyID: event.babyID) {
+            return sharedSleepWritable.contains(event.babyID) && !hasSharedSleepRequest(babyID: event.babyID)
+                && event.kind == .sleep && event.end == nil && event.sleepSession != nil
+        }
+        return canPauseSleep(in: event.babyID) && event.kind == .sleep && event.end == nil
             && !isPendingPartnerEvent(event.id)
             && (event.sleepPauseLocalOnly == true || event.sleepSession != nil)
     }
 
     func pauseSleep(_ event: CareEvent) {
+        if isSharedSleepEvent(event.id, babyID: event.babyID) {
+            Task {
+                do { try await submitSharedSleep(sharedSleepCommand(for: event, action: .pause(Date()))) }
+                catch { errorMessage = error.localizedDescription }
+            }
+            return
+        }
         perform {
             try setSleepPaused(eventID: event.id, babyID: event.babyID, paused: true,
                                expectedRevision: event.sleepSession?.revision)
@@ -3682,6 +4056,13 @@ final class AppStore {
     }
 
     func resumeSleep(_ event: CareEvent) {
+        if isSharedSleepEvent(event.id, babyID: event.babyID) {
+            Task {
+                do { try await submitSharedSleep(sharedSleepCommand(for: event, action: .resume(Date()))) }
+                catch { errorMessage = error.localizedDescription }
+            }
+            return
+        }
         perform {
             try setSleepPaused(eventID: event.id, babyID: event.babyID, paused: false,
                                expectedRevision: event.sleepSession?.revision)
@@ -3705,6 +4086,13 @@ final class AppStore {
     }
 
     func finish(_ event: CareEvent) {
+        if isSharedSleepEvent(event.id, babyID: event.babyID) {
+            Task {
+                do { try await finishSharedSleepFromUI(event) }
+                catch { errorMessage = error.localizedDescription }
+            }
+            return
+        }
         perform { try finish(eventID: event.id, babyID: event.babyID) }
     }
 
@@ -3729,6 +4117,7 @@ final class AppStore {
     private func latestActivityEvent(eventID: UUID, babyID: UUID) throws -> CareEvent {
         guard ready, !diaryRemovalInProgress else { throw ActivityActionFailure.unavailable }
         try requireWritableProjection(babyID: babyID)
+        guard !isSharedSleepEvent(eventID, babyID: babyID) else { throw SharedSleepError.invalid }
         // Reconcile removals and remote edits before acting on a potentially stale card.
         guard try persistence.babyObject(id: babyID) != nil else {
             commitRemovedDiaries([babyID])
@@ -4110,6 +4499,7 @@ final class AppStore {
     }
 
     func applyVerifiedPartnerAccount(_ account: String, previous: String?) {
+        if previous != nil, previous != account { invalidateSharedSleep(discardFiles: true) }
         healthSyncAccount = account
         healthAccountBlocked = false
         milestoneCloudAccountDenied = false
@@ -4334,6 +4724,10 @@ final class AppStore {
     }
 
     func clearStoppedSharingFromSettings() {
+        // Do not dispose the owner's protected checkpoint: system Stop Sharing
+        // may leave history in the old private zone. A later release needs the
+        // verified owner recovery route documented in SleepPauses.md.
+        if let selectedID { invalidateSharedSleep([selectedID]) }
         if let entry = familyRosterCache?.entry, entry.diaryID == selectedID {
             familyRosterCache?.replace(with: nil)
             let store = entry.sharedStore ? persistence.sharedStore : persistence.privateStore

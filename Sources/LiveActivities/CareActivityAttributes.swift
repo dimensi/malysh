@@ -26,6 +26,7 @@ struct CareActivityAttributes: ActivityAttributes, Sendable {
         var sleepPauseStartedAt: Date?
         var sleepFixedSeconds: Double?
         var sleepRevision: UUID?
+        var sharedSleepBinding: String?
         var allowsSleepPause: Bool?
 
         var withoutRelayDelivery: Self {

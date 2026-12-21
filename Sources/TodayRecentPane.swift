@@ -29,7 +29,7 @@ struct TodayRecentPane: View {
                     event: selectedEvent,
                     edit: edit,
                     onDelete: isPending ? nil : {
-                        store.perform { try store.delete(selectedEvent) }
+                        Task { await store.deleteEventFromUIReportingErrors(selectedEvent) }
                         if store.selectedEvent(id: selectedEvent.id) == nil {
                             selectedID = nil
                         }
@@ -123,7 +123,7 @@ struct TodayRecentEvents: View {
         } else {
             row.contextMenu {
                 Button("Удалить", systemImage: "trash", role: .destructive) {
-                    store.perform { try store.delete(event) }
+                    Task { await store.deleteEventFromUIReportingErrors(event) }
                 }
             }
         }

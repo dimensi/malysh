@@ -14,12 +14,18 @@ struct WidgetCareIntent: LiveActivityIntent {
     @Parameter(title: "Ребёнок") var babyID: String
     @Parameter(title: "Действие") var action: String
     @Parameter(title: "Команда") var commandID: String
+    @Parameter(title: "Версия дневника") var sharedSleepGeneration: Int?
+    @Parameter(title: "Семейный дневник") var sharedSleepBinding: String?
 
     init() {}
-    init(babyID: UUID, commandID: UUID, action: WidgetCareAction) {
+    init(babyID: UUID, commandID: UUID, action: WidgetCareAction, sharedSleepGeneration: Int? = nil,
+         sharedSleepBinding: String? = nil)
+    {
         self.babyID = babyID.uuidString
         self.commandID = commandID.uuidString
         self.action = action.rawValue
+        self.sharedSleepGeneration = sharedSleepGeneration
+        self.sharedSleepBinding = sharedSleepBinding
     }
 
     @MainActor
@@ -34,10 +40,12 @@ struct WidgetCareIntent: LiveActivityIntent {
         #else
             #if DEBUG
                 try await WidgetCommandTiming.measure(action: action.rawValue) {
-                    try await CareActivityRuntime.current.recordWidgetAction(action, babyID: baby, commandID: command)
+                    try await CareActivityRuntime.current.recordWidgetAction(action, babyID: baby, commandID: command,
+                        expectedSleepGeneration: sharedSleepGeneration, sharedSleepBinding: sharedSleepBinding)
                 }
             #else
-                try await CareActivityRuntime.current.recordWidgetAction(action, babyID: baby, commandID: command)
+                try await CareActivityRuntime.current.recordWidgetAction(action, babyID: baby, commandID: command,
+                        expectedSleepGeneration: sharedSleepGeneration, sharedSleepBinding: sharedSleepBinding)
             #endif
             return .result()
         #endif
@@ -64,12 +72,20 @@ struct SleepCareControlIntent: LiveActivityIntent {
     @Parameter(title: "Ребёнок") var babyID: String
     @Parameter(title: "Команда") var commandID: String
     @Parameter(title: "Запись") var eventID: String?
+    @Parameter(title: "Версия сна") var sleepRevision: String?
+    @Parameter(title: "Версия дневника") var sharedSleepGeneration: Int?
+    @Parameter(title: "Семейный дневник") var sharedSleepBinding: String?
 
     init() {}
-    init(babyID: UUID, commandID: UUID, eventID: UUID?) {
+    init(babyID: UUID, commandID: UUID, eventID: UUID?, sleepRevision: UUID? = nil,
+         sharedSleepGeneration: Int? = nil, sharedSleepBinding: String? = nil)
+    {
         self.babyID = babyID.uuidString
         self.commandID = commandID.uuidString
         self.eventID = eventID?.uuidString
+        self.sleepRevision = sleepRevision?.uuidString
+        self.sharedSleepGeneration = sharedSleepGeneration
+        self.sharedSleepBinding = sharedSleepBinding
     }
 
     @MainActor
@@ -79,9 +95,17 @@ struct SleepCareControlIntent: LiveActivityIntent {
         }
         if let eventID {
             guard let event = UUID(uuidString: eventID) else { throw WidgetCommandFailure.invalidParameters }
-            _ = try await FinishCareActivityIntent(eventID: event, babyID: baby).perform()
+            var stopID = command.uuid
+            stopID.15 ^= 0x80
+            _ = try await FinishCareActivityIntent(
+                eventID: event, babyID: baby,
+                sleepRevision: sleepRevision.flatMap(UUID.init(uuidString:)), commandID: UUID(uuid: stopID),
+                sharedSleepBinding: sharedSleepBinding
+            ).perform()
         } else {
-            _ = try await WidgetCareIntent(babyID: baby, commandID: command, action: .startSleep).perform()
+            _ = try await WidgetCareIntent(babyID: baby, commandID: command, action: .startSleep,
+                                           sharedSleepGeneration: sharedSleepGeneration,
+                                           sharedSleepBinding: sharedSleepBinding).perform()
         }
         return .result()
     }

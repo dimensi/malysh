@@ -47,6 +47,13 @@ struct MalyshApp: App {
                     await store.refreshPendingPartnerEvents()
                 }
                 .task { await CareActivityRuntime.shared.ensureReady() }
+                .task(id: "\(scenePhase == .active)-\(store.selectedID?.uuidString ?? "-")-\(store.cloudMirroringEnabled)") {
+                    guard scenePhase == .active, store.cloudMirroringEnabled else { return }
+                    while !Task.isCancelled {
+                        _ = await store.refreshSelectedSharedSleep()
+                        try? await Task.sleep(for: .seconds(15))
+                    }
+                }
                 // Warm at first appearance; becoming active from inactive isn't a new foreground session.
                 .task(id: scenePhase == .background) {
                     guard scenePhase != .background, Self.shouldBootstrapPro else { return }
@@ -297,9 +304,22 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
                notification.containerIdentifier == nil || notification.containerIdentifier == Persistence
                    .containerIdentifier
             {
+                let subscription = notification.subscriptionID
+                if subscription == SharedSleepCloudHints.ownerSubscriptionID
+                    || subscription == SharedSleepCloudHints.guestSubscriptionID {
+                    Task {
+                        await runtime.ensureReady()
+                        if await runtime.store.refreshSelectedSharedSleep() {
+                            await runtime.flushActivities()
+                            completionHandler(.newData)
+                        } else {
+                            completionHandler(.noData)
+                        }
+                    }
+                    return
+                }
                 Task { await runtime.ensureReady() }
             }
-            // CloudKit owns the import; its completion event publishes changes.
             completionHandler(.noData)
             return
         }

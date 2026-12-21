@@ -24,6 +24,8 @@ extension Persistence {
         guard isLoaded else { throw Failure.notLoaded }
         try Task.checkCancellation()
         let generation = generation
+        let sharedSleepAccessRevision = sharedSleepAccessRevision
+        let sharedSleep = confirmedSharedSleepEvents(babyID: id).filter { $0.babyID == id && $0.kind == .sleep }
         let context = container.newBackgroundContext()
         let cancelled = OSAllocatedUnfairLock(initialState: false)
         let result = try await withTaskCancellationHandler {
@@ -31,7 +33,7 @@ extension Persistence {
                 defer { context.reset() }
                 let read = try CompactDiaryRead(
                     id: id, range: range, asOf: asOf, expectedRecordURI: expectedRecordURI,
-                    context: context, cancelled: cancelled, includeBody: includeBody
+                    context: context, cancelled: cancelled, includeBody: includeBody, sharedSleep: sharedSleep
                 )
                 return try transform(read)
             }
@@ -40,7 +42,8 @@ extension Persistence {
             cancelled.withLock { $0 = true }
         }
         try Task.checkCancellation()
-        guard isLoaded, self.generation == generation else { throw Failure.diaryChanged }
+        guard isLoaded, self.generation == generation, self.sharedSleepAccessRevision == sharedSleepAccessRevision
+        else { throw Failure.diaryChanged }
 
         return result
     }
@@ -52,7 +55,7 @@ private struct CompactDiaryRead: Sendable {
     let measurements: [CompactDiaryBody.Measurement]
 
     init(id: UUID, range: DiaryExportRange, asOf: Date, expectedRecordURI: URL?, context: NSManagedObjectContext,
-         cancelled: OSAllocatedUnfairLock<Bool>, includeBody: Bool) throws
+         cancelled: OSAllocatedUnfairLock<Bool>, includeBody: Bool, sharedSleep: [CareEvent]) throws
     {
         func checkCancellation() throws {
             if cancelled.withLock({ $0 }) {
@@ -87,14 +90,24 @@ private struct CompactDiaryRead: Sendable {
             )
             let decoder = JSONDecoder()
             let eventRequest = Self.request("EventRecord", store: store, predicate: eventPredicate, dateKey: "start")
-            try Self.readPages(context, request: eventRequest, checkCancellation: checkCancellation) { payload in
-                let event = try decoder.decode(CareEvent.self, from: payload)
-                guard event.babyID == id else { throw CocoaError(.coderReadCorrupt) }
+            let overriddenIDs = Set(sharedSleep.map(\.id))
+            func project(_ event: CareEvent) {
                 let exported = CompactDiaryBody.Event.projection(event, range: range, asOf: asOf)
                 eventCount += exported.count
                 if includeBody {
                     events.append(contentsOf: exported)
                 }
+            }
+
+            try Self.readPages(context, request: eventRequest, checkCancellation: checkCancellation) { payload in
+                let event = try decoder.decode(CareEvent.self, from: payload)
+                guard event.babyID == id else { throw CocoaError(.coderReadCorrupt) }
+                guard !overriddenIDs.contains(event.id) else { return }
+                project(event)
+            }
+            for event in sharedSleep {
+                try checkCancellation()
+                project(event)
             }
 
             let measurementPredicate = NSPredicate(

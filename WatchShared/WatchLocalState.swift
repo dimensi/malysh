@@ -46,6 +46,7 @@ struct WatchLocalState: Codable, Equatable, Sendable {
             guard diary.canWrite else { return diary }
             let now = Date()
             for operation in pending where operation.babyID == diary.id {
+                if operation.requiresCloudConfirmation == true { continue }
                 if operation.action.createsEvent,
                    diary.events.contains(where: { $0.id == operation.eventID })
                    || diary.statisticsWindow?.entries.contains(where: { $0.id == operation.eventID }) == true
@@ -82,9 +83,27 @@ struct WatchLocalState: Codable, Equatable, Sendable {
         preferredDiaryID = id
     }
 
+    func isAwaitingSleepConfirmation(babyID: UUID, eventID: UUID? = nil) -> Bool {
+        pending.contains {
+            $0.babyID == babyID && $0.requiresCloudConfirmation == true
+                && (eventID == nil || $0.eventID == eventID)
+        }
+    }
+
     mutating func enqueue(_ operation: WatchOperation) throws {
+        var operation = operation
         guard let diary = diaries.first(where: { $0.id == operation.babyID }), diary.canWrite else {
             throw WatchRejection.diaryUnavailable
+        }
+        if operation.sleepRequiresConfirmation(in: diary) {
+            guard !isAwaitingSleepConfirmation(babyID: diary.id) else { throw WatchRejection.timerChanged }
+            guard let binding = diary.sharedSleepBinding else { throw WatchRejection.invalidOperation }
+            operation.requiresCloudConfirmation = true
+            operation.sharedSleepBinding = binding
+            if operation.action == .startSleep {
+                guard let generation = diary.sharedSleepGeneration else { throw WatchRejection.invalidOperation }
+                operation.sharedSleepGeneration = generation
+            }
         }
         if case .stoolDetails = operation.action {
             guard diary.supportsStoolDetails == true else { throw WatchRejection.invalidOperation }
@@ -101,7 +120,7 @@ struct WatchLocalState: Codable, Equatable, Sendable {
         } else {
             if case .setSleepPaused = operation.action {
                 guard diary.supportsSleepPauses == true,
-                      !diary.isPendingPartnerEvent(operation.eventID)
+                      operation.requiresCloudConfirmation == true || !diary.isPendingPartnerEvent(operation.eventID)
                 else { throw WatchRejection.invalidOperation }
             }
             _ = try operation.applyingEvents(to: diary.events)

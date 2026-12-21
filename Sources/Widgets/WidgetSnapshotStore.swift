@@ -97,7 +97,8 @@ actor WidgetSnapshotWriter {
 
     func publish(baby: Baby?, events: [CareEvent], feeding: (dueAt: Date?, includesBreastfeeding: Bool),
                  avatar: WidgetAvatarInput?, pendingPartnerEventIDs: Set<UUID>,
-                 verifyCachedFile: Bool = false) -> WidgetSnapshotPublication
+                 verifyCachedFile: Bool = false, sharedSleepGeneration: Int? = nil,
+                 sharedSleepBinding: String? = nil) -> WidgetSnapshotPublication
     {
         let coldStart = !didReadBaseline
         if coldStart {
@@ -115,7 +116,8 @@ actor WidgetSnapshotWriter {
                                        avatarJPEG: carryAvatar ? lastPublished?.avatarJPEG : avatar?.jpeg,
                                        avatarPhotoID: avatar?.key.photoID,
                                        pendingPartnerEventIDs: pendingPartnerEventIDs,
-                                       includesBreastfeeding: feeding.includesBreastfeeding)
+                                       includesBreastfeeding: feeding.includesBreastfeeding,
+                                       sharedSleepGeneration: sharedSleepGeneration, sharedSleepBinding: sharedSleepBinding)
         if lastPublished?.hasSameContent(as: candidate) == true {
             lastAvatarKey = avatar?.key
             // The in-memory projection is unchanged, but the shared file can still

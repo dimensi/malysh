@@ -404,6 +404,10 @@ public struct ActiveSleepSession: Codable, Sendable, Equatable {
     }
 
     fileprivate func isValid(rootID: UUID, rootStart: Date, now: Date) -> Bool {
+        if closed.isEmpty {
+            return pauseStartedAt == nil && currentStart == rootStart && currentID == rootID
+                && rootStart <= now && rootStart.timeIntervalSinceReferenceDate.isFinite
+        }
         guard let first = closed.first, first.id == rootID, first.start == rootStart else { return false }
         var previousEnd: Date?
         var ids = Set<UUID>()
@@ -765,10 +769,12 @@ public struct CareEvent: Identifiable, Codable, Sendable, Equatable {
         switch kind {
         case .sleep:
             if adjusted.sleepSession != nil {
-                guard let first = adjusted.sleepSession?.closed.first, newStart < first.end else {
-                    throw ActiveTimerStartAdjustmentError.invalidDuration
+                if let first = adjusted.sleepSession?.closed.first {
+                    guard newStart < first.end else { throw ActiveTimerStartAdjustmentError.invalidDuration }
+                    adjusted.sleepSession?.closed[0].start = newStart
+                } else {
+                    adjusted.sleepSession?.currentStart = newStart
                 }
-                adjusted.sleepSession?.closed[0].start = newStart
                 adjusted.sleepSession?.revision = sleepRevision
             }
             adjusted.start = newStart

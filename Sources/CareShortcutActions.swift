@@ -168,6 +168,16 @@ struct CareShortcutActions {
             }
 
             let commandID = UUID()
+            if action == .startSleep, try await store.verifySharedSleepStartMode(babyID: babyID) {
+                guard let generation = store.sharedSleepGeneration(babyID: babyID) else {
+                    throw SharedSleepError.unavailable
+                }
+                let event = CareEvent(id: commandID, babyID: babyID, kind: .sleep, start: .now)
+                try await store.submitSharedSleep(.init(id: commandID, babyID: babyID, eventID: event.id,
+                                                        expectedRevision: nil, action: .start(event),
+                                                        expectedGeneration: generation))
+                return
+            }
             try store.recordWidgetAction(action, babyID: babyID, commandID: commandID)
             // The widget path acknowledges duplicate starts without inserting a row.
             if timerKind != nil, try store.persistence.event(id: commandID, babyID: babyID) == nil {
@@ -186,8 +196,17 @@ struct CareShortcutActions {
 
     func finish(_ kind: EventKind) async throws {
         try await mutate { store, babyID in
+            if kind == .sleep, try await store.verifySharedSleepStartMode(babyID: babyID) {
+                try await store.refreshSharedSleep(for: babyID)
+            }
             let event = try activeTimer(kind, babyID: babyID)
-            try store.finish(eventID: event.id, babyID: babyID)
+            if kind == .sleep, store.isSharedSleepEvent(event.id, babyID: babyID) {
+                try await store.submitSharedSleep(.init(id: UUID(), babyID: babyID, eventID: event.id,
+                                                        expectedRevision: event.sleepSession?.revision,
+                                                        action: .finish(.now)))
+            } else {
+                try store.finish(eventID: event.id, babyID: babyID)
+            }
         }
     }
 
@@ -203,7 +222,7 @@ struct CareShortcutActions {
         }
     }
 
-    private func mutate(_ mutation: (AppStore, UUID) throws -> Void) async throws {
+    private func mutate(_ mutation: @MainActor (AppStore, UUID) async throws -> Void) async throws {
         let store = runtime.store
         let generation = store.persistence.generation
         guard let babyID = store.baby?.id else {
@@ -217,7 +236,7 @@ struct CareShortcutActions {
             guard store.canUseCareShortcuts(for: babyID, generation: generation, writing: true) else {
                 throw AppIntentError(wrapping: CareShortcutAccess.Failure.diaryUnavailable)
             }
-            try mutation(store, babyID)
+            try await mutation(store, babyID)
         }
     }
 
@@ -240,6 +259,9 @@ struct CareShortcutActions {
             throw AppIntentError(wrapping: CareShortcutActionError.conflictingTimers)
         }
         let store = runtime.store
+        if kind == .sleep, store.isSharedSleepEvent(projected.id, babyID: babyID) {
+            return projected
+        }
         guard let event = try store.persistence.event(id: projected.id, babyID: babyID) else {
             let failure: CareShortcutActionError = store.isPendingPartnerEvent(projected.id)
                 ? .pendingPartnerTimer : .timerChanged

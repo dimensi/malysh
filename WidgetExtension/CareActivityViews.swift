@@ -351,7 +351,7 @@ struct CareActivityControls: View {
                 CareActivityCircleButton(
                     intent: SetSleepPauseActivityIntent(
                         eventID: attributes.eventID, babyID: attributes.babyID,
-                        paused: !resume, revision: state.sleepRevision
+                        paused: !resume, revision: state.sleepRevision, sharedSleepBinding: state.sharedSleepBinding
                     ),
                     prominent: false
                 ) {
@@ -362,7 +362,8 @@ struct CareActivityControls: View {
             CareActivityCircleButton(
                 intent: FinishCareActivityIntent(
                     eventID: attributes.eventID.uuidString,
-                    babyID: attributes.babyID.uuidString
+                    babyID: attributes.babyID.uuidString, sleepRevision: state.sleepRevision,
+                    sharedSleepBinding: state.sharedSleepBinding
                 ),
                 prominent: true, accent: state.appearance.islandAccent
             ) {

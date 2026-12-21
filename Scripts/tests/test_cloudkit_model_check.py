@@ -124,6 +124,35 @@ class ModelCheckTests(unittest.TestCase):
                 self.assertIn(expected, "\n".join(report["errors"]))
         self.cktool.assert_not_called()
 
+    def test_shared_sleep_all_or_none_bytes_only_no_public_grants(self):
+        fragments = [
+            f'RECORD TYPE {name} (payload BYTES);' for name in sorted(schema.SHARED_SLEEP_RECORD_TYPES)
+        ]
+        cases = [
+            ("legacy", [], None),
+            ("complete", fragments, None),
+            ("partial", fragments[:-1], "Missing Shared Sleep record type:"),
+            ("wrong type", [*fragments[:-1], fragments[-1].replace("BYTES", "STRING")],
+             "Invalid Shared Sleep fields:"),
+            ("extra field", [*fragments[:-1], fragments[-1].replace("BYTES", "BYTES, metadata STRING")],
+             "Invalid Shared Sleep fields:"),
+            ("index", [*fragments[:-1], fragments[-1].replace("BYTES", "BYTES SORTABLE")],
+             "Invalid Shared Sleep fields:"),
+            ("public grant", [*fragments[:-1], fragments[-1].replace("BYTES", 'BYTES, GRANT READ TO "_world"')],
+             "Public grants are forbidden for Shared Sleep:"),
+            ("not reserved", [*fragments, 'RECORD TYPE SleepUnexpectedV1 (payload BYTES);'],
+             "Extra record type: SleepUnexpectedV1"),
+        ]
+        for name, extra, error in cases:
+            with self.subTest(name=name):
+                self.snapshot.write_text(SNAPSHOT + "\n" + "\n".join(extra))
+                if error:
+                    with self.assertRaisesRegex(schema.SchemaError, error):
+                        schema.check_model()
+                else:
+                    self.assertTrue(schema.check_model()["compatible"])
+        self.cktool.assert_not_called()
+
     def test_unknown_attribute_type_fails_closed(self):
         (self.version / "contents").write_text(MODEL.replace('attributeType="Boolean"', 'attributeType="Transformable"'))
         with self.assertRaisesRegex(schema.SchemaError, "Unknown Core Data attribute type: CD_EventRecord.CD_flag"):

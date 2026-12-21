@@ -9,6 +9,20 @@ struct WatchOperation: Codable, Equatable, Sendable {
     /// For a bottle, when Save was pressed as stamped on the Watch (`LastBottleVolume.updatedAt`).
     /// `date` keeps the wall-clock event time; older Watch apps omit it.
     var volumeChosenAt: Date?
+    /// Shared writes are acknowledged by the cloud authority, not projected optimistically.
+    var requiresCloudConfirmation: Bool?
+    var sharedSleepGeneration: Int?
+    var sharedSleepBinding: String?
+
+    func sleepRequiresConfirmation(in diary: WatchDiary) -> Bool {
+        switch action {
+        case .startSleep: diary.usesSharedSleep == true
+        case .setSleepPaused, .finish, .adjustStart:
+            diary.usesSharedSleep == true
+                && diary.active(.sleep).map { $0.id == eventID && $0.sleepSession != nil } == true
+        default: false
+        }
+    }
 
     init(id: UUID = UUID(), babyID: UUID, eventID: UUID? = nil, date: Date = Date(), action: WatchAction) {
         self.id = id
@@ -235,6 +249,9 @@ struct WatchDiary: Codable, Equatable, Identifiable, Sendable {
     var statisticsWindow: StatisticsWindow?
     var supportsStoolDetails: Bool?
     var supportsSleepPauses: Bool?
+    var usesSharedSleep: Bool?
+    var sharedSleepGeneration: Int?
+    var sharedSleepBinding: String?
     let birthDay: CivilDay?
     private let countsBreastfeeding: Bool?
 

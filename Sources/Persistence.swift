@@ -28,6 +28,20 @@ struct RemoteEventRecord {
 
 @MainActor
 final class Persistence {
+    // Read-only application projection. Direct persistence writes keep their
+    // original authority and cannot materialize these CloudKit session rows.
+    var sharedSleepAccessRevision = UUID()
+    var sharedSleepReadProjection: [UUID: [CareEvent]] = [:]
+    var sharedSleepReadAccess: [UUID: (account: String, generation: UUID)] = [:]
+    var sharedSleepReadIDs: [UUID: Set<UUID>] = [:]
+
+    func confirmedSharedSleepEvents(babyID: UUID) -> [CareEvent] {
+        guard cloudEnabled, isLoaded, let access = sharedSleepReadAccess[babyID],
+              access.account == currentUserRecordName, access.generation == generation
+        else { return [] }
+        return sharedSleepReadProjection[babyID] ?? []
+    }
+
     static let containerIdentifier = AppConfiguration.cloudKitContainer
     var container: NSPersistentCloudKitContainer {
         guard let activeContainer else { preconditionFailure("The persistence container is unavailable") }
@@ -472,6 +486,7 @@ final class Persistence {
     func rememberCurrentUserRecordName(_ recordName: String) {
         guard let stable = FamilyMember.stableRecordName(recordName) else { return }
         if currentUserRecordName != stable {
+            sharedSleepAccessRevision = UUID()
             // A different confirmed account must not reuse the previous account's
             // participant cache or unresolved legacy-author outcomes.
             try? eventAuthorCache.clear()
@@ -483,6 +498,7 @@ final class Persistence {
     }
 
     func clearCurrentUserIdentity() {
+        sharedSleepAccessRevision = UUID()
         // Invalidate the generation first so an in-flight fetch cannot write a
         // stale record name back after the caches are cleared.
         currentUserIdentityGeneration = UUID()

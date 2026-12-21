@@ -35,10 +35,14 @@ struct WetDiaperControl: ControlWidget {
 struct SleepCareControl: ControlWidget {
     var body: some ControlWidgetConfiguration {
         StaticControlConfiguration(kind: "Malysh.control.sleep", provider: DiaryControlValueProvider()) { snapshot in
+            let sleep = snapshot?.activeEvents.first { $0.kind == .sleep }
             ControlWidgetButton(action: SleepCareControlIntent(
                 babyID: snapshot?.babyID ?? WetDiaperControl.unavailableID,
                 commandID: snapshot?.commandID(for: .startSleep) ?? WetDiaperControl.unavailableID,
-                eventID: snapshot?.activeEvents.first(where: { $0.kind == .sleep })?.id
+                eventID: sleep?.id,
+                sleepRevision: sleep?.sleepRevision,
+                sharedSleepGeneration: snapshot?.sharedSleepGeneration,
+                sharedSleepBinding: sleep == nil || sleep?.sleepRevision != nil ? snapshot?.sharedSleepBinding : nil
             )) {
                 Label(snapshot?.babyID == nil ? "Нет дневника" :
                     snapshot?.activeEvents

@@ -127,6 +127,7 @@ final class CareActivityCoordinator: CareActivityCoordinating {
     /// bump observed during a drain notifies the owner once per transition.
     private var observedMirrorGenerations = 0
     var pendingMirrorsDidChange: (() -> Void)?
+    var sharedSleepBinding: (CareEvent) -> String? = { _ in nil }
     var allowsSleepPause: (CareEvent) -> Bool = { _ in false }
 
     init(backend: any CareActivityBackend = SystemCareActivityBackend()) {
@@ -166,6 +167,7 @@ final class CareActivityCoordinator: CareActivityCoordinating {
                                sleepFixedSeconds: completedGroup?.seconds
                                    ?? (event.isSleepPaused ? sleep?.closedSleepSeconds : nil),
                                sleepRevision: sleep?.revision,
+                               sharedSleepBinding: sharedSleepBinding(event),
                                allowsSleepPause: canPause ? true : nil),
                 modifiedAt: event.modifiedAt
             )

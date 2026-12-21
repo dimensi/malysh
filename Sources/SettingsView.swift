@@ -25,6 +25,9 @@ struct SettingsView: View {
     @State private var showsShortcutUpgrade = false
     @State private var invitedOnOpen = false
     @State private var path: [Destination] = []
+    @State private var confirmsSharedSleep = false
+    @State private var enablesSharedSleep = false
+    @State private var sharedSleepSettingError: String?
     @State private var confirmsCleanup = false
     @State private var redundantEventCount = 0
     @State private var cleanupError: String?
@@ -686,6 +689,22 @@ struct SettingsView: View {
     private var familySettings: some View {
         Form {
             familySection
+            if cloudEnabled, let baby = store.baby, store.isSharedDiary || store.family?.isOwner == true,
+               store.sharedSleepDevelopmentActivationAvailable || store.usesSharedSleep(in: baby.id) {
+                Section {
+                    if store.usesSharedSleep(in: baby.id) {
+                        Label("Общие паузы сна включены", systemImage: "checkmark.circle")
+                    } else if store.family?.isOwner == true {
+                        Button("Включить общие паузы сна") { confirmsSharedSleep = true }
+                            .disabled(enablesSharedSleep)
+                    }
+                    if let sharedSleepSettingError {
+                        Text(sharedSleepSettingError).font(.footnote).foregroundStyle(.secondary)
+                    }
+                } footer: {
+                    Text("Перед включением завершите текущий таймер и обновите «Малыш» у всех участников. Старые версии не видят новые общие таймеры.")
+                }
+            }
             if !cloudEnabled {
                 Section {
                     NavigationLink("Настроить iCloud", value: Destination.cloud)
@@ -706,6 +725,22 @@ struct SettingsView: View {
             } footer: {
                 Text("Снимки с камеры «Малыша» всегда сохраняются в «Фото».")
             }
+        }
+        .confirmationDialog("Оба телефона обновлены, активного сна нет?", isPresented: $confirmsSharedSleep,
+                            titleVisibility: .visible) {
+            Button("Включить общие паузы сна") {
+                guard let babyID = store.baby?.id else { return }
+                enablesSharedSleep = true
+                sharedSleepSettingError = nil
+                Task {
+                    defer { enablesSharedSleep = false }
+                    do { try await store.enableSharedSleep(for: babyID) }
+                    catch { sharedSleepSettingError = error.localizedDescription }
+                }
+            }
+            Button("Отмена", role: .cancel) {}
+        } message: {
+            Text("Не запускайте таймер сна со старой версии: он не будет частью общей сессии.")
         }
         .navigationTitle("Семья и доступ")
         .navigationBarTitleDisplayMode(.inline)

@@ -1145,6 +1145,61 @@ final class WatchSyncTests: XCTestCase {
         XCTAssertEqual(try store.persistence.events(babyID: baby.id).count, 1)
     }
 
+    func testSharedSleepWatchQueueShowsOnlyConfirmedStateAndCapturesStartGeneration() throws {
+        let babyID = UUID()
+        let started = Date().addingTimeInterval(-120)
+        var running = CareEvent(babyID: babyID, kind: .sleep, start: started)
+        let firstRevision = UUID()
+        running.sleepSession = ActiveSleepSession(closed: [], currentStart: started, currentID: running.id,
+                                                  pauseStartedAt: nil, revision: firstRevision)
+        var diary = WatchDiary(id: babyID, name: "Малыш", canWrite: true, events: [running])
+        diary.usesSharedSleep = true
+        diary.supportsSleepPauses = true
+        diary.sharedSleepGeneration = 4
+        diary.sharedSleepBinding = UUID().uuidString
+        func snapshot(_ revision: UInt64, _ diary: WatchDiary) -> WatchSnapshot {
+            WatchSnapshot(streamID: streamID, revision: revision, generatedAt: .now, selectedID: babyID,
+                          diaries: [diary])
+        }
+        var state = WatchLocalState()
+        state.receive(snapshot(1, diary))
+        let pause = WatchOperation(babyID: babyID, eventID: running.id, date: started.addingTimeInterval(60),
+                                   action: .setSleepPaused(true, expected: WatchTimerVersion(running)))
+        try state.enqueue(pause)
+        XCTAssertEqual(state.pending.first?.requiresCloudConfirmation, true)
+        XCTAssertEqual(state.pending.first?.sharedSleepBinding, diary.sharedSleepBinding)
+        XCTAssertFalse(try XCTUnwrap(state.selectedDiary?.active(.sleep)).isSleepPaused)
+        XCTAssertTrue(state.isAwaitingSleepConfirmation(babyID: babyID, eventID: running.id))
+        let finish = WatchOperation(babyID: babyID, eventID: running.id,
+                                    action: .finish(expected: WatchTimerVersion(running)))
+        XCTAssertThrowsError(try state.enqueue(finish))
+        state = try JSONDecoder().decode(WatchLocalState.self, from: JSONEncoder().encode(state))
+        XCTAssertEqual(state.pending.first?.id, pause.id)
+        XCTAssertTrue(running.setSleepPaused(true, at: pause.date, expectedRevision: firstRevision,
+                                             newRevision: pause.id))
+        diary.events = [running]
+        state.receive(WatchReceipt(operationID: pause.id, rejection: nil, snapshot: snapshot(2, diary)))
+        XCTAssertTrue(state.pending.isEmpty)
+        XCTAssertTrue(try XCTUnwrap(state.selectedDiary?.active(.sleep)).isSleepPaused)
+
+        diary.events = []
+        diary.sharedSleepGeneration = 5
+        state.receive(snapshot(3, diary))
+        let next = WatchOperation(babyID: babyID, action: .startSleep)
+        try state.enqueue(next)
+        XCTAssertEqual(state.pending.first?.sharedSleepGeneration, 5)
+        XCTAssertNil(state.selectedDiary?.active(.sleep))
+        let originalBinding = diary.sharedSleepBinding
+        diary.sharedSleepGeneration = 6
+        diary.sharedSleepBinding = UUID().uuidString
+        state.receive(snapshot(4, diary))
+        XCTAssertEqual(state.pending.first?.sharedSleepBinding, originalBinding)
+        XCTAssertEqual(state.pending.first?.sharedSleepGeneration, 5)
+        state.receive(WatchReceipt(operationID: next.id, rejection: .timerChanged, snapshot: snapshot(5, diary)))
+        XCTAssertTrue(state.pending.isEmpty)
+        XCTAssertEqual(state.rejection, .timerChanged)
+    }
+
     private func insertCachedSharedDiary(in store: AppStore) async throws -> Baby {
         let persistence = store.persistence
         let shared = Baby(name: "Семейный")

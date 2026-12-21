@@ -17,6 +17,7 @@ final class WatchPhoneSync {
     let store: AppStore
     private let directory: URL
     private var lastSnapshot: WatchSnapshot?
+    private var sharedCommands: [UUID: Task<WatchReceipt, Error>] = [:]
     private let sharedAccess: (NSManagedObjectID, Persistence) -> DiaryAccess
     private let activePartnerTimer: (UUID, EventKind) -> Bool
 
@@ -74,6 +75,9 @@ final class WatchPhoneSync {
             var diary = WatchDiary(id: baby.id, name: baby.name, canWrite: canWrite, events: events,
                                    supportsStoolDetails: true, birthDay: baby.watchBirthDay,
                                    includesBreastfeeding: store.feedingReminders.includesBreastfeeding)
+            diary.usesSharedSleep = store.usesSharedSleep(in: baby.id) ? true : nil
+            diary.sharedSleepGeneration = store.sharedSleepGeneration(babyID: baby.id)
+            diary.sharedSleepBinding = canWrite ? store.sharedSleepBinding(babyID: baby.id) : nil
             // A new Watch start can wait for its phone snapshot before arming
             // pause. Never advertise this against an unproven existing root.
             diary.supportsSleepPauses = if canWrite, let sleep = diary.active(.sleep), store.canPauseSleep(sleep) {
@@ -180,6 +184,85 @@ final class WatchPhoneSync {
         }
 
         return merged
+    }
+
+    /// nil means legacy/local; an unavailable authority throws so the Watch
+    /// retains the same durable command rather than writing a successful receipt.
+    func receiveSharedSleep(_ operation: WatchOperation) async throws -> WatchReceipt? {
+        try checkReady()
+        let targetsSharedPlan = store.isSharedSleepEvent(operation.eventID, babyID: operation.babyID)
+        let isSharedStart: Bool
+        if operation.action == .startSleep, operation.requiresCloudConfirmation != true {
+            isSharedStart = try await store.verifySharedSleepStartMode(babyID: operation.babyID)
+        } else {
+            isSharedStart = operation.action == .startSleep
+        }
+        let expectedRevision: UUID?
+        let action: SharedSleepAction
+        switch operation.action {
+        case .startSleep where isSharedStart:
+            expectedRevision = nil
+            guard operation.sharedSleepGeneration != nil, operation.eventID == operation.id else {
+                return try WatchReceipt(operationID: operation.id, rejection: .invalidOperation, snapshot: snapshot())
+            }
+            action = .start(CareEvent(id: operation.eventID, babyID: operation.babyID, kind: .sleep,
+                                      start: operation.date, createdAt: operation.date))
+        case let .setSleepPaused(paused, expected) where targetsSharedPlan
+            || operation.requiresCloudConfirmation == true:
+            expectedRevision = expected.sleepRevision
+            action = paused ? .pause(operation.date) : .resume(operation.date)
+        case let .finish(expected) where targetsSharedPlan || operation.requiresCloudConfirmation == true:
+            expectedRevision = expected.sleepRevision
+            action = .finish(operation.date)
+        case let .adjustStart(date, expected) where targetsSharedPlan || operation.requiresCloudConfirmation == true:
+            expectedRevision = expected.sleepRevision
+            action = .adjustStart(date)
+        default:
+            return nil
+        }
+        if let inFlight = sharedCommands[operation.id] { return try await inFlight.value }
+        let command = SharedSleepCommand(id: operation.id, babyID: operation.babyID, eventID: operation.eventID,
+                                         expectedRevision: expectedRevision, action: action,
+                                         expectedGeneration: operation.sharedSleepGeneration)
+        let task = Task { @MainActor in try await self.commitSharedSleep(command, operation: operation) }
+        sharedCommands[operation.id] = task
+        defer { sharedCommands.removeValue(forKey: operation.id) }
+        return try await task.value
+    }
+
+    private func commitSharedSleep(_ command: SharedSleepCommand, operation: WatchOperation) async throws -> WatchReceipt {
+        guard let binding = operation.sharedSleepBinding else {
+            return try WatchReceipt(operationID: operation.id, rejection: .invalidOperation, snapshot: snapshot())
+        }
+        if store.sharedSleepBinding(babyID: operation.babyID) == nil {
+            try await store.refreshSharedSleep(for: operation.babyID)
+        }
+        guard binding == store.sharedSleepBinding(babyID: operation.babyID) else {
+            return try WatchReceipt(operationID: operation.id, rejection: .diaryUnavailable, snapshot: snapshot())
+        }
+        let url = directory.appending(path: operation.id.uuidString)
+        if let saved = try read(Outcome.self, from: url) {
+            return try WatchReceipt(operationID: operation.id, rejection: saved.rejection, snapshot: snapshot())
+        }
+        let rejection: WatchRejection?
+        switch try access(babyID: operation.babyID) {
+        case .readOnly, .unavailable:
+            rejection = .diaryUnavailable
+        case .resolving:
+            throw Retry.storeUnavailable
+        case .readWrite:
+            do {
+                if operation.date > Date(), operation.date.timeIntervalSinceNow < 60 { throw Retry.clockSkew }
+                try await store.submitSharedSleep(command)
+                rejection = nil
+            } catch SharedSleepError.conflict {
+                rejection = .timerChanged
+            } catch let error as SharedSleepError where error == .invalid || error == .capacity {
+                rejection = .invalidOperation
+            }
+        }
+        try write(Outcome(rejection: rejection), to: url)
+        return try WatchReceipt(operationID: operation.id, rejection: rejection, snapshot: snapshot())
     }
 
     func receive(_ operation: WatchOperation) throws -> WatchReceipt {

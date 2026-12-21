@@ -18,8 +18,9 @@ struct EventEditor: View {
     private let openedStart: Date
     private let creatorLabel: String?
     private let lastEditorLabel: String?
-    private let onSave: (CareEvent) throws -> Void
-    private let onDelete: (() throws -> Void)?
+    private let onSave: (CareEvent) async throws -> Void
+    @State private var mutationInFlight = false
+    private let onDelete: (() async throws -> Void)?
 
     private var usesDiaperToolbarIcons: Bool {
         draft.kind == .diaper && (!isNew || dynamicTypeSize.isAccessibilitySize)
@@ -32,8 +33,8 @@ struct EventEditor: View {
         store: AppStore,
         creatorLabel: String? = nil,
         lastEditorLabel: String? = nil,
-        onSave: @escaping (CareEvent) throws -> Void,
-        onDelete: (() throws -> Void)? = nil
+        onSave: @escaping (CareEvent) async throws -> Void,
+        onDelete: (() async throws -> Void)? = nil
     ) {
         _draft = State(initialValue: event)
         _showsStoolDetails = State(initialValue: opensStoolDetails || isNew || event.stoolDetails != nil)
@@ -343,12 +344,18 @@ struct EventEditor: View {
             event.end = max(event.start, now)
         }
         event.modifiedAt = now
-        do {
-            try event.validate(now: now)
-            try onSave(event)
-            dismiss()
-        } catch {
-            errorMessage = error.localizedDescription
+        guard !mutationInFlight else { return }
+        mutationInFlight = true
+        let candidate = event
+        Task {
+            defer { mutationInFlight = false }
+            do {
+                try candidate.validate(now: now)
+                try await onSave(candidate)
+                dismiss()
+            } catch {
+                errorMessage = error.localizedDescription
+            }
         }
     }
 
@@ -361,12 +368,16 @@ struct EventEditor: View {
     }
 
     private func delete() {
-        guard let onDelete else { return }
-        do {
-            try onDelete()
-            dismiss()
-        } catch {
-            errorMessage = error.localizedDescription
+        guard let onDelete, !mutationInFlight else { return }
+        mutationInFlight = true
+        Task {
+            defer { mutationInFlight = false }
+            do {
+                try await onDelete()
+                dismiss()
+            } catch {
+                errorMessage = error.localizedDescription
+            }
         }
     }
 }

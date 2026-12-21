@@ -92,7 +92,11 @@ final class WatchPhoneBridge: NSObject, WCSessionDelegate {
             try await runtime.store.refresh()
             if let data {
                 let operation = try JSONDecoder().decode(WatchOperation.self, from: data)
-                let receipt = try sync.receive(operation)
+                let receipt = if let shared = try await sync.receiveSharedSleep(operation) {
+                    shared
+                } else {
+                    try sync.receive(operation)
+                }
                 publish(receipt.snapshot)
                 await updateFallback(for: operation, receipt: receipt)
                 return try [WatchWire.receipt: JSONEncoder().encode(receipt)]

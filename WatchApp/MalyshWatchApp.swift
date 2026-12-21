@@ -516,13 +516,17 @@ private struct WatchDiaryView: View {
                })
             {
                 WatchTimerView(store: store, event: event, canWrite: diary.canWrite,
-                               pendingSync: diary.isPendingPartnerEvent(event.id),
+                               pendingSync: (diary.isPendingPartnerEvent(event.id)
+                                    && !(event.kind == .sleep && event.sleepSession != nil && diary.usesSharedSleep == true))
+                                   || store.isAwaitingSleepConfirmation(babyID: diaryID, eventID: eventID),
                                allowsSleepPauses: diary.supportsSleepPauses == true,
                                onAdjustStart: {
                                    path.append(.timerStart(diaryID: diaryID, eventID: eventID))
                                }) {
-                    path = []
+                    if !store.isAwaitingSleepConfirmation(babyID: diaryID, eventID: eventID) { path = [] }
                 }
+            } else if store.isAwaitingSleepConfirmation(babyID: diaryID, eventID: eventID) {
+                unavailable("Ожидает подтверждения дневника")
             } else {
                 unavailable("Таймер больше не активен")
             }
@@ -1254,7 +1258,7 @@ private struct WatchTimerView: View {
                     .buttonStyle(.bordered)
                     .disabled(!canWrite || isLuminanceReduced || pendingSync)
                     .accessibilityIdentifier("watch.timer.switch")
-                    .accessibilityHint(pendingSync ? "Таймер запущен партнёром и ждёт синхронизации" : "")
+                    .accessibilityHint(pendingSync ? "Таймер ожидает подтверждения дневника" : "")
                 }
 
                 if event.kind == .sleep, allowsSleepPauses {
@@ -1293,7 +1297,7 @@ private struct WatchTimerView: View {
                 .foregroundStyle(AppDesign.Palette.onAccent)
                 .disabled(!canWrite || isLuminanceReduced || pendingSync)
                 .accessibilityIdentifier("watch.timer.finish")
-                .accessibilityHint(pendingSync ? "Таймер запущен партнёром и ждёт синхронизации" : "")
+                .accessibilityHint(pendingSync ? "Таймер ожидает подтверждения дневника" : "")
 
                 WatchSyncStatus(store: store)
             }

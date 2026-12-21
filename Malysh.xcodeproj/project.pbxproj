@@ -197,6 +197,7 @@
 		99936FCCB3557E5D53507288 /* AppReviewDebugView.swift in Sources */ = {isa = PBXBuildFile; fileRef = FEF4081E211EAA8EE0FF5CB6 /* AppReviewDebugView.swift */; };
 		99D3859FD55730DBE6473A47 /* PhotoLibraryService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3516F171055E4B248A6F8FB1 /* PhotoLibraryService.swift */; };
 		9A8C009754AE7964774038A4 /* CompactDiaryExportTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 76D8D47EBC4E5F451FFCDB7E /* CompactDiaryExportTests.swift */; };
+		07C4F0635A54425A9C254B8A /* SharedSleepAuthorityTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 55333C83701D410A97204631 /* SharedSleepAuthorityTests.swift */; };
 		9B3B34D64CBCF4A32810FA7E /* PartnerPendingEventMapping.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7B09B2F1095B76716B83E752 /* PartnerPendingEventMapping.swift */; };
 		9B47A99060CD6ED023E7A522 /* PartnerEventNotifierTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DB02FB22D050C16A042C78BB /* PartnerEventNotifierTests.swift */; };
 		9B8B9BF641964F7272260006 /* AppReview.swift in Sources */ = {isa = PBXBuildFile; fileRef = 62956DB6A957F7A402E2CAD8 /* AppReview.swift */; };
@@ -264,6 +265,9 @@
 		CE929E719521F691A58326FF /* TuistBundle+MalyshWatch.swift in Sources */ = {isa = PBXBuildFile; fileRef = 04E508B081C15211867C673D /* TuistBundle+MalyshWatch.swift */; };
 		CEB7ACB6C05501651F8D716D /* CareObservations.swift in Sources */ = {isa = PBXBuildFile; fileRef = E293CFFEC64B09A07D88C6CA /* CareObservations.swift */; };
 		CF0054F95D706E885B88C65F /* AppStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3DD992A50110540FC676286B /* AppStore.swift */; };
+		6D294CAD6C3748D4BB28A4ED /* SharedSleepLocalState.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6B5A52EE08D144099C454EC5 /* SharedSleepLocalState.swift */; };
+		3D28AD1579E34C298C100F8C /* SharedSleepCloudKit.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9D81270E90DF41ADBFE115FD /* SharedSleepCloudKit.swift */; };
+		EF94439FFB28436E9D7B4773 /* SharedSleepAuthority.swift in Sources */ = {isa = PBXBuildFile; fileRef = 45F6023504464A79BDB5C2CE /* SharedSleepAuthority.swift */; };
 		D0C5C73053B6C816CF3D3805 /* HealthProjection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4FAC15D43DAD9D8E296B4F2B /* HealthProjection.swift */; };
 		D10098762EE74B2618D1F329 /* AppConfiguration.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8D7E65D32F2B4DE72FAC657C /* AppConfiguration.swift */; };
 		D13202CB00A5433C3351A157 /* PhotoWorkflowTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1FD7DDB542E49DFCFA6C8D69 /* PhotoWorkflowTests.swift */; };
@@ -565,6 +569,9 @@
 		39E34B2CF9806E37C2034652 /* TuistBundle+MalyshTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "TuistBundle+MalyshTests.swift"; sourceTree = "<group>"; };
 		3D9DDD4BC80D8A0B7B7D7D2D /* DiaryReaderTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiaryReaderTests.swift; sourceTree = "<group>"; };
 		3DD992A50110540FC676286B /* AppStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppStore.swift; sourceTree = "<group>"; };
+		6B5A52EE08D144099C454EC5 /* SharedSleepLocalState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SharedSleepLocalState.swift; sourceTree = "<group>"; };
+		9D81270E90DF41ADBFE115FD /* SharedSleepCloudKit.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SharedSleepCloudKit.swift; sourceTree = "<group>"; };
+		45F6023504464A79BDB5C2CE /* SharedSleepAuthority.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SharedSleepAuthority.swift; sourceTree = "<group>"; };
 		3E2B57FCFADFE0AFF9C862F5 /* HealthChecklistView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HealthChecklistView.swift; sourceTree = "<group>"; };
 		3EC1589C84F4006C41A0DDA4 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		3F01C5A3A8B248AEB4D70733 /* MalyshWatch-Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = "MalyshWatch-Info.plist"; sourceTree = "<group>"; };
@@ -640,6 +647,7 @@
 		754529FCC0E07F606825A2B8 /* CareActivityAttributes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CareActivityAttributes.swift; sourceTree = "<group>"; };
 		75C9A96A69B791A65E519288 /* PartnerActivityCloseCauses.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PartnerActivityCloseCauses.swift; sourceTree = "<group>"; };
 		76D8D47EBC4E5F451FFCDB7E /* CompactDiaryExportTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CompactDiaryExportTests.swift; sourceTree = "<group>"; };
+		55333C83701D410A97204631 /* SharedSleepAuthorityTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SharedSleepAuthorityTests.swift; sourceTree = "<group>"; };
 		770B3E0565EAC64D5DACF114 /* TuistBundle+MalyshPartnerNotifications.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "TuistBundle+MalyshPartnerNotifications.swift"; sourceTree = "<group>"; };
 		77E49649F66850C945719115 /* CareObservationViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CareObservationViews.swift; sourceTree = "<group>"; };
 		783C3B841AAFBD8DE4E2F071 /* FeedingReminderLiveActivityWidget.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FeedingReminderLiveActivityWidget.swift; sourceTree = "<group>"; };
@@ -1010,6 +1018,7 @@
 				AA89BE4CAC87CCF203A92881 /* ChildProfileTests.swift */,
 				894E384B7F7EBB9ADFCA1B45 /* CloudFailureTests.swift */,
 				76D8D47EBC4E5F451FFCDB7E /* CompactDiaryExportTests.swift */,
+				55333C83701D410A97204631 /* SharedSleepAuthorityTests.swift */,
 				A30C2DDE4CE165299DD89BBA /* DiaryAutoExportTests.swift */,
 				99FC3203D8FBA8F0D59DE565 /* DiaryExportIntentTests.swift */,
 				71A98F1EEFC13E48B797D317 /* DiaryExportTests.swift */,
@@ -1189,6 +1198,9 @@
 				62956DB6A957F7A402E2CAD8 /* AppReview.swift */,
 				FEF4081E211EAA8EE0FF5CB6 /* AppReviewDebugView.swift */,
 				3DD992A50110540FC676286B /* AppStore.swift */,
+				6B5A52EE08D144099C454EC5 /* SharedSleepLocalState.swift */,
+				9D81270E90DF41ADBFE115FD /* SharedSleepCloudKit.swift */,
+				45F6023504464A79BDB5C2CE /* SharedSleepAuthority.swift */,
 				00D9AF466A93712355CEF51C /* BabyPhoto.swift */,
 				EE5E8E69AFDD9E1F3DABB694 /* CardButtons.swift */,
 				676C366264AA31CC1358A6D0 /* CareObservationPreferences.swift */,
@@ -1688,6 +1700,9 @@
 				9B8B9BF641964F7272260006 /* AppReview.swift in Sources */,
 				99936FCCB3557E5D53507288 /* AppReviewDebugView.swift in Sources */,
 				CF0054F95D706E885B88C65F /* AppStore.swift in Sources */,
+				6D294CAD6C3748D4BB28A4ED /* SharedSleepLocalState.swift in Sources */,
+				3D28AD1579E34C298C100F8C /* SharedSleepCloudKit.swift in Sources */,
+				EF94439FFB28436E9D7B4773 /* SharedSleepAuthority.swift in Sources */,
 				3E6610DDECCFD5A078666738 /* BabyPhoto.swift in Sources */,
 				6A46AB941CFED24799912F4B /* CardButtons.swift in Sources */,
 				044CC4A95792B366AD24160D /* CareObservationPreferences.swift in Sources */,
@@ -1905,6 +1920,7 @@
 				082C5BA9EF9254A995B8238E /* ChildProfileTests.swift in Sources */,
 				C298B7DA824AEAA6A7422608 /* CloudFailureTests.swift in Sources */,
 				9A8C009754AE7964774038A4 /* CompactDiaryExportTests.swift in Sources */,
+				07C4F0635A54425A9C254B8A /* SharedSleepAuthorityTests.swift in Sources */,
 				A1A1BE70B4AED57FE858A0DA /* DiaryAutoExportTests.swift in Sources */,
 				13D409EFAA45FFE7E3052A99 /* DiaryExportIntentTests.swift in Sources */,
 				1293DF30C38C77610F6F7B37 /* DiaryExportTests.swift in Sources */,

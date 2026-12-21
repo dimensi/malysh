@@ -283,25 +283,20 @@ struct ActiveTimerStartEditor: View {
     private func commit(now: Date) {
         guard !isSaving else { return }
         isSaving = true
-        defer { isSaving = false }
-        do {
-            try store.adjustActiveStart(
-                eventID: original.id,
-                babyID: original.babyID,
-                to: selectedStart,
-                expected: original,
-                now: now
-            )
-            presentedAlert = nil
-            dismiss()
-        } catch let error as ChildProfileError {
-            if case .conflict = error {
+        Task {
+            defer { isSaving = false }
+            do {
+                _ = try await store.adjustActiveStartFromUI(eventID: original.id, babyID: original.babyID,
+                                                            to: selectedStart, expected: original)
+                presentedAlert = nil
+                dismiss()
+            } catch ChildProfileError.conflict {
                 presentedAlert = .conflict
-            } else {
+            } catch SharedSleepError.conflict {
+                presentedAlert = .conflict
+            } catch {
                 presentedAlert = .error(error.localizedDescription)
             }
-        } catch {
-            presentedAlert = .error(error.localizedDescription)
         }
     }
 

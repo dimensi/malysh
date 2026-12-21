@@ -69,13 +69,17 @@ struct SceneButton<Label: View>: View {
 
     private func start(_ action: WidgetCareAction, label: String, id: String) -> some View {
         Button(intent: WidgetCareIntent(babyID: scene.babyID, commandID: scene.snapshot.commandID(for: action),
-                                        action: action)) { target }
+                                        action: action, sharedSleepGeneration: scene.snapshot.sharedSleepGeneration,
+                                        sharedSleepBinding: scene.snapshot.sharedSleepBinding)) { target }
             .accessibilityLabel(label)
             .accessibilityIdentifier(id)
     }
 
     private func finish(_ event: WidgetActiveEvent, label: String, id: String) -> some View {
-        Button(intent: FinishCareActivityIntent(eventID: event.id, babyID: scene.babyID)) { target }
+        Button(intent: FinishCareActivityIntent(
+            eventID: event.id, babyID: scene.babyID, sleepRevision: event.sleepRevision,
+            sharedSleepBinding: event.kind == .sleep && event.sleepRevision != nil ? scene.snapshot.sharedSleepBinding : nil
+        )) { target }
             .accessibilityLabel(label)
             .accessibilityIdentifier(id)
     }

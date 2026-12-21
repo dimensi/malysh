@@ -67,7 +67,7 @@ struct AdaptiveStatisticsView: View {
                                 viewedEvent = nil
                             },
                             onDelete: isPending ? nil : {
-                                store.perform { try store.delete(event) }
+                                Task { await store.deleteEventFromUIReportingErrors(event) }
                                 if store.selectedEvent(id: event.id) == nil {
                                     selectedEventID = nil
                                     viewedEvent = nil

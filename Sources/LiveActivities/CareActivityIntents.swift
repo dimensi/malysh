@@ -19,17 +19,27 @@ struct FinishCareActivityIntent: LiveActivityIntent {
 
     @Parameter(title: "Запись") var eventID: String
     @Parameter(title: "Ребёнок") var babyID: String
+    @Parameter(title: "Версия сна") var sleepRevision: String?
+    @Parameter(title: "Команда") var commandID: String?
+    @Parameter(title: "Семейный дневник") var sharedSleepBinding: String?
 
     init() {}
 
-    init(eventID: String, babyID: String) {
+    init(eventID: String, babyID: String, sleepRevision: UUID? = nil, commandID: UUID = UUID(),
+         sharedSleepBinding: String? = nil)
+    {
         self.eventID = eventID
         self.babyID = babyID
+        self.sleepRevision = sleepRevision?.uuidString
+        self.commandID = commandID.uuidString
+        self.sharedSleepBinding = sharedSleepBinding
     }
 
-    init(eventID: UUID, babyID: UUID) {
-        self.eventID = eventID.uuidString
-        self.babyID = babyID.uuidString
+    init(eventID: UUID, babyID: UUID, sleepRevision: UUID? = nil, commandID: UUID = UUID(),
+         sharedSleepBinding: String? = nil)
+    {
+        self.init(eventID: eventID.uuidString, babyID: babyID.uuidString,
+                  sleepRevision: sleepRevision, commandID: commandID, sharedSleepBinding: sharedSleepBinding)
     }
 
     @MainActor
@@ -47,10 +57,18 @@ struct FinishCareActivityIntent: LiveActivityIntent {
         #else
             #if DEBUG
                 try await WidgetCommandTiming.measure(action: "finish") {
-                    try await CareActivityRuntime.current.finish(eventID: eventID, babyID: babyID)
+                    try await CareActivityRuntime.current.finish(
+                        eventID: eventID, babyID: babyID,
+                        expectedSleepRevision: sleepRevision.flatMap(UUID.init(uuidString:)),
+                        commandID: commandID.flatMap(UUID.init(uuidString:)), sharedSleepBinding: sharedSleepBinding
+                    )
                 }
             #else
-                try await CareActivityRuntime.current.finish(eventID: eventID, babyID: babyID)
+                try await CareActivityRuntime.current.finish(
+                    eventID: eventID, babyID: babyID,
+                    expectedSleepRevision: sleepRevision.flatMap(UUID.init(uuidString:)),
+                        commandID: commandID.flatMap(UUID.init(uuidString:)), sharedSleepBinding: sharedSleepBinding
+                )
             #endif
         #endif
     }
@@ -114,14 +132,18 @@ struct SetSleepPauseActivityIntent: LiveActivityIntent {
     @Parameter(title: "Ребёнок") var babyID: String
     @Parameter(title: "Пауза") var paused: Bool
     @Parameter(title: "Версия") var revision: String
+    @Parameter(title: "Команда") var commandID: String?
+    @Parameter(title: "Семейный дневник") var sharedSleepBinding: String?
 
     init() {}
 
-    init(eventID: UUID, babyID: UUID, paused: Bool, revision: UUID?) {
+    init(eventID: UUID, babyID: UUID, paused: Bool, revision: UUID?, sharedSleepBinding: String? = nil) {
         self.eventID = eventID.uuidString
         self.babyID = babyID.uuidString
         self.paused = paused
         self.revision = revision?.uuidString ?? ""
+        commandID = UUID().uuidString
+        self.sharedSleepBinding = sharedSleepBinding
     }
 
     @MainActor
@@ -133,7 +155,8 @@ struct SetSleepPauseActivityIntent: LiveActivityIntent {
             throw CareIntentFailure.appUnavailable
         #else
             try await CareActivityRuntime.current.setSleepPaused(
-                eventID: eventID, babyID: babyID, paused: paused, expectedRevision: UUID(uuidString: revision)
+                eventID: eventID, babyID: babyID, paused: paused, expectedRevision: UUID(uuidString: revision),
+                commandID: commandID.flatMap(UUID.init(uuidString:)), sharedSleepBinding: sharedSleepBinding
             )
             return .result()
         #endif

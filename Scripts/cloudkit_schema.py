@@ -36,6 +36,7 @@ ATTRIBUTE_TYPES = {"String": "STRING", "UUID": "STRING", "Date": "TIMESTAMP", "B
                    "Integer 64": "INT64", "Double": "DOUBLE", "Float": "DOUBLE", "Decimal": "DOUBLE"}
 IGNORED_FIELDS = {"CD_entityName", "CD_moveReceipt", "CD_moveReceipt_ckAsset"}
 IGNORED_RECORD_TYPES = {"Users", "cloudkit.share"}
+SHARED_SLEEP_RECORD_TYPES = {"SleepDiaryHeadV1", "SleepSessionV1", "SleepCommandReceiptV1"}
 
 
 def parse_schema(source):
@@ -263,8 +264,32 @@ def filtered_schema(schema):
     return records
 
 
+def shared_sleep_schema_errors(schema):
+    """A closed set of optional V1 types: all absent is legacy, all valid enables Development tests."""
+    records = schema["records"]
+    present = SHARED_SLEEP_RECORD_TYPES & records.keys()
+    if not present:
+        return []
+    errors = ["Missing Shared Sleep record type: " + name
+              for name in SHARED_SLEEP_RECORD_TYPES - present]
+    for name in present:
+        record = records[name]
+        custom = {field: definition for field, definition in record["fields"].items()
+                  if field not in IMPLICIT}
+        if custom != {"payload": {"type": "BYTES", "options": []}}:
+            errors.append("Invalid Shared Sleep fields: " + name)
+        for field, kind in IMPLICIT.items():
+            if record["fields"][field]["type"] != kind:
+                errors.append("Invalid Shared Sleep system field: %s.%s" % (name, field))
+        # Apple applies schema GRANTs only to the public DB. These types must
+        # not be usable there; private/share permissions do not need grants.
+        if record["grants"]:
+            errors.append("Public grants are forbidden for Shared Sleep: " + name)
+    return sorted(errors)
+
+
 def model_errors(model, schema):
-    errors = []
+    errors = shared_sleep_schema_errors(schema)
     records = filtered_schema(schema)
     for name in sorted(model):
         actual = records.get(name)
@@ -292,7 +317,7 @@ def model_errors(model, schema):
                                   (name, field, " ".join(sorted(missing))))
         for field in sorted(set(actual) - set(expected_fields)):
             errors.append("Extra field: %s.%s" % (name, field))
-    for name in sorted(set(records) - set(model)):
+    for name in sorted(set(records) - set(model) - SHARED_SLEEP_RECORD_TYPES):
         errors.append("Extra record type: " + name)
     return sorted(errors)
 
@@ -326,6 +351,7 @@ def check_development():
         raise SchemaError("No versioned schema; run prepare after configuring credentials")
     versioned = parse_schema(SCHEMA.read_text(encoding="utf-8"))
     errors = [] if development == versioned else ["Development differs from versioned schema"]
+    errors.extend(shared_sleep_schema_errors(development))
     diff = list(difflib.unified_diff(canonical(versioned).splitlines(), canonical(development).splitlines(),
                                      fromfile="versioned", tofile="development", lineterm=""))
     report = {"command": "check-development", "status": "checked", "team": TEAM, "container": CONTAINER,
@@ -388,6 +414,7 @@ def run(command="prepare", dry_run=False, confirm=False):
         candidate = parse_schema(candidate_text)
         cktool("validate-schema", "development", "--file", candidate_path)
         errors = incompatible(schemas["production"], candidate)
+        errors.extend(shared_sleep_schema_errors(candidate))
         if command == "import-development":
             errors += incompatible(schemas["development"], candidate)
         diff = list(difflib.unified_diff(canonical(schemas["production"]).splitlines(),

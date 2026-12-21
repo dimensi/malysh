@@ -38,7 +38,7 @@ struct AdaptiveHistoryView: View {
                             event: selectedEvent,
                             edit: edit,
                             onDelete: isPending ? nil : {
-                                store.perform { try store.delete(selectedEvent) }
+                                Task { await store.deleteEventFromUIReportingErrors(selectedEvent) }
                                 if store.selectedEvent(id: selectedEvent.id) == nil {
                                     selectedEventID = nil
                                 }
@@ -127,7 +127,7 @@ struct AdaptiveHistoryView: View {
         .swipeActions {
             // A pending partner row has no local row to delete.
             if !store.isPendingPartnerEvent(event.id) {
-                Button("Удалить", role: .destructive) { store.perform { try store.delete(event) } }
+                Button("Удалить", role: .destructive) { Task { await store.deleteEventFromUIReportingErrors(event) } }
                     .tint(AppDesign.Palette.error)
             }
         }
