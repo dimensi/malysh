@@ -82,17 +82,6 @@ struct SettingsView: View {
         let target = archiveTarget
         NavigationStack(path: $path) {
             Form {
-                Section {
-                    Button {
-                        guard let url = URL(string: UIApplication.openSettingsURLString) else { return }
-                        openURL(url)
-                    } label: {
-                        settingsLabel("Язык", symbol: "globe", color: .blue)
-                    }
-                    .accessibilityIdentifier("settings.language")
-                } footer: {
-                    Text("Язык интерфейса выбирается в настройках iOS.")
-                }
                 Section("Дневник и семья") {
                     NavigationLink {
                         DiaryManagementView(store: store)
@@ -314,6 +303,17 @@ struct SettingsView: View {
                     } footer: {
                         Text("Перевод разовый и добровольный. Все функции «Малыша» доступны бесплатно.")
                     }
+                }
+                Section {
+                    Button {
+                        guard let url = URL(string: UIApplication.openSettingsURLString) else { return }
+                        openURL(url)
+                    } label: {
+                        settingsLabel("Язык", symbol: "globe", color: .blue)
+                    }
+                    .accessibilityIdentifier("settings.language")
+                } footer: {
+                    Text("Язык интерфейса выбирается в настройках iOS.")
                 }
                 if store.appReview.allowsReviewTestingTools {
                     Section("Тестирование") {
