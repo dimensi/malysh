@@ -283,7 +283,7 @@ public enum CelebrationEffect: String, CaseIterable, Sendable {
         lastUptime = uptime
         guard let previousUptime else {
             anchor = (uptime, playbackTime)
-            syncAudio()
+            syncAudio(transportUptime: uptime)
             return
         }
         guard uptime > previousUptime else { return }
@@ -291,7 +291,7 @@ public enum CelebrationEffect: String, CaseIterable, Sendable {
         let elapsed = uptime - previousUptime
         fps = 1 / elapsed
         guard speed > 0 else {
-            syncAudio()
+            syncAudio(transportUptime: uptime)
             return
         }
 
@@ -334,7 +334,7 @@ public enum CelebrationEffect: String, CaseIterable, Sendable {
             isPlaying = false
             lastUptime = nil
         }
-        syncAudio(discontinuity: wraps, effectsFrom: wraps ? loop?.lowerBound : nil)
+        syncAudio(discontinuity: wraps, effectsFrom: wraps ? loop?.lowerBound : nil, transportUptime: uptime)
 
         if let cue {
             emit(cue)
@@ -357,7 +357,9 @@ public enum CelebrationEffect: String, CaseIterable, Sendable {
         return audioLoop
     }
 
-    private func syncAudio(discontinuity: Bool = false, effectsFrom: Double? = nil) {
+    private func syncAudio(
+        discontinuity: Bool = false, effectsFrom: Double? = nil, transportUptime: Double? = nil
+    ) {
         guard let audioDirector, let preparedAudio else { return }
 
         let offset: Double = switch scene {
@@ -384,7 +386,7 @@ public enum CelebrationEffect: String, CaseIterable, Sendable {
             && preparedAudio.birthday == (scene == .birthday)
         audioDirector.sync(
             time: position, playing: playing, speed: speed, until: limit, discontinuity: discontinuity,
-            effectsFrom: effectsFrom.map { offset + $0 }
+            effectsFrom: effectsFrom.map { offset + $0 }, transportUptime: transportUptime
         )
         let voices = playing ? audioDirector.activeVoices : 0
         if activeVoices != voices {

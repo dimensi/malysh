@@ -30,6 +30,34 @@ struct MilestonePostcardDraft: Codable {
         "\(settingsPrefix)\(id.babyID.uuidString).\(id.kind.rawValue).\(viewer.rawValue)"
     }
 
+    /// Removes private library copies left by interrupted saves or corrupt drafts.
+    @MainActor
+    static func sweepOrphanedLibraryPhotos() {
+        let defaults = UserDefaults.standard
+        let referenced = Set(defaults.dictionaryRepresentation().keys
+            .filter { $0.hasPrefix(settingsPrefix) }
+            .compactMap { key -> UUID? in
+                guard let data = defaults.data(forKey: key),
+                      let draft = try? JSONDecoder().decode(Self.self, from: data),
+                      case let .library(id) = draft.singlePhoto
+                else { return nil }
+                return id
+            })
+        fileQueue.async {
+            guard let directory = try? directoryURL(),
+                  let files = try? FileManager.default.contentsOfDirectory(
+                      at: directory, includingPropertiesForKeys: nil
+                  )
+            else { return }
+            for file in files where file.pathExtension == "image" {
+                guard let id = UUID(uuidString: file.deletingPathExtension().lastPathComponent),
+                      !referenced.contains(id)
+                else { continue }
+                try? FileManager.default.removeItem(at: file)
+            }
+        }
+    }
+
     @MainActor
     static func removeDrafts(for babyID: UUID, viewer: MilestoneViewerID? = nil) {
         let defaults = UserDefaults.standard
@@ -95,9 +123,11 @@ struct MilestonePostcardDraft: Codable {
     }
 
     @concurrent
-    static func prepareLibraryPhoto(_ data: Data, persist: Bool) async throws -> (image: CGImage, encoded: Data?) {
+    static func prepareLibraryPhoto(
+        _ data: Data, persist: Bool, maxPixelSize: Int = 3240
+    ) async throws -> (image: CGImage, encoded: Data?) {
         try Task.checkCancellation()
-        guard let image = decode(data) else { throw ImageFailure.invalidImage }
+        guard let image = decode(data, maxPixelSize: maxPixelSize) else { throw ImageFailure.invalidImage }
         guard persist else { return (image, nil) }
         let format: UTType = switch image.alphaInfo {
         case .first, .last, .premultipliedFirst, .premultipliedLast, .alphaOnly: .png
@@ -113,7 +143,7 @@ struct MilestonePostcardDraft: Codable {
         CGImageDestinationAddImage(destination, image, properties)
         guard CGImageDestinationFinalize(destination) else { throw ImageFailure.invalidImage }
         let bytes = encoded as Data
-        guard let normalized = decode(bytes) else { throw ImageFailure.invalidImage }
+        guard let normalized = decode(bytes, maxPixelSize: maxPixelSize) else { throw ImageFailure.invalidImage }
         return (normalized, bytes)
     }
 
@@ -152,12 +182,12 @@ struct MilestonePostcardDraft: Codable {
         directory.appending(path: "\(id.uuidString).image", directoryHint: .notDirectory)
     }
 
-    private nonisolated static func decode(_ data: Data) -> CGImage? {
+    private nonisolated static func decode(_ data: Data, maxPixelSize: Int = 3240) -> CGImage? {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
         return CGImageSourceCreateThumbnailAtIndex(source, 0, [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceThumbnailMaxPixelSize: 3240,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
             kCGImageSourceShouldCacheImmediately: true,
         ] as CFDictionary)
     }

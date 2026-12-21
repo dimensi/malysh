@@ -3,6 +3,20 @@ import Foundation
 enum MilestoneKind: String, Codable, CaseIterable, Hashable, Sendable {
     case week01, month01, month02, month03, month04, month05, month06
     case month07, month08, month09, month10, month11, month12
+
+    private static let monthKinds: [MilestoneKind] = [
+        .month01, .month02, .month03, .month04, .month05, .month06,
+        .month07, .month08, .month09, .month10, .month11, .month12,
+    ]
+
+    init?(month: Int) {
+        guard (1 ... 12).contains(month) else { return nil }
+        self = Self.monthKinds[month - 1]
+    }
+
+    var monthNumber: Int? {
+        Self.monthKinds.firstIndex(of: self).map { $0 + 1 }
+    }
 }
 
 struct MilestoneID: Codable, Hashable, Sendable {

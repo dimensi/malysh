@@ -32,7 +32,7 @@ public struct AudioTimeline: Sendable {
 
     public init(
         payload: MilestoneCelebrationPayload, birthday: Bool, seed: UInt64 = 1, intensity: Double = 1,
-        reduced: Bool = false, silence: Double = 0.17
+        reduced: Bool = false, silence: Double = 0
     ) {
         self.birthday = birthday
         duration = birthday ? CelebrationScene.birthday.duration : Self.summaryStart + CelebrationScene.summary.duration

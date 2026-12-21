@@ -78,8 +78,14 @@ private actor AudioExports {
             try encoder.encode(timeline.cues).write(to: sheet, options: .atomic)
             files.append(sheet)
 
-            if name == "month01" || birthday {
-                let wav = directory.appending(path: birthday ? "year.wav" : "month.wav")
+            let wavName: String? = switch name {
+            case "week01": "week.wav"
+            case "month01": "month.wav"
+            case "year": "year.wav"
+            default: nil
+            }
+            if let wavName {
+                let wav = directory.appending(path: wavName)
                 let mixer = try AudioMixer(timeline: timeline, theme: theme, provider: provider)
                 guard mixer.missingAssets.isEmpty else {
                     throw MissingAudioAssets(names: mixer.missingAssets)

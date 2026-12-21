@@ -71,25 +71,27 @@ animation or recording the microphone. Tap a file to share it or save it to
 Files. Cue sheets are JSON arrays on the nominal playback clock:
 `month01-cues.json`, `week01-cues.json`, `month06-cues.json`,
 `month12-cues.json` (the regular milestone), and `year-cues.json`
-(the birthday). `month.wav` and `year.wav` are PCM16 mixes.
+(the birthday). `week.wav`, `month.wav` and `year.wav` are PCM16 mixes.
 
 With a **Debug** demo already installed on a booted simulator:
 
 ```sh
 bash Examples/MilestoneDemo/audio-export.sh "$UDID" /absolute/path/to/new-audio-export --export-only
-bash Examples/MilestoneDemo/audio-export.sh "$UDID" /absolute/path/to/new-recording both
+bash Examples/MilestoneDemo/audio-export.sh "$UDID" /absolute/path/to/new-recording all
 ```
 
 Use a new directory outside the worktree, with an existing parent directory.
 The script launches `-exportAudio`, waits for `Documents/AudioExport/success.txt`
-or reports `failure.txt`, then copies the seven files from the simulator data
+or reports `failure.txt`, then copies the eight files from the simulator data
 container. No rebuild or reinstall is needed. Omitting the last argument is
-equivalent to `--export-only`. Passing `month`, `year`, or `both`
-also records the corresponding `month-audio.mp4` or `year-audio.mp4` (requires
-`ffmpeg`, `ffprobe`, and `python3`); use the simulator in portrait, with Reduce
-Motion off, and leave the app in the foreground without interacting with it.
+equivalent to `--export-only`. Passing `week`, `month`, `year`, `both`, or `all`
+also records the corresponding `week-audio.mp4`, `month-audio.mp4`, and
+`year-audio.mp4` (requires `ffmpeg`, `ffprobe`, and `python3`); use the simulator
+in portrait, with Reduce Motion off, and leave the app in the foreground without
+interacting with it.
 
-The recording launch uses `-demo month` or `-demo year` with `-audioCapture`.
+The recording launch uses `-demo month`, `-demo month -kind week01`, or
+`-demo year` with `-audioCapture`.
 The first moving player tick changes a Debug-only corner marker and writes
 `Documents/AudioAnchor.txt` (Unix wall-clock playback origin on line one,
 player elapsed seconds on line two). The mux aligns the first marked frame

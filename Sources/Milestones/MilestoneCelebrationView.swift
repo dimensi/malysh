@@ -447,41 +447,15 @@ struct PreparedMilestoneCelebration {
 
     private func loadPhotos(store: AppStore, payload: MilestonePayload) async throws -> CelebrationPhotos? {
         let provider = MilestonePhotoProvider(store: store, payload: payload)
-        let selection: MilestonePhotoSelection
-        do {
-            selection = try await provider.selection()
-        } catch is CancellationError {
-            throw CancellationError()
-        } catch {
-            return nil
-        }
-
-        let featured = [selection.first, selection.last, selection.newborn].compactMap(\.self)
-        let featuredIDs = Set(featured.map(\.id))
-        var images: [UUID: CGImage] = [:]
-        var attempted: Set<UUID> = []
-        for photo in featured + Array(selection.months.values) where attempted.insert(photo.id).inserted {
-            try Task.checkCancellation()
-            do {
-                let raw = try await provider.image(
-                    for: photo, maxPixelSize: featuredIDs.contains(photo.id) ? 1024 : 480
-                )
-                if let raw {
-                    images[photo.id] = await MilestonePhotoCropper.cropped(raw)
-                }
-            } catch is CancellationError {
-                throw CancellationError()
-            } catch {
-                // A missing image must not block the remaining photos or the celebration.
-                continue
-            }
-        }
-
+        let photos = try await MilestoneAchievementPhotoLoader.celebrationPhotos(
+            provider: provider, payload: payload, viewer: store.milestoneViewer
+        )
+        guard photos.hasImages else { return nil }
         return CelebrationPhotos(
-            first: selection.first.flatMap { images[$0.id] },
-            last: selection.last.flatMap { images[$0.id] },
-            newborn: selection.newborn.flatMap { images[$0.id] },
-            months: selection.months.compactMapValues { images[$0.id] },
+            first: photos.first,
+            last: photos.last,
+            newborn: photos.newborn,
+            months: photos.months,
             finale: "Целый год твоих улыбок, открытий и наших первых разов."
         )
     }

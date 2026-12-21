@@ -54,7 +54,10 @@ struct BirthdayStage: View {
     var body: some View {
         GeometryReader { geometry in
             let size = geometry.size
-            let artSize = max(0, min(size.width - 40, size.height * 0.56))
+            let wide = size.width >= 652 && size.width > size.height
+            let artSize = max(0, wide
+                ? min(size.width * 0.5, size.height * 0.72)
+                : min(size.width - 40, size.height * 0.56))
             ZStack {
                 if !cakeOnly {
                     ParticleLayer(mode: .stars, time: reduceMotion ? 0 : time * 0.42, seed: seed,
@@ -70,7 +73,7 @@ struct BirthdayStage: View {
                 if cakeOnly {
                     cakePanel(artSize, height: size.height)
                 } else {
-                    sequence(artSize: artSize, height: size.height)
+                    sequence(artSize: artSize, width: size.width, height: size.height)
                 }
             }
             .frame(width: size.width, height: size.height)
@@ -80,7 +83,7 @@ struct BirthdayStage: View {
         .multilineTextAlignment(.center)
     }
 
-    private func sequence(artSize: CGFloat, height: CGFloat) -> some View {
+    private func sequence(artSize: CGFloat, width: CGFloat, height: CGFloat) -> some View {
         let beats = BirthdayBeat.sequence(reduced: reduceMotion)
         let index = beats.lastIndex { time >= $0.0 } ?? 0
         let elapsed = time - beats[index].0
@@ -88,12 +91,12 @@ struct BirthdayStage: View {
 
         return ZStack {
             if index > 0, blend < 1 {
-                panel(beats[index - 1].1, artSize: artSize, height: height)
+                panel(beats[index - 1].1, artSize: artSize, width: width, height: height)
                     .opacity(1 - blend)
                     .accessibilityHidden(blend >= 0.5)
                     .allowsHitTesting(blend < 0.5)
             }
-            panel(beats[index].1, artSize: artSize, height: height)
+            panel(beats[index].1, artSize: artSize, width: width, height: height)
                 .opacity(blend)
                 .accessibilityHidden(blend < 0.5)
                 .allowsHitTesting(blend >= 0.5)
@@ -101,7 +104,7 @@ struct BirthdayStage: View {
     }
 
     @ViewBuilder
-    private func panel(_ beat: BirthdayBeat, artSize: CGFloat, height: CGFloat) -> some View {
+    private func panel(_ beat: BirthdayBeat, artSize: CGFloat, width: CGFloat, height: CGFloat) -> some View {
         switch beat {
         case .intro:
             content(height: height) {
@@ -122,7 +125,8 @@ struct BirthdayStage: View {
                         }
                         .frame(height: artSize)
                 } else {
-                    HeroArt(kind: "week01", assets: assets).frame(width: artSize, height: artSize)
+                    HeroArt(kind: "week01", assets: assets, cloudWidth: width, showsCloudLayers: false)
+                        .frame(width: artSize, height: artSize)
                 }
                 Text("Первая неделя").font(.system(.title, design: .serif).weight(.semibold))
             }
@@ -140,8 +144,12 @@ struct BirthdayStage: View {
                         }
                         .frame(height: artSize)
                 } else {
-                    HeroArt(kind: kind, assets: assets, peekabooProgress: elapsed)
-                        .frame(width: artSize, height: artSize)
+                    HeroArt(
+                        kind: kind, assets: assets, peekabooProgress: elapsed,
+                        motionTime: reduceMotion ? nil : elapsed, reduceMotion: reduceMotion,
+                        cloudWidth: width, showsCloudLayers: false
+                    )
+                    .frame(width: artSize, height: artSize)
                 }
                 Text(CelebrationTheme(kind: kind, name: payload.babyName).title)
                     .font(.system(.title, design: .serif).weight(.semibold))

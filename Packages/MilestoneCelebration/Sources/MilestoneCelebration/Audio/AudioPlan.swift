@@ -13,14 +13,16 @@ struct AudioVoice: Sendable {
     let loop: Bool
     let channel: AudioChannel
     let event: AudioEvent?
+    let scene: CelebrationScene?
     let priority: Int
     /// Source seconds around each loop seam; zero leaves the seam unblended.
     let loopCrossfade: Double
+    let ducksMusic: Bool
 
     init(
         start: Double, end: Double, asset: String, sourceOffset: Double, rate: Double, gain: Double,
         pan: Double, fadeIn: Double, fadeOut: Double, loop: Bool, channel: AudioChannel, event: AudioEvent?,
-        priority: Int, loopCrossfade: Double = 0
+        scene: CelebrationScene? = nil, priority: Int, loopCrossfade: Double = 0, ducksMusic: Bool = false
     ) {
         self.start = start
         self.end = end
@@ -34,8 +36,10 @@ struct AudioVoice: Sendable {
         self.loop = loop
         self.channel = channel
         self.event = event
+        self.scene = scene
         self.priority = priority
         self.loopCrossfade = loopCrossfade
+        self.ducksMusic = ducksMusic
     }
 
     fileprivate var poolPriority: Int {
@@ -51,7 +55,8 @@ struct AudioPlan: Sendable {
         func voice(
             asset: String, start: Double, sourceOffset: Double?, rate: Double, gain: Double,
             pan: Double, fadeIn: Double?, fadeOut: Double?, loop: Bool, loopCrossfade: Double?,
-            duration: Double?, channel: AudioChannel, event: AudioEvent?, priority: Int
+            duration: Double?, channel: AudioChannel, event: AudioEvent?, scene: CelebrationScene? = nil,
+            priority: Int, ducksMusic: Bool = false
         ) -> AudioVoice? {
             guard !theme.muted.contains(channel), theme.solo.isEmpty || theme.solo.contains(channel),
                   let sourceDuration = durations[asset]
@@ -71,7 +76,9 @@ struct AudioPlan: Sendable {
                 start: start, end: end, asset: asset, sourceOffset: offset, rate: rate, gain: gain,
                 pan: min(1, max(-1, pan)), fadeIn: min(fadeIn ?? 0.005, end - start),
                 fadeOut: min(fadeOut ?? 0.025, end - start), loop: loop, channel: channel,
-                event: event, priority: priority, loopCrossfade: loop ? min(loopCrossfade ?? 0, sourceLength / 2) : 0
+                event: event, scene: scene, priority: priority,
+                loopCrossfade: loop ? min(loopCrossfade ?? 0, sourceLength / 2) : 0,
+                ducksMusic: ducksMusic
             )
         }
 
@@ -118,7 +125,8 @@ struct AudioPlan: Sendable {
                     asset: mapping.assets[index], start: start, sourceOffset: mapping.sourceOffset,
                     rate: pow(2.0, pitch / 12), gain: gain, pan: pan, fadeIn: mapping.fadeIn,
                     fadeOut: mapping.fadeOut, loop: loop, loopCrossfade: mapping.loopCrossfade,
-                    duration: duration, channel: mapping.channel, event: cue.event, priority: cue.priority
+                    duration: duration, channel: mapping.channel, event: cue.event, scene: cue.scene,
+                    priority: cue.priority, ducksMusic: mapping.ducksMusic == true
                 ) {
                     candidates.append(candidate)
                 }
