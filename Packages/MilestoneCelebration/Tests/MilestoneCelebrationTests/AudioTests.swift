@@ -423,6 +423,14 @@ final class AudioTests: XCTestCase {
         XCTAssertNil(theme.events["cakeAppeared"]?.ducksMusic)
         let reopened = try JSONDecoder().decode(AudioTheme.self, from: JSONEncoder().encode(theme))
         XCTAssertEqual(reopened, theme)
+        let sparseJSON = """
+        {"version":1,"master":1,"volumes":{"music":1},"muted":[],"solo":[],"events":{"levelUpExplosion":{"assets":[],"channel":"accents","gain":1,"pitch":0,"offsetMS":0,"enabled":true}},"tracks":[],"silence":0,"maxVoices":12,"duckGain":0.62,"attack":0.08,"release":0.5}
+        """
+        let sparse = try JSONDecoder().decode(AudioTheme.self, from: Data(sparseJSON.utf8))
+        XCTAssertNoThrow(try sparse.validate())
+        XCTAssertEqual(sparse.volumes, ["music": 1])
+        XCTAssertEqual(sparse.events["levelUpExplosion"]?.channel, .reward)
+        XCTAssertEqual(sparse.events["levelUpExplosion"]?.ducksMusic, true)
     }
 
     @MainActor

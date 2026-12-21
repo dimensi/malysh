@@ -30,6 +30,34 @@ struct MilestonePostcardDraft: Codable {
         "\(settingsPrefix)\(id.babyID.uuidString).\(id.kind.rawValue).\(viewer.rawValue)"
     }
 
+    /// Removes private library copies left by interrupted saves or corrupt drafts.
+    @MainActor
+    static func sweepOrphanedLibraryPhotos() {
+        let defaults = UserDefaults.standard
+        let referenced = Set(defaults.dictionaryRepresentation().keys
+            .filter { $0.hasPrefix(settingsPrefix) }
+            .compactMap { key -> UUID? in
+                guard let data = defaults.data(forKey: key),
+                      let draft = try? JSONDecoder().decode(Self.self, from: data),
+                      case let .library(id) = draft.singlePhoto
+                else { return nil }
+                return id
+            })
+        fileQueue.async {
+            guard let directory = try? directoryURL(),
+                  let files = try? FileManager.default.contentsOfDirectory(
+                      at: directory, includingPropertiesForKeys: nil
+                  )
+            else { return }
+            for file in files where file.pathExtension == "image" {
+                guard let id = UUID(uuidString: file.deletingPathExtension().lastPathComponent),
+                      !referenced.contains(id)
+                else { continue }
+                try? FileManager.default.removeItem(at: file)
+            }
+        }
+    }
+
     @MainActor
     static func removeDrafts(for babyID: UUID, viewer: MilestoneViewerID? = nil) {
         let defaults = UserDefaults.standard

@@ -155,9 +155,15 @@ final class AppStore {
     private(set) var pendingPartnerEventIDs: Set<UUID> = []
     @ObservationIgnored private var measurementsByID: [UUID: ChildMeasurement] = [:]
     @ObservationIgnored private var photosByID: [UUID: BabyPhoto] = [:]
+    private struct MilestoneRevocationCleanup {
+        let accountHint: String?
+        var cleanedViewers: Set<MilestoneViewerID> = []
+    }
+
     @ObservationIgnored private var sharedDiaryIDs: Set<UUID> = []
     @ObservationIgnored private var revokedDiaryIDs: Set<UUID> = []
-    @ObservationIgnored private var milestoneRevocationCleanupViewers: [UUID: MilestoneViewerID] = [:]
+    @ObservationIgnored private var milestoneRevocationCleanups: [UUID: MilestoneRevocationCleanup] = [:]
+    @ObservationIgnored private var milestoneDeletedSharedCleanupHints: [UUID: MilestoneViewerID] = [:]
     @ObservationIgnored private var refreshTask: Task<Void, Error>?
     @ObservationIgnored private var scheduledRefresh: Task<Void, Never>?
     @ObservationIgnored private var eventScalarBackfillTask: Task<Void, Never>?
@@ -886,6 +892,7 @@ final class AppStore {
                 }
             }
         #endif
+        prepareLaunchPreferences()
         do {
             try await photoGallery.withExclusiveAccess {
                 try await persistence.load()
@@ -927,6 +934,11 @@ final class AppStore {
             errorMessage =
                 "Не удалось открыть дневник: \(error.localizedDescription). Данные не удалены. Попробуйте снова."
         }
+    }
+
+    private func prepareLaunchPreferences() {
+        guard storesPreferences else { return }
+        MilestonePostcardDraft.sweepOrphanedLibraryPhotos()
     }
 
     #if DEBUG
@@ -1355,7 +1367,8 @@ final class AppStore {
     }
 
     private func updateResolvedRevocations() {
-        for (id, revoked) in persistence.resolvedRevocations(sharedDiaryIDs) {
+        let resolved = persistence.resolvedRevocations(sharedDiaryIDs)
+        for (id, revoked) in resolved {
             if revoked {
                 if revokedDiaryIDs.insert(id).inserted {
                     if milestonesEnabled, storesPreferences {
@@ -1364,24 +1377,39 @@ final class AppStore {
                     invalidateAutoExport(for: id)
                     queueHealthDeletion(id, shared: true)
                 }
+                if milestoneRevocationCleanups[id] == nil {
+                    milestoneRevocationCleanups[id] = MilestoneRevocationCleanup(
+                        accountHint: persistence.currentUserRecordName
+                    )
+                }
             } else {
                 revokedDiaryIDs.remove(id)
-                milestoneRevocationCleanupViewers.removeValue(forKey: id)
+                milestoneRevocationCleanups.removeValue(forKey: id)
             }
         }
-        for id in revokedDiaryIDs {
-            cleanUpRevokedMilestoneMedia(for: id)
-        }
+        cleanUpRevokedMilestoneMedia(resolved: resolved)
         scheduleHealthRevocationCleanup()
     }
 
-    private func cleanUpRevokedMilestoneMedia(for id: UUID) {
-        guard storesPreferences, let viewer = verifiedCloudMilestoneViewer,
-              milestoneRevocationCleanupViewers[id] != viewer
-        else { return }
-        MilestonePostcardDraft.removeDrafts(for: id, viewer: viewer)
-        MilestonePhotoOverrideStore.removeOverrides(for: id, viewer: viewer)
-        milestoneRevocationCleanupViewers[id] = viewer
+    private func cleanUpRevokedMilestoneMedia(resolved: [UUID: Bool]) {
+        guard storesPreferences, let viewer = verifiedCloudMilestoneViewer else { return }
+        let deletedIDs = milestoneDeletedSharedCleanupHints.compactMap { $0.value == viewer ? $0.key : nil }
+        for id in deletedIDs {
+            MilestonePostcardDraft.removeDrafts(for: id, viewer: viewer)
+            MilestonePhotoOverrideStore.removeOverrides(for: id, viewer: viewer)
+            milestoneDeletedSharedCleanupHints.removeValue(forKey: id)
+        }
+        for id in revokedDiaryIDs {
+            guard var cleanup = milestoneRevocationCleanups[id],
+                  !cleanup.cleanedViewers.contains(viewer)
+            else { continue }
+            let matchesHint = cleanup.accountHint.map { viewer.rawValue == "icloud:\($0)" } ?? false
+            guard matchesHint || resolved[id] == true else { continue }
+            MilestonePostcardDraft.removeDrafts(for: id, viewer: viewer)
+            MilestonePhotoOverrideStore.removeOverrides(for: id, viewer: viewer)
+            cleanup.cleanedViewers.insert(viewer)
+            milestoneRevocationCleanups[id] = cleanup
+        }
     }
 
     private func reconcileSettingsFamily(_ read: Result<FamilySnapshot?, Error>) {
@@ -1421,6 +1449,7 @@ final class AppStore {
         let partnerCandidates = partnerEventCandidates(in: result)
         if result.replacesProjection {
             invalidateAutoExportForDroppedRoots(replacingWith: upserts)
+            cleanUpMilestoneMediaForDroppedRoots(replacingWith: upserts)
             widgetAvatarRevision += 1
             pendingPartnerNotifications.removeAll()
             babies = []
@@ -1474,6 +1503,14 @@ final class AppStore {
         let replacementKeys = Set(upserts.map(\.key))
         for baby in babies where !replacementKeys.contains(DiaryRecord.Key(entity: "BabyRecord", id: baby.id)) {
             invalidateAutoExport(for: baby.id)
+        }
+    }
+
+    private func cleanUpMilestoneMediaForDroppedRoots(replacingWith upserts: [DiaryRecord]) {
+        guard storesPreferences else { return }
+        let replacementKeys = Set(upserts.map(\.key))
+        for baby in babies where !replacementKeys.contains(DiaryRecord.Key(entity: "BabyRecord", id: baby.id)) {
+            cleanUpMilestoneMediaForRemovedRoot(baby.id, wasShared: sharedDiaryIDs.contains(baby.id))
         }
     }
 
@@ -1625,8 +1662,10 @@ final class AppStore {
 
     private func removeBabyRecord(_ id: UUID, replacing: Bool) -> Bool {
         guard babies.contains(where: { $0.id == id }) else { return false }
+        let wasShared = sharedDiaryIDs.contains(id)
         if !replacing, replacingDiaryID != id {
-            queueHealthDeletion(id, shared: sharedDiaryIDs.contains(id))
+            queueHealthDeletion(id, shared: wasShared)
+            cleanUpMilestoneMediaForRemovedRoot(id, wasShared: wasShared)
         }
         babies.removeAll { $0.id == id }
         sharedDiaryIDs.remove(id)
@@ -1634,6 +1673,22 @@ final class AppStore {
             invalidateAutoExport(for: id)
         }
         return true
+    }
+
+    private func cleanUpMilestoneMediaForRemovedRoot(_ id: UUID, wasShared: Bool) {
+        if wasShared {
+            if let viewer = verifiedCloudMilestoneViewer {
+                MilestonePostcardDraft.removeDrafts(for: id, viewer: viewer)
+                MilestonePhotoOverrideStore.removeOverrides(for: id, viewer: viewer)
+            } else if let account = persistence.currentUserRecordName {
+                milestoneDeletedSharedCleanupHints[id] = MilestoneViewerID(rawValue: "icloud:\(account)")
+            }
+            return
+        }
+        removeMilestonePostcardDrafts(for: [id])
+        revokedDiaryIDs.remove(id)
+        milestoneRevocationCleanups.removeValue(forKey: id)
+        milestoneDeletedSharedCleanupHints.removeValue(forKey: id)
     }
 
     private func upsertRecord(_ record: DiaryRecord, bulk: Bool) -> Bool {
@@ -3105,6 +3160,8 @@ final class AppStore {
         }
         for id in ids {
             careObservationPreferencesByBaby.removeValue(forKey: id)
+            milestoneRevocationCleanups.removeValue(forKey: id)
+            milestoneDeletedSharedCleanupHints.removeValue(forKey: id)
         }
         // Pending overlays of removed diaries must not re-enter the projection.
         pendingPartnerEventsByID = pendingPartnerEventsByID.filter { !ids.contains($0.value.babyID) }
@@ -3131,12 +3188,21 @@ final class AppStore {
     enum DiaryRemoval {
         case one(UUID, invited: Bool)
         case all
+
+        var isInvitedOne: Bool {
+            if case let .one(_, invited) = self {
+                invited
+            } else {
+                false
+            }
+        }
     }
 
     func removeDiaries(_ removal: DiaryRemoval) async throws {
         appReview.cancelScheduledRequest()
         guard canChangeCloudMode,
-              persistence.cloudStartupError == nil, !persistence.cloudEnabled || cloudSharingReady
+              persistence.cloudStartupError == nil, !persistence.cloudEnabled || cloudSharingReady,
+              !removal.isInvitedOne || verifiedCloudMilestoneViewer != nil
         else {
             throw Persistence.Failure.diaryChanged
         }

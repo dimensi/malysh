@@ -9,6 +9,7 @@
 func photos(in period: MilestonePeriod) async throws -> [BabyPhoto]
 func selection(overrides: [Int: UUID] = [:]) async throws -> MilestonePhotoSelection
 func image(for photo: BabyPhoto, maxPixelSize: Int) async throws -> CGImage?
+func photo(id: UUID) async throws -> BabyPhoto?
 func period(for kind: MilestoneKind) -> MilestonePeriod?
 func photoImage(id: UUID, in period: MilestonePeriod, maxPixelSize: Int)
     async throws -> (image: CGImage, date: Date)?
@@ -36,6 +37,8 @@ func photoImage(id: UUID, in period: MilestonePeriod, maxPixelSize: Int)
   отмена и потеря доступа не должны отдавать данные экрану.
 - `period(for:)` возвращает доступный период вехи в рамках окна провайдера:
   неделю, месяц или, для годового снимка, один из `monthPeriods`.
+  `photo(id:)` находит снимок по UUID в доступном окне переданного снимка
+  (для года — все `monthPeriods`) без выдачи чужих данных.
   `photoImage(id:in:maxPixelSize:)` выдаёт конкретный снимок дневника только
   из открытого дневника и указанного периода внутри доступного окна — он
   используется для локальной замены фото достижения и не расширяет

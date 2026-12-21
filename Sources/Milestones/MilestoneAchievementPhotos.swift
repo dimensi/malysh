@@ -11,6 +11,7 @@ struct MilestonePersonalPhotoResult {
     let image: CGImage
     let date: Date?
     let source: MilestonePersonalPhotoSource
+    let diaryID: UUID?
 
     var isOverride: Bool {
         source != .automatic
@@ -180,7 +181,7 @@ enum MilestoneAchievementPhotoLoader {
                 override: override, kind: payload.id.kind, provider: provider, maxPixelSize: maxPixelSize
             ) {
                 return MilestonePersonalPhotoResult(
-                    image: resolved.image, date: resolved.date, source: resolved.source
+                    image: resolved.image, date: resolved.date, source: resolved.source, diaryID: resolved.diaryID
                 )
             }
         }
@@ -188,7 +189,9 @@ enum MilestoneAchievementPhotoLoader {
         guard let photo = try await provider.personalPhoto(for: payload.id.kind),
               let image = try await provider.image(for: photo, maxPixelSize: maxPixelSize)
         else { return nil }
-        return MilestonePersonalPhotoResult(image: image, date: photo.capturedAt, source: .automatic)
+        return MilestonePersonalPhotoResult(
+            image: image, date: photo.capturedAt, source: .automatic, diaryID: photo.id
+        )
     }
 
     static func celebrationPhotos(
@@ -309,6 +312,7 @@ enum MilestoneAchievementPhotoLoader {
         let image: CGImage
         let date: Date?
         let source: MilestonePersonalPhotoSource
+        let diaryID: UUID?
     }
 
     private static func resolve(
@@ -322,12 +326,12 @@ enum MilestoneAchievementPhotoLoader {
             guard let resolved = try await diaryImage(
                 id: id, kind: kind, provider: provider, maxPixelSize: maxPixelSize
             ) else { return nil }
-            return Resolved(image: resolved.image, date: resolved.date, source: .diary(id))
+            return Resolved(image: resolved.image, date: resolved.date, source: .diary(id), diaryID: id)
         case let .library(data):
             do {
                 let image = try await MilestonePhotoOverrideStore.decodeLibraryPhoto(data, maxPixelSize: maxPixelSize)
                 try Task.checkCancellation()
-                return Resolved(image: image, date: nil, source: .library)
+                return Resolved(image: image, date: nil, source: .library, diaryID: nil)
             } catch is CancellationError {
                 throw CancellationError()
             } catch {

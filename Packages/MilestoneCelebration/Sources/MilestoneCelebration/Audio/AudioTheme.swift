@@ -3,13 +3,18 @@ import Foundation
 public enum AudioChannel: String, Codable, CaseIterable, Sendable {
     case music, ui, celebration, reward
 
+    fileprivate struct Decoded {
+        let channel: AudioChannel
+        let legacyAccent: Bool
+    }
+
     public init(from decoder: Decoder) throws {
         let container = try decoder.singleValueContainer()
         let raw = try container.decode(String.self)
-        guard let channel = AudioChannel(rawValue: raw) ?? Self.migrated(raw) else {
+        guard let decoded = Self.decodeChannel(raw) else {
             throw DecodingError.dataCorruptedError(in: container, debugDescription: "Unknown audio channel")
         }
-        self = channel
+        self = decoded.channel
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -17,12 +22,19 @@ public enum AudioChannel: String, Codable, CaseIterable, Sendable {
         try container.encode(rawValue)
     }
 
-    private static func migrated(_ raw: String) -> AudioChannel? {
+    fileprivate static func decodeChannel(_ raw: String) -> Decoded? {
+        if let channel = AudioChannel(rawValue: raw) {
+            return Decoded(channel: channel, legacyAccent: false)
+        }
         switch raw {
-        case "ambience": .celebration
-        case "sfx": .ui
-        case "accents": .reward
-        default: nil
+        case "ambience":
+            return Decoded(channel: .celebration, legacyAccent: false)
+        case "sfx":
+            return Decoded(channel: .ui, legacyAccent: false)
+        case "accents":
+            return Decoded(channel: .reward, legacyAccent: true)
+        default:
+            return nil
         }
     }
 }
@@ -66,6 +78,45 @@ public struct AudioMapping: Codable, Equatable, Sendable {
         self.offsetMS = offsetMS
         self.enabled = enabled
         self.ducksMusic = ducksMusic
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case assets, channel, gain, pitch, offsetMS, enabled
+        case sourceOffset, fadeIn, fadeOut, loop, loopCrossfade, duration
+        case gainVariation, pan, panSpread, minimumInterval, accentEvery, accentGain, useSteps
+        case ducksMusic, overlays
+    }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        assets = try values.decode([String].self, forKey: .assets)
+        let rawChannel = try values.decode(String.self, forKey: .channel)
+        guard let decodedChannel = AudioChannel.decodeChannel(rawChannel) else {
+            throw DecodingError.dataCorruptedError(
+                forKey: .channel, in: values, debugDescription: "Unknown audio channel"
+            )
+        }
+        channel = decodedChannel.channel
+        gain = try values.decode(Double.self, forKey: .gain)
+        pitch = try values.decode(Double.self, forKey: .pitch)
+        offsetMS = try values.decode(Double.self, forKey: .offsetMS)
+        enabled = try values.decode(Bool.self, forKey: .enabled)
+        sourceOffset = try values.decodeIfPresent(Double.self, forKey: .sourceOffset)
+        fadeIn = try values.decodeIfPresent(Double.self, forKey: .fadeIn)
+        fadeOut = try values.decodeIfPresent(Double.self, forKey: .fadeOut)
+        loop = try values.decodeIfPresent(Bool.self, forKey: .loop)
+        loopCrossfade = try values.decodeIfPresent(Double.self, forKey: .loopCrossfade)
+        duration = try values.decodeIfPresent(Double.self, forKey: .duration)
+        gainVariation = try values.decodeIfPresent(Double.self, forKey: .gainVariation)
+        pan = try values.decodeIfPresent(Double.self, forKey: .pan)
+        panSpread = try values.decodeIfPresent(Double.self, forKey: .panSpread)
+        minimumInterval = try values.decodeIfPresent(Double.self, forKey: .minimumInterval)
+        accentEvery = try values.decodeIfPresent(Int.self, forKey: .accentEvery)
+        accentGain = try values.decodeIfPresent(Double.self, forKey: .accentGain)
+        useSteps = try values.decodeIfPresent(Bool.self, forKey: .useSteps)
+        let savedDucking = try values.decodeIfPresent(Bool.self, forKey: .ducksMusic)
+        ducksMusic = savedDucking ?? (decodedChannel.legacyAccent ? true : nil)
+        overlays = try values.decodeIfPresent([AudioMapping].self, forKey: .overlays)
     }
 }
 
@@ -129,17 +180,10 @@ public struct AudioTheme: Codable, Equatable, Sendable {
         version = try values.decode(Int.self, forKey: .version)
         master = try values.decode(Double.self, forKey: .master)
         let rawVolumes = try values.decode([String: Double].self, forKey: .volumes)
-        let legacy = rawVolumes.keys.contains(where: Self.isLegacyChannel)
         volumes = Self.migratedVolumes(rawVolumes)
         muted = try values.decode(Set<AudioChannel>.self, forKey: .muted)
         solo = try values.decode(Set<AudioChannel>.self, forKey: .solo)
-        events = try values.decode([String: AudioMapping].self, forKey: .events).mapValues { mapping in
-            var mapping = mapping
-            if legacy {
-                mapping.applyLegacyAccentDucking()
-            }
-            return mapping
-        }
+        events = try values.decode([String: AudioMapping].self, forKey: .events)
         tracks = try values.decode([AudioTrack].self, forKey: .tracks)
         steps = try values.decodeIfPresent(AudioSteps.self, forKey: .steps)
         silence = try values.decode(Double.self, forKey: .silence)
@@ -147,10 +191,6 @@ public struct AudioTheme: Codable, Equatable, Sendable {
         duckGain = try values.decode(Double.self, forKey: .duckGain)
         attack = try values.decode(Double.self, forKey: .attack)
         release = try values.decode(Double.self, forKey: .release)
-    }
-
-    private static func isLegacyChannel(_ key: String) -> Bool {
-        key == "ambience" || key == "sfx" || key == "accents"
     }
 
     private static func migratedVolumes(_ raw: [String: Double]) -> [String: Double] {
@@ -266,18 +306,5 @@ public struct AudioTheme: Codable, Equatable, Sendable {
 private extension AudioMapping {
     var assetNames: [String] {
         assets + (overlays ?? []).flatMap(\.assetNames)
-    }
-
-    mutating func applyLegacyAccentDucking() {
-        if ducksMusic == nil, channel == .reward {
-            ducksMusic = true
-        }
-        if let overlays {
-            self.overlays = overlays.map { overlay in
-                var overlay = overlay
-                overlay.applyLegacyAccentDucking()
-                return overlay
-            }
-        }
     }
 }

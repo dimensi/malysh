@@ -111,15 +111,18 @@ private struct MilestonePostcardEditor: View {
             }
         }
         .task(id: payload.id) {
-            if let viewer = scope?.viewer {
-                let override = await MilestonePhotoOverrideStore.override(for: payload.id, viewer: viewer)
-                guard !Task.isCancelled else { return }
-                hasAchievementPhoto = override != nil
-            }
             let image = await MilestoneArt.image(for: payload.id.kind, role: .postcard)
             guard !Task.isCancelled else { return }
             illustration = image.map { UIImage(cgImage: $0) }
             illustrationLoaded = true
+            if let store {
+                let provider = MilestonePhotoProvider(store: store, payload: payload)
+                let photo = try? await MilestoneAchievementPhotoLoader.personalPhoto(
+                    provider: provider, payload: payload, viewer: scope?.viewer, maxPixelSize: 256
+                )
+                guard !Task.isCancelled else { return }
+                hasAchievementPhoto = photo != nil
+            }
         }
         .task(id: pickerItem) {
             if let pickerItem {
@@ -482,7 +485,7 @@ private struct MilestonePostcardEditor: View {
                 showsPhotoLibrary = true
             }
             .accessibilityIdentifier("milestone.postcard.photo.library")
-            if store != nil, payload.window.monthPeriods.isEmpty {
+            if store != nil {
                 Button("Использовать фото из дневника", systemImage: "photo.on.rectangle") {
                     photoImport = SinglePhotoImport(template: template, photos: photoRequest, source: .diary)
                 }
@@ -930,27 +933,27 @@ private struct MilestonePostcardEditor: View {
     }
 
     private func achievementPhoto() async throws -> (image: CGImage, reference: MilestonePostcardDraft.Photo?)? {
-        guard let viewer = scope?.viewer,
-              let override = await MilestonePhotoOverrideStore.override(for: payload.id, viewer: viewer)
-        else { return nil }
+        guard let store else { return nil }
+        let provider = MilestonePhotoProvider(store: store, payload: payload)
+        guard let resolved = try await MilestoneAchievementPhotoLoader.personalPhoto(
+            provider: provider, payload: payload, viewer: scope?.viewer, maxPixelSize: 2048
+        ) else { return nil }
         try Task.checkCancellation()
-        switch override {
-        case let .diary(id):
-            guard let store else { return nil }
-            let provider = MilestonePhotoProvider(store: store, payload: payload)
-            guard let period = provider.period(for: payload.id.kind),
-                  let resolved = try await provider.photoImage(id: id, in: period, maxPixelSize: 2048)
-            else { return nil }
+        switch resolved.source {
+        case .automatic, .diary:
+            guard let id = resolved.diaryID else { return nil }
             return (resolved.image, .diary(id))
-        case let .library(data):
-            let image = try await MilestonePhotoOverrideStore.decodeLibraryPhoto(data, maxPixelSize: 2048)
+        case .library:
+            guard let override = await MilestonePhotoOverrideStore.override(for: payload.id, viewer: scope?.viewer),
+                  case let .library(data) = override
+            else { return nil }
             try Task.checkCancellation()
             let fileID = settingsKey == nil ? nil : UUID()
             let reference = fileID.map(MilestonePostcardDraft.Photo.library)
             if let fileID {
                 try await MilestonePostcardDraft.writeLibraryPhoto(data, id: fileID)
             }
-            return (image, reference)
+            return (resolved.image, reference)
         }
     }
 
@@ -958,7 +961,7 @@ private struct MilestonePostcardEditor: View {
         guard let store else { return nil }
         let provider = MilestonePhotoProvider(store: store, payload: payload)
         let candidate: BabyPhoto? = if let id {
-            try await provider.photos(in: payload.window.period).first { $0.id == id }
+            try await provider.photo(id: id)
         } else {
             try await provider.personalPhoto(for: payload.id.kind)
         }

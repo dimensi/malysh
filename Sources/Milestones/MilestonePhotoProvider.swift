@@ -72,6 +72,14 @@ final class MilestonePhotoProvider {
         }
     }
 
+    func photo(id: UUID) async throws -> BabyPhoto? {
+        try validate()
+        let periods = window.monthPeriods.isEmpty ? [window.period] : Array(window.monthPeriods.prefix(12))
+        return try await read { album in
+            try album.photos(in: periods).first { $0.id == id }
+        }
+    }
+
     func photoImage(
         id: UUID, in period: MilestonePeriod, maxPixelSize: Int
     ) async throws -> (image: CGImage, date: Date)? {
