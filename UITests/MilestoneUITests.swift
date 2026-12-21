@@ -20,20 +20,22 @@ final class MilestoneUITests: XCTestCase {
         let celebrationPostcard = app.buttons["milestone.celebration.postcard"]
         reveal(celebrationPostcard, in: app)
         celebrationPostcard.tap()
-        let postcardEditor = app.navigationBars["Открытка"]
-        XCTAssertTrue(postcardEditor.waitUntilExists())
-        XCTAssertTrue(app.staticTexts["Предпросмотр"].waitUntilExists())
-        let done = postcardEditor.buttons["Готово"]
-        XCTAssertTrue(done.waitUntilHittable())
-        done.tap()
-        XCTAssertTrue(postcardEditor.waitUntilGone())
+        let preview = app.descendants(matching: .any)["milestone.postcard.preview"]
+        let share = app.buttons["milestone.postcard.share"]
+        XCTAssertTrue(preview.waitUntilExists())
+        XCTAssertTrue(share.waitUntilHittable())
+        let closePostcard = app.buttons["milestone.postcard.close"]
+        XCTAssertTrue(closePostcard.waitUntilHittable())
+        closePostcard.tap()
+        XCTAssertTrue(preview.waitUntilGone())
         XCTAssertTrue(closeCelebration.waitUntilGone())
         XCTAssertTrue(todayTab.waitUntilHittable())
         XCTAssertTrue(todayTab.isSelected)
         XCTAssertTrue(app.buttons["settings.open"].waitUntilHittable())
         XCTAssertFalse(today.exists)
 
-        // «Готово» dismisses the whole sheet and consumes the Today card; reset to exercise «Закрыть» separately.
+        // Closing the postcard dismisses the whole sheet and consumes the Today card.
+        // Reset to exercise the celebration close button separately.
         app.terminate()
         app.launch()
         XCTAssertTrue(todayTab.waitUntilHittable(timeout: 10))
@@ -55,11 +57,19 @@ final class MilestoneUITests: XCTestCase {
         reveal(week, in: app)
         week.tap()
         let postcard = app.buttons["milestone.detail.postcard"]
-        XCTAssertTrue(app.navigationBars["Первая неделя"].waitUntilExists())
+        let detailTitle = app.staticTexts["milestone.detail.title"]
+        XCTAssertTrue(detailTitle.waitUntilExists())
+        XCTAssertEqual(detailTitle.label, "Первая неделя")
         reveal(postcard, in: app)
         postcard.tap()
-        XCTAssertTrue(postcardEditor.waitUntilExists())
-        XCTAssertTrue(app.staticTexts["Предпросмотр"].waitUntilExists())
+        XCTAssertTrue(preview.waitUntilExists())
+        XCTAssertTrue(share.waitUntilHittable())
+
+        // MI-U: selecting the photo template must offer sources without a second tap on the Photo tool.
+        let photoTemplate = app.buttons["milestone.postcard.template.photo"]
+        XCTAssertTrue(photoTemplate.waitUntilHittable())
+        photoTemplate.tap()
+        XCTAssertTrue(app.buttons["milestone.postcard.photo.library"].waitUntilHittable())
     }
 
     // MI-U: the same confirmed-child fixture remains navigable without exposing milestone entry points.

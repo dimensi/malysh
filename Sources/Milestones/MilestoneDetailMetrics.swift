@@ -1,84 +1,158 @@
 import SwiftUI
 
+extension MilestoneMetrics {
+    var hasDetailMetrics: Bool {
+        detailFeedingCount > 0 || feeding.breastLeftSeconds + feeding.breastRightSeconds > 0
+            || feeding.formulaML > 0 || feeding.expressedML > 0 || detailDiaperCount > 0
+            || sleep.totalSeconds > 0 || sleep.count > 0
+            || growth.weight.last != nil || growth.height.last != nil || growth.headCircumference.last != nil
+    }
+
+    fileprivate var detailFeedingCount: Int {
+        feeding.breastCount + feeding.formulaCount + feeding.expressedCount
+    }
+
+    fileprivate var detailDiaperCount: Int {
+        diapers.wetOnlyCount + diapers.dirtyOnlyCount + diapers.mixedCount
+    }
+}
+
 struct MilestoneDetailMetrics: View {
     let metrics: MilestoneMetrics
     let window: MilestoneWindow
 
     var body: some View {
-        VStack(alignment: .leading, spacing: AppDesign.Spacing.row) {
-            feeding
-            diapers
-            sleep
-            growth
-        }
-    }
-
-    private var feeding: some View {
         let feeding = metrics.feeding
-        return VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
-            Text("Кормления").font(.headline).accessibilityAddTraits(.isHeader)
-            Text("Грудь: \(feeding.breastCount)")
-            Text("Левая сторона: \(duration(feeding.breastLeftSeconds))")
-            Text("Правая сторона: \(duration(feeding.breastRightSeconds))")
-            Text("Смесь: \(feeding.formulaCount), \(feeding.formulaML) мл")
-            Text("Сцеженное молоко: \(feeding.expressedCount), \(feeding.expressedML) мл")
-        }
-    }
-
-    private var diapers: some View {
-        let diapers = metrics.diapers
-        return VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
-            Text("Подгузники").font(.headline).accessibilityAddTraits(.isHeader)
-            Text("Только мокрые: \(diapers.wetOnlyCount)")
-            Text("Только стул: \(diapers.dirtyOnlyCount)")
-            Text("Мокрые со стулом: \(diapers.mixedCount)")
-            ForEach(diapers.stoolColors.keys.sorted(), id: \.self) { code in
-                let label = (StoolColor.allCases.first { $0.code == code } ?? .unknown(code)).label
-                Text("Цвет — \(label): \(diapers.stoolColors[code, default: 0])")
-            }
-            ForEach(diapers.stoolConsistencies.keys.sorted(), id: \.self) { code in
-                let label = (StoolConsistency.allCases.first { $0.code == code } ?? .unknown(code)).label
-                Text("Консистенция — \(label): \(diapers.stoolConsistencies[code, default: 0])")
-            }
-            Text("Отмечена кровь: \(diapers.bloodReportedCount)")
-            Text("Отмечена слизь: \(diapers.mucusReportedCount)")
-        }
-    }
-
-    private var sleep: some View {
+        let feedCount = metrics.detailFeedingCount
+        let nursing = feeding.breastLeftSeconds + feeding.breastRightSeconds
+        let diaperCount = metrics.detailDiaperCount
         let sleep = metrics.sleep
-        return VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
-            Text("Сон").font(.headline).accessibilityAddTraits(.isHeader)
-            Text("Записей сна: \(sleep.count)")
-            Text("Всего: \(duration(sleep.totalSeconds))")
-            Text("Самый долгий сон: \(duration(sleep.longestSeconds))")
-        }
-    }
+        let growth = metrics.growth
+        let hasFeeding = feedCount > 0 || nursing > 0 || feeding.formulaML > 0 || feeding.expressedML > 0
+        let hasSleep = sleep.totalSeconds > 0 || sleep.count > 0
 
-    private var growth: some View {
-        VStack(alignment: .leading, spacing: AppDesign.Spacing.group) {
-            Text("Измерения").font(.headline).accessibilityAddTraits(.isHeader)
-            measurement(.weight, summary: metrics.growth.weight)
-            measurement(.height, summary: metrics.growth.height)
-            measurement(.headCircumference, summary: metrics.growth.headCircumference)
-        }
-    }
-
-    private func measurement(_ type: MeasurementType, summary: MilestoneMeasurementSummary) -> some View {
-        VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
-            Text("\(type.label): \(summary.count)").fontWeight(.semibold)
-            if let first = summary.first {
-                Text("Первое: \(measurementLabel(first, unit: type.unit))")
+        VStack(alignment: .leading, spacing: AppDesign.Spacing.row) {
+            if hasFeeding || hasSleep || diaperCount > 0 {
+                VStack(spacing: 0) {
+                    if feedCount > 0 {
+                        value(feedCount.formatted(), label: "Кормления", artwork: "WidgetFeedingArt")
+                    } else if nursing > 0 {
+                        value(compactDuration(nursing), label: "Грудное вскармливание", artwork: "WidgetFeedingArt")
+                    } else if feeding.formulaML > 0 {
+                        value("\(feeding.formulaML) мл", label: "Смесь", artwork: "WidgetFeedingArt")
+                    } else if feeding.expressedML > 0 {
+                        value("\(feeding.expressedML) мл", label: "Сцеженное молоко", artwork: "WidgetFeedingArt")
+                    }
+                    if hasFeeding, hasSleep || diaperCount > 0 {
+                        Divider().padding(.horizontal, AppDesign.Spacing.actionInset)
+                    }
+                    if sleep.totalSeconds > 0 {
+                        value(compactDuration(sleep.totalSeconds), label: "Сон", artwork: "WidgetSleepArt")
+                    } else if sleep.count > 0 {
+                        value(sleep.count.formatted(), label: "Снов", artwork: "WidgetSleepArt")
+                    }
+                    if diaperCount > 0 {
+                        if hasSleep {
+                            Divider().padding(.horizontal, AppDesign.Spacing.actionInset)
+                        }
+                        value(diaperCount.formatted(), label: "Подгузники", artwork: "WidgetDiaperArt")
+                    }
+                }
+                .diaryCard(color: AppDesign.Palette.cardBackground, inset: 0)
             }
-            if let last = summary.last, summary.count > 1 {
-                Text("Последнее: \(measurementLabel(last, unit: type.unit))")
+            if nursing > 0 || feeding.formulaML > 0 || feeding.expressedML > 0 || sleep.totalSeconds > 0 {
+                DisclosureGroup {
+                    VStack(alignment: .leading, spacing: AppDesign.Spacing.group) {
+                        if nursing > 0 {
+                            value(duration(nursing), label: "Грудное вскармливание")
+                        }
+                        if feeding.formulaML > 0 {
+                            value("\(feeding.formulaML) мл", label: "Смесь")
+                        }
+                        if feeding.expressedML > 0 {
+                            value("\(feeding.expressedML) мл", label: "Сцеженное молоко")
+                        }
+                        if sleep.totalSeconds > 0 {
+                            value(duration(sleep.totalSeconds), label: "Всего сна")
+                        }
+                        if sleep.totalSeconds > 0, sleep.count > 0 {
+                            value("\(sleep.count)", label: "Снов")
+                        }
+                        if sleep.longestSeconds > 0, sleep.longestSeconds < sleep.totalSeconds {
+                            value(duration(sleep.longestSeconds), label: "Самый долгий сон")
+                        }
+                    }
+                    .padding(.top, AppDesign.Spacing.group)
+                } label: {
+                    Text("Подробнее")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+                .tint(.secondary)
+            }
+            if growth.weight.last != nil || growth.height.last != nil || growth.headCircumference.last != nil {
+                VStack(alignment: .leading, spacing: AppDesign.Spacing.group) {
+                    Label("Как растёт малыш", systemImage: "ruler")
+                        .font(.headline)
+                        .accessibilityAddTraits(.isHeader)
+                    measurement(.weight, summary: growth.weight)
+                    measurement(.height, summary: growth.height)
+                    measurement(.headCircumference, summary: growth.headCircumference)
+                }
+                .diaryCard(color: AppDesign.Palette.cardBackground, inset: AppDesign.Spacing.actionInset)
             }
         }
     }
 
-    private func measurementLabel(_ point: MilestoneMeasurementPoint, unit: String) -> String {
-        let value = point.value.formatted(.number.precision(.fractionLength(0 ... 2)))
-        return "\(value) \(unit) · \(window.displayDate(point.measuredAt))"
+    private func value(_ text: String, label: LocalizedStringKey, artwork: String? = nil) -> some View {
+        let title = HStack(spacing: AppDesign.Spacing.group) {
+            if let artwork {
+                Image(artwork)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: 44, height: 42)
+                    .accessibilityHidden(true)
+            }
+            Text(label)
+                .font(artwork == nil ? .subheadline : .body.weight(.medium))
+        }
+        let amount = Text(text)
+            .font((artwork == nil ? Font.subheadline : .title2).bold().monospacedDigit())
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: AppDesign.Spacing.group) {
+                title.fixedSize(horizontal: true, vertical: false)
+                Spacer(minLength: AppDesign.Spacing.group)
+                amount.fixedSize(horizontal: true, vertical: false)
+            }
+            VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
+                title
+                amount
+            }
+        }
+        .padding(.horizontal, artwork == nil ? 0 : AppDesign.Spacing.actionInset)
+        .padding(.vertical, artwork == nil ? 0 : AppDesign.Spacing.related)
+        .frame(minHeight: artwork == nil ? nil : 56)
+        .accessibilityElement(children: .combine)
+    }
+
+    private func compactDuration(_ seconds: Double) -> String {
+        guard seconds >= 3600 else { return duration(seconds) }
+        return Duration.seconds(seconds).formatted(.units(allowed: [.hours, .minutes], width: .abbreviated))
+    }
+
+    @ViewBuilder private func measurement(_ type: MeasurementType, summary: MilestoneMeasurementSummary) -> some View {
+        if let last = summary.last {
+            let latest = last.value.formatted(.number.precision(.fractionLength(0 ... 2)))
+            VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
+                value("\(latest) \(type.unit)", label: LocalizedStringKey(type.label))
+                if summary.count > 1, let first = summary.first, first.value != last.value {
+                    let start = first.value.formatted(.number.precision(.fractionLength(0 ... 2)))
+                    Text("Было \(start) \(type.unit) · \(window.displayDate(first.measuredAt))")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
     }
 
     private func duration(_ seconds: Double) -> String {

@@ -11,6 +11,28 @@ enum MilestonePostcardFormat: String, CaseIterable, Codable {
     }
 }
 
+enum MilestonePostcardTemplate: String, Codable, CaseIterable {
+    case fairytale, photo, minimal, circle, album
+
+    var label: String {
+        switch self {
+        case .fairytale: "Сказка"
+        case .photo: "Фотография"
+        case .minimal: "Минимализм"
+        case .circle: "Круг воспоминаний"
+        case .album: "Семейный альбом"
+        }
+    }
+
+    var supportsStatistics: Bool {
+        self == .fairytale
+    }
+
+    var supportsSinglePhoto: Bool {
+        self == .photo || self == .minimal
+    }
+}
+
 enum MilestonePostcardField: String, CaseIterable, Codable {
     case name, age, date, weight, height, weightGain, heightGain, feedings, diapers, sleep, caption, logo
 
@@ -33,12 +55,70 @@ enum MilestonePostcardField: String, CaseIterable, Codable {
 }
 
 struct MilestonePostcardOptions: Codable, Equatable {
-    var format: MilestonePostcardFormat = .portrait
-    var hidden: Set<MilestonePostcardField> = []
-    var caption = "Растём вместе"
+    private static let privateFields: Set<MilestonePostcardField> = [.weight, .height, .feedings, .diapers, .sleep]
+    private static let captionLimit = 80
+
+    var format: MilestonePostcardFormat
+    var hidden: Set<MilestonePostcardField>
+    var caption: String {
+        didSet {
+            caption = Self.boundedCaption(caption)
+        }
+    }
+
+    var template: MilestonePostcardTemplate
+    var monthCrops: [Int: MilestonePostcardCrop]
+    var monthOverrides: [Int: UUID]
+    var illustratedMonths: Set<Int>
+    var crop: MilestonePostcardCrop
+
+    init(
+        format: MilestonePostcardFormat = .portrait,
+        hidden: Set<MilestonePostcardField>? = nil,
+        caption: String = "",
+        template: MilestonePostcardTemplate = .fairytale,
+        monthCrops: [Int: MilestonePostcardCrop] = [:],
+        monthOverrides: [Int: UUID] = [:],
+        illustratedMonths: Set<Int> = [],
+        crop: MilestonePostcardCrop = .init()
+    ) {
+        self.format = format
+        self.hidden = hidden ?? Self.privateFields
+        self.caption = Self.boundedCaption(caption)
+        self.template = template
+        self.monthCrops = monthCrops
+        self.monthOverrides = monthOverrides
+        self.illustratedMonths = illustratedMonths
+        self.crop = crop
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        let savedTemplate = try values.decodeIfPresent(MilestonePostcardTemplate.self, forKey: .template)
+        let hidden = try values.decodeIfPresent(Set<MilestonePostcardField>.self, forKey: .hidden)
+        let caption = try values.decodeIfPresent(String.self, forKey: .caption) ?? ""
+        // The former editor showed care statistics by default, so legacy visibility is not consent.
+        try self.init(
+            format: values.decodeIfPresent(MilestonePostcardFormat.self, forKey: .format) ?? .portrait,
+            hidden: savedTemplate == nil ? (hidden ?? []).union(Self.privateFields) : hidden,
+            caption: savedTemplate == nil && caption == "Растём вместе" ? "" : caption,
+            template: savedTemplate ?? .fairytale,
+            monthCrops: values.decodeIfPresent([Int: MilestonePostcardCrop].self, forKey: .monthCrops) ?? [:],
+            monthOverrides: values.decodeIfPresent([Int: UUID].self, forKey: .monthOverrides) ?? [:],
+            illustratedMonths: values.decodeIfPresent(Set<Int>.self, forKey: .illustratedMonths) ?? [],
+            crop: values.decodeIfPresent(MilestonePostcardCrop.self, forKey: .crop) ?? .init()
+        )
+    }
+
+    private static func boundedCaption(_ caption: String) -> String {
+        guard let end = caption.index(caption.startIndex, offsetBy: captionLimit, limitedBy: caption.endIndex),
+              end < caption.endIndex
+        else { return caption }
+        return String(caption[..<end])
+    }
 }
 
-struct MilestonePostcardCrop {
+struct MilestonePostcardCrop: Codable, Equatable {
     static let imageFraction = 0.48
 
     var zoom: CGFloat = 1
@@ -57,40 +137,90 @@ struct MilestonePostcardCrop {
     }
 }
 
-@MainActor
-struct MilestonePostcardArtwork {
+struct MilestonePostcardArtwork: Sendable, Equatable {
     let payload: MilestonePayload
     let options: MilestonePostcardOptions
     let photo: UIImage?
     let illustration: UIImage?
     let crop: MilestonePostcardCrop
+    var monthPhotos: [Int: UIImage] = [:]
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.options == rhs.options && lhs.crop == rhs.crop && lhs.photo === rhs.photo
+            && lhs.illustration === rhs.illustration && lhs.monthPhotos.count == rhs.monthPhotos.count
+            && lhs.monthPhotos.allSatisfy { $0.value === rhs.monthPhotos[$0.key] }
+            && lhs.payload == rhs.payload
+    }
 
     var accessibilityText: String {
-        (lines.map(\.text) + (showsLogo ? ["Логотип «Малыш»"] : [])).joined(separator: ", ")
+        let content = [visibleValue(for: .name), greeting, dateLine].compactMap(\.self)
+        let stats = options.template.supportsStatistics ? statistics.map { "\($0.label): \($0.value)" } : []
+        return (["Памятная открытка"] + content + stats + (showsLogo ? ["Логотип «Малыш»"] : []))
+            .joined(separator: ", ")
     }
 
     func value(for field: MilestonePostcardField) -> String? {
         switch field {
         case .name:
-            return payload.babyName
+            payload.babyName
         case .age:
-            return DateComponentsFormatter.localizedString(
-                from: DateComponents(day: payload.livedDays),
-                unitsStyle: .full
-            )
+            anniversaryGreeting
         case .date:
-            let formatter = DateFormatter()
-            formatter.calendar = Calendar(identifier: .gregorian)
-            formatter.timeZone = TimeZone(identifier: payload.window.timeZoneIdentifier) ?? .gmt
-            formatter.dateStyle = .long
-            return formatter.string(from: payload.window.period.endExclusive)
+            formattedDate(payload.window.period.endExclusive)
         case .caption:
-            return options.caption.trimmingCharacters(in: .whitespacesAndNewlines)
+            options.caption.trimmingCharacters(in: .whitespacesAndNewlines)
         case .logo:
-            return nil
+            nil
         default:
-            return statistic(for: field)
+            statistic(for: field)
         }
+    }
+
+    private var anniversaryGreeting: String {
+        if payload.id.kind == .week01 {
+            return "Мне сегодня 1 неделя!"
+        }
+        if payload.id.kind == .month12 {
+            return "Мне сегодня 1 год!"
+        }
+        let month = Int(payload.id.kind.rawValue.suffix(2)) ?? 1
+        let unit = switch month {
+        case 1: "месяц"
+        case 2 ... 4: "месяца"
+        default: "месяцев"
+        }
+        return "Мне сегодня \(month) \(unit)!"
+    }
+
+    private func visibleValue(for field: MilestonePostcardField) -> String? {
+        guard !options.hidden.contains(field), let text = value(for: field), !text.isEmpty else { return nil }
+        return text
+    }
+
+    private var isYearTemplate: Bool {
+        options.template == .circle || options.template == .album
+    }
+
+    private var greeting: String? {
+        if let caption = visibleValue(for: .caption) {
+            return caption
+        }
+        guard !options.hidden.contains(.age) else { return nil }
+        return isYearTemplate ? "Мой первый год" : value(for: .age)
+    }
+
+    private var dateLine: String? {
+        guard let end = visibleValue(for: .date) else { return nil }
+        guard isYearTemplate, let start = payload.window.monthPeriods.first?.start else { return end }
+        return "\(formattedDate(start)) — \(end)"
+    }
+
+    private func formattedDate(_ date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.calendar = Calendar(identifier: .gregorian)
+        formatter.timeZone = TimeZone(identifier: payload.window.timeZoneIdentifier) ?? .gmt
+        formatter.setLocalizedDateFormatFromTemplate("d MMMM yyyy")
+        return formatter.string(from: date)
     }
 
     private func statistic(for field: MilestonePostcardField) -> String? {
@@ -128,24 +258,27 @@ struct MilestonePostcardArtwork {
     }
 
     func png(colorScheme: ColorScheme) async -> Data? {
-        guard !Task.isCancelled, let image = rasterize(colorScheme: colorScheme) else { return nil }
+        guard let image = await PostcardRenderWorker.shared.render(self, width: 1080, colorScheme: colorScheme)
+        else { return nil }
         return await Self.encodePNG(image)
     }
 
-    private func rasterize(colorScheme: ColorScheme) -> CGImage? {
+    fileprivate func rasterize(width: CGFloat, colorScheme: ColorScheme) -> CGImage? {
+        guard !Task.isCancelled else { return nil }
         let format = UIGraphicsImageRendererFormat()
-        format.scale = 3
+        format.scale = 1
         format.opaque = true
-        let size = options.format.size
+        format.preferredRange = .standard
+        let ratio = canvas.height / canvas.width
+        let size = CGSize(width: width, height: (width * ratio).rounded())
         let traits = UITraitCollection(userInterfaceStyle: colorScheme == .dark ? .dark : .light)
         var image: CGImage?
-        // Share the preview's UIKit drawing and trait resolution; only ImageIO encoding runs off-main.
         traits.performAsCurrent {
             image = UIGraphicsImageRenderer(size: size, format: format).image { draw(in: $0.cgContext, size: size) }
                 .cgImage
         }
 
-        return image
+        return Task.isCancelled ? nil : image
     }
 
     @concurrent
@@ -160,42 +293,116 @@ struct MilestonePostcardArtwork {
     }
 
     func draw(in context: CGContext, size: CGSize) {
-        let designSize = options.format.size
-        let bounds = CGRect(origin: .zero, size: designSize)
-        let imageFrame = CGRect(
-            x: 0,
-            y: 0,
-            width: bounds.width,
-            height: bounds.height * MilestonePostcardCrop.imageFraction
-        )
-
+        let bounds = canvas
         context.saveGState()
+        defer { context.restoreGState() }
         context.scaleBy(x: size.width / bounds.width, y: size.height / bounds.height)
-        UIColor.systemBackground.setFill()
+        context.interpolationQuality = .high
+        Self.paperColor.setFill()
         context.fill(bounds)
-        drawPicture(in: context, frame: imageFrame)
-        drawText(
-            in: context,
-            frame: bounds.divided(atDistance: imageFrame.height, from: .minYEdge).remainder.insetBy(dx: 20, dy: 14)
-        )
-        context.restoreGState()
+
+        let stats = statistics
+        guard let layout else {
+            drawFallback(in: bounds, context: context)
+            return
+        }
+        let ink = UIColor(postcardHex: layout.ink)
+        for layer in layout.layers where isVisible(layer, hasStats: !stats.isEmpty) {
+            guard !Task.isCancelled else { return }
+            guard let frame = layer.frame(in: bounds) else { continue }
+            context.saveGState()
+            if let angle = layer.rotation, angle != 0 {
+                context.translateBy(x: frame.midX, y: frame.midY)
+                context.rotate(by: angle * .pi / 180)
+                context.translateBy(x: -frame.midX, y: -frame.midY)
+            }
+            switch layer.role {
+            case "scene":
+                drawScene(in: frame, context: context)
+            case "photo":
+                drawPhoto(layer, in: frame, context: context)
+            case "stats":
+                drawStatistics(stats, layer: layer, in: frame, ink: ink, context: context)
+            case "name", "greeting", "title", "date", "dates", "brand", "age":
+                drawText(
+                    timelineLabel(for: layer) ?? text(for: layer), in: frame, ink: ink,
+                    font: layer.font ?? "Georgia", size: layer.size ?? 42,
+                    multiline: layer.lines != 1 && ["name", "greeting", "title"].contains(layer.role),
+                    preferWrapping: layer.lines == 2
+                )
+            default:
+                let image = PostcardArt.image(layer.file, in: frame, context: context)
+                    ?? (layer.role == "bear" ? illustration : nil)
+                image?.draw(in: frame)
+            }
+            context.restoreGState()
+        }
+    }
+
+    fileprivate static let paperColor = UIColor(postcardHex: "#FFF4EB")
+
+    /// The unrotated photo opening in preview coordinates, used by the crop gesture.
+    func photoFrame(in size: CGSize, month: Int? = nil) -> CGRect? {
+        let bounds = CGRect(origin: .zero, size: size)
+        guard let layer = layout?.layers.first(where: { $0.role == "photo" && $0.month == month }),
+              let frame = layer.frame(in: bounds)
+        else { return nil }
+        return layer.opening(in: frame)
+    }
+
+    private var canvas: CGRect {
+        let size = options.format.size
+        return CGRect(x: 0, y: 0, width: size.width * 3, height: size.height * 3)
+    }
+
+    var layout: PostcardLayout? {
+        let format = options.format == .portrait ? "story" : "square"
+        return PostcardArt.layouts["\(options.template.rawValue)-\(format)"]
+    }
+
+    private func isVisible(_ layer: PostcardLayer, hasStats: Bool) -> Bool {
+        switch layer.when {
+        case "photo": photo != nil
+        case "noPhoto": photo == nil
+        case "stats": hasStats
+        case "noStats": !hasStats
+        default: true
+        }
+    }
+
+    func text(for layer: PostcardLayer) -> String? {
+        switch layer.role {
+        case "name": visibleValue(for: .name)
+        case "greeting", "title": greeting
+        case "date", "dates": dateLine
+        case "brand": showsLogo ? "Малыш" : nil
+        default: nil
+        }
+    }
+
+    /// The authored "age" layers number timeline slots, not the child's age or greeting.
+    func timelineLabel(for layer: PostcardLayer) -> String? {
+        guard layer.role == "age" else { return nil }
+        return layer.month.map { "\($0.formatted()) мес." }
     }
 
     private var showsLogo: Bool {
         !options.hidden.contains(.logo)
     }
 
-    private var lines: [(text: String, font: UIFont)] {
-        var result = [("Памятная открытка", UIFont.systemFont(ofSize: 13, weight: .semibold))]
-        for field in MilestonePostcardField.allCases where !options.hidden.contains(field) {
-            guard let value = value(for: field), !value.isEmpty else { continue }
-            switch field {
-            case .name: result.append((value, .boldSystemFont(ofSize: 30)))
-            case .age, .date, .caption: result.append((value, .systemFont(ofSize: 16)))
-            default: result.append(("\(field.label): \(value)", .systemFont(ofSize: 15)))
+    var statistics: [(value: String, label: String)] {
+        let fields: [MilestonePostcardField] = [.weightGain, .heightGain, .weight, .height, .feedings, .diapers, .sleep]
+        return fields.compactMap { field in
+            guard let value = visibleValue(for: field) else { return nil }
+            let label = switch field {
+            case .weightGain: "Вес"
+            case .heightGain: "Рост"
+            case .weight where visibleValue(for: .weightGain) != nil: "Текущий вес"
+            case .height where visibleValue(for: .heightGain) != nil: "Текущий рост"
+            default: field.label
             }
+            return (value, label)
         }
-        return result
     }
 
     private func number(_ value: Double) -> String {
@@ -205,84 +412,424 @@ struct MilestonePostcardArtwork {
     private func gain(_ summary: MilestoneMeasurementSummary, unit: String) -> String? {
         guard summary.count > 1, let first = summary.first, let last = summary.last else { return nil }
         let difference = last.value - first.value
+        guard abs(difference) >= 0.05 else { return nil }
         return "\(difference > 0 ? "+" : "")\(number(difference)) \(unit)"
     }
 
-    private func drawPicture(in context: CGContext, frame: CGRect) {
-        context.saveGState()
-        context.clip(to: frame)
-
-        if let photo {
-            let size = crop.imageSize(for: photo, in: frame.size)
-            let travel = crop.travel(for: photo, in: frame.size)
-            photo.draw(in: CGRect(x: frame.midX - size.width / 2 + crop.x * travel.width,
-                                  y: frame.midY - size.height / 2 + crop.y * travel.height,
-                                  width: size.width, height: size.height))
-        } else if let illustration {
-            let scale = min(frame.width / illustration.size.width, frame.height / illustration.size.height)
-            let size = CGSize(width: illustration.size.width * scale, height: illustration.size.height * scale)
-            illustration.draw(in: CGRect(x: frame.midX - size.width / 2, y: frame.midY - size.height / 2,
-                                         width: size.width, height: size.height))
-        } else {
-            UIImage(systemName: "sparkles")?.withTintColor(.label, renderingMode: .alwaysOriginal)
-                .draw(in: CGRect(x: frame.midX - 32, y: frame.midY - 32, width: 64, height: 64))
+    private func drawScene(in frame: CGRect, context: CGContext) {
+        guard let theme = PostcardArt.themes[payload.id.kind.rawValue] else {
+            drawBear(illustration, in: frame)
+            return
         }
-        context.restoreGState()
+        var hasBear = false
+        for layer in theme.layers {
+            guard !Task.isCancelled else { return }
+            guard let rect = layer.frame(in: frame) else { continue }
+            let isBear = layer.file == theme.bear
+            guard let image = PostcardArt.image(layer.file, in: rect, context: context) ?? (isBear ? illustration : nil)
+            else { continue }
+            hasBear = hasBear || isBear
+            context.saveGState()
+            context.translateBy(x: rect.midX, y: rect.midY)
+            context.rotate(by: (layer.rotation ?? 0) * .pi / 180)
+            image.draw(in: CGRect(x: -rect.width / 2, y: -rect.height / 2, width: rect.width, height: rect.height))
+            context.restoreGState()
+        }
+        if !hasBear {
+            drawBear(illustration, in: frame.insetBy(dx: frame.width / 5, dy: frame.height / 5))
+        }
     }
 
-    private func drawText(in context: CGContext, frame: CGRect) {
+    func photo(forMonth month: Int?) -> UIImage? {
+        guard let month else { return photo }
+        return options.illustratedMonths.contains(month) ? nil : monthPhotos[month]
+    }
+
+    private func drawPhoto(_ layer: PostcardLayer, in frame: CGRect, context: CGContext) {
+        let image = photo(forMonth: layer.month)
+        guard image != nil || layer.month != nil else { return }
+        let opening = layer.opening(in: frame)
+        let mask = PostcardArt.image(layer.mask, in: frame, context: context)
+        context.saveGState()
+        if mask == nil, options.template == .circle || options.template == .minimal {
+            context.addEllipse(in: opening)
+            context.clip()
+        } else {
+            context.clip(to: mask == nil ? opening : frame)
+        }
+        // Group only the contents. Destination-in multiplies their alpha by the artist mask,
+        // leaving the paper beneath it and the frame above it untouched.
+        context.beginTransparencyLayer(auxiliaryInfo: nil)
+        if let image, image.size.width > 0, image.size.height > 0 {
+            let selection = layer.month.map { options.monthCrops[$0] ?? .init() } ?? crop
+            let size = selection.imageSize(for: image, in: opening.size)
+            let travel = selection.travel(for: image, in: opening.size)
+            image.draw(in: CGRect(
+                x: opening.midX - size.width / 2 + selection.x * travel.width,
+                y: opening.midY - size.height / 2 + selection.y * travel.height,
+                width: size.width,
+                height: size.height
+            ))
+        } else {
+            drawMonthFallback(layer, in: frame, opening: opening, context: context)
+        }
+        mask?.draw(in: frame, blendMode: .destinationIn, alpha: 1)
+        context.endTransparencyLayer()
+        context.restoreGState()
+        PostcardArt.image(layer.frame, in: frame, context: context)?.draw(in: frame)
+    }
+
+    private func drawMonthFallback(_ layer: PostcardLayer, in frame: CGRect, opening: CGRect, context: CGContext) {
+        let theme = layer.fallback.flatMap { PostcardArt.themes[$0] }
+        UIColor(postcardHex: theme?.tint ?? "#EBDDF6").setFill()
+        context.fill(frame)
+        let circle = options.template == .circle
+        let crowned = layer.month == 12
+        let fraction: CGFloat = circle ? (crowned ? 0.71 : 0.82) : (crowned ? 0.54 : 0.68)
+        let side = frame.width * fraction
+        let bearFrame = CGRect(x: opening.midX - side / 2, y: opening.midY - side / 2, width: side, height: side)
+        drawBear(PostcardArt.image(theme?.bear, in: bearFrame, context: context), in: bearFrame)
+        let width = side * 0.39
+        let crownFrame = CGRect(x: 0, y: 0, width: width, height: width)
+        if crowned, let crown = PostcardArt.image(theme?.crown, in: crownFrame, context: context),
+           crown.size.width > 0
+        {
+            let height = width * crown.size.height / crown.size.width
+            crown.draw(in: CGRect(x: bearFrame.midX - width / 2, y: bearFrame.minY - height / 2,
+                                  width: width, height: height))
+        }
+    }
+
+    private func drawBear(_ image: UIImage?, in frame: CGRect) {
+        if let image, image.size.width > 0, image.size.height > 0 {
+            let scale = min(frame.width / image.size.width, frame.height / image.size.height)
+            let width = image.size.width * scale
+            let height = image.size.height * scale
+            image.draw(in: CGRect(x: frame.midX - width / 2, y: frame.midY - height / 2,
+                                  width: width, height: height))
+        } else {
+            let width = min(frame.width, frame.height) * 0.36
+            UIImage(systemName: "sparkles")?.withTintColor(
+                UIColor(postcardHex: "#C78A3B"),
+                renderingMode: .alwaysOriginal
+            )
+            .draw(in: CGRect(x: frame.midX - width / 2, y: frame.midY - width / 2, width: width, height: width))
+        }
+    }
+
+    private func drawFallback(in bounds: CGRect, context: CGContext) {
+        let ink = UIColor(postcardHex: "#421D40")
+        func section(y: CGFloat, height: CGFloat, margin: CGFloat = 0.1) -> CGRect {
+            CGRect(x: bounds.width * margin, y: bounds.height * y,
+                   width: bounds.width * (1 - 2 * margin), height: bounds.height * height)
+        }
+        drawText(visibleValue(for: .name), in: section(y: 0.10, height: 0.10), ink: ink, size: 100, multiline: true)
+        drawText(greeting, in: section(y: 0.21, height: 0.08), ink: ink, size: 68, multiline: true)
+        drawText(dateLine, in: section(y: 0.30, height: 0.06), ink: ink, size: 48)
+        drawScene(in: section(y: 0.38, height: 0.40, margin: 0.14), context: context)
+        drawText(showsLogo ? "Малыш" : nil, in: section(y: 0.90, height: 0.06), ink: ink,
+                 font: "Georgia-Italic", size: 42)
+    }
+
+    private func drawStatistics(
+        _ stats: [(value: String, label: String)], layer: PostcardLayer, in frame: CGRect,
+        ink: UIColor, context: CGContext
+    ) {
+        guard !stats.isEmpty else { return }
+        let rows = stats.count > 4 ? 2 : 1
+        let columns = (stats.count + rows - 1) / rows
+        let height = frame.height / CGFloat(rows)
+        for (index, stat) in stats.enumerated() {
+            let row = index / columns
+            let count = min(columns, stats.count - row * columns)
+            let width = frame.width / CGFloat(count)
+            let x = frame.minX + CGFloat(index % columns) * width
+            let y = frame.minY + CGFloat(row) * height
+            let cell = CGRect(x: x, y: y, width: width, height: height).insetBy(dx: 10, dy: 0)
+            let split = cell.divided(atDistance: cell.height * 0.60, from: .minYEdge)
+            drawText(stat.value, in: split.slice, ink: ink, size: layer.size ?? 78)
+            drawText(stat.label, in: split.remainder, ink: ink, size: layer.labelSize ?? 46)
+            if index % columns > 0 {
+                UIColor(postcardHex: "#C78A3B").setFill()
+                context.fill(CGRect(x: x - 1, y: y + height * 0.12, width: 2, height: height * 0.76))
+            }
+        }
+    }
+
+    private func drawText(
+        _ string: String?, in frame: CGRect, ink: UIColor, font name: String = "Georgia", size: CGFloat,
+        multiline: Bool = false, preferWrapping: Bool = false
+    ) {
+        guard let string, !string.isEmpty else { return }
         let style = NSMutableParagraphStyle()
         style.alignment = .center
-        style.lineBreakMode = .byCharWrapping
+        style.lineBreakMode = .byWordWrapping
         let drawing: NSStringDrawingOptions = [.usesLineFragmentOrigin, .usesFontLeading]
-        let rows = lines.map { line in
-            NSAttributedString(string: line.text, attributes: [
-                .paragraphStyle: style, .foregroundColor: UIColor.label, .font: line.font,
-            ])
-        }.map { text in
-            let size = CGSize(width: frame.width, height: .greatestFiniteMagnitude)
-            return (text, ceil(text.boundingRect(with: size, options: drawing, context: nil).height) + 2)
+        let words = string.split(whereSeparator: \.isWhitespace)
+        let inline = words.joined(separator: " ")
+        func fit(_ value: String, at pointSize: CGFloat) -> (NSAttributedString, CGFloat)? {
+            let fallback = UIFont.systemFont(ofSize: pointSize).fontDescriptor.withDesign(.serif)
+            let font = UIFont(name: name, size: pointSize)
+                ?? fallback.map { UIFont(descriptor: $0, size: pointSize) }
+                ?? .systemFont(ofSize: pointSize)
+            let attributes: [NSAttributedString.Key: Any] = [.paragraphStyle: style, .foregroundColor: ink, .font: font]
+            let textRows = value.split(separator: "\n")
+            guard textRows
+                .allSatisfy({
+                    NSAttributedString(string: String($0), attributes: attributes).size().width <= frame.width })
+            else { return nil }
+            let text = NSAttributedString(string: value, attributes: attributes)
+            let measure = CGSize(width: frame.width, height: .greatestFiniteMagnitude)
+            let height = ceil(text.boundingRect(with: measure, options: drawing, context: nil).height)
+            return height <= frame.height ? (text, height) : nil
         }
-        let logo = showsLogo ? UIImage(named: "BrandMark") : nil
-        let spacing: CGFloat = 4
-        let logoSize: CGFloat = 24
-        let height = rows.reduce(0) { $0 + $1.1 + spacing } + (logo == nil ? 0 : logoSize)
-        let scale = min(1, frame.height / height)
 
-        // Fit measured, unlimited lines as a block rather than dropping or truncating text.
-        context.saveGState()
-        context.translateBy(x: frame.midX - frame.width * scale / 2, y: frame.midY - height * scale / 2)
-        context.scaleBy(x: scale, y: scale)
-        var y: CGFloat = 0
-        for (text, height) in rows {
-            text.draw(with: CGRect(x: 0, y: y, width: frame.width, height: height), options: drawing, context: nil)
-            y += height + spacing
+        let wrappedText = multiline ? balancedLines(words) : nil
+        for scale in stride(from: CGFloat(1), through: 0.01, by: -0.04) {
+            let pointSize = size * scale
+            // Prefer the authored one-line name unless the font would shrink noticeably.
+            let useWrapped = preferWrapping || scale <= 0.80
+            if let (text, height) = (useWrapped ? wrappedText.flatMap { fit($0, at: pointSize) } : nil)
+                ?? fit(inline, at: pointSize)
+            {
+                text.draw(with: CGRect(x: frame.minX, y: frame.midY - height / 2, width: frame.width, height: height),
+                          options: drawing, context: nil)
+                return
+            }
         }
-        logo?.draw(in: CGRect(x: (frame.width - logoSize) / 2, y: y, width: logoSize, height: logoSize))
-        context.restoreGState()
+    }
+
+    private func balancedLines(_ words: [Substring]) -> String? {
+        guard words.count > 1 else { return nil }
+        let lengths = words.map(\.count)
+        let total = lengths.reduce(0, +) + words.count - 1
+        var leftLength = 0
+        var best = 1
+        var difference = Int.max
+        for index in words.indices.dropLast() {
+            leftLength += lengths[index]
+            let imbalance = abs(leftLength - (total - leftLength - 1))
+            guard imbalance < difference else { break }
+            best = index + 1
+            difference = imbalance
+            leftLength += 1
+        }
+        return words[..<best].joined(separator: " ") + "\n" + words[best...].joined(separator: " ")
+    }
+}
+
+struct PostcardLayout: Decodable, Sendable {
+    let ink: String
+    let layers: [PostcardLayer]
+}
+
+struct PostcardLayer: Decodable, Sendable {
+    let role: String?
+    let rect: [CGFloat]
+    let file: String?
+    let rotation: CGFloat?
+    let when: String?
+    let month: Int?
+    let mask: String?
+    let frame: String?
+    let inner: [CGFloat]?
+    let fallback: String?
+    let font: String?
+    let size: CGFloat?
+    let labelSize: CGFloat?
+    let lines: Int?
+
+    func frame(in bounds: CGRect) -> CGRect? {
+        rect.rect(in: bounds)
+    }
+
+    func opening(in frame: CGRect) -> CGRect {
+        inner?.rect(in: frame) ?? frame
+    }
+}
+
+private struct PostcardTheme: Decodable, Sendable {
+    let tint: String
+    let layers: [PostcardLayer]
+    let bear: String
+    let crown: String?
+}
+
+private enum PostcardArt {
+    static let layouts: [String: PostcardLayout] = {
+        let names = MilestonePostcardTemplate.allCases.flatMap { template in
+            ["\(template.rawValue)-story", "\(template.rawValue)-square"]
+        }
+        return Dictionary(uniqueKeysWithValues: names.compactMap { name in
+            load("Cards/Layouts/\(name).json", as: PostcardLayout.self).map { (name, $0) }
+        })
+    }()
+
+    static let themes = load("Cards/themes.json", as: [String: PostcardTheme].self) ?? [:]
+
+    /// NSCache synchronizes its own operations. Its keys and cached rasters are immutable.
+    private final class ImageCache: @unchecked Sendable {
+        let images = NSCache<NSString, UIImage>()
+
+        init() {
+            images.totalCostLimit = 40 * 1024 * 1024
+        }
+    }
+
+    private static let cache = ImageCache()
+
+    static func image(_ path: String?, in frame: CGRect, context: CGContext) -> UIImage? {
+        guard !Task.isCancelled, let path else { return nil }
+        // Sample at the actual output scale, not the artist canvas. Use a few shared tiers
+        // so tiles can reuse decoded layers without evicting full-preview assets.
+        let pixels = context.convertToDeviceSpace(frame).size
+        let edge = max(pixels.width, pixels.height)
+        let limit = [64, 128, 256, 512, 1024, 2048].first { CGFloat($0) >= edge } ?? 2048
+        let key = "\(path)#\(limit)" as NSString
+        if let image = cache.images.object(forKey: key) {
+            return image
+        }
+        guard let url = url(path),
+              let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
+              let raster = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                  kCGImageSourceCreateThumbnailFromImageAlways: true,
+                  kCGImageSourceThumbnailMaxPixelSize: limit,
+                  kCGImageSourceShouldCacheImmediately: true,
+              ] as CFDictionary)
+        else { return nil }
+        let image = UIImage(cgImage: raster)
+        let cost = raster.height * raster.bytesPerRow
+        cache.images.setObject(image, forKey: key, cost: cost)
+        return image
+    }
+
+    private static func load<T: Decodable>(_ path: String, as type: T.Type) -> T? {
+        guard let url = url(path), let data = try? Data(contentsOf: url) else { return nil }
+        return try? JSONDecoder().decode(type, from: data)
+    }
+
+    private static func url(_ path: String) -> URL? {
+        Bundle.main.resourceURL?.appendingPathComponent("Milestones").appendingPathComponent(path)
+    }
+}
+
+private extension [CGFloat] {
+    func rect(in bounds: CGRect) -> CGRect? {
+        guard count == 4, self[2] > 0, self[3] > 0 else { return nil }
+        return CGRect(x: bounds.minX + self[0] * bounds.width, y: bounds.minY + self[1] * bounds.height,
+                      width: self[2] * bounds.width, height: self[3] * bounds.height)
+    }
+}
+
+private extension UIColor {
+    convenience init(postcardHex: String) {
+        let rgb = UInt32(postcardHex.dropFirst(), radix: 16) ?? 0x421D40
+        self.init(red: CGFloat((rgb >> 16) & 255) / 255, green: CGFloat((rgb >> 8) & 255) / 255,
+                  blue: CGFloat(rgb & 255) / 255, alpha: 1)
+    }
+}
+
+private actor PostcardRenderWorker {
+    static let shared = PostcardRenderWorker()
+
+    /// No suspension inside a render: the editor and its tiles share one rasterizer slot.
+    func render(_ artwork: MilestonePostcardArtwork, width: CGFloat, colorScheme: ColorScheme) -> CGImage? {
+        autoreleasepool { artwork.rasterize(width: width, colorScheme: colorScheme) }
     }
 }
 
 struct MilestonePostcardPreview: UIViewRepresentable {
     let artwork: MilestonePostcardArtwork
+    var showsLoadingIndicator = false
     @Environment(\.colorScheme) private var colorScheme
 
     func makeUIView(context _: Context) -> PreviewView {
-        PreviewView()
+        let view = PreviewView()
+        view.backgroundColor = MilestonePostcardArtwork.paperColor
+        if showsLoadingIndicator {
+            view.showLoadingIndicator()
+        }
+        return view
     }
 
     func updateUIView(_ view: PreviewView, context _: Context) {
-        view.artwork = artwork
-        view.overrideUserInterfaceStyle = colorScheme == .dark ? .dark : .light
-        view.setNeedsDisplay()
+        view.configure(artwork, colorScheme: colorScheme)
     }
 
-    final class PreviewView: UIView {
-        var artwork: MilestonePostcardArtwork?
+    static func dismantleUIView(_ view: PreviewView, coordinator _: ()) {
+        view.cancel()
+    }
 
-        override func draw(_: CGRect) {
-            guard let context = UIGraphicsGetCurrentContext() else { return }
-            artwork?.draw(in: context, size: bounds.size)
+    final class PreviewView: UIImageView {
+        private var artwork: MilestonePostcardArtwork?
+        private var colorScheme: ColorScheme = .light
+        private var lastRequest: Request?
+        private var renderTask: Task<Void, Never>?
+        private weak var loadingIndicator: UIActivityIndicatorView?
+
+        fileprivate func showLoadingIndicator() {
+            let indicator = UIActivityIndicatorView(style: .medium)
+            indicator.color = .darkGray
+            indicator.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(indicator)
+            NSLayoutConstraint.activate([
+                indicator.centerXAnchor.constraint(equalTo: centerXAnchor),
+                indicator.centerYAnchor.constraint(equalTo: centerYAnchor),
+            ])
+            indicator.startAnimating()
+            loadingIndicator = indicator
         }
+
+        override var intrinsicContentSize: CGSize {
+            CGSize(width: UIView.noIntrinsicMetric, height: UIView.noIntrinsicMetric)
+        }
+
+        fileprivate func configure(_ artwork: MilestonePostcardArtwork, colorScheme: ColorScheme) {
+            self.artwork = artwork
+            self.colorScheme = colorScheme
+            contentMode = .scaleAspectFit
+            requestRender()
+        }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            requestRender()
+        }
+
+        fileprivate func cancel() {
+            renderTask?.cancel()
+            renderTask = nil
+            lastRequest = nil
+            artwork = nil
+        }
+
+        private func requestRender() {
+            guard let artwork, bounds.width > 0, bounds.height > 0 else { return }
+            let size = artwork.options.format.size
+            let visibleWidth = min(bounds.width, bounds.height * size.width / size.height)
+            let pixels = visibleWidth * traitCollection.displayScale
+            let width = [128, 256, 512, 768, 1080].first { CGFloat($0) >= pixels } ?? 1080
+            let request = Request(artwork: artwork, width: width, colorScheme: colorScheme)
+            guard request != lastRequest else { return }
+            lastRequest = request
+            renderTask?.cancel()
+            // Keep the displayed image while updating; a cancelled render never replaces it.
+            renderTask = Task { [weak self] in
+                let raster = await PostcardRenderWorker.shared.render(
+                    request.artwork, width: CGFloat(request.width), colorScheme: request.colorScheme
+                )
+                guard !Task.isCancelled, let self else { return }
+                if let raster {
+                    image = UIImage(cgImage: raster)
+                }
+                loadingIndicator?.stopAnimating()
+            }
+        }
+    }
+
+    private struct Request: Equatable {
+        let artwork: MilestonePostcardArtwork
+        let width: Int
+        let colorScheme: ColorScheme
     }
 }

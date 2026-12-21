@@ -10,12 +10,8 @@ V7 добавляет `MilestoneRecord` и обратную связь `BabyReco
 
 ## Гейт схемы и выпуск
 
-`bash Scripts/cloudkit-schema.sh check-model` работает офлайн. Пока в `CloudKit/development.ckdb` нет V7, ожидается ошибка `Missing record type: CD_MilestoneRecord`. Не редактировать CKDB вручную и не ослаблять гейт.
+В Release вехи включены без аргументов запуска. `bash Scripts/cloudkit-schema.sh check-model` офлайн сверяет модель со снимком `CloudKit/development.ckdb`, в котором уже есть `CD_MilestoneRecord`. Наличие V7 в снимке не подтверждает её развёртывание в Production. Не редактировать CKDB вручную и не ослаблять гейт.
 
-Перед выпуском по [штатной инструкции](../../Documentation/CloudKitSchema.md):
-
-1. Выполнить DEBUG-подготовку Development для V7 по [CloudKit.md](../../Documentation/CloudKit.md).
-2. Запустить `prepare`, проверить отчёт и diff, взять `snapshot/development.ckdb` из успешного артефакта и сохранить проверенный снимок в Git.
-3. Повторить офлайн `check-model`, затем вручную перенести схему в Production через CloudKit Console и выполнить `verify-production`.
+Перед выпуском выполнить `verify-production` по [штатной инструкции](../../Documentation/CloudKitSchema.md). Если Production ещё не содержит V7, вручную перенести схему через CloudKit Console и повторить проверку.
 
 Офлайн-проверка не подтверждает реальный импорт и разделение прав между участниками. На двух устройствах проверить один и тот же снимок в private/shared stores, параллельную генерацию и дедупликацию после импорта, read-only, отзыв доступа и удаление дневника. Живые изменения схемы не входят в эту реализацию.

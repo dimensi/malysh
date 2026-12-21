@@ -529,6 +529,7 @@ struct ContentView: View {
             let healthBaby = healthShowToday && store.healthProAccess.allowsHealth ? store.baby : nil
             HealthTodayProjectionView(store: store.health, baby: healthBaby) { health in
                 DiaryRootScroll {
+                    milestoneTodayCard
                     todayHeader
                         .revealEffect(hasRevealedToday)
                     if let suggestionID = store.inviteSuggestionID, suggestionID == store.selectedID {
@@ -626,7 +627,6 @@ struct ContentView: View {
                         CareObservationHomeCard(observation: observation)
                             .revealEffect(hasRevealedToday, delay: 0.32)
                     }
-                    milestoneTodayCard
                     if !isExpanded {
                         TodayRecentEvents(store: store, openHistory: { tab = 1 }, openEvent: edit)
                             .revealEffect(hasRevealedToday, delay: 0.34)
@@ -1326,12 +1326,15 @@ struct ContentView: View {
                 )
                 .id(milestoneReplay)
                 .navigationDestination(isPresented: $milestonePostcard) {
-                    MilestonePostcardView(payload: snapshot.payload, viewer: store.milestoneViewer, isPushed: true)
-                        .toolbar {
-                            ToolbarItem(placement: .confirmationAction) {
-                                Button("Готово") { milestonePresentation = nil }
-                            }
+                    MilestonePostcardView(
+                        payload: snapshot.payload, viewer: store.milestoneViewer, isPushed: true, store: store
+                    )
+                    .toolbar {
+                        ToolbarItem(placement: .topBarLeading) {
+                            Button("Закрыть", systemImage: "xmark") { milestonePresentation = nil }
+                                .accessibilityIdentifier("milestone.postcard.close")
                         }
+                    }
                 }
             }
             .onAppear { store.markMilestoneViewed(snapshot.id) }
