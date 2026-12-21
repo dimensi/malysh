@@ -114,8 +114,8 @@ public struct ChildMeasurement: Identifiable, Codable, Sendable, Equatable {
         guard measuredAt <= now else { throw ChildProfileError.futureMeasurement }
     }
 
-    public static func editorText(value: Double) -> String {
-        String(value)
+    public static func editorText(value: Double, locale: Locale = .current) -> String {
+        value.formatted(.number.locale(locale).grouping(.never).precision(.fractionLength(0 ... 15)))
     }
 
     public static func convertedWeightText(_ text: String, toKilograms: Bool) -> String? {

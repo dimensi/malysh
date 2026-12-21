@@ -1148,7 +1148,7 @@ private final class PhotoShareFiles: Identifiable {
                     throw CocoaError(.fileReadUnknown)
                 }
                 let suffix = data.starts(with: [0xFF, 0xD8]) ? "jpg" : "heic"
-                let name = "\(String(localized: "Фото"))-\(photo.id.uuidString.prefix(8)).\(suffix)"
+                let name = "\(String(localized: "Фото"))-\(photo.id.uuidString).\(suffix)"
                 let url = directory.appendingPathComponent(name)
                 try data.write(to: url, options: .atomic)
                 return url

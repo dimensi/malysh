@@ -281,6 +281,9 @@ enum HealthLocalization {
         if let canonical = canonicalItem(for: item) {
             return item.dose == canonical.dose ? localized(dose, bundle: bundle) : dose
         }
+        if manualCatalogSelection(item.doseIsCatalogSelection, item: item) {
+            return localizedStage(dose, bundle: bundle)
+        }
         guard let reference = optionalReference(for: item) else { return dose }
         let expected = reference.window.booster == true ? "Ревакцинация" : "Доза \(reference.ordinal)"
         guard dose == expected else { return dose }
@@ -310,7 +313,20 @@ enum HealthLocalization {
                 return infections.map { localized($0, bundle: bundle) }
             }
         }
+        if manualCatalogSelection(item.infectionsAreCatalogSelections, item: item) {
+            return item.infections.map { localizedInfection($0, bundle: bundle) }
+        }
         return item.infections
+    }
+
+    /// Manually created plan rows use UUID keys; their closed pickers store canonical catalog
+    /// values, while arbitrary free input still falls back to its original text. Records written
+    /// before explicit provenance flags existed keep the previous UUID-based fallback.
+    private static func manualCatalogSelection(_ flag: Bool?, item: HealthPlanItem) -> Bool {
+        if let flag {
+            return flag
+        }
+        return item.source == nil && !item.isReferenceOnly && UUID(uuidString: item.key) != nil
     }
 
     static func planTitle(_ item: HealthPlanItem) -> String {
@@ -400,8 +416,12 @@ enum HealthLocalization {
         factInfections(fact, bundle: .main)
     }
 
+    private static func structuredVaccineDose(for fact: HealthFact) -> HealthVaccineDose? {
+        fact.vaccineDose ?? fact.items.compactMap(\.vaccineDose).first
+    }
+
     private static func optionalFactProduct(for fact: HealthFact) -> HealthVaccineProduct? {
-        guard fact.kind == .vaccine, let dose = fact.vaccineDose, dose.rulesVersion == 1,
+        guard fact.kind == .vaccine, let dose = structuredVaccineDose(for: fact), dose.rulesVersion == 1,
               let product = optionalCatalog?.product(id: dose.productID),
               product.direction == dose.direction
         else { return nil }
@@ -458,16 +478,12 @@ enum HealthLocalization {
         factVaccine(fact, bundle: .main)
     }
 
-    private static func linkedProductTitle(for fact: HealthFact) -> String? {
-        let dose = fact.vaccineDose ?? fact.items.compactMap(\.vaccineDose).first
-        guard let productID = dose?.productID else { return nil }
-        return HealthVaccineReference.productTitle(forOptionalDoseProductID: productID)
-    }
-
     static func factVaccine(_ fact: HealthFact, bundle: Bundle) -> String? {
         guard let vaccine = fact.vaccine else { return nil }
-        if let linked = linkedProductTitle(for: fact), linked != vaccine {
-            return vaccine
+        if structuredVaccineDose(for: fact) != nil {
+            guard let product = optionalFactProduct(for: fact), product.title == vaccine else {
+                return vaccine
+            }
         }
         return localizedDrugName(vaccine, bundle: bundle)
     }
@@ -478,7 +494,7 @@ enum HealthLocalization {
 
     static func factDose(_ fact: HealthFact, bundle: Bundle) -> String? {
         guard let dose = fact.dose else { return nil }
-        if let structured = fact.vaccineDose, let product = optionalFactProduct(for: fact) {
+        if let structured = structuredVaccineDose(for: fact), let product = optionalFactProduct(for: fact) {
             let expected: String = if structured.schemeID == "manual" {
                 "Доза \(structured.ordinal)"
             } else if let scheme = product.schemes.first(where: { $0.id == structured.schemeID }) {

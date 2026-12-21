@@ -44,10 +44,7 @@ enum StorefrontActivityScene {
         do {
             let activity = try Activity<FeedingReminderActivityAttributes>.request(
                 attributes: .init(token: UUID().uuidString, babyID: baby.id),
-                content: ActivityContent(
-                    state: .init(babyName: baby.name, elapsedLabel: "3 часа", elapsedMinutes: 180),
-                    staleDate: nil
-                ),
+                content: ActivityContent(state: .init(babyName: baby.name, elapsedLabel: "3 часа"), staleDate: nil),
                 pushType: nil
             )
             outcomes.append(["kind": "reminder", "status": "requested", "activityID": activity.id])

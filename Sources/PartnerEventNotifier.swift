@@ -219,6 +219,8 @@ final class PartnerEventNotifier {
     @ObservationIgnored private var worker: Task<Void, Never>?
     @ObservationIgnored private var requestingAuthorization = false
     @ObservationIgnored private var preferenceUpdate: Task<Void, Never>?
+    @ObservationIgnored private var pendingFallbackNeedsReconcile = false
+    @ObservationIgnored private var pendingFallbackForceLocalization = false
     @ObservationIgnored var registrationChanged: (() -> Void)?
     private(set) var enabled: Bool
     private(set) var kinds: [EventKind]
@@ -280,12 +282,25 @@ final class PartnerEventNotifier {
 
     private func reconcilePendingFallback(forceLocalization: Bool = false) {
         guard let scheduler else { return }
-        preferenceUpdate?.cancel()
+        pendingFallbackForceLocalization = pendingFallbackForceLocalization || forceLocalization
+        pendingFallbackNeedsReconcile = true
+        guard preferenceUpdate == nil else { return }
         preferenceUpdate = Task { [weak self, scheduler] in
+            await self?.drainPendingFallback(using: scheduler)
+        }
+    }
+
+    /// Serializes pending fallback updates so preference changes that happen while an add
+    /// is in flight are applied again after that add completes.
+    private func drainPendingFallback(using scheduler: any PartnerNotificationScheduling) async {
+        defer { preferenceUpdate = nil }
+        while pendingFallbackNeedsReconcile {
+            pendingFallbackNeedsReconcile = false
+            let forceLocalization = pendingFallbackForceLocalization
+            pendingFallbackForceLocalization = false
             let requests = await scheduler.pendingRequests()
             for request in requests where request.identifier.hasPrefix("partner.") {
-                guard !Task.isCancelled, let self else { return }
-                await self.updatePendingFallback(
+                await updatePendingFallback(
                     request, using: scheduler, forceLocalization: forceLocalization
                 )
             }
@@ -317,24 +332,31 @@ final class PartnerEventNotifier {
         let storedLocalization = request.content.userInfo[PartnerEventNotification.localizationIdentifierKey] as? String
         let localizationChanged = forceLocalization
             && storedLocalization != PartnerEventNotification.currentLocalizationIdentifier
-        guard countChanged || localizationChanged, !Task.isCancelled else { return }
-        guard fallbackDeadline(for: request) != nil else {
+        guard countChanged || localizationChanged else { return }
+        let hasStoredDeadline = fallbackDeadline(for: request) != nil
+        if !hasStoredDeadline, !countChanged {
             // Pre-PR requests have no absolute deadline. Localization-only refresh keeps their
-            // original delivery schedule, while preference or dedup filtering must not deliver
-            // events the user disabled or already received through APNs.
+            // original delivery schedule untouched.
+            return
+        }
+        // Pre-PR summaries that need filtering are rebuilt with a fresh 60-second fallback
+        // window and the absolute deadline is stored from then on.
+        guard let replacement = replacementFallbackRequest(
+            request, remaining: remaining, allowFreshDeadline: !hasStoredDeadline
+        ) else {
             if countChanged {
                 scheduler.removePendingRequests(withIdentifiers: [request.identifier])
             }
             return
         }
-        guard !Task.isCancelled else { return }
-        guard let replacement = replacementFallbackRequest(request, remaining: remaining) else {
+        do {
+            try await scheduler.add(replacement)
+        } catch {
             if countChanged {
                 scheduler.removePendingRequests(withIdentifiers: [request.identifier])
             }
             return
         }
-        try? await scheduler.add(replacement)
         if remaining.keys.allSatisfy(PartnerPushDelivery.received) {
             scheduler.removePendingRequests(withIdentifiers: [request.identifier])
         }
@@ -347,7 +369,8 @@ final class PartnerEventNotifier {
 
     private func replacementFallbackRequest(
         _ request: UNNotificationRequest,
-        remaining: [String: String]
+        remaining: [String: String],
+        allowFreshDeadline: Bool = false
     ) -> UNNotificationRequest? {
         guard let content = request.content.mutableCopy() as? UNMutableNotificationContent else { return nil }
         let isSummary = request.content.userInfo[PartnerPushDelivery.summaryIdentifiersKey] != nil
@@ -361,7 +384,9 @@ final class PartnerEventNotifier {
         content.userInfo[PartnerPushDelivery.kindsKey] = remaining
         content.userInfo[PartnerEventNotification.localizationIdentifierKey] =
             PartnerEventNotification.currentLocalizationIdentifier
-        guard let deadline = fallbackDeadline(for: request), deadline > Date() else { return nil }
+        let deadline = fallbackDeadline(for: request)
+            ?? (allowFreshDeadline ? Date().addingTimeInterval(60) : nil)
+        guard let deadline, deadline > Date() else { return nil }
         content.userInfo[PartnerEventNotification.fallbackDeadlineKey] = deadline.timeIntervalSince1970
         let trigger = UNTimeIntervalNotificationTrigger(
             timeInterval: max(1, deadline.timeIntervalSinceNow), repeats: false

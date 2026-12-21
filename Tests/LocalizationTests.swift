@@ -299,6 +299,45 @@ final class LocalizationTests: XCTestCase {
             ordinal: 2, rulesVersion: 1
         )
         XCTAssertEqual(HealthLocalization.factVaccine(mismatchedVaccineFact, bundle: en), optionalProduct.title)
+
+        var confirmedVaccineFact = manualFact
+        confirmedVaccineFact.vaccine = optionalProduct.title
+        confirmedVaccineFact.vaccineDose = HealthVaccineDose(
+            direction: optionalProduct.direction, productID: "rota-v-aid", schemeID: "manual",
+            ordinal: 1, rulesVersion: 1
+        )
+        XCTAssertEqual(HealthLocalization.factVaccine(confirmedVaccineFact, bundle: en), "Rota-V-Aid")
+        for dose in [
+            HealthVaccineDose(direction: optionalProduct.direction, productID: "unknown",
+                              schemeID: "manual", ordinal: 1, rulesVersion: 1),
+            HealthVaccineDose(direction: menquadfi.direction, productID: "rota-v-aid",
+                              schemeID: "manual", ordinal: 1, rulesVersion: 1),
+            HealthVaccineDose(direction: optionalProduct.direction, productID: "rota-v-aid",
+                              schemeID: "unknown", ordinal: 1, rulesVersion: 1),
+            HealthVaccineDose(direction: optionalProduct.direction, productID: "rota-v-aid",
+                              schemeID: "manual", ordinal: 9, rulesVersion: 1),
+            HealthVaccineDose(direction: optionalProduct.direction, productID: "rota-v-aid",
+                              schemeID: "manual", ordinal: 1, rulesVersion: 2),
+        ] {
+            var unconfirmed = confirmedVaccineFact
+            unconfirmed.vaccineDose = dose
+            XCTAssertEqual(HealthLocalization.factVaccine(unconfirmed, bundle: en), optionalProduct.title)
+        }
+
+        let manualCatalogPlan = HealthPlanItem(
+            title: "Личная прививка", kind: .vaccine,
+            infections: ["Грипп"], dose: "Ревакцинация",
+            doseIsCatalogSelection: true, infectionsAreCatalogSelections: true
+        )
+        XCTAssertEqual(HealthLocalization.planInfections(manualCatalogPlan, bundle: en), ["Influenza"])
+        XCTAssertEqual(HealthLocalization.planDose(manualCatalogPlan, bundle: en), "Revaccination")
+        var manualFreeInput = manualCatalogPlan
+        manualFreeInput.infections = ["Грипп"]
+        manualFreeInput.dose = "Ревакцинация"
+        manualFreeInput.infectionsAreCatalogSelections = false
+        manualFreeInput.doseIsCatalogSelection = false
+        XCTAssertEqual(HealthLocalization.planInfections(manualFreeInput, bundle: en), ["Грипп"])
+        XCTAssertEqual(HealthLocalization.planDose(manualFreeInput, bundle: en), "Ревакцинация")
     }
 
     func testLegacyFamilyRosterStatusTextDecodesAsTypedAcceptance() throws {
@@ -386,6 +425,9 @@ final class LocalizationTests: XCTestCase {
         let reopenedTyped = FamilyRosterCache(directory: directory)
         XCTAssertEqual(reopenedTyped.entry?.rows.first?.parentRole, .mother)
         XCTAssertEqual(reopenedTyped.entry?.rows.first?.roleLabel, "Мама")
+        let encodedTyped = try String(contentsOf: directory.appendingPathComponent("roster.json"), encoding: .utf8)
+        XCTAssertTrue(encodedTyped.contains("Мама"))
+        XCTAssertFalse(encodedTyped.contains("Mom"))
     }
 
     func testHoldingGuideResourcesAreLocalized() throws {
@@ -473,8 +515,18 @@ final class LocalizationTests: XCTestCase {
             .formatted(.measurement(width: .abbreviated, usage: .asProvided, numberFormatStyle: number)
                 .locale(deLocale))
         XCTAssertTrue(weight.contains("4.250,5"), weight)
-        XCTAssertEqual(ChildMeasurement.convertedWeightText("4,25", toKilograms: true), "0.00425")
-        XCTAssertEqual(ChildMeasurement.convertedWeightText("4.25", toKilograms: false), "4250.0")
+        XCTAssertEqual(
+            ChildMeasurement.editorText(value: 4250.5, locale: deLocale),
+            "4250,5"
+        )
+        XCTAssertEqual(
+            ChildMeasurement.convertedWeightText("4,25", toKilograms: true),
+            ChildMeasurement.editorText(value: 0.00425)
+        )
+        XCTAssertEqual(
+            ChildMeasurement.convertedWeightText("4.25", toKilograms: false),
+            ChildMeasurement.editorText(value: 4250)
+        )
         XCTAssertEqual(HealthPlanCount.label(1), "1 пункт")
         XCTAssertEqual(HealthPlanCount.label(2), "2 пункта")
         XCTAssertEqual(HealthPlanCount.label(5), "5 пунктов")

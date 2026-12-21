@@ -272,7 +272,7 @@ final class PartnerEventNotifierTests: XCTestCase {
         let prePRPendingRequests = await prePRScheduler.pendingRequests()
         XCTAssertEqual(try XCTUnwrap(prePRPendingRequests.first).content.body, "Old body")
 
-        // Preference filtering still cancels a pre-PR summary whose deadline cannot be recovered.
+        // Preference filtering rebuilds a pre-PR summary for its remaining events.
         let diaperIdentifier = PartnerPushDelivery.identifier(eventID: UUID(), transition: "created")
         let summaryContent = UNMutableNotificationContent()
         summaryContent.title = "Old summary"
@@ -289,7 +289,24 @@ final class PartnerEventNotifierTests: XCTestCase {
         prePRNotifier.setKind(.diaper, enabled: false)
         await prePRNotifier.flushPendingFallback()
         let filteredRequests = await prePRScheduler.pendingRequests()
-        XCTAssertEqual(filteredRequests.map(\.identifier), [identifier])
+        XCTAssertEqual(filteredRequests.map(\.identifier), [identifier, summaryID])
+        let filteredSummary = try XCTUnwrap(filteredRequests.first { $0.identifier == summaryID })
+        XCTAssertEqual(filteredSummary.content.title, "Общий дневник")
+        XCTAssertEqual(filteredSummary.content.body, "Новая запись в общем дневнике")
+        XCTAssertEqual(
+            filteredSummary.content.userInfo[PartnerPushDelivery.kindsKey] as? [String: String],
+            [identifier: "bottle"]
+        )
+        XCTAssertEqual(
+            filteredSummary.content.userInfo[PartnerPushDelivery.summaryIdentifiersKey] as? [String],
+            [identifier]
+        )
+        XCTAssertGreaterThan(
+            try XCTUnwrap(
+                filteredSummary.content.userInfo[PartnerEventNotification.fallbackDeadlineKey] as? Double
+            ),
+            Date().timeIntervalSince1970
+        )
 
         // Timer fallback refreshes from language-neutral timestamps at delivery.
         let timerScheduler = RecordingScheduler()
@@ -341,6 +358,32 @@ final class PartnerEventNotifierTests: XCTestCase {
         let expiredPendingRequests = await expiredScheduler.pendingRequests()
         let expiredPending = try XCTUnwrap(expiredPendingRequests.first)
         XCTAssertEqual(expiredPending.content.body, "Old body")
+
+        // A preference change during an in-flight localization add must win after it completes.
+        let concurrentScheduler = RecordingScheduler()
+        let concurrentContent = UNMutableNotificationContent()
+        concurrentContent.title = "Old title"
+        concurrentContent.body = "Old body"
+        concurrentContent.userInfo = [
+            PartnerPushDelivery.kindsKey: [identifier: "bottle"],
+            PartnerEventNotification.fallbackBodyKey:
+                "notification.partner.local.mother.bottle.recordedWithVolume",
+            PartnerEventNotification.fallbackVolumeKey: 120,
+            PartnerEventNotification.fallbackDeadlineKey: deadline.timeIntervalSince1970,
+        ]
+        try await concurrentScheduler.add(UNNotificationRequest(
+            identifier: identifier, content: concurrentContent,
+            trigger: UNTimeIntervalNotificationTrigger(timeInterval: 60, repeats: false)
+        ))
+        let concurrentNotifier = PartnerEventNotifier(defaults: defaults, scheduler: concurrentScheduler)
+        concurrentScheduler.beforeAdd = {
+            concurrentNotifier.setEnabled(false)
+            await Task.yield()
+        }
+        concurrentNotifier.refreshPendingFallback()
+        await concurrentNotifier.flushPendingFallback()
+        let concurrentPending = await concurrentScheduler.pendingRequests()
+        XCTAssertTrue(concurrentPending.isEmpty)
     }
 
     private func change(_ event: CareEvent, previous: CareEvent? = nil) -> PartnerEventChange? {
@@ -352,6 +395,7 @@ final class PartnerEventNotifierTests: XCTestCase {
 @MainActor
 private final class RecordingScheduler: PartnerNotificationScheduling {
     var requests: [UNNotificationRequest] = []
+    var beforeAdd: (() async -> Void)?
     private var pending: [UNNotificationRequest] = []
 
     func authorizationStatus() async -> UNAuthorizationStatus {
@@ -363,6 +407,10 @@ private final class RecordingScheduler: PartnerNotificationScheduling {
     }
 
     func add(_ request: UNNotificationRequest) async throws {
+        if let beforeAdd {
+            self.beforeAdd = nil
+            await beforeAdd()
+        }
         requests.append(request)
         pending.removeAll { $0.identifier == request.identifier }
         pending.append(request)

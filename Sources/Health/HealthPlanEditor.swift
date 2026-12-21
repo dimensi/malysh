@@ -133,7 +133,13 @@ struct HealthPlanEditor: View {
                 recent: [],
                 selection: Binding(
                     get: { item.dose },
-                    set: { item.dose = $0.flatMap(\.healthFieldValue) }
+                    set: { newValue in
+                        let value = newValue.flatMap(\.healthFieldValue)
+                        item.dose = value
+                        item.doseIsCatalogSelection = value.map { selected in
+                            knownStages.contains { $0.value == selected }
+                        }
+                    }
                 )
             )
         }
@@ -153,7 +159,13 @@ struct HealthPlanEditor: View {
                 recent: [],
                 selection: Binding(
                     get: { item.infections.first },
-                    set: { item.infections = $0.flatMap(\.healthFieldValue).map { [$0] } ?? [] }
+                    set: { newValue in
+                        let value = newValue.flatMap(\.healthFieldValue)
+                        item.infections = value.map { [$0] } ?? []
+                        item.infectionsAreCatalogSelections = value.map { selected in
+                            knownInfections.contains { $0.value == selected }
+                        }
+                    }
                 )
             )
         }

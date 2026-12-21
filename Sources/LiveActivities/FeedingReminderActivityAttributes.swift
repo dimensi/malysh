@@ -8,6 +8,12 @@ struct FeedingReminderActivityAttributes: ActivityAttributes, Sendable {
         /// Semantic elapsed interval for rendering in the current device language;
         /// absent on states delivered by older app versions.
         let elapsedMinutes: Int?
+
+        init(babyName: String, elapsedLabel: String, elapsedMinutes: Int? = nil) {
+            self.babyName = babyName
+            self.elapsedLabel = elapsedLabel
+            self.elapsedMinutes = elapsedMinutes
+        }
     }
 
     let token: String

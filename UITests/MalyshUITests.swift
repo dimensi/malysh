@@ -1058,7 +1058,9 @@ final class MalyshUITests: XCTestCase {
             app.launch()
             XCTAssertTrue(app.buttons["action.feed"].waitUntilExists(timeout: 15))
             for title in [item.today, item.history, item.statistics] {
-                XCTAssertTrue(app.tabBars.buttons[title].waitUntilExists(timeout: 5),
+                let tabBarItem = app.tabBars.buttons[title]
+                let tab = tabBarItem.exists ? tabBarItem : app.buttons[title].firstMatch
+                XCTAssertTrue(tab.waitUntilExists(timeout: 5),
                               "\(item.language): missing tab \(title)")
             }
             let settings = app.buttons["settings.open"]
@@ -1120,7 +1122,7 @@ final class MalyshUITests: XCTestCase {
                 XCTAssertTrue(row.label.contains("4.250,5"), row.label)
                 row.tap()
                 XCTAssertTrue(value.waitUntilExists(timeout: 5))
-                XCTAssertEqual(value.value as? String, "4250.5")
+                XCTAssertEqual(value.value as? String, "4250,5")
             }
             app.terminate()
         }

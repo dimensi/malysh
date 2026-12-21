@@ -99,6 +99,9 @@ public struct HealthPlanItem: Identifiable, Codable, Equatable, Sendable {
     public var vaccineDose: HealthVaccineDose?
     public var personalization: HealthPlanPersonalization?
     public var exemptionUntil: CivilDay?
+    /// Presentation provenance for values chosen from the closed catalog picker in manual plans.
+    public var doseIsCatalogSelection: Bool?
+    public var infectionsAreCatalogSelections: Bool?
 
     public var isReferenceOnly: Bool {
         annual == true
@@ -121,7 +124,9 @@ public struct HealthPlanItem: Identifiable, Codable, Equatable, Sendable {
         yearWindow: Bool? = nil, annual: Bool? = nil, guidance: String? = nil,
         personalization: HealthPlanPersonalization? = nil,
         vaccineDose: HealthVaccineDose? = nil,
-        exemptionUntil: CivilDay? = nil
+        exemptionUntil: CivilDay? = nil,
+        doseIsCatalogSelection: Bool? = nil,
+        infectionsAreCatalogSelections: Bool? = nil
     ) {
         self.key = key
         self.title = title
@@ -144,6 +149,8 @@ public struct HealthPlanItem: Identifiable, Codable, Equatable, Sendable {
         self.personalization = personalization
         self.vaccineDose = vaccineDose
         self.exemptionUntil = exemptionUntil
+        self.doseIsCatalogSelection = doseIsCatalogSelection
+        self.infectionsAreCatalogSelections = infectionsAreCatalogSelections
     }
 }
 

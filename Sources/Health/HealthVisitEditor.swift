@@ -39,7 +39,8 @@ struct HealthVisitEditor: View {
         } else {
             MedicalVisit(
                 title: items.first?.title ?? "", start: Self.defaultStart(for: items), durationMinutes: 60,
-                facility: items.first?.facility, items: items
+                facility: items.first?.facility, items: items,
+                titleIsAutomatic: items.isEmpty ? nil : true
             )
         }
         _visit = State(initialValue: initialVisit)
@@ -442,6 +443,9 @@ struct HealthVisitEditor: View {
         }
         var value = visit
         value.title = title
+        if visit.title.healthFieldValue == nil, value.items.first?.title.healthFieldValue != nil {
+            value.titleIsAutomatic = true
+        }
         value.durationMinutes = durationMinutes
         value.doctor = value.doctor?.healthFieldValue
         value.room = value.room?.healthFieldValue

@@ -63,8 +63,8 @@ struct FamilyRosterCache {
             var values = encoder.container(keyedBy: FamilyRosterRowCodingKeys.self)
             try values.encode(name, forKey: .name)
             try values.encodeIfPresent(parentRole, forKey: .parentRole)
-            // Preserve a readable label for an older build reading the same presentation cache.
-            try values.encode(legacyRole, forKey: .role)
+            // Preserve a readable Russian label for an older build reading the same presentation cache.
+            try values.encode(parentRole?.legacyLabel ?? legacyRole, forKey: .role)
             try values.encode(acceptance, forKey: .acceptance)
             try values.encode(acceptance.legacyStatus, forKey: .status)
             try values.encode(isCurrentUser, forKey: .isCurrentUser)

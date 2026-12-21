@@ -165,6 +165,15 @@ public enum ParentRole: String, Codable, CaseIterable, Sendable {
         }
     }
 
+    /// Stable Russian label for downgrade compatibility of the local presentation cache.
+    var legacyLabel: String {
+        switch self {
+        case .father: "Папа"
+        case .mother: "Мама"
+        case .parent: "Родитель"
+        }
+    }
+
     /// Resolves cached presentation labels from any supported language to a stable role.
     public init?(displayLabel: String) {
         switch displayLabel {
