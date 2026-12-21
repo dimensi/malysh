@@ -17,7 +17,7 @@
     },
     {
       "asset": "year_theme", "birthday": true, "gain": 1, "start": 0,
-      "sourceOffset": 0, "fadeIn": 0.035, "fadeOut": 0.75, "loop": false, "duration": 40
+      "sourceOffset": 0, "fadeIn": 0.035, "fadeOut": 1.2, "loop": false, "duration": 50
     }
   ],
   "events": {
@@ -96,7 +96,7 @@
       "assets": ["sweep"], "channel": "sfx", "gain": 0.39, "pitch": 0, "offsetMS": 0, "enabled": true
     },
     "memoryTransition": {
-      "assets": ["sweep"], "channel": "sfx", "gain": 0.4, "pitch": 0, "offsetMS": 0, "enabled": true, "minimumInterval": 4
+      "assets": ["sweep"], "channel": "sfx", "gain": 0.4, "pitch": 0, "offsetMS": 0, "enabled": true, "minimumInterval": 5
     },
     "circleAssembled": {
       "assets": ["sweep"], "channel": "sfx", "gain": 0.6, "pitch": 0, "offsetMS": 0, "enabled": true
@@ -108,10 +108,10 @@
       "assets": ["shine"], "channel": "sfx", "gain": 0.45, "pitch": 0, "offsetMS": 0, "enabled": true
     },
     "candleExtinguished": {
-      "assets": ["bloom"], "channel": "accents", "gain": 0.72, "pitch": 0, "offsetMS": 0, "enabled": true
+      "assets": ["bloom"], "channel": "accents", "gain": 0.5, "pitch": 0, "offsetMS": 0, "enabled": true
     },
     "birthdayFireworks": {
-      "assets": ["spark"], "channel": "sfx", "gain": 0.47, "pitch": 0, "offsetMS": 0, "enabled": true,
+      "assets": ["spark"], "channel": "sfx", "gain": 0.34, "pitch": 0, "offsetMS": 0, "enabled": true,
       "panSpread": 0.65, "gainVariation": 0.12, "minimumInterval": 0.14
     },
     "yearStatistics": {

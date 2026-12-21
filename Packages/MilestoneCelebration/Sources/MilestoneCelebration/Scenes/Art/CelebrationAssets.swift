@@ -62,6 +62,7 @@ public final class CelebrationAssets {
         loading = nil
         guard !Task.isCancelled else { return }
         images = decoded.mapValues { UIImage(cgImage: $0) }
+        hasBirthdayLayers = birthday && Self.birthdayLayers.allSatisfy { images["Birthday/\($0)"] != nil }
     }
 
     public func release() {
@@ -69,7 +70,21 @@ public final class CelebrationAssets {
         loading?.cancel()
         loading = nil
         images.removeAll()
+        hasBirthdayLayers = false
     }
+
+    static let pawLiftFrames = [
+        "bear_lift_01", "bear_lift_02", "bear_lift_03",
+        "bear_lift_04", "bear_lift_05", "bear_lift_06",
+    ]
+
+    private static let birthdayLayers = [
+        "background", "balloon_left", "balloon_right", "garland", "cake_shadow", "cake", "paw_shadow",
+        "bear_waiting", "bear_inhale", "bear_eyes_closed", "bear_blowing", "bear_celebrating",
+        "candle_shadow", "candle_1", "foreground",
+    ]
+
+    private(set) var hasBirthdayLayers = false
 
     private static func requests(kind: String, birthday: Bool) -> [String: Int] {
         var requests: [String: Int] = [
@@ -102,6 +117,9 @@ public final class CelebrationAssets {
             requests["Shared/balloon_\(digit)"] = 760
         }
         if birthday {
+            for layer in birthdayLayers + pawLiftFrames {
+                requests["Birthday/\(layer)"] = 1920
+            }
             requests["Shared/cake"] = 860
             requests["Shared/candle"] = 520
             requests["Shared/familyPhoto"] = 720
@@ -121,7 +139,7 @@ public final class CelebrationAssets {
         let parts = key.split(separator: "/", maxSplits: 1)
         let folder = String(parts[0])
         let name = String(parts[1])
-        for directory in folder == "Shared" ? [folder] : [folder, "Shared"] {
+        for directory in folder == "Shared" || folder == "Birthday" ? [folder] : [folder, "Shared"] {
             let candidate = "\(directory)/\(name)"
             // Months three and four share the same two cloud layers.
             let animationDirectory = directory == "month04" && (name == "foreground" || name == "cloud_back")

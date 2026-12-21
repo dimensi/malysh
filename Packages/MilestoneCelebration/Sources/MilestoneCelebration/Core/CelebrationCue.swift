@@ -11,8 +11,8 @@ struct CelebrationCue {
     static let energyCriticalTime = 6.16
     static let galleryCandleIgniteTime = 0.8
     static let galleryCandleOutTime = 3.3
-    static let birthdayCandleIgniteTime = 22.8
-    static let birthdayCandleOutTime = 25.3
+    static let birthdayCandleIgniteTime = 34.8
+    static let birthdayCandleOutTime = 37.3
 
     static func accentStride(days: Int) -> Int {
         max(3, days / 5)

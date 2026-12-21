@@ -92,10 +92,43 @@ final class AudioTests: XCTestCase {
             XCTAssertTrue(timeline.cues.allSatisfy { $0.scene == .birthday && $0.time == $0.absoluteTime })
             XCTAssertEqual(Set(timeline.cues.map(\.id)).count, timeline.cues.count)
             XCTAssertEqual(timeline.duration, CelebrationScene.birthday.duration)
+            XCTAssertEqual(timeline.duration, 50)
 
             let candle = try XCTUnwrap(timeline.cues.first { $0.event == .candleExtinguished })
             XCTAssertEqual(candle.time, CelebrationCue.birthdayCandleOutTime)
+            XCTAssertGreaterThan(candle.time, BirthdayBeat.wishTime)
+            XCTAssertGreaterThan(BirthdayBeat.finaleTime, candle.time)
             XCTAssertEqual(candle.haptic, reduced ? nil : CelebrationCue.Kind.candleOut.rawValue)
+            let firstCake = try XCTUnwrap(timeline.cues.first { $0.event == .cakeAppeared })
+            XCTAssertEqual(firstCake.time, BirthdayBeat.cakeTime)
+            let finale = try XCTUnwrap(timeline.cues.first { $0.event == .finalMessage })
+            XCTAssertEqual(finale.time, BirthdayBeat.finaleTime)
+            let outro = try XCTUnwrap(timeline.cues.first { $0.event == .yearOutro })
+            XCTAssertEqual(outro.time, BirthdayBeat.outroTime)
+        }
+    }
+
+    func testBirthdayMixFadesBeforeWishAndKeepsFinalFiftySeconds() throws {
+        try withAudioDirectory { directory in
+            let frames = Int(50 * 48000)
+            try writeWAV("score", in: directory, frames: frames) { _ in 0.25 }
+            let timeline = AudioTimeline(payload: payload(days: 31), birthday: true)
+            var theme = AudioTheme()
+            theme.tracks = [AudioTrack(asset: "score", birthday: true)]
+            let mixer = try AudioMixer(
+                timeline: timeline, theme: theme, provider: AudioAssetProvider(directory: directory)
+            )
+            XCTAssertEqual(mixer.duration, 50)
+            let before = samples(mixer.render(startFrame: frame(35), count: 1))[0]
+            let fading = samples(mixer.render(startFrame: frame(36), count: 1))[0]
+            let wish = samples(mixer.render(startFrame: frame(BirthdayBeat.wishTime + 0.1), count: 1))[0]
+            let after = samples(mixer.render(startFrame: frame(41), count: 1))[0]
+            let end = samples(mixer.render(startFrame: frame(49.8), count: 1))[0]
+            XCTAssertGreaterThan(before, 0.1)
+            XCTAssertGreaterThan(before, fading)
+            XCTAssertEqual(wish, 0, accuracy: 1e-6)
+            XCTAssertGreaterThan(after, 0.1)
+            XCTAssertGreaterThan(end, 0)
         }
     }
 

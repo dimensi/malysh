@@ -37,8 +37,61 @@ final class PlaybackTests: XCTestCase {
         player.tick(40, days: 7)
         player.tick(90, days: 7)
         XCTAssertEqual(player.scene, .birthday)
-        XCTAssertEqual(player.time, 40)
+        XCTAssertEqual(player.time, 50)
         XCTAssertFalse(player.isPlaying)
+
+        // MA: an interactive birthday must not run past the lit candle, even on a late frame.
+        player.autoAdvance = false
+        for reduced in [false, true] {
+            player.reduceMotion = reduced
+            player.restart()
+            player.tick(100, days: 365)
+            player.tick(140, days: 365)
+            XCTAssertFalse(player.isPlaying)
+            let wish = player.time
+            XCTAssertGreaterThan(wish, CelebrationCue.birthdayCandleIgniteTime)
+            XCTAssertLessThan(wish, CelebrationCue.birthdayCandleOutTime)
+            player.tick(200, days: 365)
+            XCTAssertEqual(player.time, wish)
+            player.play()
+            player.tick(210, days: 365)
+            player.tick(211, days: 365)
+            XCTAssertEqual(player.time, wish + 1, accuracy: 0.001)
+            XCTAssertGreaterThan(player.time, CelebrationCue.birthdayCandleOutTime)
+        }
+    }
+
+    func testWarmFactsUseNeutralRussianFormsAndHideNonPositiveGrowth() {
+        let stats = CelebrationMetrics(
+            feedings: 21, sleepSeconds: 487 * 3600 + 100, diapers: 999, weightGrams: 6400, heightCM: 24
+        )
+        XCTAssertEqual(BirthdayFacts.lines(for: stats), [
+            "21 тёплое кормление",
+            "487 часов сладких снов",
+            "На 6,4 кг больше счастья",
+            "На 24 см ближе к звёздам",
+        ])
+        let feedingForms: [(Int, String)] = [
+            (1, "1 тёплое кормление"), (2, "2 тёплых кормления"), (5, "5 тёплых кормлений"),
+            (11, "11 тёплых кормлений"), (21, "21 тёплое кормление"),
+        ]
+        for form in feedingForms {
+            let lines = BirthdayFacts.lines(for: CelebrationMetrics(feedings: form.0))
+            XCTAssertEqual(lines, [form.1])
+        }
+        let sleepForms: [(Double, String)] = [
+            (3600, "1 час сладких снов"), (7200, "2 часа сладких снов"), (18000, "5 часов сладких снов"),
+            (39600, "11 часов сладких снов"), (75600, "21 час сладких снов"),
+        ]
+        for form in sleepForms {
+            let lines = BirthdayFacts.lines(for: CelebrationMetrics(sleepSeconds: form.0))
+            XCTAssertEqual(lines, [form.1])
+        }
+        XCTAssertEqual(BirthdayFacts.lines(for: CelebrationMetrics(
+            feedings: 0, sleepSeconds: 0, diapers: 40, weightGrams: 0, heightCM: -5
+        )), [])
+        XCTAssertEqual(BirthdayFacts.lines(for: CelebrationMetrics(weightGrams: 40, heightCM: 0)), [])
+        XCTAssertEqual(BirthdayFacts.lines(for: CelebrationMetrics(weightGrams: 7200)), ["На 7,2 кг больше счастья"])
     }
 
     @MainActor

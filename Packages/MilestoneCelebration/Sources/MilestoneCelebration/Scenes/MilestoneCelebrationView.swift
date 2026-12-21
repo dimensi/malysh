@@ -12,6 +12,7 @@ public struct MilestoneCelebrationView: View {
     private let onClose: @MainActor () -> Void
     private let onCreatePostcard: @MainActor () -> Void
     private let onReplay: @MainActor () -> Void
+    private let onSaveVideo: (@MainActor () -> Void)?
 
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
@@ -35,7 +36,8 @@ public struct MilestoneCelebrationView: View {
         hostOverlay: Bool = false,
         onClose: @escaping @MainActor () -> Void,
         onCreatePostcard: @escaping @MainActor () -> Void,
-        onReplay: @escaping @MainActor () -> Void
+        onReplay: @escaping @MainActor () -> Void,
+        onSaveVideo: (@MainActor () -> Void)? = nil
     ) {
         self.payload = payload
         suppliedPlayer = player
@@ -46,6 +48,7 @@ public struct MilestoneCelebrationView: View {
         self.onClose = onClose
         self.onCreatePostcard = onCreatePostcard
         self.onReplay = onReplay
+        self.onSaveVideo = onSaveVideo
     }
 
     public var body: some View {
@@ -225,9 +228,10 @@ public struct MilestoneCelebrationView: View {
             mode: .stars, time: reduced ? 0 : time * 0.42, seed: frame.seed,
             intensity: frame.intensity * (reduced ? 0.20 : 0.68)
         )
-        let fireworks = !reduced && (25.3 ..< 28).contains(time) ? particleCount(.fireworks, at: time - 25.3) : 0
-
-        return stars + fireworks
+        let elapsed = time - CelebrationCue.birthdayCandleOutTime
+        guard !reduced, elapsed >= 0, time < BirthdayBeat.finaleTime else { return stars }
+        let confetti = assets.hasBirthdayLayers ? particleCount(.confetti, at: elapsed) : 0
+        return stars + particleCount(.fireworks, at: elapsed) + confetti
     }
 
     private var closeButton: some View {
@@ -793,7 +797,7 @@ public struct MilestoneCelebrationView: View {
     }
 
     private var cakeTime: Double {
-        22 + frame.time
+        BirthdayBeat.cakeTime + frame.time
     }
 
     private func birthday(cakeOnly: Bool) -> some View {
@@ -806,10 +810,14 @@ public struct MilestoneCelebrationView: View {
         .opacity(translucent ? Motion.smooth(0, 0.35, time) : 1)
         .safeAreaInset(edge: .bottom, spacing: 4) {
             if !cakeOnly {
-                let showFinalActions = time >= 39
+                let showFinalActions = time >= BirthdayBeat.outroTime
                 ZStack(alignment: .bottom) {
                     VStack(spacing: 2) {
                         pill("Открыть открытку", id: controlID("postcard"), action: onCreatePostcard)
+                        if let onSaveVideo {
+                            secondary("Сохранить видео", action: onSaveVideo)
+                                .accessibilityIdentifier(controlID("saveVideo"))
+                        }
                         replayButton
                     }
                     .opacity(showFinalActions ? 1 : 0)
@@ -817,7 +825,14 @@ public struct MilestoneCelebrationView: View {
                     .accessibilityHidden(!showFinalActions)
 
                     if !showFinalActions {
-                        secondary("Пропустить") { player.seek(CelebrationScene.birthday.duration) }
+                        VStack(spacing: 2) {
+                            if player.awaitingWish {
+                                wishButton
+                            } else if time >= BirthdayBeat.cakeTime, time < BirthdayBeat.finaleTime {
+                                wishButton.hidden()
+                            }
+                            secondary("Пропустить") { player.seek(CelebrationScene.birthday.duration) }
+                        }
                     }
                 }
                 .padding(.horizontal, 24)
@@ -830,8 +845,38 @@ public struct MilestoneCelebrationView: View {
                 center: .center, startRadius: 24, endRadius: 550
             )
             .opacity(translucent ? Motion.smooth(0, 0.5, time) * (0.48 + 0.52 * Motion.smooth(1.6, 3, time)) : 1)
+            .overlay {
+                if assets.hasBirthdayLayers, let background = assets.image("Birthday/background") {
+                    let start = BirthdayBeat.cakeTime
+                    let end = BirthdayBeat.finaleTime
+                    let blend = BirthdayBeat.blendDuration(reduced: reduced)
+                    let fadeOut = Motion.smooth(end, end + blend, time)
+                    let opacity = Motion.smooth(start, start + blend, time) * (1 - fadeOut)
+                    if opacity > 0 {
+                        GeometryReader { proxy in
+                            Image(uiImage: background).resizable().scaledToFill()
+                                .frame(width: proxy.size.width, height: proxy.size.height)
+                                .blur(radius: 22, opaque: true)
+                                .overlay {
+                                    if let foreground = assets.image("Birthday/foreground") {
+                                        Image(uiImage: foreground).resizable()
+                                            .scaleEffect(y: 1.8, anchor: .bottom)
+                                    }
+                                }
+                                .clipped()
+                        }
+                        .opacity(opacity)
+                        .accessibilityHidden(true)
+                    }
+                }
+            }
             .ignoresSafeArea()
         }
+    }
+
+    private var wishButton: some View {
+        pill("Желание загадано ✨", id: controlID("wish")) { player.play() }
+            .multilineTextAlignment(.center)
     }
 
     @ViewBuilder
@@ -952,6 +997,71 @@ public struct MilestoneCelebrationView: View {
         let seed: UInt64
         let intensity: Double
         let reduced: Bool
+    }
+}
+
+/// A chrome-free birthday film frame for deterministic video export.
+@MainActor public struct MilestoneCelebrationFilmView: View {
+    private let payload: MilestoneCelebrationPayload
+    private let time: Double
+    private let assets: CelebrationAssets
+    private let photos: CelebrationPhotos?
+    private let seed: UInt64
+    private let intensity: Double
+    private let reduceMotion: Bool
+    private let theme: CelebrationTheme
+
+    public init(
+        payload: MilestoneCelebrationPayload, time: Double, assets: CelebrationAssets,
+        photos: CelebrationPhotos?, seed: UInt64 = 1, intensity: Double = 1, reduceMotion: Bool = false
+    ) {
+        self.payload = payload
+        self.time = time
+        self.assets = assets
+        self.photos = photos
+        self.seed = seed
+        self.intensity = intensity
+        self.reduceMotion = reduceMotion
+        theme = CelebrationTheme(kind: payload.kind, name: payload.babyName)
+    }
+
+    public var body: some View {
+        GeometryReader { proxy in
+            ZStack {
+                RadialGradient(
+                    colors: [theme.horizon, theme.sky, Color(red: 0.10, green: 0.07, blue: 0.20)],
+                    center: .center, startRadius: 24, endRadius: 550
+                )
+                .ignoresSafeArea()
+                if assets.hasBirthdayLayers, let background = assets.image("Birthday/background") {
+                    let start = BirthdayBeat.cakeTime
+                    let end = BirthdayBeat.finaleTime
+                    let blend = BirthdayBeat.blendDuration(reduced: reduceMotion)
+                    let fadeOut = Motion.smooth(end, end + blend, time)
+                    let opacity = Motion.smooth(start, start + blend, time) * (1 - fadeOut)
+                    if opacity > 0 {
+                        Image(uiImage: background).resizable().scaledToFill()
+                            .frame(width: proxy.size.width, height: proxy.size.height)
+                            .blur(radius: 22, opaque: true)
+                            .overlay {
+                                if let foreground = assets.image("Birthday/foreground") {
+                                    Image(uiImage: foreground).resizable()
+                                        .scaleEffect(y: 1.8, anchor: .bottom)
+                                }
+                            }
+                            .clipped()
+                            .opacity(opacity)
+                    }
+                }
+                BirthdayStage(
+                    payload: payload, time: time, seed: seed, intensity: intensity, reduceMotion: reduceMotion,
+                    assets: assets, cakeOnly: false, photos: photos, fixedLayout: true
+                )
+            }
+        }
+        .foregroundStyle(.white)
+        .environment(\.colorScheme, .dark)
+        .accessibilityHidden(true)
     }
 }
 

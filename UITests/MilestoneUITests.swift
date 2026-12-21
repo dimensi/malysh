@@ -161,6 +161,55 @@ final class MilestoneUITests: XCTestCase {
         XCTAssertFalse(app.switches["settings.milestones.notifications"].exists)
     }
 
+    /// MA (MI-U): year fixture reaches the wish, cancels one export, then exports and shares.
+    func testYearVideoExportCancelAndShare() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = [
+            "--ui-testing", "--reset-data", "--milestone-fixture", "--milestone-year-fixture", "--enable-milestones",
+        ]
+        app.launch()
+        let today = app.buttons["milestone.today.open"]
+        XCTAssertTrue(app.tabBars.buttons["Сегодня"].waitUntilHittable(timeout: 10))
+        reveal(today, in: app)
+        today.tap()
+        chooseSound("Без звука", in: app.alerts["Открыть поздравление?"])
+
+        let wish = app.buttons["milestone.celebration.wish"]
+        XCTAssertTrue(wish.waitUntilHittable(timeout: 45))
+        wish.tap()
+
+        let saveVideo = app.buttons["milestone.celebration.saveVideo"]
+        XCTAssertTrue(saveVideo.waitUntilHittable(timeout: 25))
+        saveVideo.tap()
+        let cancel = app.buttons["milestone.video.cancel"]
+        XCTAssertTrue(cancel.waitUntilHittable(timeout: 10))
+        XCTAssertTrue(app.otherElements["milestone.video.progress"].exists)
+        cancel.tap()
+        XCTAssertTrue(cancel.waitUntilGone(timeout: 10))
+        XCTAssertTrue(saveVideo.waitUntilHittable(timeout: 10))
+
+        saveVideo.tap()
+        XCTAssertTrue(cancel.waitUntilHittable(timeout: 10))
+        let shareButton = app.alerts.buttons["Поделиться"]
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        let deadline = Date().addingTimeInterval(180)
+        while Date() < deadline, !shareButton.exists {
+            for label in ["Allow", "Разрешить", "OK", "ОК", "Allow Full Access"] {
+                let button = springboard.buttons[label].firstMatch
+                if button.exists, button.isHittable {
+                    button.tap()
+                    break
+                }
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+        }
+        XCTAssertTrue(shareButton.waitUntilHittable(timeout: 30))
+        shareButton.tap()
+        let shareSheet = app.otherElements["ActivityListView"]
+        XCTAssertTrue(shareSheet.waitUntilExists(timeout: 15))
+    }
+
     private func chooseSound(_ choice: String, in alert: XCUIElement) {
         XCTAssertTrue(alert.waitUntilExists())
         let button = alert.buttons[choice]

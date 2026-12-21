@@ -17,6 +17,7 @@ public struct AudioMixer: Sendable {
     private let attack: Double
     private let release: Double
     private let silenceStart: Double?
+    private let birthday: Bool
 
     public var isEmpty: Bool {
         voices.isEmpty
@@ -57,7 +58,8 @@ public struct AudioMixer: Sendable {
             duckGain: theme.duckGain,
             attack: theme.attack,
             release: theme.release,
-            silenceStart: hasClimax ? Self.explosion - theme.silence : nil
+            silenceStart: hasClimax ? Self.explosion - theme.silence : nil,
+            birthday: timeline.birthday
         )
     }
 
@@ -94,7 +96,8 @@ public struct AudioMixer: Sendable {
         duckGain: Double = 1,
         attack: Double = 0,
         release: Double = 0,
-        silenceStart: Double? = nil
+        silenceStart: Double? = nil,
+        birthday: Bool = false
     ) {
         self.duration = duration
         self.voices = voices
@@ -104,6 +107,7 @@ public struct AudioMixer: Sendable {
         self.attack = attack
         self.release = release
         self.silenceStart = silenceStart
+        self.birthday = birthday
     }
 
     private static func requiredAssets(timeline: AudioTimeline, theme: AudioTheme) -> Set<String> {
@@ -186,7 +190,8 @@ public struct AudioMixer: Sendable {
 
         for frame in range {
             let index = frame - startFrame
-            let gain = Float(silenceGain(at: Double(frame) / Self.sampleRate))
+            let time = Double(frame) / Self.sampleRate
+            let gain = Float(silenceGain(at: time) * birthdayWishGain(at: time))
             let l = left[index].isFinite ? left[index] * gain : 0
             let r = right[index].isFinite ? right[index] * gain : 0
             // A shared, instantaneous stereo gain keeps the result independent of block boundaries.
@@ -278,6 +283,27 @@ public struct AudioMixer: Sendable {
 
     private func includes(_ voice: AudioVoice, ignoreEffectsBefore time: Double) -> Bool {
         voice.channel == .music || voice.channel == .ambience || voice.start >= time
+    }
+
+    @inline(__always)
+    private func birthdayWishGain(at time: Double) -> Double {
+        guard birthday else { return 1 }
+        let fadeStart = BirthdayBeat.wishTime - 1.5
+        let candleOut = CelebrationCue.birthdayCandleOutTime
+        let resumeEnd = candleOut + 0.8
+        if time < fadeStart {
+            return 1
+        }
+        if time < BirthdayBeat.wishTime {
+            return 1 - Motion.smooth(fadeStart, BirthdayBeat.wishTime, time)
+        }
+        if time < candleOut {
+            return 0
+        }
+        if time < resumeEnd {
+            return Motion.smooth(candleOut, resumeEnd, time)
+        }
+        return 1
     }
 
     @inline(__always)
