@@ -48,6 +48,8 @@ private struct MilestoneDetailContent: View {
     @Environment(\.milestoneReplayHandoff) private var replayHandoff
     @Environment(\.locale) private var locale
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
     @ScaledMetric(relativeTo: .headline) private var replayIconSize: CGFloat = 24
 
     private struct PhotoScope: Equatable {
@@ -107,7 +109,7 @@ private struct MilestoneDetailContent: View {
                     .frame(maxWidth: .infinity)
                 }
             }
-            .ignoresSafeArea(.container, edges: .top)
+            .ignoresSafeArea(.container, edges: opaqueNavigationBar ? Edge.Set() : .top)
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 postcardAction
                     .padding(.horizontal, AppDesign.Spacing.contentInset)
@@ -194,6 +196,12 @@ private struct MilestoneDetailContent: View {
         }
     }
 
+    /// Reduce Transparency and Increase Contrast disable Liquid Glass and make the navigation bar
+    /// opaque, so content must start below it instead of drawing underneath and being clipped.
+    private var opaqueNavigationBar: Bool {
+        reduceTransparency || contrast == .increased
+    }
+
     private func heroHeight(in geometry: GeometryProxy) -> CGFloat {
         // Measure the whole window before the postcard inset reduces the scroll viewport.
         let screenHeight = geometry.size.height + geometry.safeAreaInsets.top + geometry.safeAreaInsets.bottom
@@ -202,7 +210,8 @@ private struct MilestoneDetailContent: View {
             return max(screenHeight * fraction, geometry.safeAreaInsets.top + AppDesign.Spacing.row)
         }
         let tallerHero = !hasSummary && visibleKeepsake == nil
-        return min(screenHeight * (tallerHero ? 0.48 : 0.42), tallerHero ? 410 : 370)
+        let availableHeight = opaqueNavigationBar ? geometry.size.height : screenHeight
+        return min(availableHeight * (tallerHero ? 0.48 : 0.42), tallerHero ? 410 : 370)
     }
 
     private func hero(height: CGFloat) -> some View {
