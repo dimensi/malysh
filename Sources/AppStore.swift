@@ -942,6 +942,12 @@ final class AppStore {
 
         private func prepareLaunchFixtures() async throws {
             let arguments = ProcessInfo.processInfo.arguments
+            if arguments.contains("--milestone-year-demo-data") {
+                var calendar = Calendar(identifier: .gregorian)
+                calendar.timeZone = .current
+                try prepareMilestoneYearDemoData(calendar: calendar, now: Date())
+                return
+            }
             guard arguments.contains("--ui-testing") else { return }
             if arguments.contains("--reset-data"), arguments.contains("--milestone-fixture") {
                 try prepareMilestoneLaunchFixture()
@@ -995,6 +1001,14 @@ final class AppStore {
         private func prepareMilestoneYearDemoData(calendar: Calendar, now: Date) throws {
             let today = calendar.startOfDay(for: now)
             let birthday = calendar.date(byAdding: .year, value: -1, to: today)!
+            let birthDay = CivilDay(date: birthday, timeZone: calendar.timeZone)
+            if let existing = try persistence.babies().first(where: {
+                $0.birthDateConfirmed && $0.birthDay == birthDay
+            }) {
+                UserDefaults.standard.set(existing.id.uuidString, forKey: selectionPreferenceKey)
+                UserDefaults.standard.set(existing.id.uuidString, forKey: "selectedBaby")
+                return
+            }
             var child = Baby(name: "Малыш", birthDate: birthday, birthDateConfirmed: true)
             child.birthDay = CivilDay(date: birthday, timeZone: calendar.timeZone)
             child.birthTimeZoneIdentifier = calendar.timeZone.identifier
