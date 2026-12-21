@@ -58,11 +58,23 @@ export function renderPage(locale, page, assetExists = (file) => existsSync(reso
   const inline = json(`templates/${page}.tokens.json`);
   let template = read(`templates/${page}.html`);
   const assetRoot = config.asset ? `screens/${config.asset}` : "screens";
-  const screenshotGroups = new Map(screenshotAssets(template).map(([group, assets]) => [
-    group, assets.length > 0 && assets.every((asset) => assetExists(`${assetRoot}/${asset}`)),
-  ]));
+  const screenshotGroups = new Map(screenshotAssets(template).map(([group, assets]) => {
+    const complete = (directory) => assets.length > 0 && assets.every(
+      (asset) => assetExists(`${directory}/${asset}`),
+    );
+    const directory = complete(assetRoot) ? assetRoot :
+      config.asset && complete("screens") ? "screens" : null;
+    return [group, directory];
+  }));
+  const usesRussianScreens = config.asset && [...screenshotGroups.values()].includes("screens");
   screenshotGroups.set("any", [...screenshotGroups.values()].some(Boolean));
-  template = template.replace(blocks, (_, group, content) => (screenshotGroups.get(group) ? content : ""));
+  template = template.replace(blocks, (_, group, content) => {
+    const directory = screenshotGroups.get(group);
+    if (!directory) return "";
+    return content.replace(/\{\{asset\.([^{}]+)\}\}/g, (_, filename) => `/${directory}/${filename}`);
+  });
+  template = template.replace("{{russianScreensNote}}", usesRussianScreens ?
+    '<p class="screens-language-note">{{text.index.russianScreensNote}}</p>' : "");
   const cover = !config.asset ? "screens/social-cover.webp" :
     assetExists(`public/${assetRoot}/social-cover.webp`) ?
       `${assetRoot}/social-cover.webp` : "screens/social-neutral.webp";
@@ -108,7 +120,6 @@ export function renderPage(locale, page, assetExists = (file) => existsSync(reso
       });
     }
     if (name.startsWith("missing.")) return screenshotGroups.get(name.slice(8)) ? "" : "text-only";
-    if (name.startsWith("asset.")) return `/${assetRoot}/${name.slice(6)}`;
     if (name.startsWith("route.")) return route(locale, name.slice(6));
     if (!Object.hasOwn(all, name)) throw new Error(`Unknown template key: ${name}`);
     return all[name];

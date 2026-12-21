@@ -47,6 +47,7 @@ nav a:hover { text-decoration: underline; }
 .button { display: inline-flex; align-items: center; justify-content: space-between; gap: 1.8rem; min-height: 56px; padding: .85rem 1.3rem; border-radius: 12px; color: var(--white); background: var(--accent); font-size: .97rem; font-weight: 700; text-decoration: none; }
 .button span { font-size: 1.3rem; line-height: 1; }
 .hero .button { margin-top: 1.8rem; }
+.screens-language-note { margin: .85rem 0 0; color: var(--muted); font-size: .85rem; }
 .release { margin-top: .9rem; font-size: .83rem; }
 .hero-devices { position: relative; isolation: isolate; display: flex; gap: 2%; align-items: flex-start; justify-content: center; padding-block: .5rem 3rem; }
 .hero-devices::before { content: ""; position: absolute; z-index: -1; inset: 12% -2% 10%; background: var(--lavender); border-radius: 50%; }

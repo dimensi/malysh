@@ -61,32 +61,41 @@ test("links, fragment targets and assets resolve; the support email and current 
   }
 });
 
-test("foreign-language landing pages never reuse Russian UI or the Russian Open Graph art", () => {
+test("English and Kazakh pages disclose temporary Russian screenshots without reusing the Russian Open Graph cover", () => {
   assert.match(docs.get("/"), /src="\/screens\/mom-diary\.webp"/);
   assert.match(docs.get("/"), /screens\/social-cover\.webp/);
+  assert.doesNotMatch(docs.get("/"), /screens-language-note/);
   for (const locale of ["en", "kk"]) {
-    const doc = docs.get(route(locale, "index"));
-    assert.doesNotMatch(doc, /src="\/screens\/[^"/]+\.webp"/);
+    const doc = renderPage(locale, "index", (path) => !path.includes(locales[locale].asset) && existsSync(resolve(root, path)));
+    const copy = JSON.parse(readFileSync(resolve(root, `i18n/${locale}.json`), "utf8"));
+    assert.ok(doc.includes('src="/screens/mom-diary.webp"'));
+    assert.ok(doc.includes(`alt="${copy["index.alt.1"].replaceAll("'", "&#39;")}"`));
+    assert.ok(doc.includes(`<p class="screens-language-note">${copy["index.russianScreensNote"]}</p>`));
+    assert.match(doc, /screens\/social-neutral\.webp/);
     assert.doesNotMatch(doc, /\/screens\/social-cover\.webp/);
-    assert.ok(doc.includes("hero-illustration") || doc.includes(`/screens/${locales[locale].asset}/mom-diary.webp`));
   }
   const en = readFileSync(resolve(root, "i18n/en.json"), "utf8");
   assert.doesNotMatch(en, /\p{Script=Cyrillic}/u);
 });
 
-test("a captured section is shown even when optional sections are pending; a partial group has no broken images", () => {
-  // Studio exports the same filenames to a locale directory. These are
-  // existence fixtures only: no Russian or fabricated captures are published.
+test("complete localized groups take precedence; partial groups stay Russian rather than mixing interfaces", () => {
   const available = new Set([
     "screens/en-US/mom-diary.webp", "screens/en-US/dad-history.webp",
-    "screens/en-US/care.webp", // statistics.webp is not ready
+    "screens/en-US/care.webp", // localized statistics.webp is not ready
+    "screens/care.webp", "screens/statistics.webp",
     "screens/en-US/watch-feeding.webp", "screens/en-US/watch-today.webp",
+    "screens/watch-feeding.webp", "screens/watch-today.webp",
     "public/screens/en-US/social-cover.webp",
   ]);
   const html = renderPage("en", "index", (path) => available.has(path));
   assert.match(html, /src="\/screens\/en-US\/mom-diary\.webp"/);
   assert.match(html, /src="\/screens\/en-US\/watch-today\.webp"/);
+  assert.match(html, /src="\/screens\/care\.webp"/);
+  assert.match(html, /src="\/screens\/statistics\.webp"/);
+  assert.match(html, /screens-language-note/);
   assert.match(html, /property="og:image" content="https:\/\/malysh\.dimensi\.dev\/screens\/en-US\/social-cover\.webp"/);
-  assert.doesNotMatch(html, /hero-illustration|screens\/(?:en-US\/)?(?:care|statistics|pro-diary|pro-schedule)\.webp/);
+  assert.doesNotMatch(html, /hero-illustration|screens\/en-US\/care\.webp|src="\/screens\/watch-today\.webp"/);
   assert.match(html, /class="container section export-inner text-only"/);
+  const onlyLocalized = renderPage("en", "index", (path) => path.includes("en-US") && available.has(path));
+  assert.doesNotMatch(onlyLocalized, /screens-language-note|screens\/en-US\/care\.webp/);
 });
