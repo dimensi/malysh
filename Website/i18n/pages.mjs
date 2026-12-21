@@ -113,5 +113,7 @@ export function renderPage(locale, page, assetExists = (file) => existsSync(reso
     if (!Object.hasOwn(all, name)) throw new Error(`Unknown template key: ${name}`);
     return all[name];
   }).replace(/\{\{route\.(index|support|privacy)\}\}/g, (_, target) => route(locale, target));
+  const leaked = result.match(/\{\{[^{}]+\}\}|\{(?:text|asset|route|missing)\.[^{}]+\}/);
+  if (leaked) throw new Error(`Unresolved template placeholder in ${locale}/${page}: ${leaked[0]}`);
   return result;
 }

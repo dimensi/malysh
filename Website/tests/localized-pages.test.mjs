@@ -25,6 +25,11 @@ test("nine static pages keep clean paths, reciprocal alternates, and the current
     assert.ok(doc.includes(`<meta property="og:locale" content="${og}">`), pathname);
     assert.ok(doc.includes(`<link rel="canonical" href="${origin + pathname}">`), pathname);
     assert.ok(doc.includes(`<meta property="og:url" content="${origin + pathname}">`), pathname);
+    for (const tag of ["description", "og:title", "og:description"])
+      assert.match(doc, new RegExp(`<meta (?:name|property)="${tag}" content="[^{}"]+">`), pathname);
+    const completeDoc = renderPage(locale, page, () => true);
+    for (const [, label] of completeDoc.matchAll(/(?:alt|aria-label)="([^"]*)"/g))
+      assert.doesNotMatch(label, /[{}]/, pathname);
     assert.ok(doc.includes(`hreflang="x-default" href="${origin + route("ru", page)}"`), pathname);
     const switcher = doc.match(/<nav class="language-nav"[^>]*>.*?<\/nav>/)?.[0];
     for (const [other, config] of Object.entries(locales)) {
@@ -33,7 +38,7 @@ test("nine static pages keep clean paths, reciprocal alternates, and the current
       assert.ok(switcher?.includes(`href="${alternate}" lang="${config.lang}" hreflang="${other}"`), pathname);
     }
     assert.ok(switcher.includes(`aria-current="page">${name}<`), pathname);
-    assert.doesNotMatch(doc, /\{\{[^{}]+\}\}|\{(?:[0-9]+|br|\/?em|→)\}|http-equiv=["']refresh["']/,
+    assert.doesNotMatch(doc, /\{\{[^{}]+\}\}|\{(?:[0-9]+|br|\/?em|→|(?:text|asset|route|missing)\.[^{}]+)\}|http-equiv=["']refresh["']/,
       pathname);
   }
 });
