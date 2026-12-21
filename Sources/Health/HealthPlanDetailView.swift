@@ -360,14 +360,19 @@ struct HealthPlanDetailView: View {
         _ item: HealthPlanItem, projection: HealthProjection, due: Bool, canSchedule: Bool
     ) -> some View {
         let state = visitState(item, projection: projection)
-        if case .none = state, !projection.healthOptionalDoseIsActionable(item) {
+        if case let .completed(record) = state {
+            Section {
+                recordLink(record.id)
+                    .listRowBackground(AppDesign.Palette.accent.opacity(0.16))
+            }
+        } else if case .none = state, !projection.healthOptionalDoseIsActionable(item) {
             EmptyView()
         } else {
             Section {
                 VStack(spacing: AppDesign.Spacing.group) {
                     switch state {
-                    case let .completed(record):
-                        recordLink(record.id)
+                    case .completed:
+                        EmptyView()
                     case let .active(record):
                         primaryLink("Открыть визит", symbol: "calendar", route: .visit(record.id))
                         if projection.healthOptionalDoseIsActionable(item) {
@@ -544,8 +549,16 @@ struct HealthPlanDetailView: View {
 
     private func recordLink(_ id: UUID) -> some View {
         HealthDetailLink(store: store, baby: baby, route: .fact(id), path: path) {
-            Label("Посмотреть запись", systemImage: "doc.text")
-                .fixedSize(horizontal: false, vertical: true)
+            Label {
+                Text("Посмотреть запись")
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .fixedSize(horizontal: false, vertical: true)
+            } icon: {
+                Image(systemName: "doc.text")
+                    .foregroundStyle(AppDesign.Palette.accent)
+            }
+            .frame(maxWidth: .infinity, minHeight: AppDesign.Metrics.minimumTouch, alignment: .leading)
         }
         .accessibilityIdentifier("health.plan.primary")
     }

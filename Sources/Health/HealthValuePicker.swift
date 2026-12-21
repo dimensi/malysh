@@ -52,7 +52,7 @@ struct HealthValueItem: Identifiable, Equatable, Sendable {
 struct HealthValuePicker: View {
     let title: String
     var searchPrompt = "Поиск"
-    var emptySearchHint: LocalizedStringKey? = nil
+    var manualSearchHint: LocalizedStringKey? = nil
     let knownTitle: String
     var matchingTitle: String?
     var matching: [HealthValueItem] = []
@@ -139,11 +139,11 @@ struct HealthValuePicker: View {
                     }
                 }
             } else {
-                if !hasAnyMatch, let emptySearchHint {
+                if !hasAnyMatch, let manualSearchHint {
                     ContentUnavailableView(
                         "Врачей пока нет",
                         systemImage: "person.crop.circle",
-                        description: Text(emptySearchHint)
+                        description: Text(manualSearchHint)
                     )
                 }
                 if selection != nil {
@@ -165,8 +165,14 @@ struct HealthValuePicker: View {
                     }
                 }
                 if !knownMatches.isEmpty {
-                    Section(knownTitle) {
+                    Section {
                         rows(knownMatches)
+                    } header: {
+                        Text(knownTitle)
+                    } footer: {
+                        if let manualSearchHint {
+                            Text(manualSearchHint)
+                        }
                     }
                 }
             }
