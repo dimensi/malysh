@@ -349,7 +349,7 @@ struct HealthVisitOutcomeEditor: View {
         }
 
         return item.infections.isEmpty
-            ? item.displayTitle : item.displayInfections.joined(separator: ", ")
+            ? item.displayTitle : item.displayInfections.formatted(.list(type: .and))
     }
 
     private func vaccineRowSubtitle(_ item: HealthPlanItem) -> String? {

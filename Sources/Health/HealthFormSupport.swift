@@ -113,7 +113,14 @@ enum HealthDateFormatting {
 
     static func range(_ start: CivilDay, _ end: CivilDay?) -> String {
         guard let end, end != start else { return day(start) }
-        return "\(day(start)) – \(day(end))"
+        guard let startDate = start.healthDate, let endDate = end.healthDate else {
+            return "\(day(start)) – \(day(end))"
+        }
+        let style = Date.IntervalFormatStyle(
+            locale: .current, calendar: CivilDay.healthCalendar,
+            timeZone: CivilDay.healthCalendar.timeZone
+        ).year().month(.wide).day()
+        return style.format(startDate ..< endDate.addingTimeInterval(1))
     }
 }
 
@@ -376,7 +383,7 @@ struct HealthPlanLinkPicker: View {
 
     private func matches(_ item: HealthPlanItem, query: String) -> Bool {
         [item.title, item.infections.joined(separator: ", "), item.age, item.dose, item.condition,
-         item.displayTitle, item.displayInfections.joined(separator: ", "), item.displayAge, item.displayDose,
+         item.displayTitle, item.displayInfections.formatted(.list(type: .and)), item.displayAge, item.displayDose,
          item.displayCondition]
             .compactMap(\.self)
             .contains { $0.localizedStandardContains(query) }
@@ -440,7 +447,7 @@ struct HealthPlanLinkPicker: View {
             return item.displayTitle
         }
         if item.kind == .vaccine, item.source != nil, !item.infections.isEmpty {
-            return item.displayInfections.joined(separator: ", ")
+            return item.displayInfections.formatted(.list(type: .and))
         }
 
         return item.displayTitle

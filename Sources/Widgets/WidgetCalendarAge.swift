@@ -32,14 +32,6 @@ struct WidgetCalendarAge {
         String(localized: "\(months) месяцев")
     }
 
-    /// Pluralized unit for the watch widget's separate number/unit layout.
-    var yearUnit: String {
-        let phrase = yearText
-        let prefix = years.formatted()
-        guard phrase.hasPrefix(prefix) else { return phrase }
-        return String(phrase.dropFirst(prefix.count)).trimmingCharacters(in: .whitespaces)
-    }
-
     var yearText: String {
         String(localized: "\(years) лет")
     }

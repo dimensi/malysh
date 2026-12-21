@@ -94,6 +94,18 @@ final class PlaybackTests: XCTestCase {
         XCTAssertEqual(BirthdayFacts.lines(for: CelebrationMetrics(weightGrams: 40, heightCM: 0), locale: ru), [])
         XCTAssertEqual(BirthdayFacts.lines(for: CelebrationMetrics(weightGrams: 7200), locale: ru),
                        ["На 7,2 кг больше счастья"])
+        let en = Locale(identifier: "en_US")
+        XCTAssertEqual(BirthdayFacts.lines(for: stats, locale: en), [
+            "21 warm feedings",
+            "487 hours of sweet sleep",
+            "6.4 kg more happiness",
+            "24 cm closer to the stars",
+        ])
+        let kk = Locale(identifier: "kk_KZ")
+        XCTAssertEqual(BirthdayFacts.lines(for: CelebrationMetrics(feedings: 2, sleepSeconds: 7200), locale: kk), [
+            "2 жылы тамақтандыру",
+            "2 сағат тәтті ұйқы",
+        ])
     }
 
     @MainActor

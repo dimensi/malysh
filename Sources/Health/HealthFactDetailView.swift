@@ -120,7 +120,7 @@ struct HealthFactDetailView: View {
     private func vaccinationDetails(_ fact: HealthFact) -> some View {
         Section("Прививка") {
             if !fact.infections.isEmpty {
-                LabeledContent("Инфекции", value: fact.displayInfections.joined(separator: ", "))
+                LabeledContent("Инфекции", value: fact.displayInfections.formatted(.list(type: .and)))
             }
             if let vaccine = fact.displayVaccine?.healthFieldValue {
                 LabeledContent("Препарат", value: vaccine)

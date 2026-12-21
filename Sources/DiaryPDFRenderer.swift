@@ -83,8 +83,6 @@ enum DiaryPDFRenderer {
         private let report: DiaryPDFReport
         private let context: UIGraphicsPDFRendererContext
         private let locale = Locale.current
-        private let dateFormatter = DateFormatter()
-        private let numberFormatter = NumberFormatter()
         private var y: CGFloat = 0
         private var pageNumber = 0
 
@@ -103,11 +101,6 @@ enum DiaryPDFRenderer {
         init(report: DiaryPDFReport, context: UIGraphicsPDFRendererContext) {
             self.report = report
             self.context = context
-            dateFormatter.locale = locale
-            dateFormatter.calendar = report.calendar
-            dateFormatter.timeZone = report.calendar.timeZone
-            numberFormatter.locale = locale
-            numberFormatter.numberStyle = .decimal
         }
 
         func drawSummary() throws {
@@ -212,8 +205,7 @@ enum DiaryPDFRenderer {
             let dateLabel = measurement.measuredAt < report.startDate
                 ? String(localized: "\(latest) · до периода") : latest
             guard let delta = item.change, let first = item.firstInPeriod else { return dateLabel }
-            let sign = delta > 0 ? "+" : ""
-            let change = "\(sign)\(number(delta)) \(measurement.type.unit)"
+            let change = "\(signedNumber(delta)) \(measurement.type.unit)"
             return "\(dateLabel)\n" + String(localized: "\(change) с \(measurementDate(first.measuredAt))")
         }
 
@@ -497,7 +489,9 @@ enum DiaryPDFRenderer {
                 String(localized: "— Нет записей в категории. Смешанный подгузник учтён в обеих колонках."),
                 at: margin, y: 771, width: width, size: 10, color: muted
             )
-            let generated = "\(format(report.generatedAt, .longDay)), \(shortTime(report.generatedAt))"
+            let generated = report.generatedAt.formatted(
+                dateStyle.day().month(.wide).year().hour().minute()
+            )
             let zone = utcOffset(at: report.generatedAt)
             label(
                 String(localized: "«Малыш» · записи на этом iPhone · сформировано \(generated) (\(zone))"),
@@ -511,22 +505,14 @@ enum DiaryPDFRenderer {
                   align: .right)
         }
 
+        private var dateStyle: Date.FormatStyle {
+            Date.FormatStyle(locale: locale, calendar: report.calendar, timeZone: report.calendar.timeZone)
+        }
+
         private var period: String {
             let first = report.startDate
             let last = report.endDate
-            let sameDay = report.calendar.isDate(first, inSameDayAs: last)
-            if usesRussianDateStyle {
-                if sameDay {
-                    return localizedDate(first, template: "d MMMM yyyy")
-                }
-                if report.calendar.isDate(first, equalTo: last, toGranularity: .month) {
-                    return "\(localizedDate(first, template: "d"))–\(localizedDate(last, template: "d MMMM yyyy"))"
-                }
-                let firstTemplate = report.calendar.isDate(first, equalTo: last, toGranularity: .year)
-                    ? "d MMMM" : "d MMMM yyyy"
-                return "\(localizedDate(first, template: firstTemplate)) — \(localizedDate(last, template: "d MMMM yyyy"))"
-            }
-            if sameDay {
+            if report.calendar.isDate(first, inSameDayAs: last) {
                 return format(first, .longDay)
             }
             let style = Date.IntervalFormatStyle(
@@ -544,47 +530,21 @@ enum DiaryPDFRenderer {
             return "UTC\(offset < 0 ? "−" : "+")\(minutes / 60)\(fraction)"
         }
 
-        private var usesRussianDateStyle: Bool {
-            locale.language.languageCode?.identifier == "ru" && locale.region?.identifier == "RU"
-        }
-
-        private func localizedDate(_ value: Date, template: String) -> String {
-            dateFormatter.setLocalizedDateFormatFromTemplate(template)
-            var result = dateFormatter.string(from: value)
-            if locale.language.languageCode?.identifier == "ru" {
-                for suffix in ["\u{00A0}г.", "\u{202F}г.", " г."] where result.hasSuffix(suffix) {
-                    result.removeLast(suffix.count)
-                    break
-                }
-            }
-            return result
-        }
-
         private func format(_ value: Date, _ form: DiaryPDFDateForm) -> String {
-            let template = switch form {
-            case .dayMonth: "d MMMM"
-            case .dayMonthAbbreviated: "d MMM"
-            case .dayMonthYear, .longDay: "d MMMM yyyy"
+            let style: Date.FormatStyle = switch form {
+            case .dayMonth: dateStyle.day().month(.wide)
+            case .dayMonthAbbreviated: dateStyle.day().month(.abbreviated)
+            case .dayMonthYear, .longDay: dateStyle.day().month(.wide).year()
             }
-            return localizedDate(value, template: template)
+            return value.formatted(style)
         }
 
         private func shortTime(_ value: Date) -> String {
-            value.formatted(Date.FormatStyle(
-                date: .omitted, time: .omitted, locale: locale,
-                calendar: report.calendar, timeZone: report.calendar.timeZone
-            ).hour().minute())
-        }
-
-        private func numericDate(_ value: Date) -> String {
-            value.formatted(Date.FormatStyle(
-                date: .numeric, time: .omitted, locale: locale,
-                calendar: report.calendar, timeZone: report.calendar.timeZone
-            ))
+            value.formatted(dateStyle.hour().minute())
         }
 
         private func numericDateTime(_ value: Date) -> String {
-            "\(numericDate(value)) \(shortTime(value))"
+            value.formatted(dateStyle.day(.twoDigits).month(.twoDigits).year().hour().minute())
         }
 
         private func isToday(_ day: Date) -> Bool {
@@ -592,8 +552,15 @@ enum DiaryPDFRenderer {
         }
 
         private func number(_ value: Double, digits: Int = 10) -> String {
-            numberFormatter.maximumFractionDigits = digits
-            return numberFormatter.string(from: NSNumber(value: value)) ?? String(value)
+            value.formatted(.number.precision(.fractionLength(0 ... digits)).locale(locale))
+        }
+
+        private func signedNumber(_ value: Double, digits: Int = 10) -> String {
+            value.formatted(
+                .number.precision(.fractionLength(0 ... digits))
+                    .sign(strategy: .always(includingZero: false))
+                    .locale(locale)
+            )
         }
 
         private func measurementText(_ measurement: ChildMeasurement) -> String {
@@ -603,21 +570,10 @@ enum DiaryPDFRenderer {
         private func duration(_ value: TimeInterval, seconds: Bool = false) -> String {
             let rounded = (seconds ? value : value / 60).rounded()
             guard rounded.isFinite, rounded >= 0, let count = Int(exactly: rounded) else { return "—" }
-            let wholeMinutes = seconds ? count / 60 : count
-            let remainder = seconds ? count % 60 : 0
-            let hours = wholeMinutes / 60
-            let minutes = wholeMinutes % 60
-            var parts: [String] = []
-            if hours > 0 {
-                parts.append(String(localized: "\(hours) ч"))
-            }
-            if minutes > 0 {
-                parts.append(String(localized: "\(minutes) мин"))
-            }
-            if seconds, remainder > 0 || parts.isEmpty {
-                parts.append(String(localized: "\(remainder) с"))
-            }
-            return parts.isEmpty ? String(localized: "0 мин") : parts.joined(separator: " ")
+            let duration = seconds ? Duration.seconds(count) : Duration.seconds(count * 60)
+            let allowed: Set<Duration.UnitsFormatStyle.Unit> = seconds
+                ? [.hours, .minutes, .seconds] : [.hours, .minutes]
+            return duration.formatted(.units(allowed: allowed, width: .abbreviated).locale(locale))
         }
 
         private func columnStart(_ column: Int) -> CGFloat {

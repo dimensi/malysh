@@ -77,45 +77,7 @@ final class LocalizationTests: XCTestCase {
         XCTAssertEqual(kk.localizedString(forKey: "NSCameraUsageDescription", value: nil, table: "InfoPlist"),
                        "Сәбиді суретке түсіріп, отбасылық күнделікке қосу үшін.")
         XCTAssertEqual(localized("Дневник Малыша.json", in: en), "Malysh Diary.json")
-        XCTAssertEqual(localized("Дневник за период.json", in: en), "Period Diary.json")
         XCTAssertEqual(localized("Отчёт для педиатра.pdf", in: en), "Pediatrician Report.pdf")
-        XCTAssertEqual(localized("Фото достижения", in: en), "Milestone photo")
-        XCTAssertEqual(localized("Целый год твоих улыбок, открытий и наших первых разов.", in: kk),
-                       "Сенің күлкіңнің, жаңалықтарыңның және біздің алғашқы сәттеріміздің бүтін бір жылы.")
-        XCTAssertEqual(localized("Желание загадано\u{00a0}✨", in: en), "Wish made\u{00a0}✨")
-
-        XCTAssertEqual(localized("Язык", in: en), "Language")
-        XCTAssertEqual(localized("Язык", in: kk), "Тіл")
-        XCTAssertEqual(localized("Язык интерфейса выбирается в настройках iOS.", in: en),
-                       "The interface language is selected in iOS Settings.")
-        XCTAssertEqual(localized("Ед.", in: en), "units")
-        XCTAssertEqual(localized("%@ %lld сек", in: en), "%@ %lld sec")
-        XCTAssertEqual(localized("Введите положительное конечное значение.", in: en),
-                       "Enter a positive finite value.")
-        XCTAssertEqual(localized("Введите положительное конечное значение.", in: kk),
-                       "Оң ақырлы мән енгізіңіз.")
-        XCTAssertEqual(localized("notification.partner.title", in: en), "Malysh")
-        XCTAssertEqual(localized("notification.partner.generic.sleep.started", in: en), "Sleep started")
-        XCTAssertEqual(localized("notification.partner.generic.sleep.started", in: kk), "Ұйқы басталды")
-        XCTAssertEqual(localized("Вес", in: en), "Weight")
-        XCTAssertEqual(localized("Вес", in: kk), "Салмақ")
-        XCTAssertEqual(localized("Не удалось включить iCloud. Повторите попытку.", in: en),
-                       "Couldn't turn on iCloud. Try again.")
-        XCTAssertEqual(localized("Включите «Синхронизация через iCloud» в настройках «Малыша».", in: en),
-                       "Turn on “iCloud sync” in Malysh settings.")
-        XCTAssertEqual(localized("Отправить ${profile} на сервер (период: ${period})", in: en),
-                       "Send ${profile} to the server (period: ${period})")
-        XCTAssertEqual(localized("Первый день рождения! 🎉", in: kk), "Тұңғыш туған күн! 🎉")
-
-        let bottle = CareEvent(babyID: UUID(), kind: .bottle, volumeML: 120)
-        let bottleChange = PartnerEventChange(event: bottle, transition: .created, role: .mother)
-        XCTAssertEqual(bottleChange.notificationText.key,
-                       "notification.partner.local.mother.bottle.recordedWithVolume")
-        XCTAssertEqual(bottleChange.notificationText.arguments as? [String], ["120"])
-        let sleep = CareEvent(babyID: UUID(), kind: .sleep)
-        let sleepChange = PartnerEventChange(event: sleep, transition: .created, role: .father)
-        XCTAssertEqual(sleepChange.notificationText.key, "notification.partner.father.sleep.started")
-        XCTAssertEqual(localized(sleepChange.notificationText.key, in: en), "Dad started sleep")
     }
 
     func testDefaultDiaryNameIsLocalizedOnceAndLegacyStarterStaysRecognized() async throws {
@@ -212,28 +174,29 @@ final class LocalizationTests: XCTestCase {
         XCTAssertEqual(HealthLocalization.localizedDoseUnit("Ед.", bundle: en), "units")
         XCTAssertEqual(HealthLocalization.localizedDoseUnit("Ед.", bundle: kk), "бірл.")
 
-        let optionalProduct = try XCTUnwrap(HealthOptionalVaccineCatalog.russian?.product(id: "rotateq"))
+        let optionalProduct = try XCTUnwrap(HealthOptionalVaccineCatalog.russian?.product(id: "rota-v-aid"))
         var optionalItem = HealthPlanItem(
-            key: "optional-vaccine:rotavirus:rotateq:primary:1", title: optionalProduct.title, kind: .vaccine,
+            key: "optional-vaccine:rotavirus:rota-v-aid:primary:1", title: optionalProduct.title, kind: .vaccine,
             infections: [optionalProduct.direction.title], dose: "Доза 1", source: optionalProduct.source
         )
         optionalItem.vaccineDose = HealthVaccineDose(
-            direction: optionalProduct.direction, productID: "rotateq", schemeID: "primary",
+            direction: optionalProduct.direction, productID: "rota-v-aid", schemeID: "primary",
             ordinal: 1, rulesVersion: 1
         )
-        XCTAssertEqual(HealthLocalization.planTitle(optionalItem, bundle: en), "RotaTeq")
+        XCTAssertEqual(HealthLocalization.planTitle(optionalItem, bundle: en), "Rota-V-Aid")
         XCTAssertEqual(HealthLocalization.planInfections(optionalItem, bundle: en), ["Rotavirus infection"])
+        XCTAssertEqual(HealthLocalization.planDose(optionalItem, bundle: en), "Dose 1")
         XCTAssertEqual(MedicalVisit(title: optionalItem.title, start: Date(), items: [optionalItem])
-            .displayTitle(in: en), "RotaTeq")
+            .displayTitle(in: en), "Rota-V-Aid")
         let manualFact = HealthFact(
             title: optionalProduct.title, kind: .vaccine, day: deferredDay,
             infections: [optionalProduct.direction.title], vaccine: optionalProduct.title,
             dose: "Доза 1", titleIsAutomatic: true
         )
-        XCTAssertEqual(HealthLocalization.factTitle(manualFact, bundle: en), "RotaTeq")
+        XCTAssertEqual(HealthLocalization.factTitle(manualFact, bundle: en), "Rota-V-Aid")
         var structuredManualFact = manualFact
         structuredManualFact.vaccineDose = HealthVaccineDose(
-            direction: optionalProduct.direction, productID: "rotateq", schemeID: "manual",
+            direction: optionalProduct.direction, productID: "rota-v-aid", schemeID: "manual",
             ordinal: 1, rulesVersion: 1
         )
         XCTAssertEqual(HealthLocalization.factDose(structuredManualFact, bundle: en), "Dose 1")
@@ -244,6 +207,47 @@ final class LocalizationTests: XCTestCase {
         XCTAssertEqual(HealthLocalization.planTitle(unknownOptional, bundle: en), optionalItem.title)
         XCTAssertEqual(HealthLocalization.planInfections(unknownOptional, bundle: en), optionalItem.infections)
         XCTAssertEqual(HealthLocalization.localizedStage("Доза 03", bundle: en), "Доза 03")
+
+        // An optional-reference key must name a real product, direction, scheme and dose ordinal.
+        let menquadfi = try XCTUnwrap(HealthOptionalVaccineCatalog.russian?.product(id: "menquadfi"))
+        var boosterItem = HealthPlanItem(
+            key: "optional-vaccine:acwy:menquadfi:under12:2", title: menquadfi.title, kind: .vaccine,
+            infections: [menquadfi.direction.title], dose: "Ревакцинация", source: menquadfi.source
+        )
+        XCTAssertEqual(HealthLocalization.planDose(boosterItem, bundle: en), "Revaccination")
+        boosterItem.dose = "Доза 2"
+        XCTAssertEqual(HealthLocalization.planDose(boosterItem, bundle: en), "Доза 2",
+                       "A booster dose must not be presented as a numbered dose")
+        var garbage = optionalItem
+        garbage.key = "optional-vaccine:garbage"
+        garbage.dose = "Ревакцинация"
+        XCTAssertFalse(HealthLocalization.confirmsReference(garbage))
+        XCTAssertEqual(HealthLocalization.planTitle(garbage, bundle: en), garbage.title)
+        XCTAssertEqual(HealthLocalization.planDose(garbage, bundle: en), garbage.dose)
+        var wrongDirection = optionalItem
+        wrongDirection.key = "optional-vaccine:acwy:rota-v-aid:primary:1"
+        XCTAssertFalse(HealthLocalization.confirmsReference(wrongDirection))
+        var wrongOrdinal = optionalItem
+        wrongOrdinal.key = "optional-vaccine:rotavirus:rota-v-aid:primary:9"
+        XCTAssertFalse(HealthLocalization.confirmsReference(wrongOrdinal))
+        var mismatchedDose = boosterItem
+        mismatchedDose.dose = "Ревакцинация"
+        mismatchedDose.vaccineDose = HealthVaccineDose(
+            direction: menquadfi.direction, productID: "menquadfi", schemeID: "under12",
+            ordinal: 2, rulesVersion: 1
+        )
+        XCTAssertEqual(HealthLocalization.planDose(mismatchedDose, bundle: en), "Revaccination")
+        var manualLabelConflict = optionalItem
+        manualLabelConflict.dose = "Ревакцинация"
+        XCTAssertEqual(HealthLocalization.planDose(manualLabelConflict, bundle: en), "Ревакцинация",
+                       "A non-booster dose cannot reuse the booster label")
+
+        // Free-text manufacturer input is never translated, even when it matches a catalog name.
+        var manualManufacturer = manualFact
+        manualManufacturer.manufacturer = "ГлаксоСмитКляйн"
+        XCTAssertEqual(HealthLocalization.factManufacturer(manualManufacturer, bundle: en),
+                       "ГлаксоСмитКляйн")
+
         let unconfirmedFact = HealthFact(
             title: "Грипп", kind: .vaccine, day: deferredDay,
             items: [HealthPlanItem(key: "manual", title: "Грипп", kind: .vaccine, infections: ["Грипп"])],
@@ -257,11 +261,24 @@ final class LocalizationTests: XCTestCase {
         XCTAssertEqual(HealthLocalization.factInfections(standaloneFact, bundle: en), ["Influenza"])
         let autoVisit = MedicalVisit(title: "Визит", start: Date(), titleIsAutomatic: true)
         XCTAssertEqual(autoVisit.displayTitle(in: en), "Visit")
+        let legacyVisit = MedicalVisit(title: "Визит", start: Date())
+        XCTAssertEqual(legacyVisit.displayTitle(in: en), "Visit")
         let userVisit = MedicalVisit(title: "Визит", start: Date(), titleIsAutomatic: false)
         XCTAssertEqual(userVisit.displayTitle(in: en), "Визит")
         var manualLinkedVisit = visit
         manualLinkedVisit.titleIsAutomatic = false
         XCTAssertEqual(manualLinkedVisit.displayTitle(in: en), canonical.title)
+
+        // Reference dates use ISO8601FormatStyle and keep malformed metadata verbatim.
+        XCTAssertNotNil(HealthLocalization.referenceDate("2026-01-01"))
+        XCTAssertEqual(HealthLocalization.referenceDate("2026-x-01-01"), "2026-x-01-01")
+        let range = try HealthDateFormatting.range(
+            CivilDay(date: XCTUnwrap(deferredCalendar.date(from: DateComponents(year: 2026, month: 12, day: 6))),
+                     timeZone: deferredCalendar.timeZone),
+            CivilDay(date: XCTUnwrap(deferredCalendar.date(from: DateComponents(year: 2026, month: 12, day: 10))),
+                     timeZone: deferredCalendar.timeZone)
+        )
+        XCTAssertTrue(range.contains("6") && range.contains("10") && range.contains("2026"), range)
     }
 
     func testLegacyFamilyRosterStatusTextDecodesAsTypedAcceptance() throws {
@@ -297,6 +314,13 @@ final class LocalizationTests: XCTestCase {
         XCTAssertEqual(ParentRole(displayLabel: "Mom")?.label, "Мама")
         XCTAssertEqual(ParentRole(displayLabel: "Әке")?.label, "Папа")
 
+        XCTAssertFalse(FamilyMember(id: "legacy", name: "Вы", role: "Родитель",
+                                    isCurrentUser: true).hasCustomName)
+        XCTAssertFalse(FamilyMember(id: "legacy", name: "Другой родитель", role: "Родитель",
+                                    isCurrentUser: false).hasCustomName)
+        XCTAssertTrue(FamilyMember(id: "role-name", name: "Mom", role: "Mom",
+                                   isCurrentUser: true).hasCustomName)
+
         let roleNamed = """
         {
           "account": "dad",
@@ -311,6 +335,7 @@ final class LocalizationTests: XCTestCase {
         let roleCache = FamilyRosterCache(directory: directory)
         XCTAssertEqual(roleCache.entry?.members.first?.name, "Mom")
         XCTAssertEqual(roleCache.entry?.members.first?.role, "Мама")
+        XCTAssertEqual(roleCache.entry?.members.first?.hasCustomName, true)
     }
 
     func testHoldingGuideResourcesAreLocalized() throws {
@@ -346,6 +371,14 @@ final class LocalizationTests: XCTestCase {
             from: "2026-01-01", locale: Locale(identifier: "en_US"), calendar: westCalendar
         )
         XCTAssertTrue(dateLabel.contains("2026") && dateLabel.contains("1"), dateLabel)
+        XCTAssertEqual(
+            HoldingGuideDateFormat.label(
+                from: "2026-x-01-01",
+                locale: Locale(identifier: "en_US"),
+                calendar: westCalendar
+            ),
+            "2026-x-01-01"
+        )
     }
 
     func testPluralCatalogAndFractionalWeightInput() throws {

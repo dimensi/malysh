@@ -99,20 +99,7 @@ struct HealthTodayContextCard: View {
     }
 
     private func agePhrase(_ item: HealthPlanItem) -> String? {
-        guard let age = item.age else { return nil }
-        guard HealthLocalization.confirmsCanonicalAge(item) else { return age }
-        let displayed = item.displayAge ?? age
-        return switch age {
-        case "Первые 24 часа жизни": String(localized: "в первые 24 часа жизни")
-        case "Первые 28 дней": String(localized: "в первые 28 дней")
-        case "3–7-й день жизни": String(localized: "на 3–7-й день жизни")
-        default:
-            if age.first?.isNumber == true {
-                String(localized: "в \(displayed)")
-            } else {
-                displayed.lowercased(with: Locale.current)
-            }
-        }
+        HealthLocalization.planAgePhrase(item)
     }
 
     private func symbol(for kind: HealthKind) -> String {

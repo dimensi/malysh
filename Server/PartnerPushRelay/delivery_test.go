@@ -373,6 +373,7 @@ func TestLocalizedAlertCapabilityUsesKeysAndKeepsOldFingerprint(t *testing.T) {
 	bottle := f.event("bottle", "created", createID, 0)
 	bottle.EventID = "30000000-0000-4000-8000-000000000041"
 	bottle.ActorRole = "mother"
+	bottle.VolumeML = 120
 	post(t, f.server, "/v1/events", bottle, 1, 204)
 	if got := len(f.push.messages); got != 1 || f.push.messages[0].pushType != "alert" {
 		t.Fatalf("localized bottle submitted %d pushes, want one alert", got)
@@ -382,8 +383,11 @@ func TestLocalizedAlertCapabilityUsesKeysAndKeepsOldFingerprint(t *testing.T) {
 		t.Fatalf("localized alert is not a dictionary: %v", f.push.messages[0].payload)
 	}
 	if alert["title-loc-key"] != "notification.partner.title" ||
-		alert["loc-key"] != "notification.partner.mother.bottle.recorded" {
+		alert["loc-key"] != "notification.partner.local.mother.bottle.recordedWithVolume" {
 		t.Fatalf("localized alert keys: %v", alert)
+	}
+	if args, ok := alert["loc-args"].([]string); !ok || len(args) != 1 || args[0] != "120" {
+		t.Fatalf("localized bottle args: %v", alert)
 	}
 	if _, exists := alert["title"]; exists {
 		t.Fatalf("localized alert kept plain title: %v", alert)

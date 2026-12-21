@@ -571,8 +571,15 @@ private struct ChildProfileEditor: View {
 }
 
 private func measurementValue(_ measurement: ChildMeasurement) -> String {
-    let value = measurement.value.formatted(.number.precision(.fractionLength(0 ... 2)))
-    return String(localized: "\(value) \(measurement.type.unit)")
+    let number = FloatingPointFormatStyle<Double>.number.precision(.fractionLength(0 ... 2))
+    return switch measurement.type {
+    case .weight:
+        Measurement(value: measurement.value, unit: UnitMass.grams)
+            .formatted(.measurement(width: .abbreviated, usage: .asProvided, numberFormatStyle: number))
+    case .height, .headCircumference:
+        Measurement(value: measurement.value, unit: UnitLength.centimeters)
+            .formatted(.measurement(width: .abbreviated, usage: .asProvided, numberFormatStyle: number))
+    }
 }
 
 struct MeasurementPresentation: Identifiable {

@@ -265,7 +265,9 @@ struct BirthdayStage: View {
 
     private var finaleMessage: String {
         let custom = photos?.finale.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return custom.isEmpty ? String(localized: "Целый год твоих улыбок, открытий и наших первых разов.") : custom
+        return custom.isEmpty ? CelebrationLocalization.string(LocalizedStringResource(
+            "Целый год твоих улыбок, открытий и наших первых разов.", locale: .current, bundle: .module
+        )) : custom
     }
 
     private var greeting: LocalizedStringKey {
@@ -432,60 +434,37 @@ enum BirthdayFacts {
     static func lines(for stats: CelebrationMetrics, locale: Locale = .current) -> [String] {
         var lines: [String] = []
         if stats.feedings > 0 {
-            lines.append(localizedPlural(
-                key: "\(stats.feedings) тёплых кормлений",
-                fallback: "\(stats.feedings) \(plural(stats.feedings, "тёплое кормление", "тёплых кормления", "тёплых кормлений"))",
-                locale: locale
-            ))
+            lines.append(CelebrationLocalization.string(LocalizedStringResource(
+                "\(stats.feedings) тёплых кормлений", locale: locale, bundle: .module
+            )))
         }
         if stats.sleepSeconds > 0 {
             let hours = Int((stats.sleepSeconds / 3600).rounded())
             if hours > 0 {
-                lines.append(localizedPlural(
-                    key: "\(hours) часов сладких снов",
-                    fallback: "\(hours) \(plural(hours, "час сладких снов", "часа сладких снов", "часов сладких снов"))",
-                    locale: locale
-                ))
+                lines.append(CelebrationLocalization.string(LocalizedStringResource(
+                    "\(hours) часов сладких снов", locale: locale, bundle: .module
+                )))
             }
         }
         if let grams = stats.weightGrams, grams > 0 {
             let kilograms = rounded(grams / 1000, fractionDigits: 1)
             if kilograms > 0 {
                 let kilogramsText = number(kilograms, fractionDigits: 1, locale: locale)
-                lines.append(String(localized: "На \(kilogramsText) кг больше счастья", locale: locale))
+                lines.append(CelebrationLocalization.string(LocalizedStringResource(
+                    "На \(kilogramsText) кг больше счастья", locale: locale, bundle: .module
+                )))
             }
         }
         if let height = stats.heightCM, height > 0 {
             let centimeters = rounded(height, fractionDigits: 1)
             if centimeters > 0 {
                 let centimetersText = number(centimeters, fractionDigits: 1, locale: locale)
-                lines.append(String(localized: "На \(centimetersText) см ближе к звёздам", locale: locale))
+                lines.append(CelebrationLocalization.string(LocalizedStringResource(
+                    "На \(centimetersText) см ближе к звёздам", locale: locale, bundle: .module
+                )))
             }
         }
         return lines
-    }
-
-    private static func localizedPlural(
-        key: String.LocalizationValue, fallback: String, locale: Locale
-    ) -> String {
-        guard hasCatalog else { return fallback }
-        return String(localized: key, locale: locale)
-    }
-
-    private static var hasCatalog: Bool {
-        String(localized: "app.name") != "app.name"
-    }
-
-    static func plural(_ value: Int, _ one: String, _ few: String, _ many: String) -> String {
-        let mod100 = abs(value) % 100
-        if (11 ... 14).contains(mod100) {
-            return many
-        }
-        return switch abs(value) % 10 {
-        case 1: one
-        case 2 ... 4: few
-        default: many
-        }
     }
 
     private static func rounded(_ value: Double, fractionDigits: Int) -> Double {
@@ -494,12 +473,6 @@ enum BirthdayFacts {
     }
 
     private static func number(_ value: Double, fractionDigits: Int, locale: Locale) -> String {
-        let formatter = NumberFormatter()
-        formatter.locale = locale
-        formatter.numberStyle = .decimal
-        formatter.usesGroupingSeparator = true
-        formatter.minimumFractionDigits = 0
-        formatter.maximumFractionDigits = fractionDigits
-        return formatter.string(from: NSNumber(value: value)) ?? String(value)
+        value.formatted(.number.precision(.fractionLength(0 ... fractionDigits)).locale(locale))
     }
 }

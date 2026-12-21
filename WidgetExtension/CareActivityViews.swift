@@ -140,7 +140,6 @@ struct CareActivityTimer: View {
     var end: Date?
     var alignment: TextAlignment = .leading
     @Environment(\.locale) private var locale
-    @Environment(\.calendar) private var calendar
 
     var body: some View {
         Group {
@@ -167,14 +166,13 @@ struct CareActivityTimer: View {
     }
 
     private func finishedDuration(from start: Date, to end: Date) -> String {
-        let formatter = DateComponentsFormatter()
-        var formatterCalendar = calendar
-        formatterCalendar.locale = locale
-        formatter.calendar = formatterCalendar
-        formatter.allowedUnits = [.hour, .minute, .second]
-        formatter.unitsStyle = .abbreviated
-        formatter.maximumUnitCount = 2
-        return formatter.string(from: max(0, end.timeIntervalSince(start))) ?? String(localized: "0 сек.")
+        let duration = Duration.seconds(max(0, end.timeIntervalSince(start)))
+        return duration.formatted(
+            .units(
+                allowed: [.hours, .minutes, .seconds], width: .abbreviated,
+                maximumUnitCount: 2
+            ).locale(locale)
+        )
     }
 }
 

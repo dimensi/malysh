@@ -21,9 +21,9 @@ extension EventKind {
 
 func durationText(_ seconds: TimeInterval) -> String {
     let minutes = max(0, Int(seconds / 60))
-    return minutes >= 60
-        ? String(localized: "\(minutes / 60) ч \(minutes % 60) мин")
-        : String(localized: "\(minutes) мин")
+    return Duration.seconds(minutes * 60).formatted(
+        .units(allowed: [.hours, .minutes], width: .abbreviated)
+    )
 }
 
 func sleepDurationText(from start: Date, to end: Date) -> String {

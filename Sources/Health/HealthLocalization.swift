@@ -50,6 +50,28 @@ enum HealthLocalization {
 
     private static let optionalGuidance = "Справочный план. Схему и дату уточните с педиатром."
 
+    /// Canonical Russian age labels mapped to complete catalog phrases (preposition/case applied).
+    private static let canonicalAgePhrases: [String: String] = {
+        let ages = [
+            "1 месяц", "2 месяца", "3 месяца", "4 месяца", "4,5 месяца", "5 месяцев",
+            "6 месяцев", "7 месяцев", "8 месяцев", "9 месяцев", "10 месяцев", "11 месяцев",
+            "12 месяцев", "1 год 3 месяца", "1 год 6 месяцев", "20 месяцев", "2 года", "3 года",
+            "4 года", "5 лет", "6 лет", "6–7 лет", "7 лет", "8 лет", "9 лет", "10 лет",
+            "11 лет", "12 лет", "13 лет", "14 лет", "15 лет", "16 лет", "17 лет",
+        ]
+        var phrases = Dictionary(uniqueKeysWithValues: ages.map { ($0, "в \($0)") })
+        phrases.merge([
+            "Первые 24 часа жизни": "в первые 24 часа жизни",
+            "Первые 28 дней": "в первые 28 дней",
+            "3–7-й день жизни": "на 3–7-й день жизни",
+            "В течение первого года жизни": "в течение первого года жизни",
+            "Не позднее 28-го дня жизни": "не позднее 28-го дня жизни",
+            "От 1 года до 17 лет включительно": "от 1 года до 17 лет включительно",
+            "С 6 месяцев": "с 6 месяцев",
+        ]) { _, new in new }
+        return phrases
+    }()
+
     /// Looks up a canonical Russian catalog string through the compiled String Catalog.
     /// Missing entries fall back to the canonical source text.
     static func localized(_ canonical: String, bundle: Bundle) -> String {
@@ -84,6 +106,10 @@ enum HealthLocalization {
 
     static func localizedNote(_ value: String, bundle: Bundle) -> String {
         localizedKnown(value, in: knownNotes, bundle: bundle) ?? value
+    }
+
+    static func joinedInfections(_ infections: [String]) -> String {
+        infections.formatted(.list(type: .and))
     }
 
     static func localizedDirectionTitle(_ direction: HealthVaccineDirection) -> String {
@@ -127,13 +153,10 @@ enum HealthLocalization {
     /// Formats ISO reference dates from the bundled medical sources with the user's calendar settings.
     static func referenceDate(_ iso: String?) -> String? {
         guard let iso else { return nil }
-        let parts = iso.split(separator: "-").compactMap { Int($0) }
-        guard parts.count == 3 else { return iso }
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = TimeZone(secondsFromGMT: 0) ?? .gmt
-        guard let date = calendar.date(from: DateComponents(year: parts[0], month: parts[1], day: parts[2]))
-        else { return iso }
-        return HealthDateFormatting.day(CivilDay(date: date, timeZone: calendar.timeZone))
+        let style = Date.ISO8601FormatStyle(timeZone: TimeZone(secondsFromGMT: 0) ?? .gmt)
+            .year().month().day()
+        guard let date = try? style.parse(iso), style.format(date) == iso else { return iso }
+        return HealthDateFormatting.day(CivilDay(date: date, timeZone: style.timeZone))
     }
 
     // Convenience overloads for method references and default main-bundle display.
@@ -180,47 +203,44 @@ enum HealthLocalization {
         }
     }
 
-    private static func optionalProduct(for item: HealthPlanItem) -> HealthVaccineProduct? {
-        guard item.key.hasPrefix("optional-vaccine:"),
-              let productID = item.vaccineDose?.productID ?? optionalProductID(from: item.key),
-              let product = optionalCatalog?.product(id: productID),
-              item.source == product.source
+    private struct OptionalReference {
+        let product: HealthVaccineProduct
+        let scheme: HealthVaccineProduct.Scheme
+        let ordinal: Int
+        let window: HealthVaccineProduct.Window
+    }
+
+    /// Confirms an optional-course plan item through its full canonical key and optional
+    /// structured dose. Requires the referenced scheme and dose ordinal to exist.
+    private static func optionalReference(for item: HealthPlanItem) -> OptionalReference? {
+        guard item.key.hasPrefix("optional-vaccine:") else { return nil }
+        let parts = item.key.split(separator: ":", omittingEmptySubsequences: false)
+        guard parts.count == 5, parts[0] == "optional-vaccine",
+              let product = optionalCatalog?.product(id: String(parts[2])),
+              item.source == product.source,
+              String(parts[1]) == product.direction.rawValue,
+              let scheme = product.schemes.first(where: { $0.id == String(parts[3]) }),
+              let ordinal = Int(parts[4]), (1 ... scheme.doses.count).contains(ordinal)
         else { return nil }
-        return product
-    }
-
-    private static func optionalProductTitle(for item: HealthPlanItem) -> String? {
-        optionalProduct(for: item)?.title
-    }
-
-    private static func optionalProductInfections(for item: HealthPlanItem) -> [String]? {
-        optionalProduct(for: item).map { [$0.direction.title] }
+        if let dose = item.vaccineDose {
+            guard dose.rulesVersion == 1, dose.direction == product.direction,
+                  dose.productID == product.id, dose.schemeID == scheme.id, dose.ordinal == ordinal
+            else { return nil }
+        }
+        return OptionalReference(product: product, scheme: scheme, ordinal: ordinal,
+                                 window: scheme.doses[ordinal - 1])
     }
 
     static func confirmsReference(_ item: HealthPlanItem) -> Bool {
-        canonicalItem(for: item) != nil || optionalProduct(for: item) != nil
-    }
-
-    private static func optionalProductID(from key: String) -> String? {
-        let parts = key.split(separator: ":", omittingEmptySubsequences: false)
-        guard parts.count >= 4, parts[0] == "optional-vaccine" else { return nil }
-        return String(parts[2])
-    }
-
-    private static func optionalDoseOrdinal(for item: HealthPlanItem) -> Int? {
-        if let ordinal = item.vaccineDose?.ordinal {
-            return ordinal
-        }
-        let parts = item.key.split(separator: ":", omittingEmptySubsequences: false)
-        return parts.count >= 5 ? Int(parts[4]) : nil
+        canonicalItem(for: item) != nil || optionalReference(for: item) != nil
     }
 
     static func planTitle(_ item: HealthPlanItem, bundle: Bundle) -> String {
         if let canonical = canonicalItem(for: item), item.title == canonical.title {
             return localized(canonical.title, bundle: bundle)
         }
-        if let productTitle = optionalProductTitle(for: item), item.title == productTitle {
-            return localizedDrugName(productTitle, bundle: bundle)
+        if let product = optionalReference(for: item)?.product, item.title == product.title {
+            return localizedDrugName(product.title, bundle: bundle)
         }
         return item.title
     }
@@ -236,6 +256,18 @@ enum HealthLocalization {
         return localized(age, bundle: bundle)
     }
 
+    static func planAgePhrase(_ item: HealthPlanItem, bundle: Bundle) -> String? {
+        guard let age = item.age else { return nil }
+        guard let canonical = canonicalItem(for: item), item.age == canonical.age,
+              let phraseKey = canonicalAgePhrases[age]
+        else { return age }
+        return localized(phraseKey, bundle: bundle)
+    }
+
+    static func planAgePhrase(_ item: HealthPlanItem) -> String? {
+        planAgePhrase(item, bundle: .main)
+    }
+
     static func planCondition(_ item: HealthPlanItem, bundle: Bundle) -> String? {
         guard let condition = item.condition else { return nil }
         guard let canonical = canonicalItem(for: item), item.condition == canonical.condition else {
@@ -249,12 +281,12 @@ enum HealthLocalization {
         if let canonical = canonicalItem(for: item) {
             return item.dose == canonical.dose ? localized(dose, bundle: bundle) : dose
         }
-        guard optionalProduct(for: item) != nil else { return dose }
-        if dose == "Ревакцинация" {
-            return localizedStage(dose, bundle: bundle)
-        }
-        guard let ordinal = optionalDoseOrdinal(for: item), dose == "Доза \(ordinal)" else { return dose }
-        return String(localized: "Доза \(ordinal)", bundle: bundle)
+        guard let reference = optionalReference(for: item) else { return dose }
+        let expected = reference.window.booster == true ? "Ревакцинация" : "Доза \(reference.ordinal)"
+        guard dose == expected else { return dose }
+        return expected == "Ревакцинация"
+            ? localizedStage(dose, bundle: bundle)
+            : String(localized: "Доза \(reference.ordinal)", bundle: bundle)
     }
 
     static func planGuidance(_ item: HealthPlanItem, bundle: Bundle) -> String? {
@@ -262,7 +294,7 @@ enum HealthLocalization {
         if let canonical = canonicalItem(for: item), item.guidance == canonical.guidance {
             return localized(guidance, bundle: bundle)
         }
-        if optionalProduct(for: item) != nil, guidance == optionalGuidance {
+        if optionalReference(for: item) != nil, guidance == optionalGuidance {
             return localized(optionalGuidance, bundle: bundle)
         }
         return guidance
@@ -272,8 +304,11 @@ enum HealthLocalization {
         if let canonical = canonicalItem(for: item), item.infections == canonical.infections {
             return item.infections.map { localized($0, bundle: bundle) }
         }
-        if let infections = optionalProductInfections(for: item), item.infections == infections {
-            return infections.map { localized($0, bundle: bundle) }
+        if let product = optionalReference(for: item)?.product {
+            let infections = [product.direction.title]
+            if item.infections == infections {
+                return infections.map { localized($0, bundle: bundle) }
+            }
         }
         return item.infections
     }
@@ -318,7 +353,7 @@ enum HealthLocalization {
             }
             let canonical = fact.infections.joined(separator: ", ")
             if !fact.infections.isEmpty, fact.title == "Прививка: \(canonical)" {
-                let names = fact.infections.map { localizedInfection($0, bundle: bundle) }.joined(separator: ", ")
+                let names = joinedInfections(fact.infections.map { localizedInfection($0, bundle: bundle) })
                 return String(localized: "Прививка: \(names)", bundle: bundle)
             }
             return fact.title
@@ -357,11 +392,25 @@ enum HealthLocalization {
             }
         }
         guard displayed.count == infections.count else { return nil }
-        return displayed.joined(separator: ", ")
+        return joinedInfections(displayed)
     }
 
     static func factInfections(_ fact: HealthFact) -> [String] {
         factInfections(fact, bundle: .main)
+    }
+
+    private static func optionalFactProduct(for fact: HealthFact) -> HealthVaccineProduct? {
+        guard fact.kind == .vaccine, let dose = fact.vaccineDose, dose.rulesVersion == 1,
+              let product = optionalCatalog?.product(id: dose.productID),
+              product.direction == dose.direction
+        else { return nil }
+        if dose.schemeID == "manual" {
+            return (1 ... 8).contains(dose.ordinal) ? product : nil
+        }
+        guard let scheme = product.schemes.first(where: { $0.id == dose.schemeID }),
+              (1 ... scheme.doses.count).contains(dose.ordinal)
+        else { return nil }
+        return product
     }
 
     static func factInfections(_ fact: HealthFact, bundle: Bundle) -> [String] {
@@ -372,11 +421,8 @@ enum HealthLocalization {
         _ infections: [String], for fact: HealthFact, bundle: Bundle
     ) -> [String] {
         if fact.items.isEmpty {
-            if let dose = fact.vaccineDose {
-                guard fact.kind == .vaccine,
-                      let product = HealthOptionalVaccineCatalog.russian?.product(id: dose.productID),
-                      product.direction == dose.direction
-                else { return infections }
+            if fact.vaccineDose != nil {
+                guard let product = optionalFactProduct(for: fact) else { return infections }
                 let known = Set([product.direction.title].compactMap(\.healthFieldValue))
                 return infections.map { infection in
                     known.contains(infection) ? localizedInfection(infection, bundle: bundle) : infection
@@ -421,8 +467,20 @@ enum HealthLocalization {
 
     static func factDose(_ fact: HealthFact, bundle: Bundle) -> String? {
         guard let dose = fact.dose else { return nil }
-        if let ordinal = fact.vaccineDose?.ordinal, dose == "Доза \(ordinal)" {
-            return String(localized: "Доза \(ordinal)", bundle: bundle)
+        if let structured = fact.vaccineDose, let product = optionalFactProduct(for: fact) {
+            let expected: String = if structured.schemeID == "manual" {
+                "Доза \(structured.ordinal)"
+            } else if let scheme = product.schemes.first(where: { $0.id == structured.schemeID }) {
+                scheme.doses[structured.ordinal - 1].booster == true
+                    ? "Ревакцинация" : "Доза \(structured.ordinal)"
+            } else {
+                ""
+            }
+            if dose == expected {
+                return expected == "Ревакцинация"
+                    ? localizedStage(dose, bundle: bundle)
+                    : String(localized: "Доза \(structured.ordinal)", bundle: bundle)
+            }
         }
         if let item = fact.items.first(where: { $0.dose == dose }), confirmsReference(item) {
             return planDose(item, bundle: bundle)
@@ -450,8 +508,9 @@ enum HealthLocalization {
         factManufacturer(fact, bundle: .main)
     }
 
-    static func factManufacturer(_ fact: HealthFact, bundle: Bundle) -> String? {
-        fact.manufacturer.map { localizedManufacturer($0, bundle: bundle) }
+    static func factManufacturer(_ fact: HealthFact, bundle _: Bundle) -> String? {
+        // The manufacturer field is free text; only catalog rows may show a translated spelling.
+        fact.manufacturer
     }
 
     static func factTitle(_ fact: HealthFact) -> String {
@@ -531,7 +590,7 @@ extension MedicalVisit {
         {
             return HealthLocalization.planTitle(linked, bundle: bundle)
         }
-        if title == "Визит", titleIsAutomatic == true {
+        if title == "Визит", titleIsAutomatic != false {
             return String(localized: "Визит", bundle: bundle)
         }
         return title

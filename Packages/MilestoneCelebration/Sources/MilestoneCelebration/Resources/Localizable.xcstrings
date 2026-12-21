@@ -1,0 +1,584 @@
+{
+  "sourceLanguage": "ru",
+  "strings": {
+    "%@ из %lld дней": {
+      "localizations": {
+        "en-US": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "needs_review",
+                  "value": "%@ of %lld day"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "needs_review",
+                  "value": "%@ of %lld days"
+                }
+              }
+            }
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "%@ / %lld күн"
+          }
+        },
+        "ru": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%@ из %lld дня"
+                }
+              },
+              "few": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%@ из %lld дней"
+                }
+              },
+              "many": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%@ из %lld дней"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%@ из %lld дней"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%@ сна": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "%@ of sleep"
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "%@ ұйқы"
+          }
+        }
+      }
+    },
+    "%lld дней вместе": {
+      "localizations": {
+        "en-US": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "needs_review",
+                  "value": "%lld day together"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "needs_review",
+                  "value": "%lld days together"
+                }
+              }
+            }
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "%lld күн бірге"
+          }
+        },
+        "ru": {
+          "variations": {
+            "plural": {
+              "few": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld дня вместе"
+                }
+              },
+              "many": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld дней вместе"
+                }
+              },
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld день вместе"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld дня вместе"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld кормлений": {
+      "localizations": {
+        "en-US": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "needs_review",
+                  "value": "%lld feeding"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "needs_review",
+                  "value": "%lld feedings"
+                }
+              }
+            }
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "%lld тамақтандыру"
+          }
+        },
+        "ru": {
+          "variations": {
+            "plural": {
+              "few": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld кормления"
+                }
+              },
+              "many": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld кормлений"
+                }
+              },
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld кормление"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld кормления"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld мин сна": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "%lld min of sleep"
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "%lld мин ұйқы"
+          }
+        }
+      }
+    },
+    "%lld подгузников": {
+      "localizations": {
+        "en-US": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "needs_review",
+                  "value": "%lld diaper"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "needs_review",
+                  "value": "%lld diapers"
+                }
+              }
+            }
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "%lld жөргек"
+          }
+        },
+        "ru": {
+          "variations": {
+            "plural": {
+              "few": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld подгузника"
+                }
+              },
+              "many": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld подгузников"
+                }
+              },
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld подгузник"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld подгузника"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld тёплых кормлений": {
+      "localizations": {
+        "en-US": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "needs_review",
+                  "value": "%lld warm feeding"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "needs_review",
+                  "value": "%lld warm feedings"
+                }
+              }
+            }
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "%lld жылы тамақтандыру"
+          }
+        },
+        "ru": {
+          "variations": {
+            "plural": {
+              "few": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld тёплых кормления"
+                }
+              },
+              "many": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld тёплых кормлений"
+                }
+              },
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld тёплое кормление"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld тёплых кормления"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld ч %lld мин сна": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "%lld h %lld min of sleep"
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "%lld сағ %lld мин ұйқы"
+          }
+        }
+      }
+    },
+    "%lld часов сладких снов": {
+      "localizations": {
+        "en-US": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "needs_review",
+                  "value": "%lld hour of sweet sleep"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "needs_review",
+                  "value": "%lld hours of sweet sleep"
+                }
+              }
+            }
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "%lld сағат тәтті ұйқы"
+          }
+        },
+        "ru": {
+          "variations": {
+            "plural": {
+              "few": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld часа сладких снов"
+                }
+              },
+              "many": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld часов сладких снов"
+                }
+              },
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld час сладких снов"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld часа сладких снов"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld часов сна": {
+      "localizations": {
+        "en-US": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "needs_review",
+                  "value": "%lld hour of sleep"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "needs_review",
+                  "value": "%lld hours of sleep"
+                }
+              }
+            }
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "%lld сағат ұйқы"
+          }
+        },
+        "ru": {
+          "variations": {
+            "plural": {
+              "few": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld часа сна"
+                }
+              },
+              "many": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld часов сна"
+                }
+              },
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld час сна"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld часа сна"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "На %@ кг больше счастья": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "%@ kg more happiness"
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "%@ кг бақыт қосты"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "На %@ кг больше счастья"
+          }
+        }
+      }
+    },
+    "На %@ см ближе к звёздам": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "%@ cm closer to the stars"
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "%@ см жұлдыздарға жақын"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "На %@ см ближе к звёздам"
+          }
+        }
+      }
+    },
+    "Статистика за %lld дней": {
+      "localizations": {
+        "en-US": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "needs_review",
+                  "value": "Statistics for %lld day"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "needs_review",
+                  "value": "Statistics for %lld days"
+                }
+              }
+            }
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "%lld күн бойынша статистика"
+          }
+        },
+        "ru": {
+          "variations": {
+            "plural": {
+              "few": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Статистика за %lld дня"
+                }
+              },
+              "many": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Статистика за %lld дней"
+                }
+              },
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Статистика за %lld день"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Статистика за %lld дня"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "Целый год твоих улыбок, открытий и наших первых разов.": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "A whole year of your smiles, discoveries, and our first times."
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Сенің күлкіңнің, жаңалықтарыңның және біздің алғашқы сәттеріміздің бүтін бір жылы."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Целый год твоих улыбок, открытий и наших первых разов."
+          }
+        }
+      }
+    }
+  },
+  "version": "1.0"
+}

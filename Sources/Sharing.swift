@@ -90,13 +90,28 @@ struct FamilyMember: Identifiable, Equatable {
     let isCurrentUser: Bool
     let isOwner: Bool
     let canEdit: Bool
+    /// Whether the name is user/contact content rather than an empty or legacy placeholder value.
+    let hasCustomName: Bool
 
     var status: String {
         acceptance?.label ?? ""
     }
 
+    /// Placeholder labels written by older builds in every supported language. They are
+    /// presentation fallbacks, never user names; comparing only the current language would
+    /// leak Russian placeholders after switching language.
+    private static let legacyPlaceholderNames: Set<String> = [
+        "Вы", "You", "Сіз", "Другой родитель", "Other parent", "Басқа ата-ана",
+    ]
+
+    static func inferredHasCustomName(_ name: String) -> Bool {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        return !trimmed.isEmpty && !legacyPlaceholderNames.contains(trimmed)
+    }
+
     init(id: String, name: String, role: String, acceptance: FamilyMemberAcceptance? = .accepted,
-         isCurrentUser: Bool, isOwner: Bool = false, canEdit: Bool = true)
+         isCurrentUser: Bool, isOwner: Bool = false, canEdit: Bool = true,
+         hasCustomName: Bool? = nil)
     {
         self.id = id
         self.name = name
@@ -105,6 +120,7 @@ struct FamilyMember: Identifiable, Equatable {
         self.isCurrentUser = isCurrentUser
         self.isOwner = isOwner
         self.canEdit = canEdit
+        self.hasCustomName = hasCustomName ?? Self.inferredHasCustomName(name)
     }
 
     static func make(
@@ -117,14 +133,16 @@ struct FamilyMember: Identifiable, Equatable {
         canEdit: Bool = true
     ) -> FamilyMember {
         let formattedName = displayName(nameComponents) ?? ""
+        let profileName = profile.flatMap { $0.name.isEmpty ? nil : $0.name }
         return FamilyMember(
             id: id,
-            name: profile.flatMap { $0.name.isEmpty ? nil : $0.name } ?? formattedName,
+            name: profileName ?? formattedName,
             role: profile?.role.label ?? ParentRole.parent.label,
             acceptance: FamilyMemberAcceptance(acceptanceStatus: acceptanceStatus),
             isCurrentUser: isCurrentUser,
             isOwner: isOwner,
-            canEdit: canEdit
+            canEdit: canEdit,
+            hasCustomName: profileName != nil || !formattedName.isEmpty
         )
     }
 

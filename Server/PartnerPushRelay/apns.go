@@ -259,11 +259,10 @@ func partnerEventPayload(d registration, e eventInput) map[string]any {
 // Regular alerts use title-loc-key/loc-key at the alert dictionary level;
 // ActivityKit uses its own alert.title/alert.body objects with loc-key.
 func localizedAlert(e eventInput, activityKit bool) any {
-	key := localizedBodyKey(e)
-	roleKey := alertActorRole(e)
+	key, args := localizedBody(e)
 	if activityKit {
 		body := map[string]any{"loc-key": key}
-		if args := localizedBodyArgs(e, roleKey); len(args) > 0 {
+		if len(args) > 0 {
 			body["loc-args"] = args
 		}
 		return map[string]any{
@@ -275,13 +274,24 @@ func localizedAlert(e eventInput, activityKit bool) any {
 		"title-loc-key": "notification.partner.title",
 		"loc-key":       key,
 	}
-	if args := localizedBodyArgs(e, roleKey); len(args) > 0 {
+	if len(args) > 0 {
 		alert["loc-args"] = args
 	}
 	return alert
 }
 
-func localizedBodyArgs(_ eventInput, _ string) []string { return nil }
+// localizedBody selects the system-localized body key and its arguments. A bottle volume
+// is language-independent, so it travels as loc-args. Timer duration is intentionally not
+// sent: formatting it server-side would need the recipient's locale; local fallbacks format it.
+func localizedBody(e eventInput) (string, []string) {
+	if role := alertActorRole(e); role != "" {
+		if e.Kind == "bottle" && e.VolumeML > 0 {
+			return "notification.partner.local." + role + ".bottle.recordedWithVolume", []string{strconv.Itoa(e.VolumeML)}
+		}
+		return "notification.partner." + role + "." + kindKey(e.Kind) + "." + actionKey(e, false), nil
+	}
+	return "notification.partner.generic." + kindKey(e.Kind) + "." + actionKey(e, true), nil
+}
 
 func alertActorRole(e eventInput) string {
 	switch e.ActorRole {
@@ -290,13 +300,6 @@ func alertActorRole(e eventInput) string {
 	default:
 		return ""
 	}
-}
-
-func localizedBodyKey(e eventInput) string {
-	if role := alertActorRole(e); role != "" {
-		return "notification.partner." + role + "." + kindKey(e.Kind) + "." + actorActionKey(e)
-	}
-	return "notification.partner.generic." + kindKey(e.Kind) + "." + genericActionKey(e)
 }
 
 func kindKey(kind string) string {
@@ -308,27 +311,15 @@ func kindKey(kind string) string {
 	}
 }
 
-func actorActionKey(e eventInput) string {
+// actionKey classifies the event action. Actor-scoped alerts treat any end timestamp as
+// ended; the generic fallback keeps its historical distinction for legacy clients.
+func actionKey(e eventInput, generic bool) string {
 	switch e.Kind {
 	case "sleep", "breast":
-		if e.Transition == "ended" || e.End != nil {
+		if e.Transition == "ended" || (!generic && e.End != nil) {
 			return "ended"
 		}
-		return "started"
-	case "bottle":
-		return "recorded"
-	default:
-		return "changed"
-	}
-}
-
-func genericActionKey(e eventInput) string {
-	switch e.Kind {
-	case "sleep", "breast":
-		if e.Transition == "ended" {
-			return "ended"
-		}
-		if e.End != nil {
+		if generic && e.End != nil {
 			return "recorded"
 		}
 		return "started"

@@ -213,12 +213,11 @@ struct MilestonePostcardArtwork: Sendable, Equatable {
     }
 
     private func formattedDate(_ date: Date) -> String {
-        let formatter = DateFormatter()
-        formatter.locale = .current
-        formatter.calendar = Calendar(identifier: .gregorian)
-        formatter.timeZone = TimeZone(identifier: payload.window.timeZoneIdentifier) ?? .gmt
-        formatter.setLocalizedDateFormatFromTemplate("d MMMM yyyy")
-        return formatter.string(from: date)
+        let style = Date.FormatStyle(
+            locale: .current, calendar: Calendar(identifier: .gregorian),
+            timeZone: TimeZone(identifier: payload.window.timeZoneIdentifier) ?? .gmt
+        ).day().month(.wide).year()
+        return date.formatted(style)
     }
 
     private func statistic(for field: MilestonePostcardField) -> String? {
@@ -250,8 +249,9 @@ struct MilestonePostcardArtwork: Sendable, Equatable {
     private func sleepDuration(_ sleep: MilestoneSleepMetrics) -> String? {
         guard sleep.count > 0 else { return nil }
         guard sleep.totalSeconds >= 60 else { return String(localized: "меньше минуты") }
-        return DateComponentsFormatter.localizedString(
-            from: DateComponents(minute: Int(sleep.totalSeconds / 60)), unitsStyle: .abbreviated
+        let minutes = Int(sleep.totalSeconds / 60)
+        return Duration.seconds(minutes * 60).formatted(
+            .units(allowed: [.hours, .minutes], width: .abbreviated)
         )
     }
 
@@ -411,7 +411,10 @@ struct MilestonePostcardArtwork: Sendable, Equatable {
         guard summary.count > 1, let first = summary.first, let last = summary.last else { return nil }
         let difference = last.value - first.value
         guard abs(difference) >= 0.05 else { return nil }
-        return "\(difference > 0 ? "+" : "")\(number(difference))"
+        return difference.formatted(
+            .number.precision(.fractionLength(0 ... 1))
+                .sign(strategy: .always(includingZero: false))
+        )
     }
 
     private func drawScene(in frame: CGRect, context: CGContext) {

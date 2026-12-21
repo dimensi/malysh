@@ -123,9 +123,7 @@ enum PartnerEventNotification {
     static let localizationIdentifierKey = "partnerFallbackLocalization"
 
     static var currentLocalizationIdentifier: String {
-        let language = Bundle.main.preferredLocalizations.first
-            ?? Locale.current.language.languageCode?.identifier ?? ""
-        return "\(language)|\(Locale.current.identifier)"
+        AppLocalizationIdentity.current
     }
 
     nonisolated static func route(from request: UNNotificationRequest) -> WidgetRoute? {
@@ -321,16 +319,17 @@ final class PartnerEventNotifier {
     ) -> UNNotificationRequest? {
         guard let content = request.content.mutableCopy() as? UNMutableNotificationContent else { return nil }
         let isSummary = request.content.userInfo[PartnerPushDelivery.summaryIdentifiersKey] != nil
+            || remaining.count > 1
         if isSummary {
             updateSummaryFallbackContent(content, remaining: remaining)
             content.userInfo[PartnerPushDelivery.summaryIdentifiersKey] = remaining.keys.sorted()
         } else {
-            guard updateSingleFallbackContent(content) else { return nil }
+            guard updateSingleFallbackContent(content, remaining: remaining) else { return nil }
         }
         content.userInfo[PartnerPushDelivery.kindsKey] = remaining
         content.userInfo[PartnerEventNotification.localizationIdentifierKey] =
             PartnerEventNotification.currentLocalizationIdentifier
-        guard let deadline = fallbackDeadline(for: request) else { return nil }
+        guard let deadline = fallbackDeadline(for: request), deadline > Date() else { return nil }
         content.userInfo[PartnerEventNotification.fallbackDeadlineKey] = deadline.timeIntervalSince1970
         let trigger = UNTimeIntervalNotificationTrigger(
             timeInterval: max(1, deadline.timeIntervalSinceNow), repeats: false
@@ -366,26 +365,54 @@ final class PartnerEventNotifier {
         }
     }
 
-    private func updateSingleFallbackContent(_ content: UNMutableNotificationContent) -> Bool {
-        guard let bodyKey = content.userInfo[PartnerEventNotification.fallbackBodyKey] as? String else {
-            return false
-        }
+    private func updateSingleFallbackContent(
+        _ content: UNMutableNotificationContent, remaining: [String: String]
+    ) -> Bool {
         content.title = NSString.localizedUserNotificationString(
             forKey: "notification.partner.event.title", arguments: nil
         )
-        let arguments: [Any]? = if let volume = content.userInfo[PartnerEventNotification.fallbackVolumeKey] as? Int {
-            [String(volume)]
-        } else if let start = content.userInfo[PartnerEventNotification.fallbackStartKey] as? Double,
-                  let end = content.userInfo[PartnerEventNotification.fallbackEndKey] as? Double
-        {
-            [sleepDurationText(
-                from: Date(timeIntervalSince1970: start), to: Date(timeIntervalSince1970: end)
-            )]
-        } else {
-            nil
+        if let bodyKey = content.userInfo[PartnerEventNotification.fallbackBodyKey] as? String {
+            let arguments: [Any]? = if let volume = content.userInfo[
+                PartnerEventNotification.fallbackVolumeKey
+            ] as? Int {
+                [String(volume)]
+            } else if let start = content.userInfo[PartnerEventNotification.fallbackStartKey] as? Double,
+                      let end = content.userInfo[PartnerEventNotification.fallbackEndKey] as? Double
+            {
+                [sleepDurationText(
+                    from: Date(timeIntervalSince1970: start), to: Date(timeIntervalSince1970: end)
+                )]
+            } else {
+                nil
+            }
+            content.body = NSString.localizedUserNotificationString(forKey: bodyKey, arguments: arguments)
+            return true
         }
-        content.body = NSString.localizedUserNotificationString(forKey: bodyKey, arguments: arguments)
+        // Pending requests scheduled before fallbackBodyKey was stored carry only the event
+        // identifier and kind. Re-render them with the generic localized key for the same event.
+        guard remaining.count == 1, let (identifier, kind) = remaining.first,
+              let bodyKey = Self.legacyBodyKey(identifier: identifier, kind: kind)
+        else { return false }
+        content.body = NSString.localizedUserNotificationString(forKey: bodyKey, arguments: nil)
         return true
+    }
+
+    private static func legacyBodyKey(identifier: String, kind: String) -> String? {
+        let parts = identifier.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 3, parts[0] == "partner", let transition = parts.last else { return nil }
+        let kindKey: String
+        switch kind {
+        case "sleep", "breast", "bottle", "diaper":
+            kindKey = kind
+        default:
+            return nil
+        }
+        let action = switch kind {
+        case "sleep", "breast": transition == "ended" ? "ended" : "started"
+        case "bottle": "recorded"
+        default: "changed"
+        }
+        return "notification.partner.generic.\(kindKey).\(action)"
     }
 
     func refreshAuthorization() async {
@@ -537,12 +564,11 @@ final class PartnerEventNotifier {
     }
 
     private func setSummaryText(_ content: UNMutableNotificationContent, count: Int) {
-        let count = String(count)
         content.title = NSString.localizedUserNotificationString(
-            forKey: "notification.partner.summary.title", arguments: [count]
+            forKey: "notification.partner.summary.title", arguments: [String(count)]
         )
-        content.body = NSString.localizedUserNotificationString(
-            forKey: "notification.partner.summary.body", arguments: [count]
+        content.body = String(
+            localized: "Ещё \(count) события партнёра. Откройте дневник, чтобы посмотреть."
         )
     }
 }

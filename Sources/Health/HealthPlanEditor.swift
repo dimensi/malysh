@@ -142,7 +142,7 @@ struct HealthPlanEditor: View {
     private var infectionRow: some View {
         HealthSelectionRow(
             label: "Инфекция",
-            value: item.displayInfections.joined(separator: ", "),
+            value: item.displayInfections.formatted(.list(type: .and)),
             placeholder: "Необязательно"
         ) {
             HealthValuePicker(

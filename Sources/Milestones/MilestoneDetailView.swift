@@ -372,9 +372,7 @@ private struct MilestoneDetailContent: View {
         var format = Date.FormatStyle(date: .long, time: .omitted, locale: locale)
         format.calendar = Calendar(identifier: .gregorian)
         format.timeZone = TimeZone(identifier: payload.window.timeZoneIdentifier) ?? .gmt
-        let date = payload.window.period.endExclusive.formatted(format)
-        guard locale.language.languageCode?.identifier == "ru", date.hasSuffix("г.") else { return date }
-        return date.dropLast(2).trimmingCharacters(in: .whitespaces)
+        return payload.window.period.endExclusive.formatted(format)
     }
 
     private var personalPhotoSection: some View {

@@ -273,7 +273,8 @@ final class AppStore {
         let profile = baby.parentProfiles["owner"]
         return FamilyMember(id: "owner", name: profile?.name ?? "",
                             role: (profile?.role ?? .parent).label, acceptance: nil,
-                            isCurrentUser: true, isOwner: true)
+                            isCurrentUser: true, isOwner: true,
+                            hasCustomName: !(profile?.name.isEmpty ?? true))
     }
 
     var active: [CareEvent] {
@@ -1353,10 +1354,11 @@ final class AppStore {
             if let testingFamily {
                 family = FamilySnapshot(isOwner: testingFamily.isOwner, members: testingFamily.members.map { member in
                     let profile = baby?.parentProfiles[member.id]
+                    let hasCustomName = profile.map { !$0.name.isEmpty } ?? member.hasCustomName
                     return FamilyMember(id: member.id, name: profile?.name ?? member.name,
                                         role: profile?.role.label ?? member.role, acceptance: member.acceptance,
                                         isCurrentUser: member.isCurrentUser, isOwner: member.isOwner,
-                                        canEdit: member.canEdit)
+                                        canEdit: member.canEdit, hasCustomName: hasCustomName)
                 })
                 familyRead = .success(family)
             }

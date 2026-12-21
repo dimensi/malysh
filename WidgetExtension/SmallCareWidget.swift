@@ -275,20 +275,24 @@ struct SmallCareWidget: View {
     }
 
     @ViewBuilder private func diaperCount(_ count: Int) -> some View {
-        metric(Text("\(count)"), size: countSize, tint: SceneColor.wet)
         if typeSize.isAccessibilitySize {
+            metric(Text(count.formatted()), size: countSize, tint: SceneColor.wet)
             statusSymbol("drop", label: "Мокрые подгузники")
         } else {
-            let phrase = String(localized: "\(count) мокрых")
-            heading(verbatim: localizedUnit(from: phrase, count: count)).fixedSize()
+            let phrase = AttributedString(
+                localized: "\(count) мокрых", options: .applyReplacementIndexAttribute
+            )
+            let styled = WidgetLocalizedPhrase.styled(
+                phrase,
+                numberFont: .system(size: countSize, weight: .bold, design: .rounded),
+                unitFont: (typeSize >= .accessibility3 ? Font.caption2 : .subheadline).weight(.semibold),
+                numberColor: renderingMode == .fullColor ? SceneColor.wet : .primary,
+                unitColor: renderingMode == .fullColor ? SceneColor.text : .primary
+            )
+            Text(styled)
+                .monospacedDigit()
+                .fixedSize()
         }
-    }
-
-    /// Keeps the number/unit typography while taking the plural unit from a whole localized phrase.
-    private func localizedUnit(from phrase: String, count: Int) -> String {
-        let prefix = count.formatted()
-        guard phrase.hasPrefix(prefix) else { return phrase }
-        return String(phrase.dropFirst(prefix.count)).trimmingCharacters(in: .whitespaces)
     }
 
     @ViewBuilder private func actions(diameter: CGFloat) -> some View {

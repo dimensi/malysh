@@ -267,7 +267,7 @@ let project = Project(
                 ]) { _, value in value }),
                 sources: ["WatchWidgets/**", "WatchShared/**", "Sources/AppConfiguration.swift",
                           "Sources/Domain.swift", "Sources/DesignSystem.swift", "Sources/Widgets/WidgetRoute.swift",
-                          "Sources/Widgets/WidgetCalendarAge.swift"],
+                          "Sources/Widgets/WidgetCalendarAge.swift", "Sources/Widgets/WidgetLocalizedPhrase.swift"],
                 resources: watchResources, entitlements: .file(path: "Resources/MalyshWidgets.entitlements"),
                 scripts: [.post(
                     script: devDisplayNameScript,

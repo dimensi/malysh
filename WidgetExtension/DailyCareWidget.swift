@@ -91,16 +91,18 @@ private struct DayTotals: View {
             let feeds = day.feedingHours.count
             let wet = day.wetHours.count
             accessibleRow(label: String(localized: "Кормлений сегодня: \(feeds)")) {
-                let phrase = String(localized: "\(feeds) кормлений")
-                countMetric(feeds, unit: localizedUnit(from: phrase, count: feeds),
-                            symbol: "heart", color: SceneColor.feeding, stacked: stacked)
+                let phrase = AttributedString(
+                    localized: "\(feeds) кормлений", options: .applyReplacementIndexAttribute
+                )
+                countMetric(feeds, phrase: phrase, symbol: "heart", color: SceneColor.feeding, stacked: stacked)
             }
             accessibleRow(label: String(localized: "Мокрых подгузников сегодня: \(wet)")) {
-                let phrase = allowsStackedUnits
-                    ? String(localized: "\(wet) мокрых")
-                    : String(localized: "\(wet) подгузников")
-                countMetric(wet, unit: localizedUnit(from: phrase, count: wet),
-                            symbol: "drop", color: SceneColor.wet, stacked: stacked)
+                let phrase = if allowsStackedUnits {
+                    AttributedString(localized: "\(wet) мокрых", options: .applyReplacementIndexAttribute)
+                } else {
+                    AttributedString(localized: "\(wet) подгузников", options: .applyReplacementIndexAttribute)
+                }
+                countMetric(wet, phrase: phrase, symbol: "drop", color: SceneColor.wet, stacked: stacked)
             }
             sleepRow
         }
@@ -109,19 +111,20 @@ private struct DayTotals: View {
     private var sleepRow: some View {
         let minutes = Int(day.sleepSeconds / 60)
         let hours = minutes / 60
-        let remainder = minutes % 60
-        let spoken = if hours == 0 {
-            String(localized: "\(minutes) минут")
-        } else {
-            "\(String(localized: "\(hours) часов")) \(String(localized: "\(remainder) минут"))"
-        }
-        let clock = "\(hours):\(String(format: "%02d", remainder))"
-        let spokenValue = hours == 0
-            ? String(localized: "\(minutes) мин")
-            : String(localized: "\(hours) ч \(remainder) мин")
-        let dashboardValue = hours == 0
-            ? minutes.formatted()
-            : String(localized: "\(hours) ч \(remainder)")
+        let duration = Duration.seconds(minutes * 60)
+        let spoken = duration.formatted(
+            .units(allowed: [.hours, .minutes], width: .wide)
+        )
+        let clock = duration.formatted(.time(pattern: .hourMinute))
+        let spokenValue = duration.formatted(
+            .units(allowed: [.hours, .minutes], width: .abbreviated)
+        )
+        let compactValue = duration.formatted(
+            .units(allowed: [.hours, .minutes], width: .narrow)
+        )
+        let dashboardValue = duration.formatted(
+            .units(allowed: [.hours, .minutes], width: .abbreviated)
+        )
         let durationSize = symbolSize + (allowsStackedUnits && !dashboard ? 1 : 4)
 
         return accessibleRow(label: String(localized: "Сон сегодня: \(spoken)")) {
@@ -130,16 +133,19 @@ private struct DayTotals: View {
             } else {
                 ViewThatFits(in: .horizontal) {
                     if dashboard {
-                        HStack(alignment: .firstTextBaseline, spacing: 4) {
+                        if hours == 0 {
+                            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                                numeral(minutes.formatted(), color: SceneColor.sleep)
+                                unitText(String(localized: "мин сна"))
+                            }
+                            .fixedSize()
+                        } else {
                             numeral(dashboardValue, color: SceneColor.sleep)
-                            unitText(String(localized: "мин сна"))
                         }
-                        .fixedSize()
                     }
                     numeral(spokenValue, color: SceneColor.sleep, size: durationSize)
                     if hours > 0 {
-                        numeral(String(localized: "\(hours) ч \(remainder) м"),
-                                color: SceneColor.sleep, size: durationSize)
+                        numeral(compactValue, color: SceneColor.sleep, size: durationSize)
                     }
                     symbolMetric(clock, symbol: "moon", color: SceneColor.sleep)
                 }
@@ -148,29 +154,44 @@ private struct DayTotals: View {
     }
 
     @ViewBuilder
-    private func countMetric(_ count: Int, unit: String, symbol: String, color: Color, stacked: Bool) -> some View {
+    private func countMetric(
+        _ count: Int, phrase: AttributedString, symbol: String, color: Color, stacked: Bool
+    ) -> some View {
         let value = count.formatted()
         if typeSize.isAccessibilitySize {
             symbolMetric(value, symbol: symbol, color: color)
         } else {
             ViewThatFits(in: .horizontal) {
                 if !stacked {
-                    HStack(alignment: .firstTextBaseline, spacing: 4) {
-                        numeral(value, color: color)
-                        unitText(unit)
-                    }
-                    .fixedSize()
+                    styledCountPhrase(phrase, color: color)
+                        .fixedSize()
                 }
                 if stacked || (allowsStackedUnits && !idle && typeSize < .xxLarge) {
+                    let parts = WidgetLocalizedPhrase.components(phrase)
                     VStack(alignment: .leading, spacing: 0) {
-                        numeral(value, color: color)
-                        unitText(unit)
+                        numeral(parts.number, color: color)
+                        unitText(parts.unit)
                     }
                     .fixedSize()
                 }
                 symbolMetric(value, symbol: symbol, color: color)
             }
         }
+    }
+
+    private func styledCountPhrase(_ phrase: AttributedString, color: Color) -> some View {
+        let ink = !allowsStackedUnits || idle ? SceneColor.text : SceneColor.secondary
+        let unitColor = renderingMode == .fullColor ? ink : Color.secondary
+        let numberColor = renderingMode == .fullColor ? color : Color.primary
+        let unitFont = (!allowsStackedUnits ? Font.subheadline : .footnote).weight(.medium)
+        let styled = WidgetLocalizedPhrase.styled(
+            phrase,
+            numberFont: .system(size: symbolSize + 4, weight: .heavy, design: .rounded),
+            unitFont: unitFont,
+            numberColor: numberColor,
+            unitColor: unitColor
+        )
+        return Text(styled).monospacedDigit()
     }
 
     private func accessibleRow(label: String, @ViewBuilder content: () -> some View) -> some View {
@@ -208,13 +229,6 @@ private struct DayTotals: View {
         return Text(unit)
             .font((!allowsStackedUnits ? Font.subheadline : .footnote).weight(.medium))
             .foregroundStyle(renderingMode == .fullColor ? ink : .secondary)
-    }
-
-    /// Keeps the number/unit typography while taking the plural unit from a whole localized phrase.
-    private func localizedUnit(from phrase: String, count: Int) -> String {
-        let prefix = count.formatted()
-        guard phrase.hasPrefix(prefix) else { return phrase }
-        return String(phrase.dropFirst(prefix.count)).trimmingCharacters(in: .whitespaces)
     }
 }
 

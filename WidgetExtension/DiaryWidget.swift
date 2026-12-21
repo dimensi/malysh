@@ -350,12 +350,11 @@ struct DiaryWidgetView: View {
             return lockSubminuteDuration(style)
         }
         let minutes = Int(seconds / 60)
-        let hours = minutes / 60
-        let remainder = minutes % 60
+        let duration = Duration.seconds(minutes * 60)
         return switch style {
-        case .standard: lockStandardDuration(hours: hours, remainder: remainder)
-        case .compact: lockCompactDuration(hours: hours, remainder: remainder)
-        case .spoken: lockSpokenDuration(hours: hours, remainder: remainder)
+        case .standard: duration.formatted(.units(allowed: [.hours, .minutes], width: .abbreviated))
+        case .compact: duration.formatted(.units(allowed: [.hours, .minutes], width: .narrow))
+        case .spoken: duration.formatted(.units(allowed: [.hours, .minutes], width: .wide))
         }
     }
 
@@ -365,36 +364,6 @@ struct DiaryWidgetView: View {
         case .compact: String(localized: "<1м")
         case .spoken: String(localized: "меньше минуты")
         }
-    }
-
-    private func lockStandardDuration(hours: Int, remainder: Int) -> String {
-        if hours == 0 {
-            return String(localized: "\(remainder) мин")
-        }
-        if remainder == 0 {
-            return String(localized: "\(hours) ч")
-        }
-        return String(localized: "\(hours) ч \(remainder) мин")
-    }
-
-    private func lockCompactDuration(hours: Int, remainder: Int) -> String {
-        if hours == 0 {
-            return String(localized: "\(remainder)м")
-        }
-        if remainder == 0 {
-            return String(localized: "\(hours)ч")
-        }
-        return String(localized: "\(hours)ч \(remainder)м")
-    }
-
-    private func lockSpokenDuration(hours: Int, remainder: Int) -> String {
-        if hours == 0 {
-            return String(localized: "\(remainder) минут")
-        }
-        if remainder == 0 {
-            return String(localized: "\(hours) часов")
-        }
-        return "\(String(localized: "\(hours) часов")) \(String(localized: "\(remainder) минут"))"
     }
 
     private var confirmedBirthDate: Date? {

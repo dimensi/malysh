@@ -118,6 +118,9 @@ final class MilestoneLifecycleTests: XCTestCase {
         XCTAssertEqual(trigger.dateComponents.hour, 10)
         XCTAssertNil(trigger.dateComponents.timeZone)
         XCTAssertEqual(request.content.title, "Первая неделя! 🎉")
+        let monthWindow = try XCTUnwrap(MilestoneCalendar.windows(for: baby).first { $0.id.kind == .month02 })
+        XCTAssertEqual(MilestoneNotification.request(for: monthWindow, timeZone: zone).content.title,
+                       "Уже 2 месяца! 🎉")
         XCTAssertFalse(trigger.repeats)
         XCTAssertEqual(request.identifier, "milestone.\(baby.id.uuidString).week01")
         XCTAssertEqual(request.content.userInfo as? [String: String], [

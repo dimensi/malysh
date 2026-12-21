@@ -18,20 +18,15 @@ extension FeedingReminderActivityAttributes.ContentState {
     /// Formats elapsed minutes in the current device language. Older cards keep their stored label.
     var localizedElapsedLabel: String {
         guard let minutes = elapsedMinutes else { return elapsedLabel }
-        let parts = Self.parts(minutes)
-        var values: [String] = []
-        if parts.hours > 0 {
-            values.append(String(localized: "\(parts.hours) часа"))
-        }
-        if parts.minutes > 0 || values.isEmpty {
-            values.append(String(localized: "\(parts.minutes) минуты"))
-        }
-        return values.joined(separator: " ")
+        return Duration.seconds(max(0, minutes) * 60).formatted(
+            .units(allowed: [.hours, .minutes], width: .wide)
+        )
     }
 
     /// Short form used in the compact Live Activity and Dynamic Island.
     var localizedCompactElapsedLabel: String {
         guard let minutes = elapsedMinutes else {
+            // Compatibility only for states created before elapsedMinutes was stored.
             return elapsedLabel.split(separator: " ").map { component in
                 switch component {
                 case "час", "часа", "часов": "ч"
@@ -40,18 +35,8 @@ extension FeedingReminderActivityAttributes.ContentState {
                 }
             }.joined(separator: " ")
         }
-        let parts = Self.parts(minutes)
-        var values: [String] = []
-        if parts.hours > 0 {
-            values.append(String(localized: "\(parts.hours) ч"))
-        }
-        if parts.minutes > 0 || values.isEmpty {
-            values.append(String(localized: "\(parts.minutes) мин"))
-        }
-        return values.joined(separator: " ")
-    }
-
-    private static func parts(_ minutes: Int) -> (hours: Int, minutes: Int) {
-        (minutes / 60, minutes % 60)
+        return Duration.seconds(max(0, minutes) * 60).formatted(
+            .units(allowed: [.hours, .minutes], width: .narrow)
+        )
     }
 }

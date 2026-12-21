@@ -347,7 +347,7 @@ private extension WatchComplicationState {
     }
 
     private static func clock(minutes: Int) -> String {
-        String(format: "%d:%02d", minutes / 60, minutes % 60)
+        Duration.seconds(minutes * 60).formatted(.time(pattern: .hourMinute))
     }
 
     private static func shortTime(_ date: Date) -> String {
@@ -356,16 +356,9 @@ private extension WatchComplicationState {
 
     private static func spoken(minutes: Int) -> String {
         guard minutes > 0 else { return String(localized: "меньше минуты") }
-        let hours = minutes / 60
-        let remainder = minutes % 60
-        var parts: [String] = []
-        if hours > 0 {
-            parts.append(String(localized: "\(hours) часов"))
-        }
-        if remainder > 0 {
-            parts.append(String(localized: "\(remainder) минут"))
-        }
-        return parts.joined(separator: " ")
+        return Duration.seconds(minutes * 60).formatted(
+            .units(allowed: [.hours, .minutes], width: .wide)
+        )
     }
 }
 

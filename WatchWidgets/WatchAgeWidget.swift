@@ -98,8 +98,7 @@ private struct WatchAgeTimeline: TimelineProvider {
 
 private struct WatchAgeView: View {
     private struct PrimaryAge {
-        let number: String
-        let unit: String?
+        let phrase: AttributedString
         let compactText: String
     }
 
@@ -119,14 +118,11 @@ private struct WatchAgeView: View {
                 ZStack {
                     AccessoryWidgetBackground()
                     ViewThatFits {
-                        VStack(spacing: 0) {
-                            Text(primary.number)
-                                .font(.title2.bold())
-                            if let unit = primary.unit {
-                                Text(unit)
-                                    .font(.caption2.weight(.semibold))
-                            }
-                        }
+                        Text(WidgetLocalizedPhrase.styled(
+                            primary.phrase,
+                            numberFont: .title2.bold(),
+                            unitFont: .caption2.weight(.semibold)
+                        ))
                         .fixedSize()
                         compactPrimary
                     }
@@ -212,12 +208,8 @@ private struct WatchAgeView: View {
             .widgetAccentable()
     }
 
-    @ViewBuilder private var cornerPrimary: some View {
-        if let unit = primary.unit {
-            Text("\(primary.number) \(unit)")
-        } else {
-            Text(primary.number)
-        }
+    private var cornerPrimary: some View {
+        Text(primary.phrase).font(.caption2.bold()).fixedSize()
     }
 
     private var compactPrimary: some View {
@@ -226,21 +218,27 @@ private struct WatchAgeView: View {
     }
 
     private var primary: PrimaryAge {
-        guard let age = entry.age else { return PrimaryAge(number: "—", unit: nil, compactText: "") }
+        guard let age = entry.age else { return PrimaryAge(phrase: AttributedString("—"), compactText: "") }
         if age.years > 0 {
             return PrimaryAge(
-                number: age.years.formatted(), unit: age.yearUnit,
+                phrase: AttributedString(
+                    localized: "\(age.years) лет", options: .applyReplacementIndexAttribute
+                ),
                 compactText: String(localized: "\(age.years)г")
             )
         }
         if age.months > 0 {
             return PrimaryAge(
-                number: age.months.formatted(), unit: String(localized: "мес"),
+                phrase: AttributedString(
+                    localized: "\(age.months) месяцев", options: .applyReplacementIndexAttribute
+                ),
                 compactText: String(localized: "\(age.months) мес")
             )
         }
         return PrimaryAge(
-            number: age.days.formatted(), unit: String(localized: "дн"),
+            phrase: AttributedString(
+                localized: "\(age.days) дней", options: .applyReplacementIndexAttribute
+            ),
             compactText: String(localized: "\(age.days)д")
         )
     }

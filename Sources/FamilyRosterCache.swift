@@ -2,7 +2,7 @@ import Foundation
 import OSLog
 
 private enum FamilyRosterRowCodingKeys: String, CodingKey {
-    case name, role, acceptance, status, isCurrentUser
+    case name, role, acceptance, status, isCurrentUser, hasCustomName
 }
 
 /// A single last-viewed roster. It cannot identify CloudKit participants or grant access.
@@ -12,12 +12,14 @@ struct FamilyRosterCache {
         let role: String
         let acceptance: FamilyMemberAcceptance
         let isCurrentUser: Bool
+        let hasCustomName: Bool
 
         init(_ member: FamilyMember) {
             name = member.name
             role = member.role
             acceptance = member.acceptance ?? .unknown
             isCurrentUser = member.isCurrentUser
+            hasCustomName = member.hasCustomName
         }
 
         init(from decoder: any Decoder) throws {
@@ -25,6 +27,8 @@ struct FamilyRosterCache {
             name = try values.decode(String.self, forKey: .name)
             role = try values.decode(String.self, forKey: .role)
             isCurrentUser = try values.decode(Bool.self, forKey: .isCurrentUser)
+            hasCustomName = try values.decodeIfPresent(Bool.self, forKey: .hasCustomName)
+                ?? FamilyMember.inferredHasCustomName(name)
             if let typed = try values.decodeIfPresent(FamilyMemberAcceptance.self, forKey: .acceptance) {
                 acceptance = typed
             } else if let legacy = try values.decodeIfPresent(String.self, forKey: .status) {
@@ -43,6 +47,7 @@ struct FamilyRosterCache {
             // Preserve a readable fallback for an older build reading the same presentation cache.
             try values.encode(acceptance.legacyStatus, forKey: .status)
             try values.encode(isCurrentUser, forKey: .isCurrentUser)
+            try values.encode(hasCustomName, forKey: .hasCustomName)
         }
     }
 
@@ -56,7 +61,8 @@ struct FamilyRosterCache {
             rows.enumerated().map { index, row in
                 let role = ParentRole(displayLabel: row.role)?.label ?? row.role
                 return FamilyMember(id: "cached-\(index)", name: row.name, role: role,
-                                    acceptance: row.acceptance, isCurrentUser: row.isCurrentUser, canEdit: false)
+                                    acceptance: row.acceptance, isCurrentUser: row.isCurrentUser, canEdit: false,
+                                    hasCustomName: row.hasCustomName)
             }
         }
     }

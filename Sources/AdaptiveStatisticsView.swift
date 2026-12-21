@@ -170,9 +170,16 @@ struct AdaptiveStatisticsView: View {
                     }
                     Section("Итоги дня") {
                         metric("Кормления", value: summary.feeds.formatted(), symbol: "heart.fill")
+                        let bottleNumber = FloatingPointFormatStyle<Double>.number
+                            .grouping(.never).precision(.fractionLength(0))
+                        let bottleValue = Measurement(
+                            value: Double(summary.bottleML), unit: UnitVolume.milliliters
+                        ).formatted(.measurement(
+                            width: .abbreviated, usage: .asProvided, numberFormatStyle: bottleNumber
+                        ))
                         metric(
                             "Из бутылочки",
-                            value: String(localized: "\(summary.bottleML) мл"),
+                            value: bottleValue,
                             symbol: "waterbottle.fill"
                         )
                         metric(

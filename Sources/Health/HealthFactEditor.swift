@@ -415,7 +415,7 @@ struct HealthFactEditor: View {
             return item.displayTitle
         }
         if item.kind == .vaccine, item.source != nil, !item.infections.isEmpty {
-            return item.displayInfections.joined(separator: ", ")
+            return item.displayInfections.formatted(.list(type: .and))
         }
 
         return item.displayTitle
@@ -440,7 +440,7 @@ struct HealthFactEditor: View {
 
     private func matches(_ item: HealthPlanItem, query: String) -> Bool {
         [item.title, item.infections.joined(separator: ", "), item.age, item.dose, item.condition,
-         item.displayTitle, item.displayInfections.joined(separator: ", "), item.displayAge, item.displayDose,
+         item.displayTitle, item.displayInfections.formatted(.list(type: .and)), item.displayAge, item.displayDose,
          item.displayCondition]
             .compactMap(\.self)
             .contains { matches($0, query: query) }
@@ -506,7 +506,7 @@ struct HealthFactEditor: View {
             return HealthLocalization.localizedDrugName(vaccine)
         }
         if fact.infections.joined(separator: ", ").healthFieldValue != nil {
-            return fact.displayInfections.joined(separator: ", ")
+            return fact.displayInfections.formatted(.list(type: .and))
         }
         return fact.items.first.map(itemTitle)
     }
@@ -687,7 +687,7 @@ struct HealthFactEditor: View {
                 let displayed = HealthLocalization.confirmedInfections(
                     infections, items: fact.items, bundle: .main
                 )
-                return displayed.joined(separator: ", ")
+                return HealthLocalization.joinedInfections(displayed)
             }
         }
 
@@ -750,7 +750,7 @@ struct HealthFactEditor: View {
         if structuredDose != nil {
             LabeledContent(
                 "Инфекции",
-                value: fact.displayInfections.joined(separator: ", ")
+                value: fact.displayInfections.formatted(.list(type: .and))
             )
             LabeledContent("Препарат", value: fact.vaccine.map { HealthLocalization.localizedDrugName($0) } ?? "")
             LabeledContent("Доза", value: displayedStructuredDose ?? "")
@@ -761,7 +761,7 @@ struct HealthFactEditor: View {
             if fact.items.isEmpty {
                 HealthSelectionRow(
                     label: "Инфекция",
-                    value: fact.displayInfections.joined(separator: ", "),
+                    value: fact.displayInfections.formatted(.list(type: .and)),
                     placeholder: "Выбрать"
                 ) {
                     infectionPicker
@@ -784,8 +784,9 @@ struct HealthFactEditor: View {
             administeredDoseRow
         }
         if let mismatched = mismatchedVaccineInfections {
-            let names = HealthLocalization.displayedInfections(mismatched, for: fact, bundle: .main)
-                .joined(separator: ", ")
+            let names = HealthLocalization.joinedInfections(
+                HealthLocalization.displayedInfections(mismatched, for: fact, bundle: .main)
+            )
             Label(
                 String(localized: "Препарат не защищает от: \(names). Проверьте выбор препарата."),
                 systemImage: "exclamationmark.triangle"
@@ -1127,8 +1128,9 @@ struct HealthFactEditor: View {
             }
         } footer: {
             if let drug, !drug.infections.isEmpty {
-                let components = drug.infections.map { HealthLocalization.localizedInfection($0) }
-                    .joined(separator: ", ")
+                let components = HealthLocalization.joinedInfections(
+                    drug.infections.map { HealthLocalization.localizedInfection($0) }
+                )
                 Text("В справочнике указаны компоненты: \(components)")
                     .font(AppDesign.Typography.detail)
                     .foregroundStyle(.secondary)
@@ -1157,7 +1159,7 @@ struct HealthFactEditor: View {
             return item.displayTitle
         }
         if item.kind == .vaccine, item.source != nil, !item.infections.isEmpty {
-            return item.displayInfections.joined(separator: ", ")
+            return item.displayInfections.formatted(.list(type: .and))
         }
 
         return item.displayTitle

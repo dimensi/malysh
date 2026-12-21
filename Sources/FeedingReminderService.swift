@@ -23,9 +23,7 @@ enum FeedingReminderNotification {
     static let currentLocalizationVersion = 1
 
     static var currentLocalizationIdentifier: String {
-        let language = Bundle.main.preferredLocalizations.first
-            ?? Locale.current.language.languageCode?.identifier ?? ""
-        return "\(language)|\(Locale.current.identifier)"
+        AppLocalizationIdentity.current
     }
 }
 
@@ -462,16 +460,9 @@ final class FeedingReminderService {
     }
 
     static func intervalLabel(_ minutes: Int) -> String {
-        let hours = minutes / 60
-        let remainder = minutes % 60
-        var parts: [String] = []
-        if hours > 0 {
-            parts.append(String(localized: "\(hours) часа"))
-        }
-        if remainder > 0 || parts.isEmpty {
-            parts.append(String(localized: "\(remainder) минуты"))
-        }
-        return parts.joined(separator: " ")
+        Duration.seconds(max(0, minutes) * 60).formatted(
+            .units(allowed: [.hours, .minutes], width: .wide)
+        )
     }
 
     private static func validInterval(_ minutes: Int) -> Bool {

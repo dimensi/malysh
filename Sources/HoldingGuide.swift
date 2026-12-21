@@ -66,15 +66,14 @@ enum HoldingGuideDateFormat {
     static func label(from isoDate: String, locale: Locale = .current,
                       calendar: Calendar = .current) -> String
     {
-        let parts = isoDate.split(separator: "-").compactMap { Int($0) }
-        guard parts.count == 3 else { return isoDate }
+        let isoStyle = Date.ISO8601FormatStyle(timeZone: calendar.timeZone).year().month().day()
+        guard let date = try? isoStyle.parse(isoDate), isoStyle.format(date) == isoDate else {
+            return isoDate
+        }
         var gregorian = Calendar(identifier: .gregorian)
         gregorian.timeZone = calendar.timeZone
-        guard let date = gregorian.date(from: DateComponents(
-            year: parts[0], month: parts[1], day: parts[2], hour: 12
-        )) else { return isoDate }
-        var style = Date.FormatStyle(locale: locale, calendar: gregorian, timeZone: gregorian.timeZone)
-        style = style.day().month(.wide).year()
+        let style = Date.FormatStyle(locale: locale, calendar: gregorian, timeZone: gregorian.timeZone)
+            .day().month(.wide).year()
         return date.formatted(style)
     }
 }

@@ -1,14 +1,10 @@
 import SwiftUI
 
 private func timerClockText(_ elapsed: TimeInterval) -> String {
-    let total = Int(elapsed)
-    let hours = total / 3600
-    let minutes = (total % 3600) / 60
-    let seconds = total % 60
-    if hours > 0 {
-        return "\(hours):\(String(format: "%02d:%02d", minutes, seconds))"
-    }
-    return "\(minutes):\(String(format: "%02d", seconds))"
+    let total = max(0, Int(elapsed))
+    return Duration.seconds(total).formatted(
+        .time(pattern: total >= 3600 ? .hourMinuteSecond : .minuteSecond)
+    )
 }
 
 private struct TimerCardHeader: View {

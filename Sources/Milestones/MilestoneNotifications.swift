@@ -30,27 +30,16 @@ enum MilestoneNotification {
                                      trigger: UNCalendarNotificationTrigger(dateMatching: components, repeats: false))
     }
 
-    private static let monthTitles = [
-        "Уже 1 месяц! 🎉",
-        "Уже 2 месяца! 🎉",
-        "Уже 3 месяца! 🎉",
-        "Уже 4 месяца! 🎉",
-        "Уже 5 месяцев! 🎉",
-        "Уже 6 месяцев! 🎉",
-        "Уже 7 месяцев! 🎉",
-        "Уже 8 месяцев! 🎉",
-        "Уже 9 месяцев! 🎉",
-        "Уже 10 месяцев! 🎉",
-        "Уже 11 месяцев! 🎉",
-    ]
-
     private static func title(for kind: MilestoneKind) -> String {
-        let key = switch kind {
-        case .week01: "Первая неделя! 🎉"
-        case .month12: "Первый день рождения! 🎉"
-        default: monthTitles[MilestoneKind.allCases.firstIndex(of: kind)! - 1]
+        switch kind {
+        case .week01:
+            return NSString.localizedUserNotificationString(forKey: "Первая неделя! 🎉", arguments: nil)
+        case .month12:
+            return NSString.localizedUserNotificationString(forKey: "Первый день рождения! 🎉", arguments: nil)
+        default:
+            let month = kind.monthNumber ?? 1
+            return String(localized: "Уже \(month) месяцев! 🎉")
         }
-        return NSString.localizedUserNotificationString(forKey: key, arguments: nil)
     }
 
     static func route(from request: UNNotificationRequest) -> MilestoneRoute? {

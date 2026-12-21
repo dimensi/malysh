@@ -1570,20 +1570,18 @@ private func timerDuration(_ elapsed: TimeInterval, precise: Bool) -> String {
 }
 
 private func spokenTimerDuration(_ elapsed: TimeInterval, precise: Bool) -> String {
-    let minutes = watchMinutes(elapsed)
-    return precise ? String(localized: "\(minutes) \(Int(elapsed) % 60) сек") : minutes
+    guard precise else { return watchMinutes(elapsed) }
+    let seconds = max(0, Int(elapsed))
+    return Duration.seconds(seconds).formatted(
+        .units(allowed: [.hours, .minutes, .seconds], width: .wide)
+    )
 }
 
 private func watchMinutes(_ elapsed: TimeInterval, compact: Bool = false) -> String {
     let minutes = max(0, Int(elapsed / 60))
-    if compact {
-        return minutes >= 60
-            ? String(localized: "\(minutes / 60)ч \(minutes % 60)м")
-            : String(localized: "\(minutes)м")
-    }
-    return minutes >= 60
-        ? String(localized: "\(minutes / 60) ч \(minutes % 60) мин")
-        : String(localized: "\(minutes) мин")
+    return Duration.seconds(minutes * 60).formatted(
+        .units(allowed: [.hours, .minutes], width: compact ? .narrow : .abbreviated)
+    )
 }
 
 private struct WatchSyncStatus: View {

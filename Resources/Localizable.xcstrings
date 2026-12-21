@@ -411,6 +411,64 @@
         }
       }
     },
+    "%@ из %lld дней": {
+      "localizations": {
+        "en-US": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "needs_review",
+                  "value": "%@ of %lld day"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "needs_review",
+                  "value": "%@ of %lld days"
+                }
+              }
+            }
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "%@ / %lld күн"
+          }
+        },
+        "ru": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%@ из %lld дня"
+                }
+              },
+              "few": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%@ из %lld дней"
+                }
+              },
+              "many": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%@ из %lld дней"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%@ из %lld дней"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "%@ мес.": {
       "localizations": {
         "en-US": {
@@ -5911,28 +5969,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Общий дневник"
-          }
-        }
-      }
-    },
-    "notification.partner.summary.body": {
-      "localizations": {
-        "en-US": {
-          "stringUnit": {
-            "state": "needs_review",
-            "value": "More partner events: %@. Open the diary to view them."
-          }
-        },
-        "kk-Cyrl": {
-          "stringUnit": {
-            "state": "needs_review",
-            "value": "Тағы серіктес оқиғалары: %@. Көру үшін күнделікті ашыңыз."
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Ещё события партнёра: %@. Откройте дневник, чтобы посмотреть."
           }
         }
       }
@@ -14219,6 +14255,64 @@
           "stringUnit": {
             "state": "needs_review",
             "value": "Тағы"
+          }
+        }
+      }
+    },
+    "Ещё %lld события партнёра. Откройте дневник, чтобы посмотреть.": {
+      "localizations": {
+        "en-US": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "needs_review",
+                  "value": "%lld more partner event. Open the diary to view it."
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "needs_review",
+                  "value": "%lld more partner events. Open the diary to view them."
+                }
+              }
+            }
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Серіктестің тағы %lld оқиғасы. Көру үшін күнделікті ашыңыз."
+          }
+        },
+        "ru": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Ещё %lld событие партнёра. Откройте дневник, чтобы посмотреть."
+                }
+              },
+              "few": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Ещё %lld события партнёра. Откройте дневник, чтобы посмотреть."
+                }
+              },
+              "many": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Ещё %lld событий партнёра. Откройте дневник, чтобы посмотреть."
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Ещё %lld события партнёра. Откройте дневник, чтобы посмотреть."
+                }
+              }
+            }
           }
         }
       }
@@ -39149,244 +39243,60 @@
         }
       }
     },
-    "Уже 1 месяц! 🎉": {
+    "Уже %lld месяцев! 🎉": {
       "localizations": {
         "en-US": {
-          "stringUnit": {
-            "state": "needs_review",
-            "value": "1 month old! 🎉"
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "needs_review",
+                  "value": "%lld month old! 🎉"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "needs_review",
+                  "value": "%lld months old! 🎉"
+                }
+              }
+            }
           }
         },
         "kk-Cyrl": {
           "stringUnit": {
             "state": "needs_review",
-            "value": "1 ай! 🎉"
+            "value": "%lld ай! 🎉"
           }
         },
         "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Уже 1 месяц! 🎉"
-          }
-        }
-      }
-    },
-    "Уже 10 месяцев! 🎉": {
-      "localizations": {
-        "en-US": {
-          "stringUnit": {
-            "state": "needs_review",
-            "value": "10 months old! 🎉"
-          }
-        },
-        "kk-Cyrl": {
-          "stringUnit": {
-            "state": "needs_review",
-            "value": "10 ай! 🎉"
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Уже 10 месяцев! 🎉"
-          }
-        }
-      }
-    },
-    "Уже 11 месяцев! 🎉": {
-      "localizations": {
-        "en-US": {
-          "stringUnit": {
-            "state": "needs_review",
-            "value": "11 months old! 🎉"
-          }
-        },
-        "kk-Cyrl": {
-          "stringUnit": {
-            "state": "needs_review",
-            "value": "11 ай! 🎉"
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Уже 11 месяцев! 🎉"
-          }
-        }
-      }
-    },
-    "Уже 2 месяца! 🎉": {
-      "localizations": {
-        "en-US": {
-          "stringUnit": {
-            "state": "needs_review",
-            "value": "2 months old! 🎉"
-          }
-        },
-        "kk-Cyrl": {
-          "stringUnit": {
-            "state": "needs_review",
-            "value": "2 ай! 🎉"
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Уже 2 месяца! 🎉"
-          }
-        }
-      }
-    },
-    "Уже 3 месяца! 🎉": {
-      "localizations": {
-        "en-US": {
-          "stringUnit": {
-            "state": "needs_review",
-            "value": "3 months old! 🎉"
-          }
-        },
-        "kk-Cyrl": {
-          "stringUnit": {
-            "state": "needs_review",
-            "value": "3 ай! 🎉"
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Уже 3 месяца! 🎉"
-          }
-        }
-      }
-    },
-    "Уже 4 месяца! 🎉": {
-      "localizations": {
-        "en-US": {
-          "stringUnit": {
-            "state": "needs_review",
-            "value": "4 months old! 🎉"
-          }
-        },
-        "kk-Cyrl": {
-          "stringUnit": {
-            "state": "needs_review",
-            "value": "4 ай! 🎉"
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Уже 4 месяца! 🎉"
-          }
-        }
-      }
-    },
-    "Уже 5 месяцев! 🎉": {
-      "localizations": {
-        "en-US": {
-          "stringUnit": {
-            "state": "needs_review",
-            "value": "5 months old! 🎉"
-          }
-        },
-        "kk-Cyrl": {
-          "stringUnit": {
-            "state": "needs_review",
-            "value": "5 ай! 🎉"
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Уже 5 месяцев! 🎉"
-          }
-        }
-      }
-    },
-    "Уже 6 месяцев! 🎉": {
-      "localizations": {
-        "en-US": {
-          "stringUnit": {
-            "state": "needs_review",
-            "value": "6 months old! 🎉"
-          }
-        },
-        "kk-Cyrl": {
-          "stringUnit": {
-            "state": "needs_review",
-            "value": "6 ай! 🎉"
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Уже 6 месяцев! 🎉"
-          }
-        }
-      }
-    },
-    "Уже 7 месяцев! 🎉": {
-      "localizations": {
-        "en-US": {
-          "stringUnit": {
-            "state": "needs_review",
-            "value": "7 months old! 🎉"
-          }
-        },
-        "kk-Cyrl": {
-          "stringUnit": {
-            "state": "needs_review",
-            "value": "7 ай! 🎉"
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Уже 7 месяцев! 🎉"
-          }
-        }
-      }
-    },
-    "Уже 8 месяцев! 🎉": {
-      "localizations": {
-        "en-US": {
-          "stringUnit": {
-            "state": "needs_review",
-            "value": "8 months old! 🎉"
-          }
-        },
-        "kk-Cyrl": {
-          "stringUnit": {
-            "state": "needs_review",
-            "value": "8 ай! 🎉"
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Уже 8 месяцев! 🎉"
-          }
-        }
-      }
-    },
-    "Уже 9 месяцев! 🎉": {
-      "localizations": {
-        "en-US": {
-          "stringUnit": {
-            "state": "needs_review",
-            "value": "9 months old! 🎉"
-          }
-        },
-        "kk-Cyrl": {
-          "stringUnit": {
-            "state": "needs_review",
-            "value": "9 ай! 🎉"
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Уже 9 месяцев! 🎉"
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Уже %lld месяц! 🎉"
+                }
+              },
+              "few": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Уже %lld месяца! 🎉"
+                }
+              },
+              "many": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Уже %lld месяцев! 🎉"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Уже %lld месяца! 🎉"
+                }
+              }
+            }
           }
         }
       }
@@ -41569,6 +41479,732 @@
         }
       }
     },
+    "в 1 год 3 месяца": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "at 1 year 3 months"
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "1 жас 3 айда"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "в 1 год 3 месяца"
+          }
+        }
+      }
+    },
+    "в 1 год 6 месяцев": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "at 1 year 6 months"
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "1 жас 6 айда"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "в 1 год 6 месяцев"
+          }
+        }
+      }
+    },
+    "в 1 месяц": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "at 1 month"
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "1 айда"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "в 1 месяц"
+          }
+        }
+      }
+    },
+    "в 10 лет": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "at 10 years"
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "10 жаста"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "в 10 лет"
+          }
+        }
+      }
+    },
+    "в 10 месяцев": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "at 10 months"
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "10 айда"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "в 10 месяцев"
+          }
+        }
+      }
+    },
+    "в 11 лет": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "at 11 years"
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "11 жаста"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "в 11 лет"
+          }
+        }
+      }
+    },
+    "в 11 месяцев": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "at 11 months"
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "11 айда"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "в 11 месяцев"
+          }
+        }
+      }
+    },
+    "в 12 лет": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "at 12 years"
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "12 жаста"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "в 12 лет"
+          }
+        }
+      }
+    },
+    "в 12 месяцев": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "at 12 months"
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "12 айда"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "в 12 месяцев"
+          }
+        }
+      }
+    },
+    "в 13 лет": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "at 13 years"
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "13 жаста"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "в 13 лет"
+          }
+        }
+      }
+    },
+    "в 14 лет": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "at 14 years"
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "14 жаста"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "в 14 лет"
+          }
+        }
+      }
+    },
+    "в 15 лет": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "at 15 years"
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "15 жаста"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "в 15 лет"
+          }
+        }
+      }
+    },
+    "в 16 лет": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "at 16 years"
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "16 жаста"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "в 16 лет"
+          }
+        }
+      }
+    },
+    "в 17 лет": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "at 17 years"
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "17 жаста"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "в 17 лет"
+          }
+        }
+      }
+    },
+    "в 2 года": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "at 2 years"
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "2 жаста"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "в 2 года"
+          }
+        }
+      }
+    },
+    "в 2 месяца": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "at 2 months"
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "2 айда"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "в 2 месяца"
+          }
+        }
+      }
+    },
+    "в 20 месяцев": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "at 20 months"
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "20 айда"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "в 20 месяцев"
+          }
+        }
+      }
+    },
+    "в 3 года": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "at 3 years"
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "3 жаста"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "в 3 года"
+          }
+        }
+      }
+    },
+    "в 3 месяца": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "at 3 months"
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "3 айда"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "в 3 месяца"
+          }
+        }
+      }
+    },
+    "в 4 года": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "at 4 years"
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "4 жаста"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "в 4 года"
+          }
+        }
+      }
+    },
+    "в 4 месяца": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "at 4 months"
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "4 айда"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "в 4 месяца"
+          }
+        }
+      }
+    },
+    "в 4,5 месяца": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "at 4.5 months"
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "4,5 айда"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "в 4,5 месяца"
+          }
+        }
+      }
+    },
+    "в 5 лет": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "at 5 years"
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "5 жаста"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "в 5 лет"
+          }
+        }
+      }
+    },
+    "в 5 месяцев": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "at 5 months"
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "5 айда"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "в 5 месяцев"
+          }
+        }
+      }
+    },
+    "в 6 лет": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "at 6 years"
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "6 жаста"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "в 6 лет"
+          }
+        }
+      }
+    },
+    "в 6 месяцев": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "at 6 months"
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "6 айда"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "в 6 месяцев"
+          }
+        }
+      }
+    },
+    "в 6–7 лет": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "at 6–7 years"
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "6–7 жаста"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "в 6–7 лет"
+          }
+        }
+      }
+    },
+    "в 7 лет": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "at 7 years"
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "7 жаста"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "в 7 лет"
+          }
+        }
+      }
+    },
+    "в 7 месяцев": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "at 7 months"
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "7 айда"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "в 7 месяцев"
+          }
+        }
+      }
+    },
+    "в 8 лет": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "at 8 years"
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "8 жаста"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "в 8 лет"
+          }
+        }
+      }
+    },
+    "в 8 месяцев": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "at 8 months"
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "8 айда"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "в 8 месяцев"
+          }
+        }
+      }
+    },
+    "в 9 лет": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "at 9 years"
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "9 жаста"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "в 9 лет"
+          }
+        }
+      }
+    },
+    "в 9 месяцев": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "at 9 months"
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "9 айда"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "в 9 месяцев"
+          }
+        }
+      }
+    },
     "в первые 24 часа жизни": {
       "localizations": {
         "en-US": {
@@ -41597,6 +42233,28 @@
           "stringUnit": {
             "state": "needs_review",
             "value": "алғашқы 28 күнде"
+          }
+        }
+      }
+    },
+    "в течение первого года жизни": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "during the first year of life"
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "өмірінің бірінші жылы ішінде"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "в течение первого года жизни"
           }
         }
       }
@@ -41985,6 +42643,28 @@
         }
       }
     },
+    "не позднее 28-го дня жизни": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "no later than day 28 of life"
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "өмірінің 28-ші күнінен кешікпей"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "не позднее 28-го дня жизни"
+          }
+        }
+      }
+    },
     "не удалось подтвердить аккаунт участника": {
       "localizations": {
         "en-US": {
@@ -42145,6 +42825,28 @@
         }
       }
     },
+    "от 1 года до 17 лет включительно": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "from 1 to 17 years, inclusive"
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "1 жастан 17 жасқа дейін қоса алғанда"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "от 1 года до 17 лет включительно"
+          }
+        }
+      }
+    },
     "после последнего кормления": {
       "localizations": {
         "en-US": {
@@ -42221,6 +42923,28 @@
           "stringUnit": {
             "state": "needs_review",
             "value": "%@ бастап"
+          }
+        }
+      }
+    },
+    "с 6 месяцев": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "from 6 months"
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "6 айдан бастап"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "с 6 месяцев"
           }
         }
       }

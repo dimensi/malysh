@@ -46,6 +46,17 @@ final class PartnerEventNotifierTests: XCTestCase {
             let creation = try XCTUnwrap(change(event))
             XCTAssertEqual(creation.transition, .created)
             XCTAssertEqual(creation.role, .father)
+            if kind == .bottle {
+                XCTAssertEqual(creation.notificationText.key,
+                               "notification.partner.local.father.bottle.recordedWithVolume")
+                XCTAssertEqual(creation.notificationText.arguments as? [String], ["60"])
+            } else if kind == .sleep {
+                XCTAssertEqual(creation.notificationText.key, "notification.partner.father.sleep.started")
+            } else if kind == .breast {
+                XCTAssertEqual(creation.notificationText.key, "notification.partner.father.breast.started")
+            } else {
+                XCTAssertEqual(creation.notificationText.key, "notification.partner.father.diaper.changed")
+            }
             if kind == .sleep || kind == .breast {
                 XCTAssertEqual(creation.route, .init(.activity, babyID: babyID, eventID: event.id))
                 let active = event
@@ -159,7 +170,7 @@ final class PartnerEventNotifierTests: XCTestCase {
             let summary = try XCTUnwrap(requests.last)
             XCTAssertEqual(PartnerEventNotification.route(from: summary), .init(.today, babyID: id))
             XCTAssertEqual(summary.content.title, "Другие события партнёра: 3")
-            XCTAssertEqual(summary.content.body, "Ещё события партнёра: 3. Откройте дневник, чтобы посмотреть.")
+            XCTAssertEqual(summary.content.body, "Ещё 3 события партнёра. Откройте дневник, чтобы посмотреть.")
         }
 
         let restarted = PartnerEventNotifier(defaults: defaults, scheduler: scheduler)
@@ -208,6 +219,53 @@ final class PartnerEventNotifierTests: XCTestCase {
         notifier.refreshPendingFallback()
         await notifier.flushPendingFallback()
         XCTAssertEqual(scheduler.requests.count, 2)
+
+        // Legacy single-event pending requests have no fallbackBodyKey; refresh them by identifier/kind.
+        let legacyScheduler = RecordingScheduler()
+        let legacyContent = UNMutableNotificationContent()
+        legacyContent.title = "Old title"
+        legacyContent.body = "Old body"
+        legacyContent.userInfo = [
+            PartnerPushDelivery.kindsKey: [identifier: "bottle"],
+            PartnerEventNotification.fallbackDeadlineKey: deadline.timeIntervalSince1970,
+        ]
+        let legacyRequest = UNNotificationRequest(
+            identifier: identifier, content: legacyContent,
+            trigger: UNTimeIntervalNotificationTrigger(timeInterval: 60, repeats: false)
+        )
+        try await legacyScheduler.add(legacyRequest)
+        let legacyNotifier = PartnerEventNotifier(defaults: defaults, scheduler: legacyScheduler)
+        legacyNotifier.refreshPendingFallback()
+        await legacyNotifier.flushPendingFallback()
+        let legacyPendingRequests = await legacyScheduler.pendingRequests()
+        let legacyPending = try XCTUnwrap(legacyPendingRequests.first)
+        XCTAssertEqual(legacyPending.identifier, identifier)
+        XCTAssertEqual(legacyPending.content.title, "Событие партнёра")
+        XCTAssertEqual(legacyPending.content.body, "Добавлена запись о кормлении из бутылочки")
+
+        // An expired fallback must not be re-added with a new trigger.
+        let expiredScheduler = RecordingScheduler()
+        let expiredContent = UNMutableNotificationContent()
+        expiredContent.title = "Old title"
+        expiredContent.body = "Old body"
+        expiredContent.userInfo = [
+            PartnerPushDelivery.kindsKey: [identifier: "bottle"],
+            PartnerEventNotification.fallbackBodyKey:
+                "notification.partner.local.mother.bottle.recordedWithVolume",
+            PartnerEventNotification.fallbackVolumeKey: 120,
+            PartnerEventNotification.fallbackDeadlineKey: Date().addingTimeInterval(-10).timeIntervalSince1970,
+        ]
+        try await expiredScheduler.add(UNNotificationRequest(
+            identifier: identifier, content: expiredContent,
+            trigger: UNTimeIntervalNotificationTrigger(timeInterval: 60, repeats: false)
+        ))
+        let expiredNotifier = PartnerEventNotifier(defaults: defaults, scheduler: expiredScheduler)
+        expiredNotifier.refreshPendingFallback()
+        await expiredNotifier.flushPendingFallback()
+        XCTAssertEqual(expiredScheduler.requests.count, 1)
+        let expiredPendingRequests = await expiredScheduler.pendingRequests()
+        let expiredPending = try XCTUnwrap(expiredPendingRequests.first)
+        XCTAssertEqual(expiredPending.content.body, "Old body")
     }
 
     private func change(_ event: CareEvent, previous: CareEvent? = nil) -> PartnerEventChange? {

@@ -1102,7 +1102,7 @@ struct SettingsView: View {
     }
 
     private func familyMemberLabel(_ member: FamilyMember) -> some View {
-        let hasName = hasCustomFamilyName(member)
+        let hasName = member.hasCustomName
         return VStack(alignment: .leading, spacing: 4) {
             Text(hasName ? member.name : member.role)
                 .font(.body.weight(.medium))
@@ -1556,12 +1556,6 @@ private struct FeedingReminderIntervalWheels: UIViewRepresentable {
     }
 }
 
-private func hasCustomFamilyName(_ member: FamilyMember) -> Bool {
-    !member.name.isEmpty && member.name != member.role
-        && member.name != String(localized: "Вы")
-        && member.name != String(localized: "Другой родитель")
-}
-
 private func diaryResetMessage(cloudEnabled: Bool, warnsOnReset: Bool) -> String {
     if cloudEnabled {
         if warnsOnReset {
@@ -1787,7 +1781,7 @@ private struct FamilyProfileEditor: View {
         self.member = member
         _babyID = State(initialValue: baby.id)
         let profile = baby.parentProfiles[member.id]
-        let fallbackName = hasCustomFamilyName(member) ? member.name : ""
+        let fallbackName = member.hasCustomName ? member.name : ""
         _name = State(initialValue: profile?.name ?? fallbackName)
         _role = State(initialValue: profile?.role ?? ParentRole(displayLabel: member.role) ?? .parent)
     }

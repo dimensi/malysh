@@ -1033,17 +1033,24 @@ final class MalyshUITests: XCTestCase {
             let history: String
             let statistics: String
             let settings: String
+            let largeText: Bool
+            let languageSettingsLabel: String
         }
         let cases = [
             Expectation(language: "en-US", region: "US", today: "Today", history: "History",
-                        statistics: "Statistics", settings: "Settings"),
+                        statistics: "Statistics", settings: "Settings", largeText: false,
+                        languageSettingsLabel: "Language"),
+            Expectation(language: "en", region: "DE", today: "Today", history: "History",
+                        statistics: "Statistics", settings: "Settings", largeText: true,
+                        languageSettingsLabel: "Language"),
             Expectation(language: "kk-KZ", region: "KZ", today: "Бүгін", history: "Тарих",
-                        statistics: "Статистика", settings: "Параметрлер"),
+                        statistics: "Статистика", settings: "Параметрлер", largeText: false,
+                        languageSettingsLabel: "Тіл"),
         ]
         for item in cases {
             let app = testApplication(language: item.language, region: item.region)
             app.launchArguments = testLaunchArguments(
-                ["--ui-testing", "--reset-data", "--light-mode"],
+                ["--ui-testing", "--reset-data", "--light-mode"] + (item.largeText ? ["--large-text"] : []),
                 language: item.language, region: item.region
             )
             app.launch()
@@ -1058,6 +1065,11 @@ final class MalyshUITests: XCTestCase {
             settings.tap()
             XCTAssertTrue(app.navigationBars[item.settings].waitUntilExists(timeout: 5),
                           "\(item.language): settings title is not localized")
+            let language = app.buttons["settings.language"]
+            reveal(language, in: app)
+            XCTAssertTrue(language.waitUntilHittable(timeout: 5),
+                          "\(item.language): language row is not reachable")
+            XCTAssertEqual(language.label, item.languageSettingsLabel)
             app.terminate()
         }
     }
