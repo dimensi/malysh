@@ -140,8 +140,11 @@ struct BirthdayStage: View {
                         }
                         .frame(height: artSize)
                 } else {
-                    HeroArt(kind: kind, assets: assets, peekabooProgress: elapsed)
-                        .frame(width: artSize, height: artSize)
+                    HeroArt(
+                        kind: kind, assets: assets, peekabooProgress: elapsed,
+                        motionTime: reduceMotion ? nil : elapsed, reduceMotion: reduceMotion
+                    )
+                    .frame(width: artSize, height: artSize)
                 }
                 Text(CelebrationTheme(kind: kind, name: payload.babyName).title)
                     .font(.system(.title, design: .serif).weight(.semibold))

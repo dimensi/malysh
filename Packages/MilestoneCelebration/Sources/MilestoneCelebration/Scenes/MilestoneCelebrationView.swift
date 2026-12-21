@@ -640,7 +640,6 @@ public struct MilestoneCelebrationView: View {
             let travel = Motion.smooth(start, start + min(theme.ascent, 1.45), time)
             let restY = height * 0.46
             let arc = sin(travel * .pi) * height * 0.17
-            let drift = reduced ? 0 : sin(time * 0.72) * 7
             let x = reduced ? columns.heroX : origin.x + (columns.heroX - origin.x) * travel
             let y = reduced ? restY : origin.y + (restY - origin.y) * travel - arc
             let reveal = Motion.smooth(start, start + 0.35, time)
@@ -653,16 +652,11 @@ public struct MilestoneCelebrationView: View {
                 .position(x: x, y: y)
                 .opacity(reveal)
 
-                cloudBand(
-                    assets.image("\(payload.kind)/cloud_back") ?? assets.image("Shared/cloud_back"),
-                    size: pane, drift: drift * 0.45, y: 0.70
-                )
-                .frame(width: pane.width, height: height)
-                .position(x: columns.heroX, y: height / 2)
-                .opacity(Motion.smooth(start, 7.65, time))
-
                 ZStack {
-                    HeroArt(kind: payload.kind, assets: assets)
+                    HeroArt(
+                        kind: payload.kind, assets: assets,
+                        motionTime: reduced ? nil : max(0, time - start), reduceMotion: reduced
+                    )
                     ornaments(size: CGSize(width: side, height: side))
                     if !reduced {
                         Canvas { context, size in
@@ -685,11 +679,6 @@ public struct MilestoneCelebrationView: View {
                 .rotationEffect(.degrees(reduced ? 0 : -16 * (1 - travel)))
                 .position(x: x, y: y)
                 .opacity(reveal)
-
-                cloudBand(assets.image("\(payload.kind)/foreground"), size: pane, drift: -drift, y: 0.77)
-                    .frame(width: pane.width, height: height)
-                    .position(x: columns.heroX, y: height / 2)
-                    .opacity(Motion.smooth(6.95, 7.80, time))
             }
         }
         .allowsHitTesting(false)
@@ -710,7 +699,6 @@ public struct MilestoneCelebrationView: View {
             // The square art includes transparent padding around the illustration.
             let side = min(size.width, availableHeight.map { $0 * 1.22 } ?? size.height * 0.8)
             let reveal = Motion.smooth(start, start + (reduced ? 0.45 : 0.32), time)
-            let drift = reduced ? 0 : sin(time * 0.72) * 9
             ZStack {
                 if !isolated {
                     let glowRadius = side * 0.63
@@ -721,20 +709,18 @@ public struct MilestoneCelebrationView: View {
                     .frame(width: 2 * glowRadius, height: 2 * glowRadius)
                     .position(x: size.width / 2, y: restingY)
                     .opacity(0.3 + 0.7 * reveal)
-                    cloudBand(
-                        assets.image("\(payload.kind)/cloud_back") ?? assets.image("Shared/cloud_back"),
-                        size: size, drift: drift * 0.45, y: 0.43
-                    )
                 }
-                HeroArt(kind: payload.kind, assets: assets)
-                    .frame(width: side, height: side)
-                    .rotationEffect(.degrees(reduced ? 0 : -13 * (1 - ascent)))
-                    .scaleEffect(reduced ? 1 : 0.70 + 0.30 * ascent + 0.05 * bounce)
-                    .position(x: size.width / 2, y: y)
-                    .opacity(reveal)
+                HeroArt(
+                    kind: payload.kind, assets: assets,
+                    motionTime: reduced ? nil : max(0, time - start), reduceMotion: reduced
+                )
+                .frame(width: side, height: side)
+                .rotationEffect(.degrees(reduced ? 0 : -13 * (1 - ascent)))
+                .scaleEffect(reduced ? 1 : 0.70 + 0.30 * ascent + 0.05 * bounce)
+                .position(x: size.width / 2, y: y)
+                .opacity(reveal)
                 if !isolated {
                     ornaments(size: size)
-                    cloudBand(assets.image("\(payload.kind)/foreground"), size: size, drift: -drift, y: 0.49)
                 }
             }
         }
@@ -761,31 +747,6 @@ public struct MilestoneCelebrationView: View {
                 .position(x: size.width * prop.x, y: size.height * prop.y)
                 .shadow(color: theme.tint.opacity(0.33), radius: 8)
             }
-        }
-    }
-
-    @ViewBuilder
-    private func cloudBand(_ image: UIImage?, size: CGSize, drift: Double, y: CGFloat) -> some View {
-        if let image {
-            Image(uiImage: image)
-                .resizable()
-                .scaledToFit()
-                .frame(width: size.width + 22, height: size.width * 0.39)
-                .clipped()
-                .mask {
-                    LinearGradient(
-                        stops: [
-                            .init(color: .black, location: 0),
-                            .init(color: .black, location: 0.48),
-                            .init(color: .black.opacity(0.28), location: 0.74),
-                            .init(color: .clear, location: 0.94),
-                            .init(color: .clear, location: 1),
-                        ],
-                        startPoint: .top, endPoint: .bottom
-                    )
-                }
-                .position(x: size.width / 2 + drift, y: size.height * y)
-                .opacity(0.88)
         }
     }
 

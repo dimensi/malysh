@@ -91,46 +91,68 @@ public final class CelebrationAssets {
             "Shared/trumpet": 420, "Shared/bottle_mini": 180,
             "Shared/moon_mini": 180, "Shared/diaper": 240,
         ]
+        func request(_ key: String, _ length: Int) {
+            requests[key] = max(requests[key] ?? 0, length)
+        }
+
         let kits = birthday ? ["week01"] + (1 ... 12).map(monthArtKey) : [kind]
         for kit in kits {
-            requests["\(kit)/hero"] = birthday ? 480 : 960
+            request("\(kit)/hero", birthday ? 760 : 960)
             if kit == "month09" {
-                requests["\(kit)/hide"] = birthday ? 480 : 960
+                request("\(kit)/hide", birthday ? 760 : 960)
             }
             if birthday {
-                requests["\(kit)/thumbnail"] = 144
+                request("\(kit)/thumbnail", 144)
             } else {
-                requests["\(kit)/foreground"] = 1000
-                requests["\(kit)/background"] = 1600
-                requests["\(kit)/postcard"] = 820
-                requests["\(kit)/thumbnail"] = 280
-                if kit == "month03" || kit == "month04" {
-                    requests["\(kit)/cloud_back"] = 1000
-                }
+                request("\(kit)/background", 1600)
+                request("\(kit)/postcard", 820)
+                request("\(kit)/thumbnail", 280)
             }
             for prop in heroProps(kit) {
-                requests[prop.key(in: kit)] = birthday ? 260 : 560
+                request(prop.key, propLength(prop.key, birthday: birthday))
             }
         }
         let digits = birthday ? "1" : CelebrationTheme(kind: kind, name: "").digits
         for digit in digits {
-            requests["Shared/balloon_\(digit)"] = 760
+            request("Shared/balloon_\(digit)", 760)
         }
         if birthday {
             for layer in birthdayLayers + pawLiftFrames {
-                requests["Birthday/\(layer)"] = 1920
+                request("Birthday/\(layer)", 1920)
             }
-            requests["Shared/cake"] = 860
-            requests["Shared/candle"] = 520
-            requests["Shared/familyPhoto"] = 720
+            request("Shared/cake", 860)
+            request("Shared/candle", 520)
+            request("Shared/familyPhoto", 720)
         } else {
             let themeProps = CelebrationTheme(kind: kind, name: "").ornaments.map(\.asset)
             for name in themeProps + ["cloud_back", "bottle", "moon"] {
-                requests["Shared/\(name)"] = 480
+                request("Shared/\(name)", 480)
             }
         }
 
         return requests
+    }
+
+    private static func propLength(_ key: String, birthday: Bool) -> Int {
+        let name = key.split(separator: "/").last.map(String.init) ?? key
+        switch name {
+        case "hero", "hide":
+            return birthday ? 760 : 960
+        case "foreground", "cloud_back":
+            return birthday ? 900 : 1000
+        case "mat":
+            return birthday ? 760 : 960
+        case "podium":
+            return birthday ? 760 : 1200
+        case "shadow_bear", "shadow_cart", "shadow_ball", "shadow_tower",
+             "shadow_joint", "shadow_paw", "shadow_feet", "shadow_band", "shadow_box", "shadow_base":
+            return birthday ? 640 : 800
+        case "bunting", "crown", "gift", "cake", "ball", "block_lilac", "block_mint",
+             "bowl", "spoon", "grip":
+            return birthday ? 480 : 700
+        default:
+            return birthday ? 320 : 560
+        }
     }
 
     private nonisolated static func load(
@@ -141,14 +163,13 @@ public final class CelebrationAssets {
         let name = String(parts[1])
         for directory in folder == "Shared" || folder == "Birthday" ? [folder] : [folder, "Shared"] {
             let candidate = "\(directory)/\(name)"
-            // Months three and four share the same two cloud layers.
-            let animationDirectory = directory == "month04" && (name == "foreground" || name == "cloud_back")
-                ? "month03" : directory
+            let animationName = directory == "Shared" && name == "foreground" ? "cloud_front" : name
             let urls = [
                 candidate == "Shared/familyPhoto" ? photo : nil,
                 provider?(candidate),
                 bundle.url(
-                    forResource: name, withExtension: "png", subdirectory: "MilestoneAnimation/\(animationDirectory)"
+                    forResource: animationName, withExtension: "png",
+                    subdirectory: "MilestoneAnimation/\(directory)"
                 ),
                 bundle.url(forResource: name, withExtension: "png", subdirectory: "Milestones/\(directory)"),
                 bundle.url(forResource: name, withExtension: "png", subdirectory: directory),
