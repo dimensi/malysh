@@ -235,6 +235,7 @@ struct HeroArt: View {
     var motionTime: Double?
     var reduceMotion = false
     var cloudWidth: CGFloat?
+    var showsCloudLayers = true
 
     var body: some View {
         GeometryReader { geometry in
@@ -272,7 +273,7 @@ struct HeroArt: View {
         )
         let animated = motionTime != nil && !reduceMotion
         let time = animated ? max(0, motionTime ?? 0) : 0
-        let props = heroProps(kind)
+        let props = heroProps(kind).filter { showsCloudLayers || !isCloudLayer($0.key) }
         let showFlame = kind == "month12" && assets.image("Shared/candle") != nil
         let items = props.flatMap { prop -> [HeroProp?] in
             showFlame && prop.key == "Shared/candle" ? [prop, nil] : [prop]

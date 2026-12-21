@@ -125,7 +125,7 @@ struct BirthdayStage: View {
                         }
                         .frame(height: artSize)
                 } else {
-                    HeroArt(kind: "week01", assets: assets, cloudWidth: width)
+                    HeroArt(kind: "week01", assets: assets, cloudWidth: width, showsCloudLayers: false)
                         .frame(width: artSize, height: artSize)
                 }
                 Text("Первая неделя").font(.system(.title, design: .serif).weight(.semibold))
@@ -147,7 +147,7 @@ struct BirthdayStage: View {
                     HeroArt(
                         kind: kind, assets: assets, peekabooProgress: elapsed,
                         motionTime: reduceMotion ? nil : elapsed, reduceMotion: reduceMotion,
-                        cloudWidth: width
+                        cloudWidth: width, showsCloudLayers: false
                     )
                     .frame(width: artSize, height: artSize)
                 }
