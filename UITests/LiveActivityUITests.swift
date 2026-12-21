@@ -30,7 +30,7 @@ final class LiveActivityUITests: XCTestCase {
         waitForRemoval(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'timer.finish.'")).firstMatch)
         assertSavedEvent(eventID, in: app)
         app.terminate()
-        app.launchArguments = ["--ui-testing"]
+        app.launchArguments = testLaunchArguments(["--ui-testing"])
         app.launch()
         XCTAssertTrue(app.buttons["action.feed"].waitUntilExists(timeout: 10))
         XCTAssertFalse(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'timer.finish.'"))
@@ -101,8 +101,8 @@ final class LiveActivityUITests: XCTestCase {
     }
 
     private func launch() -> XCUIApplication {
-        let app = XCUIApplication()
-        app.launchArguments = ["--ui-testing", "--reset-data"]
+        let app = testApplication()
+        app.launchArguments = testLaunchArguments(["--ui-testing", "--reset-data"])
         app.launch()
         XCTAssertTrue(app.buttons["action.feed"].waitUntilExists(timeout: 10))
         return app

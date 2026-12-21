@@ -1,0 +1,533 @@
+import Foundation
+
+/// Presentation-only localization for the Russian medical reference data.
+/// Stored Health records keep their canonical Russian reference fields; a translation is
+/// shown only when the saved field matches the canonical schedule/catalog value.
+enum HealthLocalization {
+    static let scheduleItems: [HealthPlanItem] = HealthSchedule.russian?.referenceItems ?? []
+
+    private static let scheduleByKey: [String: HealthPlanItem] = Dictionary(
+        scheduleItems.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first }
+    )
+
+    private static let scheduleByReference: [String: [HealthPlanItem]] = Dictionary(
+        grouping: scheduleItems, by: \.referenceKey
+    )
+
+    private static let catalog = HealthVaccineCatalog.russian
+    private static let optionalCatalog = HealthOptionalVaccineCatalog.russian
+
+    static let knownInfections: Set<String> = {
+        var values = Set(scheduleItems.flatMap(\.infections))
+        if let catalog {
+            values.formUnion(catalog.infectionNames)
+        }
+        for direction in HealthVaccineDirection.allCases {
+            values.insert(direction.title)
+            values.insert(direction.referenceInfection)
+        }
+        return values
+    }()
+
+    private static let knownStages: Set<String> = Set((catalog?.stages ?? []) + ["Ревакцинация"])
+
+    private static let knownDoseUnits: Set<String> = Set((catalog?.doseUnits ?? []) + ["Ед."])
+
+    private static let knownDrugNames: Set<String> = {
+        var values = Set(catalog?.drugs.flatMap(\.allNames) ?? [])
+        values.formUnion(optionalCatalog?.products.map(\.title) ?? [])
+        values.formUnion(HealthOptionalVaccineCatalog.productAliases.values.flatMap(\.self))
+        return values
+    }()
+
+    private static let knownManufacturers: Set<String> = Set(catalog?.drugs.compactMap(\.manufacturer) ?? [])
+
+    private static let knownNotes: Set<String> = {
+        var values = Set(catalog?.drugs.compactMap(\.note) ?? [])
+        values.formUnion(catalog?.extraInfections.compactMap(\.note) ?? [])
+        return values
+    }()
+
+    private static let optionalGuidance = "Справочный план. Схему и дату уточните с педиатром."
+
+    /// Looks up a canonical Russian catalog string through the compiled String Catalog.
+    /// Missing entries fall back to the canonical source text.
+    static func localized(_ canonical: String, bundle: Bundle) -> String {
+        guard !canonical.isEmpty else { return canonical }
+        return bundle.localizedString(forKey: canonical, value: canonical, table: nil)
+    }
+
+    private static func localizedKnown(_ value: String, in set: Set<String>, bundle: Bundle) -> String? {
+        guard set.contains(value) else { return nil }
+        return localized(value, bundle: bundle)
+    }
+
+    static func localizedInfection(_ value: String, bundle: Bundle) -> String {
+        localizedKnown(value, in: knownInfections, bundle: bundle) ?? value
+    }
+
+    static func localizedStage(_ value: String, bundle: Bundle) -> String {
+        localizedKnown(value, in: knownStages, bundle: bundle) ?? value
+    }
+
+    static func localizedDoseUnit(_ value: String, bundle: Bundle) -> String {
+        localizedKnown(value, in: knownDoseUnits, bundle: bundle) ?? value
+    }
+
+    static func localizedDrugName(_ value: String, bundle: Bundle) -> String {
+        localizedKnown(value, in: knownDrugNames, bundle: bundle) ?? value
+    }
+
+    static func localizedManufacturer(_ value: String, bundle: Bundle) -> String {
+        localizedKnown(value, in: knownManufacturers, bundle: bundle) ?? value
+    }
+
+    static func localizedNote(_ value: String, bundle: Bundle) -> String {
+        localizedKnown(value, in: knownNotes, bundle: bundle) ?? value
+    }
+
+    static func localizedDirectionTitle(_ direction: HealthVaccineDirection) -> String {
+        localized(direction.title)
+    }
+
+    static func localizedScheduleSource(_ source: HealthSchedule.Source) -> (title: String, limitations: String?) {
+        (
+            localized(source.title),
+            source.limitations.map(localized)
+        )
+    }
+
+    static func localizedScheduleVersion(_ source: HealthSchedule.Source) -> String {
+        guard let canonical = HealthSchedule.russian?.sources.first(where: { $0.id == source.id }),
+              canonical.version == source.version
+        else { return source.version }
+        return localized(source.version)
+    }
+
+    static func localizedScheduleVersion(_ source: HealthSchedule.Source, bundle: Bundle) -> String {
+        guard let canonical = HealthSchedule.russian?.sources.first(where: { $0.id == source.id }),
+              canonical.version == source.version
+        else { return source.version }
+        return localized(source.version, bundle: bundle)
+    }
+
+    static func localizedVaccineSource(_ source: HealthVaccineSource) -> String {
+        localized(source.title)
+    }
+
+    static func localizedVaccineLimitations() -> String? {
+        catalog?.limitations.map(localized)
+    }
+
+    static func localizedOptionalSourceRevision(_ value: String) -> String {
+        // Source revision notes are reference metadata, not user input.
+        localized(value)
+    }
+
+    /// Formats ISO reference dates from the bundled medical sources with the user's calendar settings.
+    static func referenceDate(_ iso: String?) -> String? {
+        guard let iso else { return nil }
+        let parts = iso.split(separator: "-").compactMap { Int($0) }
+        guard parts.count == 3 else { return iso }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0) ?? .gmt
+        guard let date = calendar.date(from: DateComponents(year: parts[0], month: parts[1], day: parts[2]))
+        else { return iso }
+        return HealthDateFormatting.day(CivilDay(date: date, timeZone: calendar.timeZone))
+    }
+
+    // Convenience overloads for method references and default main-bundle display.
+
+    static func localized(_ canonical: String) -> String {
+        localized(canonical, bundle: .main)
+    }
+
+    static func localizedInfection(_ value: String) -> String {
+        localizedInfection(value, bundle: .main)
+    }
+
+    static func localizedStage(_ value: String) -> String {
+        localizedStage(value, bundle: .main)
+    }
+
+    static func localizedDoseUnit(_ value: String) -> String {
+        localizedDoseUnit(value, bundle: .main)
+    }
+
+    static func localizedDrugName(_ value: String) -> String {
+        localizedDrugName(value, bundle: .main)
+    }
+
+    static func localizedManufacturer(_ value: String) -> String {
+        localizedManufacturer(value, bundle: .main)
+    }
+
+    static func localizedNote(_ value: String) -> String {
+        localizedNote(value, bundle: .main)
+    }
+
+    // MARK: Canonical plan snapshot matching
+
+    static func canonicalItem(for item: HealthPlanItem) -> HealthPlanItem? {
+        guard let source = item.source, !source.isEmpty else { return nil }
+        if let sameKey = scheduleByKey[item.key], sameKey.source == source,
+           sameKey.referenceKey == item.referenceKey
+        {
+            return sameKey
+        }
+        return scheduleByReference[item.referenceKey]?.first {
+            $0.source == source && $0.referenceKey == item.referenceKey
+        }
+    }
+
+    private static func optionalProduct(for item: HealthPlanItem) -> HealthVaccineProduct? {
+        guard item.key.hasPrefix("optional-vaccine:"),
+              let productID = item.vaccineDose?.productID ?? optionalProductID(from: item.key),
+              let product = optionalCatalog?.product(id: productID),
+              item.source == product.source
+        else { return nil }
+        return product
+    }
+
+    private static func optionalProductTitle(for item: HealthPlanItem) -> String? {
+        optionalProduct(for: item)?.title
+    }
+
+    private static func optionalProductInfections(for item: HealthPlanItem) -> [String]? {
+        optionalProduct(for: item).map { [$0.direction.title] }
+    }
+
+    static func confirmsReference(_ item: HealthPlanItem) -> Bool {
+        canonicalItem(for: item) != nil || optionalProduct(for: item) != nil
+    }
+
+    private static func optionalProductID(from key: String) -> String? {
+        let parts = key.split(separator: ":", omittingEmptySubsequences: false)
+        guard parts.count >= 4, parts[0] == "optional-vaccine" else { return nil }
+        return String(parts[2])
+    }
+
+    private static func optionalDoseOrdinal(for item: HealthPlanItem) -> Int? {
+        if let ordinal = item.vaccineDose?.ordinal {
+            return ordinal
+        }
+        let parts = item.key.split(separator: ":", omittingEmptySubsequences: false)
+        return parts.count >= 5 ? Int(parts[4]) : nil
+    }
+
+    static func planTitle(_ item: HealthPlanItem, bundle: Bundle) -> String {
+        if let canonical = canonicalItem(for: item), item.title == canonical.title {
+            return localized(canonical.title, bundle: bundle)
+        }
+        if let productTitle = optionalProductTitle(for: item), item.title == productTitle {
+            return localizedDrugName(productTitle, bundle: bundle)
+        }
+        return item.title
+    }
+
+    static func confirmsCanonicalAge(_ item: HealthPlanItem) -> Bool {
+        guard let canonical = canonicalItem(for: item) else { return false }
+        return item.age == canonical.age
+    }
+
+    static func planAge(_ item: HealthPlanItem, bundle: Bundle) -> String? {
+        guard let age = item.age else { return nil }
+        guard let canonical = canonicalItem(for: item), item.age == canonical.age else { return age }
+        return localized(age, bundle: bundle)
+    }
+
+    static func planCondition(_ item: HealthPlanItem, bundle: Bundle) -> String? {
+        guard let condition = item.condition else { return nil }
+        guard let canonical = canonicalItem(for: item), item.condition == canonical.condition else {
+            return condition
+        }
+        return localized(condition, bundle: bundle)
+    }
+
+    static func planDose(_ item: HealthPlanItem, bundle: Bundle) -> String? {
+        guard let dose = item.dose else { return nil }
+        if let canonical = canonicalItem(for: item) {
+            return item.dose == canonical.dose ? localized(dose, bundle: bundle) : dose
+        }
+        guard optionalProduct(for: item) != nil else { return dose }
+        if dose == "Ревакцинация" {
+            return localizedStage(dose, bundle: bundle)
+        }
+        guard let ordinal = optionalDoseOrdinal(for: item), dose == "Доза \(ordinal)" else { return dose }
+        return String(localized: "Доза \(ordinal)", bundle: bundle)
+    }
+
+    static func planGuidance(_ item: HealthPlanItem, bundle: Bundle) -> String? {
+        guard let guidance = item.guidance else { return nil }
+        if let canonical = canonicalItem(for: item), item.guidance == canonical.guidance {
+            return localized(guidance, bundle: bundle)
+        }
+        if optionalProduct(for: item) != nil, guidance == optionalGuidance {
+            return localized(optionalGuidance, bundle: bundle)
+        }
+        return guidance
+    }
+
+    static func planInfections(_ item: HealthPlanItem, bundle: Bundle) -> [String] {
+        if let canonical = canonicalItem(for: item), item.infections == canonical.infections {
+            return item.infections.map { localized($0, bundle: bundle) }
+        }
+        if let infections = optionalProductInfections(for: item), item.infections == infections {
+            return infections.map { localized($0, bundle: bundle) }
+        }
+        return item.infections
+    }
+
+    static func planTitle(_ item: HealthPlanItem) -> String {
+        planTitle(item, bundle: .main)
+    }
+
+    static func planAge(_ item: HealthPlanItem) -> String? {
+        planAge(item, bundle: .main)
+    }
+
+    static func planCondition(_ item: HealthPlanItem) -> String? {
+        planCondition(item, bundle: .main)
+    }
+
+    static func planDose(_ item: HealthPlanItem) -> String? {
+        planDose(item, bundle: .main)
+    }
+
+    static func planGuidance(_ item: HealthPlanItem) -> String? {
+        planGuidance(item, bundle: .main)
+    }
+
+    static func planInfections(_ item: HealthPlanItem) -> [String] {
+        planInfections(item, bundle: .main)
+    }
+
+    // MARK: Fact presentation
+
+    static func factTitle(_ fact: HealthFact, bundle: Bundle) -> String {
+        guard !fact.title.isEmpty else { return "" }
+        guard HealthFactTitlePolicy.isAutomatic(fact) else { return fact.title }
+
+        if fact.kind == .vaccine, fact.items.isEmpty {
+            if let vaccine = fact.vaccine, fact.title == "Прививка: \(vaccine)" {
+                // The prefix is app copy; an unrecognized vaccine name stays user content.
+                return String(localized: "Прививка: \(localizedDrugName(vaccine, bundle: bundle))", bundle: bundle)
+            }
+            if let vaccine = fact.vaccine, fact.title == vaccine, knownDrugNames.contains(vaccine) {
+                return localizedDrugName(vaccine, bundle: bundle)
+            }
+            let canonical = fact.infections.joined(separator: ", ")
+            if !fact.infections.isEmpty, fact.title == "Прививка: \(canonical)" {
+                let names = fact.infections.map { localizedInfection($0, bundle: bundle) }.joined(separator: ", ")
+                return String(localized: "Прививка: \(names)", bundle: bundle)
+            }
+            return fact.title
+        }
+
+        if let title = confirmedFactInfectionsTitle(fact, bundle: bundle) {
+            return title
+        }
+
+        var seen = Set<String>()
+        let itemTitles = fact.items.map(\.title).compactMap(\.healthFieldValue)
+            .filter { seen.insert($0).inserted }
+        guard !itemTitles.isEmpty, fact.title == itemTitles.joined(separator: " · ") else {
+            return fact.title
+        }
+        let displayed = fact.items.map { planTitle($0, bundle: bundle) }
+        var displayedSeen = Set<String>()
+        let uniqueDisplayed = displayed.filter { displayedSeen.insert($0).inserted }
+        guard uniqueDisplayed.count == itemTitles.count else { return fact.title }
+        return uniqueDisplayed.joined(separator: " · ")
+    }
+
+    private static func confirmedFactInfectionsTitle(_ fact: HealthFact, bundle: Bundle) -> String? {
+        guard fact.kind == .vaccine, fact.items.allSatisfy(confirmsReference) else { return nil }
+        var seen = Set<String>()
+        let infections = fact.items.flatMap(\.infections)
+            .compactMap(\.healthFieldValue).filter { seen.insert($0).inserted }
+        guard !infections.isEmpty, fact.title == infections.joined(separator: ", ") else { return nil }
+        var displayed = [String]()
+        var displayedSeen = Set<String>()
+        for item in fact.items {
+            for infection in planInfections(item, bundle: bundle)
+                where displayedSeen.insert(infection).inserted
+            {
+                displayed.append(infection)
+            }
+        }
+        guard displayed.count == infections.count else { return nil }
+        return displayed.joined(separator: ", ")
+    }
+
+    static func factInfections(_ fact: HealthFact) -> [String] {
+        factInfections(fact, bundle: .main)
+    }
+
+    static func factInfections(_ fact: HealthFact, bundle: Bundle) -> [String] {
+        if fact.items.isEmpty {
+            if let dose = fact.vaccineDose {
+                guard fact.kind == .vaccine,
+                      let product = HealthOptionalVaccineCatalog.russian?.product(id: dose.productID),
+                      product.direction == dose.direction
+                else { return fact.infections }
+                let known = Set([product.direction.title].compactMap(\.healthFieldValue))
+                return fact.infections.map { infection in
+                    known.contains(infection) ? localizedInfection(infection, bundle: bundle) : infection
+                }
+            }
+            // Standalone facts take infection values from the catalog picker (or free input);
+            // exact known catalog values are presentation-only translated, unknown edits stay raw.
+            return fact.infections.map { localizedInfection($0, bundle: bundle) }
+        }
+        return confirmedInfections(fact.infections, items: fact.items, bundle: bundle)
+    }
+
+    /// Maps stored infections through confirmed plan items only; an edited/unconfirmed plan
+    /// link keeps the original Russian value even when it happens to equal a catalog string.
+    static func confirmedInfections(
+        _ infections: [String], items: [HealthPlanItem], bundle: Bundle
+    ) -> [String] {
+        guard items.allSatisfy(confirmsReference) else { return infections }
+        var translations = [String: String]()
+        for item in items {
+            let source = item.infections.compactMap(\.healthFieldValue)
+            let displayed = planInfections(item, bundle: bundle)
+            guard source.count == displayed.count else { continue }
+            for (original, translation) in zip(source, displayed) {
+                translations[original] = translation
+            }
+        }
+        return infections.map { translations[$0] ?? $0 }
+    }
+
+    static func factVaccine(_ fact: HealthFact) -> String? {
+        factVaccine(fact, bundle: .main)
+    }
+
+    static func factVaccine(_ fact: HealthFact, bundle: Bundle) -> String? {
+        fact.vaccine.map { localizedDrugName($0, bundle: bundle) }
+    }
+
+    static func factDose(_ fact: HealthFact) -> String? {
+        factDose(fact, bundle: .main)
+    }
+
+    static func factDose(_ fact: HealthFact, bundle: Bundle) -> String? {
+        guard let dose = fact.dose else { return nil }
+        if let ordinal = fact.vaccineDose?.ordinal, dose == "Доза \(ordinal)" {
+            return String(localized: "Доза \(ordinal)", bundle: bundle)
+        }
+        if let item = fact.items.first(where: { $0.dose == dose }), confirmsReference(item) {
+            return planDose(item, bundle: bundle)
+        }
+        return localizedStage(dose, bundle: bundle)
+    }
+
+    static func factVaccinationStage(_ fact: HealthFact) -> String? {
+        factVaccinationStage(fact, bundle: .main)
+    }
+
+    static func factVaccinationStage(_ fact: HealthFact, bundle: Bundle) -> String? {
+        fact.vaccinationStage.map { localizedStage($0, bundle: bundle) }
+    }
+
+    static func factDoseUnit(_ fact: HealthFact) -> String? {
+        factDoseUnit(fact, bundle: .main)
+    }
+
+    static func factDoseUnit(_ fact: HealthFact, bundle: Bundle) -> String? {
+        fact.doseUnit.map { localizedDoseUnit($0, bundle: bundle) }
+    }
+
+    static func factManufacturer(_ fact: HealthFact) -> String? {
+        factManufacturer(fact, bundle: .main)
+    }
+
+    static func factManufacturer(_ fact: HealthFact, bundle: Bundle) -> String? {
+        fact.manufacturer.map { localizedManufacturer($0, bundle: bundle) }
+    }
+
+    static func factTitle(_ fact: HealthFact) -> String {
+        factTitle(fact, bundle: .main)
+    }
+}
+
+extension HealthPlanItem {
+    var displayTitle: String {
+        HealthLocalization.planTitle(self)
+    }
+
+    var displayAge: String? {
+        HealthLocalization.planAge(self)
+    }
+
+    var displayCondition: String? {
+        HealthLocalization.planCondition(self)
+    }
+
+    var displayDose: String? {
+        HealthLocalization.planDose(self)
+    }
+
+    var displayGuidance: String? {
+        HealthLocalization.planGuidance(self)
+    }
+
+    var displayInfections: [String] {
+        HealthLocalization.planInfections(self)
+    }
+}
+
+extension HealthFact {
+    var displayTitle: String {
+        HealthLocalization.factTitle(self)
+    }
+
+    var displayInfections: [String] {
+        HealthLocalization.factInfections(self)
+    }
+
+    var displayVaccine: String? {
+        HealthLocalization.factVaccine(self)
+    }
+
+    var displayDose: String? {
+        HealthLocalization.factDose(self)
+    }
+
+    var displayVaccinationStage: String? {
+        HealthLocalization.factVaccinationStage(self)
+    }
+
+    var displayDoseUnit: String? {
+        HealthLocalization.factDoseUnit(self)
+    }
+
+    var displayManufacturer: String? {
+        HealthLocalization.factManufacturer(self)
+    }
+}
+
+extension MedicalVisit {
+    /// Renders a visit title copied from a canonical plan item (matched by the linked item's
+    /// source/referenceKey), while preserving a user-edited title verbatim.
+    var displayTitle: String {
+        displayTitle(in: .main)
+    }
+
+    func displayTitle(in bundle: Bundle) -> String {
+        if titleIsAutomatic == false {
+            return title
+        }
+        if let linked = items.first(where: { $0.title == title }),
+           HealthLocalization.confirmsReference(linked)
+        {
+            return HealthLocalization.planTitle(linked, bundle: bundle)
+        }
+        if title == "Визит", titleIsAutomatic == true {
+            return String(localized: "Визит", bundle: bundle)
+        }
+        return title
+    }
+}

@@ -36,7 +36,7 @@ struct WatchStoolDetails: View {
         let observations = observations()
 
         return VStack(alignment: .leading, spacing: AppDesign.Spacing.group) {
-            heading("Цвет стула")
+            heading(String(localized: "Цвет стула"))
             LazyVGrid(columns: columns(3), spacing: AppDesign.Spacing.related) {
                 ForEach(StoolColor.allCases, id: \.self) { color in
                     sample(color.label, selected: details.color == color, id: "watch.stool.color.\(color.code)") {
@@ -52,7 +52,7 @@ struct WatchStoolDetails: View {
             selectionLabel(details.color?.label)
             hint(for: .color, in: observations)
 
-            heading("Консистенция")
+            heading(String(localized: "Консистенция"))
             LazyVGrid(columns: columns(2), spacing: AppDesign.Spacing.related) {
                 ForEach(StoolConsistency.allCases, id: \.self) { consistency in
                     sample(
@@ -69,12 +69,13 @@ struct WatchStoolDetails: View {
                     }
                 }
             }
-            selectionLabel(details.consistency == .mushy ? "Кашице\u{00AD}образный" : details.consistency?.label)
+            selectionLabel(details.consistency == .mushy
+                ? String(localized: "Кашице\u{00AD}образный") : details.consistency?.label)
             hint(for: .consistency, in: observations)
 
-            observation("Заметна кровь", at: \.containsBlood, id: "watch.stool.blood")
+            observation(String(localized: "Заметна кровь"), at: \.containsBlood, id: "watch.stool.blood")
             hint(for: .blood, in: observations)
-            observation("Заметна слизь", at: \.containsMucus, id: "watch.stool.mucus")
+            observation(String(localized: "Заметна слизь"), at: \.containsMucus, id: "watch.stool.mucus")
             hint(for: .mucus, in: observations)
 
             if !observations.isEmpty {
@@ -209,16 +210,26 @@ struct WatchStoolDetails: View {
     private func watchMessage(for observation: StoolObservation) -> String {
         switch observation.rule {
         case .black where !observation.isHistorical:
-            "В первые дни это может быть меконий. Если он уже отошёл или вы сомневаетесь, срочно обратитесь к врачу."
+            String(
+                localized: "В первые дни это может быть меконий. Если он уже отошёл или вы сомневаетесь, срочно обратитесь к врачу."
+            )
         case .wateryStool:
-            "Стул резко участился или стал водянистее? Свяжитесь с врачом; до 3 месяцев включительно — сразу. " +
-                "Если необычно водянистый стул повторяется до 1 месяца — срочно."
+            String(
+                localized: """
+                Стул резко участился или стал водянистее? Свяжитесь с врачом; до 3 месяцев включительно — сразу. \
+                Если необычно водянистый стул повторяется до 1 месяца — срочно.
+                """
+            )
         case .looseStool:
-            "Стул резко участился или стал водянистее? Свяжитесь с врачом; до 3 месяцев включительно — сразу."
+            String(
+                localized: "Стул резко участился или стал водянистее? Свяжитесь с врачом; до 3 месяцев включительно — сразу."
+            )
         case .mucusWithLooseStool:
-            "Обсудите слизь с педиатром. При диарее или обильной слизи — срочно."
+            String(localized: "Обсудите слизь с педиатром. При диарее или обильной слизи — срочно.")
         case .mucus:
-            "Если слизь повторяется или сохраняется, свяжитесь с педиатром. При диарее или обильной слизи — срочно."
+            String(
+                localized: "Если слизь повторяется или сохраняется, свяжитесь с педиатром. При диарее или обильной слизи — срочно."
+            )
         default:
             observation.message
         }

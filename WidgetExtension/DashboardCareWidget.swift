@@ -156,7 +156,7 @@ struct DashboardCareWidget: View {
     }
 
     private var extraLargeHeaderName: some View {
-        Text(scene.snapshot.babyName ?? "Малыш")
+        Text(scene.snapshot.babyName ?? String(localized: "Малыш"))
             .font(.system(size: headerNameSize, weight: .bold, design: .rounded))
     }
 
@@ -212,7 +212,7 @@ struct DashboardCareWidget: View {
 
     /// The spoken label always keeps the age and the full date, even when the layout hides the age.
     private var extraLargeHeaderAccessibilityLabel: Text {
-        let name = scene.snapshot.babyName ?? "Малыш"
+        let name = scene.snapshot.babyName ?? String(localized: "Малыш")
         let date = Text(scene.entry.date, format: .dateTime.day().month())
         if let age = scene.age {
             return Text("\(name), \(age), \(date)")
@@ -244,7 +244,7 @@ struct DashboardCareWidget: View {
                 .frame(height: dayHeight)
                 .padding(.horizontal, inset)
             if rows > 0 {
-                recentEvents(limit: rows, wetTitle: "Мокрый подгузник")
+                recentEvents(limit: rows, wetTitle: String(localized: "Мокрый подгузник"))
                     .padding(.horizontal, inset)
             }
             DashboardActions(scene: scene)
@@ -293,7 +293,7 @@ struct DashboardCareWidget: View {
                     DayDialView(scene: scene, dashboard: true)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                     if rows > 0 {
-                        recentEvents(limit: rows, wetTitle: "Мокрый подгузник")
+                        recentEvents(limit: rows, wetTitle: String(localized: "Мокрый подгузник"))
                     }
                 }
                 .frame(maxWidth: .infinity)
@@ -326,7 +326,7 @@ struct DashboardCareWidget: View {
     private func header(size: CGFloat) -> some View {
         let idle = activeCount == 0
         let inlineAge = idle && !typeSize.isAccessibilitySize ? scene.age : nil
-        let name = Text(scene.snapshot.babyName ?? "Малыш")
+        let name = Text(scene.snapshot.babyName ?? String(localized: "Малыш"))
             .font(.system(size: titleSize, weight: .bold, design: .rounded))
             .accessibilityAddTraits(.isHeader)
 
@@ -406,8 +406,14 @@ struct DashboardCareWidget: View {
 
     private func activeRow(_ event: WidgetActiveEvent, height: CGFloat, showIcon: Bool) -> some View {
         let feeding = event.kind == .breast
-        let title = feeding ? (event.side == .left ? "Левая" : "Правая") : "Спит"
-        let spokenTitle = feeding ? (event.side == .left ? "Кормление, левая грудь" : "Кормление, правая грудь") : "Спит"
+        let title = feeding
+            ? (event.side == .left ? String(localized: "Левая") : String(localized: "Правая"))
+            : String(localized: "Спит")
+        let spokenTitle = feeding
+            ? (event.side == .left
+                ? String(localized: "Кормление, левая грудь")
+                : String(localized: "Кормление, правая грудь"))
+            : String(localized: "Спит")
         let clock = WidgetSceneTimer(start: event.start, size: clockSize, label: spokenTitle)
         return HStack(spacing: AppDesign.Spacing.related) {
             Group {
@@ -477,7 +483,7 @@ struct DashboardCareWidget: View {
         HStack(spacing: 4) {
             Image(systemName: feeding ? "heart" : "moon.stars")
             if feeding {
-                Text(verbatim: side == .left ? "Л" : "П")
+                Text(verbatim: side == .left ? String(localized: "Л") : String(localized: "П"))
             }
         }
         .font(.system(size: 19, weight: .semibold))
@@ -528,8 +534,9 @@ struct DashboardCareWidget: View {
 
     private var diaperActions: some View {
         HStack(spacing: AppDesign.Spacing.group) {
-            diaperAction(.wet, title: "Мокрый", symbol: "drop", fill: SceneColor.wetFill, ink: SceneColor.wet)
-            diaperAction(.stool, title: "Стул", symbol: "circle.hexagongrid",
+            diaperAction(.wet, title: String(localized: "Мокрый"), symbol: "drop", fill: SceneColor.wetFill,
+                         ink: SceneColor.wet)
+            diaperAction(.stool, title: String(localized: "Стул"), symbol: "circle.hexagongrid",
                          fill: SceneColor.stoolFill, ink: SceneColor.stool)
         }
     }
@@ -564,7 +571,7 @@ struct DashboardCareWidget: View {
         }
     }
 
-    private func recentEvents(limit: Int, wetTitle: String = DiaperType.wet.label) -> some View {
+    private func recentEvents(limit: Int, wetTitle: String = String(localized: "Мокрый")) -> some View {
         let events = scene.summary.recentEvents.prefix(limit)
         return Link(destination: WidgetRoute(.history, babyID: scene.babyID).url) {
             VStack(spacing: 0) {
@@ -619,20 +626,30 @@ struct DashboardCareWidget: View {
     private func recentAppearance(_ event: WidgetSnapshotEvent, wetTitle: String) -> RecentAppearance {
         switch event.kind {
         case .bottle:
-            RecentAppearance(symbol: "waterbottle", title: "Кормление", detail: "\(event.volumeML) мл",
-                             color: SceneColor.feeding)
+            return RecentAppearance(symbol: "waterbottle", title: String(localized: "Кормление"),
+                                    detail: String(localized: "\(event.volumeML) мл"),
+                                    color: SceneColor.feeding)
         case .breast:
-            RecentAppearance(symbol: "heart", title: "Кормление",
-                             detail: event.side.map { $0 == .left ? "С левой" : "С правой" }, color: SceneColor.feeding)
+            return RecentAppearance(symbol: "heart", title: String(localized: "Кормление"),
+                                    detail: event.side.map {
+                                        $0 == .left ? String(localized: "С левой") : String(localized: "С правой")
+                                    },
+                                    color: SceneColor.feeding)
         case .diaper:
-            RecentAppearance(
+            let diaperTitle: String = switch event.diaperType {
+            case .wet: wetTitle
+            case .dirty: String(localized: "Стул")
+            case .mixed: String(localized: "Смешанный")
+            }
+            return RecentAppearance(
                 symbol: event.diaperType == .dirty ? "circle.hexagongrid" : "drop",
-                title: event.diaperType == .wet ? wetTitle : event.diaperType.label,
+                title: diaperTitle,
                 detail: nil,
                 color: event.diaperType == .dirty ? SceneColor.stool : SceneColor.wet
             )
         case .sleep:
-            RecentAppearance(symbol: "moon.stars", title: "Сон", detail: nil, color: SceneColor.sleep)
+            return RecentAppearance(symbol: "moon.stars", title: String(localized: "Сон"), detail: nil,
+                                    color: SceneColor.sleep)
         }
     }
 

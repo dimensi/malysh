@@ -284,7 +284,7 @@ struct PreparedMilestoneCelebration {
             last: selection.last.flatMap { images[$0.id] },
             newborn: selection.newborn.flatMap { images[$0.id] },
             months: selection.months.compactMapValues { images[$0.id] },
-            finale: "Посмотри, сколько нового за год!"
+            finale: String(localized: "Посмотри, сколько нового за год!")
         )
     }
 

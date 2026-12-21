@@ -314,7 +314,7 @@ private struct MilestoneDetailContent: View {
                 PostcardAction(settingsKey: key) { presentation = .postcard(payload) }
                     .id(key)
             } else {
-                PrimaryCardButton("Создать открытку", symbol: "photo.badge.plus") {
+                PrimaryCardButton(String(localized: "Создать открытку"), symbol: "photo.badge.plus") {
                     presentation = .postcard(payload)
                 }
             }
@@ -407,9 +407,9 @@ private struct MilestoneDetailContent: View {
 
         var body: some View {
             if let savedOptions, (try? JSONDecoder().decode(MilestonePostcardOptions.self, from: savedOptions)) != nil {
-                PrimaryCardButton("Продолжить оформление", symbol: "photo", action: action)
+                PrimaryCardButton(String(localized: "Продолжить оформление"), symbol: "photo", action: action)
             } else {
-                PrimaryCardButton("Создать открытку", symbol: "photo.badge.plus", action: action)
+                PrimaryCardButton(String(localized: "Создать открытку"), symbol: "photo.badge.plus", action: action)
             }
         }
     }

@@ -308,7 +308,7 @@ struct DiaryAutoExportView: View {
             localControlsOrRemovalStatus
         } else if !load.hasAccess || (loadedRevision == load.revision && loadError != nil) {
             Section("Автоэкспорт") {
-                Text(load.hasAccess ? (loadError ?? "") : "Дневник недоступен.")
+                Text(load.hasAccess ? (loadError ?? "") : String(localized: "Дневник недоступен."))
                 if load.hasAccess {
                     Button("Проверить доступ снова") { loadRetry += 1 }
                         .disabled(job != nil)
@@ -453,7 +453,7 @@ struct DiaryAutoExportView: View {
                         if let events = attempt.eventCount, let measurements = attempt.measurementCount {
                             Text("Записей ухода: \(events). Измерений: \(measurements).")
                         }
-                        statusLabel(attemptStatus(attempt, success: "Успешно"))
+                        statusLabel(attemptStatus(attempt, success: String(localized: "Успешно")))
                         if attempt.failure != nil, let range = attempt.range, attempt.source != .test {
                             let isFullDiary = range.start == .distantPast
                             Text(isFullDiary ? "Повтор использует текущие записи дневника." :
@@ -485,7 +485,7 @@ struct DiaryAutoExportView: View {
                         .font(AppDesign.Typography.detail)
                         .foregroundStyle(Color.secondary)
                         if job?.action.recordsAttempt != true, !showsInlineResult(latest, profile: profile) {
-                            statusLabel(attemptStatus(latest, success: "Успешно"))
+                            statusLabel(attemptStatus(latest, success: String(localized: "Успешно")))
                         }
                     }
                 }
@@ -505,7 +505,7 @@ struct DiaryAutoExportView: View {
 
     private func rangeLabel(_ range: DiaryExportRange) -> String {
         if range.start == .distantPast {
-            return "Весь дневник"
+            return String(localized: "Весь дневник")
         }
         let zone = TimeZone(identifier: range.timeZone) ?? .gmt
         var calendar = Calendar(identifier: .gregorian)
@@ -516,7 +516,9 @@ struct DiaryAutoExportView: View {
         let style = Date.FormatStyle(date: .abbreviated, time: isCalendarRange ? .omitted : .shortened, timeZone: zone)
         let end = isCalendarRange ? range.endExclusive.addingTimeInterval(-1) : range.endExclusive
 
-        return "\(range.start.formatted(style)) — \(end.formatted(style)) (\(range.timeZone))"
+        return String(
+            localized: "\(range.start.formatted(style)) — \(end.formatted(style)) (\(range.timeZone))"
+        )
     }
 
     @ViewBuilder
@@ -532,7 +534,9 @@ struct DiaryAutoExportView: View {
         job?.action.location == location || pendingAction?.location == location
     }
 
-    private func requestLabel(_ location: Location, title: String, progress: String) -> some View {
+    private func requestLabel(
+        _ location: Location, title: LocalizedStringKey, progress: LocalizedStringKey
+    ) -> some View {
         let waiting = isWaiting(location)
         return ZStack(alignment: .leading) {
             Text(title)
@@ -567,7 +571,10 @@ struct DiaryAutoExportView: View {
                 } else {
                     pendingAction = nil
                 }
-                feedback = (location, Status(message: "Запрос остановлен на этом устройстве.", kind: .cancelled))
+                feedback = (
+                    location,
+                    Status(message: String(localized: "Запрос остановлен на этом устройстве."), kind: .cancelled)
+                )
             }
             .buttonStyle(.borderless)
             .disabled(jobTask?.isCancelled == true)
@@ -618,7 +625,7 @@ struct DiaryAutoExportView: View {
         if let failure = attempt.failure {
             let reason = failureMessage(failure)
             return Status(
-                message: failure == .cancelled ? "Запрос отменён" : failed ?? reason,
+                message: failure == .cancelled ? String(localized: "Запрос отменён") : failed ?? reason,
                 kind: failure == .cancelled ? .cancelled : .failure,
                 httpStatus: attempt.httpStatus, detail: failed != nil && failure != .cancelled ? reason : nil
             )
@@ -629,10 +636,10 @@ struct DiaryAutoExportView: View {
 
     private func sourceLabel(_ source: DiaryAutoExportSource) -> String {
         switch source {
-        case .test: "Проверка соединения"
-        case .manual: "Ручная отправка"
-        case .shortcut: "Команды iOS"
-        case .retry: "Повтор"
+        case .test: String(localized: "Проверка соединения")
+        case .manual: String(localized: "Ручная отправка")
+        case .shortcut: String(localized: "Команды iOS")
+        case .retry: String(localized: "Повтор")
         }
     }
 
@@ -685,7 +692,11 @@ struct DiaryAutoExportView: View {
                       latest.failure != nil || profile?.hasSuccessfulTest == true
             {
                 statusLabel(
-                    attemptStatus(latest, success: "Соединение проверено", failed: "Не удалось проверить соединение"),
+                    attemptStatus(
+                        latest,
+                        success: String(localized: "Соединение проверено"),
+                        failed: String(localized: "Не удалось проверить соединение")
+                    ),
                     prominent: profile?.isEnabled != true || latest.failure != nil
                 )
             }
@@ -770,7 +781,7 @@ struct DiaryAutoExportView: View {
             let saved = try await service.profile(for: current)
             try check(request)
             guard let saved else {
-                loadError = "Локальная настройка больше не связана с этим дневником."
+                loadError = String(localized: "Локальная настройка больше не связана с этим дневником.")
                 loadedRevision = request.revision
                 return
             }
@@ -928,7 +939,10 @@ struct DiaryAutoExportView: View {
         case .revokeLocal:
             try await service.revokeLocalConsent(diaryID: diaryID)
             try check(job)
-            feedback = (.stop, Status(message: "Автоэкспорт на этом устройстве отключён."))
+            feedback = (
+                .stop,
+                Status(message: String(localized: "Автоэкспорт на этом устройстве отключён."))
+            )
         case .removeLocal:
             try await service.removeLocalProfile(diaryID: diaryID)
             try check(job)
@@ -936,7 +950,10 @@ struct DiaryAutoExportView: View {
             if loadError != nil {
                 loadedRevision = nil
             }
-            feedback = (.removal, Status(message: "Настройка автоэкспорта на этом устройстве удалена."))
+            feedback = (
+                .removal,
+                Status(message: String(localized: "Настройка автоэкспорта на этом устройстве удалена."))
+            )
         default:
             break
         }
@@ -950,7 +967,7 @@ struct DiaryAutoExportView: View {
             guard let profile else { return }
             let attempt = try await service.testConnection(for: current, revision: profile.revision)
             try check(job)
-            report(attempt, for: job, success: "Соединение проверено")
+            report(attempt, for: job, success: String(localized: "Соединение проверено"))
         case let .enable(enabled, revision):
             let updated = try await service.setEnabled(enabled, for: current, revision: revision)
             try check(job)
@@ -960,21 +977,21 @@ struct DiaryAutoExportView: View {
             try check(job)
             hasLocalProfile = false
             apply(nil, headers: [:], resetDraft: true)
-            feedback = (.removal, Status(message: "Настройка удалена."))
+            feedback = (.removal, Status(message: String(localized: "Настройка удалена.")))
         case let .send(id, revision, range):
             let attempt = try await service.sendRange(
                 for: current, profileID: id, expectedRevision: revision, range: range
             )
             try check(job)
-            report(attempt, for: job, success: "Данные за период отправлены.")
+            report(attempt, for: job, success: String(localized: "Данные за период отправлены."))
         case let .sendAll(id, revision):
             let attempt = try await service.sendAll(for: current, profileID: id, expectedRevision: revision)
             try check(job)
-            report(attempt, for: job, success: "Весь дневник отправлен.")
+            report(attempt, for: job, success: String(localized: "Весь дневник отправлен."))
         case let .retry(id, revision):
             let attempt = try await service.retry(id, for: current, revision: revision)
             try check(job)
-            report(attempt, for: job, success: "Данные отправлены.")
+            report(attempt, for: job, success: String(localized: "Данные отправлены."))
         case .revokeLocal, .removeLocal:
             break
         }
@@ -999,13 +1016,15 @@ struct DiaryAutoExportView: View {
         if job.action.location != .test, status.kind == .success,
            let events = attempt.eventCount, let measurements = attempt.measurementCount
         {
-            status.detail = "Записей ухода: \(events). Измерений: \(measurements)."
+            status.detail = String(localized: "Записей ухода: \(events). Измерений: \(measurements).")
         }
         feedback = (job.action.location, status)
     }
 
     private func requestFailureTitle(_ location: Location) -> String {
-        location == .test ? "Не удалось проверить соединение" : "Не удалось отправить"
+        location == .test
+            ? String(localized: "Не удалось проверить соединение")
+            : String(localized: "Не удалось отправить")
     }
 
     private func refresh(_ current: DiaryAutoExportBinding, job: Job) async throws {
@@ -1046,15 +1065,16 @@ struct DiaryAutoExportView: View {
 
     private func failureMessage(_ error: any Error) -> String {
         if (error as? DiaryAutoExportError) == .receiverNotFound {
-            return "Сервер не нашёл адрес приёма. Проверьте путь в URL."
+            return String(localized: "Сервер не нашёл адрес приёма. Проверьте путь в URL.")
         }
         if (error as? DiaryAutoExportError) == .payloadTooLarge {
-            return "Выгрузка слишком большая. Проверьте лимит размера запроса на сервере."
+            return String(localized: "Выгрузка слишком большая. Проверьте лимит размера запроса на сервере.")
         }
         if (error as? DiaryAutoExportError) == .profileChanged {
-            return "Настройка автоэкспорта изменилась или была удалена."
+            return String(localized: "Настройка автоэкспорта изменилась или была удалена.")
         }
 
-        return (error as? DiaryAutoExportError)?.localizedDescription ?? "Не удалось выполнить действие. Попробуйте снова."
+        return (error as? DiaryAutoExportError)?.localizedDescription
+            ?? String(localized: "Не удалось выполнить действие. Попробуйте снова.")
     }
 }

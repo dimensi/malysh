@@ -272,6 +272,6 @@ enum MilestoneLifecycleError: LocalizedError {
     case unavailable
 
     var errorDescription: String? {
-        "Достижение недоступно в этом дневнике."
+        String(localized: "Достижение недоступно в этом дневнике.")
     }
 }

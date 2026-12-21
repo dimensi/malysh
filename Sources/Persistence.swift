@@ -75,15 +75,15 @@ final class Persistence {
 
         var errorDescription: String? {
             switch self {
-            case .missingModel: "Не найдена модель базы данных."
-            case .notLoaded: "База данных ещё не открыта."
-            case .missingBaby: "Профиль ребёнка не найден."
-            case .missingStore: "Хранилище недоступно."
-            case .cloudDisabled: "Включите iCloud в настройках."
+            case .missingModel: String(localized: "Не найдена модель базы данных.")
+            case .notLoaded: String(localized: "База данных ещё не открыта.")
+            case .missingBaby: String(localized: "Профиль ребёнка не найден.")
+            case .missingStore: String(localized: "Хранилище недоступно.")
+            case .cloudDisabled: String(localized: "Включите iCloud в настройках.")
             case .cloudRollbackFailed:
-                "Не удалось открыть базу данных после переключения iCloud. Повторите попытку."
-            case .diaryChanged: "Список дневников изменился. Проверьте его и повторите действие."
-            case .diaryAlreadyImported: "Этот дневник уже импортирован."
+                String(localized: "Не удалось открыть базу данных после переключения iCloud. Повторите попытку.")
+            case .diaryChanged: String(localized: "Список дневников изменился. Проверьте его и повторите действие.")
+            case .diaryAlreadyImported: String(localized: "Этот дневник уже импортирован.")
             }
         }
     }
@@ -922,7 +922,9 @@ final class Persistence {
             // Validate the complete batch before making any changes.
             for baby in babies {
                 let value: Baby = try decode(baby)
-                guard baby.objectID.persistentStore == privateStore, value.name == "Малыш" else {
+                guard baby.objectID.persistentStore == privateStore, value.name == Baby.legacyStarterName,
+                      value.explicitlyCreated != true
+                else {
                     throw Failure.missingBaby
                 }
             }

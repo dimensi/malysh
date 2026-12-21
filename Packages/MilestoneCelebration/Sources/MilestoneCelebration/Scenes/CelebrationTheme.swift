@@ -34,7 +34,7 @@ struct CelebrationTheme {
         let month = Int(kind.dropFirst(5)) ?? 1
         digits = kind == "week01" || kind == "month12"
             ? "1"
-            : month.formatted(.number.grouping(.never).locale(Locale(identifier: "en_US")))
+            : month.formatted(.number.grouping(.never))
         switch kind {
         case "week01":
             title = "Первая неделя"

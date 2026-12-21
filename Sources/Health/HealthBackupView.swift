@@ -79,7 +79,11 @@ struct HealthBackupView<Content: View>: View {
                 .accessibilityLabel("Создать зашифрованную копию")
                 .disabled(!canStart || store.records.isEmpty)
                 if let exportedKey {
-                    HealthSecretField(value: exportedKey, label: "Ключ копии", copyTitle: "Скопировать ключ")
+                    HealthSecretField(
+                        value: exportedKey,
+                        label: String(localized: "Ключ копии"),
+                        copyTitle: "Скопировать ключ"
+                    )
                 }
 
                 if !exportOnly {
@@ -107,10 +111,16 @@ struct HealthBackupView<Content: View>: View {
             } header: {
                 Text(exportOnly ? "Экспорт" : "Резервная копия")
             } footer: {
-                let note = "Копия зашифрована и содержит только записи «Здоровья». "
-                    + "Сохраните файл в «На моём iPhone», не в iCloud Drive. "
-                    + "Храните и передавайте ключ отдельно."
-                Text(exportOnly ? note : note + " Восстановить записи можно только в тот же дневник.")
+                Text(exportOnly
+                    ? String(localized: """
+                    Копия зашифрована и содержит только записи «Здоровья». Сохраните файл в «На моём iPhone», \
+                    не в iCloud Drive. Храните и передавайте ключ отдельно.
+                    """)
+                    : String(localized: """
+                    Копия зашифрована и содержит только записи «Здоровья». Сохраните файл в «На моём iPhone», \
+                    не в iCloud Drive. Храните и передавайте ключ отдельно. Восстановить записи можно только в тот \
+                    же дневник.
+                    """))
             }
 
             if let preview {
@@ -139,7 +149,7 @@ struct HealthBackupView<Content: View>: View {
             isPresented: $presentsExport,
             document: pendingExport.map { BackupDocument(data: $0.file.data) },
             contentTypes: [.data],
-            defaultFilename: "Медицинская копия Малыша.bin",
+            defaultFilename: String(localized: "Медицинская копия Малыша.bin"),
             onCompletion: finishExport,
             onCancellation: { pendingExport = nil }
         )
@@ -190,7 +200,7 @@ struct HealthBackupView<Content: View>: View {
         case .success:
             exportedKey = pendingExport.file.key
         case .failure:
-            failure = "Не удалось сохранить зашифрованный файл."
+            failure = String(localized: "Не удалось сохранить зашифрованный файл.")
         }
     }
 
@@ -211,7 +221,7 @@ struct HealthBackupView<Content: View>: View {
             }
         case .failure:
             discardImport()
-            failure = "Не удалось выбрать файл медицинской копии."
+            failure = String(localized: "Не удалось выбрать файл медицинской копии.")
         }
     }
 
@@ -236,7 +246,7 @@ struct HealthBackupView<Content: View>: View {
         run(in: context) {
             try await store.restore(preview.additions, epoch: context.epoch)
             guard isCurrent(context) else { return }
-            message = "Медицинские записи добавлены."
+            message = String(localized: "Медицинские записи добавлены.")
         }
     }
 
@@ -294,14 +304,18 @@ extension HealthBackupView where Content == EmptyView {
 
 struct HealthSecretCopyButton: View {
     let value: String
-    let title: String
+    let title: LocalizedStringKey
 
     @Environment(\.scenePhase) private var scenePhase
     @State private var copied = false
 
+    private var copyTitle: LocalizedStringKey {
+        copied ? "Скопировано" : title
+    }
+
     var body: some View {
         Button(action: copyValue) {
-            Label(copied ? "Скопировано" : title, systemImage: copied ? "checkmark" : "document.on.document")
+            Label(copyTitle, systemImage: copied ? "checkmark" : "document.on.document")
                 .frame(maxWidth: .infinity, minHeight: AppDesign.Metrics.minimumTouch, alignment: .leading)
                 .contentShape(Rectangle())
         }
@@ -321,14 +335,14 @@ struct HealthSecretCopyButton: View {
         )
         copied = true
         UINotificationFeedbackGenerator().notificationOccurred(.success)
-        AccessibilityNotification.Announcement("Скопировано").post()
+        AccessibilityNotification.Announcement(String(localized: "Скопировано")).post()
     }
 }
 
 struct HealthSecretField: View {
     let value: String
     let label: String
-    let copyTitle: String
+    let copyTitle: LocalizedStringKey
 
     @Environment(\.scenePhase) private var scenePhase
     @State private var revealed = false
@@ -337,7 +351,7 @@ struct HealthSecretField: View {
         revealed && scenePhase == .active
     }
 
-    private var visibilityTitle: String {
+    private var visibilityTitle: LocalizedStringKey {
         showsValue ? "Скрыть ключ" : "Показать ключ"
     }
 
@@ -393,7 +407,7 @@ struct HealthSecretField: View {
         func updateUIView(_ field: UITextView, context _: Context) {
             field.text = text
             field.accessibilityLabel = label
-            field.accessibilityValue = hidden ? "Скрыт" : text
+            field.accessibilityValue = hidden ? String(localized: "Скрыт") : text
             field.accessibilityTraits = .staticText
         }
 

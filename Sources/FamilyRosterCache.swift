@@ -1,19 +1,48 @@
 import Foundation
 import OSLog
 
+private enum FamilyRosterRowCodingKeys: String, CodingKey {
+    case name, role, acceptance, status, isCurrentUser
+}
+
 /// A single last-viewed roster. It cannot identify CloudKit participants or grant access.
 struct FamilyRosterCache {
     struct Row: Codable, Equatable {
         let name: String
         let role: String
-        let status: String
+        let acceptance: FamilyMemberAcceptance
         let isCurrentUser: Bool
 
         init(_ member: FamilyMember) {
             name = member.name
             role = member.role
-            status = member.status
+            acceptance = member.acceptance ?? .unknown
             isCurrentUser = member.isCurrentUser
+        }
+
+        init(from decoder: any Decoder) throws {
+            let values = try decoder.container(keyedBy: FamilyRosterRowCodingKeys.self)
+            name = try values.decode(String.self, forKey: .name)
+            role = try values.decode(String.self, forKey: .role)
+            isCurrentUser = try values.decode(Bool.self, forKey: .isCurrentUser)
+            if let typed = try values.decodeIfPresent(FamilyMemberAcceptance.self, forKey: .acceptance) {
+                acceptance = typed
+            } else if let legacy = try values.decodeIfPresent(String.self, forKey: .status) {
+                // Older caches stored the visible status text; map known labels and keep unknowns.
+                acceptance = FamilyMemberAcceptance(legacyStatus: legacy) ?? .unknown
+            } else {
+                acceptance = .unknown
+            }
+        }
+
+        func encode(to encoder: any Encoder) throws {
+            var values = encoder.container(keyedBy: FamilyRosterRowCodingKeys.self)
+            try values.encode(name, forKey: .name)
+            try values.encode(role, forKey: .role)
+            try values.encode(acceptance, forKey: .acceptance)
+            // Preserve a readable fallback for an older build reading the same presentation cache.
+            try values.encode(acceptance.legacyStatus, forKey: .status)
+            try values.encode(isCurrentUser, forKey: .isCurrentUser)
         }
     }
 
@@ -25,8 +54,9 @@ struct FamilyRosterCache {
 
         var members: [FamilyMember] {
             rows.enumerated().map { index, row in
-                FamilyMember(id: "cached-\(index)", name: row.name, role: row.role, status: row.status,
-                             isCurrentUser: row.isCurrentUser, canEdit: false)
+                let role = ParentRole(displayLabel: row.role)?.label ?? row.role
+                return FamilyMember(id: "cached-\(index)", name: row.name, role: role,
+                                    acceptance: row.acceptance, isCurrentUser: row.isCurrentUser, canEdit: false)
             }
         }
     }
@@ -47,8 +77,8 @@ struct FamilyRosterCache {
     func fallback(account: String?, diaryID: UUID?, live: FamilySnapshot?) -> [FamilyMember]? {
         guard let entry, entry.account == account, entry.diaryID == diaryID else { return nil }
         if let live {
-            let cachedAccepted = entry.rows.count { $0.status == FamilyMember.acceptedStatus }
-            let liveAccepted = live.members.count { $0.status == FamilyMember.acceptedStatus }
+            let cachedAccepted = entry.rows.count { $0.acceptance == .accepted }
+            let liveAccepted = live.members.count { $0.acceptance == .accepted }
             // Pending invitations cannot stand in for accepted participants.
             guard (cachedAccepted, entry.rows.count) > (liveAccepted, live.members.count) else { return nil }
         }

@@ -84,7 +84,13 @@ struct HealthVisitEditor: View {
             Section {
                 HealthInputField(
                     label: "Название",
-                    text: $visit.title,
+                    text: Binding(
+                        get: { visit.displayTitle },
+                        set: {
+                            visit.title = $0
+                            visit.titleIsAutomatic = false
+                        }
+                    ),
                     prompt: record == nil ? "Например, осмотр педиатра" : ""
                 )
                 DatePicker("Дата", selection: startDateBinding, displayedComponents: .date)
@@ -171,7 +177,7 @@ struct HealthVisitEditor: View {
             }
         }
         .disabled(operation != nil)
-        .navigationTitle(rescheduling ? "Перенести визит" : record == nil ? "Новый визит" : "Изменить визит")
+        .navigationTitle(navigationTitle)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
@@ -213,6 +219,16 @@ struct HealthVisitEditor: View {
         }
         .onChange(of: store.epoch) { _, _ in dismiss() }
         .healthVisitError($error)
+    }
+
+    private var navigationTitle: LocalizedStringKey {
+        if rescheduling {
+            return "Перенести визит"
+        }
+        if record == nil {
+            return "Новый визит"
+        }
+        return "Изменить визит"
     }
 
     private var doctorPicker: some View {
@@ -317,7 +333,9 @@ struct HealthVisitEditor: View {
     }
 
     private func durationLabel(_ minutes: Int) -> String {
-        guard (1 ... 1440).contains(minutes) else { return "\(minutes.formatted()) мин" }
+        guard (1 ... 1440).contains(minutes) else {
+            return String(localized: "\(minutes.formatted()) мин")
+        }
 
         return Duration.seconds(Double(minutes) * 60).formatted(.units(width: .wide))
     }
@@ -345,13 +363,13 @@ struct HealthVisitEditor: View {
 
     private func planLinkTitle(_ item: HealthPlanItem) -> String {
         if item.kind == .vaccine, item.vaccineDose != nil {
-            return item.title
+            return item.displayTitle
         }
         if item.kind == .vaccine, item.source != nil, !item.infections.isEmpty {
-            return item.infections.joined(separator: ", ")
+            return item.displayInfections.joined(separator: ", ")
         }
 
-        return item.title
+        return item.displayTitle
     }
 
     private func applyPlanSelection(_ selected: [HealthPlanItem]) {
@@ -416,7 +434,9 @@ struct HealthVisitEditor: View {
             (visit.start == originalStart && previousItems.contains($0))
                 || projection.healthOptionalDoseIsActionable($0, visitDate: visit.start, timeZone: timeZone)
         }) else {
-            error = "Дата визита вне расчётного периода или доза больше не актуальна. Выберите другую дату либо отвяжите дозу."
+            error = String(
+                localized: "Дата визита вне расчётного периода или доза больше не актуальна. Выберите другую дату либо отвяжите дозу."
+            )
             return
         }
         var value = visit

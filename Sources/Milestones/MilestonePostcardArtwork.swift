@@ -16,11 +16,11 @@ enum MilestonePostcardTemplate: String, Codable, CaseIterable {
 
     var label: String {
         switch self {
-        case .fairytale: "Сказка"
-        case .photo: "Фотография"
-        case .minimal: "Минимализм"
-        case .circle: "Круг воспоминаний"
-        case .album: "Семейный альбом"
+        case .fairytale: String(localized: "Сказка")
+        case .photo: String(localized: "Фотография")
+        case .minimal: String(localized: "Минимализм")
+        case .circle: String(localized: "Круг воспоминаний")
+        case .album: String(localized: "Семейный альбом")
         }
     }
 
@@ -38,18 +38,18 @@ enum MilestonePostcardField: String, CaseIterable, Codable {
 
     var label: String {
         switch self {
-        case .name: "Имя"
-        case .age: "Возраст"
-        case .date: "Дата"
-        case .weight: "Вес"
-        case .height: "Рост"
-        case .weightGain: "Прибавка веса"
-        case .heightGain: "Прибавка роста"
-        case .feedings: "Кормления"
-        case .diapers: "Подгузники"
-        case .sleep: "Сон"
-        case .caption: "Подпись"
-        case .logo: "Логотип"
+        case .name: String(localized: "Имя")
+        case .age: String(localized: "Возраст")
+        case .date: String(localized: "Дата")
+        case .weight: String(localized: "Вес")
+        case .height: String(localized: "Рост")
+        case .weightGain: String(localized: "Прибавка веса")
+        case .heightGain: String(localized: "Прибавка роста")
+        case .feedings: String(localized: "Кормления")
+        case .diapers: String(localized: "Подгузники")
+        case .sleep: String(localized: "Сон")
+        case .caption: String(localized: "Подпись")
+        case .logo: String(localized: "Логотип")
         }
     }
 }
@@ -154,8 +154,10 @@ struct MilestonePostcardArtwork: Sendable, Equatable {
 
     var accessibilityText: String {
         let content = [visibleValue(for: .name), greeting, dateLine].compactMap(\.self)
-        let stats = options.template.supportsStatistics ? statistics.map { "\($0.label): \($0.value)" } : []
-        return (["Памятная открытка"] + content + stats + (showsLogo ? ["Логотип «Малыш»"] : []))
+        let stats = options.template.supportsStatistics
+            ? statistics.map { String(localized: "\($0.label): \($0.value)") } : []
+        let logo = showsLogo ? [String(localized: "Логотип «Малыш»")] : []
+        return ([String(localized: "Памятная открытка")] + content + stats + logo)
             .joined(separator: ", ")
     }
 
@@ -178,18 +180,13 @@ struct MilestonePostcardArtwork: Sendable, Equatable {
 
     private var anniversaryGreeting: String {
         if payload.id.kind == .week01 {
-            return "Мне сегодня 1 неделя!"
+            return String(localized: "Мне сегодня 1 неделя!")
         }
         if payload.id.kind == .month12 {
-            return "Мне сегодня 1 год!"
+            return String(localized: "Мне сегодня 1 год!")
         }
         let month = Int(payload.id.kind.rawValue.suffix(2)) ?? 1
-        let unit = switch month {
-        case 1: "месяц"
-        case 2 ... 4: "месяца"
-        default: "месяцев"
-        }
-        return "Мне сегодня \(month) \(unit)!"
+        return String(localized: "Мне сегодня \(month) месяцев!")
     }
 
     private func visibleValue(for field: MilestonePostcardField) -> String? {
@@ -206,17 +203,18 @@ struct MilestonePostcardArtwork: Sendable, Equatable {
             return caption
         }
         guard !options.hidden.contains(.age) else { return nil }
-        return isYearTemplate ? "Мой первый год" : value(for: .age)
+        return isYearTemplate ? String(localized: "Мой первый год") : value(for: .age)
     }
 
     private var dateLine: String? {
         guard let end = visibleValue(for: .date) else { return nil }
         guard isYearTemplate, let start = payload.window.monthPeriods.first?.start else { return end }
-        return "\(formattedDate(start)) — \(end)"
+        return String(localized: "\(formattedDate(start)) — \(end)")
     }
 
     private func formattedDate(_ date: Date) -> String {
         let formatter = DateFormatter()
+        formatter.locale = .current
         formatter.calendar = Calendar(identifier: .gregorian)
         formatter.timeZone = TimeZone(identifier: payload.window.timeZoneIdentifier) ?? .gmt
         formatter.setLocalizedDateFormatFromTemplate("d MMMM yyyy")
@@ -227,13 +225,13 @@ struct MilestonePostcardArtwork: Sendable, Equatable {
         let totals = payload.yearlyStatistics ?? payload.totals
         switch field {
         case .weight:
-            return totals.growth.weight.last.map { "\(number($0.value)) г" }
+            return totals.growth.weight.last.map { String(localized: "\(number($0.value)) г") }
         case .height:
-            return totals.growth.height.last.map { "\(number($0.value)) см" }
+            return totals.growth.height.last.map { String(localized: "\(number($0.value)) см") }
         case .weightGain:
-            return gain(totals.growth.weight, unit: "г")
+            return gain(totals.growth.weight).map { String(localized: "\($0) г") }
         case .heightGain:
-            return gain(totals.growth.height, unit: "см")
+            return gain(totals.growth.height).map { String(localized: "\($0) см") }
         case .feedings:
             let feeding = totals.feeding
             let count = feeding.breastCount + feeding.formulaCount + feeding.expressedCount
@@ -251,7 +249,7 @@ struct MilestonePostcardArtwork: Sendable, Equatable {
 
     private func sleepDuration(_ sleep: MilestoneSleepMetrics) -> String? {
         guard sleep.count > 0 else { return nil }
-        guard sleep.totalSeconds >= 60 else { return "меньше минуты" }
+        guard sleep.totalSeconds >= 60 else { return String(localized: "меньше минуты") }
         return DateComponentsFormatter.localizedString(
             from: DateComponents(minute: Int(sleep.totalSeconds / 60)), unitsStyle: .abbreviated
         )
@@ -375,7 +373,7 @@ struct MilestonePostcardArtwork: Sendable, Equatable {
         case "name": visibleValue(for: .name)
         case "greeting", "title": greeting
         case "date", "dates": dateLine
-        case "brand": showsLogo ? "Малыш" : nil
+        case "brand": showsLogo ? String(localized: "app.name") : nil
         default: nil
         }
     }
@@ -383,7 +381,7 @@ struct MilestonePostcardArtwork: Sendable, Equatable {
     /// The authored "age" layers number timeline slots, not the child's age or greeting.
     func timelineLabel(for layer: PostcardLayer) -> String? {
         guard layer.role == "age" else { return nil }
-        return layer.month.map { "\($0.formatted()) мес." }
+        return layer.month.map { String(localized: "\($0.formatted()) мес.") }
     }
 
     private var showsLogo: Bool {
@@ -395,10 +393,10 @@ struct MilestonePostcardArtwork: Sendable, Equatable {
         return fields.compactMap { field in
             guard let value = visibleValue(for: field) else { return nil }
             let label = switch field {
-            case .weightGain: "Вес"
-            case .heightGain: "Рост"
-            case .weight where visibleValue(for: .weightGain) != nil: "Текущий вес"
-            case .height where visibleValue(for: .heightGain) != nil: "Текущий рост"
+            case .weightGain: String(localized: "Вес")
+            case .heightGain: String(localized: "Рост")
+            case .weight where visibleValue(for: .weightGain) != nil: String(localized: "Текущий вес")
+            case .height where visibleValue(for: .heightGain) != nil: String(localized: "Текущий рост")
             default: field.label
             }
             return (value, label)
@@ -409,11 +407,11 @@ struct MilestonePostcardArtwork: Sendable, Equatable {
         value.formatted(.number.precision(.fractionLength(0 ... 1)))
     }
 
-    private func gain(_ summary: MilestoneMeasurementSummary, unit: String) -> String? {
+    private func gain(_ summary: MilestoneMeasurementSummary) -> String? {
         guard summary.count > 1, let first = summary.first, let last = summary.last else { return nil }
         let difference = last.value - first.value
         guard abs(difference) >= 0.05 else { return nil }
-        return "\(difference > 0 ? "+" : "")\(number(difference)) \(unit)"
+        return "\(difference > 0 ? "+" : "")\(number(difference))"
     }
 
     private func drawScene(in frame: CGRect, context: CGContext) {
@@ -527,7 +525,7 @@ struct MilestonePostcardArtwork: Sendable, Equatable {
         drawText(greeting, in: section(y: 0.21, height: 0.08), ink: ink, size: 68, multiline: true)
         drawText(dateLine, in: section(y: 0.30, height: 0.06), ink: ink, size: 48)
         drawScene(in: section(y: 0.38, height: 0.40, margin: 0.14), context: context)
-        drawText(showsLogo ? "Малыш" : nil, in: section(y: 0.90, height: 0.06), ink: ink,
+        drawText(showsLogo ? String(localized: "app.name") : nil, in: section(y: 0.90, height: 0.06), ink: ink,
                  font: "Georgia-Italic", size: 42)
     }
 

@@ -16,7 +16,8 @@ public extension Baby {
             days = minutes / 1440
             if days == 0 {
                 let hours = minutes / 60
-                return hours == 0 ? "\(minutes) мин." : "\(hours) ч. \(minutes % 60) мин."
+                return hours == 0 ? String(localized: "\(minutes) мин.") :
+                    String(localized: "\(hours) ч. \(minutes % 60) мин.")
             }
         } else {
             guard let birthday = day.date(calendar: gregorian) else { return nil }
@@ -25,18 +26,18 @@ public extension Baby {
             days = gregorian.dateComponents([.day], from: start, to: end).day ?? 0
         }
         if days < 7 {
-            return "\(days) дн."
+            return String(localized: "\(days) дн.")
         }
         let parts = gregorian.dateComponents([.year, .month], from: start, to: end)
         let years = parts.year ?? 0
         let months = parts.month ?? 0
         if years == 0, months == 0 {
-            return "\(days / 7) нед. \(days % 7) дн."
+            return String(localized: "\(days / 7) нед. \(days % 7) дн.")
         }
         if years == 0 {
-            return "\(months) мес."
+            return String(localized: "\(months) мес.")
         }
-        return months == 0 ? "\(years) г." : "\(years) г. \(months) мес."
+        return months == 0 ? String(localized: "\(years) г.") : String(localized: "\(years) г. \(months) мес.")
     }
 
     func displayedBirthDate(calendar: Calendar = .current) -> Date {
@@ -50,14 +51,14 @@ public enum MeasurementType: String, Codable, CaseIterable, Sendable {
     case weight, height, headCircumference
     public var label: String {
         switch self {
-        case .weight: "Вес"
-        case .height: "Рост"
-        case .headCircumference: "Окружность головы"
+        case .weight: String(localized: "Вес")
+        case .height: String(localized: "Рост")
+        case .headCircumference: String(localized: "Окружность головы")
         }
     }
 
     public var unit: String {
-        self == .weight ? "г" : "см"
+        self == .weight ? String(localized: "г") : String(localized: "см")
     }
 }
 
@@ -66,13 +67,17 @@ public enum ChildProfileError: Error, LocalizedError {
          conflict
     public var errorDescription: String? {
         switch self {
-        case .conflict: "Запись изменилась или удалена на другом устройстве. Откройте её снова."
-        case .emptyName: "Введите имя ребёнка."
-        case .futureBirthday: "Дата и время рождения не могут быть в будущем."
-        case .invalidBirthTime: "Это время недоступно для выбранной даты. Проверьте дату и время рождения."
-        case .invalidMeasurement: "Введите положительное конечное значение."
-        case .futureMeasurement: "Дата измерения не может быть в будущем."
-        case .missingConfirmedBirthday: "Укажите дату рождения, чтобы сохранить измерения при рождении."
+        case .conflict: String(localized: "Запись изменилась или удалена на другом устройстве. Откройте её снова.")
+        case .emptyName: String(localized: "Введите имя ребёнка.")
+        case .futureBirthday: String(localized: "Дата и время рождения не могут быть в будущем.")
+        case .invalidBirthTime: String(
+                localized: "Это время недоступно для выбранной даты. Проверьте дату и время рождения."
+            )
+        case .invalidMeasurement: String(localized: "Введите положительное конечное значение.")
+        case .futureMeasurement: String(localized: "Дата измерения не может быть в будущем.")
+        case .missingConfirmedBirthday: String(
+                localized: "Укажите дату рождения, чтобы сохранить измерения при рождении."
+            )
         }
     }
 }

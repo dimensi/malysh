@@ -29,18 +29,18 @@ private struct WatchAgeEntry: TimelineEntry {
         unavailableMessage = if age != nil {
             nil
         } else if diaryID == nil {
-            "Откройте дневник"
+            String(localized: "Откройте дневник")
         } else if birth == nil {
-            "Нет даты рождения"
+            String(localized: "Нет даты рождения")
         } else {
-            "Дата рождения в будущем"
+            String(localized: "Дата рождения в будущем")
         }
     }
 
     static var preview: WatchAgeEntry {
         let date = Date()
         let calendar = WidgetCalendarAge.localCalendar
-        return WatchAgeEntry(date: date, diaryID: UUID(), name: "Малыш",
+        return WatchAgeEntry(date: date, diaryID: UUID(), name: String(localized: "app.name"),
                              birth: calendar.date(byAdding: DateComponents(month: -4, day: -12), to: date),
                              calendar: calendar)
     }
@@ -100,7 +100,7 @@ private struct WatchAgeView: View {
     private struct PrimaryAge {
         let number: String
         let unit: String?
-        let compactUnit: String
+        let compactText: String
     }
 
     let entry: WatchAgeEntry
@@ -109,7 +109,7 @@ private struct WatchAgeView: View {
     @Environment(\.redactionReasons) private var redactionReasons
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
-    private let title = "Возраст малыша"
+    private let title = String(localized: "Возраст малыша")
     private let symbol = "calendar"
 
     var body: some View {
@@ -135,7 +135,7 @@ private struct WatchAgeView: View {
                 }
             case .accessoryCorner:
                 ViewThatFits {
-                    Text(primary.unit.map { "\(primary.number) \($0)" } ?? primary.number)
+                    cornerPrimary
                         .font(.caption2.bold())
                         .fixedSize()
                     compactPrimary
@@ -192,7 +192,7 @@ private struct WatchAgeView: View {
                                     .truncationMode(.tail)
                                 Text(" · ")
                             }
-                            Text("Всего \(age.dayText)")
+                            Text(totalDaysText(age.days))
                                 .layoutPriority(1)
                         }
                         .font(.caption2)
@@ -212,20 +212,37 @@ private struct WatchAgeView: View {
             .widgetAccentable()
     }
 
+    @ViewBuilder private var cornerPrimary: some View {
+        if let unit = primary.unit {
+            Text("\(primary.number) \(unit)")
+        } else {
+            Text(primary.number)
+        }
+    }
+
     private var compactPrimary: some View {
-        Text(primary.number + primary.compactUnit)
+        Text(primary.compactText)
             .font(.caption2.bold())
     }
 
     private var primary: PrimaryAge {
-        guard let age = entry.age else { return PrimaryAge(number: "—", unit: nil, compactUnit: "") }
+        guard let age = entry.age else { return PrimaryAge(number: "—", unit: nil, compactText: "") }
         if age.years > 0 {
-            return PrimaryAge(number: "\(age.years)", unit: age.yearUnit, compactUnit: "г")
+            return PrimaryAge(
+                number: age.years.formatted(), unit: age.yearUnit,
+                compactText: String(localized: "\(age.years)г")
+            )
         }
         if age.months > 0 {
-            return PrimaryAge(number: "\(age.months)", unit: "мес", compactUnit: "м")
+            return PrimaryAge(
+                number: age.months.formatted(), unit: String(localized: "мес"),
+                compactText: String(localized: "\(age.months) мес")
+            )
         }
-        return PrimaryAge(number: "\(age.days)", unit: "дн", compactUnit: "д")
+        return PrimaryAge(
+            number: age.days.formatted(), unit: String(localized: "дн"),
+            compactText: String(localized: "\(age.days)д")
+        )
     }
 
     private var ageText: String {
@@ -235,37 +252,59 @@ private struct WatchAgeView: View {
 
     private var shortAgeText: String {
         guard let age = entry.age, age.years > 0 else { return ageText }
-        return age.months > 0 ? "\(age.years) г \(age.months) мес" : "\(age.years) г"
+        return age.months > 0
+            ? String(localized: "\(age.years) г \(age.months) мес")
+            : String(localized: "\(age.years) г")
     }
 
     private func detail(for age: WidgetCalendarAge) -> String {
-        age.years > 0 || age.months > 0 ? "Всего \(age.dayText)" : age.weekText
+        age.years > 0 || age.months > 0 ? totalDaysText(age.days) : weekText(days: age.days)
     }
 
     private var accessibilityText: String {
-        let heading = entry.name.map { "\(title), \($0)" } ?? title
+        let heading = entry.name.map { String(localized: "\(title), \($0)") } ?? title
         guard let age = entry.age else {
-            return entry.unavailableMessage.map { "\(heading). \($0)" } ?? heading
+            return entry.unavailableMessage.map { String(localized: "\(heading). \($0)") } ?? heading
         }
-        return "\(heading): \(ageParts(age, compact: false)). \(detail(for: age))"
+        return String(localized: "\(heading): \(ageParts(age, compact: false)). \(detail(for: age))")
     }
 
     private func ageParts(_ age: WidgetCalendarAge, compact: Bool) -> String {
         guard age.years > 0 || age.months > 0 else {
-            return compact ? "\(age.days) дн" : age.dayText
+            return compact ? String(localized: "\(age.days) дн") : daysText(age.days)
         }
 
         var parts: [String] = []
         if age.years > 0 {
-            parts.append(compact ? "\(age.years) г" : age.yearText)
+            parts.append(compact ? String(localized: "\(age.years) г") : yearsText(age.years))
         }
         if age.months > 0 {
-            parts.append(compact ? "\(age.months) мес" : age.monthText)
+            parts.append(compact ? String(localized: "\(age.months) мес") : monthsText(age.months))
         }
         if age.remainingDays > 0 {
-            parts.append(compact ? "\(age.remainingDays) дн" : WidgetCalendarAge.dayText(age.remainingDays))
+            parts.append(compact ? String(localized: "\(age.remainingDays) дн") : daysText(age.remainingDays))
         }
         return parts.joined(separator: " ")
+    }
+
+    private func weekText(days: Int) -> String {
+        String(localized: "\(days / 7 + 1)-я неделя жизни")
+    }
+
+    private func totalDaysText(_ days: Int) -> String {
+        String(localized: "Всего \(days) дней")
+    }
+
+    private func daysText(_ days: Int) -> String {
+        String(localized: "\(days) дней")
+    }
+
+    private func monthsText(_ months: Int) -> String {
+        String(localized: "\(months) месяцев")
+    }
+
+    private func yearsText(_ years: Int) -> String {
+        String(localized: "\(years) лет")
     }
 }
 

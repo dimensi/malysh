@@ -243,12 +243,11 @@ struct SmallCareWidget: View {
 
     private func diaperStatus(artSize: CGFloat) -> some View {
         let count = scene.summary.wetDiapers
-        let singular = count % 10 == 1 && count % 100 != 11
 
         return VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .firstTextBaseline, spacing: 0) {
                 HStack(alignment: .firstTextBaseline, spacing: 3) {
-                    diaperCount(count, singular: singular)
+                    diaperCount(count)
                 }
                 if typeSize <= .large, count < 10 {
                     Spacer(minLength: 0)
@@ -275,13 +274,21 @@ struct SmallCareWidget: View {
         }
     }
 
-    @ViewBuilder private func diaperCount(_ count: Int, singular: Bool) -> some View {
+    @ViewBuilder private func diaperCount(_ count: Int) -> some View {
         metric(Text("\(count)"), size: countSize, tint: SceneColor.wet)
         if typeSize.isAccessibilitySize {
             statusSymbol("drop", label: "Мокрые подгузники")
         } else {
-            heading(singular ? "мокрый" : "мокрых").fixedSize()
+            let phrase = String(localized: "\(count) мокрых")
+            heading(verbatim: localizedUnit(from: phrase, count: count)).fixedSize()
         }
+    }
+
+    /// Keeps the number/unit typography while taking the plural unit from a whole localized phrase.
+    private func localizedUnit(from phrase: String, count: Int) -> String {
+        let prefix = count.formatted()
+        guard phrase.hasPrefix(prefix) else { return phrase }
+        return String(phrase.dropFirst(prefix.count)).trimmingCharacters(in: .whitespaces)
     }
 
     @ViewBuilder private func actions(diameter: CGFloat) -> some View {
@@ -507,6 +514,12 @@ struct SmallCareWidget: View {
 
     private func heading(_ title: LocalizedStringKey) -> some View {
         Text(title)
+            .font((typeSize >= .accessibility3 ? Font.caption2 : .subheadline).weight(.semibold))
+            .foregroundStyle(renderingMode == .fullColor ? SceneColor.text : .primary)
+    }
+
+    private func heading(verbatim title: String) -> some View {
+        Text(verbatim: title)
             .font((typeSize >= .accessibility3 ? Font.caption2 : .subheadline).weight(.semibold))
             .foregroundStyle(renderingMode == .fullColor ? SceneColor.text : .primary)
     }

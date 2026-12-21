@@ -131,12 +131,20 @@ struct HealthFactEditor: View {
         CivilDay(date: Date(), timeZone: .current)
     }
 
-    private var navigationTitle: String {
+    private var navigationTitle: LocalizedStringKey {
         switch fact.kind {
         case .vaccine: "Прививка"
         case .doctor: "Осмотр"
         case .exam: "Обследование"
         }
+    }
+
+    private var factTitleFieldLabel: LocalizedStringKey {
+        fact.kind == .vaccine ? "Название прививки" : "Название"
+    }
+
+    private var factTitleFieldPrompt: LocalizedStringKey {
+        fact.kind == .vaccine ? "Например, прививка от ветряной оспы" : "Например, осмотр педиатра"
     }
 
     var body: some View {
@@ -181,10 +189,20 @@ struct HealthFactEditor: View {
         let allInfections = catalog?.infectionNames ?? []
         let infections = trimmedQuery.isEmpty
             ? (catalog?.extraInfections.map(\.name) ?? [])
-            : allInfections.filter { matches($0, query: trimmedQuery) }
+            : allInfections.filter {
+                matches($0, query: trimmedQuery)
+                    || matches(HealthLocalization.localizedInfection($0), query: trimmedQuery)
+            }
         let drugs = trimmedQuery.isEmpty ? [] : HealthVaccineReference.drugs.filter { drug in
             drug.matches(query: trimmedQuery)
-                || drug.matchingInfections.contains { matches($0, query: trimmedQuery) }
+                || matches(HealthLocalization.localizedDrugName(drug.name), query: trimmedQuery)
+                || (drug.manufacturer.map {
+                    matches(HealthLocalization.localizedManufacturer($0), query: trimmedQuery)
+                } ?? false)
+                || drug.matchingInfections.contains {
+                    matches($0, query: trimmedQuery)
+                        || matches(HealthLocalization.localizedInfection($0), query: trimmedQuery)
+                }
         }
 
         List {
@@ -232,8 +250,12 @@ struct HealthFactEditor: View {
                         choiceRow(item)
                     }
                     if trimmedQuery.isEmpty, allPlanItems.count > 4 {
-                        Button(showsAllPlanChoices ? "Свернуть" : "Показать все пункты плана (\(allPlanItems.count))") {
-                            showsAllPlanChoices.toggle()
+                        if showsAllPlanChoices {
+                            Button("Свернуть") { showsAllPlanChoices.toggle() }
+                        } else {
+                            Button("Показать все пункты плана (\(allPlanItems.count))") {
+                                showsAllPlanChoices.toggle()
+                            }
                         }
                     }
                 }
@@ -245,9 +267,9 @@ struct HealthFactEditor: View {
                             beginDrugForm(drug)
                         } label: {
                             VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
-                                Text(drug.name)
+                                Text(HealthLocalization.localizedDrugName(drug.name))
                                 if let manufacturer = drug.manufacturer?.healthFieldValue {
-                                    Text(manufacturer)
+                                    Text(HealthLocalization.localizedManufacturer(manufacturer))
                                         .font(AppDesign.Typography.detail)
                                         .foregroundStyle(.secondary)
                                 }
@@ -259,12 +281,14 @@ struct HealthFactEditor: View {
                 }
             }
             if !infections.isEmpty {
-                Section(trimmedQuery.isEmpty ? "Другие прививки" : "Инфекции") {
+                Section(trimmedQuery.isEmpty
+                    ? String(localized: "Другие прививки") : String(localized: "Инфекции"))
+                {
                     ForEach(infections, id: \.self) { infection in
                         Button {
                             beginInfectionForm(infection)
                         } label: {
-                            Text(infection)
+                            Text(HealthLocalization.localizedInfection(infection))
                                 .frame(minHeight: AppDesign.Metrics.minimumTouch, alignment: .leading)
                         }
                     }
@@ -351,14 +375,14 @@ struct HealthFactEditor: View {
     private var provenanceSection: some View {
         Section("Источники справочника") {
             if let limitations = catalog?.limitations?.healthFieldValue {
-                Text(limitations)
+                Text(HealthLocalization.localizedVaccineLimitations() ?? limitations)
                     .font(AppDesign.Typography.detail)
                     .foregroundStyle(.secondary)
             }
             ForEach(catalog?.sources ?? [], id: \.id) { source in
                 if let url = URL(string: source.url) {
                     Link(destination: url) {
-                        Text(source.title)
+                        Text(HealthLocalization.localizedVaccineSource(source))
                             .font(AppDesign.Typography.detail)
                     }
                 }
@@ -388,26 +412,26 @@ struct HealthFactEditor: View {
 
     private func itemTitle(_ item: HealthPlanItem) -> String {
         if item.kind == .vaccine, item.vaccineDose != nil {
-            return item.title
+            return item.displayTitle
         }
         if item.kind == .vaccine, item.source != nil, !item.infections.isEmpty {
-            return item.infections.joined(separator: ", ")
+            return item.displayInfections.joined(separator: ", ")
         }
 
-        return item.title
+        return item.displayTitle
     }
 
     private func choiceDetails(_ item: HealthPlanItem) -> String? {
         var parts: [String] = []
-        if let dose = item.dose?.healthFieldValue {
+        if let dose = item.displayDose?.healthFieldValue {
             parts.append(dose)
         }
         if let recommended = item.recommended {
             parts.append(HealthDateFormatting.range(recommended, item.recommendedUntil))
-        } else if let age = item.age?.healthFieldValue {
+        } else if let age = item.displayAge?.healthFieldValue {
             parts.append(age)
         }
-        if let condition = item.condition?.healthFieldValue {
+        if let condition = item.displayCondition?.healthFieldValue {
             parts.append(condition)
         }
 
@@ -415,7 +439,9 @@ struct HealthFactEditor: View {
     }
 
     private func matches(_ item: HealthPlanItem, query: String) -> Bool {
-        [item.title, item.infections.joined(separator: ", "), item.age, item.dose, item.condition]
+        [item.title, item.infections.joined(separator: ", "), item.age, item.dose, item.condition,
+         item.displayTitle, item.displayInfections.joined(separator: ", "), item.displayAge, item.displayDose,
+         item.displayCondition]
             .compactMap(\.self)
             .contains { matches($0, query: query) }
     }
@@ -471,16 +497,16 @@ struct HealthFactEditor: View {
 
     private var draftSummary: String? {
         if let vaccine = fact.vaccine?.healthFieldValue, !fact.items.isEmpty {
-            return "\(vaccine) · \(HealthPlanCount.label(fact.items.count))"
+            return "\(HealthLocalization.localizedDrugName(vaccine)) · \(HealthPlanCount.label(fact.items.count))"
         }
-        if let title = fact.title.healthFieldValue {
-            return title
+        if fact.title.healthFieldValue != nil {
+            return fact.displayTitle
         }
         if let vaccine = fact.vaccine?.healthFieldValue {
-            return vaccine
+            return HealthLocalization.localizedDrugName(vaccine)
         }
-        if let infections = fact.infections.joined(separator: ", ").healthFieldValue {
-            return infections
+        if fact.infections.joined(separator: ", ").healthFieldValue != nil {
+            return fact.displayInfections.joined(separator: ", ")
         }
         return fact.items.first.map(itemTitle)
     }
@@ -583,7 +609,7 @@ struct HealthFactEditor: View {
 
     private var titleBinding: Binding<String> {
         Binding {
-            fact.title
+            titleIsAutomatic ? fact.displayTitle : fact.title
         } set: { value in
             fact.title = value
             titleIsAutomatic = value.healthFieldValue == nil
@@ -644,9 +670,9 @@ struct HealthFactEditor: View {
                 }
             } else {
                 HealthInputField(
-                    label: fact.kind == .vaccine ? "Название прививки" : "Название",
+                    label: factTitleFieldLabel,
                     text: titleBinding,
-                    prompt: fact.kind == .vaccine ? "Например, прививка от ветряной оспы" : "Например, осмотр педиатра",
+                    prompt: factTitleFieldPrompt,
                     accessibilityIdentifier: "health.fact.title"
                 )
             }
@@ -658,17 +684,23 @@ struct HealthFactEditor: View {
         if fact.kind == .vaccine {
             let infections = Self.planInfections(fact.items)
             if !infections.isEmpty {
-                return infections.joined(separator: ", ")
+                let displayed = HealthLocalization.confirmedInfections(
+                    infections, items: fact.items, bundle: .main
+                )
+                return displayed.joined(separator: ", ")
             }
         }
 
-        return uniqueTitles(fact.items)
+        return uniqueDisplayTitles(fact.items)
     }
 
     private var contextSubtitle: String? {
         guard fact.kind == .vaccine else { return nil }
         var seen = Set<String>()
-        let stages = fact.items.compactMap { $0.dose?.healthFieldValue }.filter { seen.insert($0).inserted }
+        let stages = fact.items.compactMap { item -> String? in
+            guard let dose = item.dose?.healthFieldValue, seen.insert(dose).inserted else { return nil }
+            return item.displayDose?.healthFieldValue
+        }
 
         return stages.isEmpty ? nil : stages.joined(separator: " · ")
     }
@@ -676,6 +708,13 @@ struct HealthFactEditor: View {
     private func uniqueTitles(_ items: [HealthPlanItem]) -> String? {
         var seen = Set<String>()
         let titles = items.map(\.title).filter { seen.insert($0).inserted }
+
+        return titles.isEmpty ? nil : titles.joined(separator: " · ")
+    }
+
+    private func uniqueDisplayTitles(_ items: [HealthPlanItem]) -> String? {
+        var seen = Set<String>()
+        let titles = items.filter { seen.insert($0.title).inserted }.map(\.displayTitle)
 
         return titles.isEmpty ? nil : titles.joined(separator: " · ")
     }
@@ -709,9 +748,12 @@ struct HealthFactEditor: View {
     @ViewBuilder
     private var vaccineFields: some View {
         if structuredDose != nil {
-            LabeledContent("Инфекции", value: fact.infections.joined(separator: ", "))
-            LabeledContent("Препарат", value: fact.vaccine ?? "")
-            LabeledContent("Доза", value: structuredDoseLabel ?? "")
+            LabeledContent(
+                "Инфекции",
+                value: fact.displayInfections.joined(separator: ", ")
+            )
+            LabeledContent("Препарат", value: fact.vaccine.map { HealthLocalization.localizedDrugName($0) } ?? "")
+            LabeledContent("Доза", value: displayedStructuredDose ?? "")
             Button("Отвязать дозу от курса") {
                 detachStructuredDose()
             }
@@ -719,13 +761,17 @@ struct HealthFactEditor: View {
             if fact.items.isEmpty {
                 HealthSelectionRow(
                     label: "Инфекция",
-                    value: fact.infections.joined(separator: ", "),
+                    value: fact.displayInfections.joined(separator: ", "),
                     placeholder: "Выбрать"
                 ) {
                     infectionPicker
                 }
             }
-            HealthSelectionRow(label: "Препарат", value: fact.vaccine ?? "", placeholder: "Выбрать") {
+            HealthSelectionRow(
+                label: "Препарат",
+                value: fact.vaccine.map { HealthLocalization.localizedDrugName($0) } ?? "",
+                placeholder: "Выбрать"
+            ) {
                 vaccinePicker
             }
             HealthInputField(
@@ -738,8 +784,9 @@ struct HealthFactEditor: View {
             administeredDoseRow
         }
         if let mismatched = mismatchedVaccineInfections {
+            let names = mismatched.map { HealthLocalization.localizedInfection($0) }.joined(separator: ", ")
             Label(
-                "Препарат не защищает от: \(mismatched.joined(separator: ", ")). Проверьте выбор препарата.",
+                String(localized: "Препарат не защищает от: \(names). Проверьте выбор препарата."),
                 systemImage: "exclamationmark.triangle"
             )
             .font(AppDesign.Typography.detail)
@@ -748,14 +795,14 @@ struct HealthFactEditor: View {
         }
 
         if record != nil, structuredDose == nil, let legacy = fact.dose?.healthFieldValue {
-            Text("Сохранённое значение из старой записи: \(legacy)")
+            Text("Сохранённое значение из старой записи: \(HealthLocalization.localizedStage(legacy))")
                 .font(AppDesign.Typography.detail)
                 .foregroundStyle(.secondary)
         }
         if fact.items.isEmpty, structuredDose == nil {
             HealthSelectionRow(
                 label: "Этап вакцинации",
-                value: fact.vaccinationStage ?? "",
+                value: fact.vaccinationStage.map { HealthLocalization.localizedStage($0) } ?? "",
                 placeholder: "Выбрать"
             ) {
                 stagePicker
@@ -785,19 +832,21 @@ struct HealthFactEditor: View {
                 Menu {
                     Button("Не выбрано") { fact.doseUnit = nil }
                     ForEach(doseUnitChoices, id: \.self) { unit in
+                        let displayed = HealthLocalization.localizedDoseUnit(unit)
                         Button {
                             fact.doseUnit = unit
                         } label: {
                             if fact.doseUnit == unit {
-                                Label(unit, systemImage: "checkmark")
+                                Label(displayed, systemImage: "checkmark")
                             } else {
-                                Text(unit)
+                                Text(displayed)
                             }
                         }
                     }
                 } label: {
                     HStack(spacing: 2) {
-                        Text(fact.doseUnit ?? "Ед.")
+                        Text(fact.doseUnit.map { HealthLocalization.localizedDoseUnit($0) }
+                            ?? HealthLocalization.localizedDoseUnit("Ед."))
                         Image(systemName: "chevron.up.chevron.down")
                             .font(.caption2)
                             .foregroundStyle(.secondary)
@@ -807,7 +856,8 @@ struct HealthFactEditor: View {
                 .buttonStyle(.plain)
                 .foregroundStyle(AppDesign.Palette.accent)
                 .accessibilityLabel("Единица измерения")
-                .accessibilityValue(fact.doseUnit ?? "Не выбрано")
+                .accessibilityValue(Text(fact.doseUnit.map { HealthLocalization.localizedDoseUnit($0) }
+                        ?? String(localized: "Не выбрано")))
                 .accessibilityIdentifier("health.fact.doseUnit")
             }
         }
@@ -835,14 +885,22 @@ struct HealthFactEditor: View {
     }
 
     private var infectionPicker: some View {
-        let known = (catalog?.infectionNames ?? []).map { HealthValueItem(value: $0) }
+        let known = (catalog?.infectionNames ?? []).map {
+            HealthValueItem(value: $0, displayValue: HealthLocalization.localizedInfection($0))
+        }
+        let recent = HealthFactRecentValues.infections(store: store, babyID: baby.id).map {
+            HealthValueItem(
+                value: $0.value, detail: $0.detail, searchTerms: $0.searchTerms,
+                displayValue: HealthLocalization.localizedInfection($0.value)
+            )
+        }
 
         return HealthValuePicker(
             title: "Инфекция",
             searchPrompt: "Поиск инфекции",
             knownTitle: "Известные инфекции",
             known: known,
-            recent: HealthFactRecentValues.infections(store: store, babyID: baby.id),
+            recent: recent,
             selection: Binding(
                 get: { fact.infections.first },
                 set: { value in
@@ -871,12 +929,21 @@ struct HealthFactEditor: View {
         return uncovered.isEmpty ? nil : uncovered
     }
 
+    private func localizedDrugItem(_ item: HealthValueItem) -> HealthValueItem {
+        HealthValueItem(
+            value: item.value,
+            detail: item.detail.map { HealthLocalization.localizedManufacturer($0) },
+            searchTerms: item.searchTerms,
+            displayValue: HealthLocalization.localizedDrugName(item.value)
+        )
+    }
+
     private var vaccinePicker: some View {
         let context = HealthVaccineReference.drugs(matchingInfections: vaccineContextInfections)
-            .map(\.valueItem)
-        let known = HealthVaccineReference.drugs.map(\.valueItem)
+            .map { localizedDrugItem($0.valueItem) }
+        let known = HealthVaccineReference.drugs.map { localizedDrugItem($0.valueItem) }
         let recent = HealthFactRecentValues.vaccineItems(store: store, babyID: baby.id).map { item in
-            HealthVaccineReference.drug(named: item.value)?.valueItem ?? item
+            localizedDrugItem(HealthVaccineReference.drug(named: item.value)?.valueItem ?? item)
         }
 
         return HealthValuePicker(
@@ -899,13 +966,21 @@ struct HealthFactEditor: View {
     }
 
     private var stagePicker: some View {
-        let known = (catalog?.stages ?? []).map { HealthValueItem(value: $0) }
+        let known = (catalog?.stages ?? []).map {
+            HealthValueItem(value: $0, displayValue: HealthLocalization.localizedStage($0))
+        }
+        let recent = HealthFactRecentValues.vaccinationStages(store: store, babyID: baby.id).map {
+            HealthValueItem(
+                value: $0.value, detail: $0.detail, searchTerms: $0.searchTerms,
+                displayValue: HealthLocalization.localizedStage($0.value)
+            )
+        }
 
         return HealthValuePicker(
             title: "Этап вакцинации",
             knownTitle: "Этапы вакцинации",
             known: known,
-            recent: HealthFactRecentValues.vaccinationStages(store: store, babyID: baby.id),
+            recent: recent,
             selection: $fact.vaccinationStage
         )
     }
@@ -969,7 +1044,6 @@ struct HealthFactEditor: View {
                     HealthInputField(
                         label: "Производитель",
                         text: $fact.manufacturer.healthOptionalText(),
-                        prompt: "",
                         accessibilityIdentifier: "health.fact.manufacturer"
                     )
                 } else {
@@ -983,7 +1057,6 @@ struct HealthFactEditor: View {
                     HealthInputField(
                         label: "Реакция",
                         text: $fact.reaction.healthOptionalText(),
-                        prompt: "",
                         axis: .vertical,
                         accessibilityIdentifier: "health.fact.reaction"
                     )
@@ -1002,6 +1075,7 @@ struct HealthFactEditor: View {
     private func planSection(_ projection: HealthProjection) -> some View {
         let choices = planChoices(in: projection)
         let drug = fact.kind == .vaccine ? HealthVaccineReference.drug(named: fact.vaccine) : nil
+        let displayContext = drug.map { HealthLocalization.localizedDrugName($0.name) }
         let suggested = suggestedPlanKeys(drug: drug, projection: projection, choices: choices)
         let selectedKeys = Set(fact.items.map(\.referenceKey))
         let openSuggestions = suggested.subtracting(selectedKeys)
@@ -1014,7 +1088,7 @@ struct HealthFactEditor: View {
                 NavigationLink {
                     planPicker(
                         title: "Связать с планом", choices: choices, initial: fact.items,
-                        suggested: suggested, context: drug?.name
+                        suggested: suggested, context: displayContext
                     )
                 } label: {
                     Label("Связать с планом", systemImage: "plus")
@@ -1025,7 +1099,7 @@ struct HealthFactEditor: View {
                 HealthSelectionRow(label: "По плану", value: planLinkTitle(item)) {
                     planPicker(
                         title: "Связанные пункты", choices: choices, initial: fact.items,
-                        suggested: suggested, context: drug?.name
+                        suggested: suggested, context: displayContext
                     )
                 }
                 .accessibilityIdentifier("health.fact.planLink")
@@ -1033,16 +1107,16 @@ struct HealthFactEditor: View {
                 HealthSelectionRow(label: "По плану", value: HealthPlanCount.label(fact.items.count)) {
                     planPicker(
                         title: "Связанные пункты", choices: choices, initial: fact.items,
-                        suggested: suggested, context: drug?.name
+                        suggested: suggested, context: displayContext
                     )
                 }
                 .accessibilityIdentifier("health.fact.planLink")
             }
-            if !openSuggestions.isEmpty, let drug {
+            if !openSuggestions.isEmpty, drug != nil {
                 NavigationLink {
                     planPicker(
                         title: "Подходящие пункты плана", choices: choices, initial: initialSuggested,
-                        suggested: suggested, context: drug.name
+                        suggested: suggested, context: displayContext
                     )
                 } label: {
                     Label("Подходящие пункты плана · \(openSuggestions.count)", systemImage: "link")
@@ -1052,7 +1126,9 @@ struct HealthFactEditor: View {
             }
         } footer: {
             if let drug, !drug.infections.isEmpty {
-                Text("В справочнике указаны компоненты: \(drug.infections.joined(separator: ", "))")
+                let components = drug.infections.map { HealthLocalization.localizedInfection($0) }
+                    .joined(separator: ", ")
+                Text("В справочнике указаны компоненты: \(components)")
                     .font(AppDesign.Typography.detail)
                     .foregroundStyle(.secondary)
             }
@@ -1060,7 +1136,7 @@ struct HealthFactEditor: View {
     }
 
     private func planPicker(
-        title: String, choices: [HealthPlanItem], initial: [HealthPlanItem],
+        title: LocalizedStringKey, choices: [HealthPlanItem], initial: [HealthPlanItem],
         suggested: Set<String>, context: String?
     ) -> some View {
         HealthPlanLinkPicker(
@@ -1077,13 +1153,13 @@ struct HealthFactEditor: View {
 
     private func planLinkTitle(_ item: HealthPlanItem) -> String {
         if item.kind == .vaccine, item.vaccineDose != nil {
-            return item.title
+            return item.displayTitle
         }
         if item.kind == .vaccine, item.source != nil, !item.infections.isEmpty {
-            return item.infections.joined(separator: ", ")
+            return item.displayInfections.joined(separator: ", ")
         }
 
-        return item.title
+        return item.displayTitle
     }
 
     private func planChoices(in projection: HealthProjection) -> [HealthPlanItem] {
@@ -1175,8 +1251,19 @@ struct HealthFactEditor: View {
         fact.items.compactMap(\.vaccineDose).first ?? fact.vaccineDose
     }
 
-    private var structuredDoseLabel: String? {
-        fact.dose?.healthFieldValue ?? fact.items.compactMap { $0.dose?.healthFieldValue }.first
+    private var displayedStructuredDose: String? {
+        if let dose = fact.dose?.healthFieldValue {
+            if let item = fact.items.first(where: { $0.dose?.healthFieldValue == dose }),
+               let displayed = item.displayDose?.healthFieldValue
+            {
+                return displayed
+            }
+            if let displayed = fact.displayDose?.healthFieldValue {
+                return displayed
+            }
+            return dose
+        }
+        return fact.items.compactMap { $0.displayDose?.healthFieldValue }.first
     }
 
     private func detachStructuredDose() {
@@ -1208,7 +1295,7 @@ struct HealthFactEditor: View {
         if !allowsVisitChanges {
             if let linkedVisit, let visit = linkedVisit.healthLinkedVisit {
                 Section("Визит") {
-                    LabeledContent("Визит", value: visit.title)
+                    LabeledContent("Визит", value: visit.displayTitle)
                 }
             }
         } else {
@@ -1219,7 +1306,7 @@ struct HealthFactEditor: View {
     private func editableVisitSection(_ projection: HealthProjection, linkedVisit: HealthRecord?) -> some View {
         Section("Визит") {
             if let linkedVisit, let visit = linkedVisit.healthLinkedVisit {
-                HealthSelectionRow(label: "Визит", value: visit.title, placeholder: "Не выбран") {
+                HealthSelectionRow(label: "Визит", value: visit.displayTitle, placeholder: "Не выбран") {
                     HealthVisitPicker(
                         visits: occurredVisits(in: projection),
                         suggested: Set(visitCandidates(in: projection).map(\.id)),
@@ -1229,7 +1316,10 @@ struct HealthFactEditor: View {
                 }
             } else if let draft = draftVisit {
                 VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
-                    LabeledContent("Визит", value: "\(draft.title) · \(HealthDateFormatting.day(draft.day))")
+                    LabeledContent(
+                        "Визит",
+                        value: "\(draftVisitDisplayTitle(draft)) · \(HealthDateFormatting.day(draft.day))"
+                    )
 
                     Text("Сохранится вместе с прививкой")
                         .font(AppDesign.Typography.detail)
@@ -1241,6 +1331,7 @@ struct HealthFactEditor: View {
                         defaultDay: fact.day,
                         defaultFacility: fact.facility,
                         defaultDoctor: fact.doctor,
+                        displayTitle: draftVisitDisplayTitle,
                         onSave: applyDraftVisit,
                         onRemove: removeDraftVisit
                     )
@@ -1263,7 +1354,9 @@ struct HealthFactEditor: View {
                     )
                 } label: {
                     Label(
-                        candidates.isEmpty ? "Связать с визитом" : "Выбрать визит (\(candidates.count))",
+                        candidates.isEmpty
+                            ? String(localized: "Связать с визитом")
+                            : String(localized: "Выбрать визит (\(candidates.count))"),
                         systemImage: "calendar.badge.plus"
                     )
                 }
@@ -1274,6 +1367,7 @@ struct HealthFactEditor: View {
                         defaultFacility: fact.facility,
                         defaultDoctor: fact.doctor,
                         defaultTitle: fact.items.first?.title ?? "Визит",
+                        displayTitle: draftVisitDisplayTitle,
                         onSave: applyDraftVisit
                     )
                 } label: {
@@ -1334,6 +1428,20 @@ struct HealthFactEditor: View {
         if !doctorIsManual {
             fact.doctor = nil
         }
+    }
+
+    private func draftVisitDisplayTitle(_ draft: HealthPastVisitDraft) -> String {
+        draft.titleIsAutomatic == true ? draftVisitDisplayTitle(draft.title) : draft.title
+    }
+
+    private func draftVisitDisplayTitle(_ title: String) -> String {
+        if let item = fact.items.first(where: { $0.title == title }) {
+            return item.displayTitle
+        }
+        if title == "Визит" {
+            return String(localized: "Визит")
+        }
+        return title
     }
 
     private func applyDraftVisit(_ draft: HealthPastVisitDraft) {
@@ -1485,7 +1593,8 @@ struct HealthFactEditor: View {
             facility: fact.facility ?? draft.facility,
             items: fact.items,
             status: .awaiting,
-            actualDay: draft.day
+            actualDay: draft.day,
+            titleIsAutomatic: draft.titleIsAutomatic
         )
         visit.status = visit.confirmedStatus(
             completedItemKeys: Set(fact.items.filter { !$0.isReferenceOnly }.map(\.key))

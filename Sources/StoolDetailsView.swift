@@ -16,7 +16,7 @@ struct StoolDetailsSections: View {
             LazyVGrid(columns: columns(minimum: colorColumnWidth), spacing: AppDesign.Spacing.related) {
                 ForEach(colors, id: \.self) { color in
                     choice(
-                        color == .pale ? "Белёсый" : color.label,
+                        color == .pale ? String(localized: "Белёсый") : color.label,
                         accessibilityTitle: color.label,
                         selected: event.stoolDetails?.color == color,
                         id: "stool.color.\(color.isUnknown ? "unknown" : color.code)"
@@ -36,7 +36,7 @@ struct StoolDetailsSections: View {
             LazyVGrid(columns: columns(minimum: consistencyColumnWidth), spacing: AppDesign.Spacing.related) {
                 ForEach(consistencies, id: \.self) { consistency in
                     choice(
-                        consistency == .mushy ? "Кашице\u{00AD}образный" : consistency.label,
+                        consistency == .mushy ? String(localized: "Кашице\u{00AD}образный") : consistency.label,
                         accessibilityTitle: consistency.label,
                         selected: event.stoolDetails?.consistency == consistency,
                         id: "stool.consistency.\(consistency.isUnknown ? "unknown" : consistency.code)"
@@ -144,7 +144,9 @@ struct StoolDetailsSections: View {
         .accessibilityIdentifier(id)
     }
 
-    private func observation(_ title: String, at key: WritableKeyPath<StoolDetails, Bool?>, id: String) -> some View {
+    private func observation(_ title: LocalizedStringKey, at key: WritableKeyPath<StoolDetails, Bool?>,
+                             id: String) -> some View
+    {
         let value = event.stoolDetails?[keyPath: key]
 
         return Button {
@@ -171,10 +173,20 @@ struct StoolDetailsSections: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(Text(title))
-        .accessibilityValue(Text(value == false ? "Не замечена" : value == nil ? "Не указано" : ""))
+        .accessibilityValue(observationAccessibilityValue(value))
         .accessibilityAddTraits(value == true ? .isSelected : [])
         .accessibilityHint(Text(value == true ? "Снять отметку" : "Отметить"))
         .accessibilityIdentifier(id)
+    }
+
+    private func observationAccessibilityValue(_ value: Bool?) -> Text {
+        if value == false {
+            return Text("Не замечена")
+        }
+        if value == nil {
+            return Text("Не указано")
+        }
+        return Text(verbatim: "")
     }
 
     private func toggle<Value: Equatable>(_ value: Value, at key: WritableKeyPath<StoolDetails, Value?>) {

@@ -180,7 +180,7 @@ private struct MilestonePostcardEditor: View {
         }
         .sheet(item: $shareFile) { file in
             MilestonePostcardShareSheet(file: file) {
-                feedback = .error("Не удалось поделиться открыткой.")
+                feedback = .error(String(localized: "Не удалось поделиться открыткой."))
             }
         }
         .alert(item: $feedback) { feedback in
@@ -471,7 +471,9 @@ private struct MilestonePostcardEditor: View {
                                  @ViewBuilder label: () -> some View) -> some View
     {
         Menu {
-            Button(visiblePhoto != nil ? "Заменить из «Фото»" : "Выбрать из «Фото»", systemImage: "photo") {
+            Button(visiblePhoto != nil ? String(localized: "Заменить из «Фото»")
+                : String(localized: "Выбрать из «Фото»"), systemImage: "photo")
+            {
                 photoImport = SinglePhotoImport(template: template, photos: photoRequest, source: .library)
                 showsPhotoLibrary = true
             }
@@ -547,8 +549,9 @@ private struct MilestonePostcardEditor: View {
                 Text("Месяц \(selectedMonth)")
                     .font(AppDesign.Typography.itemTitle)
                 if store != nil, payload.window.monthPeriods.indices.contains(selectedMonth - 1) {
-                    Button(visibleMonthPhotos[selectedMonth] == nil ? "Выбрать фото" : "Заменить фото",
-                           systemImage: "photo.on.rectangle")
+                    Button(visibleMonthPhotos[selectedMonth] == nil ? String(localized: "Выбрать фото")
+                        : String(localized: "Заменить фото"),
+                        systemImage: "photo.on.rectangle")
                     {
                         chooseMonth(selectedMonth)
                     }
@@ -662,7 +665,8 @@ private struct MilestonePostcardEditor: View {
         }
         .tint(AppDesign.Palette.primaryText)
         .disabled(!canOpenFullscreen || textEditor != nil || choosingMonth != nil || showsPhotoLibrary)
-        .accessibilityLabel(export == nil ? "Поделиться открыткой" : "Подготовка открытки…")
+        .accessibilityLabel(export == nil ? String(localized: "Поделиться открыткой")
+            : String(localized: "Подготовка открытки…"))
         .accessibilityIdentifier("milestone.postcard.share")
         .alert("Сбросить настройки открытки?", isPresented: $confirmReset) {
             Button("Отмена", role: .cancel) {}
@@ -839,7 +843,7 @@ private struct MilestonePostcardEditor: View {
             monthPhotos = [:]
             monthPhotoIDs = [:]
             loadedMonths = request
-            feedback = .error("Не удалось загрузить снимки из дневника.")
+            feedback = .error(String(localized: "Не удалось загрузить снимки из дневника."))
         }
     }
 
@@ -856,7 +860,7 @@ private struct MilestonePostcardEditor: View {
             photo = image.map { UIImage(cgImage: $0) }
             loadedSinglePhoto = request
             if image == nil {
-                feedback = .notice("Выбранный снимок из дневника недоступен.")
+                feedback = .notice(String(localized: "Выбранный снимок из дневника недоступен."))
             }
         } catch is CancellationError {
             return
@@ -864,7 +868,7 @@ private struct MilestonePostcardEditor: View {
             guard isCurrent(request) else { return }
             photo = nil
             loadedSinglePhoto = request
-            feedback = .error("Не удалось открыть сохранённое фото.")
+            feedback = .error(String(localized: "Не удалось открыть сохранённое фото."))
         }
     }
 
@@ -881,13 +885,13 @@ private struct MilestonePostcardEditor: View {
             if let result {
                 finishPhotoImport(request, image: result.image, reference: .diary(result.id))
             } else {
-                feedback = .notice("В дневнике нет доступного снимка за этот период.")
+                feedback = .notice(String(localized: "В дневнике нет доступного снимка за этот период."))
             }
         } catch is CancellationError {
             return
         } catch {
             guard isCurrent(request) else { return }
-            feedback = .error("Не удалось загрузить снимок из дневника.")
+            feedback = .error(String(localized: "Не удалось загрузить снимок из дневника."))
         }
     }
 
@@ -916,13 +920,13 @@ private struct MilestonePostcardEditor: View {
             let data = try await item.loadTransferable(type: Data.self)
             guard pickerItem == item, isCurrent(request) else { return }
             guard let data else {
-                feedback = .error("Не удалось открыть выбранное фото.")
+                feedback = .error(String(localized: "Не удалось открыть выбранное фото."))
                 return
             }
             await importLibraryPhoto(data, item: item, request: request)
         } catch {
             guard pickerItem == item, isCurrent(request) else { return }
-            feedback = .error("Фото недоступно. Выберите снимок, сохранённый на устройстве.")
+            feedback = .error(String(localized: "Фото недоступно. Выберите снимок, сохранённый на устройстве."))
         }
     }
 
@@ -943,7 +947,7 @@ private struct MilestonePostcardEditor: View {
         } catch {
             MilestonePostcardDraft.discard(reference)
             guard pickerItem == item, isCurrent(request) else { return }
-            feedback = .error("Не удалось сохранить выбранное фото в черновике.")
+            feedback = .error(String(localized: "Не удалось сохранить выбранное фото в черновике."))
         }
     }
 
@@ -990,7 +994,7 @@ private struct MilestonePostcardEditor: View {
         let data = await artwork().png(colorScheme: colorScheme)
         guard isCurrent(request) else { return }
         guard let data else {
-            feedback = .error("Не удалось создать PNG.")
+            feedback = .error(String(localized: "Не удалось создать PNG."))
             return
         }
 
@@ -1004,7 +1008,7 @@ private struct MilestonePostcardEditor: View {
                 shareFile = file
             } catch {
                 if isCurrent(request) {
-                    feedback = .error("Не удалось подготовить файл для отправки.")
+                    feedback = .error(String(localized: "Не удалось подготовить файл для отправки."))
                 }
             }
         }
@@ -1020,7 +1024,7 @@ private struct MilestonePostcardEditor: View {
         let authorized = await library.authorizeAdding()
         guard isCurrent(request) else { return }
         guard authorized else {
-            feedback = .error("Разрешите добавление фото в настройках iOS.")
+            feedback = .error(String(localized: "Разрешите добавление фото в настройках iOS."))
             return
         }
         do {
@@ -1030,7 +1034,7 @@ private struct MilestonePostcardEditor: View {
             }
         } catch {
             if isCurrent(request) {
-                feedback = .error("Не удалось сохранить открытку в «Фото».")
+                feedback = .error(String(localized: "Не удалось сохранить открытку в «Фото»."))
             }
         }
     }

@@ -198,7 +198,10 @@ struct SettingsView: View {
                         shortcutGuide
                             .toolbar { closeSettingsButton }
                     } label: {
-                        settingsLabel("Команды Siri", symbol: "waveform", color: .purple, detail: "15 действий")
+                        settingsLabel(
+                            "Команды Siri", symbol: "waveform", color: .purple,
+                            detail: String(localized: "15 действий")
+                        )
                     }
                     .accessibilityIdentifier("diary.shortcuts")
                 }
@@ -272,6 +275,17 @@ struct SettingsView: View {
                         Text("Дневник импортирован.")
                     }
                 }
+                Section {
+                    Button {
+                        guard let url = URL(string: UIApplication.openSettingsURLString) else { return }
+                        openURL(url)
+                    } label: {
+                        settingsLabel("Язык", symbol: "globe", color: .blue)
+                    }
+                    .accessibilityIdentifier("settings.language")
+                } footer: {
+                    Text("Язык интерфейса выбирается в настройках iOS.")
+                }
                 Section("О приложении") {
                     if store.appReview.environment.allowsReview {
                         Button {
@@ -333,13 +347,14 @@ struct SettingsView: View {
                 isPresented: $presentsExport,
                 document: exportDocument,
                 contentTypes: [.json],
-                defaultFilename: "Дневник Малыша.json"
+                defaultFilename: String(localized: "Дневник Малыша.json")
             ) { result in
                 clearArchive()
                 if case let .failure(error) = result {
                     let underlyingError = error as NSError
                     if underlyingError.domain != NSCocoaErrorDomain || underlyingError.code != NSUserCancelledError {
-                        exportError = "Не удалось сохранить файл. Попробуйте экспортировать дневник снова."
+                        exportError =
+                            String(localized: "Не удалось сохранить файл. Попробуйте экспортировать дневник снова.")
                     }
                 }
             } onCancellation: {
@@ -372,7 +387,7 @@ struct SettingsView: View {
                 case let .failure(error):
                     let underlyingError = error as NSError
                     if underlyingError.domain != NSCocoaErrorDomain || underlyingError.code != NSUserCancelledError {
-                        importError = "Не удалось выбрать файл архива."
+                        importError = String(localized: "Не удалось выбрать файл архива.")
                     }
                 }
             }
@@ -496,7 +511,7 @@ struct SettingsView: View {
                         try await store.removeRedundantDiaries()
                         cleanupError = nil
                     } catch {
-                        cleanupError = "Не удалось удалить лишний профиль. Попробуйте снова."
+                        cleanupError = String(localized: "Не удалось удалить лишний профиль. Попробуйте снова.")
                     }
                 }
             }
@@ -601,46 +616,52 @@ struct SettingsView: View {
     private var feedingSummary: String {
         let reminders = store.feedingReminders
         guard reminders.showsInterval || reminders.enabled else {
-            return "Интервал скрыт · Без напоминаний"
+            return String(localized: "Интервал скрыт · Без напоминаний")
         }
 
         let interval = FeedingReminderService.intervalLabel(reminders.intervalMinutes)
-        let reminder = reminders.enabled ? "С напоминанием" : "Без напоминаний"
-        let summary = "\(interval) · \(reminder)"
+        let reminder = reminders.enabled
+            ? String(localized: "С напоминанием")
+            : String(localized: "Без напоминаний")
+        let summary = String(localized: "\(interval) · \(reminder)")
 
-        return reminders.includesBreastfeeding ? summary : "\(summary) · Только бутылочки"
+        return reminders.includesBreastfeeding
+            ? summary
+            : String(localized: "\(summary) · Только бутылочки")
     }
 
     private var partnerSummary: String {
         let notifier = store.partnerEventNotifier
         if !notifier.enabled {
-            return "Выкл."
+            return String(localized: "Выкл.")
         }
         if notifier.authorization == .denied {
-            return "Запрещены в iOS"
+            return String(localized: "Запрещены в iOS")
         }
         if notifier.authorization == .notDetermined {
-            return "Нужно разрешение"
+            return String(localized: "Нужно разрешение")
         }
         if notifier.kinds.isEmpty {
-            return "Нет выбранных событий"
+            return String(localized: "Нет выбранных событий")
         }
 
-        return "Вкл."
+        return String(localized: "Вкл.")
     }
 
     private var cloudSummary: String {
         if store.cloudSwitchInProgress {
-            return cloudEnabled ? "Подключаем" : "Отключаем"
+            return cloudEnabled ? String(localized: "Подключаем") : String(localized: "Отключаем")
         }
         if store.canRetryCloud || store.persistence.cloudStartupError != nil || store.readFailure != nil {
-            return "Требует внимания"
+            return String(localized: "Требует внимания")
         }
         if !cloudEnabled {
-            return "Выкл."
+            return String(localized: "Выкл.")
         }
 
-        return store.cloudSharingReady ? "Синхронизация включена" : "Подготовка синхронизации"
+        return store.cloudSharingReady
+            ? String(localized: "Синхронизация включена")
+            : String(localized: "Подготовка синхронизации")
     }
 
     private var cloudSettings: some View {
@@ -670,8 +691,7 @@ struct SettingsView: View {
             } footer: {
                 if store.showsHealthSyncSettings {
                     Text(
-                        "iCloud синхронизирует дневник между устройствами. "
-                            + "Для «Здоровья» синхронизация настраивается отдельно."
+                        "iCloud синхронизирует дневник между устройствами. Для «Здоровья» синхронизация настраивается отдельно."
                     )
                 } else {
                     Text("iCloud синхронизирует дневник между устройствами. Данные «Здоровья» остаются на этом iPhone.")
@@ -855,7 +875,8 @@ struct SettingsView: View {
         } catch {
             guard (try? checkArchiveAccess(target)) != nil else { return }
             clearArchive()
-            exportError = "Не удалось прочитать дневник. Проверьте, что он доступен, и попробуйте снова."
+            exportError =
+                String(localized: "Не удалось прочитать дневник. Проверьте, что он доступен, и попробуйте снова.")
         }
     }
 
@@ -893,43 +914,56 @@ struct SettingsView: View {
             return
         } catch {
             importError = (error as? LocalizedError)?.errorDescription
-                ?? "Не удалось прочитать файл. Выберите полный архив JSON."
+                ?? String(localized: "Не удалось прочитать файл. Выберите полный архив JSON.")
         }
     }
 
     private func importSummary(_ preview: ImportPreview) -> String {
         let snapshot = preview.snapshot
-        var summary = "«\(snapshot.baby.name)»\nЗаписи: \(snapshot.events.count.formatted())"
-            + " · Замеры: \(snapshot.measurements.count.formatted())."
+        var lines = [
+            String(localized: "«\(snapshot.baby.name)»"),
+            String(
+                localized: "Записи: \(snapshot.events.count.formatted()) · Замеры: \(snapshot.measurements.count.formatted())."
+            ),
+        ]
         if snapshot.activeTimerKinds.contains(.sleep) {
-            summary += "\nТаймер сна продолжит отсчёт."
+            lines.append(String(localized: "Таймер сна продолжит отсчёт."))
         }
         if snapshot.activeTimerKinds.contains(.breast) {
-            summary += "\nТаймер кормления продолжит отсчёт."
+            lines.append(String(localized: "Таймер кормления продолжит отсчёт."))
         }
-        summary += "\nВ архиве нет фото."
         if store.persistence.cloudEnabled {
-            summary += " Новый дневник синхронизируется через iCloud."
+            lines.append(String(localized: "В архиве нет фото. Новый дневник синхронизируется через iCloud."))
+        } else {
+            lines.append(String(localized: "В архиве нет фото."))
         }
         if let target = preview.target, canReplace(target) {
-            summary += "\nТекущий дневник: «\(target.name)»."
+            lines.append(String(localized: "Текущий дневник: «\(target.name)»."))
         } else if store.selectedID == preview.target?.archive.id, store.isSharedDiary {
-            summary += "\nОбщий дневник нельзя заменить."
+            lines.append(String(localized: "Общий дневник нельзя заменить."))
         } else {
-            summary += "\nЗамена текущего дневника недоступна."
+            lines.append(String(localized: "Замена текущего дневника недоступна."))
         }
 
-        return summary
+        return lines.joined(separator: "\n")
     }
 
     private var replacementMessage: String {
-        let message = "Профиль, записи и замеры будут заменены. Фото сохранятся. Автоэкспорт нужно настроить заново.\n\n"
-            + "Записи «Здоровья» не входят в JSON."
         if store.persistence.cloudEnabled {
-            return message + " Изменения синхронизируются через iCloud."
+            return String(
+                localized: """
+                Профиль, записи и замеры будут заменены. Фото сохранятся. Автоэкспорт нужно настроить \
+                заново.\n\nЗаписи «Здоровья» не входят в JSON. Изменения синхронизируются через iCloud.
+                """
+            )
         }
 
-        return message
+        return String(
+            localized: """
+            Профиль, записи и замеры будут заменены. Фото сохранятся. Автоэкспорт нужно настроить \
+            заново.\n\nЗаписи «Здоровья» не входят в JSON.
+            """
+        )
     }
 
     private func canReplace(_ target: ImportTarget) -> Bool {
@@ -945,7 +979,7 @@ struct SettingsView: View {
             defer { importing = false }
             do {
                 if let target, !canReplace(target) {
-                    importError = "Выбранный дневник изменился. Откройте архив снова."
+                    importError = String(localized: "Выбранный дневник изменился. Откройте архив снова.")
                     return
                 }
                 try await store.importDiary(snapshot, replacing: target?.archive.id)
@@ -955,7 +989,7 @@ struct SettingsView: View {
                 }
             } catch {
                 importError = (error as? LocalizedError)?.errorDescription
-                    ?? "Не удалось импортировать архив. Попробуйте снова."
+                    ?? String(localized: "Не удалось импортировать архив. Попробуйте снова.")
             }
         }
     }
@@ -1068,8 +1102,7 @@ struct SettingsView: View {
     }
 
     private func familyMemberLabel(_ member: FamilyMember) -> some View {
-        let hasName = !member.name.isEmpty && member.name != member.role
-            && !["Вы", "Другой родитель"].contains(member.name)
+        let hasName = hasCustomFamilyName(member)
         return VStack(alignment: .leading, spacing: 4) {
             Text(hasName ? member.name : member.role)
                 .font(.body.weight(.medium))
@@ -1353,52 +1386,54 @@ private struct FeedingReminderSettings: View {
 
     private var statusText: String {
         guard reminders.enabled else {
-            return "Интервал можно показывать без напоминаний на экране блокировки и уведомлений."
+            return String(localized: "Интервал можно показывать без напоминаний на экране блокировки и уведомлений.")
         }
 
         switch reminders.status {
         case .off:
-            return "Подготавливаем напоминание."
+            return String(localized: "Подготавливаем напоминание.")
         case .noChild:
-            return "Выберите дневник, чтобы получать напоминания."
+            return String(localized: "Выберите дневник, чтобы получать напоминания.")
         case .noFeeding:
             return reminders.includesBreastfeeding
-                ? "Пока нет кормлений, которые учитываются для напоминаний."
-                : "Пока нет бутылочек, которые учитываются для напоминаний."
+                ? String(localized: "Пока нет кормлений, которые учитываются для напоминаний.")
+                : String(localized: "Пока нет бутылочек, которые учитываются для напоминаний.")
         case .feedingActive:
-            return "Напоминание появится после завершения кормления."
+            return String(localized: "Напоминание появится после завершения кормления.")
         case .overdue:
-            return "Интервал после последнего кормления уже прошёл."
+            return String(localized: "Интервал после последнего кормления уже прошёл.")
         case let .scheduled(date):
-            return "Следующее напоминание — \(date.formatted(date: .abbreviated, time: .shortened))."
+            return String(localized: "Следующее напоминание — \(date.formatted(date: .abbreviated, time: .shortened)).")
         case .unavailable:
-            return "Не удалось запланировать напоминание."
+            return String(localized: "Не удалось запланировать напоминание.")
         }
     }
 
     private var channelText: String {
         switch reminders.deliveryChannel {
         case .liveActivity:
-            "Напоминание появится на экране блокировки."
+            String(localized: "Напоминание появится на экране блокировки.")
         case .notification:
-            "Напоминание придёт обычным уведомлением."
+            String(localized: "Напоминание придёт обычным уведомлением.")
         case nil:
-            reminders.liveActivitiesEnabled
-                ? "Экран блокировки: эфиры включены."
-                : "Эфиры на экране блокировки выключены."
+            if reminders.liveActivitiesEnabled {
+                String(localized: "Экран блокировки: эфиры включены.")
+            } else {
+                String(localized: "Эфиры на экране блокировки выключены.")
+            }
         }
     }
 
     private var notificationText: String {
         switch reminders.authorization {
         case .notDetermined:
-            "Для резервного напоминания разрешите уведомления."
+            String(localized: "Для резервного напоминания разрешите уведомления.")
         case .denied:
-            "Резервные уведомления выключены в настройках iPhone."
+            String(localized: "Резервные уведомления выключены в настройках iPhone.")
         case .unavailable:
-            "Не удалось проверить разрешение на уведомления."
+            String(localized: "Не удалось проверить разрешение на уведомления.")
         case .allowed:
-            "Резервные уведомления разрешены."
+            String(localized: "Резервные уведомления разрешены.")
         }
     }
 }
@@ -1470,11 +1505,13 @@ private struct FeedingReminderIntervalWheels: UIViewRepresentable {
         }
 
         func pickerView(_: UIPickerView, titleForRow row: Int, forComponent component: Int) -> String? {
-            component == 0 ? "\(row) ч" : "\(minute(at: row)) мин"
+            component == 0
+                ? String(localized: "\(row) ч")
+                : String(localized: "\(minute(at: row)) мин")
         }
 
         func pickerView(_: UIPickerView, accessibilityLabelForComponent component: Int) -> String? {
-            component == 0 ? "Часы" : "Минуты"
+            component == 0 ? String(localized: "Часы") : String(localized: "Минуты")
         }
 
         func pickerView(_ pickerView: UIPickerView, didSelectRow row: Int, inComponent component: Int) {
@@ -1519,10 +1556,62 @@ private struct FeedingReminderIntervalWheels: UIViewRepresentable {
     }
 }
 
-private let diaryRemovalHealthWarning = """
-\n\nЕсли включали семейную синхронизацию, сначала удалите копию в настройках здоровья. \
-После удаления дневника сделать это не получится.
-"""
+private func hasCustomFamilyName(_ member: FamilyMember) -> Bool {
+    !member.name.isEmpty && member.name != member.role
+        && member.name != String(localized: "Вы")
+        && member.name != String(localized: "Другой родитель")
+}
+
+private func diaryResetMessage(cloudEnabled: Bool, warnsOnReset: Bool) -> String {
+    if cloudEnabled {
+        if warnsOnReset {
+            return String(
+                localized: """
+                Ваши дневники и их содержимое будут удалены из iCloud для всех участников. Вы выйдете из чужих \
+                дневников. После сброса откроется первоначальная настройка.\n\nЕсли включали семейную синхронизацию, \
+                сначала удалите копию в настройках здоровья. После удаления дневника сделать это не получится.
+                """
+            )
+        }
+        return String(
+            localized: """
+            Ваши дневники и их содержимое будут удалены из iCloud для всех участников. Вы выйдете из чужих \
+            дневников. После сброса откроется первоначальная настройка.
+            """
+        )
+    }
+    if warnsOnReset {
+        return String(
+            localized: """
+            Дневники будут удалены с этого iPhone. Для сброса данных в iCloud сначала включите синхронизацию. \
+            После сброса откроется первоначальная настройка.\n\nЕсли включали семейную синхронизацию, сначала \
+            удалите копию в настройках здоровья. После удаления дневника сделать это не получится.
+            """
+        )
+    }
+    return String(
+        localized: """
+        Дневники будут удалены с этого iPhone. Для сброса данных в iCloud сначала включите синхронизацию. \
+        После сброса откроется первоначальная настройка.
+        """
+    )
+}
+
+private func diaryRemovalMessage(name: String, invited: Bool, warnsOnRemoval: Bool) -> String {
+    if invited {
+        return String(localized: "Дневник «\(name)» останется у владельца и других участников.")
+    }
+    if warnsOnRemoval {
+        return String(
+            localized: """
+            Дневник «\(name)» и всё его содержимое будут удалены. Участники потеряют доступ.\n\nЕсли включали \
+            семейную синхронизацию, сначала удалите копию в настройках здоровья. После удаления дневника сделать \
+            это не получится.
+            """
+        )
+    }
+    return String(localized: "Дневник «\(name)» и всё его содержимое будут удалены. Участники потеряют доступ.")
+}
 
 @MainActor
 private struct DiaryManagementView: View {
@@ -1582,12 +1671,7 @@ private struct DiaryManagementView: View {
                             .accessibilityIdentifier("diary.reset.confirm")
                         Button("Отмена", role: .cancel) {}
                     } message: {
-                        let message = cloudEnabled
-                            ? "Ваши дневники и их содержимое будут удалены из iCloud для всех участников. "
-                            + "Вы выйдете из чужих дневников. После сброса откроется первоначальная настройка."
-                            : "Дневники будут удалены с этого iPhone. Для сброса данных в iCloud сначала включите "
-                            + "синхронизацию. После сброса откроется первоначальная настройка."
-                        Text(message + (warnsOnReset ? diaryRemovalHealthWarning : ""))
+                        Text(diaryResetMessage(cloudEnabled: cloudEnabled, warnsOnReset: warnsOnReset))
                     }
             } footer: {
                 if !canRemove {
@@ -1628,9 +1712,10 @@ private struct DiaryManagementView: View {
                 try await store.removeDiaries(removal)
             } catch {
                 let detail = error is Persistence.Failure
-                    ? error.localizedDescription : "Проверьте подключение к iCloud и повторите действие."
+                    ? error.localizedDescription
+                    : String(localized: "Проверьте подключение к iCloud и повторите действие.")
                 if case .all = removal {
-                    errorMessage = "Часть дневников уже могла быть удалена. " + detail
+                    errorMessage = String(localized: "Часть дневников уже могла быть удалена. \(detail)")
                 } else {
                     errorMessage = detail
                 }
@@ -1680,10 +1765,9 @@ private struct DiaryRemovalRow: View {
             .accessibilityIdentifier("diary.remove.confirm")
             Button("Отмена", role: .cancel) {}
         } message: {
-            Text(invited
-                ? "Дневник «\(baby.name)» останется у владельца и других участников."
-                : "Дневник «\(baby.name)» и всё его содержимое будут удалены. Участники потеряют доступ."
-                + (showsHealthSyncSettings ? diaryRemovalHealthWarning : ""))
+            Text(diaryRemovalMessage(
+                name: baby.name, invited: invited, warnsOnRemoval: showsHealthSyncSettings
+            ))
         }
     }
 }
@@ -1703,10 +1787,9 @@ private struct FamilyProfileEditor: View {
         self.member = member
         _babyID = State(initialValue: baby.id)
         let profile = baby.parentProfiles[member.id]
-        let fallbackName = member.name == member.role || ["Вы", "Другой родитель"].contains(member.name) ? "" : member
-            .name
+        let fallbackName = hasCustomFamilyName(member) ? member.name : ""
         _name = State(initialValue: profile?.name ?? fallbackName)
-        _role = State(initialValue: profile?.role ?? ParentRole.allCases.first { $0.label == member.role } ?? .parent)
+        _role = State(initialValue: profile?.role ?? ParentRole(displayLabel: member.role) ?? .parent)
     }
 
     var body: some View {
@@ -1733,7 +1816,7 @@ private struct FamilyProfileEditor: View {
                     try store.saveFamilyProfile(babyID: babyID, memberID: member.id, name: name, role: role)
                     dismiss()
                 } catch {
-                    errorMessage = "Не удалось сохранить имя и роль. Попробуйте снова."
+                    errorMessage = String(localized: "Не удалось сохранить имя и роль. Попробуйте снова.")
                 }
             }
             .frame(minHeight: AppDesign.Metrics.minimumTouch)

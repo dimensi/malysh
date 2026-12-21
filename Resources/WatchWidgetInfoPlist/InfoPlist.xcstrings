@@ -1,0 +1,28 @@
+{
+  "sourceLanguage": "ru",
+  "strings": {
+    "CFBundleDisplayName": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Малыш · виджеты"
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Malysh · виджеттер"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Malysh · Widgets"
+          }
+        }
+      }
+    }
+  },
+  "version": "1.0"
+}

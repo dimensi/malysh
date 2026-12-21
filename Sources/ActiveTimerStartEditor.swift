@@ -9,16 +9,16 @@ func activeTimerStartText(for start: Date, now: Date, locale: Locale = .current,
         date: .omitted, time: .shortened, locale: locale, calendar: calendar, timeZone: timeZone
     ))
     if calendar.isDate(start, inSameDayAs: now) {
-        return "Начало в \(time)"
+        return String(localized: "Начало в \(time)", locale: locale)
     }
     if let yesterday = calendar.date(byAdding: .day, value: -1, to: now),
        calendar.isDate(start, inSameDayAs: yesterday)
     {
-        return "Начало вчера в \(time)"
+        return String(localized: "Начало вчера в \(time)", locale: locale)
     }
     let date = start.formatted(Date.FormatStyle(locale: locale, calendar: calendar, timeZone: timeZone)
         .day().month(.abbreviated).year())
-    return "Начало \(date) в \(time)"
+    return String(localized: "Начало \(date) в \(time)", locale: locale)
 }
 
 /// The compact start line is informational so it keeps its text height; the
@@ -240,8 +240,13 @@ struct ActiveTimerStartEditor: View {
         let ranges = overlaps.prefix(3).map {
             "\($0.start.formatted(time))–\(($0.end ?? now).formatted(time))"
         }.joined(separator: ", ")
-        let suffix = overlaps.count > 3 ? " и ещё \(overlaps.count - 3)" : ""
-        return "Пересекается со сном: \(ranges)\(suffix)"
+        if overlaps.count > 3 {
+            return String(
+                localized: "Пересекается со сном: \(ranges) и ещё \(overlaps.count - 3)",
+                locale: locale
+            )
+        }
+        return String(localized: "Пересекается со сном: \(ranges)", locale: locale)
     }
 
     private func requestSave() {

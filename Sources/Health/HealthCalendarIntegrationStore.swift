@@ -95,12 +95,28 @@ actor HealthCalendarIntegrationStore {
     }
 
     struct Visit: Sendable {
+        /// Canonical stored title used for fingerprinting the local link.
         let title: String
+        /// Presentation title used when creating a new calendar copy.
+        let displayTitle: String
         let doctor: String
         let facility: String
         let start: Date
         let minutes: Int
         let timeZoneID: String
+
+        init(
+            title: String, displayTitle: String? = nil, doctor: String, facility: String,
+            start: Date, minutes: Int, timeZoneID: String
+        ) {
+            self.title = title
+            self.displayTitle = displayTitle ?? title
+            self.doctor = doctor
+            self.facility = facility
+            self.start = start
+            self.minutes = minutes
+            self.timeZoneID = timeZoneID
+        }
 
         var end: Date {
             start.addingTimeInterval(TimeInterval(minutes) * 60)
@@ -210,7 +226,7 @@ actor HealthCalendarIntegrationStore {
         let calendars = eventStore.calendars(for: .event).filter { calendarIDs.contains($0.calendarIdentifier) }
         guard !calendars.isEmpty, let interval = visit.searchInterval(days: days) else { return [] }
 
-        let title = Self.words(visit.title)
+        let title = Self.words(visit.title).union(Self.words(visit.displayTitle))
         let doctor = Self.words(visit.doctor)
         let facility = Self.words(visit.facility)
         let predicate = eventStore.predicateForEvents(

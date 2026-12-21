@@ -53,34 +53,79 @@ struct PartnerEventChange {
 
     private static func isOtherParent(_ id: String, in family: FamilySnapshot) -> Bool {
         (id == "owner" || id.hasPrefix("user-")) && family.members.contains {
-            $0.id == id && !$0.isCurrentUser && $0.status == "В семье"
+            $0.id == id && !$0.isCurrentUser && $0.acceptance == .accepted
         }
     }
 
-    var text: String {
-        let name = switch role {
-        case .mother: "Мама"
-        case .father: "Папа"
-        case .parent: "Партнёр"
+    private var roleKey: String {
+        switch role {
+        case .mother: "mother"
+        case .father: "father"
+        case .parent: "parent"
         }
-        let action = switch (event.kind, transition) {
-        case (.sleep, .created): "\(role == .mother ? "начала" : "начал") сон"
-        case (.sleep, .ended): "\(role == .mother ? "завершила" : "завершил") сон"
-        case (.breast, .created): "\(role == .mother ? "начала" : "начал") кормление грудью"
-        case (.breast, .ended): "\(role == .mother ? "завершила" : "завершил") кормление грудью"
-        case (.bottle, _): "\(role == .mother ? "записала" : "записал") бутылочку · \(event.volumeML) мл"
-        case (.diaper, _): "\(role == .mother ? "сменила" : "сменил") подгузник"
+    }
+
+    private var actionKey: String {
+        switch (event.kind, transition) {
+        case (.sleep, .created): "started"
+        case (.sleep, .ended): "ended"
+        case (.breast, .created): "started"
+        case (.breast, .ended): "ended"
+        case (.bottle, _): "recorded"
+        case (.diaper, _): "changed"
         }
+    }
+
+    private var kindKey: String {
+        switch event.kind {
+        case .sleep: "sleep"
+        case .breast: "breast"
+        case .bottle: "bottle"
+        case .diaper: "diaper"
+        }
+    }
+
+    /// Local notification uses stable keys resolved by the system at delivery, with the same
+    /// wording as the relay keys plus the local volume/duration detail.
+    var notificationText: (key: String, arguments: [Any]?) {
         let duration = event.end.flatMap { end in
             isTimer && transition == .ended ? sleepDurationText(from: event.start, to: end) : nil
         }
-        return "\(name) \(action)" + (duration.map { " · \($0)" } ?? "")
+        if event.kind == .bottle {
+            return (
+                "notification.partner.local.\(roleKey).bottle.recordedWithVolume",
+                [String(event.volumeML)]
+            )
+        }
+        if isTimer, transition == .ended, let duration {
+            return (
+                "notification.partner.local.\(roleKey).\(kindKey).endedWithDuration",
+                [duration]
+            )
+        }
+        return ("notification.partner.\(roleKey).\(kindKey).\(actionKey)", nil)
+    }
+
+    var text: String {
+        let localized = notificationText
+        return NSString.localizedUserNotificationString(forKey: localized.key, arguments: localized.arguments)
     }
 }
 
 enum PartnerEventNotification {
     static let routeKey = "partnerEventRoute"
     static let fallbackGenerationKey = "partnerFallbackGeneration"
+    static let fallbackBodyKey = "partnerFallbackBodyKey"
+    static let fallbackVolumeKey = "partnerFallbackVolume"
+    static let fallbackStartKey = "partnerFallbackStart"
+    static let fallbackEndKey = "partnerFallbackEnd"
+    static let localizationIdentifierKey = "partnerFallbackLocalization"
+
+    static var currentLocalizationIdentifier: String {
+        let language = Bundle.main.preferredLocalizations.first
+            ?? Locale.current.language.languageCode?.identifier ?? ""
+        return "\(language)|\(Locale.current.identifier)"
+    }
 
     nonisolated static func route(from request: UNNotificationRequest) -> WidgetRoute? {
         if let payload = PartnerPushDelivery.payload(request.content.userInfo) {
@@ -118,11 +163,29 @@ protocol PartnerNotificationScheduling {
     func authorizationStatus() async -> UNAuthorizationStatus
     func requestAuthorization(options: UNAuthorizationOptions) async throws -> Bool
     func add(_ request: UNNotificationRequest) async throws
+    func pendingRequests() async -> [UNNotificationRequest]
+    func removePendingRequests(withIdentifiers identifiers: [String])
+}
+
+extension PartnerNotificationScheduling {
+    func pendingRequests() async -> [UNNotificationRequest] {
+        []
+    }
+
+    func removePendingRequests(withIdentifiers _: [String]) {}
 }
 
 extension UNUserNotificationCenter: PartnerNotificationScheduling {
     func authorizationStatus() async -> UNAuthorizationStatus {
         await notificationSettings().authorizationStatus
+    }
+
+    func pendingRequests() async -> [UNNotificationRequest] {
+        await pendingNotificationRequests()
+    }
+
+    func removePendingRequests(withIdentifiers identifiers: [String]) {
+        removePendingNotificationRequests(withIdentifiers: identifiers)
     }
 }
 
@@ -198,54 +261,120 @@ final class PartnerEventNotifier {
         registrationChanged?()
     }
 
-    private func reconcilePendingFallback() {
-        guard PartnerPushConfiguration.current != nil else { return }
+    private func reconcilePendingFallback(forceLocalization: Bool = false) {
+        guard let scheduler else { return }
         preferenceUpdate?.cancel()
-        preferenceUpdate = Task { [weak self] in
-            let center = UNUserNotificationCenter.current()
-            let requests = await center.pendingNotificationRequests()
+        preferenceUpdate = Task { [weak self, scheduler] in
+            let requests = await scheduler.pendingRequests()
             for request in requests where request.identifier.hasPrefix("partner.") {
                 guard !Task.isCancelled, let self else { return }
-                await self.updatePendingFallback(request, using: center)
+                await self.updatePendingFallback(
+                    request, using: scheduler, forceLocalization: forceLocalization
+                )
             }
         }
     }
 
-    private func updatePendingFallback(_ request: UNNotificationRequest, using center: UNUserNotificationCenter) async {
+    /// Re-renders pending partner fallback notifications after the app language changes.
+    func refreshPendingFallback() {
+        reconcilePendingFallback(forceLocalization: true)
+    }
+
+    private func updatePendingFallback(
+        _ request: UNNotificationRequest,
+        using scheduler: any PartnerNotificationScheduling,
+        forceLocalization: Bool
+    ) async {
         guard enabled else {
-            center.removePendingNotificationRequests(withIdentifiers: [request.identifier])
+            scheduler.removePendingRequests(withIdentifiers: [request.identifier])
             return
         }
-        guard let eventKinds = request.content.userInfo[PartnerPushDelivery.kindsKey] as? [String: String]
+        guard let eventKinds = request.content.userInfo[PartnerPushDelivery.kindsKey] as? [String: String],
+              let remaining = remainingFallbackKinds(eventKinds)
         else { return }
-        let allowed = Set(kinds.map(\.rawValue))
-        let remaining = eventKinds.filter { identifier, kind in
-            allowed.contains(kind) && !PartnerPushDelivery.received(identifier)
-        }
-        if remaining.isEmpty {
-            center.removePendingNotificationRequests(withIdentifiers: [request.identifier])
+        guard !remaining.isEmpty else {
+            scheduler.removePendingRequests(withIdentifiers: [request.identifier])
             return
         }
-        guard remaining.count != eventKinds.count,
-              let date = (request.trigger as? UNTimeIntervalNotificationTrigger)?.nextTriggerDate(),
-              let content = request.content.mutableCopy() as? UNMutableNotificationContent else { return }
+        let countChanged = remaining.count != eventKinds.count
+        let storedLocalization = request.content.userInfo[PartnerEventNotification.localizationIdentifierKey] as? String
+        let localizationChanged = forceLocalization
+            && storedLocalization != PartnerEventNotification.currentLocalizationIdentifier
+        guard countChanged || localizationChanged,
+              let replacement = replacementFallbackRequest(request, remaining: remaining),
+              !Task.isCancelled else { return }
+        try? await scheduler.add(replacement)
+        if remaining.keys.allSatisfy(PartnerPushDelivery.received) {
+            scheduler.removePendingRequests(withIdentifiers: [request.identifier])
+        }
+    }
+
+    private func remainingFallbackKinds(_ eventKinds: [String: String]) -> [String: String]? {
+        let allowed = Set(kinds.map(\.rawValue))
+        return eventKinds.filter { allowed.contains($0.value) && !PartnerPushDelivery.received($0.key) }
+    }
+
+    private func replacementFallbackRequest(
+        _ request: UNNotificationRequest,
+        remaining: [String: String]
+    ) -> UNNotificationRequest? {
+        guard let content = request.content.mutableCopy() as? UNMutableNotificationContent else { return nil }
+        let isSummary = request.content.userInfo[PartnerPushDelivery.summaryIdentifiersKey] != nil
+        if isSummary {
+            updateSummaryFallbackContent(content, remaining: remaining)
+            content.userInfo[PartnerPushDelivery.summaryIdentifiersKey] = remaining.keys.sorted()
+        } else {
+            guard updateSingleFallbackContent(content) else { return nil }
+        }
+        content.userInfo[PartnerPushDelivery.kindsKey] = remaining
+        content.userInfo[PartnerEventNotification.localizationIdentifierKey] =
+            PartnerEventNotification.currentLocalizationIdentifier
+        guard let trigger = fallbackTrigger(for: request) else { return nil }
+        return UNNotificationRequest(identifier: request.identifier, content: content, trigger: trigger)
+    }
+
+    private func fallbackTrigger(for request: UNNotificationRequest) -> UNNotificationTrigger? {
+        guard let date = (request.trigger as? UNTimeIntervalNotificationTrigger)?.nextTriggerDate() else { return nil }
+        return UNTimeIntervalNotificationTrigger(
+            timeInterval: max(1, date.timeIntervalSinceNow), repeats: false
+        )
+    }
+
+    private func updateSummaryFallbackContent(
+        _ content: UNMutableNotificationContent, remaining: [String: String]
+    ) {
         if remaining.count == 1 {
-            content.title = "Общий дневник"
-            content.body = "Новая запись в общем дневнике"
+            content.title = NSString.localizedUserNotificationString(
+                forKey: "notification.partner.shared.title", arguments: nil
+            )
+            content.body = NSString.localizedUserNotificationString(
+                forKey: "notification.partner.shared.body", arguments: nil
+            )
         } else {
             setSummaryText(content, count: remaining.count)
         }
-        content.userInfo[PartnerPushDelivery.kindsKey] = remaining
-        if request.content.userInfo[PartnerPushDelivery.summaryIdentifiersKey] != nil {
-            content.userInfo[PartnerPushDelivery.summaryIdentifiersKey] = remaining.keys.sorted()
+    }
+
+    private func updateSingleFallbackContent(_ content: UNMutableNotificationContent) -> Bool {
+        guard let bodyKey = content.userInfo[PartnerEventNotification.fallbackBodyKey] as? String else {
+            return false
         }
-        let trigger = UNTimeIntervalNotificationTrigger(timeInterval: max(1, date.timeIntervalSinceNow), repeats: false)
-        let replacement = UNNotificationRequest(identifier: request.identifier, content: content, trigger: trigger)
-        guard !Task.isCancelled else { return }
-        try? await center.add(replacement)
-        if remaining.keys.allSatisfy(PartnerPushDelivery.received) {
-            center.removePendingNotificationRequests(withIdentifiers: [request.identifier])
+        content.title = NSString.localizedUserNotificationString(
+            forKey: "notification.partner.event.title", arguments: nil
+        )
+        let arguments: [Any]? = if let volume = content.userInfo[PartnerEventNotification.fallbackVolumeKey] as? Int {
+            [String(volume)]
+        } else if let start = content.userInfo[PartnerEventNotification.fallbackStartKey] as? Double,
+                  let end = content.userInfo[PartnerEventNotification.fallbackEndKey] as? Double
+        {
+            [sleepDurationText(
+                from: Date(timeIntervalSince1970: start), to: Date(timeIntervalSince1970: end)
+            )]
+        } else {
+            nil
         }
+        content.body = NSString.localizedUserNotificationString(forKey: bodyKey, arguments: arguments)
+        return true
     }
 
     func refreshAuthorization() async {
@@ -283,6 +412,10 @@ final class PartnerEventNotifier {
     #if DEBUG
         func flush() async {
             await worker?.value
+        }
+
+        func flushPendingFallback() async {
+            await preferenceUpdate?.value
         }
     #endif
 
@@ -334,8 +467,13 @@ final class PartnerEventNotifier {
         guard enabled, let first = changes.first else { return }
         let content = UNMutableNotificationContent()
         if changes.count == 1 {
-            content.title = "Событие партнёра"
-            content.body = first.text
+            content.title = NSString.localizedUserNotificationString(
+                forKey: "notification.partner.event.title", arguments: nil
+            )
+            let localized = first.notificationText
+            content.body = NSString.localizedUserNotificationString(
+                forKey: localized.key, arguments: localized.arguments
+            )
         } else {
             setSummaryText(content, count: changes.count)
         }
@@ -347,11 +485,23 @@ final class PartnerEventNotifier {
         if waitsForRelay {
             content.userInfo[PartnerPushDelivery.kindsKey] = Dictionary(uniqueKeysWithValues:
                 changes.map { ($0.identifier, $0.event.kind.rawValue) })
+            content.userInfo[PartnerEventNotification.localizationIdentifierKey] =
+                PartnerEventNotification.currentLocalizationIdentifier
             if let generation {
                 content.userInfo[PartnerEventNotification.fallbackGenerationKey] = generation.uuidString
             }
             if changes.count > 1 {
                 content.userInfo[PartnerPushDelivery.summaryIdentifiersKey] = identifiers
+            } else {
+                content.userInfo[PartnerEventNotification.fallbackBodyKey] = first.notificationText.key
+                if first.event.kind == .bottle {
+                    content.userInfo[PartnerEventNotification.fallbackVolumeKey] = first.event.volumeML
+                }
+                if first.isTimer, first.transition == .ended, let end = first.event.end {
+                    content.userInfo[PartnerEventNotification.fallbackStartKey] =
+                        first.event.start.timeIntervalSince1970
+                    content.userInfo[PartnerEventNotification.fallbackEndKey] = end.timeIntervalSince1970
+                }
             }
         }
         let trigger = waitsForRelay ? UNTimeIntervalNotificationTrigger(timeInterval: 60, repeats: false) : nil
@@ -369,18 +519,12 @@ final class PartnerEventNotifier {
     }
 
     private func setSummaryText(_ content: UNMutableNotificationContent, count: Int) {
-        content.title = "Другие события партнёра: \(count)"
-        content.body = "Ещё \(count) \(Self.eventNoun(for: count)) партнёра. Откройте дневник, чтобы посмотреть."
-    }
-
-    private static func eventNoun(for count: Int) -> String {
-        if (11 ... 14).contains(count % 100) {
-            return "событий"
-        }
-        switch count % 10 {
-        case 1: return "событие"
-        case 2 ... 4: return "события"
-        default: return "событий"
-        }
+        let count = String(count)
+        content.title = NSString.localizedUserNotificationString(
+            forKey: "notification.partner.summary.title", arguments: [count]
+        )
+        content.body = NSString.localizedUserNotificationString(
+            forKey: "notification.partner.summary.body", arguments: [count]
+        )
     }
 }

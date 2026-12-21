@@ -18,6 +18,15 @@ enum FeedingReminderNotification {
     static let snoozeActionID = "feeding-reminder.snooze"
     static let tokenKey = "token"
     static let babyIDKey = "babyID"
+    static let localizationVersionKey = "localizationVersion"
+    static let localizationIdentifierKey = "localizationIdentifier"
+    static let currentLocalizationVersion = 1
+
+    static var currentLocalizationIdentifier: String {
+        let language = Bundle.main.preferredLocalizations.first
+            ?? Locale.current.language.languageCode?.identifier ?? ""
+        return "\(language)|\(Locale.current.identifier)"
+    }
 }
 
 enum FeedingReminderDeliveryChannel: String, Codable {
@@ -37,12 +46,17 @@ struct FeedingReminderRequest: Equatable {
     let due: Date
     let babyName: String
     let elapsedLabel: String
-    let body: String
+    let elapsedMinutes: Int
+
+    var body: String {
+        String(localized: "После последнего кормления прошло \(elapsedLabel).")
+    }
 }
 
 struct FeedingReminderNotificationState {
     var pendingToken: String?
     var deliveredToken: String?
+    var needsLocalizationRefresh = false
 }
 
 @MainActor
@@ -98,8 +112,10 @@ struct SystemFeedingReminderScheduler: FeedingReminderScheduling {
         guard request.due > Date() else { throw ScheduleError.expired }
         let attributes = FeedingReminderActivityAttributes(token: request.token, babyID: request.babyID)
         let content = ActivityContent(
-            state: FeedingReminderActivityAttributes.ContentState(babyName: request.babyName,
-                                                                  elapsedLabel: request.elapsedLabel),
+            state: FeedingReminderActivityAttributes.ContentState(
+                babyName: request.babyName, elapsedLabel: request.elapsedLabel,
+                elapsedMinutes: request.elapsedMinutes
+            ),
             staleDate: nil
         )
         _ = try ReminderActivity.request(
@@ -109,7 +125,7 @@ struct SystemFeedingReminderScheduler: FeedingReminderScheduling {
             style: .standard,
             alertConfiguration: AlertConfiguration(
                 title: "Кормление",
-                body: LocalizedStringResource(stringLiteral: request.body),
+                body: LocalizedStringResource("После последнего кормления прошло \(request.elapsedLabel)."),
                 sound: .default
             ),
             start: request.due
@@ -129,11 +145,11 @@ struct SystemFeedingReminderScheduler: FeedingReminderScheduling {
     static func registerCategories() {
         let open = UNNotificationAction(
             identifier: FeedingReminderNotification.openActionID,
-            title: "Открыть кормление",
+            title: String(localized: "Открыть кормление"),
             options: .foreground
         )
         let snooze = UNNotificationAction(identifier: FeedingReminderNotification.snoozeActionID,
-                                          title: "Через 15 минут")
+                                          title: String(localized: "Через 15 минут"))
         let category = UNNotificationCategory(
             identifier: FeedingReminderNotification.categoryID,
             actions: [open, snooze],
@@ -160,22 +176,36 @@ struct SystemFeedingReminderScheduler: FeedingReminderScheduling {
         let delivered = await center.deliveredNotifications()
         let identifier = FeedingReminderNotification.requestID
         let key = FeedingReminderNotification.tokenKey
+        let pendingRequest = pending.first { $0.identifier == identifier }
+        let version = pendingRequest?.content.userInfo[FeedingReminderNotification.localizationVersionKey] as? Int
+        let localizedIdentifier = pendingRequest?.content.userInfo[
+            FeedingReminderNotification.localizationIdentifierKey
+        ] as? String
         return FeedingReminderNotificationState(
-            pendingToken: pending.first { $0.identifier == identifier }?.content.userInfo[key] as? String,
+            pendingToken: pendingRequest?.content.userInfo[key] as? String,
             deliveredToken: delivered.first { $0.request.identifier == identifier }?.request.content
-                .userInfo[key] as? String
+                .userInfo[key] as? String,
+            needsLocalizationRefresh: pendingRequest != nil
+                && (version != FeedingReminderNotification.currentLocalizationVersion
+                    || localizedIdentifier != FeedingReminderNotification.currentLocalizationIdentifier)
         )
     }
 
     func schedule(_ request: FeedingReminderRequest) async throws {
         let content = UNMutableNotificationContent()
-        content.title = "Кормление"
-        content.body = request.body
+        content.title = NSString.localizedUserNotificationString(forKey: "Кормление", arguments: nil)
+        content.body = NSString.localizedUserNotificationString(
+            forKey: "После последнего кормления прошло %@.",
+            arguments: [request.elapsedLabel]
+        )
         content.sound = .default
         content.categoryIdentifier = FeedingReminderNotification.categoryID
         content.userInfo = [
             FeedingReminderNotification.tokenKey: request.token,
             FeedingReminderNotification.babyIDKey: request.babyID.uuidString,
+            FeedingReminderNotification.localizationVersionKey: FeedingReminderNotification.currentLocalizationVersion,
+            FeedingReminderNotification.localizationIdentifierKey:
+                FeedingReminderNotification.currentLocalizationIdentifier,
         ]
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(secondsFromGMT: 0) ?? calendar.timeZone
@@ -218,6 +248,7 @@ final class FeedingReminderService {
         var liveActivityFailed: Bool?
         var installed = false
         var delivered = false
+        var localizationIdentifier: String?
     }
 
     private struct Snooze: Codable {
@@ -256,6 +287,7 @@ final class FeedingReminderService {
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let scheduler: any FeedingReminderScheduling
     @ObservationIgnored private let now: () -> Date
+    @ObservationIgnored private let localizationIdentifier: () -> String
     @ObservationIgnored private var babyID: UUID?
     @ObservationIgnored private var babyName: String?
     @ObservationIgnored private var events: [CareEvent] = []
@@ -275,11 +307,15 @@ final class FeedingReminderService {
 
     init(defaults: UserDefaults = .standard,
          scheduler: any FeedingReminderScheduling = SystemFeedingReminderScheduler(),
-         now: @escaping () -> Date = Date.init)
+         now: @escaping () -> Date = Date.init,
+         localizationIdentifier: @escaping () -> String = {
+             FeedingReminderNotification.currentLocalizationIdentifier
+         })
     {
         self.defaults = defaults
         self.scheduler = scheduler
         self.now = now
+        self.localizationIdentifier = localizationIdentifier
         let savedEnabled = defaults.bool(forKey: Key.enabled)
         enabled = savedEnabled
         showsInterval = savedEnabled || defaults.bool(forKey: Key.showsInterval)
@@ -418,7 +454,8 @@ final class FeedingReminderService {
         else { return }
         let due = now().addingTimeInterval(15 * 60)
         displaySnooze = Snooze(feeding: plan.feeding, interval: plan.interval, due: due)
-        self.plan = Plan(feeding: plan.feeding, interval: plan.interval, token: UUID().uuidString, due: due)
+        self.plan = Plan(feeding: plan.feeding, interval: plan.interval, token: UUID().uuidString, due: due,
+                         localizationIdentifier: localizationIdentifier())
         enqueueReconciliation()
         displayScheduleDidChange?()
         await flush()
@@ -429,23 +466,12 @@ final class FeedingReminderService {
         let remainder = minutes % 60
         var parts: [String] = []
         if hours > 0 {
-            parts.append("\(hours) \(plural(hours, one: "час", few: "часа", many: "часов"))")
+            parts.append(String(localized: "\(hours) часа"))
         }
         if remainder > 0 || parts.isEmpty {
-            parts.append("\(remainder) \(plural(remainder, one: "минута", few: "минуты", many: "минут"))")
+            parts.append(String(localized: "\(remainder) минуты"))
         }
         return parts.joined(separator: " ")
-    }
-
-    private static func plural(_ value: Int, one: String, few: String, many: String) -> String {
-        if (11 ... 14).contains(value % 100) {
-            return many
-        }
-        switch value % 10 {
-        case 1: return one
-        case 2 ... 4: return few
-        default: return many
-        }
     }
 
     private static func validInterval(_ minutes: Int) -> Bool {
@@ -558,12 +584,7 @@ final class FeedingReminderService {
         guard revision == self.revision else { return }
         let date = now()
         let due = deadline(for: feeding)
-        var current = plan
-        if current?.feeding != feeding || current?.interval != intervalMinutes {
-            current = due > date ? Plan(feeding: feeding, interval: intervalMinutes, token: UUID().uuidString,
-                                        due: due) : nil
-        }
-        guard var current else {
+        guard var current = planForReconciliation(feeding: feeding, due: due, date: date) else {
             await clearReminder(status: .overdue)
             return
         }
@@ -571,35 +592,99 @@ final class FeedingReminderService {
         let activities = scheduler.liveActivities().filter { $0.token == current.token }
         let shown = activities.first { $0.state == .shown }
         let pending = activities.first { $0.state == .pending }
+        current = markedDeliveredIfNeeded(current, notification: notification,
+                                          shown: shown, pending: pending, activities: activities)
+        let pendingNotification = notification.pendingToken == current.token
+        if current.delivered || current.due <= date {
+            await keepDelivered(current, shown: shown, pending: pending, pendingNotification: pendingNotification)
+            return
+        }
+        let localizationChanged = current.localizationIdentifier != localizationIdentifier()
+        await scheduleFuture(current, notification: notification, pending: pending,
+                             localizationChanged: localizationChanged, revision: revision)
+    }
+
+    private func planForReconciliation(feeding: Feeding, due: Date, date: Date) -> Plan? {
+        if let plan, plan.feeding == feeding, plan.interval == intervalMinutes {
+            return plan
+        }
+        return due > date ? Plan(feeding: feeding, interval: intervalMinutes, token: UUID().uuidString,
+                                 due: due, localizationIdentifier: localizationIdentifier()) : nil
+    }
+
+    private func markedDeliveredIfNeeded(
+        _ current: Plan,
+        notification: FeedingReminderNotificationState,
+        shown: FeedingReminderLiveActivity?,
+        pending: FeedingReminderLiveActivity?,
+        activities: [FeedingReminderLiveActivity]
+    ) -> Plan {
         if let token = notification.deliveredToken, token != current.token || shown != nil {
             scheduler.removeDelivered()
         }
         let notificationDelivered = notification.deliveredToken == current.token
         let activityFinished = current.channel == .liveActivity && pending == nil
             && activities.contains { $0.state == .finished }
-        if shown != nil || notificationDelivered || activityFinished {
-            current.delivered = true
-            current.channel = shown != nil ? .liveActivity : (notificationDelivered ? .notification : current.channel)
-        }
+        guard shown != nil || notificationDelivered || activityFinished else { return current }
+        var updated = current
+        updated.delivered = true
+        updated.channel = shown != nil ? .liveActivity : (notificationDelivered ? .notification : current.channel)
+        return updated
+    }
+
+    private func scheduleFuture(
+        _ current: Plan,
+        notification: FeedingReminderNotificationState,
+        pending: FeedingReminderLiveActivity?,
+        localizationChanged: Bool,
+        revision: Int
+    ) async {
         let pendingNotification = notification.pendingToken == current.token
-        if current.delivered || current.due <= date {
-            await keepDelivered(current, shown: shown, pending: pending, pendingNotification: pendingNotification)
+        let activePending = liveActivitiesEnabled ? pending : nil
+        if let activePending {
+            if localizationChanged {
+                await replacePendingLiveActivity(current, old: activePending)
+            } else {
+                await scheduler.endLiveActivities(except: activePending.id)
+                guard revision == self.revision else { return }
+                scheduler.removePending()
+                saveScheduled(current, channel: .liveActivity)
+            }
             return
         }
-
-        let activePending = liveActivitiesEnabled ? pending : nil
-        await scheduler.endLiveActivities(except: activePending?.id)
+        await scheduler.endLiveActivities(except: nil)
         guard revision == self.revision else { return }
-        if activePending != nil {
-            scheduler.removePending()
-            saveScheduled(current, channel: .liveActivity)
-        } else if pendingNotification, authorization == .allowed,
-                  !liveActivitiesEnabled || current.liveActivityFailed == true
+        if pendingNotification, authorization == .allowed,
+           !liveActivitiesEnabled || current.liveActivityFailed == true
         {
+            if notification.needsLocalizationRefresh || localizationChanged {
+                do {
+                    try await scheduler.schedule(reminderRequest(for: current))
+                    guard revision == self.revision else { return }
+                } catch {
+                    // Keep the old pending request; the next reconciliation retries.
+                }
+            }
             saveScheduled(current, channel: .notification)
         } else {
             await install(current, revision: revision)
         }
+    }
+
+    /// Replaces a pending Live Activity for the new language only after ActivityKit accepts
+    /// the replacement, keeping the existing card when the OS rejects background scheduling.
+    private func replacePendingLiveActivity(_ current: Plan, old: FeedingReminderLiveActivity) async {
+        do {
+            try scheduler.scheduleLiveActivity(reminderRequest(for: current))
+        } catch {
+            return
+        }
+        let activities = scheduler.liveActivities().filter { $0.token == current.token }
+        if let replacement = activities.last(where: { $0.id != old.id }) {
+            await scheduler.endLiveActivities(except: replacement.id)
+        }
+        scheduler.removePending()
+        saveScheduled(current, channel: .liveActivity)
     }
 
     private func keepDelivered(
@@ -630,21 +715,26 @@ final class FeedingReminderService {
         var installed = current
         installed.installed = true
         installed.channel = channel
+        installed.localizationIdentifier = localizationIdentifier()
         plan = installed
         status = .scheduled(current.due)
         deliveryChannel = channel
     }
 
+    private func reminderRequest(for current: Plan) -> FeedingReminderRequest {
+        let minutes = Int(current.due.timeIntervalSince(current.feeding.completedAt) / 60)
+        let elapsedLabel = Self.intervalLabel(minutes)
+        return FeedingReminderRequest(
+            token: current.token, babyID: current.feeding.babyID, due: current.due,
+            babyName: babyName ?? String(localized: "app.name"), elapsedLabel: elapsedLabel,
+            elapsedMinutes: minutes
+        )
+    }
+
     private func install(_ current: Plan, revision: Int) async {
         var current = current
         plan = current
-        let minutes = Int(current.due.timeIntervalSince(current.feeding.completedAt) / 60)
-        let elapsedLabel = Self.intervalLabel(minutes)
-        let request = FeedingReminderRequest(
-            token: current.token, babyID: current.feeding.babyID, due: current.due,
-            babyName: babyName ?? "Малыш", elapsedLabel: elapsedLabel,
-            body: "После последнего кормления прошло \(elapsedLabel)."
-        )
+        let request = reminderRequest(for: current)
         if liveActivitiesEnabled {
             scheduler.removePending()
             do {

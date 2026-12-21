@@ -974,7 +974,7 @@ private func celebrationPreview(_ scene: CelebrationScene, at time: Double) -> s
     player.seek(time)
     let day = CelebrationMetrics(feedings: 9, sleepSeconds: 52800, diapers: 8)
     let payload = MilestoneCelebrationPayload(
-        kind: scene == .birthday ? "month12" : "month01", babyName: "Андрей", period: "4 декабря — 4 января",
+        kind: scene == .birthday ? "month12" : "month01", babyName: "Андрей", period: "04.12 — 04.01",
         totalDays: 31, livedDays: scene == .birthday ? 365 : 31, daily: Array(repeating: day, count: 31),
         totals: CelebrationMetrics(feedings: 284, sleepSeconds: 456 * 3600, diapers: 238)
     )
@@ -991,7 +991,6 @@ private func celebrationPreview(_ scene: CelebrationScene, at time: Double) -> s
             payload: payload, player: player, onClose: {}, onCreatePostcard: {}, onReplay: {}
         )
     }
-    .environment(\.locale, Locale(identifier: "ru"))
 }
 
 @MainActor

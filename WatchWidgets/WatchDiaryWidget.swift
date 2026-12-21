@@ -186,12 +186,22 @@ private extension WatchComplicationState {
 
     func title(for surface: WatchComplicationSurface) -> String {
         switch self {
-        case .stale: "Данные устарели"
-        case .unavailable, .empty: surface == .feeding ? "Кормление" : "Сон"
-        case .active: surface == .feeding ? "Кормление" : "Спит"
-        case .sleeping: "Спит"
-        case .remaining, .due, .elapsed: "Кормление"
-        case .awake: "Бодрствует"
+        case .stale: String(localized: "Данные устарели")
+        case .unavailable, .empty:
+            if surface == .feeding {
+                String(localized: "Кормление")
+            } else {
+                String(localized: "Сон")
+            }
+        case .active:
+            if surface == .feeding {
+                String(localized: "Кормление")
+            } else {
+                String(localized: "Спит")
+            }
+        case .sleeping: String(localized: "Спит")
+        case .remaining, .due, .elapsed: String(localized: "Кормление")
+        case .awake: String(localized: "Бодрствует")
         }
     }
 
@@ -211,81 +221,121 @@ private extension WatchComplicationState {
     func detail(name: String?, surface: WatchComplicationSurface) -> String {
         switch self {
         case .stale:
-            return name.map { "\($0) · обновите данные на iPhone" } ?? "Обновите данные на iPhone"
+            name.map { String(localized: "\($0) · обновите данные на iPhone") }
+                ?? String(localized: "Обновите данные на iPhone")
         case .unavailable:
-            return "Откройте дневник"
+            String(localized: "Откройте дневник")
         case .empty:
-            let text = surface == .feeding ? "нет кормлений" : "нет данных о сне"
-            return name.map { "\($0) · \(text)" } ?? (surface == .feeding ? "Нет кормлений" : "Нет данных о сне")
+            switch surface {
+            case .feeding:
+                name.map { String(localized: "\($0) · нет кормлений") }
+                    ?? String(localized: "Нет кормлений")
+            case .sleep:
+                name.map { String(localized: "\($0) · нет данных о сне") }
+                    ?? String(localized: "Нет данных о сне")
+            }
         case let .active(start), let .sleeping(start):
-            return Self.named(name, "с \(Self.shortTime(start))")
+            Self.named(name, String(localized: "с \(Self.shortTime(start))"))
         case let .remaining(_, due):
-            return Self.named(name, "ориентир в \(Self.shortTime(due))")
+            Self.named(name, String(localized: "ориентир в \(Self.shortTime(due))"))
         case let .due(at):
-            return Self.named(name, "ориентир в \(Self.shortTime(at))")
+            Self.named(name, String(localized: "ориентир в \(Self.shortTime(at))"))
         case let .elapsed(since):
-            return Self.named(name, "было в \(Self.shortTime(since))")
+            Self.named(name, String(localized: "было в \(Self.shortTime(since))"))
         case let .awake(since):
-            return Self.named(name, "после сна в \(Self.shortTime(since))")
+            Self.named(name, String(localized: "после сна в \(Self.shortTime(since))"))
         }
     }
 
     func inlineText(at date: Date, surface: WatchComplicationSurface) -> String {
         switch self {
-        case .stale: "Данные устарели"
-        case .unavailable: "Откройте дневник"
-        case .empty: surface == .feeding ? "Нет кормлений" : "Нет данных о сне"
-        case .active: surface == .feeding ? "Кормление \(value(at: date))" : "Спит \(value(at: date))"
-        case .sleeping: "Спит \(value(at: date))"
-        case .remaining: "До ориентира \(value(at: date))"
-        case .due: "Кормление · ориентир"
-        case .elapsed: "Кормление \(value(at: date)) назад"
-        case .awake: "Бодрствует \(value(at: date))"
+        case .stale: String(localized: "Данные устарели")
+        case .unavailable: String(localized: "Откройте дневник")
+        case .empty: emptyInlineText(surface)
+        case .active: activeInlineText(at: date, surface: surface)
+        case .sleeping: String(localized: "Спит \(value(at: date))")
+        case .remaining: String(localized: "До ориентира \(value(at: date))")
+        case .due: String(localized: "Кормление · ориентир")
+        case .elapsed: String(localized: "Кормление \(value(at: date)) назад")
+        case .awake: String(localized: "Бодрствует \(value(at: date))")
         }
+    }
+
+    private func emptyInlineText(_ surface: WatchComplicationSurface) -> String {
+        if surface == .feeding {
+            return String(localized: "Нет кормлений")
+        }
+        return String(localized: "Нет данных о сне")
+    }
+
+    private func activeInlineText(at date: Date, surface: WatchComplicationSurface) -> String {
+        if surface == .feeding {
+            return String(localized: "Кормление \(value(at: date))")
+        }
+        return String(localized: "Спит \(value(at: date))")
     }
 
     func accessibilityLabel(at date: Date, name: String?, surface: WatchComplicationSurface,
                             hasDiary: Bool) -> String
     {
-        let prefix = accessibilityPrefix(name: name, hasDiary: hasDiary)
         switch self {
         case .stale:
-            return prefix + "данные виджета устарели. Обновите данные на iPhone."
+            return accessibilityPhrase(
+                String(localized: "данные виджета устарели. Обновите данные на iPhone."),
+                name: name, hasDiary: hasDiary
+            )
         case .unavailable:
-            return "Откройте дневник на iPhone."
+            return String(localized: "Откройте дневник на iPhone.")
         case .empty:
-            return prefix + (surface == .feeding ? "нет данных о кормлении." : "нет данных о сне.")
+            let phrase = surface == .feeding
+                ? String(localized: "нет данных о кормлении.")
+                : String(localized: "нет данных о сне.")
+            return accessibilityPhrase(phrase, name: name, hasDiary: hasDiary)
         case let .due(at):
-            return prefix + "ориентир в \(Self.shortTime(at))."
+            return accessibilityPhrase(
+                String(localized: "ориентир в \(Self.shortTime(at))."),
+                name: name, hasDiary: hasDiary
+            )
         case let .remaining(_, due):
-            return prefix + "до ориентира \(Self.spoken(minutes: Self.remainingMinutes(until: due, at: date)))."
+            let remaining = Self.spoken(minutes: Self.remainingMinutes(until: due, at: date))
+            return accessibilityPhrase(
+                String(localized: "до ориентира \(remaining)."),
+                name: name, hasDiary: hasDiary
+            )
         case let .active(start):
             let elapsed = Self.spoken(minutes: Self.elapsedMinutes(since: start, at: date))
-            return surface == .feeding
-                ? prefix + "идёт кормление, прошло \(elapsed)."
-                : prefix + "спит, прошло \(elapsed)."
+            let phrase = surface == .feeding
+                ? String(localized: "идёт кормление, прошло \(elapsed).")
+                : String(localized: "спит, прошло \(elapsed).")
+            return accessibilityPhrase(phrase, name: name, hasDiary: hasDiary)
         case let .sleeping(start):
-            return prefix + "спит, прошло \(Self.spoken(minutes: Self.elapsedMinutes(since: start, at: date)))."
+            let elapsed = Self.spoken(minutes: Self.elapsedMinutes(since: start, at: date))
+            return accessibilityPhrase(
+                String(localized: "спит, прошло \(elapsed)."),
+                name: name, hasDiary: hasDiary
+            )
         case let .elapsed(since):
             let elapsed = Self.spoken(minutes: Self.elapsedMinutes(since: since, at: date))
-            return prefix + "с последнего кормления прошло \(elapsed)."
+            return accessibilityPhrase(
+                String(localized: "с последнего кормления прошло \(elapsed)."),
+                name: name, hasDiary: hasDiary
+            )
         case let .awake(since):
-            return prefix + "бодрствует \(Self.spoken(minutes: Self.elapsedMinutes(since: since, at: date)))."
+            let elapsed = Self.spoken(minutes: Self.elapsedMinutes(since: since, at: date))
+            return accessibilityPhrase(
+                String(localized: "бодрствует \(elapsed)."),
+                name: name, hasDiary: hasDiary
+            )
         }
     }
 
-    private func accessibilityPrefix(name: String?, hasDiary: Bool) -> String {
-        switch self {
-        case .unavailable:
-            return ""
-        default:
-            guard hasDiary else { return "" }
-            return name.map { "\($0): " } ?? ""
-        }
+    private func accessibilityPhrase(_ phrase: String, name: String?, hasDiary: Bool) -> String {
+        guard hasDiary, let name else { return phrase }
+        return String(localized: "\(name): \(phrase)")
     }
 
     private static func named(_ name: String?, _ text: String) -> String {
-        name.map { "\($0) · \(text)" } ?? text
+        name.map { String(localized: "\($0) · \(text)") } ?? text
     }
 
     private static func elapsedMinutes(since start: Date, at date: Date) -> Int {
@@ -305,28 +355,17 @@ private extension WatchComplicationState {
     }
 
     private static func spoken(minutes: Int) -> String {
-        guard minutes > 0 else { return "меньше минуты" }
+        guard minutes > 0 else { return String(localized: "меньше минуты") }
         let hours = minutes / 60
         let remainder = minutes % 60
         var parts: [String] = []
         if hours > 0 {
-            parts.append("\(hours) \(plural(hours, one: "час", few: "часа", many: "часов"))")
+            parts.append(String(localized: "\(hours) часов"))
         }
         if remainder > 0 {
-            parts.append("\(remainder) \(plural(remainder, one: "минута", few: "минуты", many: "минут"))")
+            parts.append(String(localized: "\(remainder) минут"))
         }
         return parts.joined(separator: " ")
-    }
-
-    private static func plural(_ value: Int, one: String, few: String, many: String) -> String {
-        if (11 ... 14).contains(value % 100) {
-            return many
-        }
-        switch value % 10 {
-        case 1: return one
-        case 2 ... 4: return few
-        default: return many
-        }
     }
 }
 
@@ -339,7 +378,7 @@ private extension WatchComplicationEntry {
                 date: date,
                 surface: .feeding,
                 diaryID: id,
-                name: "Малыш",
+                name: String(localized: "app.name"),
                 active: nil,
                 sleepFallback: false,
                 lastFeeding: date.addingTimeInterval(-35 * 60),
@@ -353,7 +392,7 @@ private extension WatchComplicationEntry {
                 date: date,
                 surface: .sleep,
                 diaryID: id,
-                name: "Малыш",
+                name: String(localized: "app.name"),
                 active: CareEvent(babyID: id, kind: .sleep, start: date.addingTimeInterval(-45 * 60)),
                 sleepFallback: false,
                 lastFeeding: nil,

@@ -17,10 +17,10 @@ enum MilestonePostcardTool: String, Identifiable, CaseIterable {
 
     var label: String {
         switch self {
-        case .template: "Стиль"
-        case .photo: "Фото"
-        case .content: "Текст"
-        case .format: "Формат"
+        case .template: String(localized: "Стиль")
+        case .photo: String(localized: "Фото")
+        case .content: String(localized: "Текст")
+        case .format: String(localized: "Формат")
         }
     }
 
@@ -76,9 +76,9 @@ struct MilestonePostcardTemplateTile: View {
 
     private var label: String {
         switch template {
-        case .photo: "Фото"
-        case .circle: "Круг"
-        case .album: "Альбом"
+        case .photo: String(localized: "Фото")
+        case .circle: String(localized: "Круг")
+        case .album: String(localized: "Альбом")
         case .fairytale, .minimal: template.label
         }
     }
@@ -311,7 +311,7 @@ struct MilestonePostcardMonthTile: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Месяц \(month)")
-        .accessibilityValue(image == nil ? "Без фото" : "С фото")
+        .accessibilityValue(image == nil ? String(localized: "Без фото") : String(localized: "С фото"))
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
@@ -357,14 +357,18 @@ struct MilestonePostcardPreviewActions: View {
     private func layerTarget(_ layer: PostcardLayer, frame: CGRect) -> some View {
         if let month = layer.month, layer.role == "photo" || layer.role == "age" {
             if month != selectedMonth || artwork.monthPhotos[month] == nil {
-                let action = artwork.monthPhotos[month] == nil ? "Выбрать фото" : "Кадрировать"
-                target("\(action), месяц \(month)", frame: frame, rotation: layer.rotation) { openPhoto(month) }
+                let label = artwork.monthPhotos[month] == nil
+                    ? String(localized: "Выбрать фото, месяц \(month)")
+                    : String(localized: "Кадрировать, месяц \(month)")
+                target(label, frame: frame, rotation: layer.rotation) { openPhoto(month) }
                     .accessibilityHidden(layer.role == "age")
             }
         } else if layer.role == "stats" {
             statisticTargets(frame: frame)
         } else if let field = field(for: layer), artwork.text(for: layer) != nil {
-            target("Настроить: \(field.label)", frame: frame, rotation: layer.rotation) { openText(field) }
+            target(String(localized: "Настроить: \(field.label)"), frame: frame, rotation: layer.rotation) {
+                openText(field)
+            }
         }
     }
 
@@ -393,7 +397,7 @@ struct MilestonePostcardPreviewActions: View {
             let cell = CGRect(x: frame.minX + CGFloat(index % columns) * width,
                               y: frame.minY + CGFloat(row) * height, width: width, height: height)
             let field = visible[index]
-            target("Настроить: \(field.label)", frame: cell) { openText(field) }
+            target(String(localized: "Настроить: \(field.label)"), frame: cell) { openText(field) }
         }
     }
 

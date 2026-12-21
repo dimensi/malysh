@@ -57,7 +57,8 @@ struct QuickCareWidget: View {
                     }
                 } else {
                     column(("SceneBottleMini", "waterbottle"), action: .feed, artSize: artSize) {
-                        lastTime(scene.summary.lastFeeding?.end, label: "Последнее кормление")
+                        lastTime(scene.summary.lastFeeding?.end,
+                                 label: String(localized: "Последнее кормление"))
                     }
                 }
             }
@@ -65,23 +66,25 @@ struct QuickCareWidget: View {
             .overlay(alignment: .trailing) { divider }
 
             column(("SceneDiaper", "drop"), action: .wet, artSize: artSize) {
-                lastTime(scene.summary.lastWetDiaper?.start, label: "Последний мокрый подгузник")
+                lastTime(scene.summary.lastWetDiaper?.start,
+                         label: String(localized: "Последний мокрый подгузник"))
             }
             .frame(width: diaperWidth)
             .overlay(alignment: .trailing) { divider }
 
             column(("SceneStool", "circle.hexagongrid"), action: .stool, artSize: artSize) {
-                lastTime(scene.summary.lastStool?.start, label: "Последний стул")
+                lastTime(scene.summary.lastStool?.start, label: String(localized: "Последний стул"))
             }
             .frame(width: diaperWidth)
             .overlay(alignment: .trailing) { divider }
 
             column(("SceneMoonMini", "moon.stars"), action: .sleep, artSize: artSize) {
                 if let sleep = scene.sleep {
-                    WidgetSceneTimer(start: sleep.start, size: sleepTimerSize, label: "Спит",
+                    WidgetSceneTimer(start: sleep.start, size: sleepTimerSize, label: String(localized: "Спит"),
                                      alignment: .center, fontWidth: .condensed)
                 } else {
-                    lastTime(scene.summary.lastSleep?.end, label: "Последний сон закончился")
+                    lastTime(scene.summary.lastSleep?.end,
+                             label: String(localized: "Последний сон закончился"))
                 }
             }
             .frame(width: sleepWidth)
@@ -178,7 +181,7 @@ struct QuickCareWidget: View {
     @ViewBuilder private var compactSleep: some View {
         if let sleep = scene.sleep {
             HStack(spacing: 4) {
-                WidgetSceneTimer(start: sleep.start, size: sleepTimerSize, label: "Спит",
+                WidgetSceneTimer(start: sleep.start, size: sleepTimerSize, label: String(localized: "Спит"),
                                  alignment: .center, fontWidth: .condensed)
                 SceneCircle(.sleep, scene: scene)
             }
@@ -255,7 +258,9 @@ struct QuickCareWidget: View {
     }
 
     private func breastLabel(_ event: WidgetActiveEvent) -> String {
-        event.side == .left ? "Кормление, левая грудь" : "Кормление, правая грудь"
+        event.side == .left
+            ? String(localized: "Кормление, левая грудь")
+            : String(localized: "Кормление, правая грудь")
     }
 
     private func lastTime(_ date: Date?, label: String) -> some View {
@@ -316,7 +321,10 @@ struct DashboardActions: View {
         HStack(spacing: Self.gap) {
             if let breast = scene.breast {
                 column("SceneHeart", symbol: "heart",
-                       caption: breast.side == .left ? "Левая" : "Правая", captions: captions)
+                       caption: breast.side == .left
+                           ? String(localized: "Левая")
+                           : String(localized: "Правая"),
+                       captions: captions)
                 {
                     if breast.pending != true {
                         SceneCircle(.switchSide, scene: scene, diameter: Self.diameter)
@@ -325,24 +333,28 @@ struct DashboardActions: View {
                 }
                 .layoutPriority(1)
             } else {
-                column("SceneBottleMini", symbol: "waterbottle", caption: "Кормление", captions: captions) {
+                column("SceneBottleMini", symbol: "waterbottle", caption: String(localized: "Кормление"),
+                       captions: captions)
+                {
                     SceneCircle(.feed, scene: scene, diameter: Self.diameter)
                 }
                 .fixedSize(horizontal: true, vertical: false)
                 .layoutPriority(1)
             }
 
-            column("SceneDiaper", symbol: "drop", caption: "Мокрый", captions: captions) {
+            column("SceneDiaper", symbol: "drop", caption: String(localized: "Мокрый"), captions: captions) {
                 SceneCircle(.wet, scene: scene, diameter: Self.diameter)
             }
             .frame(maxWidth: .infinity)
 
-            column("SceneStool", symbol: "circle.hexagongrid", caption: "Стул", captions: captions) {
+            column("SceneStool", symbol: "circle.hexagongrid", caption: String(localized: "Стул"),
+                   captions: captions)
+            {
                 SceneCircle(.stool, scene: scene, diameter: Self.diameter)
             }
             .frame(maxWidth: .infinity)
 
-            column("SceneMoonMini", symbol: "moon.stars", caption: "Сон", captions: captions) {
+            column("SceneMoonMini", symbol: "moon.stars", caption: String(localized: "Сон"), captions: captions) {
                 SceneCircle(.sleep, scene: scene, diameter: Self.diameter)
             }
             .frame(maxWidth: .infinity)

@@ -7,8 +7,8 @@ struct DiaryPDFReport: Sendable {
 
         var errorDescription: String? {
             switch self {
-            case .invalidDates: "Укажите период, который заканчивается не позже сегодняшнего дня."
-            case .beforeBirth: "Выбранный период заканчивается до даты рождения."
+            case .invalidDates: String(localized: "Укажите период, который заканчивается не позже сегодняшнего дня.")
+            case .beforeBirth: String(localized: "Выбранный период заканчивается до даты рождения.")
             }
         }
     }

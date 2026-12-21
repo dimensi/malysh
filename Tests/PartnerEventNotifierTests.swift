@@ -5,8 +5,8 @@ import XCTest
 @MainActor
 final class PartnerEventNotifierTests: XCTestCase {
     private let family = FamilySnapshot(isOwner: false, members: [
-        .init(id: "owner", name: "Папа", role: "Папа", status: "В семье", isCurrentUser: false, isOwner: true),
-        .init(id: "user-me", name: "Мама", role: "Мама", status: "В семье", isCurrentUser: true),
+        .init(id: "owner", name: "Папа", role: "Папа", acceptance: .accepted, isCurrentUser: false, isOwner: true),
+        .init(id: "user-me", name: "Мама", role: "Мама", acceptance: .accepted, isCurrentUser: true),
     ])
     private let babyID = UUID()
     private let start = Date()
@@ -158,13 +158,51 @@ final class PartnerEventNotifierTests: XCTestCase {
             XCTAssertEqual(requests.prefix(3).map(\.identifier), group.prefix(3).map(\.identifier))
             let summary = try XCTUnwrap(requests.last)
             XCTAssertEqual(PartnerEventNotification.route(from: summary), .init(.today, babyID: id))
-            XCTAssertEqual(summary.content.body, "Ещё 3 события партнёра. Откройте дневник, чтобы посмотреть.")
+            XCTAssertEqual(summary.content.title, "Другие события партнёра: 3")
+            XCTAssertEqual(summary.content.body, "Ещё события партнёра: 3. Откройте дневник, чтобы посмотреть.")
         }
 
         let restarted = PartnerEventNotifier(defaults: defaults, scheduler: scheduler)
         restarted.publish(changes)
         await restarted.flush()
         XCTAssertEqual(scheduler.requests.count, 8)
+    }
+
+    func testPendingFallbackRefreshesSingleEventTextWithoutChangingItsTrigger() async throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "PartnerEventNotifierTests.\(babyID)"))
+        defer { defaults.removePersistentDomain(forName: "PartnerEventNotifierTests.\(babyID)") }
+        let scheduler = RecordingScheduler()
+        let eventID = UUID()
+        let identifier = PartnerPushDelivery.identifier(eventID: eventID, transition: "created")
+        let content = UNMutableNotificationContent()
+        content.title = "Old title"
+        content.body = "Old body"
+        content.userInfo = [
+            PartnerPushDelivery.kindsKey: [identifier: "bottle"],
+            PartnerEventNotification.fallbackBodyKey:
+                "notification.partner.local.mother.bottle.recordedWithVolume",
+            PartnerEventNotification.fallbackVolumeKey: 120,
+        ]
+        let trigger = UNTimeIntervalNotificationTrigger(timeInterval: 60, repeats: false)
+        let originalFire = try XCTUnwrap(trigger.nextTriggerDate())
+        let request = UNNotificationRequest(identifier: identifier, content: content, trigger: trigger)
+        try await scheduler.add(request)
+        let notifier = PartnerEventNotifier(defaults: defaults, scheduler: scheduler)
+        notifier.refreshPendingFallback()
+        await notifier.flushPendingFallback()
+        let pending = await scheduler.pendingRequests()
+        let refreshed = try XCTUnwrap(pending.first)
+        XCTAssertEqual(refreshed.identifier, identifier)
+        XCTAssertEqual(refreshed.content.title, "Событие партнёра")
+        XCTAssertEqual(refreshed.content.body, "Мама записала бутылочку · 120 мл")
+        let refreshedFire = try XCTUnwrap(
+            (refreshed.trigger as? UNTimeIntervalNotificationTrigger)?.nextTriggerDate()
+        )
+        XCTAssertEqual(refreshedFire.timeIntervalSince(originalFire), 0, accuracy: 1)
+        XCTAssertEqual(scheduler.requests.count, 2)
+        notifier.refreshPendingFallback()
+        await notifier.flushPendingFallback()
+        XCTAssertEqual(scheduler.requests.count, 2)
     }
 
     private func change(_ event: CareEvent, previous: CareEvent? = nil) -> PartnerEventChange? {
@@ -176,6 +214,7 @@ final class PartnerEventNotifierTests: XCTestCase {
 @MainActor
 private final class RecordingScheduler: PartnerNotificationScheduling {
     var requests: [UNNotificationRequest] = []
+    private var pending: [UNNotificationRequest] = []
 
     func authorizationStatus() async -> UNAuthorizationStatus {
         .authorized
@@ -187,5 +226,15 @@ private final class RecordingScheduler: PartnerNotificationScheduling {
 
     func add(_ request: UNNotificationRequest) async throws {
         requests.append(request)
+        pending.removeAll { $0.identifier == request.identifier }
+        pending.append(request)
+    }
+
+    func pendingRequests() async -> [UNNotificationRequest] {
+        pending
+    }
+
+    func removePendingRequests(withIdentifiers identifiers: [String]) {
+        pending.removeAll { identifiers.contains($0.identifier) }
     }
 }

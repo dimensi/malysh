@@ -169,10 +169,22 @@ struct AdaptiveStatisticsView: View {
                         }
                     }
                     Section("Итоги дня") {
-                        metric("Кормления", value: "\(summary.feeds)", symbol: "heart.fill")
-                        metric("Из бутылочки", value: "\(summary.bottleML) мл", symbol: "waterbottle.fill")
-                        metric("Мокрые подгузники", value: "\(summary.wetDiapers)", symbol: "drop.fill")
-                        metric("Стул", value: "\(summary.dirtyDiapers)", symbol: "checkmark.circle.fill")
+                        metric("Кормления", value: summary.feeds.formatted(), symbol: "heart.fill")
+                        metric(
+                            "Из бутылочки",
+                            value: String(localized: "\(summary.bottleML) мл"),
+                            symbol: "waterbottle.fill"
+                        )
+                        metric(
+                            "Мокрые подгузники",
+                            value: summary.wetDiapers.formatted(),
+                            symbol: "drop.fill"
+                        )
+                        metric(
+                            "Стул",
+                            value: summary.dirtyDiapers.formatted(),
+                            symbol: "checkmark.circle.fill"
+                        )
                         metric("Сон", value: durationText(summary.sleepSeconds), symbol: "moon.zzz.fill")
                     }
                     if stool.total > 0 {
@@ -195,7 +207,7 @@ struct AdaptiveStatisticsView: View {
         }
     }
 
-    private func metric(_ label: String, value: String, symbol: String) -> some View {
+    private func metric(_ label: LocalizedStringKey, value: String, symbol: String) -> some View {
         let layout = dynamicTypeSize.isAccessibilitySize
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: AppDesign.Spacing.group))
             : AnyLayout(HStackLayout(spacing: AppDesign.Spacing.group))
@@ -248,7 +260,7 @@ struct StoolDaySummary {
         var count = 0
 
         var id: String {
-            color.label
+            color.code
         }
     }
 
@@ -266,7 +278,7 @@ struct StoolDaySummary {
 
     /// `dayEvents` already belongs to the selected local day and is in chronological order.
     init(dayEvents: [RhythmEvent]) {
-        var colorCounts: [String: ColorCount] = [:]
+        var colorCounts: [StoolColor: ColorCount] = [:]
         for item in dayEvents where item.event.kind == .diaper && item.event.diaperType != .wet {
             total += 1
             guard let details = item.event.stoolDetails else { continue }
@@ -276,7 +288,7 @@ struct StoolDaySummary {
                 withConsistency += 1
             }
             if let color = details.color {
-                colorCounts[color.label, default: ColorCount(color: color)].count += 1
+                colorCounts[color, default: ColorCount(color: color)].count += 1
             }
             if StoolObservationEngine.needsAttention(details) {
                 observations.append(Observation(id: item.id, time: item.start, facts: details.recordedLabels))
@@ -485,7 +497,9 @@ private struct StatisticsRhythm: View {
         .padding(.bottom, AppDesign.Spacing.row)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Временная шкала событий за день")
-        .accessibilityValue(currentTime.map { "Сейчас \($0.formatted(date: .omitted, time: .shortened))" } ?? "")
+        .accessibilityValue(currentTime.map {
+            String(localized: "Сейчас \($0.formatted(date: .omitted, time: .shortened))")
+        } ?? "")
     }
 
     private func eventRow(_ item: RhythmEvent) -> some View {
@@ -506,7 +520,7 @@ private struct StatisticsRhythm: View {
 
     private func accessibilityDetail(_ item: RhythmEvent) -> String {
         let end = item.event.kind == .sleep
-            ? "До \(item.end.formatted(date: .omitted, time: .shortened))"
+            ? String(localized: "До \(item.end.formatted(date: .omitted, time: .shortened))")
             : nil
         let note = item.event.note.isEmpty ? nil : item.event.note
         return [end, note].compactMap(\.self).joined(separator: ". ")

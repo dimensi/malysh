@@ -164,6 +164,8 @@ public enum HealthVisitStatus: String, Codable, CaseIterable, Sendable {
 
 public struct MedicalVisit: Codable, Equatable, Sendable {
     public var title: String
+    /// `true` when `title` is the app-generated default "Визит" rather than user content.
+    public var titleIsAutomatic: Bool?
     public var start: Date
     public var durationMinutes: Int
     public var timeZoneID: String
@@ -189,9 +191,10 @@ public struct MedicalVisit: Codable, Equatable, Sendable {
         title: String, start: Date, durationMinutes: Int = 30, timeZoneID: String = TimeZone.current.identifier,
         doctor: String? = nil, room: String? = nil, note: String? = nil, facility: HealthFacilitySnapshot? = nil,
         items: [HealthPlanItem] = [], status: HealthVisitStatus = .planned, actualDay: CivilDay? = nil,
-        snoozeUntil: Date? = nil, reminderMinutes: Int? = nil
+        snoozeUntil: Date? = nil, reminderMinutes: Int? = nil, titleIsAutomatic: Bool? = nil
     ) {
         self.title = title
+        self.titleIsAutomatic = titleIsAutomatic
         self.start = start
         self.durationMinutes = durationMinutes
         self.timeZoneID = timeZoneID

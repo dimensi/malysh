@@ -2,6 +2,42 @@ import Foundation
 import Network
 import Observation
 
+enum HealthSyncFailureIssue: Equatable, Sendable {
+    case damaged
+    case tooLarge
+}
+
+enum HealthSyncPhase: Equatable, Sendable {
+    case unavailable
+    case disabled
+    case invalidCode
+    case synced
+    case readOnly
+    case conflict
+    case deleted
+    case failure(String)
+
+    var label: String {
+        switch self {
+        case .unavailable: String(localized: "Синхронизация недоступна")
+        case .disabled: String(localized: "Синхронизация выключена")
+        case .invalidCode: String(localized: "Неверный код подключения")
+        case .synced: String(localized: "Синхронизировано")
+        case .readOnly: String(localized: "Синхронизация: только чтение")
+        case .conflict: String(localized: "Есть конфликт изменений")
+        case .deleted: String(localized: "Облачная копия удалена")
+        case let .failure(message): message
+        }
+    }
+
+    var hasIssue: Bool {
+        switch self {
+        case .unavailable, .disabled, .synced, .conflict: false
+        default: true
+        }
+    }
+}
+
 @MainActor @Observable
 final class HealthSyncController {
     typealias Exchange = @Sendable (
@@ -20,7 +56,20 @@ final class HealthSyncController {
         )
     }
 
-    private(set) var status = "Синхронизация недоступна"
+    private(set) var phase: HealthSyncPhase = .unavailable {
+        didSet {
+            if case .failure = phase {} else {
+                failureIssue = nil
+            }
+        }
+    }
+
+    private(set) var failureIssue: HealthSyncFailureIssue?
+
+    var status: String {
+        phase.label
+    }
+
     private(set) var busy = false
     private(set) var lastSuccessfulSync: Date?
     var code: String? {
@@ -148,7 +197,7 @@ final class HealthSyncController {
         self.context = context
         key = nil
         rotating = false
-        status = context == nil ? "Синхронизация недоступна" : "Синхронизация выключена"
+        phase = context == nil ? .unavailable : .disabled
         guard let context else { return }
 
         store.syncNow = { [weak self] in self?.scheduleSync() }
@@ -195,7 +244,7 @@ final class HealthSyncController {
         invalidate()
         do {
             try removeKeys(channel: context.channel)
-            status = "Синхронизация выключена"
+            phase = .disabled
         } catch {
             report(error)
         }
@@ -241,7 +290,7 @@ final class HealthSyncController {
         guard let key = Data(base64Encoded: code.trimmingCharacters(in: .whitespacesAndNewlines)),
               key.count == 32
         else {
-            status = "Неверный код подключения"
+            phase = .invalidCode
             return
         }
         run(setup: .join) { controller, session in
@@ -379,7 +428,9 @@ final class HealthSyncController {
                 try removeKeys(channel: session.channel)
                 report(error, setup: setup)
             } catch {
-                status = "Доступ к синхронизации отозван. Не удалось удалить ключ с этого устройства."
+                setFailure(
+                    String(localized: "Доступ к синхронизации отозван. Не удалось удалить ключ с этого устройства.")
+                )
             }
         } else if case HealthStorageError.conflict = error {
             // A local commit raced the storage CAS; pull before reusing the checkpoint.
@@ -514,7 +565,7 @@ final class HealthSyncController {
             remoteBaseline: remoteBaseline
         )
         try check(session)
-        status = readOnly ? "Синхронизация: только чтение" : "Синхронизировано"
+        phase = readOnly ? .readOnly : .synced
     }
 
     private func sync(
@@ -580,14 +631,14 @@ final class HealthSyncController {
         {
             try check(session)
             conflict = nil
-            status = readOnly ? "Синхронизация: только чтение" : "Синхронизировано"
+            phase = readOnly ? .readOnly : .synced
             return true
         }
         let result = try await Self.prepare(state, reply: reply, decision: decision)
         try check(session)
         guard let merged = result.records else {
             conflict = result.conflict
-            status = "Есть конфликт изменений"
+            phase = .conflict
             return false
         }
         var version = reply.version
@@ -707,7 +758,7 @@ final class HealthSyncController {
         lastSuccessfulSync = nil
         try removeKeys(channel: session.channel)
         conflict = nil
-        status = "Облачная копия удалена"
+        phase = .deleted
     }
 
     private func removeKeys(channel: String) throws {
@@ -721,80 +772,106 @@ final class HealthSyncController {
 
     private func report(_ error: Error, setup: Setup? = nil) {
         let action = switch setup {
-        case .start: "Не удалось включить синхронизацию"
-        case .join: "Не удалось подключиться"
-        case nil: "Не удалось синхронизировать"
+        case .start: String(localized: "Не удалось включить синхронизацию")
+        case .join: String(localized: "Не удалось подключиться")
+        case nil: String(localized: "Не удалось синхронизировать")
         }
-        status = switch error {
+        let message: String = switch error {
         case JoinError.missingCopy:
-            "Облачная копия не найдена. Попросите владельца дневника включить синхронизацию здоровья."
-        case HealthSyncError.stale: "Данные изменились. Повторите попытку."
-        case HealthSyncError.damaged: "Не удалось прочитать данные синхронизации."
-        case HealthSyncError.tooLarge: "Облачная копия слишком большая."
+            String(
+                localized: "Облачная копия не найдена. Попросите владельца дневника включить синхронизацию здоровья."
+            )
+        case HealthSyncError.stale: String(localized: "Данные изменились. Повторите попытку.")
+        case HealthSyncError.damaged: String(localized: "Не удалось прочитать данные синхронизации.")
+        case HealthSyncError.tooLarge: String(localized: "Облачная копия слишком большая.")
         case HealthSyncError.code:
-            setup == .start
-                ? "Не удалось включить синхронизацию: неверный ключ. Выберите «Восстановить подключение по коду»."
-                : "\(action): неверный ключ. Используйте действующий код подключения."
+            if setup == .start {
+                String(
+                    localized: "Не удалось включить синхронизацию: неверный ключ. Выберите «Восстановить подключение по коду»."
+                )
+            } else {
+                String(localized: "\(action): неверный ключ. Используйте действующий код подключения.")
+            }
         default: accessMessage(error, action: action) ?? serviceMessage(error, action: action)
         }
+        setFailure(message, issue: failureIssue(for: error))
+    }
+
+    private func failureIssue(for error: Error) -> HealthSyncFailureIssue? {
+        switch error {
+        case HealthSyncError.damaged: .damaged
+        case HealthSyncError.tooLarge: .tooLarge
+        default: nil
+        }
+    }
+
+    private func setFailure(_ message: String, issue: HealthSyncFailureIssue? = nil) {
+        failureIssue = issue
+        phase = .failure(message)
     }
 
     private func accessMessage(_ error: Error, action: String) -> String? {
         switch error {
         case HealthSyncError.denied:
-            "\(action): нет доступа. Проверьте общий доступ к дневнику и повторите попытку."
+            String(localized: "\(action): нет доступа. Проверьте общий доступ к дневнику и повторите попытку.")
         case HealthSyncError.shareDenied:
-            "\(action): не удалось подтвердить общий доступ к дневнику в iCloud."
+            String(localized: "\(action): не удалось подтвердить общий доступ к дневнику в iCloud.")
         case HealthSyncError.shareMissing:
-            "\(action): не найдена запись общего доступа к дневнику в iCloud."
+            String(localized: "\(action): не найдена запись общего доступа к дневнику в iCloud.")
         case HealthSyncError.revoked:
-            "Доступ к синхронизации здоровья отозван."
+            String(localized: "Доступ к синхронизации здоровья отозван.")
         case let HealthSyncError.shareCheckDenied(check):
-            "\(action): \(shareCheckMessage(check)) (\(check.rawValue))."
+            String(localized: "\(action): \(shareCheckMessage(check)) (\(check.rawValue)).")
         case HealthSyncError.membership:
-            "\(action): участие в общем дневнике не подтверждено. Проверьте доступ к дневнику в iCloud."
+            String(
+                localized: "\(action): участие в общем дневнике не подтверждено. Проверьте доступ к дневнику в iCloud."
+            )
         case HealthSyncError.permission:
-            "\(action): недостаточно прав для этого действия."
+            String(localized: "\(action): недостаточно прав для этого действия.")
         case HealthSyncError.rosterExpired:
-            "Попросите владельца открыть «Малыш», чтобы обновить доступ к синхронизации."
+            String(localized: "Попросите владельца открыть «Малыш», чтобы обновить доступ к синхронизации.")
         case HealthSyncError.identityDenied:
-            "\(action): не удалось подтвердить аккаунт iCloud. Проверьте, что используете нужный аккаунт."
+            String(
+                localized: "\(action): не удалось подтвердить аккаунт iCloud. Проверьте, что используете нужный аккаунт."
+            )
         default: nil
         }
     }
 
     private func shareCheckMessage(_ check: HealthShareCheck) -> String {
         switch check {
-        case .cloudAccess: "iCloud отклонил запрос сервера к общему дневнику"
-        case .cloudMissing: "iCloud не нашёл запись общего доступа"
-        case .cloudRequest: "iCloud отклонил параметры запроса проверки"
-        case .cloudHTTP: "iCloud вернул неожиданный статус ответа"
-        case .cloudRecord: "не удалось прочитать запись общего доступа из ответа iCloud"
-        case .shareShape: "не удалось распознать структуру записи общего доступа"
-        case .shareOwner: "не удалось подтвердить владельца общего дневника"
-        case .shareActor: "не удалось подтвердить аккаунт участника"
-        case .shareZone: "зона записи общего доступа не совпала с зоной дневника"
-        case .shareRoster: "не удалось подтвердить участие по списку участников"
+        case .cloudAccess: String(localized: "iCloud отклонил запрос сервера к общему дневнику")
+        case .cloudMissing: String(localized: "iCloud не нашёл запись общего доступа")
+        case .cloudRequest: String(localized: "iCloud отклонил параметры запроса проверки")
+        case .cloudHTTP: String(localized: "iCloud вернул неожиданный статус ответа")
+        case .cloudRecord: String(localized: "не удалось прочитать запись общего доступа из ответа iCloud")
+        case .shareShape: String(localized: "не удалось распознать структуру записи общего доступа")
+        case .shareOwner: String(localized: "не удалось подтвердить владельца общего дневника")
+        case .shareActor: String(localized: "не удалось подтвердить аккаунт участника")
+        case .shareZone: String(localized: "зона записи общего доступа не совпала с зоной дневника")
+        case .shareRoster: String(localized: "не удалось подтвердить участие по списку участников")
         }
     }
 
     private func serviceMessage(_ error: Error, action: String) -> String {
         switch error {
         case HealthSyncError.shareUnavailable:
-            "\(action): проверка общего доступа в iCloud недоступна. Повторите позже."
+            String(localized: "\(action): проверка общего доступа в iCloud недоступна. Повторите позже.")
         case HealthSyncError.identityUnavailable:
-            "\(action): проверка аккаунта iCloud недоступна. Повторите позже."
+            String(localized: "\(action): проверка аккаунта iCloud недоступна. Повторите позже.")
         case HealthSyncError.storage:
-            "\(action): облачное хранилище недоступно. Повторите позже."
+            String(localized: "\(action): облачное хранилище недоступно. Повторите позже.")
         case HealthSyncError.configuration:
-            "\(action): не удалось получить настройки сервиса. Повторите позже."
+            String(localized: "\(action): не удалось получить настройки сервиса. Повторите позже.")
         case HealthSyncError.webAuthentication:
-            "\(action): не удалось пройти авторизацию iCloud. Проверьте вход в iCloud и повторите попытку."
+            String(
+                localized: "\(action): не удалось пройти авторизацию iCloud. Проверьте вход в iCloud и повторите попытку."
+            )
         case HealthSyncError.network:
-            "\(action): ошибка сети. Проверьте подключение к интернету и повторите попытку."
+            String(localized: "\(action): ошибка сети. Проверьте подключение к интернету и повторите попытку.")
         case HealthSyncError.unavailable:
-            "\(action): сервис недоступен. Повторите позже."
-        default: "\(action). Повторите позже."
+            String(localized: "\(action): сервис недоступен. Повторите позже.")
+        default: String(localized: "\(action). Повторите позже.")
         }
     }
 }

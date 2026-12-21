@@ -5,8 +5,13 @@ final class MilestoneUITests: XCTestCase {
     /// MI-U / MA-A: cancelling leaves Today unconsumed; fresh openings always ask about sound.
     func testTodayCelebrationCollectionDetailAndPostcard() {
         continueAfterFailure = false
-        let app = XCUIApplication()
-        app.launchArguments = ["--ui-testing", "--reset-data", "--milestone-fixture", "--enable-milestones"]
+        let app = testApplication()
+        app.launchArguments = testLaunchArguments([
+            "--ui-testing",
+            "--reset-data",
+            "--milestone-fixture",
+            "--enable-milestones",
+        ])
         app.launch()
 
         let today = app.buttons["milestone.today.open"]
@@ -138,8 +143,8 @@ final class MilestoneUITests: XCTestCase {
     // MI-U: the same confirmed-child fixture remains navigable without exposing milestone entry points.
     func testWithoutFlagHidesMilestonesAndKeepsDiaryNavigation() {
         continueAfterFailure = false
-        let app = XCUIApplication()
-        app.launchArguments = ["--ui-testing", "--reset-data", "--milestone-fixture"]
+        let app = testApplication()
+        app.launchArguments = testLaunchArguments(["--ui-testing", "--reset-data", "--milestone-fixture"])
         app.launch()
 
         let openProfile = app.buttons["child.profile.open"]

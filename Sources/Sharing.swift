@@ -36,25 +36,72 @@ struct PendingFamilyInvitation {
     }
 }
 
+/// Typed invitation state; presentation text never participates in logic.
+enum FamilyMemberAcceptance: String, Codable, Sendable, Equatable {
+    case accepted, pending, removed, unknown
+
+    init(acceptanceStatus: CKShare.ParticipantAcceptanceStatus) {
+        switch acceptanceStatus {
+        case .accepted: self = .accepted
+        case .pending: self = .pending
+        case .removed: self = .removed
+        case .unknown: self = .unknown
+        @unknown default: self = .unknown
+        }
+    }
+
+    /// Reads pre-localization roster cache rows that stored the Russian display text.
+    init?(legacyStatus: String) {
+        switch legacyStatus {
+        case "В семье": self = .accepted
+        case "Приглашение отправлено": self = .pending
+        case "Доступ прекращён": self = .removed
+        case "Статус пока неизвестен": self = .unknown
+        default: return nil
+        }
+    }
+
+    var label: String {
+        switch self {
+        case .accepted: String(localized: "В семье")
+        case .pending: String(localized: "Приглашение отправлено")
+        case .removed: String(localized: "Доступ прекращён")
+        case .unknown: String(localized: "Статус пока неизвестен")
+        }
+    }
+
+    /// Stable legacy text for downgrade compatibility of the local presentation cache.
+    var legacyStatus: String {
+        switch self {
+        case .accepted: "В семье"
+        case .pending: "Приглашение отправлено"
+        case .removed: "Доступ прекращён"
+        case .unknown: "Статус пока неизвестен"
+        }
+    }
+}
+
 /// Presentation-only identities; never persist this snapshot or display its internal IDs.
 struct FamilyMember: Identifiable, Equatable {
-    static let acceptedStatus = "В семье"
-
     let id: String
     let name: String
     let role: String
-    let status: String
+    let acceptance: FamilyMemberAcceptance?
     let isCurrentUser: Bool
     let isOwner: Bool
     let canEdit: Bool
 
-    init(id: String, name: String, role: String, status: String, isCurrentUser: Bool,
-         isOwner: Bool = false, canEdit: Bool = true)
+    var status: String {
+        acceptance?.label ?? ""
+    }
+
+    init(id: String, name: String, role: String, acceptance: FamilyMemberAcceptance? = .accepted,
+         isCurrentUser: Bool, isOwner: Bool = false, canEdit: Bool = true)
     {
         self.id = id
         self.name = name
         self.role = role
-        self.status = status
+        self.acceptance = acceptance
         self.isCurrentUser = isCurrentUser
         self.isOwner = isOwner
         self.canEdit = canEdit
@@ -70,18 +117,11 @@ struct FamilyMember: Identifiable, Equatable {
         canEdit: Bool = true
     ) -> FamilyMember {
         let formattedName = displayName(nameComponents) ?? ""
-        let status = switch acceptanceStatus {
-        case .accepted: acceptedStatus
-        case .pending: "Приглашение отправлено"
-        case .removed: "Доступ прекращён"
-        case .unknown: "Статус пока неизвестен"
-        @unknown default: "Статус пока неизвестен"
-        }
         return FamilyMember(
             id: id,
             name: profile.flatMap { $0.name.isEmpty ? nil : $0.name } ?? formattedName,
             role: profile?.role.label ?? ParentRole.parent.label,
-            status: status,
+            acceptance: FamilyMemberAcceptance(acceptanceStatus: acceptanceStatus),
             isCurrentUser: isCurrentUser,
             isOwner: isOwner,
             canEdit: canEdit
@@ -554,7 +594,7 @@ extension Persistence {
                             continuation.resume(throwing: error)
                         } else if let share {
                             share.publicPermission = .none
-                            share[CKShare.SystemFieldKey.title] = "Малыш" as CKRecordValue
+                            share[CKShare.SystemFieldKey.title] = String(localized: "app.name") as CKRecordValue
                             if let thumbnail {
                                 share[thumbnailKey] = thumbnail as CKRecordValue
                             }
@@ -648,7 +688,7 @@ struct ShareSheet: UIViewControllerRepresentable {
         }
 
         func itemTitle(for _: UICloudSharingController) -> String? {
-            "Дневник малыша"
+            String(localized: "Дневник малыша")
         }
 
         func itemThumbnailData(for _: UICloudSharingController) -> Data? {

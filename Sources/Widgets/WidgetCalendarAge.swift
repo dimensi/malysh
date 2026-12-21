@@ -29,33 +29,26 @@ struct WidgetCalendarAge {
     }
 
     var monthText: String {
-        "\(months) \(Self.plural(months, "месяц", "месяца", "месяцев"))"
+        String(localized: "\(months) месяцев")
     }
 
+    /// Pluralized unit for the watch widget's separate number/unit layout.
     var yearUnit: String {
-        Self.plural(years, "год", "года", "лет")
+        let phrase = yearText
+        let prefix = years.formatted()
+        guard phrase.hasPrefix(prefix) else { return phrase }
+        return String(phrase.dropFirst(prefix.count)).trimmingCharacters(in: .whitespaces)
     }
 
     var yearText: String {
-        "\(years) \(yearUnit)"
+        String(localized: "\(years) лет")
     }
 
     var weekText: String {
-        "\(days / 7 + 1)-я неделя жизни"
+        String(localized: "\(days / 7 + 1)-я неделя жизни")
     }
 
     static func dayText(_ days: Int) -> String {
-        "\(days) \(plural(days, "день", "дня", "дней"))"
-    }
-
-    private static func plural(_ count: Int, _ one: String, _ few: String, _ many: String) -> String {
-        if (11 ... 14).contains(count % 100) {
-            return many
-        }
-        switch count % 10 {
-        case 1: return one
-        case 2 ... 4: return few
-        default: return many
-        }
+        String(localized: "\(days) дней")
     }
 }

@@ -23,12 +23,13 @@ struct ChildPhotoAvatar: View {
     static func accessibilityValue(for store: AppStore) -> String {
         let gallery = store.photoGallery
         _ = gallery.revision
-        guard let baby = store.baby else { return "Фотографий пока нет" }
+        guard let baby = store.baby else { return String(localized: "Фотографий пока нет") }
         let photos = (try? gallery.photos(babyID: baby.id)) ?? []
         guard let photo = BabyPhoto.avatar(in: photos, pinnedID: baby.pinnedPhotoID) else {
-            return "Фотографий пока нет"
+            return String(localized: "Фотографий пока нет")
         }
-        return "Главное фото от \(photo.capturedAt.formatted(date: .long, time: .shortened))"
+        let date = photo.capturedAt.formatted(date: .long, time: .shortened)
+        return String(localized: "Главное фото от \(date)")
     }
 }
 
@@ -149,7 +150,9 @@ private struct PhotoAddPresentation<Content: View>: View {
                         guard isCurrentImport(session) else { return }
                         do {
                             guard let data = try await item.loadTransferable(type: Data.self) else {
-                                transferError = "Не удалось загрузить фотографию. Выберите её снова."
+                                transferError = String(
+                                    localized: "Не удалось загрузить фотографию. Выберите её снова."
+                                )
                                 continue
                             }
                             guard isCurrentImport(session) else { return }
@@ -159,7 +162,11 @@ private struct PhotoAddPresentation<Content: View>: View {
                                 babyID: id,
                                 session: session
                             )
-                        } catch { transferError = "Не удалось загрузить фотографию. Выберите её снова." }
+                        } catch {
+                            transferError = String(
+                                localized: "Не удалось загрузить фотографию. Выберите её снова."
+                            )
+                        }
                     }
                     finishImport(session, error: transferError)
                 }
@@ -470,7 +477,9 @@ struct PhotoGalleryView: View {
         .onChange(of: recoveryItem) { _, item in
             guard let item, let photo = recoveryPhoto else { return }
             guard let identifier = item.itemIdentifier else {
-                store.photoGallery.errorMessage = "Не удалось определить снимок в Фото. Выберите его снова."
+                store.photoGallery.errorMessage = String(
+                    localized: "Не удалось определить снимок в Фото. Выберите его снова."
+                )
                 return
             }
             Task {
@@ -676,7 +685,9 @@ struct PhotoGalleryView: View {
                         }
                         endSelection()
                     } catch {
-                        store.photoGallery.errorMessage = "Удалено \(deleted) из \(count). \(error.localizedDescription)"
+                        store.photoGallery.errorMessage = String(
+                            localized: "Удалено \(deleted) из \(count). \(error.localizedDescription)"
+                        )
                     }
                 }.accessibilityIdentifier("photo.selection.confirmDelete")
                 Button("Отмена", role: .cancel) {}.accessibilityIdentifier("photo.selection.cancelDelete")
@@ -805,7 +816,7 @@ struct PhotoGalleryView: View {
         } catch {
             endSelection()
             showingViewer = false
-            loadError = "Попробуйте открыть галерею снова."
+            loadError = String(localized: "Попробуйте открыть галерею снова.")
         }
     }
 }
@@ -1067,7 +1078,9 @@ private struct PhotoViewer: View {
                 photoID: photo.id,
                 image: image,
                 accessibilityIdentifier: "photo.full.\(photo.id)",
-                accessibilityLabel: "Фотография, \(photo.capturedAt.formatted(date: .long, time: .shortened))",
+                accessibilityLabel: String(
+                    localized: "Фотография, \(photo.capturedAt.formatted(date: .long, time: .shortened))"
+                ),
                 resetToken: zoomResetToken,
                 onZoomChange: { zoomed in
                     if selection == photo.id {
@@ -1135,7 +1148,8 @@ private final class PhotoShareFiles: Identifiable {
                     throw CocoaError(.fileReadUnknown)
                 }
                 let suffix = data.starts(with: [0xFF, 0xD8]) ? "jpg" : "heic"
-                let url = directory.appendingPathComponent("\(photo.id).\(suffix)")
+                let name = "\(String(localized: "Фото"))-\(photo.id.uuidString.prefix(8)).\(suffix)"
+                let url = directory.appendingPathComponent(name)
                 try data.write(to: url, options: .atomic)
                 return url
             }
@@ -1143,7 +1157,9 @@ private final class PhotoShareFiles: Identifiable {
         } catch {
             try? fileManager.removeItem(at: directory)
             throw CocoaError(.fileWriteUnknown, userInfo: [
-                NSLocalizedDescriptionKey: "Не удалось подготовить фотографию. Попробуйте снова.",
+                NSLocalizedDescriptionKey: String(
+                    localized: "Не удалось подготовить фотографию. Попробуйте снова."
+                ),
             ])
         }
     }

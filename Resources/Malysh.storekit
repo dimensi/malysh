@@ -8,12 +8,12 @@
       "internalID" : "89586304",
       "localizations" : [
         {
-          "description" : "Automate diary exports to your server",
+          "description" : "Diary period reports and automated export",
           "displayName" : "Malysh Pro",
           "locale" : "en_US"
         },
         {
-          "description" : "Автоэкспорт дневника на ваш сервер",
+          "description" : "Отчёты за период и автоэкспорт дневника",
           "displayName" : "Малыш Про",
           "locale" : "ru"
         }

@@ -4,10 +4,10 @@ public enum EventKind: String, Codable, CaseIterable, Sendable {
     case breast, bottle, diaper, sleep
     public var label: String {
         switch self {
-        case .breast: "Грудь"
-        case .bottle: "Бутылочка"
-        case .diaper: "Подгузник"
-        case .sleep: "Сон"
+        case .breast: String(localized: "Грудь")
+        case .bottle: String(localized: "Бутылочка")
+        case .diaper: String(localized: "Подгузник")
+        case .sleep: String(localized: "Сон")
         }
     }
 }
@@ -15,14 +15,14 @@ public enum EventKind: String, Codable, CaseIterable, Sendable {
 public enum BreastSide: String, Codable, CaseIterable, Sendable {
     case left, right
     public var label: String {
-        self == .left ? "Левая" : "Правая"
+        self == .left ? String(localized: "Левая") : String(localized: "Правая")
     }
 }
 
 public enum BottleType: String, Codable, CaseIterable, Sendable {
     case formula, expressed
     public var label: String {
-        self == .formula ? "Смесь" : "Сцеженное молоко"
+        self == .formula ? String(localized: "Смесь") : String(localized: "Сцеженное молоко")
     }
 }
 
@@ -30,9 +30,9 @@ public enum DiaperType: String, Codable, CaseIterable, Sendable {
     case wet, dirty, mixed
     public var label: String {
         switch self {
-        case .wet: "Мокрый"
-        case .dirty: "Стул"
-        case .mixed: "Смешанный"
+        case .wet: String(localized: "Мокрый")
+        case .dirty: String(localized: "Стул")
+        case .mixed: String(localized: "Смешанный")
         }
     }
 }
@@ -45,16 +45,16 @@ public enum StoolColor: Codable, CaseIterable, Hashable, Sendable {
 
     public var label: String {
         switch self {
-        case .black: "Чёрный"
-        case .darkGreen: "Тёмно-зелёный"
-        case .green: "Зелёный"
-        case .yellow: "Жёлтый"
-        case .mustard: "Горчичный"
-        case .brown: "Коричневый"
-        case .gray: "Серый"
-        case .pale: "Белёсый / очень бледный"
-        case .red: "Красный"
-        case .unknown: "Неизвестный"
+        case .black: String(localized: "Чёрный")
+        case .darkGreen: String(localized: "Тёмно-зелёный")
+        case .green: String(localized: "Зелёный")
+        case .yellow: String(localized: "Жёлтый")
+        case .mustard: String(localized: "Горчичный")
+        case .brown: String(localized: "Коричневый")
+        case .gray: String(localized: "Серый")
+        case .pale: String(localized: "Белёсый / очень бледный")
+        case .red: String(localized: "Красный")
+        case .unknown: String(localized: "Неизвестный")
         }
     }
 
@@ -92,13 +92,13 @@ public enum StoolConsistency: Codable, CaseIterable, Hashable, Sendable {
 
     public var label: String {
         switch self {
-        case .watery: "Водянистый"
-        case .loose: "Жидкий"
-        case .mushy: "Кашицеобразный"
-        case .soft: "Мягкий"
-        case .firm: "Плотный"
-        case .hardDry: "Твёрдый, сухой"
-        case .unknown: "Неизвестный"
+        case .watery: String(localized: "Водянистый")
+        case .loose: String(localized: "Жидкий")
+        case .mushy: String(localized: "Кашицеобразный")
+        case .soft: String(localized: "Мягкий")
+        case .firm: String(localized: "Плотный")
+        case .hardDry: String(localized: "Твёрдый, сухой")
+        case .unknown: String(localized: "Неизвестный")
         }
     }
 
@@ -148,8 +148,8 @@ public struct StoolDetails: Codable, Sendable, Equatable {
         [
             color?.label,
             consistency?.label,
-            containsBlood.map { $0 ? "Заметна кровь" : "Кровь не замечена" },
-            containsMucus.map { $0 ? "Заметна слизь" : "Слизь не замечена" },
+            containsBlood.map { $0 ? String(localized: "Заметна кровь") : String(localized: "Кровь не замечена") },
+            containsMucus.map { $0 ? String(localized: "Заметна слизь") : String(localized: "Слизь не замечена") },
         ].compactMap(\.self)
     }
 }
@@ -159,9 +159,19 @@ public enum ParentRole: String, Codable, CaseIterable, Sendable {
 
     public var label: String {
         switch self {
-        case .father: "Папа"
-        case .mother: "Мама"
-        case .parent: "Родитель"
+        case .father: String(localized: "Папа")
+        case .mother: String(localized: "Мама")
+        case .parent: String(localized: "Родитель")
+        }
+    }
+
+    /// Resolves cached presentation labels from any supported language to a stable role.
+    public init?(displayLabel: String) {
+        switch displayLabel {
+        case "Мама", "Mom", "Ана": self = .mother
+        case "Папа", "Dad", "Әке": self = .father
+        case "Родитель", "Parent", "Ата-ана": self = .parent
+        default: return nil
         }
     }
 }
@@ -171,8 +181,8 @@ public enum ParentProfileError: Error, LocalizedError {
 
     public var errorDescription: String? {
         switch self {
-        case .emptyName: "Введите имя родителя."
-        case .memberUnavailable: "Участник семьи пока недоступен. Откройте настройки снова."
+        case .emptyName: String(localized: "Введите имя родителя.")
+        case .memberUnavailable: String(localized: "Участник семьи пока недоступен. Откройте настройки снова.")
         }
     }
 }
@@ -260,6 +270,9 @@ public struct CivilTime: Codable, Sendable, Equatable {
 }
 
 public struct Baby: Identifiable, Codable, Sendable, Equatable {
+    /// Name of the automatically seeded legacy starter diary. Keep this literal for lookup compatibility.
+    static let legacyStarterName = "Малыш"
+
     public var id: UUID
     public var name: String
     public var birthDate: Date
@@ -319,11 +332,11 @@ public enum EventValidationError: Error, LocalizedError, Sendable {
     case futureStart, invalidEnd, invalidDuration, invalidVolume, invalidSideStart
     public var errorDescription: String? {
         switch self {
-        case .futureStart: "Начало события не может быть в будущем."
-        case .invalidEnd: "Окончание должно быть после начала и не в будущем."
-        case .invalidDuration: "Длительность должна быть конечной и неотрицательной."
-        case .invalidVolume: "Объём должен быть от 1 до 2000 мл."
-        case .invalidSideStart: "Время начала кормления не соответствует событию."
+        case .futureStart: String(localized: "Начало события не может быть в будущем.")
+        case .invalidEnd: String(localized: "Окончание должно быть после начала и не в будущем.")
+        case .invalidDuration: String(localized: "Длительность должна быть конечной и неотрицательной.")
+        case .invalidVolume: String(localized: "Объём должен быть от 1 до 2000 мл.")
+        case .invalidSideStart: String(localized: "Время начала кормления не соответствует событию.")
         }
     }
 }
@@ -338,15 +351,19 @@ public enum ActiveTimerStartAdjustmentError: Error, LocalizedError, Equatable, S
     public var errorDescription: String? {
         switch self {
         case .notActiveTimer:
-            "Время начала можно изменить только у активного таймера сна или кормления."
+            String(localized: "Время начала можно изменить только у активного таймера сна или кормления.")
         case .futureStart:
-            "Начало не может быть в будущем."
+            String(localized: "Начало не может быть в будущем.")
         case let .afterFirstSideSwitch(date):
-            "Начало не может быть позже первого переключения груди — \(date.formatted(date: .omitted, time: .shortened))."
+            String(
+                localized: "Начало не может быть позже первого переключения груди — \(date.formatted(date: .omitted, time: .shortened))."
+            )
         case .unknownBreastHistory:
-            "Не удалось определить историю переключения груди. Завершите таймер и исправьте запись в истории."
+            String(
+                localized: "Не удалось определить историю переключения груди. Завершите таймер и исправьте запись в истории."
+            )
         case .invalidDuration:
-            "Нельзя изменить начало: продолжительность не может быть отрицательной."
+            String(localized: "Нельзя изменить начало: продолжительность не может быть отрицательной.")
         }
     }
 }

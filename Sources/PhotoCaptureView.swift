@@ -68,11 +68,13 @@ struct PhotoCaptureView: UIViewControllerRepresentable {
             let allowed = await AVCaptureDevice.requestAccess(for: .video)
             guard isActive, !Task.isCancelled else { return }
             guard allowed else {
-                fail("Разрешите доступ к камере в Настройках, чтобы сфотографировать малыша.")
+                fail(String(
+                    localized: "Разрешите доступ к камере в Настройках, чтобы сфотографировать малыша."
+                ))
                 return
             }
             guard UIImagePickerController.isSourceTypeAvailable(.camera) else {
-                fail("Камера недоступна. Выберите фотографию из Фото.")
+                fail(String(localized: "Камера недоступна. Выберите фотографию из Фото."))
                 return
             }
             let picker = UIImagePickerController()
@@ -103,7 +105,7 @@ struct PhotoCaptureView: UIViewControllerRepresentable {
             // The system camera may only supply originalImage. Encode its full pixel buffer
             // once, at maximum quality, retaining the camera metadata and EXIF orientation.
             guard let image = info[.originalImage] as? UIImage, let pixels = image.cgImage else {
-                fail("Не удалось получить фотографию. Попробуйте снова.")
+                fail(String(localized: "Не удалось получить фотографию. Попробуйте снова."))
                 return
             }
             var metadata = info[.mediaMetadata] as? [String: Any] ?? [:]
@@ -112,12 +114,12 @@ struct PhotoCaptureView: UIViewControllerRepresentable {
             let data = NSMutableData()
             guard let destination = CGImageDestinationCreateWithData(data, UTType.jpeg.identifier as CFString, 1, nil)
             else {
-                fail("Не удалось сохранить фотографию. Попробуйте снова.")
+                fail(String(localized: "Не удалось сохранить фотографию. Попробуйте снова."))
                 return
             }
             CGImageDestinationAddImage(destination, pixels, metadata as CFDictionary)
             guard CGImageDestinationFinalize(destination) else {
-                fail("Не удалось сохранить фотографию. Попробуйте снова.")
+                fail(String(localized: "Не удалось сохранить фотографию. Попробуйте снова."))
                 return
             }
             finish(data as Data)

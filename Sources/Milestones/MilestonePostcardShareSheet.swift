@@ -17,7 +17,7 @@ final class MilestonePostcardFile: Identifiable, Sendable {
             UUID().uuidString,
             isDirectory: true
         )
-        let url = directory.appendingPathComponent("Открытка.png")
+        let url = directory.appendingPathComponent(String(localized: "Открытка.png"))
         try FileManager.default.createDirectory(
             at: directory, withIntermediateDirectories: false,
             attributes: [.protectionKey: FileProtectionType.complete]

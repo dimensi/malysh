@@ -5,6 +5,7 @@ struct HealthCalendarIntegrationView: View {
     let babyID: UUID
     let visitID: UUID
     let title: String
+    let displayTitle: String
     let doctor: String
     let facility: String
     let start: Date
@@ -41,6 +42,7 @@ struct HealthCalendarIntegrationView: View {
     private var visit: HealthCalendarIntegrationStore.Visit {
         .init(
             title: title,
+            displayTitle: displayTitle,
             doctor: doctor,
             facility: facility,
             start: start,
@@ -105,8 +107,10 @@ struct HealthCalendarIntegrationView: View {
             Text("Apple Календарь")
         } footer: {
             Text(
-                "Событие со ссылкой на визит появится после сохранения в Календаре. Изменения не синхронизируются. " +
-                    "Связь с существующим событием сохраняется только на этом устройстве."
+                """
+                Событие со ссылкой на визит появится после сохранения в Календаре. Изменения не синхронизируются. \
+                Связь с существующим событием сохраняется только на этом устройстве.
+                """
             )
         }
         .disabled(applyingTime)
@@ -124,7 +128,7 @@ struct HealthCalendarIntegrationView: View {
             } catch is CancellationError {
                 return
             } catch {
-                message = "Не удалось прочитать локальную связь с календарём."
+                message = String(localized: "Не удалось прочитать локальную связь с календарём.")
             }
         }
         .task(id: checkingLink) {
@@ -160,13 +164,18 @@ struct HealthCalendarIntegrationView: View {
     private func linkedEvent(_ link: HealthCalendarIntegrationStore.Link) -> some View {
         switch resolution {
         case let .event(event):
-            LabeledContent("Событие", value: event.title.isEmpty ? "Без названия" : event.title)
+            LabeledContent(
+                "Событие",
+                value: event.title.isEmpty ? String(localized: "Без названия") : event.title
+            )
             if event.id.occurrence != nil {
                 Text("Связь только с этим повтором события.").foregroundStyle(.secondary)
             }
             titleChangeNotice(event, link: link)
             if event.start != start || event.minutes != durationMinutes {
-                let dateFormat = Date.FormatStyle(date: .abbreviated, time: .shortened, timeZone: visit.timeZone)
+                let dateFormat = Date.FormatStyle(
+                    date: .abbreviated, time: .shortened, locale: .current, timeZone: visit.timeZone
+                )
                 let calendarChanged = event.start != link.calendarStart || event.end != link.calendarEnd
                 let visitChanged = start != link.visitStart || durationMinutes != link.visitMinutes
                 if calendarChanged, visitChanged {
@@ -240,9 +249,9 @@ struct HealthCalendarIntegrationView: View {
         do {
             try await action()
         } catch is HealthCalendarSelectionChanged {
-            message = "Событие изменилось. Проверьте его и повторите действие."
+            message = String(localized: "Событие изменилось. Проверьте его и повторите действие.")
         } catch {
-            message = "Не удалось завершить действие. Проверьте визит и попробуйте снова."
+            message = String(localized: "Не удалось завершить действие. Проверьте визит и попробуйте снова.")
         }
         refresh += 1
     }

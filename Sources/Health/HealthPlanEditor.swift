@@ -125,7 +125,7 @@ struct HealthPlanEditor: View {
     }
 
     private var stageRow: some View {
-        HealthSelectionRow(label: "Этап вакцинации", value: item.dose ?? "", placeholder: "Выбрать") {
+        HealthSelectionRow(label: "Этап вакцинации", value: item.displayDose ?? "", placeholder: "Выбрать") {
             HealthValuePicker(
                 title: "Этап вакцинации",
                 knownTitle: "Этапы вакцинации",
@@ -142,7 +142,7 @@ struct HealthPlanEditor: View {
     private var infectionRow: some View {
         HealthSelectionRow(
             label: "Инфекция",
-            value: item.infections.joined(separator: ", "),
+            value: item.displayInfections.joined(separator: ", "),
             placeholder: "Необязательно"
         ) {
             HealthValuePicker(
@@ -160,7 +160,9 @@ struct HealthPlanEditor: View {
     }
 
     private var knownStages: [HealthValueItem] {
-        var items = (HealthVaccineCatalog.russian?.stages ?? []).map { HealthValueItem(value: $0) }
+        var items = (HealthVaccineCatalog.russian?.stages ?? []).map {
+            HealthValueItem(value: $0, displayValue: HealthLocalization.localizedStage($0))
+        }
         let used = store.records.compactMap { record -> String? in
             switch record.body {
             case let .plan(plan): plan.healthIsManualPlan ? plan.dose : nil
@@ -168,13 +170,17 @@ struct HealthPlanEditor: View {
             default: nil
             }
         }
-        items.append(contentsOf: used.compactMap(\.self).map { HealthValueItem(value: $0) })
+        items.append(contentsOf: used.compactMap(\.self).map {
+            HealthValueItem(value: $0, displayValue: HealthLocalization.localizedStage($0))
+        })
 
         return items
     }
 
     private var knownInfections: [HealthValueItem] {
-        var items = (HealthVaccineCatalog.russian?.infectionNames ?? []).map { HealthValueItem(value: $0) }
+        var items = (HealthVaccineCatalog.russian?.infectionNames ?? []).map {
+            HealthValueItem(value: $0, displayValue: HealthLocalization.localizedInfection($0))
+        }
         let used = store.records.compactMap { record -> [String] in
             switch record.body {
             case let .plan(plan): plan.healthIsManualPlan ? plan.infections : []
@@ -182,7 +188,9 @@ struct HealthPlanEditor: View {
             default: []
             }
         }
-        items.append(contentsOf: used.flatMap(\.self).map { HealthValueItem(value: $0) })
+        items.append(contentsOf: used.flatMap(\.self).map {
+            HealthValueItem(value: $0, displayValue: HealthLocalization.localizedInfection($0))
+        })
 
         return items
     }

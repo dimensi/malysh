@@ -220,15 +220,7 @@ struct BirthdayStage: View {
     }
 
     private var daysTogether: LocalizedStringKey {
-        let days = payload.livedDays
-        if (11 ... 14).contains(days % 100) {
-            return "\(days) дней вместе"
-        }
-        switch days % 10 {
-        case 1: return "\(days) день вместе"
-        case 2 ... 4: return "\(days) дня вместе"
-        default: return "\(days) дней вместе"
-        }
+        "\(payload.livedDays) дней вместе"
     }
 
     private func content(height: CGFloat, @ViewBuilder _ body: () -> some View) -> some View {

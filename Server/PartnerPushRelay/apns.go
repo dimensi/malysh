@@ -174,9 +174,15 @@ func collapseKey(eventID, transition string) string {
 }
 
 func alertNotification(d registration, e eventInput) notification {
-	body := detailedBody(e, e.ActorRole)
+	var alert any
+	if d.LocalizedAlertsV1 {
+		alert = localizedAlert(e, false)
+	} else {
+		body := detailedBody(e, e.ActorRole)
+		alert = map[string]string{"title": "Малыш", "body": body}
+	}
 	aps := map[string]any{
-		"alert":           map[string]string{"title": "Малыш", "body": body},
+		"alert":           alert,
 		"sound":           "default",
 		"mutable-content": 1,
 	}
@@ -247,6 +253,90 @@ func partnerEventPayload(d registration, e eventInput) map[string]any {
 		event["deleted"] = true
 	}
 	return event
+}
+
+// localizedAlert builds the standard Localizable.strings lookup payload.
+// Regular alerts use title-loc-key/loc-key at the alert dictionary level;
+// ActivityKit uses its own alert.title/alert.body objects with loc-key.
+func localizedAlert(e eventInput, activityKit bool) any {
+	key := localizedBodyKey(e)
+	roleKey := alertActorRole(e)
+	if activityKit {
+		body := map[string]any{"loc-key": key}
+		if args := localizedBodyArgs(e, roleKey); len(args) > 0 {
+			body["loc-args"] = args
+		}
+		return map[string]any{
+			"title": map[string]any{"loc-key": "notification.partner.title"},
+			"body":  body,
+		}
+	}
+	alert := map[string]any{
+		"title-loc-key": "notification.partner.title",
+		"loc-key":       key,
+	}
+	if args := localizedBodyArgs(e, roleKey); len(args) > 0 {
+		alert["loc-args"] = args
+	}
+	return alert
+}
+
+func localizedBodyArgs(_ eventInput, _ string) []string { return nil }
+
+func alertActorRole(e eventInput) string {
+	switch e.ActorRole {
+	case "mother", "father", "parent":
+		return e.ActorRole
+	default:
+		return ""
+	}
+}
+
+func localizedBodyKey(e eventInput) string {
+	if role := alertActorRole(e); role != "" {
+		return "notification.partner." + role + "." + kindKey(e.Kind) + "." + actorActionKey(e)
+	}
+	return "notification.partner.generic." + kindKey(e.Kind) + "." + genericActionKey(e)
+}
+
+func kindKey(kind string) string {
+	switch kind {
+	case "sleep", "breast", "bottle", "diaper":
+		return kind
+	default:
+		return "diaper"
+	}
+}
+
+func actorActionKey(e eventInput) string {
+	switch e.Kind {
+	case "sleep", "breast":
+		if e.Transition == "ended" || e.End != nil {
+			return "ended"
+		}
+		return "started"
+	case "bottle":
+		return "recorded"
+	default:
+		return "changed"
+	}
+}
+
+func genericActionKey(e eventInput) string {
+	switch e.Kind {
+	case "sleep", "breast":
+		if e.Transition == "ended" {
+			return "ended"
+		}
+		if e.End != nil {
+			return "recorded"
+		}
+		return "started"
+	case "bottle":
+		return "recorded"
+	default:
+		return "changed"
+	}
 }
 
 // detailedBody renders the visible alert text. A known actorRole matches the
@@ -361,7 +451,15 @@ func activityNotification(d registration, state eventState, token, action string
 		aps["input-push-token"] = 1
 		aps["attributes-type"] = "CareActivityAttributes"
 		aps["attributes"] = map[string]any{"eventID": e.EventID, "babyID": d.DiaryID, "partnerPush": true, "relayStartID": startID}
-		aps["alert"] = map[string]string{"title": "Малыш", "body": detailedBody(e, actorRole)}
+		if d.LocalizedAlertsV1 {
+			// The alert names the parent who created the timer; state.Current may already be
+			// a later update by the other parent.
+			alertEvent := e
+			alertEvent.ActorRole = actorRole
+			aps["alert"] = localizedAlert(alertEvent, true)
+		} else {
+			aps["alert"] = map[string]string{"title": "Малыш", "body": detailedBody(e, actorRole)}
+		}
 		n.collapse = collapseKey(e.EventID, "start")
 		n.expiration = 0
 	}
