@@ -133,3 +133,82 @@ python3 Publication/AppStore/capture/record-provenance.py --repo "$PWD" --releas
   Publication/AppStore/raw/16-live-activities-lock-screen.png
 xcrun simctl shutdown "$CAPTURE_UDID"
 ```
+
+## Локализованная съёмка
+
+Существующие русские пути и команды не меняются. Для en-US и kk-KZ указывайте
+`--locale en-US` / `--locale kk-KZ` (студийные коды; аргументы приложения соответственно
+`en-US` / `kk-Cyrl` и `en_US` / `kk_KZ`). Нужны macOS, Xcode с нужными runtimes, отдельные
+симуляторы и коммит с локализацией приложения. Не используйте старый `v1.13.0` для переводов.
+
+Сначала вычитайте тексты (казахский с носителем), затем зафиксируйте одобренный
+коммит. `MALYSH_CAPTURE_REVIEWED_REF` — подтверждение оператора, а не автоматическая
+проверка качества перевода. Скрипты отклоняют отсутствующий или несовпадающий
+отпечаток коммита и ревизию без каталога нужного языка.
+
+```sh
+export MALYSH_CAPTURE_REF='<localized reviewed ref>'
+export MALYSH_CAPTURE_REVIEWED_REF="$(git rev-parse "${MALYSH_CAPTURE_REF}^{commit}")"
+bash Publication/AppStore/capture/capture-iphone.sh --locale en-US "$CAPTURE_UDID"
+bash Publication/AppStore/capture/capture-watch.sh --locale en-US "$WATCH_UDID"
+bash Publication/AppStore/capture/capture-iphone.sh --locale en-US "$DUO_UDID" \
+  Publication/AppStore/raw/en-US/duo-outer MalyshUITests/StorefrontScenes/testDuoScreens
+python3 Publication/AppStore/capture/capture-duo-inner.py "$DUO_UDID" --locale en-US
+```
+
+Для казахских изображений сайта повторите с `kk-KZ`, без подготовки метаданных App
+Store. Проверьте язык самого устройства: системные подписи на домашнем экране,
+экране блокировки и часах зависят от языка симулятора, а не только от аргументов
+приложения. Выберите язык на выделенном устройстве, перезапустите его и убедитесь
+в языке в Device Hub. Для современной ревизии заранее поместите реальный малый
+виджет сна на первый домашний экран, затем снимите
+`MalyshUITests/StorefrontWidgetScenes/testStorefrontWidget`; исторический русский
+selector для исходной ревизии остаётся доступен. Для четвёртого кадра часов
+(`today`) используйте `watch-fixture.py ... today --locale en-US` и записывайте
+реальный кадр тем же `record-provenance.py --locale en-US`; перед сохранением
+проверьте язык и отсутствие системного диалога.
+
+Каждый нерусский источник лежит в `raw/<locale>/...`, а его запись provenance
+включает locale, git ref и commit, SHA-256, модель, runtime и размер PNG.
+Проверьте все готовые изображения визуально (включая тексты на самих снимках);
+успешный XCTest сам по себе не заменяет вычитку. Не переименовывайте русские
+снимки и не подставляйте их как локализованные. Без реальной локализованной
+съёмки рендер соответствующих продуктов не готов.
+
+### Ручные кадры виджетов и Pro
+
+Для ручной съёмки используйте тот же проверенный ref, выделенный симулятор и
+синтетический дневник. Сохраните исходный PNG для вычитки вне каталога публикации.
+Переносить согласованную обрезку и конвертировать формат можно, а перерисовывать
+или переводить текст в самом снимке нельзя. Для текущих двух компоновок виджетов
+сохраните обычную светлую и тёмную композиции в WebP, а отдельно для слайдов
+снимите `widget-now-light.png`, `widget-feeding-dark.png`,
+`widget-sleep-dark.png` и `widget-dashboard-dark.png` в том же каталоге локали.
+
+```sh
+locale=en-US # или kk-KZ; для русского исторические файлы остаются в raw/
+raw="Publication/AppStore/raw/$locale"
+mkdir -p "$raw"
+# WIDGET_LIGHT_PNG и WIDGET_DARK_PNG — пути к вычитанным реальным кадрам.
+magick "$WIDGET_LIGHT_PNG" -define webp:lossless=true "$raw/widget-light.webp"
+magick "$WIDGET_DARK_PNG" -define webp:lossless=true "$raw/widget-dark.webp"
+python3 Publication/AppStore/capture/record-provenance.py --repo "$PWD" \
+  --release "$MALYSH_CAPTURE_REF" --locale "$locale" --udid "$CAPTURE_UDID" \
+  "$raw/widget-light.webp" "$raw/widget-dark.webp" "$raw/widget-now-light.png" \
+  "$raw/widget-feeding-dark.png" "$raw/widget-sleep-dark.png" "$raw/widget-dashboard-dark.png"
+```
+
+Если готовятся дополнительные картинки Pro для сайта (не приватный App Review),
+откройте настоящий экран с DEBUG-фикстурой без личных данных и снимите вычитанные
+композиции `pro-diary.webp` и `pro-schedule.webp`. Для них используйте те же
+конвертацию и путь `"$raw/<file>.webp"`, затем запишите их provenance:
+
+```sh
+python3 Publication/AppStore/capture/record-provenance.py --repo "$PWD" \
+  --release "$MALYSH_CAPTURE_REF" --locale "$locale" --udid "$CAPTURE_UDID" \
+  "$raw/pro-diary.webp" "$raw/pro-schedule.webp"
+```
+
+Опциональные картинки Pro для сайта готовятся отдельно; не копируйте в публичный
+каталог `.cache/private/<locale>/19-pro-paywall.png`. Не добавляйте картинки к
+локализованной странице, пока снимки и тексты не пройдут вычитку.

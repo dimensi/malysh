@@ -5,8 +5,19 @@ set -euo pipefail
 capture="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo="${MALYSH_CAPTURE_REPO:-$(cd "$capture/../../.." && pwd)}"
 ref="${MALYSH_CAPTURE_REF:-v1.13.0}"
-udid="${1:?Usage: capture-iphone.sh UDID [raw-directory] [XCTest-selection]}"
-output="${2:-$capture/../raw}"
+source "$capture/locale.sh"
+if [[ "${1:-}" == --locale ]]; then
+    [[ $# -ge 2 ]] || { capture_usage "UDID [raw-directory] [XCTest-selection]"; exit 2; }
+    capture_locale="$2"
+    shift 2
+fi
+if [[ $# -eq 0 || "${1:-}" == --* ]]; then capture_usage "UDID [raw-directory] [XCTest-selection]"; exit 2; fi
+configure_capture_locale
+udid="$1"
+output="${2:-$capture_raw_root}"
+validate_capture_output
+validate_capture_source
+
 selection="${3:-MalyshUITests/StorefrontScenes}"
 mkdir -p "$output"
 
@@ -32,19 +43,21 @@ print(next((d["name"] for runtime, group in devices.items() if ".iOS-" in runtim
 build="${MALYSH_CAPTURE_BUILD_DIR:-$(mktemp -d "${TMPDIR:-/tmp}/malysh-storefront.XXXXXX")}"
 mkdir -p "$build/source"
 echo "Capture build directory: $build"
-paths=(Malysh.xcodeproj Malysh.xcworkspace Derived Resources Sources Tests UITests WidgetExtension WatchApp WatchShared WatchWidgets)
-if run git -C "$repo" cat-file -e "${ref}:PartnerNotificationExtension" 2>/dev/null; then
-    paths+=(PartnerNotificationExtension)
-fi
+capture_paths
 run git -C "$repo" archive "$ref" "${paths[@]}" \
     | run tar -x -C "$build/source"
-python3 - "$capture" "$build/source" <<'PY'
-import pathlib, plistlib, sys
+python3 - "$capture" "$build/source" "$capture_language" "$capture_system_locale" <<'PY'
+import pathlib, plistlib, re, sys
 
-capture, build = map(pathlib.Path, sys.argv[1:])
+capture, build = map(pathlib.Path, sys.argv[1:3])
+language, system_locale = sys.argv[3:]
+locale_code = (capture / "CaptureLocale.swift").read_text().replace(
+    "__STOREFRONT_LANGUAGE__", language
+).replace("__STOREFRONT_LOCALE__", system_locale)
 store = build / "Sources/AppStore.swift"
 source = store.read_text()
 if_needle = 'if arguments.contains("--ui-testing"), !arguments.contains("--test-onboarding") {'
+modern_needle = 'guard !arguments.contains("--test-onboarding") else { return }'
 guard_needle = 'guard arguments.contains("--ui-testing"), !arguments.contains("--test-onboarding") else { return }'
 fixture = """
                     #if targetEnvironment(simulator)
@@ -57,6 +70,8 @@ if source.count(if_needle) == 1:
     source = source.replace(if_needle, if_needle + fixture)
 elif source.count(guard_needle) == 1:
     source = source.replace(guard_needle, guard_needle + fixture)
+elif source.count(modern_needle) == 1:
+    source = source.replace(modern_needle, modern_needle + fixture)
 else:
     raise AssertionError("Could not locate the UI-testing fixture guard in AppStore.swift")
 reminder_needle = '        let suite = testing ? "dev.dimensi.malysh.feeding-reminders.ui-testing" :'
@@ -81,13 +96,22 @@ source = source.replace("self.activityCoordinator = activityCoordinator", """
         self.activityCoordinator = activityCoordinator
 #endif
 """)
-store.write_text(source + (capture / "Fixture.swift").read_text())
+fixture_source = (capture / "Fixture.swift").read_text()
+if "enum FamilyMemberAcceptance:" in (build / "Sources/Sharing.swift").read_text():
+    fixture_source, count = re.subn(r'status: StorefrontLocale\.label\([^\n]*?\), isCurrentUser:',
+                                    'acceptance: .accepted, isCurrentUser:', fixture_source)
+    assert count == 2
+store.write_text(source + locale_code + fixture_source)
 application = build / "Sources/MalyshApp.swift"
 application_source = application.read_text().replace("await store.resumeInvitation()", """await store.resumeInvitation()
                     #if DEBUG && targetEnvironment(simulator)
                     await StorefrontActivityScene.install(store: store)
-                    #endif""")
-application.write_text(application_source + (capture / "LiveActivityScene.swift").read_text())
+                    #endif""", 1)
+activity_scene = (capture / "LiveActivityScene.swift").read_text()
+activity_attributes = build / "Sources/LiveActivities/FeedingReminderActivityAttributes.swift"
+if "let elapsedMinutes: Int?" in activity_attributes.read_text():
+    activity_scene = activity_scene.replace("elapsedLabel: reminderElapsed)", "elapsedLabel: reminderElapsed, elapsedMinutes: 180)")
+application.write_text(application_source + activity_scene)
 # Preserve the local widget App Group while removing all CloudKit and APS entitlement paths.
 entitlements = build / "Resources/Malysh.entitlements"
 existing = plistlib.loads(entitlements.read_bytes())
@@ -107,22 +131,29 @@ pdf_source = pdf_source.replace("try file.protectContents()", """try file.protec
                 #endif""")
 pdf.write_text(pdf_source)
 tests = build / "UITests/MalyshUITests.swift"
-tests.write_text(tests.read_text() + (capture / "Scenes.swift").read_text()
+tests.write_text(tests.read_text() + locale_code + (capture / "Scenes.swift").read_text()
                  + (capture / "features/FeatureScenes.swift").read_text()
                  + (capture / "LiveActivityScenes.swift").read_text())
 widget = build / "UITests/WidgetSystemUITests.swift"
-widget_source, trailing = widget.read_text().rsplit("}", 1)
-widget_scene = (capture / "WidgetScene.swift").read_text()
-if "private enum HomeWidget" not in widget_source:
+if widget.exists() and language == "ru":
+    widget_source, trailing = widget.read_text().rsplit("}", 1)
+    widget_scene = (capture / "WidgetScene.swift").read_text()
+    widget_scene = widget_scene.replace("StorefrontLocale.launchArguments", '["-AppleLanguages", "(ru)", "-AppleLocale", "ru_RU"]')
     widget_scene = widget_scene.replace(
-        'let sleep = try installWidget(.smallSleep, in: springboard)',
-        """let sleep = widgetHost("Сон", in: springboard)
+        'StorefrontLocale.label("Начать сон", "Start sleep", "Ұйқыны бастау")', '"Начать сон"'
+    )
+    if "private enum HomeWidget" not in widget_source:
+        widget_scene = widget_scene.replace(
+            'let sleep = try installWidget(.smallSleep, in: springboard)',
+            """let sleep = widgetHost("Сон", in: springboard)
         let existing = widgetControl("widget.sleep.start", label: "Начать сон", in: sleep)
         if !existing.waitForExistence(timeout: 15) {
             installWidget("Сон", in: springboard, within: sleep)
         }""",
-    )
-widget.write_text(widget_source + widget_scene + "}" + trailing)
+        )
+    widget.write_text(widget_source + widget_scene + "}" + trailing)
+else:
+    tests.write_text(tests.read_text() + (capture / "PreparedWidgetScene.swift").read_text())
 
 PY
 python3 "$capture/album.py" "$build/source/Resources/Assets.xcassets"
@@ -141,16 +172,23 @@ fi
 for additional in "${@:4}"; do
     extra+=("-only-testing:$additional")
 done
+if [[ "$capture_locale" != ru-RU ]]; then
+    extra+=(-testLanguage "${capture_language%%-*}" -testRegion "$capture_region")
+fi
 status=0
 run xcodebuild -workspace "$build/source/Malysh.xcworkspace" -scheme Malysh -configuration Debug \
     -destination "platform=iOS Simulator,id=$udid" -parallel-testing-enabled NO \
     -derivedDataPath "$build/DerivedData" -resultBundlePath "$result/Capture.xcresult" \
     CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- -only-testing:"$selection" ${extra[@]+"${extra[@]}"} test || status=$?
 
+if [[ "$capture_locale" != ru-RU && "$status" != 0 ]]; then
+    echo "Localized capture tests failed; do not finalize attachments." >&2
+    exit "$status"
+fi
 if [[ -d "$result/Capture.xcresult" ]]; then
     run xcrun xcresulttool export attachments --path "$result/Capture.xcresult" --output-path "$result/attachments"
     if [[ "${MALYSH_CAPTURE_NATIVE_DISPLAY:-}" != "3" ]]; then
-        python3 "$capture/finalize-capture.py" "$capture" "$repo" "$ref" "$udid" "$result/attachments" "$output"
+        python3 "$capture/finalize-capture.py" "$capture" "$repo" "$ref" "$udid" "$result/attachments" "$output" "$capture_locale"
     fi
 fi
 exit "$status"

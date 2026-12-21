@@ -15,7 +15,7 @@ final class StorefrontLiveActivityScenes: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["--ui-testing", "--reset-data", "--storefront-fixture",
                                "--storefront-live-states", "--light-mode",
-                               "-AppleLanguages", "(ru)", "-AppleLocale", "ru_RU"]
+        ] + StorefrontLocale.launchArguments
         app.launch()
         XCTAssertTrue(app.buttons["child.profile.open"].waitForExistence(timeout: 15))
         Thread.sleep(forTimeInterval: 3)
@@ -25,19 +25,19 @@ final class StorefrontLiveActivityScenes: XCTestCase {
                 .press(forDuration: 0.05, thenDragTo: system.coordinate(withNormalizedOffset: CGVector(dx: 0.12, dy: 0.71)))
         }
         XCTAssertTrue(cover.isHittable)
-        let controls = ["Завершить кормление", "Завершить сон", "Начать кормление левой грудью"]
+        let controls = [StorefrontLocale.label("Завершить кормление", "End feeding", "Тамақтандыруды аяқтау"), StorefrontLocale.label("Завершить сон", "End sleep", "Ұйқыны аяқтау"), StorefrontLocale.label("Начать кормление левой грудью", "Start feeding on the left breast", "Сол емшекпен тамақтандыруды бастау")]
         for _ in 0 ..< 6 {
             if controls.allSatisfy({ cover.buttons[$0].firstMatch.isHittable }) { break }
             // iOS initially groups an app's activities. Expand the real system group,
             // including a first-run permission that can be hidden inside that group.
-            let less = cover.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Показать меньше")).firstMatch
+            let less = cover.buttons.matching(NSPredicate(format: "label CONTAINS %@", StorefrontLocale.label("Показать меньше", "Show Less", "Азырақ көрсету"))).firstMatch
             if !less.exists {
                 // Simulator 27.2 exposes the collapsed ListCell with y=0 in XCTest,
                 // although SpringBoard draws the group near the bottom of the screen.
                 // Tap the visible group's body, away from the real action buttons.
                 system.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.77)).tap()
             }
-            for title in ["Always Allow", "Allow", "Разрешать всегда", "Всегда разрешать", "Разрешить"] {
+            for title in StorefrontLocale.allow {
                 let button = system.buttons[title].firstMatch
                 if button.exists && button.isHittable { button.tap() }
             }

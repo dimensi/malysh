@@ -1,6 +1,12 @@
-export function buildJobs(catalog, frames) {
+import { defaultLocale, loadCopy, localeInfo, sourcePath } from "./locales.mjs";
+
+export function buildJobs(catalog, frames, locale = defaultLocale) {
+  const copy = loadCopy(catalog, locale);
+  const info = localeInfo[locale];
+  const source = (key) => sourcePath(catalog.sources[key], locale);
+  const text = (group, id) => copy[`${group}/${id}`];
   const jobs = [];
-  const sources = (slide) => slide.screens.map((key) => catalog.sources[key]);
+  const sources = (slide) => slide.screens.map(source);
   for (const [device, width, height] of [
     ["iphone-medium", 1206, 2622],
     ["iphone-large", 1320, 2868],
@@ -8,6 +14,7 @@ export function buildJobs(catalog, frames) {
     for (const slide of catalog.slides)
       jobs.push({
         ...slide,
+        ...text("slides", slide.id),
         device,
         width,
         height,
@@ -18,6 +25,7 @@ export function buildJobs(catalog, frames) {
   for (const slide of catalog.watchSlides)
     jobs.push({
       ...slide,
+      ...text("watchSlides", slide.id),
       device: "watch",
       width: 422,
       height: 514,
@@ -34,14 +42,15 @@ export function buildJobs(catalog, frames) {
       const slide = device === "duo-outer" && outer ? outer : base;
       jobs.push({
         ...slide,
+        ...text(slide === outer ? "duoOuter" : "duoSlides", base.id),
         device,
         width,
         height,
         kind: "duo",
         layout: slide.layout || "single",
         frame: device,
-        optional: device === "duo-inner",
-        sources: slide.screens ? sources(slide) : [`raw/${device}/${slide.filename}`],
+        optional: device === "duo-inner" && locale === defaultLocale,
+        sources: slide.screens ? sources(slide) : [sourcePath(`raw/${device}/${slide.filename}`, locale)],
       });
     }
   }
@@ -65,7 +74,7 @@ export function buildJobs(catalog, frames) {
       kind: "site",
       layout: key === "pdf" ? "document" : "single",
       frame,
-      sources: [catalog.sources[key]],
+      sources: [source(key)],
       extension: "webp",
       transparent: key !== "pdf",
     });
@@ -90,9 +99,8 @@ export function buildJobs(catalog, frames) {
     kind: "search",
     layout: "search",
     tone: "cream",
-    title: "Дневник младенца\nдля двоих",
-    description: "Кормления, сон и подгузники",
-    sources: [catalog.sources.today, catalog.sources.watchDiary],
+    ...text("creative", "02-search-results"),
+    sources: [source("today"), source("watchDiary")],
   });
   jobs.push({
     id: "social-cover",
@@ -102,9 +110,8 @@ export function buildJobs(catalog, frames) {
     kind: "creative",
     layout: "family",
     tone: "lilac",
-    title: "Один дневник\nдля двух родителей",
-    description: "Малыш · дневник младенца",
-    sources: [catalog.sources.today, catalog.sources.family],
+    ...text("social", "cover"),
+    sources: [source("today"), source("family")],
     extension: "webp",
   });
   for (const [id, width, height] of [
@@ -120,12 +127,13 @@ export function buildJobs(catalog, frames) {
       kind: id === "01-cover" ? "creative" : "social",
       layout: "family",
       tone: "lilac",
-      title: "Один дневник\nдля двух родителей",
-      description: "Малыш · дневник младенца",
-      sources: [catalog.sources.today, catalog.sources.family],
+      ...text("social", "cover"),
+      sources: [source("today"), source("family")],
     });
   }
-  return jobs;
+  return jobs
+    .filter((job) => info.appStore || job.device === "site")
+    .map((job) => ({ ...job, locale, lang: info.lang }));
 }
 
 export function jobFrames(job) {

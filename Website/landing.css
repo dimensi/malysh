@@ -163,7 +163,7 @@ nav a:hover { text-decoration: underline; }
   .wordmark img { width: 38px; height: 38px; }
   .site-header nav { gap: .15rem .85rem; }
   .site-header nav a { font-size: .8rem; }
-  .site-header nav a:nth-child(2) { display: none; }
+  .site-header nav:not(.language-nav) a:nth-child(2) { display: none; }
   .site-header nav .nav-widgets { display: none; }
   h1 { font-size: clamp(2.6rem, 10.8vw, 3.75rem); }
   h2 { font-size: clamp(2.15rem, 8.8vw, 2.8rem); }
@@ -195,3 +195,9 @@ nav a:hover { text-decoration: underline; }
 }
 @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
 @keyframes reveal-copy { from { opacity: .85; transform: translateY(12px); } to { opacity: 1; transform: none; } }
+
+.hero-illustration { justify-self: center; width: min(85%, 22rem); aspect-ratio: 1; display: grid; place-items: center; border-radius: 50%; background: radial-gradient(circle at 32% 25%, #fcf6ff, var(--lavender)); }
+.hero-illustration img { width: 45%; height: auto; border-radius: 25%; box-shadow: 0 1.4rem 3.5rem #47305725; }
+.care.text-only, .timers-main.text-only, .watch.text-only, .growing-inner.text-only,
+.widgets.text-only, .report-inner.text-only, .export-inner.text-only { grid-template-columns: minmax(0, 1fr); gap: 1.5rem; }
+.care.text-only .care-footnote { grid-column: auto; }

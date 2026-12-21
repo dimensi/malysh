@@ -1,0 +1,16 @@
+@font-face {
+  font-family: Onest;
+  src: url("./fonts/onest.ttf") format("truetype");
+  font-weight: 400 800;
+  font-display: swap;
+}
+
+:root[lang="kk-Cyrl"] { font-family: Onest, Arial, "DejaVu Sans", sans-serif; }
+
+.language-nav { display: flex; flex-wrap: wrap; gap: .25rem .85rem; }
+.language-nav a { min-height: 44px; display: inline-flex; align-items: center; }
+.language-nav [aria-current="page"] { text-decoration: underline; text-underline-offset: .24em; }
+
+@media (max-width: 34rem) {
+  .site-header .language-nav, .document-header .language-nav { width: 100%; }
+}

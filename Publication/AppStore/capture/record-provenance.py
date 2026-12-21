@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Record baseline metadata for actual captured files; never infer it from folder names."""
-import argparse, datetime, hashlib, json, pathlib, struct, subprocess
+import argparse, datetime, hashlib, json, os, pathlib, struct, subprocess
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--release", default="v1.13.0")
+parser.add_argument("--locale", default="ru-RU", choices=("ru-RU", "en-US", "kk-KZ"))
 parser.add_argument("--repo")
 parser.add_argument("--commit")
 parser.add_argument("--device")
@@ -26,13 +27,24 @@ if not all([args.commit, args.device, args.runtime]):
 base = pathlib.Path(__file__).resolve().parent.parent
 manifest = base / "capture/provenance.json"
 data = json.loads(manifest.read_text()) if manifest.exists() else {"sources": {}}
-data.update({"release": args.release, "commit": args.commit})
+if args.locale == "ru-RU":
+    data.update({"release": args.release, "commit": args.commit})
+elif args.commit != os.environ.get("MALYSH_CAPTURE_REVIEWED_REF"):
+    parser.error("Localized provenance requires the exact reviewed capture commit")
 for filename in args.files:
     path = pathlib.Path(filename).resolve()
+    try:
+        raw_parts = path.relative_to(base / "raw").parts
+    except ValueError:
+        parser.error("Capture must be under raw: " + filename)
+    if not raw_parts or (args.locale == "ru-RU" and raw_parts[0] in {"ru-RU", "en-US", "kk-KZ"}) or (
+        args.locale != "ru-RU" and raw_parts[0] != args.locale
+    ):
+        parser.error("Capture path does not match locale: " + filename)
     relative = path.relative_to(base).as_posix()
     raw = path.read_bytes()
     item = {
-        "release": args.release, "commit": args.commit,
+        "release": args.release, "commit": args.commit, "locale": args.locale,
         "device": args.device, "runtime": args.runtime,
         "scene": path.stem, "sha256": hashlib.sha256(raw).hexdigest(),
         "exportedAt": datetime.datetime.fromtimestamp(path.stat().st_mtime, datetime.timezone.utc).isoformat(),
@@ -44,6 +56,27 @@ for filename in args.files:
         if raw[:8] != b"\x89PNG\r\n\x1a\n": raise ValueError("Not a PNG: " + filename)
         width, height = struct.unpack(">II", raw[16:24])
         item["dimensions"] = [width, height]
+    if path.suffix.lower() == ".webp":
+        try:
+            # Decode the exact bytes being hashed. ImageMagick is already part
+            # of the capture toolchain; reject damaged and multi-frame images.
+            result = subprocess.run(
+                ["magick", "-regard-warnings", "webp:-", "-format", "%m %w %h\n", "info:"],
+                input=raw, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                check=True,
+            )
+        except FileNotFoundError:
+            parser.error("ImageMagick (magick) is required to read WebP dimensions")
+        except subprocess.CalledProcessError as error:
+            parser.error("Invalid WebP: " + filename + ": " + error.stderr.decode(errors="replace").strip())
+        fields = result.stdout.split()
+        if len(fields) != 3 or fields[0] != b"WEBP" or not all(field.isdigit() for field in fields[1:]):
+            parser.error("Expected one static WebP image: " + filename)
+        width, height = map(int, fields[1:])
+        if width < 1 or height < 1:
+            parser.error("Invalid WebP dimensions: " + filename)
+        item["dimensions"] = [width, height]
+        item["method"] = "WebP derived from a native simulator capture"
     if path.name == "15-pediatrician-report.png": item["method"] = "first page raster of native exported PDF, unmodified content"
     if path.suffix.lower() == ".pdf": item["method"] = "native app PDF export, copied unchanged from isolated Documents"
     if path.name.startswith("16-live-activities-"):

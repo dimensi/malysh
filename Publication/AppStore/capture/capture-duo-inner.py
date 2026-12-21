@@ -1,11 +1,21 @@
 #!/usr/bin/env python3
 """XCTest navigates; simctl captures display 3 while each real screen is held."""
-import json, os, pathlib, shutil, struct, subprocess, sys, tempfile, time
+import argparse, os, pathlib, shutil, struct, subprocess, sys, tempfile, time
 
 capture = pathlib.Path(__file__).resolve().parent
-udid = sys.argv[1]
-output = pathlib.Path(sys.argv[2] if len(sys.argv) > 2 else capture.parent / "raw/duo-inner").resolve()
-output.parent.mkdir(parents=True, exist_ok=True)
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("udid")
+parser.add_argument("output", nargs="?")
+parser.add_argument("--locale", choices=("ru-RU", "en-US", "kk-KZ"),
+                    default=os.environ.get("MALYSH_CAPTURE_LOCALE", "ru-RU"))
+args = parser.parse_args()
+if args.locale not in ("ru-RU", "en-US", "kk-KZ"):
+    parser.error("Unsupported MALYSH_CAPTURE_LOCALE")
+udid = args.udid
+raw = capture.parent / "raw"
+if args.locale != "ru-RU":
+    raw /= args.locale
+output = pathlib.Path(args.output or raw / "duo-inner").resolve()
 repository = os.environ.get("MALYSH_CAPTURE_REPO", str(capture.parents[2]))
 release = os.environ.get("MALYSH_CAPTURE_REF", "v1.13.0")
 names = ["01-today", "04-history", "05-statistics", "06-profile", "08-gallery"]
@@ -13,7 +23,7 @@ staging = pathlib.Path(tempfile.mkdtemp(prefix="duo-inner-capture."))
 log = staging / "capture.log"
 environment = dict(os.environ, MALYSH_CAPTURE_NATIVE_DISPLAY="3")
 with log.open("w") as stream:
-    process = subprocess.Popen(["bash", str(capture / "capture-iphone.sh"), udid, str(output),
+    process = subprocess.Popen(["bash", str(capture / "capture-iphone.sh"), "--locale", args.locale, udid, str(output),
                                 "MalyshUITests/StorefrontScenes/testDuoScreens"],
                                env=environment, stdout=stream, stderr=subprocess.STDOUT)
     completed = set()
@@ -41,5 +51,5 @@ for name in names:
     shutil.copyfile(staging / (name + ".png"), temporary)
     temporary.replace(target)
 subprocess.run([sys.executable, str(capture / "record-provenance.py"), "--repo", repository,
-                "--release", release, "--udid", udid, *[str(output / (n + ".png")) for n in names]], check=True)
+                "--release", release, "--locale", args.locale, "--udid", udid, *[str(output / (n + ".png")) for n in names]], check=True)
 print("Native inner display captured. Driver log: " + str(log))

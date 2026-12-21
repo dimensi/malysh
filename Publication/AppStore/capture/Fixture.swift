@@ -17,10 +17,10 @@
 
             let birth = date(daysAgo: 107, hour: 8, minute: 26)
             var baby = Baby(
-                name: "Ванечка", birthDate: birth,
+                name: StorefrontLocale.child, birthDate: birth,
                 parentProfiles: [
-                    "owner": ParentProfile(name: "Лена", role: .mother),
-                    "participant-1": ParentProfile(name: "Миша", role: .father),
+                    "owner": ParentProfile(name: StorefrontLocale.mother, role: .mother),
+                    "participant-1": ParentProfile(name: StorefrontLocale.father, role: .father),
                 ],
                 birthDateConfirmed: true
             )
@@ -35,10 +35,10 @@
             object.setValue(baby.id, forKey: "id")
             try persistence.saveBaby(baby)
             testingFamily = FamilySnapshot(isOwner: true, members: [
-                FamilyMember(id: "owner", name: "Лена", role: "Мама",
-                             status: "Владелец", isCurrentUser: true, isOwner: true),
-                FamilyMember(id: "participant-1", name: "Миша", role: "Папа",
-                             status: "В семье", isCurrentUser: false),
+                FamilyMember(id: "owner", name: StorefrontLocale.mother, role: StorefrontLocale.label("Мама", "Mom", "Ана"),
+                             status: StorefrontLocale.label("Владелец", "Owner", "Иесі"), isCurrentUser: true, isOwner: true),
+                FamilyMember(id: "participant-1", name: StorefrontLocale.father, role: StorefrontLocale.label("Папа", "Dad", "Әке"),
+                             status: StorefrontLocale.label("В семье", "In the family", "Отбасында"), isCurrentUser: false),
             ])
 
             func measurement(_ type: MeasurementType, at date: Date, value: Double) -> ChildMeasurement {
@@ -60,8 +60,8 @@
                 try persistence.saveMeasurement(measurement(.headCircumference, at: measured, value: head))
             }
 
-            let lena = EventAuthor(id: "owner", nameSnapshot: "Лена", role: .mother)
-            let misha = EventAuthor(id: "participant-1", nameSnapshot: "Миша", role: .father)
+            let lena = EventAuthor(id: "owner", nameSnapshot: StorefrontLocale.mother, role: .mother)
+            let misha = EventAuthor(id: "participant-1", nameSnapshot: StorefrontLocale.father, role: .father)
             func event(
                 _ kind: EventKind, at start: Date, minutes: Int = 0, author: EventAuthor,
                 side: BreastSide = .left, volume: Int = 100, diaper: DiaperType = .wet, recent: Bool = false
@@ -118,7 +118,7 @@
                 try event(.bottle, at: reminderBottle, author: misha, volume: 120, recent: true)
             }
 
-            for (index, caption) in ["Плюшевый друг", "Первый мобиль", "Погремушка", "Вечерняя сказка"].enumerated() {
+            for (index, caption) in [StorefrontLocale.label("Плюшевый друг", "Plush friend", "Жұмсақ ойыншық"), StorefrontLocale.label("Первый мобиль", "First crib mobile", "Алғашқы бесік ойыншығы"), StorefrontLocale.label("Погремушка", "Rattle", "Сылдырмақ"), StorefrontLocale.label("Вечерняя сказка", "Bedtime story", "Ұйқы алдындағы ертегі")].enumerated() {
                 let capturedAt = date(daysAgo: index / 3 + 2, hour: 16, minute: 21 - index)
                 guard let image = UIImage(named: "StorefrontAlbum\(index)"),
                       let jpeg = image.jpegData(compressionQuality: 0.94), let bitmap = image.cgImage

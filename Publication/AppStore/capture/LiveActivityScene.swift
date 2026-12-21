@@ -24,6 +24,7 @@ enum StorefrontActivityScene {
             await activity.end(nil, dismissalPolicy: .immediate)
         }
         let now = Date()
+        let reminderElapsed = StorefrontLocale.label("3 часа", "3 hours", "3 сағат")
         var outcomes: [[String: String]] = []
         for (kind, seconds, side) in [(EventKind.breast, 12 * 60, BreastSide.left),
                                       (EventKind.sleep, 43 * 60, BreastSide.left)] {
@@ -44,7 +45,7 @@ enum StorefrontActivityScene {
         do {
             let activity = try Activity<FeedingReminderActivityAttributes>.request(
                 attributes: .init(token: UUID().uuidString, babyID: baby.id),
-                content: ActivityContent(state: .init(babyName: baby.name, elapsedLabel: "3 часа"), staleDate: nil),
+                content: ActivityContent(state: .init(babyName: baby.name, elapsedLabel: reminderElapsed), staleDate: nil),
                 pushType: nil
             )
             outcomes.append(["kind": "reminder", "status": "requested", "activityID": activity.id])
@@ -57,7 +58,7 @@ enum StorefrontActivityScene {
             "mode": "native ActivityKit presentation demonstration",
             "productionCaveat": "Regular app cancels the reminder when breastfeeding starts. This DEBUG-only scene directly requests all presentations and bypasses normal reconciliation.",
             "babyName": baby.name,
-            "feedingMinutes": 12, "sleepMinutes": 43, "reminderElapsed": "3 часа",
+            "feedingMinutes": 12, "sleepMinutes": 43, "reminderElapsed": reminderElapsed,
             "outcomes": outcomes,
             "careActivities": Activity<CareActivityAttributes>.activities.count,
             "reminderActivities": Activity<FeedingReminderActivityAttributes>.activities.count,

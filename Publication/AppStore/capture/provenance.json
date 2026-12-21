@@ -3,6 +3,7 @@
     "raw/01-today.png": {
       "release": "28f0fc8",
       "commit": "28f0fc810b73299699ff169a807ca3a0239336d0",
+      "locale": "ru-RU",
       "device": "iPhone 18 Pro Max",
       "runtime": "iOS-27-2",
       "scene": "01-today",
@@ -19,6 +20,7 @@
     "raw/01-family-parent.png": {
       "release": "28f0fc8",
       "commit": "28f0fc810b73299699ff169a807ca3a0239336d0",
+      "locale": "ru-RU",
       "device": "iPhone 18 Pro Max",
       "runtime": "iOS-27-2",
       "scene": "01-family-parent",
@@ -35,6 +37,7 @@
     "raw/04-history.png": {
       "release": "28f0fc8",
       "commit": "28f0fc810b73299699ff169a807ca3a0239336d0",
+      "locale": "ru-RU",
       "device": "iPhone 18 Pro Max",
       "runtime": "iOS-27-2",
       "scene": "04-history",
@@ -51,6 +54,7 @@
     "raw/05-statistics.png": {
       "release": "28f0fc8",
       "commit": "28f0fc810b73299699ff169a807ca3a0239336d0",
+      "locale": "ru-RU",
       "device": "iPhone 18 Pro Max",
       "runtime": "iOS-27-2",
       "scene": "05-statistics",
@@ -67,6 +71,7 @@
     "raw/06-profile.png": {
       "release": "28f0fc8",
       "commit": "28f0fc810b73299699ff169a807ca3a0239336d0",
+      "locale": "ru-RU",
       "device": "iPhone 18 Pro Max",
       "runtime": "iOS-27-2",
       "scene": "06-profile",
@@ -83,6 +88,7 @@
     "raw/06a-weight.png": {
       "release": "28f0fc8",
       "commit": "28f0fc810b73299699ff169a807ca3a0239336d0",
+      "locale": "ru-RU",
       "device": "iPhone 18 Pro Max",
       "runtime": "iOS-27-2",
       "scene": "06a-weight",
@@ -99,6 +105,7 @@
     "raw/08-gallery.png": {
       "release": "28f0fc8",
       "commit": "28f0fc810b73299699ff169a807ca3a0239336d0",
+      "locale": "ru-RU",
       "device": "iPhone 18 Pro Max",
       "runtime": "iOS-27-2",
       "scene": "08-gallery",
@@ -115,6 +122,7 @@
     "raw/07-family.png": {
       "release": "28f0fc8",
       "commit": "28f0fc810b73299699ff169a807ca3a0239336d0",
+      "locale": "ru-RU",
       "device": "iPhone 18 Pro Max",
       "runtime": "iOS-27-2",
       "scene": "07-family",
@@ -131,6 +139,7 @@
     "raw/02-feeding.png": {
       "release": "v1.13.0",
       "commit": "6001cb1bf6413e0ab7d9427ba4044ce96aaf73b5",
+      "locale": "ru-RU",
       "device": "iPhone 18 Pro Max",
       "runtime": "iOS 27.2 (24B8117)",
       "scene": "02-feeding",
@@ -147,6 +156,7 @@
     "raw/03-sleep.png": {
       "release": "v1.13.0",
       "commit": "6001cb1bf6413e0ab7d9427ba4044ce96aaf73b5",
+      "locale": "ru-RU",
       "device": "iPhone 18 Pro Max",
       "runtime": "iOS 27.2 (24B8117)",
       "scene": "03-sleep",
@@ -163,6 +173,7 @@
     "raw/09-onboarding.png": {
       "release": "v1.13.0",
       "commit": "6001cb1bf6413e0ab7d9427ba4044ce96aaf73b5",
+      "locale": "ru-RU",
       "device": "iPhone 18 Pro Max",
       "runtime": "iOS 27.2 (24B8117)",
       "scene": "09-onboarding",
@@ -179,6 +190,7 @@
     "raw/10-lock-screen.png": {
       "release": "v1.13.0",
       "commit": "6001cb1bf6413e0ab7d9427ba4044ce96aaf73b5",
+      "locale": "ru-RU",
       "device": "iPhone 18 Pro Max",
       "runtime": "iOS 27.2 (24B8117)",
       "scene": "10-lock-screen",
@@ -195,6 +207,7 @@
     "raw/12a-dynamic-island-expanded.png": {
       "release": "v1.13.0",
       "commit": "6001cb1bf6413e0ab7d9427ba4044ce96aaf73b5",
+      "locale": "ru-RU",
       "device": "iPhone 18 Pro Max",
       "runtime": "iOS 27.2 (24B8117)",
       "scene": "12a-dynamic-island-expanded",
@@ -211,6 +224,7 @@
     "raw/13-feeding-reminder.png": {
       "release": "v1.13.0",
       "commit": "6001cb1bf6413e0ab7d9427ba4044ce96aaf73b5",
+      "locale": "ru-RU",
       "device": "iPhone 18 Pro Max",
       "runtime": "iOS 27.2 (24B8117)",
       "scene": "13-feeding-reminder",
@@ -227,6 +241,7 @@
     "raw/14-reminder-live.png": {
       "release": "v1.13.0",
       "commit": "6001cb1bf6413e0ab7d9427ba4044ce96aaf73b5",
+      "locale": "ru-RU",
       "device": "iPhone 18 Pro Max",
       "runtime": "iOS 27.2 (24B8117)",
       "scene": "14-reminder-live",
@@ -243,6 +258,7 @@
     "raw/11-home-widget.png": {
       "release": "v1.13.0",
       "commit": "6001cb1bf6413e0ab7d9427ba4044ce96aaf73b5",
+      "locale": "ru-RU",
       "device": "iPhone 18 Pro Max",
       "runtime": "iOS 27.2 (24B8117)",
       "scene": "11-home-widget",
@@ -259,6 +275,7 @@
     "raw/15-pediatrician-pdf.png": {
       "release": "28f0fc8",
       "commit": "28f0fc810b73299699ff169a807ca3a0239336d0",
+      "locale": "ru-RU",
       "device": "iPhone 18 Pro Max",
       "runtime": "iOS-27-2",
       "scene": "15-pediatrician-pdf",
@@ -275,6 +292,7 @@
     "raw/15-pediatrician-report.pdf": {
       "release": "28f0fc8",
       "commit": "28f0fc810b73299699ff169a807ca3a0239336d0",
+      "locale": "ru-RU",
       "device": "iPhone 18 Pro Max",
       "runtime": "iOS-27-2",
       "scene": "15-pediatrician-report",
@@ -287,6 +305,7 @@
     "raw/15-pediatrician-report.png": {
       "release": "28f0fc8",
       "commit": "28f0fc810b73299699ff169a807ca3a0239336d0",
+      "locale": "ru-RU",
       "device": "iPhone 18 Pro Max",
       "runtime": "iOS-27-2",
       "scene": "15-pediatrician-report",
@@ -303,6 +322,7 @@
     "raw/watch/01-watch-diary.png": {
       "release": "28f0fc8",
       "commit": "28f0fc810b73299699ff169a807ca3a0239336d0",
+      "locale": "ru-RU",
       "device": "Apple Watch Ultra 4 49mm",
       "runtime": "watchOS-27-2",
       "scene": "01-watch-diary",
@@ -319,6 +339,7 @@
     "raw/watch/02-watch-feeding.png": {
       "release": "28f0fc8",
       "commit": "28f0fc810b73299699ff169a807ca3a0239336d0",
+      "locale": "ru-RU",
       "device": "Apple Watch Ultra 4 49mm",
       "runtime": "watchOS-27-2",
       "scene": "02-watch-feeding",
@@ -335,6 +356,7 @@
     "raw/watch/03-watch-sleep.png": {
       "release": "28f0fc8",
       "commit": "28f0fc810b73299699ff169a807ca3a0239336d0",
+      "locale": "ru-RU",
       "device": "Apple Watch Ultra 4 49mm",
       "runtime": "watchOS-27-2",
       "scene": "03-watch-sleep",
@@ -351,6 +373,7 @@
     "raw/duo-outer/05-statistics.png": {
       "release": "v1.18.2",
       "commit": "f2e5cb891886c23a4bffeed28a5604c5741ea7a4",
+      "locale": "ru-RU",
       "device": "iPhone Duo",
       "runtime": "iOS-27-2-iPhone19-4",
       "scene": "05-statistics",
@@ -367,6 +390,7 @@
     "raw/duo-outer/04-history.png": {
       "release": "v1.18.2",
       "commit": "f2e5cb891886c23a4bffeed28a5604c5741ea7a4",
+      "locale": "ru-RU",
       "device": "iPhone Duo",
       "runtime": "iOS-27-2-iPhone19-4",
       "scene": "04-history",
@@ -383,6 +407,7 @@
     "raw/duo-outer/01-today.png": {
       "release": "v1.18.2",
       "commit": "f2e5cb891886c23a4bffeed28a5604c5741ea7a4",
+      "locale": "ru-RU",
       "device": "iPhone Duo",
       "runtime": "iOS-27-2-iPhone19-4",
       "scene": "01-today",
@@ -399,6 +424,7 @@
     "raw/duo-inner/05-statistics.png": {
       "release": "v1.18.2",
       "commit": "f2e5cb891886c23a4bffeed28a5604c5741ea7a4",
+      "locale": "ru-RU",
       "device": "iPhone Duo",
       "runtime": "iOS-27-2-iPhone19-4",
       "scene": "05-statistics",
@@ -415,6 +441,7 @@
     "raw/duo-inner/04-history.png": {
       "release": "v1.18.2",
       "commit": "f2e5cb891886c23a4bffeed28a5604c5741ea7a4",
+      "locale": "ru-RU",
       "device": "iPhone Duo",
       "runtime": "iOS-27-2-iPhone19-4",
       "scene": "04-history",
@@ -431,6 +458,7 @@
     "raw/duo-inner/01-today.png": {
       "release": "v1.18.2",
       "commit": "f2e5cb891886c23a4bffeed28a5604c5741ea7a4",
+      "locale": "ru-RU",
       "device": "iPhone Duo",
       "runtime": "iOS-27-2-iPhone19-4",
       "scene": "01-today",
@@ -447,6 +475,7 @@
     "raw/16-live-activities-lock-screen.png": {
       "release": "28f0fc8",
       "commit": "28f0fc810b73299699ff169a807ca3a0239336d0",
+      "locale": "ru-RU",
       "device": "iPhone 18 Pro Max",
       "runtime": "iOS-27-2",
       "scene": "16-live-activities-lock-screen",
@@ -465,6 +494,7 @@
     "raw/duo-outer/08-gallery.png": {
       "release": "v1.18.2",
       "commit": "f2e5cb891886c23a4bffeed28a5604c5741ea7a4",
+      "locale": "ru-RU",
       "device": "iPhone Duo",
       "runtime": "iOS-27-2-iPhone19-4",
       "scene": "08-gallery",
@@ -481,6 +511,7 @@
     "raw/duo-outer/06-profile.png": {
       "release": "v1.18.2",
       "commit": "f2e5cb891886c23a4bffeed28a5604c5741ea7a4",
+      "locale": "ru-RU",
       "device": "iPhone Duo",
       "runtime": "iOS-27-2-iPhone19-4",
       "scene": "06-profile",
@@ -497,6 +528,7 @@
     "raw/duo-inner/06-profile.png": {
       "release": "v1.18.2",
       "commit": "f2e5cb891886c23a4bffeed28a5604c5741ea7a4",
+      "locale": "ru-RU",
       "device": "iPhone Duo",
       "runtime": "iOS-27-2-iPhone19-4",
       "scene": "06-profile",
@@ -513,6 +545,7 @@
     "raw/duo-inner/08-gallery.png": {
       "release": "v1.18.2",
       "commit": "f2e5cb891886c23a4bffeed28a5604c5741ea7a4",
+      "locale": "ru-RU",
       "device": "iPhone Duo",
       "runtime": "iOS-27-2-iPhone19-4",
       "scene": "08-gallery",
@@ -529,6 +562,7 @@
     "raw/17-partner-timer.png": {
       "release": "28f0fc8",
       "commit": "28f0fc810b73299699ff169a807ca3a0239336d0",
+      "locale": "ru-RU",
       "device": "iPhone 18 Pro Max",
       "runtime": "iOS-27-2",
       "scene": "17-partner-timer",
@@ -545,6 +579,7 @@
     "raw/18-siri.png": {
       "release": "815d2bf",
       "commit": "815d2bf3bed685b83afc19765be28ed27893af04",
+      "locale": "ru-RU",
       "device": "iPhone 18 Pro Max",
       "runtime": "iOS-27-2",
       "scene": "18-siri",
@@ -561,6 +596,7 @@
     "raw/watch/04-watch-today.png": {
       "release": "28f0fc8",
       "commit": "28f0fc810b73299699ff169a807ca3a0239336d0",
+      "locale": "ru-RU",
       "device": "Apple Watch Ultra 4 49mm",
       "runtime": "watchOS-27-2",
       "scene": "04-watch-today",
@@ -576,6 +612,7 @@
     },
     "raw/widget-light.webp": {
       "commit": "2bce461559eb086ffeb3702a49144bff84d017a7",
+      "locale": "ru-RU",
       "scene": "widget-light",
       "method": "Existing large widget preview from Website/screens/widget-light.webp",
       "sha256": "cfdbab8996a608d11ebd57d9e5d4d378a5e807c1d5a8f78f15aa4243421e8c0c",
@@ -587,6 +624,7 @@
     },
     "raw/widget-dark.webp": {
       "commit": "2bce461559eb086ffeb3702a49144bff84d017a7",
+      "locale": "ru-RU",
       "scene": "widget-dark",
       "method": "Existing large widget preview from Website/screens/widget-dark.webp",
       "sha256": "3ff3e59965e9179e4573534c9636f4d9a8ef8b18278ac8d57cf8196ecce0da9d",
@@ -599,6 +637,7 @@
     "raw/widget-now-light.png": {
       "release": "v1.25.2",
       "commit": "9ae5320728f515e8f60fe25d4d9414cb6ca19f0b",
+      "locale": "ru-RU",
       "device": "iPhone 18 Pro Max",
       "runtime": "iOS 27.2",
       "method": "SwiftUI ImageRenderer in temporary iOS capture app using the release widget source, SceneBackground and release Assets.car. The capture app supplies the iPhone canvas, theme and rounded outer mask. These are standalone widget previews, not SpringBoard screenshots.",
@@ -618,6 +657,7 @@
     "raw/widget-feeding-dark.png": {
       "release": "v1.25.2",
       "commit": "9ae5320728f515e8f60fe25d4d9414cb6ca19f0b",
+      "locale": "ru-RU",
       "device": "iPhone 18 Pro Max",
       "runtime": "iOS 27.2",
       "method": "SwiftUI ImageRenderer in temporary iOS capture app using the release widget source, SceneBackground and release Assets.car. The capture app supplies the iPhone canvas, theme and rounded outer mask. These are standalone widget previews, not SpringBoard screenshots.",
@@ -637,6 +677,7 @@
     "raw/widget-sleep-dark.png": {
       "release": "v1.25.2",
       "commit": "9ae5320728f515e8f60fe25d4d9414cb6ca19f0b",
+      "locale": "ru-RU",
       "device": "iPhone 18 Pro Max",
       "runtime": "iOS 27.2",
       "method": "SwiftUI ImageRenderer in temporary iOS capture app using the release widget source, SceneBackground and release Assets.car. The capture app supplies the iPhone canvas, theme and rounded outer mask. These are standalone widget previews, not SpringBoard screenshots.",
@@ -656,6 +697,7 @@
     "raw/widget-dashboard-dark.png": {
       "release": "v1.25.2",
       "commit": "9ae5320728f515e8f60fe25d4d9414cb6ca19f0b",
+      "locale": "ru-RU",
       "device": "iPhone 18 Pro Max",
       "runtime": "iOS 27.2",
       "method": "SwiftUI ImageRenderer in temporary iOS capture app using the release widget source, SceneBackground and release Assets.car. The capture app supplies the iPhone canvas, theme and rounded outer mask. These are standalone widget previews, not SpringBoard screenshots.",

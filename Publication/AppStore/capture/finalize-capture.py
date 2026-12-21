@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Export actual XCTest attachments and the native PDF, then record their baseline."""
 import json, pathlib, re, shutil, subprocess, sys
-capture, repo, release, udid, attachments, output = sys.argv[1:]
+capture, repo, release, udid, attachments, output, locale = sys.argv[1:]
 capture, attachments, output = map(pathlib.Path, [capture, attachments, output])
 files = []
 for test in json.loads((attachments / "manifest.json").read_text()):
@@ -10,7 +10,9 @@ for test in json.loads((attachments / "manifest.json").read_text()):
         if match and item["exportedFileName"].lower().endswith(".png"):
             target = output / (match[1] + ".png")
             if target.name == "19-pro-paywall.png":
-                target = capture.parent / ".cache" / "private" / target.name
+                target = capture.parent / ".cache" / "private" / locale / target.name if locale != "ru-RU" else (
+                    capture.parent / ".cache" / "private" / target.name
+                )
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(attachments / item["exportedFileName"], target)
                 print(target)
@@ -36,4 +38,6 @@ if any(pathlib.Path(file).name == "16-live-activities-lock-screen.png" for file 
     shutil.copyfile(container / "Documents/StorefrontLiveActivities.json", evidence)
 if files:
     subprocess.run([sys.executable, str(capture / "record-provenance.py"), "--repo", repo,
-                    "--release", release, "--udid", udid, *files], check=True)
+                    "--release", release, "--locale", locale, "--udid", udid, *files], check=True)
+elif locale != "ru-RU":
+    raise RuntimeError("No public localized captures were exported.")

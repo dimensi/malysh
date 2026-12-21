@@ -1,0 +1,25 @@
+{
+  "support.a.2": [
+    "<img src=\"/brand.png\" width=\"36\" height=\"36\" alt=\"\">"
+  ],
+  "support.p.2": [
+    "<a href=\"mailto:support@dimensi.dev\">",
+    "</a>"
+  ],
+  "support.p.14": [
+    "<a href=\"{{route.privacy}}#choices\">",
+    "</a>"
+  ],
+  "support.p.17": [
+    "<a href=\"{{route.privacy}}#partner-notifications\">",
+    "</a>"
+  ],
+  "support.p.19": [
+    "<a href=\"#autoexport\">",
+    "</a>"
+  ],
+  "support.p.23": [
+    "<a href=\"{{route.privacy}}\">",
+    "</a>"
+  ]
+}
