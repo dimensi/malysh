@@ -921,6 +921,9 @@ final class AppStore {
                 Task { await partnerEventNotifier.refreshAuthorization() }
             }
             await refreshPendingPartnerEvents()
+            // A language switch can relaunch the app into an in-flight bootstrap; apply the
+            // stored localization identifier once pending requests become available here too.
+            partnerEventNotifier.refreshPendingFallback()
             activityProjectionReady = true
             publishOutputsNow()
             scheduleEventScalarBackfill()

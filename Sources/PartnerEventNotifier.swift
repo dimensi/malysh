@@ -119,6 +119,7 @@ enum PartnerEventNotification {
     static let fallbackVolumeKey = "partnerFallbackVolume"
     static let fallbackStartKey = "partnerFallbackStart"
     static let fallbackEndKey = "partnerFallbackEnd"
+    static let fallbackDeadlineKey = "partnerFallbackDeadline"
     static let localizationIdentifierKey = "partnerFallbackLocalization"
 
     static var currentLocalizationIdentifier: String {
@@ -329,15 +330,25 @@ final class PartnerEventNotifier {
         content.userInfo[PartnerPushDelivery.kindsKey] = remaining
         content.userInfo[PartnerEventNotification.localizationIdentifierKey] =
             PartnerEventNotification.currentLocalizationIdentifier
-        guard let trigger = fallbackTrigger(for: request) else { return nil }
+        guard let deadline = fallbackDeadline(for: request) else { return nil }
+        content.userInfo[PartnerEventNotification.fallbackDeadlineKey] = deadline.timeIntervalSince1970
+        let trigger = UNTimeIntervalNotificationTrigger(
+            timeInterval: max(1, deadline.timeIntervalSinceNow), repeats: false
+        )
         return UNNotificationRequest(identifier: request.identifier, content: content, trigger: trigger)
     }
 
-    private func fallbackTrigger(for request: UNNotificationRequest) -> UNNotificationTrigger? {
-        guard let date = (request.trigger as? UNTimeIntervalNotificationTrigger)?.nextTriggerDate() else { return nil }
-        return UNTimeIntervalNotificationTrigger(
-            timeInterval: max(1, date.timeIntervalSinceNow), repeats: false
-        )
+    private func fallbackDeadline(for request: UNNotificationRequest) -> Date? {
+        // nextTriggerDate() is not a reliable absolute deadline for pending requests on iOS,
+        // so the first scheduling stores the deadline explicitly in content.userInfo.
+        if let stored = request.content.userInfo[PartnerEventNotification.fallbackDeadlineKey] as? NSNumber {
+            return Date(timeIntervalSince1970: stored.doubleValue)
+        }
+        if let stored = request.content.userInfo[PartnerEventNotification.fallbackDeadlineKey] as? Double {
+            return Date(timeIntervalSince1970: stored)
+        }
+        // Legacy pending requests created before the deadline key was added.
+        return (request.trigger as? UNTimeIntervalNotificationTrigger)?.nextTriggerDate()
     }
 
     private func updateSummaryFallbackContent(
@@ -482,11 +493,16 @@ final class PartnerEventNotifier {
         content.userInfo = [PartnerEventNotification.routeKey: target.url.absoluteString]
         let identifiers = changes.map(\.identifier)
         let id = changes.count == 1 ? first.identifier : "\(first.identifier).summary"
+        let fallbackDeadline = waitsForRelay ? Date().addingTimeInterval(60) : nil
         if waitsForRelay {
             content.userInfo[PartnerPushDelivery.kindsKey] = Dictionary(uniqueKeysWithValues:
                 changes.map { ($0.identifier, $0.event.kind.rawValue) })
             content.userInfo[PartnerEventNotification.localizationIdentifierKey] =
                 PartnerEventNotification.currentLocalizationIdentifier
+            if let fallbackDeadline {
+                content.userInfo[PartnerEventNotification.fallbackDeadlineKey] =
+                    fallbackDeadline.timeIntervalSince1970
+            }
             if let generation {
                 content.userInfo[PartnerEventNotification.fallbackGenerationKey] = generation.uuidString
             }
@@ -504,7 +520,9 @@ final class PartnerEventNotifier {
                 }
             }
         }
-        let trigger = waitsForRelay ? UNTimeIntervalNotificationTrigger(timeInterval: 60, repeats: false) : nil
+        let trigger = fallbackDeadline.map {
+            UNTimeIntervalNotificationTrigger(timeInterval: max(1, $0.timeIntervalSinceNow), repeats: false)
+        }
         let request = UNNotificationRequest(identifier: id, content: content, trigger: trigger)
         guard await (try? scheduler.add(request)) != nil else { return }
         if waitsForRelay, identifiers.contains(where: PartnerPushDelivery.received) || !enabled

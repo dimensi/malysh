@@ -784,7 +784,8 @@ struct HealthFactEditor: View {
             administeredDoseRow
         }
         if let mismatched = mismatchedVaccineInfections {
-            let names = mismatched.map { HealthLocalization.localizedInfection($0) }.joined(separator: ", ")
+            let names = HealthLocalization.displayedInfections(mismatched, for: fact, bundle: .main)
+                .joined(separator: ", ")
             Label(
                 String(localized: "Препарат не защищает от: \(names). Проверьте выбор препарата."),
                 systemImage: "exclamationmark.triangle"

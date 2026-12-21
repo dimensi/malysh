@@ -177,14 +177,16 @@ final class PartnerEventNotifierTests: XCTestCase {
         let content = UNMutableNotificationContent()
         content.title = "Old title"
         content.body = "Old body"
+        let deadline = Date().addingTimeInterval(20)
         content.userInfo = [
             PartnerPushDelivery.kindsKey: [identifier: "bottle"],
             PartnerEventNotification.fallbackBodyKey:
                 "notification.partner.local.mother.bottle.recordedWithVolume",
             PartnerEventNotification.fallbackVolumeKey: 120,
+            PartnerEventNotification.fallbackDeadlineKey: deadline.timeIntervalSince1970,
         ]
+        // The trigger still says 60 seconds, as nextTriggerDate() can recompute it after elapsed time.
         let trigger = UNTimeIntervalNotificationTrigger(timeInterval: 60, repeats: false)
-        let originalFire = try XCTUnwrap(trigger.nextTriggerDate())
         let request = UNNotificationRequest(identifier: identifier, content: content, trigger: trigger)
         try await scheduler.add(request)
         let notifier = PartnerEventNotifier(defaults: defaults, scheduler: scheduler)
@@ -195,10 +197,13 @@ final class PartnerEventNotifierTests: XCTestCase {
         XCTAssertEqual(refreshed.identifier, identifier)
         XCTAssertEqual(refreshed.content.title, "Событие партнёра")
         XCTAssertEqual(refreshed.content.body, "Мама записала бутылочку · 120 мл")
-        let refreshedFire = try XCTUnwrap(
-            (refreshed.trigger as? UNTimeIntervalNotificationTrigger)?.nextTriggerDate()
+        let refreshedDeadline = try XCTUnwrap(
+            refreshed.content.userInfo[PartnerEventNotification.fallbackDeadlineKey] as? Double
         )
-        XCTAssertEqual(refreshedFire.timeIntervalSince(originalFire), 0, accuracy: 1)
+        XCTAssertEqual(refreshedDeadline, deadline.timeIntervalSince1970, accuracy: 0.001)
+        let refreshedTrigger = try XCTUnwrap(refreshed.trigger as? UNTimeIntervalNotificationTrigger)
+        XCTAssertEqual(refreshedTrigger.timeInterval, deadline.timeIntervalSinceNow, accuracy: 1.5)
+        XCTAssertLessThan(refreshedTrigger.timeInterval, 30)
         XCTAssertEqual(scheduler.requests.count, 2)
         notifier.refreshPendingFallback()
         await notifier.flushPendingFallback()

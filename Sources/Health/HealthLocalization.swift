@@ -365,22 +365,28 @@ enum HealthLocalization {
     }
 
     static func factInfections(_ fact: HealthFact, bundle: Bundle) -> [String] {
+        displayedInfections(fact.infections, for: fact, bundle: bundle)
+    }
+
+    static func displayedInfections(
+        _ infections: [String], for fact: HealthFact, bundle: Bundle
+    ) -> [String] {
         if fact.items.isEmpty {
             if let dose = fact.vaccineDose {
                 guard fact.kind == .vaccine,
                       let product = HealthOptionalVaccineCatalog.russian?.product(id: dose.productID),
                       product.direction == dose.direction
-                else { return fact.infections }
+                else { return infections }
                 let known = Set([product.direction.title].compactMap(\.healthFieldValue))
-                return fact.infections.map { infection in
+                return infections.map { infection in
                     known.contains(infection) ? localizedInfection(infection, bundle: bundle) : infection
                 }
             }
             // Standalone facts take infection values from the catalog picker (or free input);
             // exact known catalog values are presentation-only translated, unknown edits stay raw.
-            return fact.infections.map { localizedInfection($0, bundle: bundle) }
+            return infections.map { localizedInfection($0, bundle: bundle) }
         }
-        return confirmedInfections(fact.infections, items: fact.items, bundle: bundle)
+        return confirmedInfections(infections, items: fact.items, bundle: bundle)
     }
 
     /// Maps stored infections through confirmed plan items only; an edited/unconfirmed plan

@@ -246,6 +246,8 @@ final class LocalizationTests: XCTestCase {
         )
         XCTAssertEqual(HealthLocalization.factTitle(unconfirmedFact, bundle: en), "Грипп")
         XCTAssertEqual(HealthLocalization.factInfections(unconfirmedFact, bundle: en), ["Грипп"])
+        XCTAssertEqual(HealthLocalization.displayedInfections(["Грипп"], for: unconfirmedFact, bundle: en),
+                       ["Грипп"])
         let standaloneFact = HealthFact(title: "Грипп", kind: .vaccine, day: deferredDay, infections: ["Грипп"])
         XCTAssertEqual(HealthLocalization.factInfections(standaloneFact, bundle: en), ["Influenza"])
         let autoVisit = MedicalVisit(title: "Визит", start: Date(), titleIsAutomatic: true)
