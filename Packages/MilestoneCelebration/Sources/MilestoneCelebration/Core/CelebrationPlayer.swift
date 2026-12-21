@@ -9,7 +9,7 @@ public enum CelebrationScene: String, CaseIterable, Codable, Sendable {
         case .greeting: 4
         case .experience: 8
         case .summary: 3
-        case .birthday: 40
+        case .birthday: 50
         }
     }
 }
@@ -58,8 +58,19 @@ public enum CelebrationEffect: String, CaseIterable, Sendable {
         }
     }
 
+    private var interactiveBirthday: Bool {
+        scene == .birthday && effect == nil && !autoAdvance && playbackLoop == nil
+    }
+
+    var awaitingWish: Bool {
+        interactiveBirthday && !isPlaying && time == BirthdayBeat.wishTime
+    }
+
     public var autoAdvance = false {
         didSet {
+            if autoAdvance, !oldValue, scene == .birthday, effect == nil, time == BirthdayBeat.wishTime {
+                play()
+            }
             if autoAdvance, !oldValue, effect == nil, scene == .greeting, time >= scene.duration {
                 if isPlaying, let lastUptime {
                     anchor = (lastUptime, scene.duration)
@@ -286,6 +297,11 @@ public enum CelebrationEffect: String, CaseIterable, Sendable {
 
         let previousTime = playbackTime
         let nextTime = anchor.sceneTime + (uptime - anchor.uptime) * speed
+        if interactiveBirthday, previousTime < BirthdayBeat.wishTime, nextTime >= BirthdayBeat.wishTime {
+            time = BirthdayBeat.wishTime
+            pause()
+            return
+        }
         let end = duration
         let loop = playbackLoop
         let wraps = loop.map { nextTime >= $0.upperBound } ?? false
@@ -321,12 +337,16 @@ public enum CelebrationEffect: String, CaseIterable, Sendable {
         syncAudio(discontinuity: wraps, effectsFrom: wraps ? loop?.lowerBound : nil)
 
         if let cue {
-            if haptics, !prefersReducedMotion {
-                hapticPlayer.play(cue)
-            }
-            if soundEnabled {
-                onSoundCue?(cue.kind.rawValue)
-            }
+            emit(cue)
+        }
+    }
+
+    private func emit(_ cue: CelebrationCue) {
+        if haptics, !prefersReducedMotion {
+            hapticPlayer.play(cue)
+        }
+        if soundEnabled {
+            onSoundCue?(cue.kind.rawValue)
         }
     }
 
@@ -350,6 +370,9 @@ public enum CelebrationEffect: String, CaseIterable, Sendable {
             .duration
         if waitsInGreeting {
             limit = scene.duration
+        }
+        if interactiveBirthday, time < BirthdayBeat.wishTime {
+            limit = BirthdayBeat.wishTime
         }
         if let playbackLoop {
             limit = min(limit, offset + playbackLoop.upperBound)

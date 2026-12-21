@@ -1,14 +1,26 @@
+import Foundation
 import SwiftUI
 
 enum BirthdayBeat {
-    case intro, week, month(Int), collect, cake, stats, finale
+    case intro, week, month(Int), collect, stats, cake, finale
 
-    static let cakeTime = 22.0
+    static let introTime = 0.0
+    static let weekTime = 2.0
+    static let monthsStart = 4.0
+    static let monthsDuration = 20.0
+    static let collectTime = 24.0
     static let statisticsTime = 28.0
-    static let circleEnd = 21.4
+    static let cakeTime = 34.0
+    static let wishTime = 36.4
+    static let finaleTime = 41.0
+    static let finaleThenTime = 41.2
+    static let finaleNowTime = 42.7
+    static let finaleGreetingTime = 44.0
+    static let circleEnd = 27.4
+    static let outroTime = 49.0
 
     static func monthTime(_ month: Int) -> Double {
-        5 + Double(month)
+        monthsStart + Double(month - 1) * monthsDuration / 12
     }
 
     static func blendDuration(reduced: Bool) -> Double {
@@ -16,11 +28,12 @@ enum BirthdayBeat {
     }
 
     static func sequence(reduced: Bool) -> [(time: Double, beat: Self)] {
-        let opening: [(Double, Self)] = [(0, .intro), (3, .week)]
+        let opening: [(Double, Self)] = [(introTime, .intro), (weekTime, .week)]
         let memories: [(Double, Self)] = reduced ? [] : (1 ... 12).map { (monthTime($0), .month($0)) }
 
         return opening + memories
-            + [(reduced ? 6 : 18, .collect), (cakeTime, .cake), (statisticsTime, .stats), (34, .finale)]
+            + [(reduced ? 4.0 : collectTime, .collect), (statisticsTime, .stats), (cakeTime, .cake),
+               (finaleTime, .finale)]
     }
 }
 
@@ -33,6 +46,8 @@ struct BirthdayStage: View {
     let assets: CelebrationAssets
     let cakeOnly: Bool
     let photos: CelebrationPhotos?
+    var fixedLayout = false
+    var interactiveWish = false
 
     @Environment(\.dynamicTypeSize) private var dynamicType
 
@@ -45,13 +60,15 @@ struct BirthdayStage: View {
                     ParticleLayer(mode: .stars, time: reduceMotion ? 0 : time * 0.42, seed: seed,
                                   intensity: intensity * (reduceMotion ? 0.20 : 0.68), tint: .purple)
                 }
-                if !reduceMotion, time >= CelebrationCue.birthdayCandleOutTime, time < BirthdayBeat.statisticsTime {
+                if !assets.hasBirthdayLayers, !reduceMotion, time >= CelebrationCue.birthdayCandleOutTime,
+                   time < BirthdayBeat.finaleTime
+                {
                     ParticleLayer(mode: .fireworks, time: time - CelebrationCue.birthdayCandleOutTime, seed: seed,
                                   intensity: intensity, tint: .purple)
                 }
 
                 if cakeOnly {
-                    content(height: size.height) { cake(artSize) }
+                    cakePanel(artSize, height: size.height)
                 } else {
                     sequence(artSize: artSize, height: size.height)
                 }
@@ -98,11 +115,10 @@ struct BirthdayStage: View {
         case .week:
             content(height: height) {
                 if let newborn = photos?.newborn {
-                    framedPhoto(newborn, size: artSize * 0.88, elapsed: time - 3, angle: -4)
+                    framedPhoto(newborn, size: artSize * 0.88, elapsed: time - BirthdayBeat.weekTime, angle: -4)
                         .overlay(alignment: .bottomTrailing) {
-                            HeroArt(kind: "week01", assets: assets)
-                                .frame(width: artSize * 0.40, height: artSize * 0.40)
-                                .offset(x: artSize * 0.06, y: artSize * 0.06)
+                            teddySticker(kind: "week01", size: artSize * 0.40, angle: 8)
+                                .offset(x: artSize * 0.04, y: artSize * 0.04)
                         }
                         .frame(height: artSize)
                 } else {
@@ -115,10 +131,11 @@ struct BirthdayStage: View {
             content(height: height) {
                 let elapsed = time - BirthdayBeat.monthTime(month)
                 if let photo = photos?.months[month] {
-                    framedPhoto(photo, size: artSize * 0.91, elapsed: elapsed * 3,
+                    framedPhoto(photo, size: artSize * 0.91, elapsed: elapsed * 2.6,
                                 angle: month.isMultiple(of: 2) ? 3 : -3)
                         .overlay(alignment: .bottomTrailing) {
-                            medallion(month: month, size: artSize * 0.26, usePhoto: false)
+                            teddySticker(kind: kind, size: artSize * 0.40,
+                                         angle: month.isMultiple(of: 2) ? 9 : -8)
                                 .offset(x: artSize * 0.04, y: artSize * 0.04)
                         }
                         .frame(height: artSize)
@@ -131,16 +148,24 @@ struct BirthdayStage: View {
             }
         case .collect:
             content(height: height) {
-                ring(size: artSize, progress: reduceMotion ? 1 : Motion.smooth(18, BirthdayBeat.circleEnd, time))
+                constellation(size: artSize, progress: reduceMotion ? 1 : Motion.smooth(
+                    BirthdayBeat.collectTime, BirthdayBeat.circleEnd, time
+                ))
                 Text("Двенадцать маленьких глав")
                     .font(.system(.title, design: .serif).weight(.semibold))
             }
         case .cake:
-            content(height: height) { cake(artSize) }
+            cakePanel(artSize, height: height)
         case .stats:
-            content(height: height) { statistics }
+            content(height: height) { facts }
         case .finale:
+            let thenOpacity = finaleReveal(BirthdayBeat.finaleThenTime, 0.55)
+            let nowOpacity = finaleReveal(BirthdayBeat.finaleNowTime, 0.55)
+            let greetingOpacity = finaleReveal(BirthdayBeat.finaleGreetingTime, 0.65)
             content(height: height) {
+                Text("А ведь совсем недавно…")
+                    .font(.system(.title, design: .serif).weight(.semibold))
+                    .accessibilityAddTraits(.isHeader)
                 if let photos {
                     let side = artSize * 0.43
                     let layout = dynamicType.isAccessibilitySize
@@ -148,36 +173,45 @@ struct BirthdayStage: View {
                         : AnyLayout(HStackLayout(alignment: .top, spacing: artSize * 0.05))
                     layout {
                         let last = photos.first === photos.last ? nil : photos.last
-                        finaleMemory(photos.first, kind: "week01", caption: "Тогда", size: side, angle: -5)
-                        finaleMemory(last, kind: "month12", caption: "Сейчас", size: side, angle: 5)
+                        finaleMemory(
+                            photos.first, kind: "week01", caption: "Тогда", size: side, angle: -5,
+                            elapsed: time - BirthdayBeat.finaleThenTime
+                        )
+                        .opacity(thenOpacity)
+                        .accessibilityHidden(thenOpacity < 0.5)
+                        finaleMemory(
+                            last, kind: "month12", caption: "Сейчас", size: side, angle: 5,
+                            elapsed: time - BirthdayBeat.finaleNowTime
+                        )
+                        .opacity(nowOpacity)
+                        .accessibilityHidden(nowOpacity < 0.5)
                     }
                     .padding(.bottom, 4)
                 } else {
-                    ring(size: artSize * 0.77, progress: 1)
+                    constellation(size: artSize * 0.77, progress: 1)
+                        .opacity(thenOpacity)
+                        .accessibilityHidden(thenOpacity < 0.5)
                 }
-                if payload.livedDays > 0 {
-                    Text(daysTogether).font(.system(.title, design: .serif).weight(.semibold))
-                        .foregroundStyle(celebrationGold)
-                }
-                Group {
-                    if let photos {
-                        Text(verbatim: photos.finale)
-                            .frame(maxWidth: 450)
-                    } else {
-                        Text("Когда-то ты целиком помещался у нас на руках. А теперь в тебе помещается целый мир.")
+                VStack(spacing: 10) {
+                    if payload.livedDays > 0 {
+                        Text(daysTogether).font(.system(.title, design: .serif).weight(.semibold))
+                            .foregroundStyle(celebrationGold)
                     }
+                    Text(verbatim: finaleMessage)
+                        .font(.body)
+                        .foregroundStyle(.white.opacity(0.9))
+                    Text(greeting)
+                        .font(.system(.title2, design: .serif).weight(.semibold))
+                        .accessibilityAddTraits(.isHeader)
                 }
-                .font(.body)
-                .foregroundStyle(.white.opacity(0.9))
-                Text(greeting)
-                    .font(.system(.title2, design: .serif).weight(.semibold))
-                    .accessibilityAddTraits(.isHeader)
+                .opacity(greetingOpacity)
+                .accessibilityHidden(greetingOpacity < 0.5)
             }
         }
     }
 
     private func framedPhoto(_ image: CGImage, size: CGFloat, elapsed: Double, angle: Double) -> some View {
-        let drift = reduceMotion ? 0 : Motion.smooth(0, 3, elapsed)
+        let drift = reduceMotion ? 0 : Motion.smooth(0, 4.5, elapsed)
         let border = size * 0.035
         let shape = RoundedRectangle(cornerRadius: size * 0.055)
 
@@ -186,6 +220,8 @@ struct BirthdayStage: View {
             .scaledToFill()
             .frame(width: size, height: size)
             .scaleEffect(1 + 0.07 * drift)
+            .offset(x: reduceMotion ? 0 : -(drift - 0.5) * size * 0.025,
+                    y: reduceMotion ? 0 : (drift - 0.5) * size * 0.018)
             .clipShape(shape)
             .padding(border)
             .background(.white, in: RoundedRectangle(cornerRadius: size * 0.075))
@@ -194,13 +230,18 @@ struct BirthdayStage: View {
             .accessibilityHidden(true)
     }
 
+    private func finaleReveal(_ start: Double, _ duration: Double) -> Double {
+        reduceMotion ? (time >= start ? 1 : 0) : Motion.smooth(start, start + duration, time)
+    }
+
     private func finaleMemory(
-        _ photo: CGImage?, kind: String, caption: LocalizedStringKey, size: CGFloat, angle: Double
+        _ photo: CGImage?, kind: String, caption: LocalizedStringKey, size: CGFloat, angle: Double,
+        elapsed: Double
     ) -> some View {
         VStack(spacing: 8) {
             Group {
                 if let photo {
-                    framedPhoto(photo, size: size, elapsed: time - 34, angle: angle)
+                    framedPhoto(photo, size: size, elapsed: elapsed, angle: angle)
                 } else {
                     HeroArt(kind: kind, assets: assets)
                         .frame(width: size, height: size)
@@ -214,9 +255,14 @@ struct BirthdayStage: View {
         }
     }
 
+    private var finaleMessage: String {
+        let custom = photos?.finale.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return custom.isEmpty ? "Целый год твоих улыбок, открытий и наших первых разов." : custom
+    }
+
     private var greeting: LocalizedStringKey {
         let name = payload.babyName.trimmingCharacters(in: .whitespacesAndNewlines)
-        return name.isEmpty ? "С первым днём рождения!" : "С первым днём рождения, \(name)!"
+        return name.isEmpty ? "С первым днём рождения! ❤️" : "С первым днём рождения, \(name)! ❤️"
     }
 
     private var daysTogether: LocalizedStringKey {
@@ -231,38 +277,67 @@ struct BirthdayStage: View {
         }
     }
 
+    @ViewBuilder
     private func content(height: CGFloat, @ViewBuilder _ body: () -> some View) -> some View {
-        ScrollView {
+        if fixedLayout {
             VStack(spacing: 14, content: body)
                 .padding(.horizontal, 20)
                 .padding(.vertical, 10)
                 .frame(maxWidth: .infinity, minHeight: height)
+        } else {
+            ScrollView {
+                VStack(spacing: 14, content: body)
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 10)
+                    .frame(maxWidth: .infinity, minHeight: height)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .scrollIndicators(.hidden)
         }
-        .scrollBounceBehavior(.basedOnSize)
-        .scrollIndicators(.hidden)
     }
 
-    private func ring(size: CGFloat, progress: Double) -> some View {
-        ZStack {
-            Circle().strokeBorder(celebrationGold.opacity(0.24), lineWidth: 1).padding(size * 0.105)
-            Circle().strokeBorder(.white.opacity(0.12), style: StrokeStyle(lineWidth: 1, dash: [2, 5]))
-                .padding(size * 0.14)
-            if photos == nil, let photo = assets.image("Shared/familyPhoto") {
-                Image(uiImage: photo).resizable().scaledToFill()
-                    .frame(width: size * 0.44, height: size * 0.44)
-                    .clipShape(Circle())
-                    .overlay { Circle().strokeBorder(celebrationGold.opacity(0.7), lineWidth: 1.5) }
+    private func teddySticker(kind: String, size: CGFloat, angle: Double) -> some View {
+        Group {
+            if let image = assets.image("\(kind)/hero") {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFit()
+                    .shadow(color: .white.opacity(0.95), radius: 2)
+                    .shadow(color: .white, radius: 0, x: 2, y: 0)
+                    .shadow(color: .white, radius: 0, x: -2, y: 0)
+                    .shadow(color: .white, radius: 0, x: 0, y: 2)
+                    .shadow(color: .white, radius: 0, x: 0, y: -2)
+            } else if let thumbnail = assets.image("\(kind)/thumbnail") {
+                Image(uiImage: thumbnail).resizable().scaledToFit()
             } else {
-                BalloonArt(digits: "1", shine: 0, assets: assets)
-                    .frame(width: size * 0.29, height: size * 0.42)
+                TeddyArt(kind: kind, medallion: false)
             }
+        }
+        .frame(width: size, height: size)
+        .rotationEffect(.degrees(angle))
+        .accessibilityHidden(true)
+    }
+
+    private func constellation(size: CGFloat, progress: Double) -> some View {
+        ZStack {
+            Circle()
+                .trim(from: 0, to: progress)
+                .stroke(celebrationGold.opacity(0.9), style: StrokeStyle(lineWidth: 1.3, lineCap: .round))
+                .frame(width: size * 0.46, height: size * 0.46)
+                .rotationEffect(.degrees(-90))
+
+            BalloonArt(digits: "1", shine: 0, assets: assets)
+                .frame(width: size * 0.23, height: size * 0.34)
+                .opacity(Motion.smooth(0, 1, progress))
+
             ForEach(1 ... 12, id: \.self) { month in
                 let phase = Motion.smooth(0, 1, progress * 13 - Double(month - 1))
                 let angle = Double(month - 1) * .pi / 6 - .pi / 2
-                let radius = size * (0.61 - 0.21 * phase)
-                medallion(month: month, size: size * 0.188)
+                let radius = size * (month.isMultiple(of: 2) ? 0.40 : 0.29)
+                constellationCard(month: month, size: size * 0.19)
                     .opacity(phase)
                     .scaleEffect(0.85 + 0.15 * phase)
+                    .rotationEffect(.degrees(month.isMultiple(of: 2) ? -4 : 4))
                     .position(x: size / 2 + cos(angle) * radius, y: size / 2 + sin(angle) * radius)
             }
         }
@@ -270,30 +345,34 @@ struct BirthdayStage: View {
         .accessibilityHidden(true)
     }
 
-    private func medallion(month: Int, size: CGFloat, usePhoto: Bool = true) -> some View {
+    private func constellationCard(month: Int, size: CGFloat) -> some View {
         let kind = monthArtKey(month)
-        return ZStack {
-            Circle().fill(.radialGradient(
-                colors: [Color(red: 0.46, green: 0.32, blue: 0.65), Color(red: 0.17, green: 0.10, blue: 0.32)],
-                center: .topLeading, startRadius: 0, endRadius: size
-            ))
-            if usePhoto, let photo = photos?.months[month] {
-                Image(decorative: photo, scale: 1).resizable().scaledToFill()
+        return Group {
+            if let photo = photos?.months[month] {
+                Image(decorative: photo, scale: 1)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: size, height: size)
+                    .clipShape(RoundedRectangle(cornerRadius: size * 0.08))
+                    .padding(size * 0.055)
+                    .background(.white, in: RoundedRectangle(cornerRadius: size * 0.11))
+                    .shadow(color: .black.opacity(0.3), radius: 4, y: 2)
             } else if let image = assets.image("\(kind)/thumbnail") {
-                Image(uiImage: image).resizable().scaledToFill()
-            } else if assets.image("\(kind)/hero") != nil || month == 9 && assets.image("month09/hide") != nil {
-                HeroArt(kind: kind, assets: assets)
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: size, height: size)
+                    .clipShape(RoundedRectangle(cornerRadius: size * 0.16))
+                    .shadow(color: .white.opacity(0.9), radius: 2)
             } else {
-                TeddyArt(kind: kind, medallion: month >= 7)
+                HeroArt(kind: kind, assets: assets)
+                    .frame(width: size, height: size)
             }
         }
-        .frame(width: size, height: size)
-        .clipShape(Circle())
-        .overlay { Circle().strokeBorder(celebrationGold.opacity(0.67), lineWidth: 1) }
     }
 
-    private var statistics: some View {
-        VStack(spacing: 12) {
+    private var facts: some View {
+        VStack(spacing: 14) {
             Text("Наш первый год")
                 .font(.system(.largeTitle, design: .serif).weight(.semibold))
                 .accessibilityAddTraits(.isHeader)
@@ -304,35 +383,19 @@ struct BirthdayStage: View {
                     .foregroundStyle(celebrationGold)
             }
             if let stats = payload.yearlyStatistics {
-                if stats.feedings > 0 {
-                    statistic("Кормления", stats.feedings.formatted(), asset: "bottle_mini")
-                }
-                if stats.sleepSeconds > 0 {
-                    statistic(
-                        "Часы сна",
-                        (stats.sleepSeconds / 3600).formatted(.number.precision(.fractionLength(0 ... 1))),
-                        asset: "moon_mini"
-                    )
-                }
-                if stats.diapers > 0 {
-                    statistic("Подгузники", stats.diapers.formatted(), asset: "diaper")
-                }
-                if let weight = stats.weightGrams {
-                    statistic(
-                        "Изменение веса, г",
-                        weight.formatted(.number.sign(strategy: .always()).precision(.fractionLength(0)))
-                    )
-                }
-                if let height = stats.heightCM {
-                    statistic(
-                        "Изменение роста, см",
-                        height.formatted(.number.sign(strategy: .always()).precision(.fractionLength(0 ... 1)))
-                    )
-                }
-                if stats.feedings == 0, stats.sleepSeconds == 0, stats.diapers == 0,
-                   stats.weightGrams == nil, stats.heightCM == nil
-                {
+                let lines = warmFacts(stats)
+                if lines.isEmpty {
                     Text("Самое важное не измерить цифрами.").font(.body)
+                } else {
+                    VStack(spacing: 10) {
+                        ForEach(lines, id: \.self) { line in
+                            Text(line)
+                                .font(.body)
+                                .foregroundStyle(.white.opacity(0.92))
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    .padding(.horizontal, 8)
                 }
             } else {
                 Text("Самое важное не измерить цифрами.").font(.body)
@@ -340,38 +403,87 @@ struct BirthdayStage: View {
         }
     }
 
-    private func statistic(_ title: LocalizedStringKey, _ value: String, asset: String? = nil) -> some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 12) {
-                if let asset, let image = assets.image("Shared/\(asset)") {
-                    Image(uiImage: image).resizable().scaledToFit().frame(width: 28, height: 28)
-                        .accessibilityHidden(true)
-                }
-                Text(title).fixedSize()
-                Spacer(minLength: 8)
-                Text(value).fontWeight(.semibold).fixedSize()
-            }
-            VStack(spacing: 4) {
-                Text(title)
-                Text(value).fontWeight(.semibold)
-            }
+    private func warmFacts(_ stats: CelebrationMetrics) -> [String] {
+        BirthdayFacts.lines(for: stats)
+    }
+
+    @ViewBuilder
+    private func cakePanel(_ artSize: CGFloat, height: CGFloat) -> some View {
+        if assets.hasBirthdayLayers {
+            BirthdayWishArt(time: time, seed: seed, intensity: intensity, reduced: reduceMotion, assets: assets,
+                            interactiveWish: interactiveWish)
+        } else {
+            content(height: height) { cake(artSize) }
         }
-        .font(.body)
-        .padding(.vertical, 9)
-        .padding(.horizontal, 14)
-        .frame(maxWidth: 405)
-        .background(.white.opacity(0.09), in: RoundedRectangle(cornerRadius: 18))
-        .overlay { RoundedRectangle(cornerRadius: 18).strokeBorder(.white.opacity(0.16)) }
-        .accessibilityElement(children: .combine)
     }
 
     private func cake(_ artSize: CGFloat) -> some View {
-        let title: LocalizedStringKey = time < 25 ? "Загадай желание" : "Первый день рождения"
+        let title: LocalizedStringKey = time < BirthdayBeat.wishTime ? "Загадай желание" : "Первый день рождения"
         return VStack(spacing: 12) {
             BirthdayCakeArt(time: time, reduceMotion: reduceMotion, assets: assets)
                 .frame(width: artSize, height: artSize * 1.08)
             Text(title)
                 .font(.system(.title2, design: .serif).weight(.semibold))
         }
+    }
+}
+
+enum BirthdayFacts {
+    static func lines(for stats: CelebrationMetrics) -> [String] {
+        var lines: [String] = []
+        if stats.feedings > 0 {
+            let text = number(Double(stats.feedings), fractionDigits: 0)
+            lines
+                .append("\(text) \(plural(stats.feedings, "тёплое кормление", "тёплых кормления", "тёплых кормлений"))")
+        }
+        if stats.sleepSeconds > 0 {
+            let hours = Int((stats.sleepSeconds / 3600).rounded())
+            if hours > 0 {
+                lines.append(
+                    "\(number(Double(hours), fractionDigits: 0)) "
+                        + plural(hours, "час сладких снов", "часа сладких снов", "часов сладких снов")
+                )
+            }
+        }
+        if let grams = stats.weightGrams, grams > 0 {
+            let kilograms = rounded(grams / 1000, fractionDigits: 1)
+            if kilograms > 0 {
+                lines.append("На \(number(kilograms, fractionDigits: 1)) кг больше счастья")
+            }
+        }
+        if let height = stats.heightCM, height > 0 {
+            let centimeters = rounded(height, fractionDigits: 1)
+            if centimeters > 0 {
+                lines.append("На \(number(centimeters, fractionDigits: 1)) см ближе к звёздам")
+            }
+        }
+        return lines
+    }
+
+    static func plural(_ value: Int, _ one: String, _ few: String, _ many: String) -> String {
+        let mod100 = abs(value) % 100
+        if (11 ... 14).contains(mod100) {
+            return many
+        }
+        return switch abs(value) % 10 {
+        case 1: one
+        case 2 ... 4: few
+        default: many
+        }
+    }
+
+    private static func rounded(_ value: Double, fractionDigits: Int) -> Double {
+        let scale = pow(10.0, Double(fractionDigits))
+        return (value * scale).rounded() / scale
+    }
+
+    private static func number(_ value: Double, fractionDigits: Int) -> String {
+        let formatter = NumberFormatter()
+        formatter.locale = Locale(identifier: "ru_RU")
+        formatter.numberStyle = .decimal
+        formatter.usesGroupingSeparator = true
+        formatter.minimumFractionDigits = 0
+        formatter.maximumFractionDigits = fractionDigits
+        return formatter.string(from: NSNumber(value: value)) ?? String(value)
     }
 }

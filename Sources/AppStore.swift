@@ -971,7 +971,11 @@ final class AppStore {
             let date = Date()
             var calendar = Calendar(identifier: .gregorian)
             calendar.timeZone = .current
-            let birthday = calendar.date(byAdding: .day, value: -7, to: calendar.startOfDay(for: date))!
+            let birthday = if ProcessInfo.processInfo.arguments.contains("--milestone-year-fixture") {
+                calendar.date(byAdding: .year, value: -1, to: calendar.startOfDay(for: date))!
+            } else {
+                calendar.date(byAdding: .day, value: -7, to: calendar.startOfDay(for: date))!
+            }
             var child = Baby(name: "Малыш", birthDate: birthday, birthDateConfirmed: true)
             child.birthDay = CivilDay(date: birthday, timeZone: calendar.timeZone)
             child.birthTimeZoneIdentifier = calendar.timeZone.identifier

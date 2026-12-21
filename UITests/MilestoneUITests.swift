@@ -161,6 +161,83 @@ final class MilestoneUITests: XCTestCase {
         XCTAssertFalse(app.switches["settings.milestones.notifications"].exists)
     }
 
+    /// MA (MI-U): year fixture reaches the wish, cancels one export, then saves and shares.
+    func testYearVideoExportCancelAndShare() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = [
+            "--ui-testing", "--reset-data", "--milestone-fixture", "--milestone-year-fixture", "--enable-milestones",
+        ]
+        app.launch()
+        let today = app.buttons["milestone.today.open"]
+        XCTAssertTrue(app.tabBars.buttons["Сегодня"].waitUntilHittable(timeout: 10))
+        reveal(today, in: app)
+        today.tap()
+        chooseSound("Без звука", in: app.alerts["Открыть поздравление?"])
+
+        let wish = app.buttons["milestone.celebration.wish"]
+        XCTAssertTrue(wish.waitUntilHittable(timeout: 45))
+        wish.tap()
+
+        let saveVideo = app.buttons["milestone.celebration.saveVideo"]
+        XCTAssertTrue(saveVideo.waitUntilHittable(timeout: 25))
+        saveVideo.tap()
+        let cancel = app.buttons["milestone.video.cancel"]
+        XCTAssertTrue(waitForHittable(cancel, timeout: 10))
+        let progressLabel = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Готовим видео"))
+            .firstMatch
+        XCTAssertTrue(progressLabel.waitForExistence(timeout: 2))
+        XCTAssertGreaterThanOrEqual(cancel.frame.height, 44)
+        cancel.tap()
+        XCTAssertTrue(waitForDisappearance(cancel, timeout: 10))
+        XCTAssertTrue(saveVideo.waitUntilHittable(timeout: 10))
+
+        saveVideo.tap()
+        XCTAssertTrue(waitForHittable(cancel, timeout: 10))
+        let savedAlert = app.alerts["Видео сохранено в «Фото»"]
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        let addOnlyPrompt = springboard.staticTexts[addOnlyUsageDescription]
+        XCTAssertTrue(waitForEither(savedAlert, addOnlyPrompt, timeout: 120))
+        if addOnlyPrompt.exists {
+            let alert = springboard.alerts.firstMatch
+            XCTAssertTrue(alert.waitForExistence(timeout: 5))
+            XCTAssertTrue(alert.staticTexts[addOnlyUsageDescription].exists)
+            let allow = alert.buttons.matching(
+                NSPredicate(format: "label IN %@", ["Allow", "Разрешить"])
+            ).firstMatch
+            XCTAssertTrue(waitForHittable(allow, timeout: 10))
+            allow.tap()
+        }
+        XCTAssertTrue(savedAlert.waitForExistence(timeout: 30))
+        XCTAssertFalse(cancel.exists)
+        let shareButton = savedAlert.buttons["Поделиться"]
+        XCTAssertTrue(waitForHittable(shareButton, timeout: 10))
+        shareButton.tap()
+        XCTAssertTrue(app.otherElements["ActivityListView"].waitForExistence(timeout: 15))
+    }
+
+    private let addOnlyUsageDescription = "Сохранять фото и видео в «Фото» на этом iPhone."
+
+    private func waitForEither(_ first: XCUIElement, _ second: XCUIElement, timeout: TimeInterval) -> Bool {
+        let predicate = NSPredicate { _, _ in first.exists || second.exists }
+        let expectation = XCTNSPredicateExpectation(predicate: predicate, object: nil)
+        return XCTWaiter.wait(for: [expectation], timeout: timeout) == .completed
+    }
+
+    private func waitForHittable(_ element: XCUIElement, timeout: TimeInterval) -> Bool {
+        let expectation = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "exists == true AND hittable == true"), object: element
+        )
+        return XCTWaiter.wait(for: [expectation], timeout: timeout) == .completed
+    }
+
+    private func waitForDisappearance(_ element: XCUIElement, timeout: TimeInterval) -> Bool {
+        let expectation = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "exists == false"), object: element
+        )
+        return XCTWaiter.wait(for: [expectation], timeout: timeout) == .completed
+    }
+
     private func chooseSound(_ choice: String, in alert: XCUIElement) {
         XCTAssertTrue(alert.waitUntilExists())
         let button = alert.buttons[choice]

@@ -56,7 +56,7 @@
 	<key>NSCameraUsageDescription</key>
 	<string>Сфотографировать малыша и добавить снимок в семейный дневник.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
-	<string>Сохранить оригинал снимка в Фото на этом iPhone.</string>
+	<string>Сохранять фото и видео в «Фото» на этом iPhone.</string>
 	<key>NSSupportsLiveActivities</key>
 	<true/>
 	<key>UIApplicationSceneManifest</key>
