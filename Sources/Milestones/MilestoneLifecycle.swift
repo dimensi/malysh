@@ -33,7 +33,7 @@ enum MilestoneFeature {
             return defaults.bool(forKey: key)
         }()
     #else
-        static let isEnabled = false
+        static let isEnabled = true
     #endif
 }
 
