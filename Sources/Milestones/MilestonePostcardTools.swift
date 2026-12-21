@@ -295,7 +295,8 @@ struct MilestonePostcardMonthTile: View {
 struct MilestonePostcardPreviewActions: View {
     let artwork: MilestonePostcardArtwork
     let size: CGSize
-    let openPhoto: (Int?) -> Void
+    let selectedMonth: Int?
+    let openPhoto: (Int) -> Void
     let openText: (MilestonePostcardField) -> Void
 
     private var bounds: CGRect {
@@ -329,11 +330,11 @@ struct MilestonePostcardPreviewActions: View {
     @ViewBuilder
     private func layerTarget(_ layer: PostcardLayer, frame: CGRect) -> some View {
         if let month = layer.month, layer.role == "photo" || layer.role == "age" {
-            let action = artwork.monthPhotos[month] == nil ? "Выбрать фото" : "Кадрировать"
-            target("\(action), месяц \(month)", frame: frame, rotation: layer.rotation) { openPhoto(month) }
-                .accessibilityHidden(layer.role == "age")
-        } else if layer.role == "photo", artwork.photo != nil {
-            target("Кадрировать фото", frame: frame, rotation: layer.rotation) { openPhoto(nil) }
+            if month != selectedMonth || artwork.monthPhotos[month] == nil {
+                let action = artwork.monthPhotos[month] == nil ? "Выбрать фото" : "Кадрировать"
+                target("\(action), месяц \(month)", frame: frame, rotation: layer.rotation) { openPhoto(month) }
+                    .accessibilityHidden(layer.role == "age")
+            }
         } else if layer.role == "stats" {
             statisticTargets(frame: frame)
         } else if let field = field(for: layer), artwork.text(for: layer) != nil {

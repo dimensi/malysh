@@ -1,86 +1,87 @@
 import SwiftUI
+import UIKit.UIGestureRecognizerSubclass
 
 @MainActor
 struct MilestonePostcardCropEditor: View {
     let artwork: MilestonePostcardArtwork
+    let size: CGSize
     let month: Int?
-    let onApply: (MilestonePostcardCrop) -> Void
+    let onCommit: (MilestonePostcardCrop) -> Void
 
-    @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.displayScale) private var displayScale
     @State private var draft: MilestonePostcardCrop
     @State private var preparation: Preparation?
     @State private var interacting = false
 
-    init(artwork: MilestonePostcardArtwork, month: Int?, onApply: @escaping (MilestonePostcardCrop) -> Void) {
+    init(
+        artwork: MilestonePostcardArtwork, size: CGSize, month: Int?,
+        onCommit: @escaping (MilestonePostcardCrop) -> Void
+    ) {
         self.artwork = artwork
+        self.size = size
         self.month = month
-        self.onApply = onApply
+        self.onCommit = onCommit
         _draft = State(initialValue: month.map { artwork.options.monthCrops[$0] ?? .init() } ?? artwork.crop)
     }
 
+    private var savedCrop: MilestonePostcardCrop {
+        month.map { artwork.options.monthCrops[$0] ?? .init() } ?? artwork.crop
+    }
+
     var body: some View {
-        NavigationStack {
-            Group {
-                if let photo = artwork.photo(forMonth: month), photo.size.width > 0, photo.size.height > 0,
-                   let layer = artwork.layout?.layers.first(where: { $0.role == "photo" && $0.month == month }),
-                   let frame = layer.frame(in: CGRect(origin: .zero, size: artwork.options.format.size))
-                {
-                    GeometryReader { geometry in
-                        let viewport = CropViewport(size: geometry.size, frame: frame, layer: layer)
-                        let request = RenderRequest(artwork: artwork, month: month, viewport: viewport,
-                                                    scale: min(displayScale, 2))
-                        Group {
-                            if let preparation, preparation.request == request {
-                                if let layers = preparation.layers {
-                                    canvas(photo: photo, viewport: viewport, layers: layers)
-                                } else {
-                                    ContentUnavailableView("Не удалось открыть фото", systemImage: "photo")
-                                }
-                            } else {
-                                ProgressView()
-                                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            }
+        let format = artwork.options.format.size
+        if size.width > 0, size.height > 0, let photo = artwork.photo(forMonth: month),
+           photo.size.width > 0, photo.size.height > 0,
+           let layer = artwork.layout?.layers.first(where: { $0.role == "photo" && $0.month == month }),
+           let frame = layer.frame(in: CGRect(origin: .zero, size: format))
+        {
+            let viewport = CropViewport(size: size, format: format, frame: frame, layer: layer)
+            let request = renderRequest(viewport: viewport)
+            ZStack(alignment: .topLeading) {
+                Color.clear
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+                if let preparation, preparation.request == request, let layers = preparation.layers {
+                    canvas(photo: photo, viewport: viewport, layers: layers)
+                        .overlay(alignment: .topLeading) {
+                            gestureSurface(photo: photo, viewport: viewport)
                         }
-                        .task(id: request) {
-                            guard viewport.scale > 0, preparation?.request != request else { return }
-                            let layers = await Self.prepare(request)
-                            guard !Task.isCancelled else { return }
-                            preparation = Preparation(request: request, layers: layers)
-                        }
-                    }
-                } else {
-                    ContentUnavailableView("Фото недоступно", systemImage: "photo")
                 }
             }
-            .safeAreaInset(edge: .bottom, spacing: AppDesign.Spacing.group) {
-                Button("Сбросить", action: reset)
-                    .font(.subheadline.weight(.semibold))
-                    .frame(minHeight: AppDesign.Metrics.minimumTouch)
-                    .disabled(draft == .init())
-                    .accessibilityIdentifier("milestone.postcard.crop.reset")
+            .frame(width: size.width, height: size.height)
+            .task(id: request) {
+                guard preparation?.request != request else { return }
+                let layers = await Self.prepare(request)
+                guard !Task.isCancelled else { return }
+                preparation = Preparation(request: request, layers: layers)
             }
-            .background { Color.black.ignoresSafeArea() }
-            .navigationTitle("Кадрирование")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Отмена", systemImage: "xmark") { dismiss() }
-                        .labelStyle(.iconOnly)
-                        .accessibilityIdentifier("milestone.postcard.crop.cancel")
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Применить", systemImage: "checkmark") {
-                        onApply(draft)
-                        dismiss()
-                    }
-                    .labelStyle(.iconOnly)
-                    .disabled(preparation?.layers == nil)
-                    .accessibilityIdentifier("milestone.postcard.crop.apply")
-                }
+            .onChange(of: savedCrop) {
+                draft = savedCrop
+            }
+            .onChange(of: request) {
+                interacting = false
+                draft = savedCrop
             }
         }
-        .preferredColorScheme(.dark)
+    }
+
+    private func renderRequest(viewport: CropViewport) -> RenderRequest {
+        // The renderer substitutes a marker for the edited photo; its crop cannot affect either composite layer.
+        var options = artwork.options
+        if let month {
+            options.monthCrops[month] = nil
+        } else {
+            options.crop = .init()
+            options.monthCrops = [:]
+            options.monthOverrides = [:]
+            options.illustratedMonths = []
+        }
+        let composite = MilestonePostcardArtwork(payload: artwork.payload, options: options, photo: artwork.photo,
+                                                 illustration: artwork.illustration, crop: options.crop,
+                                                 monthPhotos: month == nil ? [:] : artwork.monthPhotos)
+        return RenderRequest(artwork: composite, month: month, viewport: viewport,
+                             scale: min(displayScale, 2), isDark: colorScheme == .dark)
     }
 
     private func canvas(photo: UIImage, viewport: CropViewport, layers: CompositeLayers) -> some View {
@@ -100,54 +101,75 @@ struct MilestonePostcardCropEditor: View {
             }
             .frame(width: viewport.frame.width, height: viewport.frame.height)
             .rotationEffect(.radians(viewport.angle))
-            .position(viewport.project(CGPoint(x: viewport.layerFrame.midX, y: viewport.layerFrame.midY)))
+            .position(viewport.layerCenter)
             Image(decorative: layers.abovePhoto, scale: 1).resizable()
         }
         .allowsHitTesting(false)
+        .accessibilityHidden(true)
         .frame(width: viewport.size.width, height: viewport.size.height)
         .clipped()
-        .overlay {
-            CropGestureSurface(
-                onPan: { delta in
-                    let movement = viewport.unrotate(delta)
-                    update(photo, opening: opening, zoom: draft.zoom, translation: movement)
-                },
-                onPinch: { scale, from, to in
-                    update(photo, opening: opening, zoom: draft.zoom * scale,
-                           anchor: viewport.unrotate(CGPoint(
-                               x: from.x - viewport.center.x,
-                               y: from.y - viewport.center.y
-                           )),
-                           translation: viewport.unrotate(CGPoint(x: to.x - from.x, y: to.y - from.y)))
-                },
-                onInteraction: { interacting = $0 },
-                onReset: reset
-            )
-        }
+    }
+
+    private func gestureSurface(photo: UIImage, viewport: CropViewport) -> some View {
+        let opening = viewport.opening
+        let isEllipse = artwork.options.template == .minimal || artwork.options.template == .circle
+        return CropGestureSurface(
+            isEllipse: isEllipse,
+            containsPreviewPoint: { point in
+                let offset = CGPoint(x: point.x - opening.width / 2, y: point.y - opening.height / 2)
+                    .applying(CGAffineTransform(rotationAngle: viewport.angle))
+                let position = CGPoint(x: viewport.openingCenter.x + offset.x, y: viewport.openingCenter.y + offset.y)
+                return CGRect(origin: .zero, size: viewport.size).contains(position)
+            },
+            onPan: { delta in
+                update(photo, opening: opening, zoom: draft.zoom, translation: delta)
+            },
+            onPinch: { scale, from, to in
+                update(photo, opening: opening, zoom: draft.zoom * scale,
+                       anchor: CGPoint(x: from.x - opening.width / 2, y: from.y - opening.height / 2),
+                       translation: CGPoint(x: to.x - from.x, y: to.y - from.y))
+            },
+            onInteraction: {
+                if interacting, !$0 {
+                    onCommit(draft)
+                }
+                interacting = $0
+            },
+            onReset: reset
+        )
+        .frame(width: opening.width, height: opening.height)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Кадрирование фото")
+        .accessibilityLabel(month.map { "Кадрирование фото, месяц \($0)" } ?? "Кадрирование фото")
         .accessibilityValue(Double(draft.zoom).formatted(.percent.precision(.fractionLength(0))))
+        .accessibilityIdentifier("milestone.postcard.preview.photo")
         .accessibilityAdjustableAction { direction in
             switch direction {
             case .increment: update(photo, opening: opening, zoom: draft.zoom + 0.25)
             case .decrement: update(photo, opening: opening, zoom: draft.zoom - 0.25)
-            @unknown default: break
+            @unknown default: return
             }
+            onCommit(draft)
         }
         .accessibilityActions {
             Button("Сдвинуть влево") {
                 update(photo, opening: opening, zoom: draft.zoom, translation: CGPoint(x: -opening.width / 10, y: 0))
+                onCommit(draft)
             }
             Button("Сдвинуть вправо") {
                 update(photo, opening: opening, zoom: draft.zoom, translation: CGPoint(x: opening.width / 10, y: 0))
+                onCommit(draft)
             }
             Button("Сдвинуть вверх") {
                 update(photo, opening: opening, zoom: draft.zoom, translation: CGPoint(x: 0, y: -opening.height / 10))
+                onCommit(draft)
             }
             Button("Сдвинуть вниз") {
                 update(photo, opening: opening, zoom: draft.zoom, translation: CGPoint(x: 0, y: opening.height / 10))
+                onCommit(draft)
             }
         }
+        .rotationEffect(.radians(viewport.angle))
+        .position(viewport.openingCenter)
     }
 
     private func grid(in opening: CGRect) -> some View {
@@ -184,6 +206,7 @@ struct MilestonePostcardCropEditor: View {
 
     private func reset() {
         draft = .init()
+        onCommit(draft)
     }
 
     private struct RenderRequest: Equatable, Sendable {
@@ -191,6 +214,7 @@ struct MilestonePostcardCropEditor: View {
         let month: Int?
         let viewport: CropViewport
         let scale: CGFloat
+        let isDark: Bool
     }
 
     private struct Preparation {
@@ -257,14 +281,12 @@ struct MilestonePostcardCropEditor: View {
             bitmapInfo: bitmapInfo
         )
         else { return nil }
-        let traits = UITraitCollection(userInterfaceStyle: .dark)
+        let traits = UITraitCollection(userInterfaceStyle: request.isDark ? .dark : .light)
         traits.performAsCurrent {
             context.setFillColor(UIColor.black.cgColor)
             context.fill(CGRect(x: 0, y: 0, width: width, height: height))
             context.translateBy(x: 0, y: CGFloat(height))
             context.scaleBy(x: CGFloat(width) / viewport.size.width, y: -CGFloat(height) / viewport.size.height)
-            let origin = viewport.project(.zero)
-            context.translateBy(x: origin.x, y: origin.y)
             let marker = UIGraphicsImageRenderer(size: CGSize(width: 1, height: 1)).image { renderer in
                 renderer.cgContext.setFillColor(color.cgColor)
                 renderer.fill(CGRect(x: 0, y: 0, width: 1, height: 1))
@@ -300,41 +322,31 @@ struct MilestonePostcardCropEditor: View {
 
 private struct CropViewport: Equatable, Sendable {
     let size: CGSize
-    let layerFrame: CGRect
     let frame: CGRect
     let opening: CGRect
     let angle: CGFloat
     let scale: CGFloat
-    let center: CGPoint
-    private let openingCenter: CGPoint
+    let layerCenter: CGPoint
+    let openingCenter: CGPoint
 
-    init(size: CGSize, frame: CGRect, layer: PostcardLayer) {
+    init(size: CGSize, format: CGSize, frame: CGRect, layer: PostcardLayer) {
         self.size = size
-        layerFrame = frame
-        center = CGPoint(x: size.width / 2, y: size.height / 2)
+        scale = size.width / format.width
         angle = (layer.rotation ?? 0) * .pi / 180
         let source = layer.opening(in: frame)
-        let rotation = CGAffineTransform(rotationAngle: angle)
-        let rotatedSize = CGRect(origin: .zero, size: source.size).applying(rotation).size
-        let margin = AppDesign.Spacing.actionInset * 2
-        scale = max(0, min((size.width - margin) / rotatedSize.width, (size.height - margin) / rotatedSize.height))
         let transform = CGAffineTransform(scaleX: scale, y: scale)
         self.frame = CGRect(origin: .zero, size: frame.size).applying(transform)
         opening = source.offsetBy(dx: -frame.minX, dy: -frame.minY).applying(transform)
-        let offset = CGPoint(x: source.midX - frame.midX, y: source.midY - frame.midY).applying(rotation)
-        openingCenter = CGPoint(x: frame.midX + offset.x, y: frame.midY + offset.y)
-    }
-
-    func project(_ point: CGPoint) -> CGPoint {
-        CGPoint(x: center.x + (point.x - openingCenter.x) * scale, y: center.y + (point.y - openingCenter.y) * scale)
-    }
-
-    func unrotate(_ point: CGPoint) -> CGPoint {
-        point.applying(CGAffineTransform(rotationAngle: -angle))
+        layerCenter = CGPoint(x: frame.midX, y: frame.midY).applying(transform)
+        let offset = CGPoint(x: opening.midX - self.frame.midX, y: opening.midY - self.frame.midY)
+            .applying(CGAffineTransform(rotationAngle: angle))
+        openingCenter = CGPoint(x: layerCenter.x + offset.x, y: layerCenter.y + offset.y)
     }
 }
 
 private struct CropGestureSurface: UIViewRepresentable {
+    var isEllipse: Bool
+    var containsPreviewPoint: (CGPoint) -> Bool
     var onPan: (CGPoint) -> Void
     var onPinch: (CGFloat, CGPoint, CGPoint) -> Void
     var onInteraction: (Bool) -> Void
@@ -344,30 +356,93 @@ private struct CropGestureSurface: UIViewRepresentable {
         Coordinator(self)
     }
 
-    func makeUIView(context: Context) -> UIView {
-        let view = UIView()
+    func makeUIView(context: Context) -> GestureView {
+        let view = GestureView()
         let coordinator = context.coordinator
-        let pinch = UIPinchGestureRecognizer(target: coordinator, action: #selector(Coordinator.pinch(_:)))
+        let pinch = PreviewPinch(target: coordinator, action: #selector(Coordinator.pinch(_:)))
         let pan = UIPanGestureRecognizer(target: coordinator, action: #selector(Coordinator.pan(_:)))
         pan.maximumNumberOfTouches = 1
         pinch.delegate = coordinator
         pan.delegate = coordinator
         let tap = UITapGestureRecognizer(target: coordinator, action: #selector(Coordinator.reset))
         tap.numberOfTapsRequired = 2
-        view.addGestureRecognizer(pinch)
+        view.previewPinch = pinch
+        pinch.aperture = view
         view.addGestureRecognizer(pan)
         view.addGestureRecognizer(tap)
         return view
     }
 
-    func updateUIView(_: UIView, context: Context) {
+    func updateUIView(_ view: GestureView, context: Context) {
+        view.isEllipse = isEllipse
         context.coordinator.surface = self
+    }
+
+    static func dismantleUIView(_ view: GestureView, coordinator _: Coordinator) {
+        view.detachPinch()
+    }
+
+    final class GestureView: UIView {
+        var isEllipse = false
+        var previewPinch: PreviewPinch?
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            detachPinch()
+            guard window != nil, let previewPinch else { return }
+            // The hosting view receives both preview touches; the tiny aperture still owns pan, tap and VoiceOver.
+            var responder = next
+            while let current = responder {
+                if let controller = current as? UIViewController {
+                    controller.view.addGestureRecognizer(previewPinch)
+                    return
+                }
+                responder = current.next
+            }
+        }
+
+        func detachPinch() {
+            if let previewPinch {
+                previewPinch.view?.removeGestureRecognizer(previewPinch)
+            }
+        }
+
+        override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+            isEllipse ? UIBezierPath(ovalIn: bounds).contains(point) : super.point(inside: point, with: event)
+        }
+    }
+
+    final class PreviewPinch: UIPinchGestureRecognizer {
+        weak var aperture: GestureView?
+        private var hasFirstTouch = false
+
+        override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+            if !hasFirstTouch {
+                guard let aperture, let firstTime = touches.map(\.timestamp).min(),
+                      touches.contains(where: {
+                          $0.timestamp == firstTime && $0.view?.isDescendant(of: aperture) == true
+                              && aperture.point(inside: $0.location(in: aperture), with: event)
+                      })
+                else {
+                    state = .failed
+                    return
+                }
+                hasFirstTouch = true
+            }
+            super.touchesBegan(touches, with: event)
+        }
+
+        override func reset() {
+            super.reset()
+            hasFirstTouch = false
+        }
     }
 
     @MainActor
     final class Coordinator: NSObject, UIGestureRecognizerDelegate {
         var surface: CropGestureSurface
         private var previousCenter: CGPoint?
+        private var isPanning = false
 
         init(_ surface: CropGestureSurface) {
             self.surface = surface
@@ -380,23 +455,39 @@ private struct CropGestureSurface: UIViewRepresentable {
                 || (gestureRecognizer is UIPinchGestureRecognizer && other is UIPanGestureRecognizer)
         }
 
+        func gestureRecognizer(
+            _: UIGestureRecognizer, shouldBeRequiredToFailBy other: UIGestureRecognizer
+        ) -> Bool {
+            (other.view as? UIScrollView)?.panGestureRecognizer === other
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            guard let pinch = gestureRecognizer as? PreviewPinch else { return true }
+            guard let aperture = pinch.aperture else { return false }
+            return surface.containsPreviewPoint(touch.location(in: aperture))
+        }
+
         @objc func pan(_ gesture: UIPanGestureRecognizer) {
-            guard previousCenter == nil else { return }
             switch gesture.state {
             case .began, .changed:
+                isPanning = true
+                guard previousCenter == nil else { return }
                 surface.onInteraction(true)
                 surface.onPan(gesture.translation(in: gesture.view))
                 gesture.setTranslation(.zero, in: gesture.view)
             default:
-                surface.onInteraction(false)
+                isPanning = false
+                if previousCenter == nil {
+                    surface.onInteraction(false)
+                }
             }
         }
 
-        @objc func pinch(_ gesture: UIPinchGestureRecognizer) {
+        @objc func pinch(_ gesture: PreviewPinch) {
             switch gesture.state {
             case .began, .changed:
-                guard gesture.numberOfTouches == 2 else { return }
-                let center = gesture.location(in: gesture.view)
+                guard gesture.numberOfTouches == 2, let aperture = gesture.aperture else { return }
+                let center = gesture.location(in: aperture)
                 surface.onInteraction(true)
                 if let previousCenter {
                     surface.onPinch(gesture.scale, previousCenter, center)
@@ -405,7 +496,9 @@ private struct CropGestureSurface: UIViewRepresentable {
                 previousCenter = center
             default:
                 previousCenter = nil
-                surface.onInteraction(false)
+                if !isPanning {
+                    surface.onInteraction(false)
+                }
             }
         }
 
