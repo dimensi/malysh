@@ -210,7 +210,6 @@ struct PreparedMilestoneCelebration {
     private func start(_ content: PreparedMilestoneCelebration, scope: MilestoneLifecycle.Scope?) {
         let birthday = payload.id.kind == .month12
         let player = CelebrationPlayer(scene: birthday ? .birthday : .greeting)
-        player.autoAdvance = !birthday
         if let theme = content.theme, let viewer = scope?.viewer {
             player.configureAudio(
                 theme: theme, provider: MilestoneCelebrationAssets.audio(), userID: viewer.rawValue

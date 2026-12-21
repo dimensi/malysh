@@ -22,10 +22,14 @@ struct MilestoneTodayCard: View {
                         Text(headline)
                             .font(.headline)
                             .foregroundStyle(AppDesign.Palette.primaryText)
-                        HStack(spacing: AppDesign.Spacing.related) {
-                            Text("Смотреть поздравление")
-                            Image(systemName: "arrow.right")
-                                .accessibilityHidden(true)
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: AppDesign.Spacing.related) {
+                                Text("Открыть")
+                                Image(systemName: "arrow.right")
+                                    .accessibilityHidden(true)
+                            }
+                            .fixedSize(horizontal: true, vertical: false)
+                            Text("Открыть")
                         }
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(AppDesign.Palette.accent)

@@ -89,6 +89,8 @@ public enum CelebrationEffect: String, CaseIterable, Sendable {
             }
             if soundEnabled {
                 audioDirector?.allowSoundAfterDisconnect()
+            } else if hostSoundOverride {
+                setHostSoundOverride(false)
             }
             syncAudio(discontinuity: true)
         }
@@ -107,6 +109,9 @@ public enum CelebrationEffect: String, CaseIterable, Sendable {
 
     private var audioConfiguration: AudioConfiguration?
     private var preparedAudio: AudioRequest?
+    private var hostSoundOverride = false
+    private var audioPolicyRevision = 0
+    @ObservationIgnored private var pendingSoundFeedback = false
     @ObservationIgnored private var audioDirector: AudioDirector?
     @ObservationIgnored private var audioInForeground = true
     @ObservationIgnored private var isActive = true
@@ -126,6 +131,7 @@ public enum CelebrationEffect: String, CaseIterable, Sendable {
     ) {
         let keepConsent = audioConfiguration?.manualPlayback == true && audioConfiguration?.userID == userID
         releaseAudio()
+        hostSoundOverride = false
         let configuration = AudioConfiguration(
             theme: theme, provider: provider, userID: userID, managesSession: managesSession,
             manualPlayback: manualPlayback
@@ -138,6 +144,24 @@ public enum CelebrationEffect: String, CaseIterable, Sendable {
         }
     }
 
+    func toggleHostSound() {
+        guard showsSoundControl else { return }
+        guard !soundEnabled else {
+            soundEnabled = false
+            return
+        }
+
+        setHostSoundOverride(true)
+        soundEnabled = true
+        pendingSoundFeedback = scene == .greeting || isFinished
+    }
+
+    private func setHostSoundOverride(_ enabled: Bool) {
+        releaseAudio()
+        hostSoundOverride = enabled
+        audioPolicyRevision += 1
+    }
+
     var showsSoundControl: Bool {
         audioConfiguration != nil && effect == nil
     }
@@ -146,13 +170,15 @@ public enum CelebrationEffect: String, CaseIterable, Sendable {
         guard let audioConfiguration, effect == nil else { return nil }
 
         return AudioRequest(
-            configuration: audioConfiguration.id, payload: payload, birthday: scene == .birthday,
+            configuration: audioConfiguration.id, policyRevision: audioPolicyRevision,
+            manualPlayback: audioConfiguration.manualPlayback || hostSoundOverride,
+            payload: payload, birthday: scene == .birthday,
             seed: seed, intensity: intensity, reduced: reduced
         )
     }
 
     func waitsForAudio(_ request: AudioRequest?) -> Bool {
-        soundEnabled && request != nil && request != preparedAudio
+        soundEnabled && !hostSoundOverride && request != nil && request != preparedAudio
     }
 
     func prepareAudio(_ request: AudioRequest?, foreground: Bool) async {
@@ -162,30 +188,44 @@ public enum CelebrationEffect: String, CaseIterable, Sendable {
             return
         }
         guard let audioConfiguration, request.configuration == audioConfiguration.id,
+              request.policyRevision == audioPolicyRevision,
               preparedAudio != request else { return }
 
+        let playFeedback = pendingSoundFeedback && soundEnabled && foreground
         releaseAudio()
         let director = AudioDirector(
-            managesSession: audioConfiguration.managesSession, manualPlayback: audioConfiguration.manualPlayback
+            managesSession: audioConfiguration.managesSession, manualPlayback: request.manualPlayback
         )
         audioDirector = director
+        director.onHeadphonesDisconnected = { [weak self] in self?.soundEnabled = false }
+        defer {
+            if Task.isCancelled, audioDirector === director {
+                releaseAudio()
+            }
+        }
+        // A short cue acknowledges the tap even when no soundtrack event remains at this position.
+        let theme = audioConfiguration.theme
+        if playFeedback, let cue = theme.events[AudioEvent.balloonPop.rawValue], cue.enabled,
+           !theme.muted.contains(cue.channel), theme.solo.isEmpty || theme.solo.contains(cue.channel),
+           let asset = cue.assets.first
+        {
+            await director.audition(
+                asset: asset, provider: audioConfiguration.provider,
+                gain: cue.gain * theme.master * (theme.volumes[cue.channel.rawValue] ?? 1),
+                pitch: cue.pitch
+            )
+            guard !Task.isCancelled, audioDirector === director else { return }
+        }
         await director.prepare(
             timeline: AudioTimeline(
                 payload: request.payload, birthday: request.birthday, seed: request.seed,
-                intensity: request.intensity, reduced: request.reduced, silence: audioConfiguration.theme.silence
+                intensity: request.intensity, reduced: request.reduced, silence: theme.silence
             ),
-            theme: audioConfiguration.theme, provider: audioConfiguration.provider,
-            warmUp: soundEnabled && isPlaying && speed == 1 && foreground
+            theme: theme, provider: audioConfiguration.provider,
+            warmUp: !hostSoundOverride && soundEnabled && isPlaying && speed == 1 && foreground
         )
-        guard !Task.isCancelled, audioDirector === director else {
-            if audioDirector === director {
-                audioDirector = nil
-            }
-            director.release()
-            return
-        }
+        guard !Task.isCancelled, audioDirector === director else { return }
 
-        director.onHeadphonesDisconnected = { [weak self] in self?.soundEnabled = false }
         preparedAudio = request
         // The display clock starts audio at the visual position once artwork and audio are ready.
         if !soundEnabled || !isPlaying || speed != 1 || !audioInForeground {
@@ -196,12 +236,17 @@ public enum CelebrationEffect: String, CaseIterable, Sendable {
     func setAudioForeground(_ foreground: Bool) {
         guard audioInForeground != foreground else { return }
         audioInForeground = foreground
+        if !foreground, hostSoundOverride, preparedAudio == nil {
+            pendingSoundFeedback = false
+            audioDirector?.stop()
+        }
         if !foreground, !isActive, !isFinished {
             syncAudio(discontinuity: true)
         }
     }
 
     func releaseAudio() {
+        pendingSoundFeedback = false
         audioDirector?.onHeadphonesDisconnected = nil
         audioDirector?.release()
         audioDirector = nil
@@ -210,7 +255,11 @@ public enum CelebrationEffect: String, CaseIterable, Sendable {
     }
 
     func endAudioPresentation() {
-        releaseAudio()
+        if hostSoundOverride {
+            setHostSoundOverride(false)
+        } else {
+            releaseAudio()
+        }
         if audioConfiguration?.manualPlayback == true {
             soundEnabled = false
         }
@@ -371,6 +420,8 @@ public enum CelebrationEffect: String, CaseIterable, Sendable {
 
     struct AudioRequest: Equatable {
         let configuration: UUID
+        let policyRevision: Int
+        let manualPlayback: Bool
         let payload: MilestoneCelebrationPayload
         let birthday: Bool
         let seed: UInt64

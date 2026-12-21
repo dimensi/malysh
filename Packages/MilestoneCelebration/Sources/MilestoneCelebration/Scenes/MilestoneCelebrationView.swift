@@ -240,7 +240,11 @@ public struct MilestoneCelebrationView: View {
 
     private var soundButton: some View {
         Button {
-            player.soundEnabled.toggle()
+            if hostOverlay {
+                player.toggleHostSound()
+            } else {
+                player.soundEnabled.toggle()
+            }
         } label: {
             if player.soundEnabled {
                 Self.controlLabel(

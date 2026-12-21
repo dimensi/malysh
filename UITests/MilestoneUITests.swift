@@ -18,8 +18,10 @@ final class MilestoneUITests: XCTestCase {
         XCTAssertTrue(closeCelebration.waitUntilHittable())
 
         let celebrationPostcard = app.buttons["milestone.celebration.postcard"]
+        let viewResults = app.buttons["celebration.viewResults"]
         let skip = app.buttons["Пропустить"]
         let sound = app.buttons["milestone.celebration.sound"]
+        openResults(viewResults)
         XCTAssertTrue(skip.waitUntilHittable(timeout: 15))
         skip.tap()
         XCTAssertTrue(celebrationPostcard.waitUntilHittable())
@@ -27,6 +29,7 @@ final class MilestoneUITests: XCTestCase {
         XCTAssertTrue(celebrationReplay.waitUntilHittable())
         celebrationReplay.tap()
         XCTAssertTrue(celebrationPostcard.waitUntilGone())
+        openResults(viewResults)
         XCTAssertTrue(skip.waitUntilHittable(timeout: 15))
         skip.tap()
         XCTAssertTrue(celebrationPostcard.waitUntilHittable())
@@ -132,6 +135,14 @@ final class MilestoneUITests: XCTestCase {
         settings.tap()
         reveal(app.buttons["settings.feeding"], in: app)
         XCTAssertFalse(app.switches["settings.milestones.notifications"].exists)
+    }
+
+    private func openResults(_ viewResults: XCUIElement) {
+        XCTAssertTrue(viewResults.waitUntilExists(timeout: 15))
+        // MI-U: the old automatic transition removed this button after four seconds.
+        XCTAssertFalse(viewResults.waitUntilGone(timeout: 5), "Greeting advanced without a tap")
+        XCTAssertTrue(viewResults.waitUntilHittable())
+        viewResults.tap()
     }
 
     private func reveal(_ element: XCUIElement, in app: XCUIApplication) {
