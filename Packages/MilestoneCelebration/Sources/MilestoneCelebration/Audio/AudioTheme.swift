@@ -1,7 +1,7 @@
 import Foundation
 
 public enum AudioChannel: String, Codable, CaseIterable, Sendable {
-    case music, ambience, sfx, accents
+    case music, ui, celebration, reward
 }
 
 public struct AudioMapping: Codable, Equatable, Sendable {
@@ -24,15 +24,17 @@ public struct AudioMapping: Codable, Equatable, Sendable {
     public var accentEvery: Int?
     public var accentGain: Double?
     public var useSteps: Bool?
+    public var ducksMusic: Bool?
     public var overlays: [AudioMapping]?
 
     public init(
         assets: [String] = [],
-        channel: AudioChannel = .sfx,
+        channel: AudioChannel = .ui,
         gain: Double = 1,
         pitch: Double = 0,
         offsetMS: Double = 0,
-        enabled: Bool = true
+        enabled: Bool = true,
+        ducksMusic: Bool? = nil
     ) {
         self.assets = assets
         self.channel = channel
@@ -40,6 +42,7 @@ public struct AudioMapping: Codable, Equatable, Sendable {
         self.pitch = pitch
         self.offsetMS = offsetMS
         self.enabled = enabled
+        self.ducksMusic = ducksMusic
     }
 }
 
@@ -85,11 +88,11 @@ public struct AudioTheme: Codable, Equatable, Sendable {
     public var events: [String: AudioMapping] = [:]
     public var tracks: [AudioTrack] = []
     public var steps: AudioSteps?
-    public var silence = 0.17
+    public var silence = 0.0
     public var maxVoices = 12
-    public var duckGain = 0.45
-    public var attack = 0.04
-    public var release = 0.35
+    public var duckGain = 0.62
+    public var attack = 0.08
+    public var release = 0.5
 
     public init() {}
 

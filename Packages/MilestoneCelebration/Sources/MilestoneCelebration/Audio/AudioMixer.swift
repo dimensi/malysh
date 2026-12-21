@@ -7,11 +7,13 @@ public struct AudioMixer: Sendable {
     private static let duckStart = CelebrationScene.greeting.duration + ExperienceProgress.full
     private static let declick = 0.005
     private static let bankByteLimit = 96 * 1024 * 1024
+    private static let limiterKnee = 0.80
+    private static let limiterCeiling = 0.98
 
     public let duration: Double
     public let missingAssets: [String]
 
-    private let voices: [AudioVoice]
+    let voices: [AudioVoice]
     private let bank: [String: Source]
     private let duckGain: Double
     private let attack: Double
@@ -21,6 +23,21 @@ public struct AudioMixer: Sendable {
 
     public var isEmpty: Bool {
         voices.isEmpty
+    }
+
+    var voiceCount: Int {
+        voices.count
+    }
+
+    /// Voices that begin in the given frame range, used for diagnostic logging when a buffer renders.
+    func voices(startingIn frames: Range<Int>) -> [AudioVoice] {
+        guard !frames.isEmpty else { return [] }
+
+        return voices.filter { voice in
+            let startFrame = Int((voice.start * Self.sampleRate).rounded(.up))
+
+            return frames.contains(startFrame)
+        }
     }
 
     /// Resolves and decodes assets synchronously. Call off the main actor.
@@ -58,7 +75,7 @@ public struct AudioMixer: Sendable {
             duckGain: theme.duckGain,
             attack: theme.attack,
             release: theme.release,
-            silenceStart: hasClimax ? Self.explosion - theme.silence : nil,
+            silenceStart: hasClimax && theme.silence > 0 ? Self.explosion - theme.silence : nil,
             birthday: timeline.birthday
         )
     }
@@ -82,7 +99,7 @@ public struct AudioMixer: Sendable {
         let voice = AudioVoice(
             start: 0, end: duration, asset: asset, sourceOffset: 0, rate: rate,
             gain: gain, pan: 0, fadeIn: 0, fadeOut: 0, loop: false,
-            channel: .sfx, event: nil, priority: 0, loopCrossfade: 0
+            channel: .ui, event: nil, priority: 0, loopCrossfade: 0
         )
 
         return AudioMixer(duration: duration, voices: [voice], bank: [asset: source], missingAssets: [])
@@ -192,12 +209,20 @@ public struct AudioMixer: Sendable {
             let index = frame - startFrame
             let time = Double(frame) / Self.sampleRate
             let gain = Float(silenceGain(at: time) * birthdayWishGain(at: time))
-            let l = left[index].isFinite ? left[index] * gain : 0
-            let r = right[index].isFinite ? right[index] * gain : 0
-            // A shared, instantaneous stereo gain keeps the result independent of block boundaries.
-            let peak = max(1, abs(l), abs(r))
-            left[index] = l / peak
-            right[index] = r / peak
+            var l = left[index].isFinite ? left[index] * gain : 0
+            var r = right[index].isFinite ? right[index] * gain : 0
+            // A shared, memoryless soft limiter keeps the result independent of block boundaries
+            // and preserves the stereo image while preventing hard clipping.
+            let magnitude = Double(max(abs(l), abs(r)))
+            if magnitude > Self.limiterKnee {
+                let span = Self.limiterCeiling - Self.limiterKnee
+                let limited = Self.limiterKnee + span * tanh((magnitude - Self.limiterKnee) / span)
+                let scale = Float(limited / magnitude)
+                l *= scale
+                r *= scale
+            }
+            left[index] = l
+            right[index] = r
         }
 
         return buffer
@@ -282,7 +307,7 @@ public struct AudioMixer: Sendable {
     }
 
     private func includes(_ voice: AudioVoice, ignoreEffectsBefore time: Double) -> Bool {
-        voice.channel == .music || voice.channel == .ambience || voice.start >= time
+        voice.channel == .music || voice.channel == .celebration || voice.start >= time
     }
 
     @inline(__always)
@@ -334,7 +359,7 @@ public struct AudioMixer: Sendable {
             }
         }
 
-        for voice in voices where voice.channel == .accents {
+        for voice in voices where voice.ducksMusic {
             guard includes(voice, ignoreEffectsBefore: ignoreEffectsBefore) else { continue }
             let begin = frame(at: voice.start, clippedTo: frames)
             let end = frame(at: voice.end + fall, clippedTo: frames)

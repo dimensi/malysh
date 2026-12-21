@@ -971,6 +971,10 @@ final class AppStore {
             let date = Date()
             var calendar = Calendar(identifier: .gregorian)
             calendar.timeZone = .current
+            if ProcessInfo.processInfo.arguments.contains("--milestone-demo-data") {
+                try prepareMilestoneDemoData(calendar: calendar, now: date)
+                return
+            }
             let birthday = if ProcessInfo.processInfo.arguments.contains("--milestone-year-fixture") {
                 calendar.date(byAdding: .year, value: -1, to: calendar.startOfDay(for: date))!
             } else {
@@ -981,6 +985,54 @@ final class AppStore {
             child.birthTimeZoneIdentifier = calendar.timeZone.identifier
             try persistence.saveBaby(child)
             UserDefaults.standard.set(child.id.uuidString, forKey: selectionPreferenceKey)
+        }
+
+        /// DEBUG-only local audio QA fixture: three isolated diaries with daily sample events.
+        private func prepareMilestoneDemoData(calendar: Calendar, now: Date) throws {
+            let today = calendar.startOfDay(for: now)
+            let fixtures: [(name: String, birthday: Date)] = [
+                ("Неделя", calendar.date(byAdding: .day, value: -7, to: today)!),
+                ("Месяц", calendar.date(byAdding: .month, value: -1, to: today)!),
+                ("Год", calendar.date(byAdding: .year, value: -1, to: today)!),
+            ]
+            var selectedID: UUID?
+            for fixture in fixtures {
+                var child = Baby(name: fixture.name, birthDate: fixture.birthday, birthDateConfirmed: true)
+                child.birthDay = CivilDay(date: fixture.birthday, timeZone: calendar.timeZone)
+                child.birthTimeZoneIdentifier = calendar.timeZone.identifier
+                try persistence.saveBaby(child)
+                if fixture.name == "Месяц" {
+                    selectedID = child.id
+                }
+                let firstDay = calendar.startOfDay(for: fixture.birthday)
+                let availableDays = calendar.dateComponents([.day], from: firstDay, to: today).day ?? 0
+                let seededDays = min(31, max(1, availableDays))
+                for offset in 1 ... seededDays {
+                    guard let day = calendar.date(byAdding: .day, value: -offset, to: today) else { continue }
+                    let events = [
+                        CareEvent(babyID: child.id, kind: .bottle,
+                                  start: calendar.date(bySettingHour: 8, minute: 30, second: 0, of: day)!,
+                                  end: calendar.date(bySettingHour: 8, minute: 45, second: 0, of: day)!,
+                                  volumeML: 120),
+                        CareEvent(babyID: child.id, kind: .diaper,
+                                  start: calendar.date(bySettingHour: 11, minute: 0, second: 0, of: day)!,
+                                  end: calendar.date(bySettingHour: 11, minute: 0, second: 0, of: day)!),
+                        CareEvent(babyID: child.id, kind: .sleep,
+                                  start: calendar.date(bySettingHour: 13, minute: 0, second: 0, of: day)!,
+                                  end: calendar.date(bySettingHour: 15, minute: 0, second: 0, of: day)!),
+                        CareEvent(babyID: child.id, kind: .bottle,
+                                  start: calendar.date(bySettingHour: 17, minute: 0, second: 0, of: day)!,
+                                  end: calendar.date(bySettingHour: 17, minute: 15, second: 0, of: day)!,
+                                  volumeML: 120),
+                    ]
+                    for event in events {
+                        try persistence.saveEvent(event)
+                    }
+                }
+            }
+            if let selectedID {
+                UserDefaults.standard.set(selectedID.uuidString, forKey: selectionPreferenceKey)
+            }
         }
 
         private func prepareHealthNavigationFixture() async throws {

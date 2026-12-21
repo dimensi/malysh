@@ -460,9 +460,9 @@ private extension AudioChannel {
     var title: String {
         switch self {
         case .music: "Музыка"
-        case .ambience: "Атмосфера"
-        case .sfx: "Эффекты"
-        case .accents: "Акценты"
+        case .ui: "Интерфейс"
+        case .celebration: "Праздник"
+        case .reward: "Награда"
         }
     }
 }

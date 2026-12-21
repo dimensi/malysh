@@ -199,8 +199,9 @@ final class AudioTests: XCTestCase {
     func testDuckingRampsIntoSilenceAndRecoversAfterExplosion() throws {
         try withAudioDirectory { directory in
             try writeWAV("score", in: directory, frames: 4800) { _ in 0.5 }
-            let timeline = AudioTimeline(payload: payload(), birthday: false)
+            let timeline = AudioTimeline(payload: payload(), birthday: false, silence: 0.17)
             var theme = AudioTheme()
+            theme.silence = 0.17
             var track = AudioTrack(asset: "score", birthday: false)
             track.loop = true
             theme.tracks = [track]
@@ -254,8 +255,9 @@ final class AudioTests: XCTestCase {
             let buffer = layered.render(startFrame: frame(overlap), count: 8)
             for channel in 0 ..< 2 {
                 let output = samples(buffer, channel: channel)
-                XCTAssertTrue(output.allSatisfy { $0.isFinite && abs($0) <= 1 })
-                XCTAssertEqual(try XCTUnwrap(output.max()), 1, accuracy: 1e-6)
+                XCTAssertTrue(output.allSatisfy { $0.isFinite && abs($0) < 1 })
+                XCTAssertGreaterThan(try XCTUnwrap(output.max()), 0.95)
+                XCTAssertLessThanOrEqual(try XCTUnwrap(output.max()), 0.98)
             }
         }
     }
@@ -269,17 +271,17 @@ final class AudioTests: XCTestCase {
             var theme = AudioTheme()
             theme.tracks = [AudioTrack(asset: "score", birthday: false)]
             theme.events[AudioEvent.celebrationAppeared.rawValue] = AudioMapping(assets: ["pulse"])
-            theme.solo = [.sfx]
+            theme.solo = [.ui]
             let effects = try AudioMixer(timeline: timeline, theme: theme, provider: provider)
             XCTAssertLessThan(samples(effects.render(startFrame: 1200, count: 1))[0], -0.1)
 
             theme.solo = []
-            theme.muted = [.sfx]
+            theme.muted = [.ui]
             let music = try AudioMixer(timeline: timeline, theme: theme, provider: provider)
             XCTAssertGreaterThan(samples(music.render(startFrame: 1200, count: 1))[0], 0.1)
 
             theme.muted = []
-            theme.solo = [.sfx]
+            theme.solo = [.ui]
             theme.events[AudioEvent.celebrationAppeared.rawValue] = AudioMapping(assets: ["missing"])
             let missing = try AudioMixer(timeline: timeline, theme: theme, provider: provider)
             XCTAssertEqual(missing.missingAssets, ["missing"])
@@ -293,6 +295,114 @@ final class AudioTests: XCTestCase {
             XCTAssertEqual(partial.activeVoices(at: 0.025), 1)
             XCTAssertEqual(samples(partial.render(startFrame: 1200, count: 1)),
                            samples(music.render(startFrame: 1200, count: 1)))
+        }
+    }
+
+    func testTransportTimelineUsesPresentationTimestampInsteadOfCallbackTime() {
+        // A UI frame presented at 100.0 can be handled 0.08 s late while audio is already at 100.1.
+        let expected = AudioTransportClock.expectedTimeline(time: 5, transportUptime: 100, queueUptime: 100.1)
+        XCTAssertEqual(expected, 5.1, accuracy: 1e-9)
+        // The former callback-time reference produced 5.02 and looked like 80 ms of drift.
+        let previous = 5 + (100.1 - 100.08)
+        XCTAssertEqual(expected - previous, 0.08, accuracy: 1e-9)
+        XCTAssertFalse(AudioTransportClock.exceedsDriftTolerance(0.08, tolerance: 0.2))
+        XCTAssertTrue(AudioTransportClock.exceedsDriftTolerance(0.25, tolerance: 0.2))
+    }
+
+    func testDuckFlagAttenuatesMusicSmoothlyOnlyForMarkedAccents() throws {
+        try withAudioDirectory { directory in
+            try writeWAV("score", in: directory, frames: 48000) { _ in 0.5 }
+            try writeWAV("silent", in: directory, frames: 4800) { _ in 0 }
+            let timeline = AudioTimeline(payload: payload(), birthday: false, silence: 0)
+            let accent = try XCTUnwrap(timeline.cues.first { $0.event == .heroRevealed })
+            let provider = AudioAssetProvider(directory: directory)
+
+            func makeMixer(ducksMusic: Bool) throws -> AudioMixer {
+                var theme = AudioTheme()
+                var track = AudioTrack(asset: "score", birthday: false, start: 0)
+                track.loop = true
+                theme.tracks = [track]
+                theme.duckGain = 0.5
+                theme.attack = 0.05
+                theme.release = 0.3
+                var mapping = AudioMapping(assets: ["silent"], channel: .reward, ducksMusic: ducksMusic)
+                mapping.duration = 0.5
+                theme.events[accent.event.rawValue] = mapping
+
+                return try AudioMixer(timeline: timeline, theme: theme, provider: provider)
+            }
+
+            func sample(_ mixer: AudioMixer, at time: Double) -> Float {
+                samples(mixer.render(startFrame: frame(time), count: 1))[0]
+            }
+
+            let before = accent.absoluteTime - 0.2
+            let during = accent.absoluteTime + 0.05
+            let after = accent.absoluteTime + 0.5
+            let marked = try makeMixer(ducksMusic: true)
+            let plain = try makeMixer(ducksMusic: false)
+            let reference = sample(plain, at: before)
+            XCTAssertEqual(sample(plain, at: during), reference, accuracy: 1e-5)
+            XCTAssertEqual(sample(marked, at: before), reference, accuracy: 1e-5)
+            XCTAssertLessThan(sample(marked, at: during), reference * 0.6)
+            XCTAssertGreaterThan(sample(marked, at: during), 0)
+            XCTAssertEqual(sample(marked, at: after), reference, accuracy: 1e-5)
+        }
+    }
+
+    func testBundledThemePreservesGreetingBalanceAndAvoidsDropouts() throws {
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let directory = root.appending(path: "Examples/MilestoneDemo/MilestoneAudio", directoryHint: .isDirectory)
+        let data = try Data(contentsOf: directory.appending(path: "theme.json"))
+        let theme = try JSONDecoder().decode(AudioTheme.self, from: data)
+        try theme.validate()
+        XCTAssertEqual(Set(AudioChannel.allCases), [.music, .ui, .celebration, .reward])
+        XCTAssertEqual(theme.silence, 0)
+        XCTAssertEqual(theme.events["itemLaunched"]?.enabled, false)
+        XCTAssertEqual(theme.events["rewardCompleted"]?.enabled, false)
+        XCTAssertGreaterThanOrEqual(theme.events["dayFilled"]?.minimumInterval ?? 0, 0.2)
+        XCTAssertEqual(theme.events["levelUpExplosion"]?.ducksMusic, true)
+        XCTAssertEqual(theme.events["levelUpExplosion"]?.overlays?.isEmpty ?? true, true)
+        XCTAssertEqual(theme.events["heroRevealed"]?.assets, ["welcome"])
+        XCTAssertEqual(theme.events["heroRevealed"]?.ducksMusic, true)
+
+        let provider = AudioAssetProvider(directory: directory)
+        for days in [7, 31] {
+            let payload = payload(days: days, dense: true)
+            let timeline = AudioTimeline(payload: payload, birthday: false, silence: theme.silence)
+            XCTAssertFalse(timeline.cues.contains { $0.event == .preExplosionSilence })
+            let mixer = try AudioMixer(timeline: timeline, theme: theme, provider: provider)
+            XCTAssertTrue(mixer.missingAssets.isEmpty)
+            XCTAssertEqual(mixer.voices.filter { $0.event == .itemLaunched }.count, 0)
+            let dayNotes = mixer.voices.filter { $0.event == .dayFilled }
+            XCTAssertGreaterThan(dayNotes.count, 0)
+            if days > 7 {
+                XCTAssertLessThan(dayNotes.count, days)
+            }
+            let welcomeAccents = mixer.voices.filter { $0.asset == "welcome" && $0.scene == .experience }
+            XCTAssertEqual(welcomeAccents.count, 1)
+            XCTAssertEqual(welcomeAccents.first?.scene, .experience)
+
+            let whole = mixer.render(startFrame: 0, count: frame(timeline.duration))
+            let left = samples(whole)
+            let right = samples(whole, channel: 1)
+            let greetingPeak = (0 ..< frame(4)).map { max(abs(left[$0]), abs(right[$0])) }.max() ?? 0
+            XCTAssertGreaterThan(greetingPeak, 0.05)
+            if days == 31 {
+                XCTAssertLessThan(greetingPeak, 0.4)
+            }
+            // Music must stay continuously audible through experience and summary.
+            for start in stride(from: 4.1, to: 14.5, by: 0.1) {
+                let begin = frame(start)
+                let end = frame(start + 0.1)
+                let window = (begin ..< end).map { max(abs(left[$0]), abs(right[$0])) }.max() ?? 0
+                XCTAssertGreaterThan(window, 0.0005, "silent audio window at \(start)s")
+            }
+            // The softened celebration must not recreate the old transient spike.
+            let experiencePeak = (frame(4) ..< frame(12)).map { max(abs(left[$0]), abs(right[$0])) }.max() ?? 0
+            XCTAssertLessThan(experiencePeak, 0.3)
         }
     }
 
