@@ -392,21 +392,13 @@ enum HealthLocalization {
     }
 
     private static func confirmedFactInfectionsTitle(_ fact: HealthFact, bundle: Bundle) -> String? {
-        guard fact.kind == .vaccine, fact.items.allSatisfy(confirmsInfections) else { return nil }
+        guard fact.kind == .vaccine else { return nil }
         var seen = Set<String>()
         let infections = fact.items.flatMap(\.infections)
             .compactMap(\.healthFieldValue).filter { seen.insert($0).inserted }
         guard !infections.isEmpty, fact.title == infections.joined(separator: ", ") else { return nil }
-        var displayed = [String]()
-        var displayedSeen = Set<String>()
-        for item in fact.items {
-            for infection in planInfections(item, bundle: bundle)
-                where displayedSeen.insert(infection).inserted
-            {
-                displayed.append(infection)
-            }
-        }
-        guard displayed.count == infections.count else { return nil }
+        let displayed = confirmedInfections(infections, items: fact.items, bundle: bundle)
+        guard displayed != infections else { return nil }
         return joinedInfections(displayed)
     }
 
@@ -460,14 +452,13 @@ enum HealthLocalization {
         return confirmedInfections(infections, items: fact.items, bundle: bundle)
     }
 
-    /// Maps stored infections through confirmed plan items only; an edited/unconfirmed plan
-    /// link keeps the original Russian value even when it happens to equal a catalog string.
+    /// Maps stored infections through confirmed plan items only; edited/unconfirmed plan
+    /// values keep their original Russian text even when they happen to equal a catalog string.
     static func confirmedInfections(
         _ infections: [String], items: [HealthPlanItem], bundle: Bundle
     ) -> [String] {
-        guard items.allSatisfy(confirmsInfections) else { return infections }
         var translations = [String: String]()
-        for item in items {
+        for item in items where confirmsInfections(item) {
             let source = item.infections.compactMap(\.healthFieldValue)
             let displayed = planInfections(item, bundle: bundle)
             guard source.count == displayed.count else { continue }

@@ -544,7 +544,7 @@ private struct ChildProfileEditor: View {
         for (type, input) in birthInputs {
             let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty else { continue }
-            guard let value = Double(text.replacingOccurrences(of: ",", with: ".")), value.isFinite, value > 0 else {
+            guard let value = ChildMeasurement.editorValue(text), value.isFinite, value > 0 else {
                 errorMessage = String(
                     localized: "Проверьте введённые значения. Измерение должно быть больше нуля."
                 )

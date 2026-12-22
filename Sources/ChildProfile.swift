@@ -150,16 +150,22 @@ public struct ChildMeasurement: Identifiable, Codable, Sendable, Equatable {
             if digits.first == "+" || digits.first == "-" {
                 digits = digits.dropFirst()
             }
-            guard !digits.isEmpty, digits.allSatisfy(\.isWholeNumber) else { return false }
+            guard !digits.isEmpty, digits.allSatisfy(isDecimalDigit) else { return false }
         }
         if mantissa.first == "+" || mantissa.first == "-" {
             mantissa = mantissa.dropFirst()
         }
         let components = String(mantissa).components(separatedBy: decimalSeparator)
         guard components.count <= 2,
-              components.allSatisfy({ $0.allSatisfy(\.isWholeNumber) })
+              components.allSatisfy({ $0.allSatisfy(isDecimalDigit) })
         else { return false }
         return components.contains { !$0.isEmpty }
+    }
+
+    /// Unicode decimal digits only; `isWholeNumber` also accepts superscripts that ICU truncates.
+    private static func isDecimalDigit(_ character: Character) -> Bool {
+        character.unicodeScalars.count == 1
+            && character.unicodeScalars.allSatisfy(CharacterSet.decimalDigits.contains)
     }
 
     public static func convertedWeightText(

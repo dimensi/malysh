@@ -11,6 +11,7 @@ final class FeedingReminderServiceTests: XCTestCase {
         var liveActivitiesEnabled = false
         var rejectsLiveActivity = false
         var liveActivityRequests: [FeedingReminderRequest] = []
+        var liveActivityUpdates: [(id: String, request: FeedingReminderRequest)] = []
         var activities: [FeedingReminderLiveActivity] = []
         var permission: FeedingReminderAuthorization = .allowed
         var requestedPermission: FeedingReminderAuthorization = .denied
@@ -30,6 +31,13 @@ final class FeedingReminderServiceTests: XCTestCase {
             }
             liveActivityRequests.append(request)
             activities.append(.init(id: UUID().uuidString, token: request.token, state: .pending))
+        }
+
+        func updateLiveActivity(id: String, request: FeedingReminderRequest) async {
+            liveActivityUpdates.append((id, request))
+            if let index = activities.firstIndex(where: { $0.id == id }) {
+                activities[index].elapsedMinutes = request.elapsedMinutes
+            }
         }
 
         func endLiveActivities(except activityID: String?) async {
@@ -479,6 +487,9 @@ final class FeedingReminderServiceTests: XCTestCase {
         await restored.flush()
         XCTAssertEqual(scheduler.liveActivityRequests.count, 1)
         XCTAssertEqual(scheduler.activities.first?.id, initialActivity.id)
+        XCTAssertEqual(scheduler.liveActivityUpdates.map(\.id), [initialActivity.id])
+        XCTAssertEqual(scheduler.liveActivityUpdates.first?.request.elapsedMinutes, first.elapsedMinutes)
+        XCTAssertEqual(scheduler.activities.first?.elapsedMinutes, first.elapsedMinutes)
         XCTAssertTrue(restored.canOpen(token: first.token, babyID: fixture.babyID))
         XCTAssertEqual(restored.inAppReminderDueAt(babyID: fixture.babyID), fixture.now)
 

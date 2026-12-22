@@ -333,11 +333,12 @@ enum DiaryPDFRenderer {
                     try Task.checkCancellation()
                     let row = rowContent(entry)
                     let details = lines(row.detail, width: width - 241, size: 11, face: .regular, color: ink)
+                    let titles = lines(row.title, width: 109, size: 11, face: .strong, color: ink)
                     let times = [row.time, row.endTime].compactMap(\.self).flatMap {
                         lines($0, width: 108, size: 10, face: .regular, color: muted)
                     }
                     let timeHeight = 10 + CGFloat(times.count) * 12
-                    let height = max(timeHeight, 8 + CGFloat(details.count) * 13)
+                    let height = max(timeHeight, 8 + CGFloat(max(details.count, titles.count)) * 13)
                     if y + height > bodyEnd {
                         try beginAppendixPage()
                         drawDayHeading(day.date, continued: true)
@@ -345,7 +346,9 @@ enum DiaryPDFRenderer {
                     for (index, line) in times.enumerated() {
                         draw(line, x: margin + 10, baseline: y + 14 + CGFloat(index) * 12)
                     }
-                    label(row.title, at: margin + 120, y: y + 4, width: 109, size: 11, face: .strong)
+                    for (index, line) in titles.enumerated() {
+                        draw(line, x: margin + 120, baseline: y + 15 + CGFloat(index) * 13)
+                    }
                     for (index, line) in details.enumerated() {
                         draw(line, x: margin + 234, baseline: y + 15 + CGFloat(index) * 13)
                     }

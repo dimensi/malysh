@@ -1,4 +1,4 @@
-import ActivityKit
+@preconcurrency import ActivityKit
 import Foundation
 import Observation
 import UserNotifications
@@ -74,6 +74,7 @@ struct FeedingReminderLiveActivity {
     let id: String
     let token: String
     let state: State
+    var elapsedMinutes: Int?
 }
 
 struct FeedingReminderRequest: Equatable {
@@ -96,6 +97,7 @@ protocol FeedingReminderScheduling {
     var liveActivitiesEnabled: Bool { get }
     func liveActivities() -> [FeedingReminderLiveActivity]
     func scheduleLiveActivity(_ request: FeedingReminderRequest) throws
+    func updateLiveActivity(id: String, request: FeedingReminderRequest) async
     func endLiveActivities(except activityID: String?) async
     func authorization() async -> FeedingReminderAuthorization
     func requestAuthorization() async throws
@@ -115,6 +117,7 @@ extension FeedingReminderScheduling {
     }
 
     func scheduleLiveActivity(_: FeedingReminderRequest) throws {}
+    func updateLiveActivity(id _: String, request _: FeedingReminderRequest) async {}
     func endLiveActivities(except _: String?) async {}
 }
 
@@ -136,7 +139,10 @@ struct SystemFeedingReminderScheduler: FeedingReminderScheduling {
             case .ended, .dismissed: state = .finished
             @unknown default: return nil
             }
-            return FeedingReminderLiveActivity(id: activity.id, token: activity.attributes.token, state: state)
+            return FeedingReminderLiveActivity(
+                id: activity.id, token: activity.attributes.token, state: state,
+                elapsedMinutes: activity.content.state.elapsedMinutes
+            )
         }
     }
 
@@ -162,6 +168,18 @@ struct SystemFeedingReminderScheduler: FeedingReminderScheduling {
             ),
             start: request.due
         )
+    }
+
+    func updateLiveActivity(id: String, request: FeedingReminderRequest) async {
+        guard let activity = ReminderActivity.activities.first(where: { $0.id == id }) else { return }
+        let content = ActivityContent(
+            state: FeedingReminderActivityAttributes.ContentState(
+                babyName: request.babyName, elapsedLabel: request.elapsedLabel,
+                elapsedMinutes: request.elapsedMinutes
+            ),
+            staleDate: nil
+        )
+        await activity.update(content)
     }
 
     func endLiveActivities(except activityID: String?) async {
@@ -615,6 +633,10 @@ final class FeedingReminderService {
         let activities = scheduler.liveActivities().filter { $0.token == current.token }
         let shown = activities.first { $0.state == .shown }
         let pending = activities.first { $0.state == .pending }
+        if let shown, shown.elapsedMinutes == nil {
+            await scheduler.updateLiveActivity(id: shown.id, request: reminderRequest(for: current))
+            guard revision == self.revision else { return }
+        }
         current = markedDeliveredIfNeeded(current, notification: notification,
                                           shown: shown, pending: pending, activities: activities)
         let pendingNotification = notification.pendingToken == current.token
