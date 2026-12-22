@@ -90,15 +90,19 @@ private struct DayTotals: View {
         VStack(alignment: .leading, spacing: 0) {
             let feeds = day.feedingHours.count
             let wet = day.wetHours.count
-            accessibleRow(label: "Кормлений сегодня: \(feeds)") {
-                countMetric(feeds, unit: plural(feeds, "кормление", "кормления", "кормлений"),
-                            symbol: "heart", color: SceneColor.feeding, stacked: stacked)
+            accessibleRow(label: String(localized: "Кормлений сегодня: \(feeds)")) {
+                let phrase = AttributedString(
+                    localized: "\(feeds) кормлений", options: .applyReplacementIndexAttribute
+                )
+                countMetric(feeds, phrase: phrase, symbol: "heart", color: SceneColor.feeding, stacked: stacked)
             }
-            accessibleRow(label: "Мокрых подгузников сегодня: \(wet)") {
-                let unit = allowsStackedUnits
-                    ? plural(wet, "мокрый", "мокрых", "мокрых")
-                    : plural(wet, "подгузник", "подгузника", "подгузников")
-                countMetric(wet, unit: unit, symbol: "drop", color: SceneColor.wet, stacked: stacked)
+            accessibleRow(label: String(localized: "Мокрых подгузников сегодня: \(wet)")) {
+                let phrase = if allowsStackedUnits {
+                    AttributedString(localized: "\(wet) мокрых", options: .applyReplacementIndexAttribute)
+                } else {
+                    AttributedString(localized: "\(wet) подгузников", options: .applyReplacementIndexAttribute)
+                }
+                countMetric(wet, phrase: phrase, symbol: "drop", color: SceneColor.wet, stacked: stacked)
             }
             sleepRow
         }
@@ -107,30 +111,38 @@ private struct DayTotals: View {
     private var sleepRow: some View {
         let minutes = Int(day.sleepSeconds / 60)
         let hours = minutes / 60
-        let remainder = minutes % 60
-        let spokenMinutes = "\(remainder) \(plural(remainder, "минута", "минуты", "минут"))"
-        let spoken = hours == 0 ? spokenMinutes :
-            "\(hours) \(plural(hours, "час", "часа", "часов")) \(spokenMinutes)"
-        let clock = "\(hours):\(String(format: "%02d", remainder))"
-        let spokenValue = hours == 0 ? "\(minutes) мин" : "\(hours) ч \(remainder) мин"
+        let duration = Duration.seconds(minutes * 60)
+        let spoken = duration.formatted(
+            .units(allowed: [.hours, .minutes], width: .wide)
+        )
+        let clock = duration.formatted(.time(pattern: .hourMinute))
+        let spokenValue = duration.formatted(
+            .units(allowed: [.hours, .minutes], width: .abbreviated)
+        )
+        let compactValue = duration.formatted(
+            .units(allowed: [.hours, .minutes], width: .narrow)
+        )
         let durationSize = symbolSize + (allowsStackedUnits && !dashboard ? 1 : 4)
 
-        return accessibleRow(label: "Сон сегодня: \(spoken)") {
+        return accessibleRow(label: String(localized: "Сон сегодня: \(spoken)")) {
             if typeSize.isAccessibilitySize {
                 symbolMetric(clock, symbol: "moon", color: SceneColor.sleep)
             } else {
                 ViewThatFits(in: .horizontal) {
                     if dashboard {
-                        HStack(alignment: .firstTextBaseline, spacing: 4) {
-                            numeral(hours == 0 ? "\(minutes)" : "\(hours) ч \(remainder)",
-                                    color: SceneColor.sleep)
-                            unitText("мин сна")
+                        if hours == 0 {
+                            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                                numeral(minutes.formatted(), color: SceneColor.sleep)
+                                unitText(String(localized: "мин сна"))
+                            }
+                            .fixedSize()
+                        } else {
+                            numeral(spokenValue, color: SceneColor.sleep)
                         }
-                        .fixedSize()
                     }
                     numeral(spokenValue, color: SceneColor.sleep, size: durationSize)
                     if hours > 0 {
-                        numeral("\(hours) ч \(remainder) м", color: SceneColor.sleep, size: durationSize)
+                        numeral(compactValue, color: SceneColor.sleep, size: durationSize)
                     }
                     symbolMetric(clock, symbol: "moon", color: SceneColor.sleep)
                 }
@@ -139,29 +151,44 @@ private struct DayTotals: View {
     }
 
     @ViewBuilder
-    private func countMetric(_ count: Int, unit: String, symbol: String, color: Color, stacked: Bool) -> some View {
-        let value = String(count)
+    private func countMetric(
+        _ count: Int, phrase: AttributedString, symbol: String, color: Color, stacked: Bool
+    ) -> some View {
+        let value = count.formatted()
         if typeSize.isAccessibilitySize {
             symbolMetric(value, symbol: symbol, color: color)
         } else {
             ViewThatFits(in: .horizontal) {
                 if !stacked {
-                    HStack(alignment: .firstTextBaseline, spacing: 4) {
-                        numeral(value, color: color)
-                        unitText(unit)
-                    }
-                    .fixedSize()
+                    styledCountPhrase(phrase, color: color)
+                        .fixedSize()
                 }
                 if stacked || (allowsStackedUnits && !idle && typeSize < .xxLarge) {
+                    let parts = WidgetLocalizedPhrase.components(phrase)
                     VStack(alignment: .leading, spacing: 0) {
-                        numeral(value, color: color)
-                        unitText(unit)
+                        numeral(parts.number, color: color)
+                        unitText(parts.unit)
                     }
                     .fixedSize()
                 }
                 symbolMetric(value, symbol: symbol, color: color)
             }
         }
+    }
+
+    private func styledCountPhrase(_ phrase: AttributedString, color: Color) -> some View {
+        let ink = !allowsStackedUnits || idle ? SceneColor.text : SceneColor.secondary
+        let unitColor = renderingMode == .fullColor ? ink : Color.secondary
+        let numberColor = renderingMode == .fullColor ? color : Color.primary
+        let unitFont = (!allowsStackedUnits ? Font.subheadline : .footnote).weight(.medium)
+        let styled = WidgetLocalizedPhrase.styled(
+            phrase,
+            numberFont: .system(size: symbolSize + 4, weight: .heavy, design: .rounded),
+            unitFont: unitFont,
+            numberColor: numberColor,
+            unitColor: unitColor
+        )
+        return Text(styled).monospacedDigit()
     }
 
     private func accessibleRow(label: String, @ViewBuilder content: () -> some View) -> some View {
@@ -199,17 +226,6 @@ private struct DayTotals: View {
         return Text(unit)
             .font((!allowsStackedUnits ? Font.subheadline : .footnote).weight(.medium))
             .foregroundStyle(renderingMode == .fullColor ? ink : .secondary)
-    }
-
-    private func plural(_ count: Int, _ singular: String, _ few: String, _ many: String) -> String {
-        if (11 ... 14).contains(count % 100) {
-            return many
-        }
-        switch count % 10 {
-        case 1: return singular
-        case 2 ... 4: return few
-        default: return many
-        }
     }
 }
 

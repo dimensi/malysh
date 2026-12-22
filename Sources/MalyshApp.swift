@@ -92,6 +92,8 @@ struct MalyshApp: App {
                     .merge(with: NotificationCenter.default
                         .publisher(for: UIApplication.significantTimeChangeNotification))
                     .merge(with: NotificationCenter.default
+                        .publisher(for: NSLocale.currentLocaleDidChangeNotification))
+                    .merge(with: NotificationCenter.default
                         .publisher(for: HealthReminderNotification.authorizationChanged)))
                 { _ in
                     refreshHealthReminders()
@@ -115,6 +117,7 @@ struct MalyshApp: App {
                             await store.refreshPendingPartnerEvents()
                             guard store.ready else { return }
                             Task { await store.partnerEventNotifier.refreshAuthorization() }
+                            store.partnerEventNotifier.refreshPendingFallback()
                             store.scheduleRefresh()
                             store.perform { try store.refreshAccess() }
                             store.resolveCurrentUserIdentityIfNeeded()

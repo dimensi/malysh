@@ -44,8 +44,9 @@ struct HealthOptionalVaccinesView: View {
                         HealthVaccinationCourseEditor(store: store, baby: baby, record: record, course: course)
                     } label: {
                         VStack(alignment: .leading) {
-                            Text(direction.title)
-                            Text(course.enabled ? evaluation(course).status : "Выключено")
+                            Text(HealthLocalization.localizedDirectionTitle(direction))
+                            Text(course.enabled
+                                ? evaluation(course).status : String(localized: "Выключено"))
                                 .font(.footnote)
                                 .foregroundStyle(.secondary)
                         }
@@ -82,7 +83,7 @@ struct HealthOptionalVaccinesView: View {
                                     NavigationLink {
                                         HealthDestinationView(store: store, baby: baby, route: .fact(record.id))
                                     } label: {
-                                        LabeledContent(fact.title, value: fact.day.healthDayLabel)
+                                        LabeledContent(fact.displayTitle, value: fact.day.healthDayLabel)
                                     }
                                     .accessibilityIdentifier("health.optionalVaccines.recordedDose." + direction.id)
                                 }
@@ -119,13 +120,14 @@ struct HealthOptionalVaccinesView: View {
 
     private func doseLabel(_ item: HealthPlanItem) -> some View {
         VStack(alignment: .leading) {
-            Text(item.title)
-            if let dose = item.dose {
+            Text(item.displayTitle)
+            if let dose = item.displayDose {
                 Text(dose).font(.subheadline)
             }
             if let day = item.recommended {
-                Text(item.approximate == true ? "Предварительно: не раньше \(day.healthDayLabel)"
-                    : "Не раньше \(day.healthDayLabel)")
+                Text(item.approximate == true
+                    ? String(localized: "Предварительно: не раньше \(day.healthDayLabel)")
+                    : String(localized: "Не раньше \(day.healthDayLabel)"))
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
@@ -197,7 +199,7 @@ private struct HealthVaccinationCourseEditor: View {
                             Text("Сохранённый препарат недоступен").tag(Optional(productID))
                         }
                         ForEach(products.filter { !$0.historical || $0.id == course.productID }, id: \.id) { product in
-                            Text(product.title).tag(Optional(product.id))
+                            Text(HealthLocalization.localizedDrugName(product.title)).tag(Optional(product.id))
                         }
                     }
                     .accessibilityIdentifier("health.optionalVaccines.product")
@@ -241,8 +243,8 @@ private struct HealthVaccinationCourseEditor: View {
                     }
                     if let day = preview.items.first?.recommended {
                         LabeledContent(
-                            preview.items.first?.dose ?? "Следующая доза",
-                            value: "Не раньше \(day.healthDayLabel)"
+                            preview.items.first?.displayDose ?? String(localized: "Следующая доза"),
+                            value: String(localized: "Не раньше \(day.healthDayLabel)")
                         )
                         .accessibilityIdentifier("health.optionalVaccines.nextDose")
                     }
@@ -257,7 +259,7 @@ private struct HealthVaccinationCourseEditor: View {
                 }
             }
         }
-        .navigationTitle(course.direction.title)
+        .navigationTitle(HealthLocalization.localizedDirectionTitle(course.direction))
         .toolbar {
             ToolbarItem(placement: .confirmationAction) {
                 Button("Сохранить", action: save)
@@ -276,7 +278,9 @@ private struct HealthVaccinationCourseEditor: View {
         }
     }
 
-    private func agePreset(_ title: String, component: Calendar.Component, value: Int, birth: Date) -> some View {
+    private func agePreset(
+        _ title: LocalizedStringKey, component: Calendar.Component, value: Int, birth: Date
+    ) -> some View {
         Button(title) {
             let calendar = CivilDay.healthCalendar
             if let date = calendar.date(byAdding: component, value: value, to: birth) {
@@ -326,7 +330,7 @@ private struct HealthManualVaccinePicker: View {
                 Picker("Препарат", selection: $productID) {
                     Text("Выберите препарат").tag(nil as String?)
                     ForEach(products) { product in
-                        Text(product.title).tag(Optional(product.id))
+                        Text(HealthLocalization.localizedDrugName(product.title)).tag(Optional(product.id))
                     }
                 }
                 .accessibilityIdentifier("health.optionalVaccines.manualProduct")
@@ -335,7 +339,8 @@ private struct HealthManualVaccinePicker: View {
                     guard let product = products.first(where: { $0.id == productID }) else { return }
                     var fact = HealthFact(title: product.title, kind: .vaccine,
                                           day: CivilDay(date: .now, timeZone: .current),
-                                          infections: [direction.title], dose: "Доза \(ordinal)")
+                                          infections: [direction.title], dose: "Доза \(ordinal)",
+                                          titleIsAutomatic: true)
                     fact.vaccine = product.title
                     fact.vaccineDose = HealthVaccineDose(direction: direction, productID: product.id,
                                                          schemeID: "manual", ordinal: ordinal, rulesVersion: 1)
@@ -347,7 +352,7 @@ private struct HealthManualVaccinePicker: View {
                 Text("Ручная запись сохранится в истории. Она не подтверждает расчётную схему.")
             }
         }
-        .navigationTitle(direction.title)
+        .navigationTitle(HealthLocalization.localizedDirectionTitle(direction))
         .toolbar {
             ToolbarItem(placement: .cancellationAction) { Button("Отмена") { dismiss() } }
         }

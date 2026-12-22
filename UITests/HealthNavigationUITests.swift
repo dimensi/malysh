@@ -83,12 +83,17 @@ final class HealthNavigationUITests: XCTestCase {
 
     // PL: a locked cold visit link shows only the paywall, and dismissing it does not open the visit.
     func testLockedHealthRejectsColdVisitLink() throws {
-        let app = XCUIApplication()
+        let app = testApplication()
         let visitURL = try XCTUnwrap(URL(
             string: "malysh://health/visits/11111111-1111-4111-8111-111111111111"
                 + "?baby=22222222-2222-4222-8222-222222222222"
         ))
-        app.launchArguments = ["--ui-testing", "--reset-data", "--health-navigation-fixture", "--pro-locked"]
+        app.launchArguments = testLaunchArguments([
+            "--ui-testing",
+            "--reset-data",
+            "--health-navigation-fixture",
+            "--pro-locked",
+        ])
         try app.open(visitURL)
 
         let dismiss = app.buttons["diary.pro.dismiss"]
@@ -698,8 +703,8 @@ final class HealthNavigationUITests: XCTestCase {
     }
 
     private func launch(_ extra: [String]) -> XCUIApplication {
-        let app = XCUIApplication()
-        app.launchArguments = ["--ui-testing", "--reset-data"] + extra
+        let app = testApplication()
+        app.launchArguments = testLaunchArguments(["--ui-testing", "--reset-data"] + extra)
         app.launch()
         XCTAssertTrue(app.buttons["child.profile.open"].waitUntilExists(timeout: 10))
         return app

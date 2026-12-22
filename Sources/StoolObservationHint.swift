@@ -114,15 +114,20 @@ private struct StoolObservationDetails: View {
 private extension StoolObservation {
     var hintTitle: String {
         switch rule {
-        case .blood: field == .color ? "Красный стул" : "Кровь в стуле"
-        case .pale: "Белёсый или серый стул"
-        case .black: "Чёрный стул"
-        case .possibleMeconium: "Меконий"
-        case .recurrentMucus: "Слизь появилась снова"
-        case .mucusWithLooseStool, .mucus: "Слизь в стуле"
-        case .looseStool: "Жидкий стул"
-        case .firmStool: "Плотный стул"
-        case .wateryStool, .repeatedWateryStoolUnderOneMonth: "Водянистый стул"
+        case .blood:
+            if field == .color {
+                String(localized: "Красный стул")
+            } else {
+                String(localized: "Кровь в стуле")
+            }
+        case .pale: String(localized: "Белёсый или серый стул")
+        case .black: String(localized: "Чёрный стул")
+        case .possibleMeconium: String(localized: "Меконий")
+        case .recurrentMucus: String(localized: "Слизь появилась снова")
+        case .mucusWithLooseStool, .mucus: String(localized: "Слизь в стуле")
+        case .looseStool: String(localized: "Жидкий стул")
+        case .firmStool: String(localized: "Плотный стул")
+        case .wateryStool, .repeatedWateryStoolUnderOneMonth: String(localized: "Водянистый стул")
         }
     }
 }

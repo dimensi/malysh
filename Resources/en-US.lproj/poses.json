@@ -1,0 +1,430 @@
+{
+  "schemaVersion": 2,
+  "contentVersion": "1.1.1",
+  "locale": "en-US",
+  "title": "How to Hold Your Baby",
+  "subtitle": "Holding and Carrying Positions",
+  "scope": "Reference material on holding and carrying a healthy full-term infant during the first year of life.",
+  "review": {
+    "sourcesCheckedOn": "2026-12-09",
+    "publicationStatus": "sources-checked",
+    "expertReviewedOn": null
+  },
+  "ageNotice": "Age is a guide to help you navigate this reference. For each position, consider your baby's skills and keep the support they need.",
+  "generalSafety": [
+    {
+      "id": "support",
+      "title": "Support the head and body",
+      "text": "Lift your baby with both hands and keep them close to you. Support the head and neck until your baby can hold their head up steadily. When changing positions, keep the torso and pelvis supported.",
+      "sourceIds": [
+        "fhs-holding",
+        "solent-holding",
+        "choa-carrying"
+      ]
+    },
+    {
+      "id": "airway",
+      "title": "Keep the face visible at all times",
+      "text": "The nose and mouth stay clear. Do not let the chin press against the chest. If the face is covered or the head position changes, adjust your hold right away while supporting the head and body.",
+      "sourceIds": [
+        "solent-holding",
+        "unicef-airway",
+        "nhs-safety"
+      ]
+    },
+    {
+      "id": "sleep",
+      "title": "If your baby falls asleep",
+      "text": "Place your baby on their back on a firm, flat mattress in a separate crib. Remove pillows, soft objects, and loose bedding from the crib. If you feel drowsy, put your baby in the crib or hand them to an awake adult.",
+      "sourceIds": [
+        "aap-sleep",
+        "nhs-safety"
+      ]
+    },
+    {
+      "id": "individual-care",
+      "title": "If your child needs special support",
+      "text": "If your baby was born early or has differences in breathing, muscle tone, neck, or hip joints, ask your treating clinician how to carry them. For preterm babies, developmental skills are assessed using corrected age.",
+      "sourceIds": [
+        "aap-corrected-age",
+        "unicef-airway"
+      ]
+    },
+    {
+      "id": "breathing-emergency",
+      "title": "If your baby has trouble breathing",
+      "text": "If your baby has severe trouble breathing or stops breathing, suddenly turns blue around the lips, or does not respond, call emergency services immediately and follow the dispatcher's instructions.",
+      "sourceIds": [
+        "nhs-safety"
+      ]
+    }
+  ],
+  "skills": [
+    {
+      "id": "steady-head",
+      "title": "Holds head steady",
+      "description": "When held upright, your baby holds their head steady without adult support.",
+      "sourceIds": [
+        "cdc-4m"
+      ]
+    },
+    {
+      "id": "steady-sitting",
+      "title": "Sits steadily without support",
+      "description": "Your baby holds their head and trunk upright while sitting without adult support and without propping on their arms.",
+      "sourceIds": [
+        "cdc-9m"
+      ]
+    }
+  ],
+  "sources": [
+    {
+      "id": "fhs-holding",
+      "organization": "Family Health Service, Department of Health, Hong Kong",
+      "title": "Ways to carry a baby",
+      "url": "https://www.fhs.gov.hk/english/mulit_med/000001.html",
+      "checkedOn": "2026-12-09"
+    },
+    {
+      "id": "cardiff-holding",
+      "organization": "Cardiff and Vale University Health Board, NHS Wales",
+      "title": "Tips to improve engaging in play with 0 to 3 months old",
+      "url": "https://cavuhb.nhs.wales/files/children-young-people-and-family-services/toy-and-play-0-to-3-months-pdf/#page=2",
+      "checkedOn": "2026-12-08"
+    },
+    {
+      "id": "solent-holding",
+      "organization": "Family Assist, Hampshire and Isle of Wight Healthcare NHS Foundation Trust",
+      "title": "For Dads and Partners: Holding Your Baby",
+      "url": "https://solent-family-assist.custhelp.com/app/answers/detail/a_id/375/~/for-dads-and-partners:-holding-your-baby",
+      "checkedOn": "2026-12-08"
+    },
+    {
+      "id": "apcp-holding",
+      "organization": "Association of Paediatric Chartered Physiotherapists (material on the East London NHS Foundation Trust website)",
+      "title": "Awake Time Ideas: Moving and carrying your baby",
+      "url": "https://www.elft.nhs.uk/sites/default/files/2024-10/apcp_awake_time_ideas.pdf#page=5",
+      "checkedOn": "2026-12-08"
+    },
+    {
+      "id": "choa-carrying",
+      "organization": "Children’s Healthcare of Atlanta",
+      "title": "Why Babies Need Tummy Time: Carrying",
+      "url": "https://www.choa.org/parent-resources/orthopedics/tummy-time-tools#carrying",
+      "checkedOn": "2026-12-08"
+    },
+    {
+      "id": "unicef-airway",
+      "organization": "UNICEF UK Baby Friendly Initiative",
+      "title": "Skin-to-skin contact: Safety considerations",
+      "url": "https://www.unicef.org.uk/babyfriendly/baby-friendly-resources/implementing-standards-resources/skin-to-skin-contact/",
+      "checkedOn": "2026-12-08"
+    },
+    {
+      "id": "cdc-4m",
+      "organization": "Centers for Disease Control and Prevention",
+      "title": "Milestones by 4 Months",
+      "url": "https://www.cdc.gov/act-early/milestones/4-months.html",
+      "checkedOn": "2026-12-08"
+    },
+    {
+      "id": "cdc-9m",
+      "organization": "Centers for Disease Control and Prevention",
+      "title": "Milestones by 9 Months",
+      "url": "https://www.cdc.gov/act-early/milestones/9-months.html",
+      "checkedOn": "2026-12-08"
+    },
+    {
+      "id": "aap-sleep",
+      "organization": "American Academy of Pediatrics / HealthyChildren.org",
+      "title": "How to Keep Your Sleeping Baby Safe: AAP Policy Explained",
+      "url": "https://www.healthychildren.org/English/ages-stages/baby/sleep/Pages/A-Parents-Guide-to-Safe-Sleep.aspx",
+      "checkedOn": "2026-12-08"
+    },
+    {
+      "id": "aap-corrected-age",
+      "organization": "American Academy of Pediatrics / HealthyChildren.org",
+      "title": "Corrected Age For Preemies",
+      "url": "https://www.healthychildren.org/English/ages-stages/baby/preemie/Pages/Corrected-Age-For-Preemies.aspx",
+      "checkedOn": "2026-12-08"
+    },
+    {
+      "id": "nhs-safety",
+      "organization": "National Health Service",
+      "title": "Sudden infant death syndrome (SIDS)",
+      "url": "https://www.nhs.uk/baby/caring-for-a-newborn/sudden-infant-death-syndrome-sids/",
+      "checkedOn": "2026-12-08"
+    },
+    {
+      "id": "uw-activities-at-home",
+      "organization": "UW Medicine, Neonatal Intensive Care Unit",
+      "title": "Activities at Home, p. 37",
+      "url": "https://healthonline.washington.edu/sites/default/files/record_pdfs/Activities-Home.pdf#page=1",
+      "checkedOn": "2026-12-09"
+    },
+    {
+      "id": "oxford-nhs-airway",
+      "organization": "Oxford University Hospitals NHS Foundation Trust",
+      "title": "Skin-to-skin contact, p. 3",
+      "url": "https://www.ouh.nhs.uk/media/dhrjjlsi/114078contact.pdf#page=3",
+      "checkedOn": "2026-12-09"
+    }
+  ],
+  "poses": [
+    {
+      "id": "cradle",
+      "title": "Cradle hold",
+      "subtitle": "Lying on the back across your arms",
+      "age": {
+        "displayFromMonths": 0,
+        "label": "From birth",
+        "skillIds": []
+      },
+      "illustration": {
+        "assetName": "HoldingGuide-cradle",
+        "file": "images/cradle.png",
+        "altText": "Your baby lies on their back across the adult's arms. The head and neck rest in the crook of the elbow, and the other hand supports the pelvis and thighs."
+      },
+      "whenToUse": "For calm face-to-face interaction and short periods of holding.",
+      "steps": [
+        "When lifting your baby, slide one palm under the head and neck and the other under the buttocks and thighs. Bring your baby close to you.",
+        "Smoothly move the head and neck into the crook of your elbow. Keep the upper back resting on the same forearm.",
+        "Support the back and pelvis from below with your other hand. Hold your baby close to you, facing up.",
+        "Check that the head does not tilt back or hang to the side, the chin is free, and the nose and mouth are clear."
+      ],
+      "safety": [
+        "If the head slips out of the crook of the elbow, immediately catch it with your palm and adjust the position.",
+        "When setting your baby down, keep supporting the head and pelvis until the body and head are resting on the surface."
+      ],
+      "sourceNotes": [
+        {
+          "sourceId": "fhs-holding",
+          "supports": "Lifting with both hands, supporting the neck in the crook of the elbow, and supporting the back and buttocks."
+        },
+        {
+          "sourceId": "cardiff-holding",
+          "supports": "Holding in the first months and support with both hands."
+        },
+        {
+          "sourceId": "solent-holding",
+          "supports": "Head support and face-to-face contact."
+        }
+      ]
+    },
+    {
+      "id": "shoulder",
+      "title": "Shoulder hold",
+      "subtitle": "Upright against your shoulder",
+      "age": {
+        "displayFromMonths": 0,
+        "label": "From birth",
+        "skillIds": []
+      },
+      "illustration": {
+        "assetName": "HoldingGuide-shoulder",
+        "file": "images/shoulder.png",
+        "altText": "Your baby faces the adult's chest with the head at the shoulder and the face visible from the side. One hand supports the back of the head and neck, and the other supports the pelvis from below."
+      },
+      "whenToUse": "When you want to hold your baby upright next to your shoulder.",
+      "steps": [
+        "Lift your baby with both hands, supporting the head, neck, and pelvis. Turn your baby chest-to-chest with you.",
+        "Bring your baby close to the front of your shoulder. Support the back of the head and neck with an open palm.",
+        "Support the buttocks and thighs from below with your other palm and forearm. Keep your baby's back close to you and let the legs rest freely in a natural position.",
+        "Make sure the face is turned to the side and remains visible. Check that the nose and mouth are clear and the chin is free."
+      ],
+      "safety": [
+        "With a newborn, keep supporting the back of the head and neck during lifting, holding, and changing positions.",
+        "Make sure your shoulder or clothing does not cover the face, and the head does not slip or tip back.",
+        "Your baby's weight rests on the arm under the pelvis. Do not cross, tuck tightly, or force the legs apart."
+      ],
+      "sourceNotes": [
+        {
+          "sourceId": "fhs-holding",
+          "supports": "Upright carrying with one hand supporting the head and neck and the other supporting the buttocks."
+        },
+        {
+          "sourceId": "cardiff-holding",
+          "supports": "A shoulder variation for the first months with head and neck support."
+        },
+        {
+          "sourceId": "solent-holding",
+          "supports": "Shoulder position and an open nose and mouth."
+        },
+        {
+          "sourceId": "apcp-holding",
+          "supports": "Describes moving to a more upright position as head control improves. This card uses a position at the front of the shoulder with constant support."
+        }
+      ]
+    },
+    {
+      "id": "forearm",
+      "title": "Tiger on a branch",
+      "subtitle": "On the tummy along your forearm",
+      "age": {
+        "displayFromMonths": 0,
+        "label": "From birth",
+        "skillIds": []
+      },
+      "illustration": {
+        "assetName": "HoldingGuide-forearm",
+        "file": "images/forearm.png",
+        "altText": "An awake baby lies on their tummy along the adult's forearm. The head is at the crook of the elbow, and the face is visible from the side. The other hand rests on the back."
+      },
+      "whenToUse": "For a brief change of position while your baby is awake and you can see their face. If the hold feels unfamiliar, ask a specialist to show you the position in person.",
+      "steps": [
+        "Get into a stable position. Start with your baby close to you, supporting their head, neck, and pelvis with both hands.",
+        "Gently turn your baby tummy-down onto your forearm. Rest the chest and tummy along your arm and the head in the crook of the elbow with support from the side. Keep the head slightly higher than the pelvis.",
+        "Use the palm of the supporting arm to steady the pelvis from below. Support the back with your free hand so your baby does not roll. Keep your baby close to your body.",
+        "Make sure the face is visible from the side, the nose and mouth are clear, and the support does not press on the throat. If holding this position is difficult, return to the cradle hold."
+      ],
+      "safety": [
+        "Use this position only while your baby is awake. If they doze off, place them on their back in a prepared crib.",
+        "Hold your baby with both hands. Do not let the head hang and do not shift its weight onto the chin."
+      ],
+      "sourceNotes": [
+        {
+          "sourceId": "cardiff-holding",
+          "supports": "A variation for the first months with pelvis support and the other hand on the back."
+        },
+        {
+          "sourceId": "apcp-holding",
+          "supports": "Carrying along the forearm with the pelvis lower than the head."
+        },
+        {
+          "sourceId": "choa-carrying",
+          "supports": "Support under the chest when carrying tummy-down and the need for extra head support in younger babies."
+        },
+        {
+          "sourceId": "solent-holding",
+          "supports": "Baby close to the adult's body, with the free hand on top."
+        }
+      ]
+    },
+    {
+      "id": "outward",
+      "title": "Facing the world",
+      "subtitle": "Back against your chest",
+      "age": {
+        "displayFromMonths": 4,
+        "label": "Guide — around 4 months",
+        "skillIds": [
+          "steady-head"
+        ]
+      },
+      "illustration": {
+        "assetName": "HoldingGuide-outward",
+        "file": "images/outward.png",
+        "altText": "Your baby looks forward with their back resting against the adult's chest. One of the adult's hands supports the torso, and the other supports the pelvis and thighs from below."
+      },
+      "whenToUse": "For brief periods of taking in the surroundings when your baby is awake and already holds their head steady while being held.",
+      "steps": [
+        "Get into a stable position. With both hands, gently turn your baby so their back is toward you, keeping the torso and pelvis supported.",
+        "Bring your baby's back close to your chest. With one hand, gently steady the torso in front, just below the armpits.",
+        "Slide your other palm and forearm under the buttocks and thighs. Let the legs bend freely.",
+        "Check that the head stays upright, the torso does not slip, and breathing is easy. If your baby tires of holding the position, turn them to face you with the head supported."
+      ],
+      "safety": [
+        "If the head bobs, tips forward or backward, or your baby slumps, choose a position with head support.",
+        "Do not suspend your baby by the armpits and do not press your forearm against the neck or chest."
+      ],
+      "sourceNotes": [
+        {
+          "sourceId": "solent-holding",
+          "supports": "Close position with the back toward the adult and support for the torso, buttocks, and legs."
+        },
+        {
+          "sourceId": "choa-carrying",
+          "supports": "Illustrates carrying face forward and keeping the head centered."
+        },
+        {
+          "sourceId": "cdc-4m",
+          "supports": "Head control while being held as a developmental guide by 4 months. This is an editorial guide for the card, not an age of eligibility for the position."
+        }
+      ]
+    },
+    {
+      "id": "hip",
+      "title": "On the hip",
+      "subtitle": "With support for the pelvis and back",
+      "age": {
+        "displayFromMonths": 9,
+        "label": "Guide — around 9 months",
+        "skillIds": [
+          "steady-head",
+          "steady-sitting"
+        ]
+      },
+      "illustration": {
+        "assetName": "HoldingGuide-hip",
+        "file": "images/hip.png",
+        "altText": "Your baby sits sideways on the adult's hip. One of the adult's hands supports the buttocks and thighs from below, and the other steadies the torso."
+      },
+      "whenToUse": "For carrying on your side when your baby sits steadily without support and holds their head and torso upright.",
+      "steps": [
+        "Hold your baby close to you with both hands. Gently shift your baby to your side, facing you.",
+        "Slide your forearm and palm under the buttocks and thighs. The legs straddle your hip as comfortably as your baby allows.",
+        "Steady the back and torso with your free hand. Keep your baby close and keep supporting from below.",
+        "Check that your baby does not slip or slump to the side. If they tire or lose balance, bring them back in front of you with firm support."
+      ],
+      "safety": [
+        "Do not force the legs apart or hold your baby by a leg or arm. Keep supporting the pelvis and torso.",
+        "If your baby can sit only with support or cannot keep the torso steady yet, choose another way to carry them."
+      ],
+      "sourceNotes": [
+        {
+          "sourceId": "choa-carrying",
+          "supports": "Demonstrates the hip position with the legs on either side. Using both hands with support from below and at the back is a conservative editorial adaptation."
+        },
+        {
+          "sourceId": "cdc-9m",
+          "supports": "Sitting without support as a developmental guide by 9 months. This is an editorial guide for the card, not an age of eligibility for the position."
+        }
+      ]
+    },
+    {
+      "id": "chest-to-chest-bent-legs",
+      "title": "Chest-to-chest with bent legs",
+      "subtitle": "Upright with support under the head and pelvis",
+      "age": {
+        "displayFromMonths": 0,
+        "label": "From birth",
+        "skillIds": []
+      },
+      "illustration": {
+        "assetName": "HoldingGuide-chest-to-chest-bent-legs",
+        "file": "images/chest-to-chest-bent-legs.png",
+        "altText": "Your baby is upright with the tummy against the adult's chest and the legs bent. One hand supports the back of the head and neck, and the other supports the pelvis. The face is visible from the side."
+      },
+      "whenToUse": "When you want to hold an awake baby close to your chest while keeping their legs in a natural position.",
+      "steps": [
+        "Hold your baby close to you, supporting the head, neck, and pelvis. Turn your baby so their tummy is against your chest.",
+        "Support the back of the head and neck with one hand. Slide your other palm under the buttocks and pelvis.",
+        "If the legs bend naturally, let them stay that way. Leave the feet free.",
+        "Keep your baby's face visible. Check that the nose and mouth are clear and the chin is free."
+      ],
+      "safety": [
+        "Do not bend or spread the legs by force. Support the pelvis from below with your palm.",
+        "If the face is pressed into clothing or the chin drops toward the chest, adjust the position while supporting the head and body.",
+        "If your baby falls asleep, place them on their back in a prepared crib."
+      ],
+      "sourceNotes": [
+        {
+          "sourceId": "uw-activities-at-home",
+          "supports": "Gentle bending of the hips and knees while holding your baby close to your chest. NICU materials."
+        },
+        {
+          "sourceId": "fhs-holding",
+          "supports": "Support under the head, neck, and buttocks during upright carrying."
+        },
+        {
+          "sourceId": "oxford-nhs-airway",
+          "supports": "Visible face, head position, and clear airway while holding your baby against your chest. Skin-to-skin contact leaflet."
+        },
+        {
+          "sourceId": "aap-sleep",
+          "supports": "Placing your baby on their back on a separate firm, flat surface for sleep."
+        }
+      ]
+    }
+  ]
+}

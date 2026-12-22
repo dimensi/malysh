@@ -11,6 +11,7 @@ final class FeedingReminderServiceTests: XCTestCase {
         var liveActivitiesEnabled = false
         var rejectsLiveActivity = false
         var liveActivityRequests: [FeedingReminderRequest] = []
+        var liveActivityUpdates: [(id: String, request: FeedingReminderRequest)] = []
         var activities: [FeedingReminderLiveActivity] = []
         var permission: FeedingReminderAuthorization = .allowed
         var requestedPermission: FeedingReminderAuthorization = .denied
@@ -30,6 +31,13 @@ final class FeedingReminderServiceTests: XCTestCase {
             }
             liveActivityRequests.append(request)
             activities.append(.init(id: UUID().uuidString, token: request.token, state: .pending))
+        }
+
+        func updateLiveActivity(id: String, request: FeedingReminderRequest) async {
+            liveActivityUpdates.append((id, request))
+            if let index = activities.firstIndex(where: { $0.id == id }) {
+                activities[index].elapsedMinutes = request.elapsedMinutes
+            }
         }
 
         func endLiveActivities(except activityID: String?) async {
@@ -392,6 +400,70 @@ final class FeedingReminderServiceTests: XCTestCase {
         XCTAssertTrue(scheduler.activities.isEmpty)
     }
 
+    // LOC: a pending notification or Live Activity is refreshed after a language change while
+    // preserving the token and due date.
+    func testPendingReminderRefreshesWhenLocalizationChanges() async throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanUp() }
+        let scheduler = fixture.scheduler
+        var language = "ru"
+        let service = FeedingReminderService(
+            defaults: fixture.defaults, scheduler: scheduler, now: { fixture.now },
+            localizationIdentifier: { language }
+        )
+        let feed = fixture.event(startMinutes: -20)
+        service.update(babyID: fixture.babyID, events: [feed])
+        service.setEnabled(true)
+        await service.flush()
+        let initial = try XCTUnwrap(scheduler.pending)
+        var requestCount = scheduler.requests.count
+        language = "en"
+        service.update(babyID: fixture.babyID, events: [feed])
+        await service.flush()
+        XCTAssertEqual(scheduler.requests.count, requestCount + 1)
+        XCTAssertEqual(scheduler.pending?.token, initial.token)
+        XCTAssertEqual(scheduler.pending?.due, initial.due)
+        requestCount = scheduler.requests.count
+        service.update(babyID: fixture.babyID, events: [feed])
+        await service.flush()
+        XCTAssertEqual(scheduler.requests.count, requestCount)
+
+        scheduler.liveActivitiesEnabled = true
+        scheduler.permission = .denied
+        service.update(babyID: fixture.babyID, events: [feed])
+        await service.flush()
+        let initialActivityRequest = try XCTUnwrap(scheduler.liveActivityRequests.last)
+        XCTAssertEqual(scheduler.activities.count, 1)
+        var activityRequestCount = scheduler.liveActivityRequests.count
+        language = "kk"
+        service.update(babyID: fixture.babyID, events: [feed])
+        await service.flush()
+        XCTAssertEqual(scheduler.liveActivityRequests.count, activityRequestCount + 1)
+        XCTAssertEqual(scheduler.liveActivityRequests.last?.token, initialActivityRequest.token)
+        XCTAssertEqual(scheduler.liveActivityRequests.last?.due, initialActivityRequest.due)
+        XCTAssertEqual(scheduler.activities.count, 1)
+        activityRequestCount = scheduler.liveActivityRequests.count
+        service.update(babyID: fixture.babyID, events: [feed])
+        await service.flush()
+        XCTAssertEqual(scheduler.liveActivityRequests.count, activityRequestCount)
+
+        let existingActivity = try XCTUnwrap(scheduler.activities.first)
+        scheduler.rejectsLiveActivity = true
+        language = "ru"
+        service.update(babyID: fixture.babyID, events: [feed])
+        await service.flush()
+        XCTAssertEqual(scheduler.liveActivityRequests.count, activityRequestCount)
+        XCTAssertEqual(scheduler.activities.map(\.id), [existingActivity.id])
+        scheduler.rejectsLiveActivity = false
+        service.update(babyID: fixture.babyID, events: [feed])
+        await service.flush()
+        XCTAssertEqual(scheduler.liveActivityRequests.count, activityRequestCount + 1)
+        XCTAssertEqual(scheduler.activities.count, 1)
+        XCTAssertNotEqual(scheduler.activities.first?.id, existingActivity.id)
+        XCTAssertEqual(scheduler.liveActivityRequests.last?.token, initialActivityRequest.token)
+        XCTAssertEqual(scheduler.liveActivityRequests.last?.due, initialActivityRequest.due)
+    }
+
     // FR: a shown activity survives cold launch and can be snoozed once, even with
     // notifications denied. The previous activity is removed before its replacement.
     func testShownActivityCanSnoozeAcrossLaunchWithNotificationsDenied() async throws {
@@ -415,6 +487,9 @@ final class FeedingReminderServiceTests: XCTestCase {
         await restored.flush()
         XCTAssertEqual(scheduler.liveActivityRequests.count, 1)
         XCTAssertEqual(scheduler.activities.first?.id, initialActivity.id)
+        XCTAssertEqual(scheduler.liveActivityUpdates.map(\.id), [initialActivity.id])
+        XCTAssertEqual(scheduler.liveActivityUpdates.first?.request.elapsedMinutes, first.elapsedMinutes)
+        XCTAssertEqual(scheduler.activities.first?.elapsedMinutes, first.elapsedMinutes)
         XCTAssertTrue(restored.canOpen(token: first.token, babyID: fixture.babyID))
         XCTAssertEqual(restored.inAppReminderDueAt(babyID: fixture.babyID), fixture.now)
 

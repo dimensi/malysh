@@ -5,11 +5,13 @@ import XCTest
 final class PayloadAndProgressTests: XCTestCase {
     func testDecodesRawV1PayloadAndProjectsMetrics() throws {
         let data = Data(Self.payloadV1.utf8)
-        let payload = try MilestoneCelebrationPayload.decode(data)
+        let payload = try MilestoneCelebrationPayload.decode(data, locale: Locale(identifier: "ru_RU"))
+        let english = try MilestoneCelebrationPayload.decode(data, locale: Locale(identifier: "en_US"))
 
         XCTAssertEqual(payload.kind, "month12")
         XCTAssertEqual(payload.babyName, "Мира")
         XCTAssertEqual(payload.period, "31.12.2024 – 31.01.2025")
+        XCTAssertEqual(english.period, "12/31/2024 – 1/31/2025")
         XCTAssertEqual(payload.totalDays, 31)
         XCTAssertEqual(payload.livedDays, 366)
         XCTAssertEqual(payload.daily.count, 31)

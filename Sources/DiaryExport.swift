@@ -173,9 +173,14 @@ private enum DiaryImportError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .unsupportedVersion: "Эта версия экспорта дневника не поддерживается."
-        case .duplicateID: "В экспорте дневника есть повторяющиеся идентификаторы."
-        case .invalidExport: "Выберите полный архив JSON из „Малыша“. Отчёт за период не подходит для импорта."
+        case .unsupportedVersion:
+            String(localized: "Эта версия экспорта дневника не поддерживается.")
+        case .duplicateID:
+            String(localized: "В экспорте дневника есть повторяющиеся идентификаторы.")
+        case .invalidExport:
+            String(
+                localized: "Выберите полный архив JSON из „Малыша“. Отчёт за период не подходит для импорта."
+            )
         }
     }
 }

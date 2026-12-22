@@ -1,0 +1,1 @@
+Added English and Kazakh interface languages and localized notifications, widgets, Apple Watch, and Live Activities.

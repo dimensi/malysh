@@ -114,7 +114,7 @@
 
     @MainActor
     private func cardDesignPreviewSection(
-        _ title: String,
+        _ title: LocalizedStringKey,
         sleep: SleepState,
         feeding: FeedingState,
         actions: CareSummaryActions = .preview
@@ -129,39 +129,39 @@
             VStack(spacing: AppDesign.Spacing.row) {
                 ConfirmationBanner(
                     color: AppDesign.Palette.sleep,
-                    title: "Сон сохранён",
-                    detail: "≈8 мин",
+                    title: String(localized: "Сон сохранён"),
+                    detail: String(localized: "≈8 мин"),
                     accessibilityIdentifier: "sandbox.sleep.saved"
                 )
                 ConfirmationBanner(
                     color: AppDesign.Palette.feeding,
-                    title: "Кормление сохранено",
-                    detail: "Левая 12 мин · Правая 8 мин",
+                    title: String(localized: "Кормление сохранено"),
+                    detail: String(localized: "Левая 12 мин · Правая 8 мин"),
                     accessibilityIdentifier: "sandbox.breast.saved"
                 )
                 ConfirmationBanner(
                     color: AppDesign.Palette.feeding,
-                    title: "Бутылочка сохранена",
-                    detail: "Смесь · 60 мл",
+                    title: String(localized: "Бутылочка сохранена"),
+                    detail: String(localized: "Смесь · 60 мл"),
                     accessibilityIdentifier: "sandbox.bottle.saved"
                 )
                 ConfirmationBanner(
                     color: AppDesign.Palette.diaper,
-                    title: "Подгузник записан",
-                    detail: "Мокрый",
+                    title: String(localized: "Подгузник записан"),
+                    detail: String(localized: "Мокрый"),
                     accessibilityIdentifier: "sandbox.diaper.saved"
                 )
                 ConfirmationBanner(
                     color: AppDesign.Palette.diaper,
-                    title: "Подгузник записан",
-                    detail: "Стул",
+                    title: String(localized: "Подгузник записан"),
+                    detail: String(localized: "Стул"),
                     accessibilityIdentifier: "sandbox.stool.saved",
                     actions: .init(openDetails: {}, dismiss: {})
                 )
                 ConfirmationBanner(
                     color: AppDesign.Palette.diaper,
-                    title: "Подгузник записан",
-                    detail: "Смешанный",
+                    title: String(localized: "Подгузник записан"),
+                    detail: String(localized: "Смешанный"),
                     accessibilityIdentifier: "sandbox.mixed.saved",
                     actions: .init(openDetails: {}, dismiss: {})
                 )
@@ -170,10 +170,10 @@
     }
 
     private struct CardDesignSection<Content: View>: View {
-        let title: String
+        let title: LocalizedStringKey
         @ViewBuilder let content: () -> Content
 
-        init(_ title: String, @ViewBuilder content: @escaping () -> Content) {
+        init(_ title: LocalizedStringKey, @ViewBuilder content: @escaping () -> Content) {
             self.title = title
             self.content = content
         }
@@ -221,7 +221,7 @@
                         feeding: cardDesignPreviewOverdue()
                     )
                     CardDesignSection("Плановый осмотр") {
-                        CheckupCard(subtitle: "В 1 месяц · 3 специалиста") {}
+                        CheckupCard(subtitle: String(localized: "В 1 месяц · 3 специалиста")) {}
                     }
                     CardDesignSection("Подтверждение сохранения") {
                         CardDesignConfirmations()
@@ -419,7 +419,7 @@
                     actions: .previewPending
                 )
                 CardDesignSection("Плановый осмотр") {
-                    CheckupCard(subtitle: "В 1 месяц · 3 специалиста") {}
+                    CheckupCard(subtitle: String(localized: "В 1 месяц · 3 специалиста")) {}
                 }
                 CardDesignSection("Подтверждения · все виды") {
                     CardDesignConfirmations()
@@ -450,16 +450,19 @@
                     }
                     CardDesignSection("Главное действие") {
                         VStack(spacing: AppDesign.Spacing.row) {
-                            PrimaryCardButton("Завершить кормление", symbol: "checkmark.circle.fill") {
-                                lastAction = "Завершить кормление"
+                            PrimaryCardButton(
+                                String(localized: "Завершить кормление"),
+                                symbol: "checkmark.circle.fill"
+                            ) {
+                                lastAction = String(localized: "Завершить кормление")
                             }
                             .accessibilityIdentifier("sandbox.primary.finish-feeding")
-                            PrimaryCardButton("Завершить сон", symbol: "sun.max.fill") {
-                                lastAction = "Завершить сон"
+                            PrimaryCardButton(String(localized: "Завершить сон"), symbol: "sun.max.fill") {
+                                lastAction = String(localized: "Завершить сон")
                             }
                             .accessibilityIdentifier("sandbox.primary.finish-sleep")
-                            PrimaryCardButton("Записать кормление", symbol: "plus") {
-                                lastAction = "Записать кормление"
+                            PrimaryCardButton(String(localized: "Записать кормление"), symbol: "plus") {
+                                lastAction = String(localized: "Записать кормление")
                             }
                             .accessibilityIdentifier("sandbox.primary.log-feeding")
                         }
@@ -467,8 +470,8 @@
                     CardDesignSection("Действия кормления") {
                         FeedingTimerActions(
                             isPending: false,
-                            finish: { lastAction = "Завершить кормление" },
-                            switchSide: { lastAction = "Сменить грудь" },
+                            finish: { lastAction = String(localized: "Завершить кормление") },
+                            switchSide: { lastAction = String(localized: "Сменить грудь") },
                             finishIdentifier: "sandbox.feeding.finish",
                             switchIdentifier: "sandbox.feeding.switch"
                         )
@@ -477,9 +480,9 @@
                     CardDesignSection("Вторичное действие") {
                         VStack(alignment: .leading, spacing: AppDesign.Spacing.row) {
                             SecondaryCardButton(
-                                "Сменить грудь",
+                                String(localized: "Сменить грудь"),
                                 symbol: "arrow.left.arrow.right"
-                            ) { lastAction = "Сменить грудь" }
+                            ) { lastAction = String(localized: "Сменить грудь") }
                                 .accessibilityIdentifier("sandbox.secondary.switch")
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -489,8 +492,8 @@
                         HStack(spacing: AppDesign.Spacing.row) {
                             SecondaryCardButton(
                                 symbol: "pencil",
-                                accessibilityLabel: "Изменить время начала"
-                            ) { lastAction = "Изменить время начала" }
+                                accessibilityLabel: String(localized: "Изменить время начала")
+                            ) { lastAction = String(localized: "Изменить время начала") }
                                 .accessibilityValue(Text(activeTimerStartText(
                                     for: cardDesignPreviewNow.addingTimeInterval(-600),
                                     now: cardDesignPreviewNow
@@ -549,12 +552,12 @@
 
         var title: String {
             switch self {
-            case .balanced: "Пробуждение + 30–90"
-            case .activeFeeding: "Кормление идёт"
-            case .sleepLong: "Сон + > 90"
-            case .sleepBalanced: "Сон + 30–90"
-            case .overdue: "Просрочено"
-            case .empty: "Пусто"
+            case .balanced: String(localized: "Пробуждение + 30–90")
+            case .activeFeeding: String(localized: "Кормление идёт")
+            case .sleepLong: String(localized: "Сон + > 90")
+            case .sleepBalanced: String(localized: "Сон + 30–90")
+            case .overdue: String(localized: "Просрочено")
+            case .empty: String(localized: "Пусто")
             }
         }
 
@@ -626,7 +629,7 @@
                                         .foregroundStyle(AppDesign.Palette.sleepInk)
                                 }
                         } name: {
-                            Text("Андрей")
+                            Text(verbatim: "Андрей")
                         } details: {
                             Text("2 нед. 1 дн.")
                         } trailing: {
@@ -645,8 +648,10 @@
 
                         ActionTileGrid {
                             ActionTile(
-                                title: "Кормление",
-                                subtitle: scenario.feedingIsActive ? "Таймер уже идёт" : "Грудь или бутылочка",
+                                title: String(localized: "Кормление"),
+                                subtitle: scenario.feedingIsActive
+                                    ? String(localized: "Таймер уже идёт")
+                                    : String(localized: "Грудь или бутылочка"),
                                 symbol: "heart.fill",
                                 color: AppDesign.Palette.feeding,
                                 id: "today.sandbox.feed"
@@ -654,16 +659,18 @@
                                 .disabled(scenario.feedingIsActive)
 
                             ActionTile(
-                                title: "Подгузник",
-                                subtitle: "Записать смену",
+                                title: String(localized: "Подгузник"),
+                                subtitle: String(localized: "Записать смену"),
                                 symbol: "drop.fill",
                                 color: AppDesign.Palette.diaper,
                                 id: "today.sandbox.diaper"
                             ) {}
 
                             ActionTile(
-                                title: "Сон",
-                                subtitle: scenario.sleepIsActive ? "Таймер уже идёт" : "Начать таймер",
+                                title: String(localized: "Сон"),
+                                subtitle: scenario.sleepIsActive
+                                    ? String(localized: "Таймер уже идёт")
+                                    : String(localized: "Начать таймер"),
                                 symbol: "moon.zzz.fill",
                                 color: AppDesign.Palette.sleep,
                                 id: "today.sandbox.sleep"
@@ -671,15 +678,15 @@
                                 .disabled(scenario.sleepIsActive)
 
                             ActionTile(
-                                title: "Сводка",
-                                subtitle: "Как прошёл день",
+                                title: String(localized: "Сводка"),
+                                subtitle: String(localized: "Как прошёл день"),
                                 symbol: "chart.bar.fill",
                                 color: AppDesign.Palette.cardBackground,
                                 id: "today.sandbox.summary"
                             ) {}
                         }
 
-                        CheckupCard(subtitle: "В 1 месяц · 3 специалиста") {}
+                        CheckupCard(subtitle: String(localized: "В 1 месяц · 3 специалиста")) {}
                     }
                 }
                 .navigationTitle("Сегодня")
@@ -804,7 +811,7 @@
 
     #Preview("6 · Плановый осмотр") {
         ScrollView {
-            CheckupCard(subtitle: "В 1 месяц · 3 специалиста") {}
+            CheckupCard(subtitle: String(localized: "В 1 месяц · 3 специалиста")) {}
                 .padding(AppDesign.Spacing.contentInset)
         }
         .tint(AppDesign.Palette.accent)

@@ -47,15 +47,20 @@ actor PartnerPushWorker {
         let pushToStartToken: String?
         let kinds: [EventKind]
         let suppressActivities: Bool
+        /// Optional capability flag; omitted for old-server/default compatibility.
+        let localizedAlertsV1: Bool?
         let revision: UInt64
         let roster: PartnerPushRoster?
 
-        init(preferences: Preferences, revision: UInt64, roster: PartnerPushRoster?) {
+        init(preferences: Preferences, revision: UInt64, roster: PartnerPushRoster?,
+             localizedAlertsV1: Bool = false)
+        {
             deviceToken = preferences.deviceToken
             retainDeviceToken = preferences.deviceToken == nil && !preferences.kinds.isEmpty
             pushToStartToken = preferences.pushToStartToken
             kinds = preferences.kinds
             suppressActivities = preferences.suppressActivities
+            self.localizedAlertsV1 = localizedAlertsV1 ? true : nil
             self.revision = revision
             self.roster = roster
         }
@@ -427,13 +432,15 @@ actor PartnerPushWorker {
         if let pending = registrationAttempts[diary.id],
            pending.diary == diary, pending.roster == roster, pending.preferences == preferences
         {
-            return RegistrationPayload(preferences: preferences, revision: pending.revision, roster: roster)
+            return RegistrationPayload(preferences: preferences, revision: pending.revision, roster: roster,
+                                       localizedAlertsV1: true)
         }
         book.diaries[diary.id] = diary
         let revision = try allocateRevision(in: &book)
         registrationAttempts[diary.id] = RegistrationAttempt(diary: diary, roster: roster,
                                                              preferences: preferences, revision: revision)
-        return RegistrationPayload(preferences: preferences, revision: revision, roster: roster)
+        return RegistrationPayload(preferences: preferences, revision: revision, roster: roster,
+                                   localizedAlertsV1: true)
     }
 
     private func allocateRevision(in book: inout RegistrationBook) throws -> UInt64 {

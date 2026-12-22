@@ -58,9 +58,9 @@ final class DiaryAutoExportRuntime {
 
         var label: String {
             switch self {
-            case .local: "На устройстве"
-            case .owned: "Мой iCloud"
-            case .shared: "Общий iCloud"
+            case .local: String(localized: "На устройстве")
+            case .owned: String(localized: "Мой iCloud")
+            case .shared: String(localized: "Общий iCloud")
             }
         }
     }

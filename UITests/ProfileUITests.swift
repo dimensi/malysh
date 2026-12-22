@@ -7,8 +7,8 @@ final class ProfileUITests: XCTestCase {
     }
 
     private func launch(_ appearance: [String] = []) -> XCUIApplication {
-        let app = XCUIApplication()
-        app.launchArguments = ["--ui-testing", "--reset-data"] + appearance
+        let app = testApplication()
+        app.launchArguments = testLaunchArguments(["--ui-testing", "--reset-data"] + appearance)
         app.launch()
         XCTAssertTrue(app.buttons["child.profile.open"].waitUntilExists(timeout: 10))
         return app
@@ -220,7 +220,7 @@ final class ProfileUITests: XCTestCase {
         XCTAssertTrue(familyStatus.waitUntilExists(timeout: 5))
         reveal(app.buttons["invite-family"], in: app)
         app.terminate()
-        app.launchArguments = ["--ui-testing", "--pro-locked"]
+        app.launchArguments = testLaunchArguments(["--ui-testing", "--pro-locked"])
         app.launch()
         XCTAssertTrue(app.buttons["settings.open"].waitUntilExists(timeout: 10))
         app.buttons["settings.open"].tap()
@@ -247,6 +247,20 @@ final class ProfileUITests: XCTestCase {
         }
         reveal(toggle, in: app)
         XCTAssertEqual(toggle.value as? String, "1")
+    }
+
+    func testLanguageSettingsEntryOpensSystemSettings() {
+        let app = launch()
+        app.buttons["settings.open"].tap()
+        XCTAssertTrue(app.navigationBars["Настройки"].waitUntilExists(timeout: 5))
+        let language = app.buttons["settings.language"]
+        reveal(language, in: app)
+        XCTAssertTrue(language.waitUntilHittable())
+        language.tap()
+        let settings = XCUIApplication(bundleIdentifier: "com.apple.Preferences")
+        XCTAssertTrue(settings.wait(for: .runningForeground, timeout: 5))
+        app.activate()
+        XCTAssertTrue(app.navigationBars["Настройки"].waitUntilExists(timeout: 5))
     }
 
     func testReviewSettingsFollowDebugDistribution() {
@@ -357,7 +371,7 @@ final class ProfileUITests: XCTestCase {
         save.tap()
         XCTAssertTrue(edit.waitUntilExists(timeout: 5))
         app.terminate()
-        app.launchArguments = ["--ui-testing"]
+        app.launchArguments = testLaunchArguments(["--ui-testing"])
         app.launch()
         app.tabBars.buttons["Малыш"].tap()
         XCTAssertTrue(edit.waitUntilExists(timeout: 5))

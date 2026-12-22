@@ -14,6 +14,8 @@ struct HealthReminderInput: Equatable, Sendable {
 enum HealthReminderNotification {
     static let prefix = "health.reminder."
     static let authorizationChanged = Notification.Name("health.reminders.authorizationChanged")
+    static let localizationVersionKey = "localizationVersion"
+    static let currentLocalizationVersion = 1
     private static let routeKey = "healthRoute"
 
     static func route(from request: UNNotificationRequest) -> URL? {
@@ -29,14 +31,27 @@ enum HealthReminderNotification {
             ?? "\(AppConfiguration.widgetURLScheme)://health/?baby=\(babyID.uuidString)"
 
         let content = UNMutableNotificationContent()
-        content.title = "Напоминание"
-        content.body = "Откройте приложение, чтобы посмотреть подробности."
+        content.title = NSString.localizedUserNotificationString(forKey: "Напоминание", arguments: nil)
+        content.body = NSString.localizedUserNotificationString(
+            forKey: "Откройте приложение, чтобы посмотреть подробности.", arguments: nil
+        )
         content.sound = .default
-        content.userInfo = [routeKey: route]
+        content.userInfo = [
+            routeKey: route,
+            localizationVersionKey: currentLocalizationVersion,
+        ]
 
         let trigger = UNCalendarNotificationTrigger(dateMatching: components, repeats: false)
 
         return UNNotificationRequest(identifier: id, content: content, trigger: trigger)
+    }
+
+    static func staleLocalization(in pending: [UNNotificationRequest]) -> Set<String> {
+        Set(pending.filter { request in
+            guard request.identifier.hasPrefix(prefix) else { return false }
+            let version = request.content.userInfo[localizationVersionKey] as? Int
+            return version != currentLocalizationVersion
+        }.map(\.identifier))
     }
 }
 
@@ -96,9 +111,10 @@ actor HealthReminderService {
         let delivered = await center.deliveredNotifications()
         guard !Task.isCancelled else { return }
 
+        let stale = HealthReminderNotification.staleLocalization(in: pending)
         let changes = Self.changes(
             for: input, authorized: authorized, pending: pending.map(\.identifier),
-            delivered: delivered.map(\.request.identifier), now: Date()
+            delivered: delivered.map(\.request.identifier), now: Date(), staleLocalization: stale
         )
         center.removePendingNotificationRequests(withIdentifiers: Array(changes.removePending))
         center.removeDeliveredNotifications(withIdentifiers: Array(changes.removeDelivered))
@@ -113,7 +129,8 @@ actor HealthReminderService {
     }
 
     static func changes(
-        for input: HealthReminderInput, authorized: Bool, pending: [String], delivered: [String], now: Date
+        for input: HealthReminderInput, authorized: Bool, pending: [String], delivered: [String], now: Date,
+        staleLocalization: Set<String> = []
     ) -> Changes {
         let prefix = HealthReminderNotification.prefix
         let existing = Set(pending.filter { $0.hasPrefix(prefix) })
@@ -144,7 +161,7 @@ actor HealthReminderService {
         let desiredDelivered = Set(entries.map { $0.identifier(babyID: baby.id) })
         let additions = upcoming.compactMap { entry -> UNNotificationRequest? in
             let id = entry.identifier(babyID: baby.id)
-            guard !existing.contains(id) else { return nil }
+            guard !existing.contains(id) || staleLocalization.contains(id) else { return nil }
 
             return HealthReminderNotification.request(
                 id: id, components: entry.components, babyID: baby.id, visitID: entry.visitID

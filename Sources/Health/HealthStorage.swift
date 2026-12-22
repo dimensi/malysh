@@ -26,10 +26,10 @@ enum HealthStorageError: LocalizedError, Equatable {
 
     var errorDescription: String? {
         switch self {
-        case .unavailable: "Локальное здоровье недоступно."
-        case .contextChanged: "Дневник изменился. Откройте форму заново."
-        case .conflict: "Запись уже изменилась или удалена. Откройте её заново."
-        case .damagedRecords: "Некоторые записи здоровья не удалось прочитать."
+        case .unavailable: String(localized: "Локальное здоровье недоступно.")
+        case .contextChanged: String(localized: "Дневник изменился. Откройте форму заново.")
+        case .conflict: String(localized: "Запись уже изменилась или удалена. Откройте её заново.")
+        case .damagedRecords: String(localized: "Некоторые записи здоровья не удалось прочитать.")
         }
     }
 }

@@ -125,7 +125,7 @@ struct HealthPlanEditor: View {
     }
 
     private var stageRow: some View {
-        HealthSelectionRow(label: "Этап вакцинации", value: item.dose ?? "", placeholder: "Выбрать") {
+        HealthSelectionRow(label: "Этап вакцинации", value: item.displayDose ?? "", placeholder: "Выбрать") {
             HealthValuePicker(
                 title: "Этап вакцинации",
                 knownTitle: "Этапы вакцинации",
@@ -133,7 +133,13 @@ struct HealthPlanEditor: View {
                 recent: [],
                 selection: Binding(
                     get: { item.dose },
-                    set: { item.dose = $0.flatMap(\.healthFieldValue) }
+                    set: { newValue in
+                        let value = newValue.flatMap(\.healthFieldValue)
+                        item.dose = value
+                        item.doseIsCatalogSelection = value.map { selected in
+                            Self.catalogStageValues.contains(selected)
+                        }
+                    }
                 )
             )
         }
@@ -142,7 +148,7 @@ struct HealthPlanEditor: View {
     private var infectionRow: some View {
         HealthSelectionRow(
             label: "Инфекция",
-            value: item.infections.joined(separator: ", "),
+            value: HealthLocalization.joinedInfections(item.displayInfections),
             placeholder: "Необязательно"
         ) {
             HealthValuePicker(
@@ -153,14 +159,25 @@ struct HealthPlanEditor: View {
                 recent: [],
                 selection: Binding(
                     get: { item.infections.first },
-                    set: { item.infections = $0.flatMap(\.healthFieldValue).map { [$0] } ?? [] }
+                    set: { newValue in
+                        let value = newValue.flatMap(\.healthFieldValue)
+                        item.infections = value.map { [$0] } ?? []
+                        item.infectionsAreCatalogSelections = value.map { selected in
+                            Self.catalogInfectionValues.contains(selected)
+                        }
+                    }
                 )
             )
         }
     }
 
+    private static let catalogStageValues = Set(HealthVaccineCatalog.russian?.stages ?? [])
+    private static let catalogInfectionValues = Set(HealthVaccineCatalog.russian?.infectionNames ?? [])
+
     private var knownStages: [HealthValueItem] {
-        var items = (HealthVaccineCatalog.russian?.stages ?? []).map { HealthValueItem(value: $0) }
+        var items = (HealthVaccineCatalog.russian?.stages ?? []).map {
+            HealthValueItem(value: $0, displayValue: HealthLocalization.localizedStage($0))
+        }
         let used = store.records.compactMap { record -> String? in
             switch record.body {
             case let .plan(plan): plan.healthIsManualPlan ? plan.dose : nil
@@ -168,13 +185,21 @@ struct HealthPlanEditor: View {
             default: nil
             }
         }
-        items.append(contentsOf: used.compactMap(\.self).map { HealthValueItem(value: $0) })
+        items.append(contentsOf: used.compactMap(\.self).map {
+            HealthValueItem(
+                value: $0,
+                displayValue: Self.catalogStageValues.contains($0)
+                    ? HealthLocalization.localizedStage($0) : nil
+            )
+        })
 
         return items
     }
 
     private var knownInfections: [HealthValueItem] {
-        var items = (HealthVaccineCatalog.russian?.infectionNames ?? []).map { HealthValueItem(value: $0) }
+        var items = (HealthVaccineCatalog.russian?.infectionNames ?? []).map {
+            HealthValueItem(value: $0, displayValue: HealthLocalization.localizedInfection($0))
+        }
         let used = store.records.compactMap { record -> [String] in
             switch record.body {
             case let .plan(plan): plan.healthIsManualPlan ? plan.infections : []
@@ -182,7 +207,13 @@ struct HealthPlanEditor: View {
             default: []
             }
         }
-        items.append(contentsOf: used.flatMap(\.self).map { HealthValueItem(value: $0) })
+        items.append(contentsOf: used.flatMap(\.self).map {
+            HealthValueItem(
+                value: $0,
+                displayValue: Self.catalogInfectionValues.contains($0)
+                    ? HealthLocalization.localizedInfection($0) : nil
+            )
+        })
 
         return items
     }

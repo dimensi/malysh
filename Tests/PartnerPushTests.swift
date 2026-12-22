@@ -288,6 +288,14 @@ final class PartnerPushTests: XCTestCase {
         for key in ["\"roster\"", "\"recordName\"", "\"revoked\""] {
             XCTAssertTrue(json.contains(key), "payload JSON is missing \(key): \(json)")
         }
+        XCTAssertFalse(json.contains("localizedAlertsV1"), "default registration must omit the new flag")
+
+        let localized = PartnerPushWorker.RegistrationPayload(
+            preferences: .init(deviceToken: nil, pushToStartToken: nil, kinds: [.sleep]),
+            revision: 2, roster: nil, localizedAlertsV1: true
+        )
+        let localizedJSON = try XCTUnwrap(String(data: JSONEncoder().encode(localized), encoding: .utf8))
+        XCTAssertTrue(localizedJSON.contains("\"localizedAlertsV1\":true"), localizedJSON)
     }
 
     func testRelayMembershipResolvesHiddenCurrentParticipantIdentity() {

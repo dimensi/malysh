@@ -188,6 +188,7 @@ final class AppStore {
     @ObservationIgnored private var widgetAvatarRevision = 0
     @ObservationIgnored private var widgetAvatarCache: (key: WidgetAvatarKey, jpeg: Data?)?
     @ObservationIgnored private var widgetAvatarRequest: (key: WidgetAvatarKey, task: Task<Void, Never>)?
+    @ObservationIgnored private var pendingForceWidgetReload = false
     @ObservationIgnored private var partnerDiaryNameTask: Task<Void, Never>?
     @ObservationIgnored private var verifiedPartnerAccount: String?
     @ObservationIgnored private var partnerCatalogue = PartnerDiaryCatalogue()
@@ -213,7 +214,7 @@ final class AppStore {
     var ready = false
     var loadFailed = false
     var errorMessage: String?
-    private var cloudStatus = "Записи сохраняются на этом iPhone"
+    private var cloudStatus = String(localized: "Записи сохраняются на этом iPhone")
     var syncStatus: String {
         get { readFailure ?? cloudStatus }
         set { cloudStatus = newValue }
@@ -270,9 +271,11 @@ final class AppStore {
     var localParent: FamilyMember? {
         guard family == nil, let baby, !sharedDiaryIDs.contains(baby.id) else { return nil }
         let profile = baby.parentProfiles["owner"]
+        let role = profile?.role ?? .parent
         return FamilyMember(id: "owner", name: profile?.name ?? "",
-                            role: (profile?.role ?? .parent).label, status: "",
-                            isCurrentUser: true, isOwner: true)
+                            role: role.label, parentRole: role, acceptance: nil,
+                            isCurrentUser: true, isOwner: true,
+                            hasCustomName: !(profile?.name.isEmpty ?? true))
     }
 
     var active: [CareEvent] {
@@ -403,17 +406,17 @@ final class AppStore {
         } else if let error = persistence.cloudStartupError {
             syncStatus = CloudFailure.message(for: error)
         } else if !persistence.cloudEnabled {
-            syncStatus = "Записи сохраняются на этом iPhone"
+            syncStatus = String(localized: "Записи сохраняются на этом iPhone")
         } else if let failure = cloudSetup.failure(expected: expectedCloudStores) {
             syncStatus = failure
         } else if let cloudAccountFailure {
             syncStatus = cloudAccountFailure
         } else if !cloudAccountAvailable {
-            syncStatus = "Проверяем доступ к iCloud · записи доступны локально"
+            syncStatus = String(localized: "Проверяем доступ к iCloud · записи доступны локально")
         } else if !cloudSharingReady {
-            syncStatus = "Подготавливаем iCloud · записи доступны локально"
+            syncStatus = String(localized: "Подготавливаем iCloud · записи доступны локально")
         } else {
-            syncStatus = "iCloud готов · доставка изменений может занять время"
+            syncStatus = String(localized: "iCloud готов · доставка изменений может занять время")
         }
     }
 
@@ -435,7 +438,10 @@ final class AppStore {
             }
         } else if event.endDate != nil, event.succeeded {
             if cloudSharingReady, cloudSwitchFailure == nil {
-                syncStatus = "Последняя синхронизация: \((event.endDate ?? Date()).formatted(date: .omitted, time: .shortened))"
+                syncStatus =
+                    String(
+                        localized: "Последняя синхронизация: \((event.endDate ?? Date()).formatted(date: .omitted, time: .shortened))"
+                    )
             }
             if event.type == .export {
                 // Export may have assigned CloudKit record IDs to rows previously
@@ -606,6 +612,7 @@ final class AppStore {
         observeCalendarChanges()
         observeFeedingIntervalChanges()
         partnerEventNotifier.registrationChanged = { [weak self] in self?.publishPartnerPushRegistration() }
+        PartnerPushClient.shared?.pendingFallbackNotifier = partnerEventNotifier
     }
 
     private static func resetCareObservationTestingPreferences(_ defaults: UserDefaults?, key: String, reset: Bool) {
@@ -700,6 +707,7 @@ final class AppStore {
         NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)
             .merge(with: NotificationCenter.default.publisher(for: .NSSystemTimeZoneDidChange))
             .merge(with: NotificationCenter.default.publisher(for: .NSCalendarDayChanged))
+            .merge(with: NotificationCenter.default.publisher(for: NSLocale.currentLocaleDidChangeNotification))
             // Foundation can post midnight/time-zone notifications off the main
             // thread. Hop before entering this MainActor-inferred sink closure.
             .receive(on: DispatchQueue.main)
@@ -708,7 +716,8 @@ final class AppStore {
                     guard let self, ready else { return }
                     rebuildDaySections()
                     scheduleMilestoneRefresh(.calendar)
-                    publishOutputsNow(forceReminder: true)
+                    publishOutputsNow(forceReminder: true, forceWidgetReload: true)
+                    partnerEventNotifier.refreshPendingFallback()
                     if !diaryRemovalInProgress {
                         refreshCareObservations()
                     }
@@ -744,8 +753,9 @@ final class AppStore {
         }
     }
 
-    private func refreshWidgetSnapshot() {
+    private func refreshWidgetSnapshot(forceTimelineReload: Bool = false) {
         guard projectsWidgetSnapshot else { return }
+        pendingForceWidgetReload = pendingForceWidgetReload || forceTimelineReload
         guard widgetSnapshotBatchDepth == 0 else {
             widgetSnapshotRefreshPending = true
             return
@@ -773,10 +783,13 @@ final class AppStore {
                 let feeding = (dueAt: widgetFeedingDeadline(babyID: baby?.id),
                                includesBreastfeeding: feedingReminders.includesBreastfeeding)
                 let housekeepingDue = widgetHousekeepingDue
-                let outcome = await widgetSnapshotWriter.publish(baby: baby, events: events, feeding: feeding,
-                                                                 avatar: avatar,
-                                                                 pendingPartnerEventIDs: pendingPartnerEventIDs,
-                                                                 verifyCachedFile: housekeepingDue)
+                let forceReload = pendingForceWidgetReload
+                pendingForceWidgetReload = false
+                let outcome = await widgetSnapshotWriter.publish(
+                    baby: baby, events: events, feeding: feeding, avatar: avatar,
+                    pendingPartnerEventIDs: pendingPartnerEventIDs,
+                    verifyCachedFile: housekeepingDue, forceTimelineReload: forceReload
+                )
                 if outcome == .published {
                     #if DEBUG
                         WidgetCommandTiming.current?.mark("snapshotPublished")
@@ -919,6 +932,9 @@ final class AppStore {
                 Task { await partnerEventNotifier.refreshAuthorization() }
             }
             await refreshPendingPartnerEvents()
+            // A language switch can relaunch the app into an in-flight bootstrap; apply the
+            // stored localization identifier once pending requests become available here too.
+            partnerEventNotifier.refreshPendingFallback()
             activityProjectionReady = true
             publishOutputsNow()
             scheduleEventScalarBackfill()
@@ -931,8 +947,9 @@ final class AppStore {
             }
         } catch {
             loadFailed = true
-            errorMessage =
-                "Не удалось открыть дневник: \(error.localizedDescription). Данные не удалены. Попробуйте снова."
+            errorMessage = String(
+                localized: "Не удалось открыть дневник: \(error.localizedDescription). Данные не удалены. Попробуйте снова."
+            )
         }
     }
 
@@ -982,12 +999,31 @@ final class AppStore {
             if arguments.contains("--reset-data"), try persistence.babies().isEmpty {
                 try persistence.saveBaby(Baby(name: "Малыш"))
             }
+            try prepareOptionalLaunchFixtures(arguments: arguments)
+        }
+
+        private func prepareOptionalLaunchFixtures(arguments: [String]) throws {
             if arguments.contains("--family-fixture") {
                 try prepareFamilyFixture()
             }
             if arguments.contains("--observations-fixture") {
                 try prepareCareObservationFixture(arguments: arguments)
             }
+            if arguments.contains("--localization-fixture") {
+                try prepareLocalizationFixture()
+            }
+        }
+
+        private func prepareLocalizationFixture() throws {
+            guard let baby = try persistence.babies().first else { return }
+            var calendar = Calendar(identifier: .gregorian)
+            calendar.timeZone = .current
+            guard let yesterday = calendar.date(byAdding: .day, value: -1, to: calendar.startOfDay(for: Date())),
+                  let afternoon = calendar.date(bySettingHour: 14, minute: 5, second: 0, of: yesterday)
+            else { return }
+            try persistence.saveEvent(CareEvent(
+                babyID: baby.id, kind: .diaper, start: afternoon, end: afternoon, diaperType: .wet
+            ))
         }
 
         private func prepareMilestoneLaunchFixture() throws {
@@ -1285,7 +1321,7 @@ final class AppStore {
                 readFailure = nil
                 needsProjectionReplacement = false
             } catch {
-                readFailure = "Не удалось обновить дневник: \(error.localizedDescription)"
+                readFailure = String(localized: "Не удалось обновить дневник: \(error.localizedDescription)")
                 #if DEBUG
                     didReadDiary?(false)
                 #endif
@@ -1339,10 +1375,13 @@ final class AppStore {
             if let testingFamily {
                 family = FamilySnapshot(isOwner: testingFamily.isOwner, members: testingFamily.members.map { member in
                     let profile = baby?.parentProfiles[member.id]
+                    let hasCustomName = profile.map { !$0.name.isEmpty } ?? member.hasCustomName
                     return FamilyMember(id: member.id, name: profile?.name ?? member.name,
-                                        role: profile?.role.label ?? member.role, status: member.status,
+                                        role: profile?.role.label ?? member.role,
+                                        parentRole: profile?.role ?? member.parentRole,
+                                        acceptance: member.acceptance,
                                         isCurrentUser: member.isCurrentUser, isOwner: member.isOwner,
-                                        canEdit: member.canEdit)
+                                        canEdit: member.canEdit, hasCustomName: hasCustomName)
                 })
                 familyRead = .success(family)
             }
@@ -1429,8 +1468,10 @@ final class AppStore {
                                      read: read, imported: imported)
     }
 
-    func publishOutputsNow(forceReminder: Bool = false) {
-        outputCoordinator.immediately { publishOutputs(forceReminder: forceReminder) }
+    func publishOutputsNow(forceReminder: Bool = false, forceWidgetReload: Bool = false) {
+        outputCoordinator.immediately {
+            publishOutputs(forceReminder: forceReminder, forceWidgetReload: forceWidgetReload)
+        }
     }
 
     private static let diaryLog = Logger(subsystem: "dev.dimensi.malysh", category: "DiaryProjection")
@@ -1981,7 +2022,8 @@ final class AppStore {
                                 upserts: records, removals: removing), reconcileProfiles: false)
             publishOutputsNow()
         } catch {
-            readFailure = "Запись сохранена, но не удалось обновить дневник: \(error.localizedDescription)"
+            readFailure =
+                String(localized: "Запись сохранена, но не удалось обновить дневник: \(error.localizedDescription)")
             scheduleRefresh()
         }
     }
@@ -2249,7 +2291,7 @@ final class AppStore {
             .sorted(by: ChildMeasurement.newestFirst)
     }
 
-    private func publishOutputs(forceReminder: Bool = false) {
+    private func publishOutputs(forceReminder: Bool = false, forceWidgetReload: Bool = false) {
         guard !diaryRemovalInProgress else { return }
         Self.diaryLog.debug("Publishing diary outputs")
         let partnerChanges = pendingPartnerNotifications.filter {
@@ -2270,7 +2312,7 @@ final class AppStore {
         }
         refreshPartnerDiaryNames()
         refreshFeedingReminder(force: forceReminder)
-        refreshWidgetSnapshot()
+        refreshWidgetSnapshot(forceTimelineReload: forceWidgetReload)
         watchSnapshotDidChange?()
     }
 
@@ -2401,7 +2443,7 @@ final class AppStore {
             throw ChildProfileError.futureBirthday
         }
         var diary = Baby(
-            name: name.isEmpty ? "Малыш" : name,
+            name: name.isEmpty ? String(localized: "app.name") : name,
             birthDate: birthDate.map { Calendar.current.startOfDay(for: $0) } ?? now,
             birthDateConfirmed: birthDate != nil
         )
@@ -2425,7 +2467,9 @@ final class AppStore {
         case containsHealthRecords
 
         var errorDescription: String? {
-            "В этом дневнике есть записи „Здоровья“. Импортируйте архив как новый дневник, чтобы сохранить их."
+            String(
+                localized: "В этом дневнике есть записи „Здоровья“. Импортируйте архив как новый дневник, чтобы сохранить их."
+            )
         }
     }
 
@@ -2586,10 +2630,13 @@ final class AppStore {
         } catch {
             failedCloudTarget = enabled
             cloudRequested = persistence.cloudEnabled
-            let action = enabled ? "включить" : "отключить"
-            cloudSwitchFailure = persistence.isLoaded
-                ? "Не удалось \(action) iCloud. Повторите попытку."
-                : error.localizedDescription
+            if persistence.isLoaded {
+                cloudSwitchFailure = enabled
+                    ? String(localized: "Не удалось включить iCloud. Повторите попытку.")
+                    : String(localized: "Не удалось отключить iCloud. Повторите попытку.")
+            } else {
+                cloudSwitchFailure = error.localizedDescription
+            }
         }
         if persistence.generation != previousGeneration || !persistence.isLoaded {
             healthAccessUpdates?.setAccount(nil)
@@ -2780,7 +2827,7 @@ final class AppStore {
                 try context.save()
             }
             if ProcessInfo.processInfo.arguments.contains("--redundant-fixture"),
-               let starter = try persistence.babies().first(where: { $0.name == "Малыш" }),
+               let starter = try persistence.babies().first(where: { $0.name == Baby.legacyStarterName }),
                try persistence.events(babyID: starter.id).isEmpty
             {
                 let date = Date().addingTimeInterval(-3600)
@@ -2797,9 +2844,10 @@ final class AppStore {
                                                     end: date, note: "Семейная запись"))
             }
             testingFamily = FamilySnapshot(isOwner: false, members: [
-                FamilyMember(id: "owner", name: "Алексей", role: "Папа",
-                             status: "В семье", isCurrentUser: false, isOwner: true),
-                FamilyMember(id: "participant-1", name: "Анна", role: "Мама", status: "В семье", isCurrentUser: true),
+                FamilyMember(id: "owner", name: "Алексей", role: ParentRole.father.label,
+                             parentRole: .father, acceptance: .accepted, isCurrentUser: false, isOwner: true),
+                FamilyMember(id: "participant-1", name: "Анна", role: ParentRole.mother.label,
+                             parentRole: .mother, acceptance: .accepted, isCurrentUser: true),
             ])
         }
     #endif
@@ -2872,42 +2920,50 @@ final class AppStore {
 
     var healthSyncUnavailableReason: String? {
         #if targetEnvironment(simulator)
-            return "Семейная синхронизация здоровья недоступна в симуляторе. Откройте приложение на iPhone."
+            return String(
+                localized: "Семейная синхронизация здоровья недоступна в симуляторе. Откройте приложение на iPhone."
+            )
         #else
             guard storesPreferences, Self.healthSyncConfiguration != nil else {
-                return "Семейная синхронизация здоровья недоступна в этой версии приложения."
+                return String(localized: "Семейная синхронизация здоровья недоступна в этой версии приложения.")
             }
             guard ready, persistence.isLoaded, !cloudSwitchInProgress, !diaryRemovalInProgress else {
-                return "Дождитесь завершения загрузки или изменения дневника."
+                return String(localized: "Дождитесь завершения загрузки или изменения дневника.")
             }
             guard persistence.cloudEnabled else {
-                return "Включите «Синхронизация через iCloud» в настройках «Малыша»."
+                return String(localized: "Включите «Синхронизация через iCloud» в настройках «Малыша».")
             }
             guard cloudAccountAvailable else {
-                return "Проверьте вход в iCloud в настройках iPhone и подключение к интернету, затем вернитесь в приложение."
+                return String(
+                    localized: "Проверьте вход в iCloud в настройках iPhone и подключение к интернету, затем вернитесь в приложение."
+                )
             }
             guard let account = healthSyncAccount, account == confirmedHealthAccount else {
-                return "Аккаунт iCloud ещё не подтверждён. Проверьте подключение к интернету и заново откройте приложение."
+                return String(
+                    localized: "Аккаунт iCloud ещё не подтверждён. Проверьте подключение к интернету и заново откройте приложение."
+                )
             }
             guard let selectedID else {
-                return "Выберите дневник малыша, который хотите синхронизировать."
+                return String(localized: "Выберите дневник малыша, который хотите синхронизировать.")
             }
             guard !revokedDiaryIDs.contains(selectedID),
                   !pendingHealthRevocations.contains(where: { $0.babyID == selectedID }),
                   visibleBabies.contains(where: { $0.id == selectedID })
             else {
-                return "Выберите дневник, к которому у вас есть доступ."
+                return String(localized: "Выберите дневник, к которому у вас есть доступ.")
             }
             guard health.isReady, health.babyID == selectedID else {
-                return "Дождитесь загрузки данных здоровья для выбранного дневника."
+                return String(localized: "Дождитесь загрузки данных здоровья для выбранного дневника.")
             }
             guard healthSync.available else {
-                return """
-                Не удалось подтвердить доступ к общему дневнику. Если вы владелец и ещё не открывали общий доступ, \
-                выберите «Настройки» → «Семья и доступ» → «Пригласить второго родителя». Для включения синхронизации \
-                не нужно ждать принятия приглашения. Если доступ уже открыт, проверьте его в разделе «Семья и доступ». \
-                Если вас пригласили, примите приглашение и выберите общий дневник.
-                """
+                return String(
+                    localized: """
+                    Не удалось подтвердить доступ к общему дневнику. Если вы владелец и ещё не открывали общий доступ, \
+                    выберите «Настройки» → «Семья и доступ» → «Пригласить второго родителя». Для включения синхронизации \
+                    не нужно ждать принятия приглашения. Если доступ уже открыт, проверьте его в разделе «Семья и \
+                    доступ». Если вас пригласили, примите приглашение и выберите общий дневник.
+                    """
+                )
             }
             return nil
         #endif
@@ -3063,7 +3119,8 @@ final class AppStore {
             let hasMeasurements = measurementsByID.values.contains { $0.babyID == baby.id }
             let hasPhotos = photosByID.values.contains { $0.babyID == baby.id }
             let isDefaultCandidate = !sharedIDs.isEmpty && !sharedIDs.contains(baby.id) && baby
-                .name == "Малыш" && !hasMeasurements && !hasPhotos
+                .name == Baby.legacyStarterName && baby.explicitlyCreated != true
+                && !hasMeasurements && !hasPhotos
             let family: FamilySnapshot?
             do {
                 family = isDefaultCandidate ? try persistence.familySnapshot(babyID: baby.id) : nil
@@ -3368,11 +3425,11 @@ final class AppStore {
     static func isPreSharedDefault(_ baby: Baby, isShared: Bool, hasSharedDiary: Bool,
                                    family: FamilySnapshot?) -> Bool
     {
-        guard hasSharedDiary, !isShared, baby.name == "Малыш", !baby.birthDateConfirmed,
+        guard hasSharedDiary, !isShared, baby.name == Baby.legacyStarterName, !baby.birthDateConfirmed,
               !baby.birthMeasurementsCompleted, baby.explicitlyCreated != true,
               baby.parentProfiles.isEmpty else { return false }
         let hasAcceptedOtherParent = family?.members.contains {
-            !$0.isOwner && !$0.isCurrentUser && $0.status == "В семье"
+            !$0.isOwner && !$0.isCurrentUser && $0.acceptance == .accepted
         } ?? false
         return !hasAcceptedOtherParent
     }
@@ -3481,8 +3538,8 @@ final class AppStore {
     }
 
     func authorLabel(for author: EventAuthor?, babyID: UUID) -> String {
-        guard let author else { return "Автор не указан" }
-        return resolvedAuthorLabel(for: author, babyID: babyID) ?? "Родитель"
+        guard let author else { return String(localized: "Автор не указан") }
+        return resolvedAuthorLabel(for: author, babyID: babyID) ?? String(localized: "Родитель")
     }
 
     private func resolvedAuthorLabel(for author: EventAuthor, babyID: UUID) -> String? {
@@ -3490,7 +3547,7 @@ final class AppStore {
         let name = (profile?.name ?? author.nameSnapshot ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let role = profile?.role ?? author.role
         if !name.isEmpty, let role {
-            return "\(name) · \(role.label)"
+            return String(localized: "\(name) · \(role.label)")
         }
         if !name.isEmpty {
             return name
@@ -3591,7 +3648,7 @@ final class AppStore {
             guard !projectedActive, try !persistence.hasActiveEvent(babyID: baby.id, kind: kind),
                   activePartnerTimer?(baby.id, kind) != true
             else {
-                errorMessage = "Этот таймер уже запущен. Завершите его на карточке выше."
+                errorMessage = String(localized: "Этот таймер уже запущен. Завершите его на карточке выше.")
                 return
             }
             try save(CareEvent(babyID: baby.id, kind: kind, side: side))
@@ -3625,9 +3682,12 @@ final class AppStore {
 
         var errorDescription: String? {
             switch self {
-            case .unavailable: "Запись больше недоступна. Откройте дневник и проверьте синхронизацию."
-            case .wrongKind: "Это действие недоступно для выбранной записи."
-            case .pendingPartnerEvent: "Запись ещё синхронизируется с iCloud. Действие станет доступно после обновления."
+            case .unavailable: String(
+                    localized: "Запись больше недоступна. Откройте дневник и проверьте синхронизацию."
+                )
+            case .wrongKind: String(localized: "Это действие недоступно для выбранной записи.")
+            case .pendingPartnerEvent:
+                String(localized: "Запись ещё синхронизируется с iCloud. Действие станет доступно после обновления.")
             }
         }
     }
@@ -3968,7 +4028,8 @@ final class AppStore {
         switch result {
         case let .success(status):
             cloudAccountAvailable = status == .available
-            cloudAccountFailure = cloudAccountAvailable ? nil : "Войдите в iCloud в настройках iPhone."
+            cloudAccountFailure = cloudAccountAvailable ? nil :
+                String(localized: "Войдите в iCloud в настройках iPhone.")
             if status == .noAccount || status == .restricted {
                 healthAccessUpdates?.setAccount(nil)
                 healthAccountBlocked = true
@@ -4230,14 +4291,15 @@ final class AppStore {
         }
     }
 
-    private static let invalidInvitationMessage = "Не удалось открыть приглашение. Попросите другого родителя отправить его ещё раз."
+    private static let invalidInvitationMessage =
+        String(localized: "Не удалось открыть приглашение. Попросите другого родителя отправить его ещё раз.")
 
     func receiveInvitation(_ metadata: CKShare.Metadata) {
         if acceptingInvitation, invitation?.metadata.share.recordID == metadata.share.recordID {
             return
         }
         guard !diaryRemovalInProgress, !acceptingInvitation else {
-            errorMessage = "Дождитесь завершения операции и откройте приглашение ещё раз."
+            errorMessage = String(localized: "Дождитесь завершения операции и откройте приглашение ещё раз.")
             return
         }
         guard metadata.containerIdentifier == Persistence.containerIdentifier else {

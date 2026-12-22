@@ -11,22 +11,22 @@ enum DiaryExportPeriod: String, CaseIterable, Codable, Sendable, Identifiable {
 
     var label: String {
         switch self {
-        case .last1Hour: "Последний час"
-        case .last2Hours: "Последние 2 часа"
-        case .last3Hours: "Последние 3 часа"
-        case .last4Hours: "Последние 4 часа"
-        case .last5Hours: "Последние 5 часов"
-        case .last6Hours: "Последние 6 часов"
-        case .last8Hours: "Последние 8 часов"
-        case .last10Hours: "Последние 10 часов"
-        case .last12Hours: "Последние 12 часов"
-        case .last24Hours: "Последние 24 часа"
-        case .today: "Сегодня"
-        case .yesterday: "Вчера"
-        case .last3Days: "Последние 3 дня"
-        case .last7Days: "Последние 7 дней"
-        case .last30Days: "Последние 30 дней"
-        case .custom: "Свой период"
+        case .last1Hour: String(localized: "Последний час")
+        case .last2Hours: String(localized: "Последние 2 часа")
+        case .last3Hours: String(localized: "Последние 3 часа")
+        case .last4Hours: String(localized: "Последние 4 часа")
+        case .last5Hours: String(localized: "Последние 5 часов")
+        case .last6Hours: String(localized: "Последние 6 часов")
+        case .last8Hours: String(localized: "Последние 8 часов")
+        case .last10Hours: String(localized: "Последние 10 часов")
+        case .last12Hours: String(localized: "Последние 12 часов")
+        case .last24Hours: String(localized: "Последние 24 часа")
+        case .today: String(localized: "Сегодня")
+        case .yesterday: String(localized: "Вчера")
+        case .last3Days: String(localized: "Последние 3 дня")
+        case .last7Days: String(localized: "Последние 7 дней")
+        case .last30Days: String(localized: "Последние 30 дней")
+        case .custom: String(localized: "Свой период")
         }
     }
 
@@ -97,7 +97,7 @@ private enum DiaryExportPeriodError: LocalizedError {
     case invalidRange
 
     var errorDescription: String? {
-        "Выберите корректные даты периода."
+        String(localized: "Выберите корректные даты периода.")
     }
 }
 

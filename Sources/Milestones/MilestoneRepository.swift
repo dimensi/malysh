@@ -16,10 +16,10 @@ enum MilestoneRepositoryFailure: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .unavailable: "Дневник недоступен."
-        case .readOnly: "Нет права обновлять достижения этого дневника."
-        case .importPending: "Дождитесь загрузки дневника из iCloud."
-        case .notReached: "Это достижение пока недоступно."
+        case .unavailable: String(localized: "Дневник недоступен.")
+        case .readOnly: String(localized: "Нет права обновлять достижения этого дневника.")
+        case .importPending: String(localized: "Дождитесь загрузки дневника из iCloud.")
+        case .notReached: String(localized: "Это достижение пока недоступно.")
         }
     }
 }

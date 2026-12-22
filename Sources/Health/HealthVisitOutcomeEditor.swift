@@ -238,7 +238,7 @@ struct HealthVisitOutcomeEditor: View {
     private func examRow(_ item: HealthPlanItem, projection: HealthProjection) -> some View {
         if let factEntry = factRecord(for: item, projection: projection) {
             editorButton(record: factEntry.record) {
-                recordedRow(item.title)
+                recordedRow(item.displayTitle)
             }
             .accessibilityIdentifier("health.outcome.item.\(item.key)")
         } else if projection.completedKeys.contains(item.key) {
@@ -257,7 +257,7 @@ struct HealthVisitOutcomeEditor: View {
                         .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
                         .accessibilityHidden(true)
 
-                    Text(item.title)
+                    Text(item.displayTitle)
                         .foregroundStyle(.primary)
                 }
                 .frame(minHeight: AppDesign.Metrics.minimumTouch, alignment: .leading)
@@ -294,7 +294,7 @@ struct HealthVisitOutcomeEditor: View {
                 Section("Другие прививки") {
                     ForEach(extras, id: \.record.id) { entry in
                         editorButton(record: entry.record) {
-                            recordedRow(entry.fact.title)
+                            recordedRow(entry.fact.displayTitle)
                         }
                         .accessibilityIdentifier("health.outcome.vaccine.extra.\(entry.record.id.uuidString)")
                     }
@@ -345,18 +345,19 @@ struct HealthVisitOutcomeEditor: View {
 
     private func vaccineRowTitle(_ item: HealthPlanItem) -> String {
         if item.vaccineDose != nil {
-            return item.title
+            return item.displayTitle
         }
 
-        return item.infections.isEmpty ? item.title : item.infections.joined(separator: ", ")
+        return item.infections.isEmpty
+            ? item.displayTitle : HealthLocalization.joinedInfections(item.displayInfections)
     }
 
     private func vaccineRowSubtitle(_ item: HealthPlanItem) -> String? {
         var parts: [String] = []
         if !item.infections.isEmpty {
-            parts.append(item.title)
+            parts.append(item.displayTitle)
         }
-        if let dose = item.dose?.healthFieldValue {
+        if let dose = item.displayDose?.healthFieldValue {
             parts.append(dose)
         }
 
@@ -380,7 +381,7 @@ struct HealthVisitOutcomeEditor: View {
     }
 
     private func recordedRow(
-        _ title: String, detail: String = "Записано", iconColor: Color = .accentColor
+        _ title: String, detail: LocalizedStringKey = "Записано", iconColor: Color = .accentColor
     ) -> some View {
         HStack(spacing: AppDesign.Spacing.row) {
             Image(systemName: "checkmark.circle.fill")
@@ -400,7 +401,7 @@ struct HealthVisitOutcomeEditor: View {
     /// History mark; navigable when another saved fact covers the item so a wrong link can be corrected.
     @ViewBuilder
     private func historyRow(_ item: HealthPlanItem, projection: HealthProjection) -> some View {
-        let title = item.kind == .vaccine ? vaccineRowTitle(item) : item.title
+        let title = item.kind == .vaccine ? vaccineRowTitle(item) : item.displayTitle
         if let historyRecord = historyFactRecord(for: item, projection: projection) {
             editorButton(record: historyRecord) {
                 recordedRow(title, detail: "Есть в истории", iconColor: Color.secondary)

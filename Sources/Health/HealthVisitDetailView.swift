@@ -47,7 +47,7 @@ struct HealthVisitDetailView: View {
             }
             Form {
                 Section {
-                    Text(visit.title)
+                    Text(visit.displayTitle)
                         .font(.title.bold())
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityAddTraits(.isHeader)
@@ -63,7 +63,7 @@ struct HealthVisitDetailView: View {
                         ForEach(facts) { record in
                             if case let .fact(fact) = record.body {
                                 HealthDetailLink(store: store, baby: baby, route: .fact(record.id), path: path) {
-                                    LabeledContent(fact.title, value: fact.kind.healthResultLabel)
+                                    LabeledContent(fact.displayTitle, value: fact.kind.healthResultLabel)
                                 }
                             }
                         }
@@ -75,7 +75,7 @@ struct HealthVisitDetailView: View {
                     Section("Пункты плана") {
                         ForEach(visit.items) { item in
                             HealthDetailLink(store: store, baby: baby, route: .plan(item.key), path: path) {
-                                Text(item.title)
+                                Text(item.displayTitle)
                                     .accessibilityIdentifier("health.visit.plan.\(item.key)")
                             }
                         }
@@ -137,8 +137,10 @@ struct HealthVisitDetailView: View {
         let zone = TimeZone(identifier: visit.timeZoneID) ?? .current
         return Section("Запись") {
             VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
-                Text(visit.start.formatted(Date.FormatStyle(date: .complete, time: .omitted, timeZone: zone)))
-                    .font(.headline)
+                Text(visit.start.formatted(
+                    Date.FormatStyle(date: .complete, time: .omitted, locale: .current, timeZone: zone)
+                ))
+                .font(.headline)
                 Text(healthCalendarTime(start: visit.start, end: visit.end, timeZone: zone))
                     .foregroundStyle(.secondary)
             }
@@ -152,17 +154,25 @@ struct HealthVisitDetailView: View {
                 value: Duration.seconds(Double(visit.durationMinutes) * 60).formatted(.units(width: .wide))
             )
             if let reminder = visit.reminderMinutes {
-                LabeledContent("Напоминание", value: "За \(reminder) мин")
+                LabeledContent("Напоминание", value: String(localized: "За \(reminder) мин"))
             }
             if let day = visit.actualDay?.healthDate {
                 LabeledContent("Фактическая дата") {
                     Text(day.formatted(
-                        Date.FormatStyle(date: .abbreviated, time: .omitted, timeZone: CivilDay.healthCalendar.timeZone)
+                        Date.FormatStyle(
+                            date: .abbreviated, time: .omitted, locale: .current,
+                            timeZone: CivilDay.healthCalendar.timeZone
+                        )
                     ))
                 }
             }
             if let snooze = visit.snoozeUntil, snooze > Date(), awaitsOutcome(visit) {
-                LabeledContent("Вопрос отложен до", value: snooze.formatted(date: .abbreviated, time: .shortened))
+                LabeledContent(
+                    "Вопрос отложен до",
+                    value: snooze.formatted(Date.FormatStyle(
+                        date: .abbreviated, time: .shortened, locale: .current
+                    ))
+                )
             }
             if let doctor = visit.doctor {
                 LabeledContent("Врач", value: doctor)
@@ -257,7 +267,8 @@ struct HealthVisitDetailView: View {
 
     private func calendar(_ record: HealthRecord, visit: MedicalVisit) -> some View {
         HealthCalendarIntegrationView(
-            babyID: baby.id, visitID: id, title: visit.title, doctor: visit.doctor ?? "",
+            babyID: baby.id, visitID: id, title: visit.title, displayTitle: visit.displayTitle,
+            doctor: visit.doctor ?? "",
             facility: visit.facility?.facility.name ?? "", start: visit.start, durationMinutes: visit.durationMinutes,
             timeZoneID: visit.timeZoneID, calendarSheet: calendarSheetBinding,
             calendarDismissals: calendarDismissals

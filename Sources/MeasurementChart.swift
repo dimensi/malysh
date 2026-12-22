@@ -9,8 +9,8 @@ struct MeasurementChart: View {
 
     var body: some View {
         Chart(records.reversed()) { record in
-            LineMark(x: .value("Дата", record.measuredAt), y: .value(type.unit, record.value))
-            PointMark(x: .value("Дата", record.measuredAt), y: .value(type.unit, record.value))
+            LineMark(x: .value(String(localized: "Дата"), record.measuredAt), y: .value(type.unit, record.value))
+            PointMark(x: .value(String(localized: "Дата"), record.measuredAt), y: .value(type.unit, record.value))
                 .symbolSize(record.id == selectedID ? 144 : 32)
         }
         .foregroundStyle(AppDesign.Palette.accent)

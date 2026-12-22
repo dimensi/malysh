@@ -29,13 +29,13 @@ enum MilestoneVideoExportError: LocalizedError, Sendable {
     var errorDescription: String? {
         switch self {
         case .rendererUnavailable:
-            "Не удалось подготовить кадр фильма."
+            String(localized: "Не удалось подготовить кадр фильма.")
         case .writerFailed:
-            "Не удалось записать видео."
+            String(localized: "Не удалось записать видео.")
         case .exportFailed:
-            "Не удалось собрать видео со звуком."
+            String(localized: "Не удалось собрать видео со звуком.")
         case .audioUnavailable:
-            "Не удалось подготовить музыку для видео."
+            String(localized: "Не удалось подготовить музыку для видео.")
         }
     }
 }
@@ -240,7 +240,7 @@ enum MilestoneVideoExporter {
         let directory = try MilestoneVideoFileStore.makeDirectory()
         let videoOnlyURL = directory.appendingPathComponent("video.mp4")
         let wavURL = directory.appendingPathComponent("audio.wav")
-        let finalURL = directory.appendingPathComponent("Первый день рождения.mp4")
+        let finalURL = directory.appendingPathComponent(String(localized: "Первый день рождения.mp4"))
         var finished = false
         defer {
             if !finished {

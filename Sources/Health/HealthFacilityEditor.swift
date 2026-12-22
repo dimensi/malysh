@@ -255,7 +255,10 @@ struct HealthFacilityEditor: View {
         MapReader { proxy in
             Map(position: $camera) {
                 if let coordinate = facility.mapCoordinate {
-                    Marker(facility.name.isEmpty ? "Клиника" : facility.name, coordinate: coordinate)
+                    Marker(
+                        facility.name.isEmpty ? String(localized: "Клиника") : facility.name,
+                        coordinate: coordinate
+                    )
                 }
             }
             .onMapCameraChange { context in

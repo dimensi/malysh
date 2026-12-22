@@ -57,10 +57,9 @@ struct HealthReminderSettingsView: View {
                 Toggle("Напомнить записаться", isOn: settings.$booking)
                 if settings.booking {
                     Stepper(value: settings.$bookingDays, in: 1 ... 30) {
-                        let lead = DateComponentsFormatter.localizedString(
-                            from: DateComponents(day: settings.bookingDays), unitsStyle: .full
-                        )
-                        Text("Заранее: \(lead ?? settings.bookingDays.formatted())")
+                        let lead = Duration.seconds(settings.bookingDays * 86400)
+                            .formatted(.units(allowed: [.days], width: .wide))
+                        Text("Заранее: \(lead)")
                     }
                 }
                 Toggle("В последний день срока", isOn: settings.$deadline)

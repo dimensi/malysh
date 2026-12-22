@@ -100,6 +100,7 @@ run_selection() {
         CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=-
         ARCHS=arm64
         -parallel-testing-enabled NO
+        -testLanguage ru -testRegion RU
         -test-timeouts-enabled YES
         # Same allowances as the previous release CI. They were not raised for
         # Fast CI; genuine hangs still fail and a failed method gets one

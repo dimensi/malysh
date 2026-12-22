@@ -37,9 +37,9 @@ func healthPopToForm(dismiss: DismissAction, router _: HealthFormRouter?) {
 
 /// Persistent label above the input so the field meaning stays visible after the value is entered.
 struct HealthInputField: View {
-    let label: String
+    let label: LocalizedStringKey
     @Binding var text: String
-    var prompt = ""
+    var prompt: LocalizedStringKey?
     var axis: Axis = .horizontal
     var keyboard: UIKeyboardType = .default
     var autocapitalization: TextInputAutocapitalization? = .sentences
@@ -56,7 +56,7 @@ struct HealthInputField: View {
             TextField(
                 label,
                 text: $text,
-                prompt: prompt.isEmpty ? nil : Text(prompt).foregroundStyle(.secondary),
+                prompt: prompt.map { Text($0).foregroundStyle(.secondary) },
                 axis: axis
             )
             .keyboardType(keyboard)
@@ -70,9 +70,9 @@ struct HealthInputField: View {
 
 /// Form row that pushes a helper screen; shows a persistent label and the current value or placeholder.
 struct HealthSelectionRow<Destination: View>: View {
-    let label: String
+    let label: LocalizedStringKey
     let value: String
-    var placeholder = ""
+    var placeholder: LocalizedStringKey = ""
     @ViewBuilder let destination: () -> Destination
 
     var body: some View {
@@ -96,34 +96,37 @@ struct HealthSelectionRow<Destination: View>: View {
     }
 }
 
-/// Russian civil-date labels built from `CivilDay` fields; independent of the device time zone and locale.
+/// Civil-date labels built from `CivilDay` fields with the user's locale, using the fixed Health calendar.
 enum HealthDateFormatting {
-    private static let months = ["января", "февраля", "марта", "апреля", "мая", "июня",
-                                 "июля", "августа", "сентября", "октября", "ноября", "декабря"]
-
-    /// "6 декабря 2026 г."
-    static func day(_ day: CivilDay) -> String {
-        "\(day.day) \(months[day.month - 1]) \(day.year) г."
+    private static var style: Date.FormatStyle {
+        var style = Date.FormatStyle(date: .long, time: .omitted)
+        style.locale = .current
+        style.calendar = CivilDay.healthCalendar
+        style.timeZone = CivilDay.healthCalendar.timeZone
+        return style
     }
 
-    /// "6–10 декабря 2026 г.", "28 февраля – 15 марта 2026 г.", "28 декабря 2026 г. – 15 января 2027 г."
+    static func day(_ day: CivilDay) -> String {
+        guard let date = day.healthDate else { return "\(day.day).\(day.month).\(day.year)" }
+        return date.formatted(style)
+    }
+
     static func range(_ start: CivilDay, _ end: CivilDay?) -> String {
         guard let end, end != start else { return day(start) }
-        if start.year == end.year {
-            if start.month == end.month {
-                return "\(start.day)–\(end.day) \(months[start.month - 1]) \(start.year) г."
-            }
-
-            return "\(start.day) \(months[start.month - 1]) – \(day(end))"
+        guard let startDate = start.healthDate, let endDate = end.healthDate, startDate <= endDate else {
+            return "\(day(start)) – \(day(end))"
         }
-
-        return "\(day(start)) – \(day(end))"
+        let style = Date.IntervalFormatStyle(
+            locale: .current, calendar: CivilDay.healthCalendar,
+            timeZone: CivilDay.healthCalendar.timeZone
+        ).year().month(.wide).day()
+        return style.format(startDate ..< endDate.addingTimeInterval(1))
     }
 }
 
 /// Unified medical-form note: add button when empty, persistent labeled field once a note exists.
 struct HealthNotesField: View {
-    var title = "Заметка"
+    var title: LocalizedStringKey = "Заметка"
     @Binding var text: String?
     var accessibilityIdentifier: String?
     var alwaysShowsField = false
@@ -181,7 +184,7 @@ struct HealthNotesField: View {
 /// Searchable plan picker pushed inside the form stack. It edits a local draft and applies the
 /// selection only when the parent confirms; going back leaves the original selection untouched.
 struct HealthPlanLinkPicker: View {
-    let title: String
+    let title: LocalizedStringKey
     let choices: [HealthPlanItem]
     let initialSelection: [HealthPlanItem]
     let key: (HealthPlanItem) -> String
@@ -199,7 +202,7 @@ struct HealthPlanLinkPicker: View {
     @State private var query = ""
 
     init(
-        title: String, choices: [HealthPlanItem], initialSelection: [HealthPlanItem],
+        title: LocalizedStringKey, choices: [HealthPlanItem], initialSelection: [HealthPlanItem],
         key: @escaping (HealthPlanItem) -> String, showsKindGroups: Bool,
         contextTitle: String? = nil, suggestedKeys: Set<String> = [],
         isolatesStructuredDose: Bool = true,
@@ -286,11 +289,11 @@ struct HealthPlanLinkPicker: View {
     private var confirmBar: some View {
         let count = draft.count
         let buttonTitle = if count > 0 {
-            "Связать \(HealthPlanCount.label(count))"
+            String(localized: "Связать \(HealthPlanCount.label(count))")
         } else if initialSelection.isEmpty {
-            "Связать с планом"
+            String(localized: "Связать с планом")
         } else {
-            "Убрать связь"
+            String(localized: "Убрать связь")
         }
         let disabled = count == 0 && initialSelection.isEmpty
 
@@ -345,7 +348,15 @@ struct HealthPlanLinkPicker: View {
         }
 
         return grouped.map { name, category in
-            Group(id: name, title: name, rows: rows(category.sorted { stageDate($0) < stageDate($1) }))
+            let title = switch name {
+            case "Дополнительные курсы":
+                String(localized: "Дополнительные курсы")
+            case "Другие прививки":
+                String(localized: "Другие прививки")
+            default:
+                category.compactMap(\.displayAge).first ?? name
+            }
+            return Group(id: name, title: title, rows: rows(category.sorted { stageDate($0) < stageDate($1) }))
         }
         .sorted { left, right in
             let leftDate = left.rows.map { stageDate($0.item) }.min() ?? .distantFuture
@@ -354,7 +365,7 @@ struct HealthPlanLinkPicker: View {
                 return leftDate < rightDate
             }
 
-            return left.title < right.title
+            return left.id < right.id
         }
     }
 
@@ -364,14 +375,17 @@ struct HealthPlanLinkPicker: View {
 
     private func kindTitle(_ kind: HealthKind) -> String {
         switch kind {
-        case .doctor: "Врачи"
-        case .exam: "Обследования"
-        case .vaccine: "Прививки"
+        case .doctor: String(localized: "Врачи")
+        case .exam: String(localized: "Обследования")
+        case .vaccine: String(localized: "Прививки")
         }
     }
 
     private func matches(_ item: HealthPlanItem, query: String) -> Bool {
-        [item.title, item.infections.joined(separator: ", "), item.age, item.dose, item.condition]
+        [item.title, item.infections.joined(separator: ", "), item.age, item.dose, item.condition,
+         item.displayTitle, HealthLocalization.joinedInfections(item.displayInfections), item.displayAge,
+         item.displayDose,
+         item.displayCondition]
             .compactMap(\.self)
             .contains { $0.localizedStandardContains(query) }
     }
@@ -431,17 +445,17 @@ struct HealthPlanLinkPicker: View {
 
     private func primaryTitle(_ item: HealthPlanItem) -> String {
         if item.kind == .vaccine, item.vaccineDose != nil {
-            return item.title
+            return item.displayTitle
         }
         if item.kind == .vaccine, item.source != nil, !item.infections.isEmpty {
-            return item.infections.joined(separator: ", ")
+            return HealthLocalization.joinedInfections(item.displayInfections)
         }
 
-        return item.title
+        return item.displayTitle
     }
 
     private func secondaryDetails(_ item: HealthPlanItem, showsAge: Bool) -> String? {
-        let values = [showsAge ? item.age : nil, item.dose, item.condition]
+        let values = [showsAge ? item.displayAge : nil, item.displayDose, item.displayCondition]
             .compactMap(\.self)
             .filter { !$0.isEmpty }
 

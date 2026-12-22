@@ -110,16 +110,22 @@ struct HealthHomeSourcesView: View {
             Section {
                 if let schedule = HealthSchedule.russian {
                     ForEach(schedule.sources) { source in
+                        let localized = HealthLocalization.localizedScheduleSource(source)
+                        let version = HealthLocalization.localizedScheduleVersion(source)
                         VStack(alignment: .leading, spacing: AppDesign.Spacing.group) {
                             Link(destination: source.url) {
-                                Label(source.title, systemImage: "arrow.up.right.square")
+                                Label(localized.title, systemImage: "arrow.up.right.square")
                                     .frame(minHeight: AppDesign.Metrics.minimumTouch, alignment: .leading)
                             }
-                            Text("Документ: \(source.version) · Проверено: \(source.checked)")
-                            if let from = source.from, let until = source.until {
+                            Text(
+                                "Документ: \(version) · Проверено: \(HealthLocalization.referenceDate(source.checked) ?? source.checked)"
+                            )
+                            if let from = HealthLocalization.referenceDate(source.from),
+                               let until = HealthLocalization.referenceDate(source.until)
+                            {
                                 Text("Период действия: \(from) — \(until)")
                             }
-                            if let limitations = source.limitations {
+                            if let limitations = localized.limitations {
                                 Text(limitations)
                             }
                         }

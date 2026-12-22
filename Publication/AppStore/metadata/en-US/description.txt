@@ -1,0 +1,30 @@
+Malysh is a calm first-year diary for two parents. Feeding, sleep, diapers, measurements, and photos live in one place, with changes synced through iCloud.
+
+FEEDING, SLEEP, AND DIAPERS
+• Breastfeeding timer with left/right side switching.
+• Bottle tracking for formula or expressed milk, with volume in milliliters.
+• Sleep timer and quick logging of wet, dirty, or mixed diapers.
+• Stool details and helpful observations to discuss with your pediatrician.
+• Day-by-day history, Today summary, and statistics.
+
+TOGETHER WITH THE OTHER PARENT
+• Invite your partner through iCloud sharing.
+• Both parents see current timers and entries, and notifications help you stay in the loop.
+• Each parent has their own profile and entry signature.
+• If you prefer not to use iCloud, the diary works locally on your iPhone.
+
+LOCK SCREEN, WIDGETS, AND APPLE WATCH
+• Live Activities show running feeding and sleep timers.
+• Snooze the next feeding reminder by 15 minutes.
+• Widgets show the latest feeding, sleep, daily summary, and quick actions.
+• The Apple Watch app lets you log care and run timers even when your iPhone is away.
+
+PROFILE, PHOTOS, AND REPORTS
+• Weight, height, and head circumference measurements with charts.
+• Photo gallery with a pinned favorite photo and quick saving to Photos.
+• A polished PDF report for your pediatrician and full JSON diary export.
+• Health section: Russian vaccination and checkup calendar, visits, clinics, reminders, and encrypted backups.
+• Siri and Shortcuts actions for quick logging.
+
+PRIVACY
+Your diary data belongs to you. The app has no ads, analytics, or third-party SDKs. Regular diary sync stays in your iCloud. Family sync for the Health section is off by default; if you turn it on, encrypted records and identifiers are sent to Malysh's separate sync service. Export to an external server happens only when you configure it.
