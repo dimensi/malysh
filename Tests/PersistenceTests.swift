@@ -47,6 +47,21 @@ final class PersistenceTests: XCTestCase {
         ])
     }
 
+    /// P/PR: one account-change delivery hands the confirmed record name to
+    /// the observer before the identity caches clear, so the pending
+    /// partner-card decision can compare the previous account with the next
+    /// verified one instead of arming blind.
+    func testAccountChangedDeliveryPassesPreviousIdentityToObserver() {
+        let persistence = Persistence(inMemory: true)
+        persistence.rememberCurrentUserRecordName("old-record")
+        XCTAssertEqual(persistence.currentUserRecordName, "old-record")
+        var delivered: String?
+        persistence.cloudAccountDidChange = { delivered = $0 }
+        persistence.handleAccountChanged()
+        XCTAssertEqual(delivered, "old-record")
+        XCTAssertNil(persistence.currentUserRecordName)
+    }
+
     func testFailedCloudOpenRollsBackToUsableLocalStores() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         addTeardownBlock { try FileManager.default.removeItem(at: directory) }

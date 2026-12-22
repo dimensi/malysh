@@ -30,7 +30,8 @@ var ackReasons = map[string]bool{
 	"tombstone": true, "remote_ended": true, "event_missing": true,
 	"ended_without_event": true, "mismatch": true, "duplicate": true,
 	"system_ended": true, "cloud_disabled": true, "activities_disabled": true,
-	"kind_disabled": true, "account_mismatch": true, "unspecified": true,
+	"kind_disabled": true, "account_mismatch": true, "account_changed": true,
+	"unspecified": true,
 }
 
 func (req ackRequest) valid(now time.Time) bool {

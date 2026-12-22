@@ -54,7 +54,9 @@ final class Persistence {
     private(set) var authorBackfillAccountToken = UUID()
     private var currentUserIdentityGeneration = UUID()
     private var currentUserIdentityTask: (token: UUID, task: Task<String?, Never>)?
-    var cloudAccountDidChange: (() -> Void)?
+    /// Called on `CKAccountChanged` with the confirmed record name captured
+    /// before the identity caches clear, for the partner-card account check.
+    var cloudAccountDidChange: ((String?) -> Void)?
     private var accountChangeObserver: AnyCancellable?
     private(set) var isLoaded = false
     private(set) var generation = UUID()
@@ -111,11 +113,17 @@ final class Persistence {
         }
         accountChangeObserver = NotificationCenter.default.publisher(for: .CKAccountChanged)
             .receive(on: RunLoop.main)
-            .sink { [weak self] _ in
-                try? self?.clearEventAuthorCache()
-                self?.clearCurrentUserIdentity()
-                self?.cloudAccountDidChange?()
-            }
+            .sink { [weak self] _ in self?.handleAccountChanged() }
+    }
+
+    /// One `.CKAccountChanged` delivery: capture the confirmed identity before
+    /// clearing it, then hand it to the observer. Internal for the regression
+    /// test.
+    func handleAccountChanged() {
+        let confirmedAccount = currentUserRecordName
+        try? clearEventAuthorCache()
+        clearCurrentUserIdentity()
+        cloudAccountDidChange?(confirmedAccount)
     }
 
     private func makeContainer(
