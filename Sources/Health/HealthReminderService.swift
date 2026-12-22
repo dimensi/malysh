@@ -47,18 +47,10 @@ enum HealthReminderNotification {
     }
 
     static func staleLocalization(in pending: [UNNotificationRequest]) -> Set<String> {
-        let expectedTitle = NSString.localizedUserNotificationString(
-            forKey: "Напоминание", arguments: nil
-        )
-        let expectedBody = NSString.localizedUserNotificationString(
-            forKey: "Откройте приложение, чтобы посмотреть подробности.", arguments: nil
-        )
-        return Set(pending.filter { request in
+        Set(pending.filter { request in
             guard request.identifier.hasPrefix(prefix) else { return false }
             let version = request.content.userInfo[localizationVersionKey] as? Int
             return version != currentLocalizationVersion
-                || request.content.title != expectedTitle
-                || request.content.body != expectedBody
         }.map(\.identifier))
     }
 }

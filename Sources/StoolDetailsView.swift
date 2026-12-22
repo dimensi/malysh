@@ -36,7 +36,7 @@ struct StoolDetailsSections: View {
             LazyVGrid(columns: columns(minimum: consistencyColumnWidth), spacing: AppDesign.Spacing.related) {
                 ForEach(consistencies, id: \.self) { consistency in
                     choice(
-                        consistency == .mushy ? String(localized: "Кашице\u{00AD}образный") : consistency.label,
+                        consistency.label,
                         accessibilityTitle: consistency.label,
                         selected: event.stoolDetails?.consistency == consistency,
                         id: "stool.consistency.\(consistency.isUnknown ? "unknown" : consistency.code)"

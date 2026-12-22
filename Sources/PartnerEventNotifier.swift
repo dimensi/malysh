@@ -221,6 +221,7 @@ final class PartnerEventNotifier {
     @ObservationIgnored private var preferenceUpdate: Task<Void, Never>?
     @ObservationIgnored private var pendingFallbackNeedsReconcile = false
     @ObservationIgnored private var pendingFallbackForceLocalization = false
+    @ObservationIgnored private var pendingFallbackRemovals: [Set<UUID>] = []
     @ObservationIgnored var registrationChanged: (() -> Void)?
     private(set) var enabled: Bool
     private(set) var kinds: [EventKind]
@@ -290,19 +291,39 @@ final class PartnerEventNotifier {
         }
     }
 
-    /// Serializes pending fallback updates so preference changes that happen while an add
-    /// is in flight are applied again after that add completes.
+    /// Serializes pending fallback updates so preference changes and access removals that
+    /// happen while an add is in flight are applied again after that add completes.
     private func drainPendingFallback(using scheduler: any PartnerNotificationScheduling) async {
         defer { preferenceUpdate = nil }
-        while pendingFallbackNeedsReconcile {
+        while true {
+            if !pendingFallbackRemovals.isEmpty {
+                let diaries = pendingFallbackRemovals.removeFirst()
+                await removePendingFallbacks(excluding: diaries, using: scheduler)
+                continue
+            }
+            guard pendingFallbackNeedsReconcile else { break }
             pendingFallbackNeedsReconcile = false
             let forceLocalization = pendingFallbackForceLocalization
             pendingFallbackForceLocalization = false
             let requests = await scheduler.pendingRequests()
+            if !pendingFallbackRemovals.isEmpty {
+                pendingFallbackNeedsReconcile = true
+                pendingFallbackForceLocalization = pendingFallbackForceLocalization || forceLocalization
+                continue
+            }
+            var interrupted = false
             for request in requests where request.identifier.hasPrefix("partner.") {
+                if !pendingFallbackRemovals.isEmpty {
+                    interrupted = true
+                    break
+                }
                 await updatePendingFallback(
                     request, using: scheduler, forceLocalization: forceLocalization
                 )
+            }
+            if interrupted || !pendingFallbackRemovals.isEmpty {
+                pendingFallbackNeedsReconcile = true
+                pendingFallbackForceLocalization = pendingFallbackForceLocalization || forceLocalization
             }
         }
     }
@@ -310,6 +331,29 @@ final class PartnerEventNotifier {
     /// Re-renders pending partner fallback notifications after the app language changes.
     func refreshPendingFallback() {
         reconcilePendingFallback(forceLocalization: true)
+    }
+
+    /// Removes pending fallback notifications for diaries that are no longer visible.
+    /// Serialized with fallback refreshes so an in-flight rebuild cannot resurrect a revoked request.
+    func removePendingFallbacks(excluding diaries: Set<UUID>) {
+        guard let scheduler else { return }
+        pendingFallbackRemovals.append(diaries)
+        guard preferenceUpdate == nil else { return }
+        preferenceUpdate = Task { [weak self, scheduler] in
+            await self?.drainPendingFallback(using: scheduler)
+        }
+    }
+
+    private func removePendingFallbacks(
+        excluding diaries: Set<UUID>, using scheduler: any PartnerNotificationScheduling
+    ) async {
+        let pending = await scheduler.pendingRequests()
+        let invalid = pending.filter {
+            guard $0.identifier.hasPrefix("partner."),
+                  let diaryID = PartnerEventNotification.route(from: $0)?.babyID else { return false }
+            return !diaries.contains(diaryID)
+        }
+        scheduler.removePendingRequests(withIdentifiers: invalid.map(\.identifier))
     }
 
     private func updatePendingFallback(

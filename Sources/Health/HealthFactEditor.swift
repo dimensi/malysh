@@ -932,21 +932,26 @@ struct HealthFactEditor: View {
         return uncovered.isEmpty ? nil : uncovered
     }
 
-    private func localizedDrugItem(_ item: HealthValueItem) -> HealthValueItem {
+    static func localizedDrugItem(_ item: HealthValueItem, bundle: Bundle = .main) -> HealthValueItem {
         HealthValueItem(
             value: item.value,
-            detail: item.detail.map { HealthLocalization.localizedManufacturer($0) },
+            detail: item.detail.map { HealthLocalization.localizedManufacturer($0, bundle: bundle) },
             searchTerms: item.searchTerms,
-            displayValue: HealthLocalization.localizedDrugName(item.value)
+            displayValue: HealthLocalization.localizedDrugName(item.value, bundle: bundle)
         )
+    }
+
+    static func recentDrugItem(_ item: HealthValueItem, bundle: Bundle = .main) -> HealthValueItem {
+        guard let drug = HealthVaccineReference.drug(named: item.value) else { return item }
+        return localizedDrugItem(drug.valueItem, bundle: bundle)
     }
 
     private var vaccinePicker: some View {
         let context = HealthVaccineReference.drugs(matchingInfections: vaccineContextInfections)
-            .map { localizedDrugItem($0.valueItem) }
-        let known = HealthVaccineReference.drugs.map { localizedDrugItem($0.valueItem) }
-        let recent = HealthFactRecentValues.vaccineItems(store: store, babyID: baby.id).map { item in
-            localizedDrugItem(HealthVaccineReference.drug(named: item.value)?.valueItem ?? item)
+            .map { Self.localizedDrugItem($0.valueItem) }
+        let known = HealthVaccineReference.drugs.map { Self.localizedDrugItem($0.valueItem) }
+        let recent = HealthFactRecentValues.vaccineItems(store: store, babyID: baby.id).map {
+            Self.recentDrugItem($0)
         }
 
         return HealthValuePicker(

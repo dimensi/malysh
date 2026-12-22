@@ -612,6 +612,7 @@ final class AppStore {
         observeCalendarChanges()
         observeFeedingIntervalChanges()
         partnerEventNotifier.registrationChanged = { [weak self] in self?.publishPartnerPushRegistration() }
+        PartnerPushClient.shared?.pendingFallbackNotifier = partnerEventNotifier
     }
 
     private static func resetCareObservationTestingPreferences(_ defaults: UserDefaults?, key: String, reset: Bool) {

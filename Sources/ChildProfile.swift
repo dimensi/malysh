@@ -133,7 +133,33 @@ public struct ChildMeasurement: Identifiable, Codable, Sendable, Equatable {
         } else {
             trimmed
         }
+        guard hasFullNumberSyntax(normalized, decimalSeparator: decimalSeparator) else { return nil }
         return try? FloatingPointFormatStyle<Double>.number.locale(locale).parseStrategy.parse(normalized)
+    }
+
+    private static func hasFullNumberSyntax(_ text: String, decimalSeparator: String) -> Bool {
+        guard !decimalSeparator.isEmpty else { return false }
+        var mantissa = text[...]
+        var exponent: Substring?
+        if let index = mantissa.firstIndex(where: { $0 == "e" || $0 == "E" }) {
+            exponent = mantissa[mantissa.index(after: index)...]
+            mantissa = mantissa[..<index]
+        }
+        if let exponent {
+            var digits = exponent
+            if digits.first == "+" || digits.first == "-" {
+                digits = digits.dropFirst()
+            }
+            guard !digits.isEmpty, digits.allSatisfy(\.isWholeNumber) else { return false }
+        }
+        if mantissa.first == "+" || mantissa.first == "-" {
+            mantissa = mantissa.dropFirst()
+        }
+        let components = String(mantissa).components(separatedBy: decimalSeparator)
+        guard components.count <= 2,
+              components.allSatisfy({ $0.allSatisfy(\.isWholeNumber) })
+        else { return false }
+        return components.contains { !$0.isEmpty }
     }
 
     public static func convertedWeightText(

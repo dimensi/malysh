@@ -384,6 +384,33 @@ final class PartnerEventNotifierTests: XCTestCase {
         await concurrentNotifier.flushPendingFallback()
         let concurrentPending = await concurrentScheduler.pendingRequests()
         XCTAssertTrue(concurrentPending.isEmpty)
+
+        // Access revocation during an in-flight localization add must still remove the replacement.
+        let removalScheduler = RecordingScheduler()
+        let removalContent = UNMutableNotificationContent()
+        removalContent.title = "Old title"
+        removalContent.body = "Old body"
+        removalContent.userInfo = [
+            PartnerEventNotification.routeKey: WidgetRoute(.today, babyID: babyID).url.absoluteString,
+            PartnerPushDelivery.kindsKey: [identifier: "bottle"],
+            PartnerEventNotification.fallbackBodyKey:
+                "notification.partner.local.mother.bottle.recordedWithVolume",
+            PartnerEventNotification.fallbackVolumeKey: 120,
+            PartnerEventNotification.fallbackDeadlineKey: deadline.timeIntervalSince1970,
+        ]
+        try await removalScheduler.add(UNNotificationRequest(
+            identifier: identifier, content: removalContent,
+            trigger: UNTimeIntervalNotificationTrigger(timeInterval: 60, repeats: false)
+        ))
+        let removalNotifier = PartnerEventNotifier(defaults: defaults, scheduler: removalScheduler)
+        removalScheduler.beforeAdd = {
+            removalNotifier.removePendingFallbacks(excluding: [])
+            await Task.yield()
+        }
+        removalNotifier.refreshPendingFallback()
+        await removalNotifier.flushPendingFallback()
+        let removalPending = await removalScheduler.pendingRequests()
+        XCTAssertTrue(removalPending.isEmpty)
     }
 
     private func change(_ event: CareEvent, previous: CareEvent? = nil) -> PartnerEventChange? {

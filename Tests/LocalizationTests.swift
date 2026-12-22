@@ -247,6 +247,18 @@ final class LocalizationTests: XCTestCase {
         manualManufacturer.manufacturer = "ГлаксоСмитКляйн"
         XCTAssertEqual(HealthLocalization.factManufacturer(manualManufacturer),
                        "ГлаксоСмитКляйн")
+        let freeTextRecentDrug = HealthFactEditor.recentDrugItem(
+            HealthValueItem(value: "Свободный препарат", detail: "ГлаксоСмитКляйн"), bundle: en
+        )
+        XCTAssertEqual(freeTextRecentDrug.detail, "ГлаксоСмитКляйн")
+        XCTAssertEqual(freeTextRecentDrug.displayText, "Свободный препарат")
+        let catalogDrug = try XCTUnwrap(HealthVaccineReference.drugs.first {
+            $0.manufacturer == "ГлаксоСмитКляйн"
+        })
+        let catalogRecentDrug = HealthFactEditor.recentDrugItem(
+            HealthValueItem(value: catalogDrug.name, detail: "ГлаксоСмитКляйн"), bundle: en
+        )
+        XCTAssertEqual(catalogRecentDrug.detail, "GlaxoSmithKline")
 
         let unconfirmedFact = HealthFact(
             title: "Грипп", kind: .vaccine, day: deferredDay,
@@ -331,6 +343,13 @@ final class LocalizationTests: XCTestCase {
         )
         XCTAssertEqual(HealthLocalization.planInfections(manualCatalogPlan, bundle: en), ["Influenza"])
         XCTAssertEqual(HealthLocalization.planDose(manualCatalogPlan, bundle: en), "Revaccination")
+        let manualCatalogFact = HealthFact(
+            title: "Грипп", kind: .vaccine, day: deferredDay, items: [manualCatalogPlan],
+            infections: ["Грипп"], dose: "Ревакцинация", titleIsAutomatic: true
+        )
+        XCTAssertEqual(HealthLocalization.factTitle(manualCatalogFact, bundle: en), "Influenza")
+        XCTAssertEqual(HealthLocalization.factInfections(manualCatalogFact, bundle: en), ["Influenza"])
+        XCTAssertEqual(HealthLocalization.factDose(manualCatalogFact, bundle: en), "Revaccination")
         var manualFreeInput = manualCatalogPlan
         manualFreeInput.infections = ["Грипп"]
         manualFreeInput.dose = "Ревакцинация"
@@ -338,6 +357,13 @@ final class LocalizationTests: XCTestCase {
         manualFreeInput.doseIsCatalogSelection = false
         XCTAssertEqual(HealthLocalization.planInfections(manualFreeInput, bundle: en), ["Грипп"])
         XCTAssertEqual(HealthLocalization.planDose(manualFreeInput, bundle: en), "Ревакцинация")
+        let manualFreeInputFact = HealthFact(
+            title: "Грипп", kind: .vaccine, day: deferredDay, items: [manualFreeInput],
+            infections: ["Грипп"], dose: "Ревакцинация", titleIsAutomatic: true
+        )
+        XCTAssertEqual(HealthLocalization.factTitle(manualFreeInputFact, bundle: en), "Грипп")
+        XCTAssertEqual(HealthLocalization.factInfections(manualFreeInputFact, bundle: en), ["Грипп"])
+        XCTAssertEqual(HealthLocalization.factDose(manualFreeInputFact, bundle: en), "Ревакцинация")
         var legacyManualPlan = manualCatalogPlan
         legacyManualPlan.infectionsAreCatalogSelections = nil
         legacyManualPlan.doseIsCatalogSelection = nil
@@ -534,6 +560,13 @@ final class LocalizationTests: XCTestCase {
         )
         XCTAssertEqual(ChildMeasurement.editorValue("4.25", locale: deLocale), 4.25)
         XCTAssertEqual(ChildMeasurement.editorValue("4250,5", locale: deLocale), 4250.5)
+        XCTAssertNil(ChildMeasurement.editorValue("4.2.5", locale: deLocale))
+        XCTAssertNil(ChildMeasurement.editorValue("12abc", locale: deLocale))
+        let englishLocale = Locale(identifier: "en_US")
+        XCTAssertEqual(ChildMeasurement.editorValue("4,25", locale: englishLocale), 4.25)
+        for invalid in ["4.2.5", "12abc", "4..25", "1e", "1e+", "4-2", "4.250,5"] {
+            XCTAssertNil(ChildMeasurement.editorValue(invalid, locale: englishLocale), invalid)
+        }
         let arabicLocale = Locale(identifier: "ar_SA")
         let arabicText = ChildMeasurement.editorText(value: 4250.5, locale: arabicLocale)
         XCTAssertEqual(ChildMeasurement.editorValue(arabicText, locale: arabicLocale), 4250.5)

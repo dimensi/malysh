@@ -110,9 +110,9 @@ enum MilestoneNotificationScheduler {
                   matches(request, byID[request.identifier]) else { return nil }
             return request.identifier
         })
-        // Title-only changes (for example after a language switch) replace the pending request
-        // atomically with the same identifier. Keeping the old request until add succeeds avoids
-        // losing the reminder when the replacement is rejected.
+        // Legacy requests without the current localization format are replaced atomically with
+        // the same identifier. Keeping the old request until add succeeds avoids losing the
+        // reminder when the replacement is rejected.
         let sameSchedule = sameScheduleIDs(owned, desired: desired, byID: byID)
         center.removePendingNotificationRequests(withIdentifiers: owned
             .map(\.identifier).filter { !sameSchedule.contains($0) })
@@ -167,9 +167,6 @@ enum MilestoneNotificationScheduler {
     }
 
     private static func matches(_ request: UNNotificationRequest, _ expected: UNNotificationRequest?) -> Bool {
-        scheduleMatches(request, expected)
-            && MilestoneNotification.hasCurrentLocalizationFormat(request)
-            && request.content.title == expected?.content.title
-            && request.content.body == expected?.content.body
+        scheduleMatches(request, expected) && MilestoneNotification.hasCurrentLocalizationFormat(request)
     }
 }

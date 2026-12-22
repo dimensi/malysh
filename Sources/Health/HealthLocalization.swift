@@ -383,8 +383,16 @@ enum HealthLocalization {
         return uniqueDisplayed.joined(separator: " · ")
     }
 
+    private static func confirmsInfections(_ item: HealthPlanItem) -> Bool {
+        confirmsReference(item) || item.infectionsAreCatalogSelections == true
+    }
+
+    private static func confirmsDose(_ item: HealthPlanItem) -> Bool {
+        confirmsReference(item) || item.doseIsCatalogSelection == true
+    }
+
     private static func confirmedFactInfectionsTitle(_ fact: HealthFact, bundle: Bundle) -> String? {
-        guard fact.kind == .vaccine, fact.items.allSatisfy(confirmsReference) else { return nil }
+        guard fact.kind == .vaccine, fact.items.allSatisfy(confirmsInfections) else { return nil }
         var seen = Set<String>()
         let infections = fact.items.flatMap(\.infections)
             .compactMap(\.healthFieldValue).filter { seen.insert($0).inserted }
@@ -457,7 +465,7 @@ enum HealthLocalization {
     static func confirmedInfections(
         _ infections: [String], items: [HealthPlanItem], bundle: Bundle
     ) -> [String] {
-        guard items.allSatisfy(confirmsReference) else { return infections }
+        guard items.allSatisfy(confirmsInfections) else { return infections }
         var translations = [String: String]()
         for item in items {
             let source = item.infections.compactMap(\.healthFieldValue)
@@ -506,7 +514,7 @@ enum HealthLocalization {
                     : String(localized: "Доза \(structured.ordinal)", bundle: bundle)
             }
         }
-        if let item = fact.items.first(where: { $0.dose == dose }), confirmsReference(item) {
+        if let item = fact.items.first(where: { $0.dose == dose }), confirmsDose(item) {
             return planDose(item, bundle: bundle)
         }
         return dose

@@ -21,6 +21,7 @@ final class PartnerPushClient {
     private var startObservers: [Task<Void, Never>] = []
     private var reportedTokens: [String: ReportedToken] = [:]
     private var allowedDiaries: Set<UUID>?
+    weak var pendingFallbackNotifier: PartnerEventNotifier?
     private var relayUpdate: Task<Void, Never>?
     /// Cards asked to dismiss whose actual ActivityKit state has not landed yet.
     private var dismissing: Set<String> = []
@@ -240,6 +241,10 @@ final class PartnerPushClient {
     }
 
     private func removePendingFallbacks(excluding diaries: Set<UUID>) {
+        if let pendingFallbackNotifier {
+            pendingFallbackNotifier.removePendingFallbacks(excluding: diaries)
+            return
+        }
         Task {
             let center = UNUserNotificationCenter.current()
             let pending = await center.pendingNotificationRequests()

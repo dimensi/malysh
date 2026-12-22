@@ -805,6 +805,27 @@ final class HealthDomainTests: XCTestCase {
         XCTAssertTrue(HealthFactTitlePolicy.isAutomatic(legacySameName))
     }
 
+    func testVisitPlanSelectionPreservesLegacyManualTitle() throws {
+        let linked = try XCTUnwrap(HealthLocalization.scheduleItems.first)
+        let legacy = MedicalVisit(title: linked.title, start: Date(), items: [linked])
+        let unlinked = HealthVisitEditor.applyingPlanSelection([], to: legacy)
+        XCTAssertEqual(unlinked.title, linked.title)
+        XCTAssertNil(unlinked.titleIsAutomatic)
+        XCTAssertTrue(unlinked.items.isEmpty)
+
+        var automatic = legacy
+        automatic.titleIsAutomatic = true
+        let automaticUnlinked = HealthVisitEditor.applyingPlanSelection([], to: automatic)
+        XCTAssertEqual(automaticUnlinked.title, "Визит")
+        XCTAssertEqual(automaticUnlinked.titleIsAutomatic, true)
+
+        let selected = HealthVisitEditor.applyingPlanSelection(
+            [linked], to: MedicalVisit(title: "", start: Date())
+        )
+        XCTAssertEqual(selected.title, linked.title)
+        XCTAssertEqual(selected.titleIsAutomatic, linked.title != "Визит")
+    }
+
     // HE-V: new visits default to daytime slots; historical visits inherit their civil day's noon.
     func testVisitStartDefaultsRespectDaytimeAndCivilDays() throws {
         func stamp(_ year: Int, _ month: Int, _ day: Int, _ hour: Int, _ minute: Int,

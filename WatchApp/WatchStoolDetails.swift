@@ -69,8 +69,7 @@ struct WatchStoolDetails: View {
                     }
                 }
             }
-            selectionLabel(details.consistency == .mushy
-                ? String(localized: "Кашице\u{00AD}образный") : details.consistency?.label)
+            selectionLabel(details.consistency?.label)
             hint(for: .consistency, in: observations)
 
             observation(String(localized: "Заметна кровь"), at: \.containsBlood, id: "watch.stool.blood")

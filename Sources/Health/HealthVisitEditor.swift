@@ -376,22 +376,25 @@ struct HealthVisitEditor: View {
     }
 
     private func applyPlanSelection(_ selected: [HealthPlanItem]) {
-        let previousItems = visit.items
+        visit = Self.applyingPlanSelection(selected, to: visit)
+    }
+
+    /// Recomputes only titles explicitly owned by plan selection. Legacy visits without the
+    /// provenance flag may carry a user-entered title equal to a linked item and stay untouched.
+    static func applyingPlanSelection(_ selected: [HealthPlanItem], to visit: MedicalVisit) -> MedicalVisit {
+        var updated = visit
         var seen = Set<String>()
-        visit.items = selected.filter { seen.insert($0.key).inserted }
-        let hasAutomaticTitle = visit.titleIsAutomatic == true
-            || visit.title.healthFieldValue == nil
-            || (visit.titleIsAutomatic == nil && previousItems.contains {
-                $0.title == visit.title && HealthLocalization.confirmsReference($0)
-            })
-        guard hasAutomaticTitle else { return }
-        if let first = visit.items.first {
-            visit.title = first.title
-            visit.titleIsAutomatic = first.title != "Визит"
+        updated.items = selected.filter { seen.insert($0.key).inserted }
+        let hasAutomaticTitle = updated.titleIsAutomatic == true || updated.title.healthFieldValue == nil
+        guard hasAutomaticTitle else { return updated }
+        if let first = updated.items.first {
+            updated.title = first.title
+            updated.titleIsAutomatic = first.title != "Визит"
         } else {
-            visit.title = "Визит"
-            visit.titleIsAutomatic = true
+            updated.title = "Визит"
+            updated.titleIsAutomatic = true
         }
+        return updated
     }
 
     /// Pre-fills a new booking with a future recommended day at 10:00, or the next sensible
