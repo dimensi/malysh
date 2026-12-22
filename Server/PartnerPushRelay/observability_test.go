@@ -263,7 +263,29 @@ func TestAckLifecycleReason(t *testing.T) {
 		}
 	}
 
+	// A confirmed account change is a terminal close cause on the same allowlist.
+	confirmed := "30000000-0000-4000-8000-000000000005"
+	account := "account_changed"
 	base := req.Acks[0]
+	req.Acks[0] = ackInput{
+		EventID: confirmed, DiaryID: guestDiary, Stage: "activity_ended", Transition: "ended",
+		ActivityID: &card, ObservedAt: f.now.UnixMilli(), Reason: &account,
+	}
+	post(t, f.server, "/v1/acks", req, 2, http.StatusNoContent)
+	if len(log.acks) != 2 {
+		t.Fatalf("stored %d ack rows after the confirmed account change", len(log.acks))
+	}
+	stored := false
+	for _, row := range log.acks {
+		if row.eventHash == digest("sandbox", confirmed) && row.reason == "account_changed" {
+			stored = true
+		}
+	}
+	if !stored {
+		t.Fatal("account_changed ack was not stored with its reason")
+	}
+	req.Acks[0] = base
+
 	invalid := []func(*ackInput){
 		func(a *ackInput) { unknown := "partner_quit"; a.Reason = &unknown },
 		func(a *ackInput) {
@@ -281,7 +303,7 @@ func TestAckLifecycleReason(t *testing.T) {
 		mutate(&req.Acks[0])
 		post(t, f.server, "/v1/acks", req, 2, http.StatusBadRequest)
 	}
-	if len(log.acks) != 1 {
+	if len(log.acks) != 2 {
 		t.Fatalf("rejected ack was stored: %d rows", len(log.acks))
 	}
 }

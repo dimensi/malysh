@@ -89,8 +89,11 @@ final class CareActivityRuntime {
                 }
             }
             .store(in: &subscriptions)
-        store.persistence.cloudAccountDidChange = { [weak store] in
-            PartnerPushClient.shared?.accountDidChange()
+        store.persistence.cloudAccountDidChange = { [weak store] previousAccount in
+            // The raw signal arms the per-card decision; the cards close only
+            // after the verified check confirms a different account or a
+            // sign-out.
+            PartnerPushClient.shared?.accountDidChange(previousVerifiedAccount: previousAccount)
             store?.handleCloudAccountChange()
         }
         NotificationCenter.default.publisher(for: NSPersistentCloudKitContainer.eventChangedNotification)

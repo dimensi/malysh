@@ -837,4 +837,97 @@ final class PartnerPushTests: XCTestCase {
         let cachedSnack = try XCTUnwrap(PartnerPendingEventStore.all(directory: directory).first)
         XCTAssertTrue(try XCTUnwrap(cachedSnack.careEvent()).excludedFromReminders)
     }
+
+    /// The account-change decision closes only provable cards: a verified
+    /// different account closes a card bound elsewhere, an unknown binding is
+    /// never evidence of a change, a sign-out closes every armed card, and a
+    /// repeated signal keeps the original per-card binding. Matrix row PR: the
+    /// lifecycle ack carries `account_changed` from the relay allowlist, and
+    /// the first recorded cause wins over the generic remote dismissal.
+    func testAccountChangeExpectationClosesOnlyCardsProvableFromAnotherAccount() {
+        let armed = PartnerAccountChangeExpectation(
+            activityIDs: ["old-bound", "same-bound", "unknown-card"],
+            activityAccounts: [
+                "old-bound": "old-record",
+                "same-bound": "current-record",
+            ]
+        )
+
+        // A verified account closes only the cards provably bound elsewhere.
+        XCTAssertEqual(armed.cardsToClose(after: .verified(account: "current-record")), ["old-bound"])
+        // When the verified account matches every binding, nothing closes.
+        let uniform = PartnerAccountChangeExpectation(
+            activityIDs: ["a", "b"], activityAccounts: ["a": "record", "b": "record"]
+        )
+        XCTAssertTrue(uniform.cardsToClose(after: .verified(account: "record")).isEmpty)
+
+        // A confirmed sign-out closes every armed card, including the one
+        // whose account could not be proven.
+        XCTAssertEqual(armed.cardsToClose(after: .signedOut),
+                       ["old-bound", "same-bound", "unknown-card"])
+
+        // Without a captured binding a verified check closes nothing.
+        let unbound = PartnerAccountChangeExpectation(activityIDs: ["unknown"], activityAccounts: [:])
+        XCTAssertTrue(unbound.cardsToClose(after: .verified(account: "any-record")).isEmpty)
+        XCTAssertEqual(unbound.cardsToClose(after: .signedOut), ["unknown"])
+
+        // A repeated signal re-arms without losing the original IDs and
+        // bindings; only new cards adopt fresh bindings.
+        let repeated = armed.merging(PartnerAccountChangeExpectation(
+            activityIDs: ["old-bound", "new-card"],
+            activityAccounts: [
+                "old-bound": "re-read-account",
+                "new-card": "fresh-binding",
+            ]
+        ))
+        XCTAssertEqual(repeated.activityIDs, ["old-bound", "same-bound", "unknown-card", "new-card"])
+        XCTAssertEqual(repeated.activityAccounts, [
+            "old-bound": "old-record",
+            "same-bound": "current-record",
+            "new-card": "fresh-binding",
+        ])
+
+        // The relay allowlist accepts the raw value, and the dismissal ack is
+        // well-formed with it.
+        XCTAssertEqual(PartnerPushAckReason.accountChanged.rawValue, "account_changed")
+        let ack = PartnerPushAck(eventID: UUID(), diaryID: UUID(), stage: .activityDismissed,
+                                 transition: .ended, activityID: "system-activity", reason: .accountChanged)
+        XCTAssertNotNil(ack)
+
+        // The client records `account_changed` before the coordinator ends the
+        // same card with the generic remote dismissal; the first cause wins.
+        PartnerActivityCloseCauses.record(.accountChanged, for: "old-bound")
+        PartnerActivityCloseCauses.record(.remoteDismissed, for: "old-bound")
+        XCTAssertEqual(PartnerActivityCloseCauses.reason(for: "old-bound"), .accountChanged)
+        PartnerActivityCloseCauses.remove("old-bound")
+        XCTAssertNil(PartnerActivityCloseCauses.reason(for: "old-bound"))
+    }
+
+    /// A scoped observation never leaves its installation: the record gate
+    /// admits it only while the installation still belongs to that account,
+    /// and the scope's key and generation pin the rest of the flush path to
+    /// the same installation. Ack files never carry a CloudKit record name.
+    /// Matrix row PR: observations do not transfer between accounts after a
+    /// confirmed switch.
+    func testAccountChangeAckScopeGateAdmitsOnlyItsOwnInstallation() throws {
+        XCTAssertTrue(PartnerPushAcknowledgements.accepts(accountScope: nil, installationAccount: "new-record"))
+        XCTAssertTrue(PartnerPushAcknowledgements.accepts(accountScope: "old-record",
+                                                          installationAccount: "old-record"))
+        XCTAssertFalse(PartnerPushAcknowledgements.accepts(accountScope: "old-record",
+                                                           installationAccount: "new-record"))
+        XCTAssertFalse(PartnerPushAcknowledgements.accepts(accountScope: "old-record", installationAccount: nil))
+
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let queue = PartnerPushAckQueue(directory: directory)
+        let scope = try XCTUnwrap(queue.bind(key: "old installation"))
+        let ack = try XCTUnwrap(PartnerPushAck(eventID: UUID(), diaryID: UUID(), stage: .activityDismissed,
+                                               transition: .ended, activityID: "old-card",
+                                               reason: .accountChanged))
+        queue.enqueue(ack, in: scope)
+        let file = try XCTUnwrap(queue.pending(in: scope).first?.0)
+        let contents = try String(contentsOf: file, encoding: .utf8)
+        XCTAssertFalse(contents.contains("old-record"))
+        XCTAssertNotNil(try JSONDecoder().decode(PartnerPushAckQueue.Entry.self, from: Data(contentsOf: file)))
+    }
 }

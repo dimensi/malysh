@@ -3959,6 +3959,10 @@ final class AppStore {
         }
         await applyCloudAccountStatus(result)
         guard cloudAccountCheckID == id else { return }
+        // A confirmed sign-out resolves the pending partner-card decision
+        // without an identity lookup; a temporary failure or an undetermined
+        // status notifies nothing and keeps the decision for the next check.
+        resolvePartnerAccountSignOut(result)
         await resumeInvitation()
         guard cloudAccountCheckID == id, cloudAccountAvailable else { return }
         // Verify even a cached identity: the Apple ID may have changed while the app was closed.
@@ -3968,6 +3972,9 @@ final class AppStore {
         let account = await persistence.resolveCurrentUserRecordName(force: true)
         guard cloudAccountCheckID == id else { return }
         if let account {
+            // Resolve before republishing: the verified close must carry
+            // account_changed, not the roster mismatch that may follow.
+            PartnerPushClient.shared?.accountCheckResolved(outcome: .verified(account: account))
             applyVerifiedPartnerAccount(account, previous: previous)
         } else {
             healthSyncAccount = nil
@@ -3975,6 +3982,15 @@ final class AppStore {
         }
         healthAccountResolutionFinished = true
         await recoverLegacyEventAuthors()
+    }
+
+    private func resolvePartnerAccountSignOut(_ result: Result<CKAccountStatus, Error>) {
+        switch result {
+        case .success(.noAccount), .success(.restricted):
+            PartnerPushClient.shared?.accountCheckResolved(outcome: .signedOut)
+        default:
+            break
+        }
     }
 
     private func resolveLocalHealthAccount(_ result: Result<CKAccountStatus, Error>, checkID: UUID) async {
