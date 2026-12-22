@@ -34,13 +34,15 @@ struct HealthVisitEditor: View {
         self.onCreated = onCreated
         _record = State(initialValue: record)
         _epoch = State(initialValue: store.epoch)
-        let initialVisit: MedicalVisit = if let record, case let .visit(visit) = record.body {
-            visit
+        let initialVisit: MedicalVisit
+        if let record, case let .visit(visit) = record.body {
+            initialVisit = visit
         } else {
-            MedicalVisit(
-                title: items.first?.title ?? "", start: Self.defaultStart(for: items), durationMinutes: 60,
+            let title = items.first?.title ?? ""
+            initialVisit = MedicalVisit(
+                title: title, start: Self.defaultStart(for: items), durationMinutes: 60,
                 facility: items.first?.facility, items: items,
-                titleIsAutomatic: items.isEmpty ? nil : true
+                titleIsAutomatic: title.healthFieldValue.map { $0 != "Визит" }
             )
         }
         _visit = State(initialValue: initialVisit)
@@ -89,7 +91,7 @@ struct HealthVisitEditor: View {
                         get: { visit.displayTitle },
                         set: {
                             visit.title = $0
-                            visit.titleIsAutomatic = false
+                            visit.titleIsAutomatic = $0.healthFieldValue == nil
                         }
                     ),
                     prompt: record == nil ? "Например, осмотр педиатра" : ""
@@ -374,11 +376,20 @@ struct HealthVisitEditor: View {
     }
 
     private func applyPlanSelection(_ selected: [HealthPlanItem]) {
-        let wasEmpty = visit.items.isEmpty
+        let previousItems = visit.items
         var seen = Set<String>()
         visit.items = selected.filter { seen.insert($0.key).inserted }
-        if wasEmpty, visit.title.healthFieldValue == nil, let first = visit.items.first {
+        let hasAutomaticTitle = visit.titleIsAutomatic == true
+            || visit.title.healthFieldValue == nil
+            || (visit.titleIsAutomatic == nil && previousItems.contains {
+                $0.title == visit.title && HealthLocalization.confirmsReference($0)
+            })
+        guard hasAutomaticTitle else { return }
+        if let first = visit.items.first {
             visit.title = first.title
+            visit.titleIsAutomatic = first.title != "Визит"
+        } else {
+            visit.title = "Визит"
             visit.titleIsAutomatic = true
         }
     }
@@ -443,8 +454,8 @@ struct HealthVisitEditor: View {
         }
         var value = visit
         value.title = title
-        if visit.title.healthFieldValue == nil, value.items.first?.title.healthFieldValue != nil {
-            value.titleIsAutomatic = true
+        if visit.title.healthFieldValue == nil, let planTitle = value.items.first?.title.healthFieldValue {
+            value.titleIsAutomatic = planTitle != "Визит"
         }
         value.durationMinutes = durationMinutes
         value.doctor = value.doctor?.healthFieldValue

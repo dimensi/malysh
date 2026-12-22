@@ -137,7 +137,7 @@ struct HealthPlanEditor: View {
                         let value = newValue.flatMap(\.healthFieldValue)
                         item.dose = value
                         item.doseIsCatalogSelection = value.map { selected in
-                            knownStages.contains { $0.value == selected }
+                            Self.catalogStageValues.contains(selected)
                         }
                     }
                 )
@@ -163,13 +163,16 @@ struct HealthPlanEditor: View {
                         let value = newValue.flatMap(\.healthFieldValue)
                         item.infections = value.map { [$0] } ?? []
                         item.infectionsAreCatalogSelections = value.map { selected in
-                            knownInfections.contains { $0.value == selected }
+                            Self.catalogInfectionValues.contains(selected)
                         }
                     }
                 )
             )
         }
     }
+
+    private static let catalogStageValues = Set(HealthVaccineCatalog.russian?.stages ?? [])
+    private static let catalogInfectionValues = Set(HealthVaccineCatalog.russian?.infectionNames ?? [])
 
     private var knownStages: [HealthValueItem] {
         var items = (HealthVaccineCatalog.russian?.stages ?? []).map {
@@ -183,7 +186,11 @@ struct HealthPlanEditor: View {
             }
         }
         items.append(contentsOf: used.compactMap(\.self).map {
-            HealthValueItem(value: $0, displayValue: HealthLocalization.localizedStage($0))
+            HealthValueItem(
+                value: $0,
+                displayValue: Self.catalogStageValues.contains($0)
+                    ? HealthLocalization.localizedStage($0) : nil
+            )
         })
 
         return items
@@ -201,7 +208,11 @@ struct HealthPlanEditor: View {
             }
         }
         items.append(contentsOf: used.flatMap(\.self).map {
-            HealthValueItem(value: $0, displayValue: HealthLocalization.localizedInfection($0))
+            HealthValueItem(
+                value: $0,
+                displayValue: Self.catalogInfectionValues.contains($0)
+                    ? HealthLocalization.localizedInfection($0) : nil
+            )
         })
 
         return items

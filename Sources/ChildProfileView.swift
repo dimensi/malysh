@@ -803,7 +803,7 @@ struct MeasurementEditor: View {
     }
 
     private var numericValue: Double? {
-        Double(value.replacingOccurrences(of: ",", with: "."))
+        ChildMeasurement.editorValue(value)
     }
 
     private var valid: Bool {

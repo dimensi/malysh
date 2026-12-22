@@ -344,7 +344,7 @@ final class PartnerEventNotifier {
         guard let replacement = replacementFallbackRequest(
             request, remaining: remaining, allowFreshDeadline: !hasStoredDeadline
         ) else {
-            if countChanged {
+            if hasDisallowedFallbackKind(eventKinds) {
                 scheduler.removePendingRequests(withIdentifiers: [request.identifier])
             }
             return
@@ -352,19 +352,37 @@ final class PartnerEventNotifier {
         do {
             try await scheduler.add(replacement)
         } catch {
-            if countChanged {
+            if hasDisallowedFallbackKind(eventKinds) {
                 scheduler.removePendingRequests(withIdentifiers: [request.identifier])
             }
             return
         }
+        settlePendingFallbackReplacement(
+            request, remaining: remaining, using: scheduler, forceLocalization: forceLocalization
+        )
+    }
+
+    private func settlePendingFallbackReplacement(
+        _ request: UNNotificationRequest,
+        remaining: [String: String],
+        using scheduler: any PartnerNotificationScheduling,
+        forceLocalization: Bool
+    ) {
         if remaining.keys.allSatisfy(PartnerPushDelivery.received) {
             scheduler.removePendingRequests(withIdentifiers: [request.identifier])
+        } else if remaining.keys.contains(where: PartnerPushDelivery.received) {
+            reconcilePendingFallback(forceLocalization: forceLocalization)
         }
     }
 
     private func remainingFallbackKinds(_ eventKinds: [String: String]) -> [String: String]? {
         let allowed = Set(kinds.map(\.rawValue))
         return eventKinds.filter { allowed.contains($0.value) && !PartnerPushDelivery.received($0.key) }
+    }
+
+    private func hasDisallowedFallbackKind(_ eventKinds: [String: String]) -> Bool {
+        let allowed = Set(kinds.map(\.rawValue))
+        return eventKinds.contains { !allowed.contains($0.value) }
     }
 
     private func replacementFallbackRequest(

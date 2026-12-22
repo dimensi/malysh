@@ -338,6 +338,19 @@ final class LocalizationTests: XCTestCase {
         manualFreeInput.doseIsCatalogSelection = false
         XCTAssertEqual(HealthLocalization.planInfections(manualFreeInput, bundle: en), ["Грипп"])
         XCTAssertEqual(HealthLocalization.planDose(manualFreeInput, bundle: en), "Ревакцинация")
+        var legacyManualPlan = manualCatalogPlan
+        legacyManualPlan.infectionsAreCatalogSelections = nil
+        legacyManualPlan.doseIsCatalogSelection = nil
+        XCTAssertEqual(HealthLocalization.planInfections(legacyManualPlan, bundle: en), ["Грипп"])
+        XCTAssertEqual(HealthLocalization.planDose(legacyManualPlan, bundle: en), "Ревакцинация")
+
+        var unknownOptionalFact = manualFact
+        unknownOptionalFact.vaccine = optionalProduct.title
+        unknownOptionalFact.dose = "Доза 1"
+        unknownOptionalFact.vaccineDose = nil
+        unknownOptionalFact.items = [unknownOptional]
+        XCTAssertEqual(HealthLocalization.factVaccine(unknownOptionalFact, bundle: en), optionalProduct.title)
+        XCTAssertEqual(HealthLocalization.factDose(unknownOptionalFact, bundle: en), "Доза 1")
     }
 
     func testLegacyFamilyRosterStatusTextDecodesAsTypedAcceptance() throws {
@@ -519,6 +532,11 @@ final class LocalizationTests: XCTestCase {
             ChildMeasurement.editorText(value: 4250.5, locale: deLocale),
             "4250,5"
         )
+        XCTAssertEqual(ChildMeasurement.editorValue("4.25", locale: deLocale), 4.25)
+        XCTAssertEqual(ChildMeasurement.editorValue("4250,5", locale: deLocale), 4250.5)
+        let arabicLocale = Locale(identifier: "ar_SA")
+        let arabicText = ChildMeasurement.editorText(value: 4250.5, locale: arabicLocale)
+        XCTAssertEqual(ChildMeasurement.editorValue(arabicText, locale: arabicLocale), 4250.5)
         XCTAssertEqual(
             ChildMeasurement.convertedWeightText("4,25", toKilograms: true),
             ChildMeasurement.editorText(value: 0.00425)

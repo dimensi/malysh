@@ -73,16 +73,15 @@ final class ChildProfileTests: XCTestCase {
     }
 
     func testEditorPreservesFractionalPrecisionAcrossUnitsAndNoteOnlyEdits() throws {
-        for value in [3500.5, 0.4, 52.123456789] {
+        for value in [3500.5, 0.4, 52.123456789, 1.23e-16] {
             let editorText = ChildMeasurement.editorText(value: value)
-                .replacingOccurrences(of: ",", with: ".")
-            XCTAssertEqual(Double(editorText), value)
-            let kilograms = try XCTUnwrap(ChildMeasurement.convertedWeightText(String(value), toKilograms: true))
+            XCTAssertEqual(ChildMeasurement.editorValue(editorText), value)
+            let kilograms = try XCTUnwrap(ChildMeasurement.convertedWeightText(editorText, toKilograms: true))
             let grams = try XCTUnwrap(ChildMeasurement.convertedWeightText(kilograms, toKilograms: false))
             XCTAssertEqual(
-                try XCTUnwrap(Double(grams.replacingOccurrences(of: ",", with: "."))),
+                try XCTUnwrap(ChildMeasurement.editorValue(grams)),
                 value,
-                accuracy: 0.000000001
+                accuracy: max(abs(value) * 1e-12, 1e-18)
             )
         }
     }

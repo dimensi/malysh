@@ -115,12 +115,32 @@ public struct ChildMeasurement: Identifiable, Codable, Sendable, Equatable {
     }
 
     public static func editorText(value: Double, locale: Locale = .current) -> String {
-        value.formatted(.number.locale(locale).grouping(.never).precision(.fractionLength(0 ... 15)))
+        value.formatted(.number.locale(locale).grouping(.never).precision(.significantDigits(1 ... 17)))
     }
 
-    public static func convertedWeightText(_ text: String, toKilograms: Bool) -> String? {
-        guard let number = Double(text.replacingOccurrences(of: ",", with: ".")) else { return nil }
-        return editorText(value: number * (toKilograms ? 0.001 : 1000))
+    public static func editorValue(_ text: String, locale: Locale = .current) -> Double? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let decimalSeparator = locale.decimalSeparator ?? "."
+        let normalized = if decimalSeparator != ".", trimmed.filter({ $0 == "." }).count == 1,
+                            !trimmed.contains(decimalSeparator)
+        {
+            trimmed.replacingOccurrences(of: ".", with: decimalSeparator)
+        } else if decimalSeparator == ".", trimmed.filter({ $0 == "," }).count == 1,
+                  !trimmed.contains(".")
+        {
+            trimmed.replacingOccurrences(of: ",", with: ".")
+        } else {
+            trimmed
+        }
+        return try? FloatingPointFormatStyle<Double>.number.locale(locale).parseStrategy.parse(normalized)
+    }
+
+    public static func convertedWeightText(
+        _ text: String, toKilograms: Bool, locale: Locale = .current
+    ) -> String? {
+        guard let number = editorValue(text, locale: locale) else { return nil }
+        return editorText(value: number * (toKilograms ? 0.001 : 1000), locale: locale)
     }
 
     public static func newestFirst(_ lhs: Self, _ rhs: Self) -> Bool {

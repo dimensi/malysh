@@ -1086,13 +1086,17 @@ final class MalyshUITests: XCTestCase {
                 XCTAssertTrue(event.waitUntilExists(timeout: 5))
                 reveal(event, in: app)
                 event.tap()
+                let start = app.datePickers["editor.start"]
+                XCTAssertTrue(start.waitUntilExists(timeout: 5), app.debugDescription)
                 let timeValue = app.staticTexts.matching(
                     NSPredicate(format: "label CONTAINS %@", "14:05")
                 ).firstMatch
                 XCTAssertTrue(timeValue.waitUntilExists(timeout: 5), app.debugDescription)
                 XCTAssertFalse(timeValue.label.contains("AM") || timeValue.label.contains("PM"),
                                "English/DE must keep 24-hour regional time: \(timeValue.label)")
-                goBack(in: app)
+                let cancel = app.buttons["editor.cancel"]
+                XCTAssertTrue(cancel.waitUntilHittable(timeout: 5))
+                cancel.tap()
 
                 openTab(app, "Baby")
                 let addMeasurement = app.buttons["child.measurement.add"]
