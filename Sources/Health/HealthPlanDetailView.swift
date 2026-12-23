@@ -6,6 +6,9 @@ struct HealthPlanDetailView: View {
     let key: String
     let path: Set<HealthRoute>
 
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.healthDraftPresented) private var draftPresented
+
     private enum Editor: Identifiable {
         case plan(HealthPlanItem, HealthRecord?)
         case fact(HealthPlanItem)
@@ -14,7 +17,6 @@ struct HealthPlanDetailView: View {
         case deferred(HealthPlanItem)
         case exempt(HealthPlanItem)
         case notApplicable(HealthPlanItem)
-        case note(HealthPlanItem)
         case outcome(HealthRecord, MedicalVisit)
 
         var id: String {
@@ -26,7 +28,6 @@ struct HealthPlanDetailView: View {
             case .deferred: "deferred"
             case .exempt: "exempt"
             case .notApplicable: "notApplicable"
-            case .note: "note"
             case .outcome: "outcome"
             }
         }
@@ -39,6 +40,21 @@ struct HealthPlanDetailView: View {
     @State private var operation: Task<Void, Never>?
     @State private var error: String?
     @State private var confirmsReset = false
+    @State private var noteEdit: NoteEdit?
+    @State private var noteError: String?
+    @State private var isSavingNote = false
+    @State private var ownsDraftPresentation = false
+    @State private var confirmsNoteExit = false
+    @State private var isLeavingNote = false
+
+    private var noteNeedsProtection: Bool {
+        noteEdit != nil || isSavingNote || isLeavingNote
+    }
+
+    private struct NoteEdit {
+        let original: String?
+        var text: String?
+    }
 
     init(store: HealthStore, baby: Baby, key: String, path: Set<HealthRoute>) {
         self.store = store
@@ -62,14 +78,47 @@ struct HealthPlanDetailView: View {
             String(localized: "Перенос, медотвод и причина будут сняты. Заметка и клиника сохранятся.")
         }
         Group {
-            if let item = projection.planItem(for: key) {
+            if store.epoch == epoch, let item = projection.planItem(for: key) {
                 details(item, projection: projection)
                     .navigationTitle(shortTitle(item.kind))
+            } else if store.epoch == epoch, let text = noteEdit?.text, !text.isEmpty {
+                ContentUnavailableView {
+                    Label("Пункт недоступен", systemImage: "list.bullet")
+                } description: {
+                    Text(text)
+                        .textSelection(.enabled)
+                }
             } else {
                 ContentUnavailableView("Пункт недоступен", systemImage: "list.bullet")
             }
         }
         .navigationBarTitleDisplayMode(.inline)
+        .navigationBarBackButtonHidden(noteNeedsProtection)
+        .interactiveDismissDisabled(noteNeedsProtection)
+        .toolbar {
+            ToolbarItem(placement: .topBarLeading) {
+                if noteNeedsProtection {
+                    Button {
+                        healthDismissKeyboard()
+                        confirmsNoteExit = true
+                    } label: {
+                        Label("Назад", systemImage: "chevron.backward")
+                    }
+                    .accessibilityIdentifier("health.plan.note.back")
+                    .disabled(isSavingNote)
+                    .confirmationDialog(
+                        "Закрыть без сохранения?", isPresented: $confirmsNoteExit, titleVisibility: .visible
+                    ) {
+                        Button("Закрыть без сохранения", role: .destructive) {
+                            isLeavingNote = true
+                            noteEdit = nil
+                            dismiss()
+                        }
+                        Button("Остаться", role: .cancel) {}
+                    }
+                }
+            }
+        }
         .disabled(operation != nil)
         .sheet(item: $editor, onDismiss: openCreatedVisit) { selection in
             HealthFormStack {
@@ -90,8 +139,6 @@ struct HealthPlanDetailView: View {
                     HealthPlanPersonalizationEditor(store: store, baby: baby, item: item, mode: .exempt)
                 case let .notApplicable(item):
                     HealthPlanPersonalizationEditor(store: store, baby: baby, item: item, mode: .notApplicable)
-                case let .note(item):
-                    HealthPlanPersonalizationEditor(store: store, baby: baby, item: item, mode: .note)
                 case let .outcome(record, visit):
                     HealthVisitOutcomeEditor(store: store, baby: baby, record: record, visit: visit)
                 }
@@ -100,12 +147,29 @@ struct HealthPlanDetailView: View {
         .navigationDestination(item: $openedVisitID) { id in
             HealthDestinationView(store: store, baby: baby, route: .visit(id), ancestors: path)
         }
-        .onDisappear { operation?.cancel() }
+        .onAppear { updateDraftProtection() }
+        .onChange(of: noteNeedsProtection) { updateDraftProtection() }
+        .onChange(of: store.epoch) {
+            operation?.cancel()
+            noteEdit = nil
+            releaseDraftProtection()
+        }
+        .onDisappear {
+            operation?.cancel()
+            if isLeavingNote || !noteNeedsProtection || store.epoch != epoch {
+                releaseDraftProtection()
+            }
+        }
         .alert("Вернуть к календарю?", isPresented: $confirmsReset) {
             Button("Вернуть к календарю", role: .destructive) { resetToCalendar() }
             Button("Отмена", role: .cancel) {}
         } message: {
             Text(resetMessage)
+        }
+        .alert("Не удалось сохранить заметку", isPresented: .healthError($noteError)) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(noteError ?? "")
         }
         .alert("Не удалось вернуть пункт к календарю", isPresented: .healthError($error)) {
             Button("OK", role: .cancel) {}
@@ -117,6 +181,24 @@ struct HealthPlanDetailView: View {
     private func openCreatedVisit() {
         openedVisitID = createdVisitID
         createdVisitID = nil
+    }
+
+    private func updateDraftProtection() {
+        guard !isLeavingNote else { return }
+        if noteNeedsProtection, store.epoch == epoch {
+            if !draftPresented.wrappedValue {
+                ownsDraftPresentation = true
+                draftPresented.wrappedValue = true
+            }
+        } else {
+            releaseDraftProtection()
+        }
+    }
+
+    private func releaseDraftProtection() {
+        guard ownsDraftPresentation else { return }
+        ownsDraftPresentation = false
+        draftPresented.wrappedValue = false
     }
 
     private func shortTitle(_ kind: HealthKind) -> LocalizedStringKey {
@@ -161,14 +243,21 @@ struct HealthPlanDetailView: View {
                 && bookingIsCurrent(item, visit: visit, projection: projection)
         }
 
+        // Keep other destinations and sheets closed until the inline draft is resolved, so their
+        // presentation lifetimes cannot clear the shared draft flag while this draft is still alive.
         return List {
             header(item, baseline: baseline, legacy: legacy,
                    showsMoveControl: !manual && !legacy && item.disposition == .deferred && !due && canSchedule)
+                .disabled(noteNeedsProtection)
             actions(item, projection: projection, due: due, canSchedule: canSchedule)
+                .disabled(noteNeedsProtection)
             infoRow(item, baseline: baseline, projection: projection)
+                .disabled(noteNeedsProtection)
             notes(item, manual: manual, legacy: legacy)
             visitsSection(item, visits: visits, candidates: attachCandidates)
+                .disabled(noteNeedsProtection)
             history(item, facts: referenceFacts(item, projection: projection), completion: completion)
+                .disabled(noteNeedsProtection)
         }
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
@@ -195,6 +284,7 @@ struct HealthPlanDetailView: View {
                         Label("Ещё", systemImage: "ellipsis.circle")
                     }
                     .accessibilityIdentifier("health.plan.more")
+                    .disabled(noteNeedsProtection)
                 }
             }
         }
@@ -354,16 +444,19 @@ struct HealthPlanDetailView: View {
         _ item: HealthPlanItem, projection: HealthProjection, due: Bool, canSchedule: Bool
     ) -> some View {
         let state = visitState(item, projection: projection)
-        if case .none = state, !projection.healthOptionalDoseIsActionable(item) {
+        if case let .completed(record) = state {
+            Section {
+                recordLink(record.id)
+                    .listRowBackground(AppDesign.Palette.accent.opacity(0.16))
+            }
+        } else if case .none = state, !projection.healthOptionalDoseIsActionable(item) {
             EmptyView()
         } else {
             Section {
                 VStack(spacing: AppDesign.Spacing.group) {
                     switch state {
-                    case let .completed(record):
-                        primaryLink(
-                            String(localized: "Посмотреть запись"), symbol: "doc.text", route: .fact(record.id)
-                        )
+                    case .completed:
+                        EmptyView()
                     case let .active(record):
                         primaryLink(String(localized: "Открыть визит"), symbol: "calendar", route: .visit(record.id))
                         if projection.healthOptionalDoseIsActionable(item) {
@@ -563,6 +656,22 @@ struct HealthPlanDetailView: View {
             .accessibilityIdentifier("health.plan.secondary")
     }
 
+    private func recordLink(_ id: UUID) -> some View {
+        HealthDetailLink(store: store, baby: baby, route: .fact(id), path: path) {
+            Label {
+                Text("Посмотреть запись")
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .fixedSize(horizontal: false, vertical: true)
+            } icon: {
+                Image(systemName: "doc.text")
+                    .foregroundStyle(AppDesign.Palette.accent)
+            }
+            .frame(maxWidth: .infinity, minHeight: AppDesign.Metrics.minimumTouch, alignment: .leading)
+        }
+        .accessibilityIdentifier("health.plan.primary")
+    }
+
     private func primaryLink(_ title: String, symbol: String, route: HealthRoute) -> some View {
         HealthDetailLink(store: store, baby: baby, route: route, path: path) {
             Label(title, systemImage: symbol)
@@ -622,20 +731,102 @@ struct HealthPlanDetailView: View {
     @ViewBuilder
     private func notes(_ item: HealthPlanItem, manual: Bool, legacy: Bool) -> some View {
         let canEdit = !manual && !legacy && !item.isReferenceOnly && !isOptionalDose(item)
-        if let note = item.note, !note.isEmpty {
-            Section("Заметка") {
-                Text(note)
-                if canEdit {
-                    Button("Изменить заметку") { editor = .note(item) }
+        if canEdit {
+            Section {
+                HealthInlineNotesField(
+                    text: Binding(
+                        get: { noteEdit == nil ? item.note : noteEdit?.text },
+                        set: { value in
+                            if var draft = noteEdit {
+                                if (value ?? "") == (draft.original ?? "") {
+                                    noteEdit = nil
+                                } else {
+                                    draft.text = value
+                                    noteEdit = draft
+                                }
+                            } else if value != item.note {
+                                noteEdit = NoteEdit(original: item.note, text: value)
+                            }
+                        }
+                    ),
+                    accessibilityIdentifier: "health.plan.note"
+                )
+                if (noteEdit == nil ? item.note : noteEdit?.text)?.healthFieldValue != nil {
+                    Button("Очистить заметку") {
+                        if var draft = noteEdit {
+                            if (draft.original ?? "").isEmpty {
+                                noteEdit = nil
+                            } else {
+                                draft.text = nil
+                                noteEdit = draft
+                            }
+                        } else {
+                            noteEdit = NoteEdit(original: item.note, text: nil)
+                        }
+                    }
+                }
+                if let noteEdit {
+                    Button("Сохранить заметку") { saveNote(item, edit: noteEdit) }
+                    Button("Отменить изменения") { self.noteEdit = nil }
                 }
             }
-        } else if canEdit {
-            Section {
-                Button {
-                    editor = .note(item)
-                } label: {
-                    Label("Добавить заметку", systemImage: "plus")
+        } else if let draft = noteEdit, store.epoch == epoch {
+            Section("Заметка") {
+                Text(draft.text ?? "")
+                    .textSelection(.enabled)
+            }
+        } else if let note = item.note, !note.isEmpty {
+            Section("Заметка") {
+                Text(note)
+            }
+        }
+    }
+
+    private func saveNote(_ item: HealthPlanItem, edit: NoteEdit) {
+        guard operation == nil, store.epoch == epoch else { return }
+        isSavingNote = true
+        operation = Task {
+            defer {
+                operation = nil
+                isSavingNote = false
+            }
+            do {
+                let projection = HealthProjection(baby: baby, records: store.records)
+                guard store.epoch == epoch,
+                      let current = projection.planItem(for: item.key),
+                      !current.healthIsManualPlan,
+                      !projection.legacyCalendarKeys.contains(item.key),
+                      !current.isReferenceOnly,
+                      !isOptionalDose(current)
+                else { return }
+                let target = HealthPlanPersonalizationWriter.target(
+                    for: item.key, baby: baby, store: store, fallback: current
+                )
+                let saved = target.personalization.note?.healthFieldValue
+                let proposed = edit.text?.healthFieldValue
+                guard saved != proposed else {
+                    noteEdit = nil
+                    return
                 }
+                guard saved == edit.original?.healthFieldValue else {
+                    noteError =
+                        String(
+                            localized: "Заметка уже изменилась. Скопируйте свой текст, затем отмените изменения, чтобы увидеть сохранённую версию."
+                        )
+                    return
+                }
+                var draft = target.personalization
+                draft.note = proposed
+                try await HealthPlanPersonalizationWriter.commit(
+                    draft, target: target, baby: baby, store: store, epoch: epoch
+                )
+                try Task.checkCancellation()
+                noteEdit = nil
+                healthDismissKeyboard()
+            } catch is CancellationError {
+                // This view or its diary is no longer active.
+            } catch {
+                noteError = error.localizedDescription
             }
         }
     }

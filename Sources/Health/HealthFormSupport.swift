@@ -56,7 +56,7 @@ struct HealthInputField: View {
             TextField(
                 label,
                 text: $text,
-                prompt: prompt.map { Text($0).foregroundStyle(.secondary) },
+                prompt: prompt.map { Text($0) },
                 axis: axis
             )
             .keyboardType(keyboard)
@@ -169,6 +169,34 @@ struct HealthNotesField: View {
                 Label("Добавить заметку", systemImage: "plus")
                     .frame(maxWidth: .infinity, minHeight: AppDesign.Metrics.minimumTouch, alignment: .leading)
             }
+        }
+    }
+
+    private var noteBinding: Binding<String> {
+        Binding {
+            text ?? ""
+        } set: { value in
+            text = value.isEmpty ? nil : value
+        }
+    }
+}
+
+/// Persistent label with a native multiline prompt. Nothing is prefilled or focused automatically.
+struct HealthInlineNotesField: View {
+    var title: LocalizedStringKey = "Заметка"
+    @Binding var text: String?
+    var accessibilityIdentifier: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
+            Text(title)
+                .font(AppDesign.Typography.detail)
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+            TextField(title, text: noteBinding, prompt: Text("Необязательно"), axis: .vertical)
+                .lineLimit(3 ... 12)
+                .accessibilityLabel(Text(title))
+                .healthAccessibilityIdentifier(accessibilityIdentifier)
         }
     }
 

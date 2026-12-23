@@ -8731,6 +8731,28 @@
         }
       }
     },
+    "Введите имя или фамилию врача, затем выберите «Использовать …».": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Enter the doctor’s first or last name, then select “Use …”."
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Дәрігердің атын немесе тегін енгізіп, «…» пайдалану пәрменін таңдаңыз."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Введите имя или фамилию врача, затем выберите «Использовать …»."
+          }
+        }
+      }
+    },
     "Введите имя ребёнка.": {
       "localizations": {
         "en-US": {
@@ -10015,6 +10037,28 @@
           "stringUnit": {
             "state": "needs_review",
             "value": "Дәрігер мен клиниканы екпе формасында өзгертуге болады."
+          }
+        }
+      }
+    },
+    "Врачей пока нет": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "No doctors yet"
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Әзірге дәрігерлер жоқ"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Врачей пока нет"
           }
         }
       }
@@ -15799,6 +15843,28 @@
           "stringUnit": {
             "state": "needs_review",
             "value": "Оқиға туралы ескертпе"
+          }
+        }
+      }
+    },
+    "Заметка уже изменилась. Скопируйте свой текст, затем отмените изменения, чтобы увидеть сохранённую версию.": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "The note has changed. Copy your text, then discard your changes to see the saved version."
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Ескертпе өзгертілген. Сақталған нұсқаны көру үшін мәтініңізді көшіріп, өзгерістерден бас тартыңыз."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Заметка уже изменилась. Скопируйте свой текст, затем отмените изменения, чтобы увидеть сохранённую версию."
           }
         }
       }
@@ -24155,6 +24221,28 @@
         }
       }
     },
+    "Не удалось сохранить заметку": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Couldn’t save the note"
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Ескертпені сақтау мүмкін болмады"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не удалось сохранить заметку"
+          }
+        }
+      }
+    },
     "Не удалось сохранить запись": {
       "localizations": {
         "en-US": {
@@ -28137,6 +28225,28 @@
           "stringUnit": {
             "state": "needs_review",
             "value": "Таңдауды тазарту"
+          }
+        }
+      }
+    },
+    "Очистить заметку": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Clear note"
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Ескертпені тазалау"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Очистить заметку"
           }
         }
       }
@@ -37651,6 +37761,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "Сохранить видео"
+          }
+        }
+      }
+    },
+    "Сохранить заметку": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Save note"
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Ескертпені сақтау"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Сохранить заметку"
           }
         }
       }

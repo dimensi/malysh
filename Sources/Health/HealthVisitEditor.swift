@@ -240,6 +240,7 @@ struct HealthVisitEditor: View {
         return HealthValuePicker(
             title: "Врач",
             searchPrompt: "Поиск врача",
+            manualSearchHint: "Введите имя или фамилию врача, затем выберите «Использовать …».",
             knownTitle: "Из истории",
             recentTitle: "Из истории",
             known: suggestions,
