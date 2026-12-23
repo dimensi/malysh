@@ -485,8 +485,8 @@ final class HealthNavigationUITests: XCTestCase {
         openHealthHome(app)
 
         let setBirthDate = app.buttons["health.birthdate.set"]
-        XCTAssertTrue(setBirthDate.waitUntilHittable())
-        setBirthDate.tap()
+        XCTAssertTrue(setBirthDate.waitUntilExists())
+        scrollToAndTap(setBirthDate, in: app)
         let birthBar = app.navigationBars["Дата рождения"]
         XCTAssertTrue(birthBar.waitUntilExists())
         XCTAssertTrue(app.datePickers.firstMatch.waitUntilExists() || app.staticTexts["Дата рождения"]
@@ -503,6 +503,7 @@ final class HealthNavigationUITests: XCTestCase {
         let hepatitis = app.buttons.matching(
             NSPredicate(format: "label == %@", "Вакцинация против вирусного гепатита B")
         ).firstMatch
+        scrollToVisible(hepatitis, in: app)
         XCTAssertTrue(hepatitis.waitUntilExists())
 
         // This fixture has a clinic but no facts or visits with saved doctors.
@@ -885,6 +886,9 @@ final class HealthNavigationUITests: XCTestCase {
             }
             search.tap()
             search.typeText(searchPrompt)
+            if expectsEmptyDoctorSearch {
+                XCTAssertTrue(app.buttons["Использовать «\(searchPrompt)»"].waitUntilHittable())
+            }
         }
         // Buttons only: a bare label match can hit ContentUnavailableView's "Нет результатов…" text.
         let fragment = result ?? labelContains

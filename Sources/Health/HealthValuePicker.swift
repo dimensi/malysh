@@ -134,7 +134,7 @@ struct HealthValuePicker: View {
                     }
                 }
 
-                if !hasAnyMatch {
+                if !hasAnyMatch, manualSearchHint == nil || !allowsFreeInput || hasExactOption {
                     ContentUnavailableView.search(text: query)
                 }
 
