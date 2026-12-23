@@ -85,12 +85,14 @@ struct HealthFactEditor: View {
 
     private func queueDraft(_ value: HealthFactDraftSnapshot?) {
         guard didLoadDraft, supportsDraft else { return }
-        store.queueEditorDraft(value, context: draftContext, babyID: baby.id, epoch: epoch)
+        store.queueEditorDraft(value, context: draftContext, creationID: record == nil ? creationID : nil,
+                               babyID: baby.id, epoch: epoch)
     }
 
-    private func clearRecoveryDraft() async throws {
+    private func clearRecoveryDraft(unknownCreation: Bool = false) async throws {
         guard supportsDraft else { return }
-        try await store.removeEditorDraft(context: draftContext, babyID: baby.id, epoch: epoch)
+        let id = record == nil && !unknownCreation ? (savedDraft?.creationID ?? creationID) : nil
+        try await store.removeEditorDraft(context: draftContext, creationID: id, babyID: baby.id, epoch: epoch)
     }
 
     private func loadRecoveryDraft() async {
@@ -102,7 +104,8 @@ struct HealthFactEditor: View {
             guard !Task.isCancelled, store.epoch == epoch else { return }
             didLoadDraft = true
             if let saved, record == nil, store.records.contains(where: { $0.id == saved.creationID }) {
-                queueDraft(nil)
+                store.queueEditorDraft(HealthFactDraftSnapshot?.none, context: draftContext,
+                                       creationID: saved.creationID, babyID: baby.id, epoch: epoch)
                 return
             }
             savedDraft = saved
@@ -119,7 +122,7 @@ struct HealthFactEditor: View {
         operation = Task {
             defer { operation = nil }
             do {
-                try await clearRecoveryDraft()
+                try await clearRecoveryDraft(unknownCreation: afterReadFailure)
                 guard canUpdateUI else { return }
                 savedDraft = nil
                 didLoadDraft = !close
@@ -1791,7 +1794,8 @@ struct HealthFactEditor: View {
         }
 
         let checkpoint = supportsDraft ? store.queueEditorDraft(
-            draftSnapshot, context: draftContext, babyID: baby.id, epoch: epoch
+            draftSnapshot, context: draftContext, creationID: record == nil ? creationID : nil,
+            babyID: baby.id, epoch: epoch
         ) : nil
         let validatedValue = value
         operation = Task {

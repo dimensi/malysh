@@ -18,6 +18,7 @@ final class HealthStore {
     @ObservationIgnored private let draftDisk: HealthDraftDisk
     @ObservationIgnored private var draftScope: String?
     @ObservationIgnored private var draftBound = false
+    @ObservationIgnored private var removingDraftIDs: Set<UUID> = []
     @ObservationIgnored private var pendingPurges = 0
     @ObservationIgnored private var syncStates: [String: HealthSyncState] = [:]
     @ObservationIgnored var didWrite: (() -> Void)?
@@ -46,6 +47,7 @@ final class HealthStore {
         }
         access?.invalidate()
         access = nil
+        removingDraftIDs.removeAll()
         draftScope = nil
         draftBound = false
         loadTask?.cancel()
@@ -181,11 +183,34 @@ final class HealthStore {
         let access = try readyAccess(epoch: epoch)
         let storage = storage
         try await enqueueWrite { [weak self] in
+            guard let self, self.access === access else { throw HealthStorageError.contextChanged }
+            let nextIDs = Set(records.map(\.id))
+            let removed = expected.filter { record in
+                guard !nextIDs.contains(record.id) else { return false }
+                switch record.body {
+                case .fact, .visit: return true
+                default: return false
+                }
+            }
+            let ids = Set(removed.map(\.id))
+            removingDraftIDs.formUnion(ids)
+            defer {
+                if self.access === access {
+                    removingDraftIDs.subtract(ids)
+                }
+            }
+            if !removed.isEmpty {
+                let state = try await storage.syncState(channel: channel, access: access)
+                guard HealthSyncMerge.ordered(state.local) == HealthSyncMerge.ordered(expected) else {
+                    throw HealthStorageError.conflict
+                }
+                try await consumeCreationDrafts(removed, access: access)
+            }
             let changed = try await storage.applySync(
                 channel: channel, access: access, expected: expected, records: records, version: version,
                 remoteBaseline: remoteBaseline
             )
-            guard let self, self.access === access else { throw HealthStorageError.contextChanged }
+            guard self.access === access else { throw HealthStorageError.contextChanged }
             if changed {
                 syncStates.removeAll()
             }
@@ -254,7 +279,9 @@ final class HealthStore {
         return result
     }
 
-    func removeEditorDraft(context: HealthDraftContext, babyID: UUID, epoch: UUID) async throws {
+    func removeEditorDraft(
+        context: HealthDraftContext, creationID: UUID? = nil, babyID: UUID, epoch: UUID
+    ) async throws {
         let access = try readyAccess(epoch: epoch)
         guard access.babyID == babyID, let scope = draftScope else { throw HealthStorageError.contextChanged }
         let bound = draftBound
@@ -262,25 +289,41 @@ final class HealthStore {
         let disk = draftDisk
         let operation = Task {
             await previous?.value
-            try await disk.remove(context, scope: scope, bound: bound, access: access)
+            try await disk.remove(context, creationID: creationID, scope: scope, bound: bound, access: access)
         }
         draftTail = Task { _ = await operation.result }
-        try await operation.value
+        do {
+            try await operation.value
+        } catch let error as HealthStorageError {
+            throw error
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            throw HealthStorageError.unavailable
+        }
     }
 
     /// Keep write/remove ordering independent of SwiftUI task cancellation.
     @discardableResult
     func queueEditorDraft(
-        _ value: (some Codable & Sendable)?, context: HealthDraftContext, babyID: UUID, epoch: UUID
+        _ value: (some Codable & Sendable)?, context: HealthDraftContext, creationID: UUID? = nil,
+        babyID: UUID, epoch: UUID
     ) -> Task<Void, Never>? {
         guard let access = try? readyAccess(epoch: epoch), access.babyID == babyID,
-              let scope = draftScope else { return nil }
+              let scope = draftScope, context.recordID != nil || creationID != nil,
+              creationID.map({ !removingDraftIDs.contains($0) }) ?? true else { return nil }
         let bound = draftBound
         let previous = draftTail
         let disk = draftDisk
         let task = Task {
             await previous?.value
-            await disk.write(value, context: context, scope: scope, bound: bound, access: access)
+            await disk.write(
+                value,
+                context: context,
+                creationID: creationID,
+                location: (scope, bound),
+                access: access
+            )
         }
         draftTail = task
         return task
@@ -292,9 +335,26 @@ final class HealthStore {
         let access = try readyAccess(epoch: epoch)
         let storage = storage
         try await enqueueWrite { [weak self] in
+            guard let self, self.access === access else { throw HealthStorageError.contextChanged }
             guard validating?() ?? true else { throw HealthStorageError.conflict }
+            let deleting = Self.draftDeletion(write)
+            if let deleting {
+                removingDraftIDs.insert(deleting.id)
+            }
+            defer {
+                if self.access === access, let deleting {
+                    removingDraftIDs.remove(deleting.id)
+                }
+            }
+            if let record = deleting {
+                let snapshot = try await storage.read(access)
+                guard snapshot.records.contains(where: { $0.id == record.id && $0.revision == record.revision }) else {
+                    throw HealthStorageError.conflict
+                }
+                try await consumeCreationDrafts([record], access: access)
+            }
             let changed = try await storage.write(write, access: access)
-            guard let self, self.access === access else { return }
+            guard self.access === access else { return }
             let affected: Set<UUID> = if case let .delete(record) = write {
                 [record.id]
             } else {
@@ -305,6 +365,36 @@ final class HealthStore {
             records = (records.filter { !affected.contains($0.id) } + changed).sorted(by: Self.newestFirst)
             didWrite?()
             syncNow?()
+        }
+    }
+
+    private func consumeCreationDrafts(_ records: [HealthRecord], access: HealthAccess) async throws {
+        guard self.access === access, let scope = draftScope else { throw HealthStorageError.contextChanged }
+        try access.check()
+        let previous = draftTail
+        let disk = draftDisk
+        let bound = draftBound
+        let operation = Task {
+            await previous?.value
+            try await disk.consume(records, scope: scope, bound: bound, access: access)
+        }
+        draftTail = Task { _ = await operation.result }
+        do {
+            try await operation.value
+        } catch let error as HealthStorageError {
+            throw error
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            throw HealthStorageError.unavailable
+        }
+    }
+
+    private static func draftDeletion(_ write: HealthStorage.Write) -> HealthRecord? {
+        guard case let .delete(record) = write else { return nil }
+        switch record.body {
+        case .fact, .visit: return record
+        default: return nil
         }
     }
 
@@ -415,7 +505,8 @@ private actor HealthDraftDisk {
             }
             throw HealthStorageError.unavailable
         }
-        let marker = local.appendingPathComponent(".first-owner")
+        let prefix = ".first-owner-"
+        let marker = local.appendingPathComponent(prefix + digest(Data(access.scope.utf8)))
         do {
             if adopted, files.contains(where: { $0.pathExtension == "json" }) {
                 var options: Data.WritingOptions = [.atomic]
@@ -423,9 +514,12 @@ private actor HealthDraftDisk {
                     options.insert(.completeFileProtection)
                 #endif
                 try access.check()
-                try Data(digest(Data(access.scope.utf8)).utf8).write(to: marker, options: options)
-            } else {
-                try removeIfPresent(marker)
+                try Data().write(to: marker, options: options)
+            }
+            for previous in files where previous.lastPathComponent.hasPrefix(prefix)
+                && (!adopted || previous != marker || !files.contains(where: { $0.pathExtension == "json" }))
+            {
+                try removeIfPresent(previous)
             }
             try access.check()
         } catch {
@@ -439,17 +533,15 @@ private actor HealthDraftDisk {
         let local = Self.scopeDirectory("local", in: directory).appendingPathComponent(
             access.babyID.uuidString, isDirectory: true
         )
-        let marker = local.appendingPathComponent(".first-owner")
-        let owner: Data
+        let marker = local.appendingPathComponent(".first-owner-" + Self.digest(Data(scope.utf8)))
         do {
-            owner = try Data(contentsOf: marker)
+            _ = try FileManager.default.attributesOfItem(atPath: marker.path)
         } catch {
             if Self.isMissing(error) {
                 return
             }
             throw HealthStorageError.unavailable
         }
-        guard owner == Data(Self.digest(Data(scope.utf8)).utf8) else { return }
         let target = Self.scopeDirectory(scope, in: directory).appendingPathComponent(
             access.babyID.uuidString, isDirectory: true
         )
@@ -459,12 +551,17 @@ private actor HealthDraftDisk {
         try access.check()
         if !manager.fileExists(atPath: target.path) {
             try manager.moveItem(at: local, to: target)
-            try Self.removeIfPresent(target.appendingPathComponent(".first-owner"))
+            try Self.removeIfPresent(target.appendingPathComponent(marker.lastPathComponent))
             return
         }
-        for source in try manager.contentsOfDirectory(at: local, includingPropertiesForKeys: nil)
-            where source.pathExtension == "json"
-        {
+        let sources = try manager.contentsOfDirectory(at: local, includingPropertiesForKeys: nil)
+            .filter { $0.pathExtension == "json" }
+        let targets = try manager.contentsOfDirectory(at: target, includingPropertiesForKeys: nil)
+            .filter { $0.pathExtension == "json" }
+        guard !sources.contains(where: { source in
+            targets.contains { $0.lastPathComponent.prefix(65) == source.lastPathComponent.prefix(65) }
+        }) else { throw HealthStorageError.conflict }
+        for source in sources {
             try access.check()
             try manager.moveItem(at: source, to: target.appendingPathComponent(source.lastPathComponent))
         }
@@ -481,7 +578,7 @@ private actor HealthDraftDisk {
         try access.check()
         guard directory != nil else { return nil }
         try finishFirstBinding(scope: scope, bound: bound, access: access)
-        guard let url = file(context, scope: scope, access: access) else { throw HealthStorageError.unavailable }
+        guard let url = try findFile(context, scope: scope, access: access) else { return nil }
         pruneExpired(excluding: url)
         let data: Data
         do {
@@ -502,7 +599,9 @@ private actor HealthDraftDisk {
         return envelope.value
     }
 
-    func remove(_ context: HealthDraftContext, scope: String, bound: Bool, access: HealthAccess) throws {
+    func remove(
+        _ context: HealthDraftContext, creationID: UUID?, scope: String, bound: Bool, access: HealthAccess
+    ) throws {
         try access.check()
         guard directory != nil else { return }
         do {
@@ -511,29 +610,34 @@ private actor HealthDraftDisk {
             guard bound, scope != "local", let directory else { throw error }
             let marker = Self.scopeDirectory("local", in: directory)
                 .appendingPathComponent(access.babyID.uuidString, isDirectory: true)
-                .appendingPathComponent(".first-owner")
-            guard let owner = try? Data(contentsOf: marker),
-                  owner == Data(Self.digest(Data(scope.utf8)).utf8),
-                  let target = file(context, scope: scope, access: access),
-                  let local = file(context, scope: "local", access: access)
-            else { throw error }
+                .appendingPathComponent(".first-owner-" + Self.digest(Data(scope.utf8)))
+            guard (try? FileManager.default.attributesOfItem(atPath: marker.path)) != nil else { throw error }
+            let target = try findFile(context, creationID: creationID, scope: scope, access: access)
+            let local = try findFile(context, creationID: creationID, scope: "local", access: access)
+            guard creationID != nil || target == nil || local == nil
+                || target?.lastPathComponent == local?.lastPathComponent else { throw HealthStorageError.conflict }
             try access.check()
-            try Self.removeIfPresent(target)
+            if let target {
+                try Self.removeIfPresent(target)
+            }
             try access.check()
-            try Self.removeIfPresent(local)
+            if let local {
+                try Self.removeIfPresent(local)
+            }
             return
         }
-        guard let url = file(context, scope: scope, access: access) else { throw HealthStorageError.unavailable }
+        guard let url = try findFile(context, creationID: creationID, scope: scope, access: access) else { return }
         try Self.removeIfPresent(url)
     }
 
     func write(
-        _ value: (some Codable & Sendable)?, context: HealthDraftContext, scope: String, bound: Bool,
-        access: HealthAccess
+        _ value: (some Codable & Sendable)?, context: HealthDraftContext, creationID: UUID?,
+        location: (scope: String, bound: Bool), access: HealthAccess
     ) {
+        let (scope, bound) = location
         guard (try? access.check()) != nil,
               (try? finishFirstBinding(scope: scope, bound: bound, access: access)) != nil,
-              let url = file(context, scope: scope, access: access) else { return }
+              let url = file(context, creationID: creationID, scope: scope, access: access) else { return }
         pruneExpired(excluding: url)
         if let value {
             do {
@@ -569,18 +673,88 @@ private actor HealthDraftDisk {
         }
     }
 
-    private func file(_ context: HealthDraftContext, scope: String, access: HealthAccess) -> URL? {
+    private func file(
+        _ context: HealthDraftContext, creationID: UUID?, scope: String, access: HealthAccess
+    ) -> URL? {
         let key = Key(context: context)
         let encoder = JSONEncoder()
         encoder.outputFormatting = .sortedKeys
         guard let bytes = try? encoder.encode(key) else { return nil }
+        let kind = context.editor.hasPrefix("fact-") ? "f" : "v"
+        let id = creationID.map { "-" + Self.digest(Data($0.uuidString.utf8)) } ?? ""
         return scopeDirectory(scope)?
             .appendingPathComponent(access.babyID.uuidString, isDirectory: true)
-            .appendingPathComponent(Self.digest(bytes) + ".json")
+            .appendingPathComponent(kind + Self.digest(bytes) + id + ".json")
+    }
+
+    private func findFile(
+        _ context: HealthDraftContext, creationID: UUID? = nil, scope: String, access: HealthAccess
+    ) throws -> URL? {
+        guard let base = file(context, creationID: creationID, scope: scope, access: access) else {
+            throw HealthStorageError.unavailable
+        }
+        guard context.recordID == nil, creationID == nil else { return base }
+        let folder = base.deletingLastPathComponent()
+        let files: [URL]
+        do {
+            files = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+        } catch {
+            if Self.isMissing(error) {
+                return nil
+            }
+            throw HealthStorageError.unavailable
+        }
+        let prefix = base.deletingPathExtension().lastPathComponent + "-"
+        let matching = files.filter { $0.pathExtension == "json" && $0.lastPathComponent.hasPrefix(prefix) }
+        guard matching.count <= 1 else { throw HealthStorageError.conflict }
+        return matching.first
     }
 
     private func scopeDirectory(_ scope: String) -> URL? {
         directory.map { Self.scopeDirectory(scope, in: $0) }
+    }
+
+    func consume(_ records: [HealthRecord], scope: String, bound: Bool, access: HealthAccess) throws {
+        guard let directory else { return }
+        let suffixes = Set(records.compactMap { record -> String? in
+            let kind: String
+            switch record.body {
+            case .fact: kind = "f"
+            case .visit: kind = "v"
+            default: return nil
+            }
+            return kind + "-" + Self.digest(Data(record.id.uuidString.utf8)) + ".json"
+        })
+        guard !suffixes.isEmpty else { return }
+        let target = Self.scopeDirectory(scope, in: directory)
+            .appendingPathComponent(access.babyID.uuidString, isDirectory: true)
+        try consume(in: target, suffixes: suffixes, access: access)
+        guard bound, scope != "local" else { return }
+        let local = Self.scopeDirectory("local", in: directory)
+            .appendingPathComponent(access.babyID.uuidString, isDirectory: true)
+        let files = try fileNames(in: local)
+        guard files.contains(".first-owner-" + Self.digest(Data(scope.utf8))) else { return }
+        try consume(in: local, suffixes: suffixes, access: access)
+    }
+
+    private func consume(in folder: URL, suffixes: Set<String>, access: HealthAccess) throws {
+        for name in try fileNames(in: folder) where name.utf8.count == 135 && suffixes.contains(where: { suffix in
+            name.hasPrefix(String(suffix.prefix(1))) && name.hasSuffix(String(suffix.dropFirst()))
+        }) {
+            try access.check()
+            try Self.removeIfPresent(folder.appendingPathComponent(name))
+        }
+    }
+
+    private func fileNames(in folder: URL) throws -> [String] {
+        do {
+            return try FileManager.default.contentsOfDirectory(atPath: folder.path)
+        } catch {
+            if Self.isMissing(error) {
+                return []
+            }
+            throw error
+        }
     }
 
     func purge(_ ids: Set<UUID>?, scopes: Set<String>, unbound: Set<UUID>, bound: Set<UUID>) throws {
@@ -624,21 +798,20 @@ private actor HealthDraftDisk {
             }
             let owners = Set(scopes.map { scope in
                 let canonical = scope.hasPrefix("offline:") ? String(scope.dropFirst("offline:".count)) : scope
-                return Self.digest(Data(canonical.utf8))
+                return ".first-owner-" + Self.digest(Data(canonical.utf8))
             })
             for folder in folders {
                 guard bound.contains(where: { $0.uuidString == folder.lastPathComponent }) else { continue }
-                let marker = folder.appendingPathComponent(".first-owner")
-                let data: Data
+                let files: [String]
                 do {
-                    data = try Data(contentsOf: marker)
+                    files = try FileManager.default.contentsOfDirectory(atPath: folder.path)
                 } catch {
                     if Self.isMissing(error) {
                         continue
                     }
                     throw error
                 }
-                if owners.contains(where: { data == Data($0.utf8) }) {
+                if files.contains(where: { owners.contains($0) }) {
                     try Self.removeIfPresent(folder)
                 }
             }
@@ -682,10 +855,12 @@ private actor HealthDraftDisk {
               )
         else { return }
         for case let url as URL in files where url.pathExtension == "json" && url != current {
-            let marker = url.deletingLastPathComponent().appendingPathComponent(".first-owner")
+            let folder = url.deletingLastPathComponent()
             do {
-                _ = try Data(contentsOf: marker)
-                continue
+                let files = try FileManager.default.contentsOfDirectory(atPath: folder.path)
+                if files.contains(where: { $0.hasPrefix(".first-owner-") }) {
+                    continue
+                }
             } catch {
                 if !Self.isMissing(error) {
                     continue
