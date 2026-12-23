@@ -279,7 +279,18 @@ final class HealthNavigationUITests: XCTestCase {
         let reactionField = app.textFields["health.fact.reaction"]
         XCTAssertTrue(reactionField.waitUntilHittable())
         reactionField.tap()
-        reactionField.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: "Покраснение".count))
+        reactionField.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.5)).press(forDuration: 1)
+        let selectAll = app.menuItems.matching(
+            NSPredicate(format: "label IN %@", ["Выбрать всё", "Выбрать все", "Select All"])
+        ).firstMatch
+        XCTAssertTrue(selectAll.waitUntilHittable(), app.debugDescription)
+        selectAll.tap()
+        reactionField.typeText(XCUIKeyboardKey.delete.rawValue)
+        let clearedValue = reactionField.value as? String
+        XCTAssertTrue(
+            clearedValue == "" || (clearedValue != nil && clearedValue == reactionField.placeholderValue),
+            "Поле реакции не очищено: \(reactionField.debugDescription)"
+        )
         let reactionSave = reactionBar.buttons["Сохранить"]
         XCTAssertTrue(reactionSave.waitUntilEnabled())
         reactionSave.tap()
