@@ -453,11 +453,14 @@ final class HealthNavigationUITests: XCTestCase {
         scrollToAndTap(app.buttons["health.home.vaccine"], in: app)
         XCTAssertTrue(app.navigationBars["Прививки"].waitUntilExists())
         XCTAssertFalse(app.buttons["health.birthdate.set"].exists)
-        let hepatitis = row(app, labelContains: "Вакцинация против вирусного гепатита B")
+        let hepatitis = app.buttons.matching(
+            NSPredicate(format: "label == %@", "Вакцинация против вирусного гепатита B")
+        ).firstMatch
         XCTAssertTrue(hepatitis.waitUntilExists())
 
         // This fixture has a clinic but no facts or visits with saved doctors.
         scrollToAndTap(hepatitis, in: app)
+        XCTAssertTrue(app.navigationBars["Прививка"].waitUntilExists())
         scrollToAndTap(app.buttons["health.plan.primary"], in: app)
         XCTAssertTrue(app.navigationBars["Прививка"].waitUntilExists())
         openFormPicker(app, labelContains: "Врач", title: "Врач", searchPrompt: "Иванова",

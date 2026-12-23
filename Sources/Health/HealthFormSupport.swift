@@ -190,7 +190,7 @@ struct HealthInlineNotesField: View {
     var body: some View {
         VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
             Text(title)
-                .font(AppDesign.Typography.note)
+                .font(AppDesign.Typography.detail)
                 .foregroundStyle(.secondary)
                 .accessibilityHidden(true)
             TextField(title, text: noteBinding, prompt: Text("Необязательно"), axis: .vertical)
