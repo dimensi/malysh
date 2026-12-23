@@ -26,20 +26,30 @@ final class StorefrontLiveActivityScenes: XCTestCase {
         }
         XCTAssertTrue(cover.isHittable)
         let controls = [StorefrontLocale.label("Завершить кормление", "End feeding", "Тамақтандыруды аяқтау"), StorefrontLocale.label("Завершить сон", "End sleep", "Ұйқыны аяқтау"), StorefrontLocale.label("Начать кормление левой грудью", "Start feeding on the left breast", "Сол емшекпен тамақтандыруды бастау")]
+        let permissionQuestion = "Malysh нақты уақыттағы әрекеттеріне рұқсат беру қажет пе?"
+        let permission = cover.buttons.matching(identifier: "ListCell")
+            .containing(.staticText, identifier: permissionQuestion).firstMatch
+        let permissionActions = cover.buttons.matching(identifier: "swipe-action-button-identifier")
         for _ in 0 ..< 6 {
-            if controls.allSatisfy({ cover.buttons[$0].firstMatch.isHittable }) { break }
+            if permission.exists {
+                let allow = permission.buttons.matching(identifier: "swipe-action-button-identifier")
+                    .matching(NSPredicate(format: "label == %@", "Рұқсат беру")).firstMatch
+                if allow.isHittable {
+                    allow.tap()
+                } else {
+                    cover.scrollViews.containing(.staticText, identifier: permissionQuestion).firstMatch.swipeUp()
+                }
+            } else if controls.allSatisfy({ cover.buttons[$0].firstMatch.isHittable }) {
+                break
+            }
             // iOS initially groups an app's activities. Expand the real system group,
             // including a first-run permission that can be hidden inside that group.
-            let less = cover.buttons.matching(NSPredicate(format: "label CONTAINS %@", StorefrontLocale.label("Показать меньше", "Show Less", "Азырақ көрсету"))).firstMatch
-            if !less.exists {
+            let less = cover.buttons.matching(NSPredicate(format: "label == %@", StorefrontLocale.label("Показать меньше", "Confirm Show less", "Жасыру әрекетін растау"))).firstMatch
+            if !permission.exists && !less.exists && !controls.allSatisfy({ cover.buttons[$0].firstMatch.isHittable }) {
                 // Simulator 27.2 exposes the collapsed ListCell with y=0 in XCTest,
                 // although SpringBoard draws the group near the bottom of the screen.
                 // Tap the visible group's body, away from the real action buttons.
                 system.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.77)).tap()
-            }
-            for title in StorefrontLocale.allow {
-                let button = system.buttons[title].firstMatch
-                if button.exists && button.isHittable { button.tap() }
             }
             Thread.sleep(forTimeInterval: 1)
         }
@@ -47,6 +57,8 @@ final class StorefrontLiveActivityScenes: XCTestCase {
             XCTAssertTrue(cover.buttons[title].firstMatch.isHittable,
                           "Native activity is not visibly expanded: \(title)")
         }
+        XCTAssertFalse(cover.staticTexts[permissionQuestion].exists, "Live Activity permission question remains")
+        XCTAssertFalse(permissionActions.firstMatch.exists, "A system permission action remains")
         let screen = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         screen.name = "16-live-activities-lock-screen"
         screen.lifetime = .keepAlways
