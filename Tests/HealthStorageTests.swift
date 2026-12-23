@@ -71,32 +71,10 @@ final class HealthStorageTests: XCTestCase {
         ))
         await write.value
         XCTAssertTrue(first.records.isEmpty)
-        let files = try XCTUnwrap(FileManager.default.enumerator(
-            at: directory.appendingPathComponent("HealthDrafts"), includingPropertiesForKeys: nil
-        ))
-        let draftFile = try XCTUnwrap(files.allObjects.compactMap { $0 as? URL }.first { $0.pathExtension == "json" })
-        try Data("damaged".utf8).write(to: draftFile)
-        try FileManager.default.setAttributes(
-            [.modificationDate: Date(timeIntervalSinceNow: -15 * 24 * 60 * 60)], ofItemAtPath: draftFile.path
-        )
-
         let reopened = HealthStore(testing: false, directory: directory)
         reopened.bind(babyID: baby, scope: "account:first")
         await reopened.waitForLoad()
         let epoch = reopened.epoch
-        await assertError(.damagedRecords) {
-            _ = try await reopened.readEditorDraft(
-                HealthFactDraftSnapshot.self, context: context, babyID: baby, epoch: epoch
-            )
-        }
-        let restored = try XCTUnwrap(first.queueEditorDraft(
-            snapshot,
-            context: context,
-            creationID: snapshot.creationID,
-            babyID: baby,
-            epoch: firstEpoch
-        ))
-        await restored.value
         let resumed = try await reopened.readEditorDraft(HealthFactDraftSnapshot.self, context: context,
                                                          babyID: baby, epoch: epoch)
         let unrelated = try await reopened.readEditorDraft(HealthFactDraftSnapshot.self, context: otherForm,
@@ -166,71 +144,60 @@ final class HealthStorageTests: XCTestCase {
         )
         XCTAssertNil(afterPurge)
 
-        // HE-DRAFT / HE-S: local drafts obey both the diary filter and the account binding,
-        // even when none of these diaries has an official Health record.
-        let target = UUID()
-        let outside = UUID()
-        let bound = UUID()
-        reopened.bind(babyID: bound, scope: "account:owner", promoteLocal: true)
-        await reopened.waitForLoad()
-        XCTAssertTrue(reopened.records.isEmpty)
-        for id in [target, outside, bound] {
-            reopened.bind(babyID: id, scope: "local")
-            await reopened.waitForLoad()
-            let pending = try XCTUnwrap(reopened.queueEditorDraft(
-                id.uuidString, context: context, creationID: id, babyID: id, epoch: reopened.epoch
-            ))
-            await pending.value
-            XCTAssertTrue(reopened.records.isEmpty)
-        }
-        _ = try await reopened.purge(
-            [target, bound], scopes: ["account:owner"], unboundLocalDiaries: [target, outside, bound]
-        )
-        for (id, shouldRemain) in [(target, false), (outside, true), (bound, true)] {
-            reopened.bind(babyID: id, scope: "local")
-            await reopened.waitForLoad()
-            let value = try await reopened.readEditorDraft(
-                String.self, context: context, babyID: id, epoch: reopened.epoch
-            )
-            XCTAssertEqual(value, shouldRemain ? id.uuidString : nil)
-        }
+        try await closeStores([reopened, first, memory], directory: directory)
+    }
 
-        // A failed draft purge must be reported before deleting Health rows and their IDs.
-        let failureDiary = UUID()
-        reopened.bind(babyID: failureDiary, scope: "account:first")
-        await reopened.waitForLoad()
-        let calendar = HealthRecord(babyID: failureDiary, body: .calendar("RU"))
-        try await reopened.create([calendar], epoch: reopened.epoch)
+    // HE-DRAFT: an inaccessible draft root must not let purge delete the Health rows.
+    func testDraftIOFailureDoesNotPurgeHealth() async throws {
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory.appendingPathComponent("HealthDrafts")) }
+        let diary = UUID()
+        let context = HealthDraftContext.visit(recordID: nil, rescheduling: false, items: [])
+        let store = HealthStore(directory: directory)
+        store.bind(babyID: diary, scope: "account:first")
+        await store.waitForLoad()
+        let calendar = HealthRecord(babyID: diary, body: .calendar("RU"))
+        try await store.create([calendar], epoch: store.epoch)
+        let write = try XCTUnwrap(store.queueEditorDraft("draft", context: context, creationID: diary,
+                                                         babyID: diary, epoch: store.epoch))
+        await write.value
         let root = directory.appendingPathComponent("HealthDrafts")
+        let files = try XCTUnwrap(FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil))
+        let draftFile = try XCTUnwrap(files.allObjects.compactMap { $0 as? URL }.first { $0.pathExtension == "json" })
+        try Data("damaged".utf8).write(to: draftFile)
+        try FileManager.default.setAttributes(
+            [.modificationDate: Date(timeIntervalSinceNow: -15 * 24 * 60 * 60)], ofItemAtPath: draftFile.path
+        )
+        let reopened = HealthStore(directory: directory)
+        reopened.bind(babyID: diary, scope: "account:first")
+        await reopened.waitForLoad()
+        await assertError(.damagedRecords) {
+            _ = try await reopened.readEditorDraft(String.self, context: context, babyID: diary, epoch: reopened.epoch)
+        }
+        let repaired = try XCTUnwrap(store.queueEditorDraft("draft", context: context, creationID: diary,
+                                                            babyID: diary, epoch: store.epoch))
+        await repaired.value
         let backup = directory.appendingPathComponent("HealthDrafts-held")
         try FileManager.default.moveItem(at: root, to: backup)
         XCTAssertTrue(FileManager.default.createFile(atPath: root.path, contents: Data()))
         await assertError(.unavailable) {
-            _ = try await reopened.readEditorDraft(
-                HealthFactDraftSnapshot.self, context: context, babyID: failureDiary, epoch: reopened.epoch
-            )
+            _ = try await store.readEditorDraft(String.self, context: context, babyID: diary, epoch: store.epoch)
+        }
+        await assertError(.unavailable) {
+            try await store.removeEditorDraft(context: context, babyID: diary, epoch: store.epoch)
         }
         do {
-            try await reopened.removeEditorDraft(context: context, babyID: failureDiary, epoch: reopened.epoch)
-            XCTFail("Expected draft removal to fail")
-        } catch {}
-        do {
-            _ = try await reopened.purge([failureDiary], scopes: ["account:first"])
+            _ = try await store.purge([diary], scopes: ["account:first"])
             XCTFail("Expected draft purge to report an inaccessible directory")
-        } catch {
-            // The database and calendar ID must remain available for a later retry.
-        }
+        } catch {}
         try FileManager.default.removeItem(at: root)
         try FileManager.default.moveItem(at: backup, to: root)
-        reopened.bind(babyID: failureDiary, scope: "account:first")
-        await reopened.waitForLoad()
-        XCTAssertEqual(reopened.records.map(\.id), [calendar.id])
-        let removed = try await reopened.purge([failureDiary], scopes: ["account:first"])
-        XCTAssertEqual(removed[failureDiary], [calendar.id])
-        try await reopened.closeForTesting()
-        try await first.closeForTesting()
-        try await memory.closeForTesting()
-        try FileManager.default.removeItem(at: directory)
+        store.bind(babyID: diary, scope: "account:first")
+        await store.waitForLoad()
+        XCTAssertEqual(store.records.map(\.id), [calendar.id])
+        let removed = try await store.purge([diary], scopes: ["account:first"])
+        XCTAssertEqual(removed[diary], [calendar.id])
+        try await closeStores([reopened, store], directory: directory)
     }
 
     // HE-OV-S: a course is an ordinary record for the sync machinery — the pending
@@ -370,8 +337,7 @@ final class HealthStorageTests: XCTestCase {
     // HE-S: reselecting the same diary does not reactivate an old editor;
     // losing access purges that diary without touching others, reset purges all.
     func testSelectionRevocationAndResetRemainIsolatedOnDisk() async throws {
-        let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("PR161-scope-selection-" + UUID().uuidString, isDirectory: true)
+        let directory = temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory.appendingPathComponent("HealthDrafts")) }
         let storage = HealthStorage(inMemory: false, testing: false, directory: directory)
         let first = HealthAccess(babyID: UUID(), scope: "account:first")
@@ -424,10 +390,7 @@ final class HealthStorageTests: XCTestCase {
         try await store.purge(scopes: [first.scope])
         let occupiedAfterReset = try await reopened.occupiedDiaries([first.babyID, second.babyID])
         XCTAssertTrue(occupiedAfterReset.isEmpty)
-        try await reopened.closeForTesting()
-        try await store.closeForTesting()
-        try await storage.closeForTesting()
-        try FileManager.default.removeItem(at: directory)
+        try await closeStores([store], storage: [reopened, storage], directory: directory)
     }
 
     // HE-S: damaged rows are isolated in protected SQLite; malformed rows cannot
@@ -506,8 +469,7 @@ final class HealthStorageTests: XCTestCase {
     // HE-S: first confirmed owner gets the existing local records, never a
     // second account, even after the first account deletes its last record.
     func testFirstConfirmedOwnerAtomicallyAdoptsLocalRows() async throws {
-        let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("PR161-scope-first-" + UUID().uuidString, isDirectory: true)
+        let directory = temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory.appendingPathComponent("HealthDrafts")) }
         let babyID = UUID()
         let local = HealthAccess(babyID: babyID, scope: "local")
@@ -591,8 +553,17 @@ final class HealthStorageTests: XCTestCase {
             String.self, context: context, babyID: babyID, epoch: store.epoch
         )
         XCTAssertNil(localAfterPurge)
+        try await closeStores([store], storage: [reopened, storage], directory: directory)
+    }
 
-        // Draft-only first binding: a destination collision interrupts the move after DB commit.
+    // HE-DRAFT: a destination collision interrupts a draft-only transfer after DB commit.
+    func testDraftFirstBindingCollisionRetainsBothUntilRetry() async throws {
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory.appendingPathComponent("HealthDrafts")) }
+        let owner = HealthAccess(babyID: UUID(), scope: "account:first", promoteLocal: true)
+        let other = HealthAccess(babyID: owner.babyID, scope: "account:other", promoteLocal: true)
+        let context = HealthDraftContext.visit(recordID: nil, rescheduling: false, items: [])
+        let store = HealthStore(testing: false, directory: directory)
         let draftOnly = UUID()
         store.bind(babyID: draftOnly, scope: "local", localMode: true)
         await store.waitForLoad()
@@ -644,6 +615,27 @@ final class HealthStorageTests: XCTestCase {
         )
         XCTAssertEqual(recovered, "local draft only")
         XCTAssertFalse(FileManager.default.fileExists(atPath: sourceFolder.path))
+        let otherContext = HealthDraftContext.fact(
+            kind: .vaccine, recordID: nil, items: [], visitID: nil, manualDose: nil
+        )
+        let trigger = try XCTUnwrap(restarted.queueEditorDraft(
+            "keep", context: otherContext, creationID: UUID(), babyID: draftOnly, epoch: restarted.epoch
+        ))
+        await trigger.value
+        let movedFile = targetFolder.appendingPathComponent(sourceFile.lastPathComponent)
+        try FileManager.default.setAttributes(
+            [.modificationDate: Date(timeIntervalSinceNow: -15 * 24 * 60 * 60)], ofItemAtPath: movedFile.path
+        )
+        try Data().write(to: targetFolder.appendingPathComponent(".first-owner-" + ownerHash))
+        let pruning = HealthStore(testing: false, directory: directory)
+        pruning.bind(babyID: draftOnly, scope: owner.scope, promoteLocal: true)
+        await pruning.waitForLoad()
+        let kept = try await pruning.readEditorDraft(
+            String.self, context: otherContext, babyID: draftOnly, epoch: pruning.epoch
+        )
+        XCTAssertEqual(kept, "keep")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: movedFile.path))
+        try await pruning.closeForTesting()
         try await restarted.purge([draftOnly], scopes: [owner.scope, "offline:" + owner.scope])
         restarted.bind(babyID: draftOnly, scope: "local")
         await restarted.waitForLoad()
@@ -651,7 +643,19 @@ final class HealthStorageTests: XCTestCase {
             String.self, context: context, babyID: draftOnly, epoch: restarted.epoch
         )
         XCTAssertNil(afterDraftOnlyPurge)
+        try await closeStores([restarted, store], directory: directory)
+    }
 
+    // HE-DRAFT: pending first-owner transfers preserve addressable discard and scoped purge.
+    func testPendingFirstBindingDraftDeletionAndPurge() async throws {
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory.appendingPathComponent("HealthDrafts")) }
+        let owner = HealthAccess(babyID: UUID(), scope: "account:first", promoteLocal: true)
+        let context = HealthDraftContext.visit(recordID: nil, rescheduling: false, items: [])
+        let root = directory.appendingPathComponent("HealthDrafts")
+        let localHash = SHA256.hash(data: Data("local".utf8)).map { String(format: "%02x", $0) }.joined()
+        let ownerHash = SHA256.hash(data: Data(owner.scope.utf8)).map { String(format: "%02x", $0) }.joined()
+        let restarted = HealthStore(testing: false, directory: directory)
         for action in 0 ... 2 {
             let pendingPurge = UUID()
             restarted.bind(babyID: pendingPurge, scope: "local", localMode: true)
@@ -701,16 +705,11 @@ final class HealthStorageTests: XCTestCase {
             )
             XCTAssertNil(afterPendingPurge)
         }
-        try await restarted.closeForTesting()
-        try await reopened.closeForTesting()
-        try await store.closeForTesting()
-        try await storage.closeForTesting()
-        try FileManager.default.removeItem(at: directory)
+        try await closeStores([restarted], directory: directory)
     }
 
     func testFirstOwnerBindingDoesNotPartiallyMoveConflictingLocalRows() async throws {
-        let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("PR161-scope-conflict-" + UUID().uuidString, isDirectory: true)
+        let directory = temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory.appendingPathComponent("HealthDrafts")) }
         let babyID = UUID()
         let local = HealthAccess(babyID: babyID, scope: "local")
@@ -786,8 +785,7 @@ final class HealthStorageTests: XCTestCase {
     // HE-S: losing an upload ACK and reopening after a local deletion
     // preserves the sent snapshot without restoring the deleted record.
     func testPendingSnapshotSurvivesLocalDeletionAndReopen() async throws {
-        let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("PR161-consumed-sync-" + UUID().uuidString, isDirectory: true)
+        let directory = temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory.appendingPathComponent("HealthDrafts")) }
         let babyID = UUID()
         let scope = "account:owner"
@@ -858,6 +856,14 @@ final class HealthStorageTests: XCTestCase {
         )
         XCTAssertEqual(keptAfterConflict, snapshot)
         let beforeRemoteDelete = try await reopened.syncState(channel: channel, epoch: reopened.epoch)
+        await assertError(.conflict) {
+            try await reopened.applySync(channel: channel, epoch: reopened.epoch, expected: beforeRemoteDelete.local,
+                                         records: [], version: 1)
+        }
+        let keptAfterOldVersion = try await reopened.readEditorDraft(
+            HealthVisitEditor.DraftSnapshot.self, context: context, babyID: babyID, epoch: reopened.epoch
+        )
+        XCTAssertEqual(keptAfterOldVersion, snapshot)
         try await reopened.applySync(channel: channel, epoch: reopened.epoch, expected: beforeRemoteDelete.local,
                                      records: [], version: 3)
         let afterRemoteDelete = HealthStore(directory: directory)
@@ -881,8 +887,7 @@ final class HealthStorageTests: XCTestCase {
     // HE-S: switching iCloud off moves the owner's base with their records.
     // A deletion remains pending after reopen; scoped purge drops the base.
     func testConfirmedOwnerRoundTripsThroughLocalModeAcrossReopen() async throws {
-        let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("PR161-scope-roundtrip-" + UUID().uuidString, isDirectory: true)
+        let directory = temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory.appendingPathComponent("HealthDrafts")) }
         let babyID = UUID()
         let local = HealthAccess(babyID: babyID, scope: "local")
@@ -971,8 +976,7 @@ final class HealthStorageTests: XCTestCase {
     // HE-S: both addressed removal and "start over" apply to the account,
     // including its offline rows, not to a foreign row with the same baby ID.
     func testScopedDeletionAndResetPreserveOtherAccount() async throws {
-        let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("PR161-scope-purge-" + UUID().uuidString, isDirectory: true)
+        let directory = temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory.appendingPathComponent("HealthDrafts")) }
         let babyID = UUID()
         let otherBabyID = UUID()
@@ -1010,6 +1014,36 @@ final class HealthStorageTests: XCTestCase {
         XCTAssertTrue(unboundAfterReset.records.isEmpty)
         XCTAssertEqual(unrelatedAfterReset.records.count, 1)
         XCTAssertEqual(sameUUIDAfterReset.records.count, 1)
+        // Draft-only diaries still obey the diary filter and account binding.
+        let store = HealthStore(directory: directory)
+        let context = HealthDraftContext.visit(recordID: nil, rescheduling: false, items: [])
+        let target = UUID()
+        let outside = UUID()
+        let bound = UUID()
+        store.bind(babyID: bound, scope: owner.scope, promoteLocal: true)
+        await store.waitForLoad()
+        XCTAssertTrue(store.records.isEmpty)
+        for id in [target, outside, bound] {
+            store.bind(babyID: id, scope: "local")
+            await store.waitForLoad()
+            let pending = try XCTUnwrap(store.queueEditorDraft(
+                id.uuidString, context: context, creationID: id, babyID: id, epoch: store.epoch
+            ))
+            await pending.value
+            XCTAssertTrue(store.records.isEmpty)
+        }
+        _ = try await store.purge(
+            [target, bound], scopes: [owner.scope], unboundLocalDiaries: [target, outside, bound]
+        )
+        for (id, shouldRemain) in [(target, false), (outside, true), (bound, true)] {
+            store.bind(babyID: id, scope: "local")
+            await store.waitForLoad()
+            let value = try await store.readEditorDraft(
+                String.self, context: context, babyID: id, epoch: store.epoch
+            )
+            XCTAssertEqual(value, shouldRemain ? id.uuidString : nil)
+        }
+        try await store.closeForTesting()
         try await storage.closeForTesting()
         try FileManager.default.removeItem(at: directory)
     }
@@ -1070,8 +1104,7 @@ final class HealthStorageTests: XCTestCase {
     // HE-V: the vaccination the editor creates — including stage and dose details — survives a
     // store reopen; its deletion stays gone.
     func testVaccinationSurvivesReopenAndStaysDeleted() async throws {
-        let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("PR161-consumed-local-" + UUID().uuidString, isDirectory: true)
+        let directory = temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory.appendingPathComponent("HealthDrafts")) }
         let babyID = UUID()
         let access = HealthAccess(babyID: babyID, scope: "local")
@@ -1226,5 +1259,17 @@ final class HealthStorageTests: XCTestCase {
 
     private func temporaryDirectory() -> URL {
         FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    }
+
+    private func closeStores(
+        _ stores: [HealthStore], storage: [HealthStorage] = [], directory: URL
+    ) async throws {
+        for store in stores {
+            try await store.closeForTesting()
+        }
+        for item in storage {
+            try await item.closeForTesting()
+        }
+        try FileManager.default.removeItem(at: directory)
     }
 }
