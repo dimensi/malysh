@@ -26,45 +26,60 @@ final class StorefrontLiveActivityScenes: XCTestCase {
         }
         XCTAssertTrue(cover.isHittable)
         let controls = [StorefrontLocale.label("Завершить кормление", "End feeding", "Тамақтандыруды аяқтау"), StorefrontLocale.label("Завершить сон", "End sleep", "Ұйқыны аяқтау"), StorefrontLocale.label("Начать кормление левой грудью", "Start feeding on the left breast", "Сол емшекпен тамақтандыруды бастау")]
-        let activityCells = controls.map { title in
-            cover.buttons.matching(identifier: "ListCell").containing(.button, identifier: title).firstMatch
+        let less = cover.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", StorefrontLocale.label("Показать меньше", "Show less", "Жасыру"))).firstMatch
+        let cells = cover.buttons.matching(identifier: "ListCell").containing(.other, identifier: "activity-content-view")
+        let childTitle = NSPredicate(format: "label BEGINSWITH %@", "\(StorefrontLocale.child) · ")
+        let title = cover.staticTexts.matching(childTitle).firstMatch
+        let collapsed = cover.scrollViews.matching(identifier: "ListCell").containing(.other, identifier: "activity-content-view")
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            guard title.exists else { return false }
+            return less.exists || collapsed.containing(.staticText, identifier: title.label).firstMatch.exists
+        }, object: nil)
+        let appeared = XCTWaiter.wait(for: [ready], timeout: 40) == .completed
+        func diagnostic() {
+            let screenshot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            screenshot.name = "live-activity-permission-diagnostic"
+            screenshot.lifetime = .deleteOnSuccess
+            add(screenshot)
+            let hierarchy = XCTAttachment(string: system.debugDescription)
+            hierarchy.name = "live-activity-permission-hierarchy"
+            hierarchy.lifetime = .deleteOnSuccess
+            add(hierarchy)
         }
+        guard appeared else {
+            diagnostic()
+            XCTFail("Native activity group did not appear")
+            return
+        }
+        if !less.exists && collapsed.containing(.staticText, identifier: title.label).firstMatch.exists {
+            // The collapsed group is exposed as a ScrollView ListCell on Simulator 27.2.
+            system.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.77)).tap()
+        }
+        diagnostic()
+        let question = cover.staticTexts.matching(NSPredicate(
+            format: "(label CONTAINS[c] %@ OR label CONTAINS[c] %@) AND label CONTAINS %@",
+            "Malysh", "Малыш", "?"
+        )).firstMatch
         let allowTitles = StorefrontLocale.allow + ["Рұқсат беру"]
-        for _ in 0 ..< 6 {
-            var hasPermission = false
-            for (index, cell) in activityCells.enumerated() {
-                let actions = cell.buttons.matching(identifier: "swipe-action-button-identifier")
-                guard actions.firstMatch.exists else { continue }
-                hasPermission = true
-                let allow = actions.matching(NSPredicate(format: "label IN %@", allowTitles)).firstMatch
-                if allow.isHittable {
-                    allow.tap()
-                } else if allow.exists {
-                    cover.scrollViews.containing(.button, identifier: controls[index]).firstMatch.swipeUp()
-                }
-            }
-            if !hasPermission && controls.allSatisfy({ cover.buttons[$0].firstMatch.isHittable }) {
+        for _ in 0 ..< 3 {
+            guard question.exists else { break }
+            let cell = cells.containing(.staticText, identifier: question.label).firstMatch
+            let allow = cell.buttons.matching(identifier: "swipe-action-button-identifier")
+                .matching(NSPredicate(format: "label IN %@", allowTitles)).firstMatch
+            if allow.exists && allow.isHittable {
+                allow.tap()
+            } else if allow.exists {
+                cover.scrollViews.containing(.staticText, identifier: question.label).firstMatch.swipeUp()
+            } else {
                 break
             }
-            // iOS initially groups an app's activities. Expand the real system group,
-            // including a first-run permission that can be hidden inside that group.
-            let less = cover.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", StorefrontLocale.label("Показать меньше", "Show less", "Жасыру"))).firstMatch
-            if !hasPermission && !less.exists && !controls.allSatisfy({ cover.buttons[$0].firstMatch.isHittable }) {
-                // Simulator 27.2 exposes the collapsed ListCell with y=0 in XCTest,
-                // although SpringBoard draws the group near the bottom of the screen.
-                // Tap the visible group's body, away from the real action buttons.
-                system.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.77)).tap()
-            }
-            Thread.sleep(forTimeInterval: 1)
         }
+        diagnostic()
         for title in controls {
             XCTAssertTrue(cover.buttons[title].firstMatch.isHittable,
                           "Native activity is not visibly expanded: \(title)")
         }
-        for cell in activityCells {
-            XCTAssertFalse(cell.buttons.matching(identifier: "swipe-action-button-identifier").firstMatch.exists,
-                           "A Live Activity permission action remains")
-        }
+        XCTAssertFalse(question.exists, "A Live Activity permission question remains")
         XCTAssertFalse(cover.buttons.matching(identifier: "swipe-action-button-identifier").firstMatch.exists,
                        "A system permission action remains")
         let screen = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
