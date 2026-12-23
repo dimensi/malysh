@@ -6,6 +6,9 @@ struct HealthPlanDetailView: View {
     let key: String
     let path: Set<HealthRoute>
 
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.healthDraftPresented) private var draftPresented
+
     private enum Editor: Identifiable {
         case plan(HealthPlanItem, HealthRecord?)
         case fact(HealthPlanItem)
@@ -39,6 +42,14 @@ struct HealthPlanDetailView: View {
     @State private var confirmsReset = false
     @State private var noteEdit: NoteEdit?
     @State private var noteError: String?
+    @State private var isSavingNote = false
+    @State private var ownsDraftPresentation = false
+    @State private var confirmsNoteExit = false
+    @State private var isLeavingNote = false
+
+    private var noteNeedsProtection: Bool {
+        noteEdit != nil || isSavingNote || isLeavingNote
+    }
 
     private struct NoteEdit {
         let original: String?
@@ -75,6 +86,8 @@ struct HealthPlanDetailView: View {
             }
         }
         .navigationBarTitleDisplayMode(.inline)
+        .navigationBarBackButtonHidden(noteNeedsProtection)
+        .interactiveDismissDisabled(noteNeedsProtection)
         .disabled(operation != nil)
         .sheet(item: $editor, onDismiss: openCreatedVisit) { selection in
             HealthFormStack {
@@ -103,7 +116,19 @@ struct HealthPlanDetailView: View {
         .navigationDestination(item: $openedVisitID) { id in
             HealthDestinationView(store: store, baby: baby, route: .visit(id), ancestors: path)
         }
-        .onDisappear { operation?.cancel() }
+        .onAppear { updateDraftProtection() }
+        .onChange(of: noteNeedsProtection) { updateDraftProtection() }
+        .onChange(of: store.epoch) {
+            operation?.cancel()
+            noteEdit = nil
+            releaseDraftProtection()
+        }
+        .onDisappear {
+            operation?.cancel()
+            if isLeavingNote || !noteNeedsProtection || store.epoch != epoch {
+                releaseDraftProtection()
+            }
+        }
         .alert("Вернуть к календарю?", isPresented: $confirmsReset) {
             Button("Вернуть к календарю", role: .destructive) { resetToCalendar() }
             Button("Отмена", role: .cancel) {}
@@ -125,6 +150,24 @@ struct HealthPlanDetailView: View {
     private func openCreatedVisit() {
         openedVisitID = createdVisitID
         createdVisitID = nil
+    }
+
+    private func updateDraftProtection() {
+        guard !isLeavingNote else { return }
+        if noteNeedsProtection, store.epoch == epoch {
+            if !draftPresented.wrappedValue {
+                ownsDraftPresentation = true
+                draftPresented.wrappedValue = true
+            }
+        } else {
+            releaseDraftProtection()
+        }
+    }
+
+    private func releaseDraftProtection() {
+        guard ownsDraftPresentation else { return }
+        ownsDraftPresentation = false
+        draftPresented.wrappedValue = false
     }
 
     private func shortTitle(_ kind: HealthKind) -> LocalizedStringKey {
@@ -169,16 +212,45 @@ struct HealthPlanDetailView: View {
                 && bookingIsCurrent(item, visit: visit, projection: projection)
         }
 
+        // Keep other destinations and sheets closed until the inline draft is resolved, so their
+        // presentation lifetimes cannot clear the shared draft flag while this draft is still alive.
         return List {
             header(item, baseline: baseline, legacy: legacy,
                    showsMoveControl: !manual && !legacy && item.disposition == .deferred && !due && canSchedule)
+                .disabled(noteNeedsProtection)
             actions(item, projection: projection, due: due, canSchedule: canSchedule)
+                .disabled(noteNeedsProtection)
             infoRow(item, baseline: baseline, projection: projection)
+                .disabled(noteNeedsProtection)
             notes(item, manual: manual, legacy: legacy)
             visitsSection(item, visits: visits, candidates: attachCandidates)
+                .disabled(noteNeedsProtection)
             history(item, facts: referenceFacts(item, projection: projection), completion: completion)
+                .disabled(noteNeedsProtection)
         }
         .toolbar {
+            ToolbarItem(placement: .topBarLeading) {
+                if noteNeedsProtection {
+                    Button {
+                        healthDismissKeyboard()
+                        confirmsNoteExit = true
+                    } label: {
+                        Label("Назад", systemImage: "chevron.backward")
+                    }
+                    .accessibilityIdentifier("health.plan.note.back")
+                    .disabled(isSavingNote)
+                    .confirmationDialog(
+                        "Закрыть без сохранения?", isPresented: $confirmsNoteExit, titleVisibility: .visible
+                    ) {
+                        Button("Закрыть без сохранения", role: .destructive) {
+                            isLeavingNote = true
+                            noteEdit = nil
+                            dismiss()
+                        }
+                        Button("Остаться", role: .cancel) {}
+                    }
+                }
+            }
             ToolbarItem(placement: .topBarTrailing) {
                 if manual {
                     Button { editor = .plan(item, record) } label: {
@@ -203,6 +275,7 @@ struct HealthPlanDetailView: View {
                         Label("Ещё", systemImage: "ellipsis.circle")
                     }
                     .accessibilityIdentifier("health.plan.more")
+                    .disabled(noteNeedsProtection)
                 }
             }
         }
@@ -656,10 +729,14 @@ struct HealthPlanDetailView: View {
                         get: { noteEdit == nil ? item.note : noteEdit?.text },
                         set: { value in
                             if var draft = noteEdit {
-                                draft.text = value
-                                noteEdit = draft
+                                if (value ?? "") == (draft.original ?? "") {
+                                    noteEdit = nil
+                                } else {
+                                    draft.text = value
+                                    noteEdit = draft
+                                }
                             } else if value != item.note {
-                                noteEdit = NoteEdit(original: item.note?.healthFieldValue, text: value)
+                                noteEdit = NoteEdit(original: item.note, text: value)
                             }
                         }
                     ),
@@ -668,10 +745,14 @@ struct HealthPlanDetailView: View {
                 if (noteEdit == nil ? item.note : noteEdit?.text)?.healthFieldValue != nil {
                     Button("Очистить заметку") {
                         if var draft = noteEdit {
-                            draft.text = nil
-                            noteEdit = draft
+                            if (draft.original ?? "").isEmpty {
+                                noteEdit = nil
+                            } else {
+                                draft.text = nil
+                                noteEdit = draft
+                            }
                         } else {
-                            noteEdit = NoteEdit(original: item.note?.healthFieldValue, text: nil)
+                            noteEdit = NoteEdit(original: item.note, text: nil)
                         }
                     }
                 }
@@ -689,8 +770,12 @@ struct HealthPlanDetailView: View {
 
     private func saveNote(_ item: HealthPlanItem, edit: NoteEdit) {
         guard operation == nil, store.epoch == epoch else { return }
+        isSavingNote = true
         operation = Task {
-            defer { operation = nil }
+            defer {
+                operation = nil
+                isSavingNote = false
+            }
             do {
                 let projection = HealthProjection(baby: baby, records: store.records)
                 guard store.epoch == epoch,
@@ -709,7 +794,7 @@ struct HealthPlanDetailView: View {
                     noteEdit = nil
                     return
                 }
-                guard saved == edit.original else {
+                guard saved == edit.original?.healthFieldValue else {
                     noteError =
                         String(
                             localized: "Заметка уже изменилась. Скопируйте свой текст, затем отмените изменения, чтобы увидеть сохранённую версию."

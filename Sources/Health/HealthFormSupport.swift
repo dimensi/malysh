@@ -56,7 +56,7 @@ struct HealthInputField: View {
             TextField(
                 label,
                 text: $text,
-                prompt: prompt.map { Text($0).foregroundStyle(.secondary) },
+                prompt: prompt.map { Text($0) },
                 axis: axis
             )
             .keyboardType(keyboard)

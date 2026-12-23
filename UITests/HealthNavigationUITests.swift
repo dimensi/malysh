@@ -178,7 +178,7 @@ final class HealthNavigationUITests: XCTestCase {
     }
 
     // HE-V: a calendar vaccination records paper-certificate fields, note and reaction.
-    func testVaccinationFromCalendarRecordsPaperCertificateFields() {
+    func testVaccinationFromCalendarRecordsPaperCertificateFields() throws {
         let app = launch(["--health-navigation-fixture"])
         openHealthHome(app)
 
@@ -189,6 +189,53 @@ final class HealthNavigationUITests: XCTestCase {
         ).firstMatch
         XCTAssertTrue(vaccineRow.waitUntilHittable())
         vaccineRow.tap()
+
+        // HE-F: an inline draft must not disappear when leaving the plan.
+        let planNote = app.textFields["health.plan.note"]
+        scrollToAndTap(planNote, in: app)
+        planNote.typeText("Черновик плана")
+        let leaveNote = app.buttons["health.plan.note.back"]
+        XCTAssertTrue(leaveNote.waitUntilHittable())
+        leaveNote.tap()
+        let discardNote = app.buttons["Закрыть без сохранения"]
+        XCTAssertTrue(discardNote.waitUntilHittable())
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.8)).tap()
+        XCTAssertTrue(discardNote.waitUntilGone())
+        XCTAssertEqual(planNote.value as? String, "Черновик плана")
+
+        let healthURL = try XCTUnwrap(URL(
+            string: "malysh://health?baby=22222222-2222-4222-8222-222222222222"
+        ))
+        XCUIDevice.shared.system.open(healthURL)
+        XCTAssertTrue(leaveNote.waitUntilHittable())
+        XCTAssertEqual(planNote.value as? String, "Черновик плана")
+        leaveNote.tap()
+        XCTAssertTrue(discardNote.waitUntilHittable())
+        discardNote.tap()
+        XCTAssertTrue(app.navigationBars["Здоровье"].waitUntilExists())
+        scrollToAndTap(app.buttons["health.home.vaccine"], in: app)
+        XCTAssertTrue(app.navigationBars["Прививки"].waitUntilExists())
+
+        XCTAssertTrue(vaccineRow.waitUntilHittable())
+        vaccineRow.tap()
+        XCTAssertTrue(planNote.waitUntilExists())
+        let emptyNote = planNote.value as? String ?? ""
+        XCTAssertTrue(emptyNote.isEmpty || emptyNote == planNote.placeholderValue)
+        scrollToAndTap(planNote, in: app)
+        planNote.typeText("Заметка плана")
+        let savePlanNote = app.buttons["Сохранить заметку"]
+        scrollToAndTap(savePlanNote, in: app)
+        XCTAssertTrue(savePlanNote.waitUntilGone())
+        let planBar = app.navigationBars["Прививка"]
+        let backToVaccines = planBar.buttons["Прививки"]
+        XCTAssertTrue(backToVaccines.waitUntilHittable())
+        backToVaccines.tap()
+        XCTAssertTrue(vaccineRow.waitUntilHittable())
+        vaccineRow.tap()
+        XCTAssertEqual(planNote.value as? String, "Заметка плана")
+        scrollToAndTap(app.buttons["Очистить заметку"], in: app)
+        scrollToAndTap(savePlanNote, in: app)
+        XCTAssertTrue(savePlanNote.waitUntilGone())
 
         let primary = app.buttons["health.plan.primary"]
         XCTAssertTrue(primary.waitUntilHittable())
