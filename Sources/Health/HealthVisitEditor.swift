@@ -345,7 +345,7 @@ struct HealthVisitEditor: View {
                         return
                     }
                     let itemsValid = canConfirmItems(snapshot.visit)
-                    let stalePlanLinks = hasStalePlanLinks(snapshot.visit)
+                    let stalePlanLinks = hasStalePlanLinks(snapshot.visit) || hasUnavailablePlanLinks(snapshot.visit)
                     visit = snapshot.visit
                     end = snapshot.end
                     showsCustomEnd = snapshot.showsCustomEnd
@@ -353,7 +353,7 @@ struct HealthVisitEditor: View {
                     savedDraft = nil
                     if !itemsValid || stalePlanLinks {
                         recoveryMessage = stalePlanLinks
-                            ? "Некоторые связанные пункты уже выполнены. Отвяжите их перед сохранением."
+                            ? "Некоторые связанные пункты недоступны или уже выполнены. Отвяжите их перед сохранением."
                             : "Связанный визит или доза больше недоступны. Проверьте данные перед сохранением."
                         recoveryNotice = true
                     }
@@ -641,15 +641,24 @@ struct HealthVisitEditor: View {
         )
     }
 
+    private func hasUnavailablePlanLinks(_ value: MedicalVisit) -> Bool {
+        HealthProjection(baby: baby, records: store.records).hasUnavailableNewPlanLinks(
+            value.items, existing: record?.healthLinkedVisit?.items ?? []
+        )
+    }
+
     private func canCommit(_ value: MedicalVisit) -> Bool {
         store.canAccessEditor(babyID: baby.id, epoch: epoch)
-            && canConfirmItems(value) && !hasStalePlanLinks(value)
+            && canConfirmItems(value) && !hasStalePlanLinks(value) && !hasUnavailablePlanLinks(value)
     }
 
     private func showSaveError(_ error: Error, value: MedicalVisit) {
         guard canUpdateUI else { return }
-        self.error = hasStalePlanLinks(value)
-            ? String(localized: "Некоторые связанные пункты уже выполнены. Отвяжите их перед сохранением.")
+        self.error = hasStalePlanLinks(value) || hasUnavailablePlanLinks(value)
+            ?
+            String(
+                localized: "Некоторые связанные пункты недоступны или уже выполнены. Отвяжите их перед сохранением."
+            )
             : error.localizedDescription
     }
 

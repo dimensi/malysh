@@ -1,6 +1,13 @@
 {
   "sourceLanguage": "ru",
   "strings": {
+    "Некоторые связанные пункты недоступны или уже выполнены. Отвяжите их перед сохранением.": {
+      "localizations": {
+        "ru": { "stringUnit": { "state": "translated", "value": "Некоторые связанные пункты недоступны или уже выполнены. Отвяжите их перед сохранением." } },
+        "en-US": { "stringUnit": { "state": "needs_review", "value": "Some linked plan items are unavailable or already completed. Unlink them before saving." } },
+        "kk-Cyrl": { "stringUnit": { "state": "needs_review", "value": "Байланыстырылған жоспардың кейбір тармақтары қолжетімсіз немесе орындалған. Сақтамас бұрын олардың байланысын алып тастаңыз." } }
+      }
+    },
     "Некоторые связанные пункты уже выполнены. Отвяжите их перед сохранением.": {
       "localizations": {
         "ru": { "stringUnit": { "state": "translated", "value": "Некоторые связанные пункты уже выполнены. Отвяжите их перед сохранением." } },

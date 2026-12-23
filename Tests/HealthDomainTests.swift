@@ -177,6 +177,21 @@ final class HealthDomainTests: XCTestCase {
         let individualOnly = HealthProjection(baby: child, records: records + [noRU], now: now, schedule: updated)
         XCTAssertEqual(Set(individualOnly.planItems.map(\.key)), ["routine", "individual"])
         XCTAssertEqual(individualOnly.visiblePlanItems, individualOnly.planItems)
+        let virtual = try XCTUnwrap(before.linkablePlanItems.first { $0.key == "routine" })
+        let calendarOff = HealthProjection(baby: child, records: [noRU], now: now, timeZone: utc, schedule: original)
+        XCTAssertFalse(before.hasUnavailableNewPlanLinks([virtual], existing: []))
+        XCTAssertTrue(calendarOff.hasUnavailableNewPlanLinks([virtual], existing: []))
+        XCTAssertFalse(calendarOff.hasUnavailableNewPlanLinks([virtual], existing: [virtual]))
+        XCTAssertFalse(calendarOff.hasUnavailableNewPlanLinks([virtual], existing: [], contextual: [virtual]))
+        XCTAssertFalse(individualOnly.hasUnavailableNewPlanLinks([individual], existing: []))
+        var reference = virtual
+        reference.annual = true
+        XCTAssertFalse(calendarOff.hasUnavailableNewPlanLinks([reference], existing: []))
+        var optional = virtual
+        optional.vaccineDose = HealthVaccineDose(direction: .acwy, productID: "product", schemeID: "manual",
+                                                 ordinal: 1, rulesVersion: 1)
+        XCTAssertFalse(calendarOff.hasUnavailableNewPlanLinks([optional], existing: []))
+        XCTAssertFalse(calendarOff.hasUnavailableNewPlanLinks([], existing: []))
 
         let fullSetting = HealthRecord(babyID: child.id, body: .calendar("RU-all"))
         let full = HealthProjection(baby: child, records: [fullSetting], now: now, timeZone: utc, schedule: updated)

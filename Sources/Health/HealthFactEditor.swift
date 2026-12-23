@@ -300,7 +300,7 @@ struct HealthFactEditor: View {
                     }
                     let linkValid = validVisitLink(snapshot.fact, pastVisit: snapshot.pastVisit)
                     let doseValid = canConfirmOptionalDose(snapshot.fact)
-                    let stalePlanLinks = hasStalePlanLinks(snapshot.fact)
+                    let stalePlanLinks = hasStalePlanLinks(snapshot.fact) || hasUnavailablePlanLinks(snapshot.fact)
                     fact = snapshot.fact
                     draftVisit = snapshot.pastVisit
                     if !linkValid, snapshot.pastVisit == nil {
@@ -316,7 +316,7 @@ struct HealthFactEditor: View {
                     savedDraft = nil
                     if !linkValid || !doseValid || stalePlanLinks {
                         recoveryMessage = stalePlanLinks
-                            ? "Некоторые связанные пункты уже выполнены. Отвяжите их перед сохранением."
+                            ? "Некоторые связанные пункты недоступны или уже выполнены. Отвяжите их перед сохранением."
                             : "Связанный визит или доза больше недоступны. Проверьте данные перед сохранением."
                         recoveryNotice = true
                     }
@@ -1491,17 +1491,29 @@ struct HealthFactEditor: View {
         )
     }
 
+    private func hasUnavailablePlanLinks(_ value: HealthFact) -> Bool {
+        let visitItems = projection.visits.first {
+            $0.id == value.visitID && $0.healthLinkedVisit?.healthOccurred == true
+        }?.healthLinkedVisit?.items ?? []
+        return projection.hasUnavailableNewPlanLinks(
+            value.items, existing: record == nil ? [] : originalItems, contextual: visitItems
+        )
+    }
+
     private func canCommit(_ value: HealthFact, pastVisit: HealthPastVisitDraft?) -> Bool {
         store.canAccessEditor(babyID: baby.id, epoch: epoch)
             && validVisitLink(value, pastVisit: pastVisit)
             && canConfirmOptionalDose(value)
-            && !hasStalePlanLinks(value)
+            && !hasStalePlanLinks(value) && !hasUnavailablePlanLinks(value)
     }
 
     private func showSaveError(_ error: Error, value: HealthFact) {
         guard canUpdateUI else { return }
-        self.error = hasStalePlanLinks(value)
-            ? String(localized: "Некоторые связанные пункты уже выполнены. Отвяжите их перед сохранением.")
+        self.error = hasStalePlanLinks(value) || hasUnavailablePlanLinks(value)
+            ?
+            String(
+                localized: "Некоторые связанные пункты недоступны или уже выполнены. Отвяжите их перед сохранением."
+            )
             : error.localizedDescription
     }
 

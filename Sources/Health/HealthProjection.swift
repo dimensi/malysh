@@ -538,6 +538,15 @@ public struct HealthProjection: Sendable {
         }
     }
 
+    func hasUnavailableNewPlanLinks(
+        _ items: [HealthPlanItem], existing: [HealthPlanItem], contextual: [HealthPlanItem] = []
+    ) -> Bool {
+        let allowed = Set((linkablePlanItems + existing + contextual).map(\.key))
+        return items.contains {
+            !$0.isReferenceOnly && $0.vaccineDose == nil && !allowed.contains($0.key)
+        }
+    }
+
     private static func newer(_ left: HealthRecord, _ right: HealthRecord) -> Bool {
         if left.modifiedAt != right.modifiedAt {
             return left.modifiedAt > right.modifiedAt
