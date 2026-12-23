@@ -10,7 +10,7 @@ import { headerReference, renderHeaderPreview } from "./header-preview.mjs";
 import { galleryHTML } from "./gallery-template.mjs";
 import { renderContactSheets } from "./contact-sheets.mjs";
 import { defaultLocale, jobKey, locales, selectLocales } from "./locales.mjs";
-import { entryPath, jobFingerprint, normalizeManifest, verifyCapture, verifyManifestSource } from "./provenance.mjs";
+import { entryPath, normalizeManifest, prepareRenderJob, verifyCapture, verifyManifestSource } from "./provenance.mjs";
 import { missingGlyphs } from "./font-coverage.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -112,12 +112,15 @@ async function renderOne(
 ) {
   // A document's white margins are part of the page, not padding to trim.
   // Render it at the source size so future page formats stay intact too.
+  let documentSize;
   if (job.layout === "document") {
     const { width, height } = await sharp(
       path.join(root, job.sources[0]),
     ).metadata();
-    job = { ...job, width, height, transparent: false };
+    documentSize = { width, height };
   }
+  const { renderJob, fingerprint } = prepareRenderJob(job, documentSize);
+  job = renderJob;
   const page = await browser.newPage({
     viewport: { width: job.width, height: job.height },
     deviceScaleFactor: 1,
@@ -268,7 +271,7 @@ async function renderOne(
       format,
       bytes: image.length,
       sha256: hash(image),
-      jobFingerprint: jobFingerprint(job),
+      jobFingerprint: fingerprint,
       release: catalog.release,
       commit: catalog.commit,
       ...(job.artwork

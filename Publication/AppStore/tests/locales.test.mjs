@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { buildJobs } from "../studio/jobs.mjs";
 import { jobKey, selectLocales, validateCopy } from "../studio/locales.mjs";
-import { entryPath, jobFingerprint, normalizeManifest, verifyCapture, verifyManifestSource, verifyRenderedJob } from "../studio/provenance.mjs";
+import { entryPath, jobFingerprint, normalizeManifest, prepareRenderJob, verifyCapture, verifyManifestSource, verifyRenderedJob } from "../studio/provenance.mjs";
 import { renderHTML } from "../studio/template.mjs";
 import { galleryHTML } from "../studio/gallery-template.mjs";
 import { missingGlyphs } from "../studio/font-coverage.mjs";
@@ -90,6 +90,10 @@ test("LOC-P: localized provenance rejects Russian substitutes and stale digests 
   const entry = { path: "en-US/site/cover.webp", jobFingerprint: jobFingerprint(job) };
   assert.doesNotThrow(() => verifyRenderedJob(job, entry));
   assert.throws(() => verifyRenderedJob({ ...job, description: "Revised translation" }, entry), /перевод изменились/);
+  const document = { ...job, layout: "document", width: 1200, height: 1697 };
+  const prepared = prepareRenderJob(document, { width: 1191, height: 1684 });
+  assert.equal(prepared.renderJob.width, 1191);
+  assert.doesNotThrow(() => verifyRenderedJob(document, { jobFingerprint: prepared.fingerprint }));
 });
 
 test("LOC-P: bundled font stack covers all Kazakh milestone letters without system fallback", () => {

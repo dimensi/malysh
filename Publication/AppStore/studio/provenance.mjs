@@ -7,6 +7,13 @@ export function jobFingerprint(job) {
   return createHash("sha256").update(JSON.stringify(job)).digest("hex");
 }
 
+export function prepareRenderJob(job, documentSize) {
+  return {
+    fingerprint: jobFingerprint(job),
+    renderJob: documentSize ? { ...job, ...documentSize, transparent: false } : job,
+  };
+}
+
 export function verifyRenderedJob(job, entry) {
   if ((job.locale !== defaultLocale || entry.jobFingerprint) && entry.jobFingerprint !== jobFingerprint(job))
     throw new Error(`${entry.path}: задание или перевод изменились после рендера; пересоберите материал.`);
