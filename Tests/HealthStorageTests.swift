@@ -658,7 +658,7 @@ final class HealthStorageTests: XCTestCase {
         let restarted = HealthStore(testing: false, directory: directory)
         let cases = [
             (false, false), (false, true), (true, false), (true, true),
-            (false, false), (false, false),
+            (false, false), (false, false), (false, false),
         ]
         for (index, flags) in cases.enumerated() {
             let action = max(0, index - 3)
@@ -700,7 +700,7 @@ final class HealthStorageTests: XCTestCase {
                 try FileManager.default.createDirectory(at: foreignFolder, withIntermediateDirectories: true)
                 let scopes: Set<String> = foreign ? ["local", "account:other", "offline:account:other"] : ["local"]
                 try await restarted.purge(reset ? nil : [pendingPurge], scopes: scopes,
-                                          unboundLocalDiaries: [unbound])
+                                          unboundLocalDiaries: reset && !foreign ? [] : [unbound])
                 XCTAssertTrue(FileManager.default.fileExists(atPath: pendingFile.path))
                 XCTAssertTrue(FileManager.default.fileExists(atPath: pendingTargetFile.path))
                 XCTAssertEqual(FileManager.default.fileExists(atPath: unboundFolder.path), !reset)
