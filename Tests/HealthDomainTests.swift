@@ -412,6 +412,7 @@ final class HealthDomainTests: XCTestCase {
         )
         XCTAssertTrue(partial.hasStaleNewPlanLinks([a, c], existing: []))
         XCTAssertFalse(partial.hasStaleNewPlanLinks([c], existing: []))
+        XCTAssertFalse(partial.hasUnavailableNewPlanLinks([c], existing: [], contextual: [c]))
         XCTAssertFalse(partial.hasStaleNewPlanLinks([a], existing: [a]))
         XCTAssertFalse(partial.hasStaleNewPlanLinks([a], existing: [], excluding: combo.id))
         var reference = a
