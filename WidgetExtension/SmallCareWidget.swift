@@ -7,6 +7,7 @@ struct SmallCareWidget: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.widgetRenderingMode) private var renderingMode
     @Environment(\.calendar) private var calendar
+    @Environment(\.locale) private var locale
     @ScaledMetric(relativeTo: .title) private var timerSize = 25.0
     @ScaledMetric(relativeTo: .title) private var sceneTimerSize = 26.0
     @ScaledMetric(relativeTo: .title2) private var durationSize = 22.0
@@ -555,7 +556,8 @@ struct SmallCareWidget: View {
 
     private func sleepElapsedClock(_ start: Date) -> some View {
         // Leave headroom for the next hour while the live text advances beyond this timeline entry.
-        let compact = typeSize >= .xLarge || scene.entry.date.timeIntervalSince(start) >= 9.5 * 3600
+        let compact = locale.language.languageCode?.identifier == "kk"
+            || typeSize >= .xLarge || scene.entry.date.timeIntervalSince(start) >= 9.5 * 3600
         return clock(compact ? compactTime(start) : careElapsedTimer(start),
                      size: wakeDurationSize, tint: SceneColor.text, compact: compact)
             .accessibilityLabel(careElapsedTimer(start))
