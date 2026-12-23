@@ -785,9 +785,8 @@ final class HealthDraftDisk: @unchecked Sendable {
                 }
             }
             let owners = Set(scopes.map { scope in
-                let canonical = scope.hasPrefix("offline:") ? String(scope.dropFirst("offline:".count)) : scope
-                return ".first-owner-" + Self.digest(Data(canonical.utf8))
-            })
+                scope.hasPrefix("offline:") ? String(scope.dropFirst("offline:".count)) : scope
+            }.filter { $0.hasPrefix("account:") }.map { ".first-owner-" + Self.digest(Data($0.utf8)) })
             for folder in folders {
                 guard bound.contains(where: { $0.uuidString == folder.lastPathComponent }) else { continue }
                 let files: [String]

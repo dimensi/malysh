@@ -690,6 +690,9 @@ final class HealthStorageTests: XCTestCase {
             await restarted.waitForLoad()
             XCTAssertTrue(restarted.isReady)
             if action == 0 {
+                if !foreign {
+                    try Data().write(to: pendingSource.appendingPathComponent(".first-owner-" + localHash))
+                }
                 let unbound = UUID()
                 let unboundFolder = root.appendingPathComponent(localHash).appendingPathComponent(unbound.uuidString)
                 restarted.bind(babyID: unbound, scope: "local", localMode: true)
@@ -743,7 +746,8 @@ final class HealthStorageTests: XCTestCase {
                 XCTAssertEqual(try Data(contentsOf: pendingTargetFile), Data("collision".utf8))
             }
             try await restarted.purge([pendingPurge], scopes: [owner.scope, "offline:" + owner.scope])
-            XCTAssertFalse(FileManager.default.fileExists(atPath: pendingSource.path))
+            XCTAssertFalse(FileManager.default.fileExists(atPath: pendingFile.path))
+            XCTAssertEqual(FileManager.default.fileExists(atPath: pendingSource.path), action == 0 && !foreign)
             restarted.bind(babyID: pendingPurge, scope: "local")
             await restarted.waitForLoad()
             let afterPendingPurge = try await restarted.readEditorDraft(
