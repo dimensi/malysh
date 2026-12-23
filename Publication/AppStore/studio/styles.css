@@ -532,3 +532,6 @@ p {
   right: auto;
   width: calc(40vh * var(--body-ratio));
 }
+
+/* Manrope is missing a few Kazakh letters; use the bundled audited subset. */
+html[lang="kk-Cyrl"] body { font-family: Manrope, "Malysh Kazakh", sans-serif; }

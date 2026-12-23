@@ -14,23 +14,23 @@ final class StorefrontScenes: XCTestCase {
         tap(app.buttons["child.profile.open"], open: false)
         shot("01-today")
 
-        tap(tabs["История"])
-        tap(app.navigationBars["История"], open: false)
+        tap(tabs[StorefrontLocale.label("История", "History", "Тарих")])
+        tap(app.navigationBars[StorefrontLocale.label("История", "History", "Тарих")], open: false)
         shot("04-history")
         shot("01-family-parent")
 
-        tap(tabs["Статистика"])
-        tap(app.navigationBars["Статистика"], open: false)
+        tap(tabs[StorefrontLocale.label("Статистика", "Statistics", "Статистика")])
+        tap(app.navigationBars[StorefrontLocale.label("Статистика", "Statistics", "Статистика")], open: false)
         shot("05-statistics")
 
-        tap(tabs["Малыш"])
+        tap(tabs[StorefrontLocale.label("Малыш", "Baby", "Сәби")])
         tap(app.staticTexts["child.profile.name"], open: false)
         shot("06-profile")
         tap(app.buttons["measurement.history.weight"])
-        tap(app.navigationBars["Вес"], open: false)
+        tap(app.navigationBars[StorefrontLocale.label("Вес", "Weight", "Салмақ")], open: false)
         shot("06a-weight")
 
-        tap(tabs["Сегодня"])
+        tap(tabs[StorefrontLocale.label("Сегодня", "Today", "Бүгін")])
         tap(app.buttons["photo.gallery.open"])
         tap(app.staticTexts["photo.gallery.title"], open: false)
         shot("08-gallery")
@@ -38,7 +38,7 @@ final class StorefrontScenes: XCTestCase {
 
         tap(app.buttons["settings.open"])
         tap(app.buttons["settings.family"].firstMatch)
-        tap(app.staticTexts["Миша"].firstMatch, open: false)
+        tap(app.staticTexts[StorefrontLocale.father].firstMatch, open: false)
         shot("07-family")
     }
 
@@ -56,8 +56,8 @@ final class StorefrontScenes: XCTestCase {
             app.swipeUp()
         }
         tap(shortcuts)
-        tap(app.navigationBars["Команды Siri"], open: false)
-        XCTAssertFalse(app.staticTexts["Малыш Про"].firstMatch.exists)
+        tap(app.navigationBars[StorefrontLocale.label("Команды Siri", "Siri Shortcuts", "Siri командалары")], open: false)
+        XCTAssertFalse(app.staticTexts[StorefrontLocale.label("Малыш Про", "Malysh Pro", "Malysh Pro")].firstMatch.exists)
         shot("18-siri")
     }
 
@@ -94,10 +94,10 @@ final class StorefrontScenes: XCTestCase {
     }
 
     private func verifySupportLinks(in app: XCUIApplication) {
-        let support = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Поддержка"))
+        let support = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", StorefrontLocale.label("Поддержка", "Support", "Қолдау")))
             .firstMatch
         let privacy = app.descendants(matching: .any).matching(
-            NSPredicate(format: "label == %@", "Политика конфиденциальности")
+            NSPredicate(format: "label == %@", StorefrontLocale.label("Политика конфиденциальности", "Privacy Policy", "Құпиялылық саясаты"))
         ).firstMatch
         for _ in 0 ..< 8 where !privacy.isHittable {
             app.swipeUp()
@@ -110,47 +110,57 @@ final class StorefrontScenes: XCTestCase {
         let app = launch(appearance: ["--light-mode", "--widget-testing"])
         tap(app.buttons["action.feed"])
         tap(app.buttons.matching(identifier: "feed.left").firstMatch)
-        tap(timer(in: app), open: false)
-        shot("02-feeding")
+        let activeTimer = timer(in: app)
+        tap(activeTimer, open: false)
+        let readyID = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            guard let value = activeTimer.value as? String else { return false }
+            return UUID(uuidString: value) != nil
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [readyID], timeout: 40), .completed,
+                       "The app did not expose a unique ActivityKit identity")
+        let activityID = activeTimer.value as? String ?? ""
+        XCTAssertNotNil(UUID(uuidString: activityID))
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        checkedShot("02-feeding", system: springboard, cover: springboard.windows["SBCoverSheetWindow"])
 
         XCUIDevice.shared.press(.home)
-        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
-        allowActivities(in: springboard)
+        let cover = openCover(in: springboard)
+        let finish = StorefrontLocale.label("Завершить кормление", "End feeding", "Тамақтандыруды аяқтау")
+        XCTAssertTrue(cover.buttons[finish].firstMatch.waitForExistence(timeout: 40))
+        StorefrontActivityPermission.resolve(in: springboard, cover: cover)
         // A second Home press returns to the first Home page.
+        XCUIDevice.shared.press(.home)
         XCUIDevice.shared.press(.home)
         Thread.sleep(forTimeInterval: 2)
         springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.031)).press(forDuration: 1.2)
-        let finish = springboard.buttons["Завершить кормление"].firstMatch
-        XCTAssertTrue(finish.waitForExistence(timeout: 5) && finish.isHittable)
-        shot("12a-dynamic-island-expanded")
+        let island = springboard.otherElements.matching(NSPredicate(
+            format: "identifier CONTAINS[cd] %@", "element-identifier:activity:\(activityID):"
+        )).containing(.other, identifier: "regular.view").containing(.button, identifier: finish)
+        XCTAssertTrue(island.firstMatch.waitForExistence(timeout: 5))
+        XCTAssertEqual(island.count, 1, "Expanded Dynamic Island must have a unique host")
+        XCTAssertFalse(cover.isHittable, "Cover Sheet is still visible instead of Dynamic Island")
+        let islandFinish = island.element.buttons.matching(identifier: finish).element
+        XCTAssertTrue(islandFinish.isHittable)
+        checkedShot("12a-dynamic-island-expanded", system: springboard, cover: cover)
     }
 
     func testSleepAndLockScreen() {
         let app = launch()
         tap(app.buttons["action.sleep"])
         tap(timer(in: app), open: false)
-        shot("03-sleep")
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        checkedShot("03-sleep", system: springboard, cover: springboard.windows["SBCoverSheetWindow"])
 
         XCUIDevice.shared.press(.home)
-        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
-        allowActivities(in: springboard)
-        let cover = springboard.windows["SBCoverSheetWindow"]
-        for _ in 0 ..< 3 where !cover.isHittable {
-            springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.12, dy: 0.005))
-                .press(forDuration: 0.05, thenDragTo: springboard.coordinate(
-                    withNormalizedOffset: CGVector(dx: 0.12, dy: 0.71)
-                ))
-        }
-        XCTAssertTrue(cover.isHittable)
-        let finish = cover.buttons["Завершить сон"]
+        let cover = openCover(in: springboard)
+        let finish = cover.buttons[StorefrontLocale.label("Завершить сон", "End sleep", "Ұйқыны аяқтау")]
         for _ in 0 ..< 3 {
-            allowActivities(in: springboard)
-            if finish.waitForExistence(timeout: 9), finish.isHittable {
+            if finish.waitForExistence(timeout: 9) {
+                StorefrontActivityPermission.resolve(in: springboard, cover: cover)
+            }
+            if finish.exists, finish.isHittable {
                 Thread.sleep(forTimeInterval: 1)
-                allowActivities(in: springboard)
-                let prompt = springboard.buttons["Разрешать всегда"].firstMatch
-                XCTAssertFalse(prompt.exists && prompt.isHittable)
-                shot("10-lock-screen")
+                checkedShot("10-lock-screen", system: springboard, cover: cover)
                 return
             }
             cover.scrollViews.firstMatch.swipeUp()
@@ -160,7 +170,7 @@ final class StorefrontScenes: XCTestCase {
 
     func testPDFReport() {
         let app = launch()
-        tap(app.tabBars.buttons["Малыш"])
+        tap(app.tabBars.buttons[StorefrontLocale.label("Малыш", "Baby", "Сәби")])
         let pdf = app.buttons["child.profile.report"]
         for _ in 0 ..< 5 where !pdf.isHittable { app.swipeUp() }
         tap(pdf)
@@ -175,14 +185,14 @@ final class StorefrontScenes: XCTestCase {
         Thread.sleep(forTimeInterval: 5) // Host captures the active Duo display explicitly.
 
         let expanded = app.windows.firstMatch.frame.width > 700
-        tap(app.buttons["История"].firstMatch)
+        tap(app.buttons[StorefrontLocale.label("История", "History", "Тарих")].firstMatch)
         if expanded {
             tap(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'event.'")).firstMatch)
         }
         shot("04-history")
         Thread.sleep(forTimeInterval: 5)
 
-        tap(app.buttons["Статистика"].firstMatch)
+        tap(app.buttons[StorefrontLocale.label("Статистика", "Statistics", "Статистика")].firstMatch)
         if expanded {
             let statisticsEvent = app.buttons.matching(
                 NSPredicate(format: "identifier BEGINSWITH 'statistics.event.'")
@@ -194,12 +204,16 @@ final class StorefrontScenes: XCTestCase {
         }
         shot("05-statistics")
         Thread.sleep(forTimeInterval: 5)
+        if expanded {
+            let done = app.buttons["statistics.event.done"].firstMatch
+            if done.exists { tap(done) }
+        }
 
-        tap(app.buttons["Малыш"].firstMatch)
+        tap(app.buttons[StorefrontLocale.label("Малыш", "Baby", "Сәби")].firstMatch)
         shot("06-profile")
         Thread.sleep(forTimeInterval: 5)
 
-        tap(app.buttons["Сегодня"].firstMatch)
+        tap(app.buttons[StorefrontLocale.label("Сегодня", "Today", "Бүгін")].firstMatch)
         tap(app.buttons["photo.gallery.open"])
         let photo = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'photo.grid.'")).firstMatch
         for _ in 0 ..< 5 where !photo.isHittable {
@@ -227,9 +241,13 @@ final class StorefrontScenes: XCTestCase {
         app.launchArguments = [
             "--ui-testing", "--reset-data",
             onboarding ? "--test-onboarding" : "--storefront-fixture",
-            "-AppleLanguages", "(ru)", "-AppleLocale", "ru_RU",
-        ] + appearance
+        ] + StorefrontLocale.launchArguments + appearance
         app.launch()
+        if !onboarding, StorefrontLocale.language != "ru" {
+            let expected = StorefrontLocale.label("История", "History", "Тарих")
+            XCTAssertTrue(app.buttons[expected].firstMatch.waitForExistence(timeout: 15),
+                          "App did not launch in the requested storefront language.")
+        }
         return app
     }
 
@@ -237,14 +255,16 @@ final class StorefrontScenes: XCTestCase {
         app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "timer.finish.")).firstMatch
     }
 
-    private func allowActivities(in springboard: XCUIApplication) {
-        for title in ["Always Allow", "Allow", "Разрешать всегда", "Всегда разрешать", "Разрешить"] {
-            let button = springboard.buttons[title].firstMatch
-            if button.exists, button.isHittable {
-                button.tap()
-                return
-            }
+    private func openCover(in springboard: XCUIApplication) -> XCUIElement {
+        let cover = springboard.windows["SBCoverSheetWindow"]
+        for _ in 0 ..< 3 where !cover.isHittable {
+            springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.12, dy: 0.005))
+                .press(forDuration: 0.05, thenDragTo: springboard.coordinate(
+                    withNormalizedOffset: CGVector(dx: 0.12, dy: 0.71)
+                ))
         }
+        XCTAssertTrue(cover.isHittable)
+        return cover
     }
 
     private func tap(_ element: XCUIElement, open: Bool = true, file: StaticString = #filePath, line: UInt = #line) {
@@ -257,6 +277,15 @@ final class StorefrontScenes: XCTestCase {
 
     private func shot(_ name: String) {
         let screenshot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        screenshot.name = name
+        screenshot.lifetime = .keepAlways
+        add(screenshot)
+    }
+
+    private func checkedShot(_ name: String, system: XCUIApplication, cover: XCUIElement) {
+        StorefrontActivityPermission.assertClear(in: system, cover: cover)
+        let screenshot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        StorefrontActivityPermission.assertClear(in: system, cover: cover)
         screenshot.name = name
         screenshot.lifetime = .keepAlways
         add(screenshot)

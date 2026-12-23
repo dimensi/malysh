@@ -2,6 +2,11 @@ const manifest = JSON.parse(document.getElementById("manifest").textContent);
 const grid = document.getElementById("grid");
 const dialog = document.getElementById("viewer");
 let lastFocus;
+let activeGroup = "all";
+const localeFilter = document.getElementById("locale-filter");
+const matches = (entry, group) =>
+  (localeFilter.value === "all" || entry.locale === localeFilter.value) &&
+  (group === "all" || entry.device === group || entry.device.startsWith(group + "-"));
 const labels = {
   "iphone-medium": "iPhone · 6,3″",
   "iphone-large": "iPhone · 6,9″",
@@ -30,6 +35,7 @@ function show(entry, button) {
   download.download = entry.path.split("/").pop();
   document.getElementById("viewer-details").textContent =
     labels[entry.device] +
+    " · " + entry.locale +
     " · " +
     entry.width +
     " × " +
@@ -44,6 +50,13 @@ function show(entry, button) {
   dialog.showModal();
 }
 function render(group) {
+  activeGroup = group;
+  for (const button of document.querySelectorAll("[data-group]")) {
+    const entries = manifest.entries.filter((entry) => matches(entry, button.dataset.group));
+    const ready = entries.filter((entry) => entry.status === "ready").length;
+    button.querySelector(".nav-count").textContent =
+      ready === entries.length ? String(ready) : ready + "/" + entries.length;
+  }
   grid.replaceChildren();
   const note = document.getElementById("group-note");
   note.replaceChildren();
@@ -60,12 +73,7 @@ function render(group) {
     guidance.rel = "noopener";
     note.append(guidance);
   }
-  const entries = manifest.entries.filter(
-    (entry) =>
-      group === "all" ||
-      entry.device === group ||
-      entry.device.startsWith(group + "-"),
-  );
+  const entries = manifest.entries.filter((entry) => matches(entry, group));
   for (const entry of entries) {
     const card = el("article", null, "card");
     if (entry.status === "ready") {
@@ -101,7 +109,7 @@ function render(group) {
       el("h2", (entry.title || entry.id).replaceAll("\n", " ")),
       el(
         "div",
-        labels[entry.device] + " · " + entry.width + " × " + entry.height,
+        labels[entry.device] + " · " + entry.locale + " · " + entry.width + " × " + entry.height,
         "meta",
       ),
     );
@@ -135,22 +143,9 @@ function render(group) {
     manifest.release;
 }
 document.querySelectorAll("[data-group]").forEach((button) => {
-  const group = button.dataset.group;
-  const entries = manifest.entries.filter(
-    (entry) =>
-      group === "all" ||
-      entry.device === group ||
-      entry.device.startsWith(group + "-"),
-  );
-  const ready = entries.filter((entry) => entry.status === "ready").length;
-  button.append(
-    el(
-      "span",
-      ready === entries.length ? String(ready) : ready + "/" + entries.length,
-      "nav-count",
-    ),
-  );
+  button.append(el("span", "", "nav-count"));
 });
+localeFilter.addEventListener("change", () => render(activeGroup));
 document.querySelectorAll("[data-group]").forEach(
   (button) =>
     (button.onclick = () => {

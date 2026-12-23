@@ -7,6 +7,17 @@ import UniformTypeIdentifiers
 struct SettingsView: View {
     private static let authorGiftURL = URL(string: "https://malysh.dimensi.dev/donate")
 
+    private static var websiteBase: String {
+        // The active bundle localization can differ from the device’s region.
+        let language = Bundle.main.preferredLocalizations.first?
+            .split(whereSeparator: { $0 == "-" || $0 == "_" }).first?.lowercased()
+        switch language {
+        case "en": return "https://malysh.dimensi.dev/en"
+        case "kk": return "https://malysh.dimensi.dev/kk"
+        default: return "https://malysh.dimensi.dev"
+        }
+    }
+
     @Bindable var store: AppStore
     @Environment(\.dismiss) private var dismissSettings
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -287,8 +298,8 @@ struct SettingsView: View {
                     if let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String {
                         LabeledContent("Версия", value: version)
                     }
-                    if let supportURL = URL(string: "https://malysh.dimensi.dev/support"),
-                       let privacyURL = URL(string: "https://malysh.dimensi.dev/privacy")
+                    if let supportURL = URL(string: Self.websiteBase + "/support"),
+                       let privacyURL = URL(string: Self.websiteBase + "/privacy")
                     {
                         Link("Поддержка", destination: supportURL)
                         Link("Политика конфиденциальности", destination: privacyURL)

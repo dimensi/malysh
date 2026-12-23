@@ -64,8 +64,12 @@ export function renderHTML(job, frames, font) {
       )
       .join("");
   }
-  return `<!doctype html><html lang="ru"><head><meta charset="utf-8"><style>
+  const kazakhFonts = job.locale === "kk-KZ" ? `
+    @font-face { font-family: Malysh Kazakh; src: url('/assets/fonts/malysh-kazakh-regular.ttf'); font-weight: 400; }
+    @font-face { font-family: Malysh Kazakh; src: url('/assets/fonts/malysh-kazakh-bold.ttf'); font-weight: 600 900; }
+  ` : "";
+  return `<!doctype html><html lang="${escapeHTML(job.lang || "ru")}"><head><meta charset="utf-8"><style>
   @font-face{font-family:Manrope;src:url('/${font}') format('truetype');font-style:normal;font-weight:200 800;font-display:block}
 
-  </style><link rel="stylesheet" href="/studio/styles.css"></head><body><main class="kind-${job.kind} layout-${job.layout} tone-${job.tone || "lilac"}" style="--unit:${job.width / 1206}px;--frame-ratio:${frames[job.frame || (job.layout === "watch" ? "watch" : "iphone")]?.width || 1}/${frames[job.frame || (job.layout === "watch" ? "watch" : "iphone")]?.height || 1}">${texts}<div class="art">${art}</div></main></body></html>`;
+  ${kazakhFonts}</style><link rel="stylesheet" href="/studio/styles.css"></head><body><main class="kind-${job.kind} layout-${job.layout} tone-${job.tone || "lilac"}" style="--unit:${job.width / 1206}px;--frame-ratio:${frames[job.frame || (job.layout === "watch" ? "watch" : "iphone")]?.width || 1}/${frames[job.frame || (job.layout === "watch" ? "watch" : "iphone")]?.height || 1}">${texts}<div class="art">${art}</div></main></body></html>`;
 }

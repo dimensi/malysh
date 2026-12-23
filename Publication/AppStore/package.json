@@ -11,6 +11,7 @@
     "gallery": "node studio/gallery.mjs",
     "site-assets": "node studio/site-assets.mjs",
     "validate": "node studio/validate.mjs",
+    "test": "node --test",
     "capture": "bash capture/capture-iphone.sh"
   },
   "dependencies": {

@@ -1,10 +1,17 @@
 """Write the app's real local WatchConnectivity snapshot format for the isolated Watch sim."""
 from datetime import datetime
+import argparse
 import json
 import pathlib
-import sys
 import time
 import uuid
+
+parser = argparse.ArgumentParser()
+parser.add_argument("path", type=pathlib.Path)
+parser.add_argument("scene", choices=("home", "active", "sleep", "today"))
+parser.add_argument("--locale", default="ru-RU", choices=("ru-RU", "en-US", "kk-KZ"))
+args = parser.parse_args()
+name = {"ru-RU": "Ванечка", "en-US": "Oliver", "kk-KZ": "Әли"}[args.locale]
 
 DIARY_ID = "D919A7EF-96A9-4F63-8B30-B5E409412F18"
 FEED_ID = "36233F1B-40B6-438F-8C90-F0257A0DE7F0"
@@ -19,12 +26,12 @@ bottle = {
     "diaperType": "wet", "note": "",
 }
 events = [bottle]
-if sys.argv[2] in ("active", "sleep"):
+if args.scene in ("active", "sleep"):
     feeding_start = now - 6 * 60
-    events.append(dict(bottle, id=FEED_ID, kind="sleep" if sys.argv[2] == "sleep" else "breast", start=feeding_start, end=None,
+    events.append(dict(bottle, id=FEED_ID, kind="sleep" if args.scene == "sleep" else "breast", start=feeding_start, end=None,
                        createdAt=feeding_start, modifiedAt=feeding_start, sideStartedAt=feeding_start))
-diary = {"id": DIARY_ID, "name": "Ванечка", "canWrite": True, "events": events}
-if sys.argv[2] == "today":
+diary = {"id": DIARY_ID, "name": name, "canWrite": True, "events": events}
+if args.scene == "today":
     midnight = datetime.now().astimezone().replace(hour=0, minute=0, second=0, microsecond=0)
     day_start = midnight.timestamp() - 978_307_200
     elapsed = now - day_start
@@ -47,5 +54,5 @@ snapshot = {
     "selectedID": DIARY_ID,
     "diaries": [diary],
 }
-path = pathlib.Path(sys.argv[1])
+path = args.path
 path.write_text(json.dumps({"snapshot": snapshot, "retiredStreams": [], "pending": []}, ensure_ascii=False))

@@ -1,6 +1,6 @@
 # Настоящие экраны для промоматериалов
 
-Основной набор iPhone и Apple Watch снят с релизного `v1.13.0`, commit `6001cb1bf6413e0ab7d9427ba4044ce96aaf73b5`. Кадры iPhone Duo пересняты с `v1.18.2`, commit `f2e5cb891886c23a4bffeed28a5604c5741ea7a4`: пять сюжетов outer/inner. Источник каждого файла, модель и размер записаны в `capture/provenance.json`. `raw/iphone-medium` содержит предыдущую съёмку 1.12.0 и не используется как источник текущего набора. Рендер двух размеров iPhone использует целые новые снимки Pro Max с сохранением пропорций.
+Происхождение записано пофайлово в `capture/provenance.json`: набор объединяет съёмки разных ревизий, а не одной версии. Для двух исторических производных WebP виджетов модель и runtime не записаны. `raw/iphone-medium` содержит предыдущую съёмку 1.12.0 и не используется как источник текущего набора. Рендер двух размеров iPhone использует целые новые снимки Pro Max с сохранением пропорций.
 
 ## Изоляция
 
@@ -20,6 +20,8 @@
 ## Повторная съёмка iPhone
 
 Требуются Xcode с соответствующими simulator runtimes, Python 3, Swift и ImageMagick для разрешённых иллюстраций. Перед созданием устройства проверьте `xcrun simctl list devices`: переиспользуйте свой экземпляр `Malysh – App Store Launch…`. Для этого worktree одновременно допускается один выделенный симулятор. При смене модели удалите только его по UDID. Чужие устройства не выключайте и не удаляйте.
+
+Перед iPhone- или Duo-съёмкой на работающем выделенном симуляторе выставьте системный язык и регион соответственно `ru`/`ru_RU`, `en`/`en_US` или `kk-Cyrl`/`kk_KZ`. Скрипт проверяет предпочтения системы до съёмки и перед сохранением: аргументы языка приложения не переводят SpringBoard. Проверка предпочтений не заменяет визуальную проверку реального системного текста.
 
 ```sh
 # Пример для уже созданного/проверенного выделенного устройства.
@@ -51,7 +53,6 @@ xcrun simctl shutdown "$CAPTURE_UDID"
 После удаления своего предыдущего симулятора создайте `com.apple.CoreSimulator.SimDeviceType.Apple-Watch-Ultra-4-49mm` в `com.apple.CoreSimulator.SimRuntime.watchOS-27-2` с именем `Malysh – App Store Launch Watch…`. Скрипт проверяет имя и путь App Group перед записью фикстуры.
 
 ```sh
-export MALYSH_WATCH_CAPTURE_APP="$MALYSH_CAPTURE_BUILD_DIR/DerivedData/Build/Products/Debug-watchsimulator/MalyshWatch.app"
 xcrun simctl bootstatus "$WATCH_UDID" -b
 bash Publication/AppStore/capture/capture-watch.sh "$WATCH_UDID"
 xcrun simctl shutdown "$WATCH_UDID"
@@ -133,3 +134,74 @@ python3 Publication/AppStore/capture/record-provenance.py --repo "$PWD" --releas
   Publication/AppStore/raw/16-live-activities-lock-screen.png
 xcrun simctl shutdown "$CAPTURE_UDID"
 ```
+
+## Локализованная съёмка
+
+Существующие русские пути и команды не меняются. Для en-US и kk-KZ указывайте
+`--locale en-US` / `--locale kk-KZ` (студийные коды; аргументы приложения соответственно
+`en-US` / `kk-Cyrl` и `en_US` / `kk_KZ`). Нужны macOS, Xcode с нужными runtimes, отдельные
+симуляторы и коммит с локализацией приложения. Не используйте старый `v1.13.0` для переводов.
+
+Сначала вычитайте английский текст с редактором, казахский с носителем и правовые тексты с человеком/юристом, затем зафиксируйте одобренный
+коммит. `MALYSH_CAPTURE_REVIEWED_REF` — подтверждение оператора, а не автоматическая
+проверка качества перевода. Скрипты отклоняют отсутствующий или несовпадающий
+отпечаток коммита и ревизию без каталога нужного языка.
+
+```sh
+export MALYSH_CAPTURE_REF='<localized reviewed ref>'
+export MALYSH_CAPTURE_REVIEWED_REF="$(git rev-parse "${MALYSH_CAPTURE_REF}^{commit}")"
+bash Publication/AppStore/capture/capture-iphone.sh --locale en-US "$CAPTURE_UDID"
+bash Publication/AppStore/capture/capture-watch.sh --locale en-US "$WATCH_UDID"
+bash Publication/AppStore/capture/capture-iphone.sh --locale en-US "$DUO_UDID" \
+  Publication/AppStore/raw/en-US/duo-outer MalyshUITests/StorefrontScenes/testDuoScreens
+python3 Publication/AppStore/capture/capture-duo-inner.py "$DUO_UDID" --locale en-US
+```
+
+Для казахских изображений сайта повторите с `kk-KZ`, без подготовки метаданных App
+Store. Проверьте язык самого устройства: системные подписи на домашнем экране,
+экране блокировки и часах зависят от языка симулятора, а не только от аргументов
+приложения. Выберите язык на выделенном устройстве, перезапустите его и убедитесь
+в языке в Device Hub. Для современной ревизии заранее поместите реальный малый
+виджет сна на первый домашний экран, затем снимите
+`MalyshUITests/StorefrontWidgetScenes/testStorefrontWidget`; исторический русский
+selector для исходной ревизии остаётся доступен. Для четвёртого кадра часов
+(`today`) используйте `watch-fixture.py ... today --locale en-US` и записывайте
+реальный кадр тем же `record-provenance.py --locale en-US`; перед сохранением
+проверьте язык и отсутствие системного диалога.
+
+Каждый нерусский источник лежит в `raw/<locale>/...`, а его запись provenance
+включает locale, git ref и commit, SHA-256, модель, runtime и размер PNG.
+Проверьте все готовые изображения визуально (включая тексты на самих снимках);
+успешный XCTest сам по себе не заменяет вычитку. Не переименовывайте русские
+снимки и не подставляйте их как локализованные. Без реальной локализованной
+съёмки рендер соответствующих продуктов не готов.
+
+### Ручные кадры виджетов и Pro
+
+Для ручной съёмки используйте тот же проверенный ref, выделенный симулятор и
+синтетический дневник. Сохраните исходный PNG для вычитки вне каталога публикации.
+Переносить согласованную обрезку и конвертировать формат можно, а перерисовывать
+или переводить текст в самом снимке нельзя. Для текущих двух компоновок виджетов
+сохраните обычную светлую и тёмную композиции в WebP, а отдельно для слайдов
+снимите `widget-now-light.png`, `widget-feeding-dark.png`,
+`widget-sleep-dark.png` и `widget-dashboard-dark.png` в том же каталоге локали.
+
+```sh
+locale=en-US # или kk-KZ; для русского исторические файлы остаются в raw/
+raw="Publication/AppStore/raw/$locale"
+mkdir -p "$raw"
+# WIDGET_LIGHT_PNG и WIDGET_DARK_PNG — пути к вычитанным реальным кадрам.
+magick "$WIDGET_LIGHT_PNG" -define webp:lossless=true "$raw/widget-light.webp"
+magick "$WIDGET_DARK_PNG" -define webp:lossless=true "$raw/widget-dark.webp"
+python3 Publication/AppStore/capture/record-provenance.py --repo "$PWD" \
+  --release "$MALYSH_CAPTURE_REF" --locale "$locale" --udid "$CAPTURE_UDID" \
+  "$raw/widget-light.webp" "$raw/widget-dark.webp" "$raw/widget-now-light.png" \
+  "$raw/widget-feeding-dark.png" "$raw/widget-sleep-dark.png" "$raw/widget-dashboard-dark.png"
+```
+
+Текущие `Website/screens/pro-diary.webp` и `pro-schedule.webp` — общие
+нейтральные иллюстрации без текста, не снимки интерфейса: их не нужно переводить
+или переснимать, и они не требуют отдельного предупреждения о русском интерфейсе.
+Не копируйте в публичный каталог `.cache/private/<locale>/19-pro-paywall.png`.
+Новые локализованные снимки и тексты добавляйте только после вычитки и проверки
+происхождения, как описано выше.

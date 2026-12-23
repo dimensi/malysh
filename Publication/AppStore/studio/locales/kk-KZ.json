@@ -1,0 +1,90 @@
+{
+  "review": "needs_review",
+  "copy": {
+    "slides/01-together": {
+      "title": "Екі ата-анаға\nортақ күнделік",
+      "description": "Тамақтану, ұйқы және жөргектерді бірге белгілеңіз"
+    },
+    "slides/02-partner": {
+      "title": "Сәбиді кім\nжәне қашан тамақтандырды?",
+      "description": "Екі iPhone-да ортақ тарих пен таймерлер"
+    },
+    "slides/03-widgets": {
+      "title": "Күндізгі және\nтүнгі виджеттер",
+      "description": "Үй экранындағы тамақтану мен ұйқы"
+    },
+    "slides/04-live-activities": {
+      "title": "Маңыздысы\nкөз алдыңызда",
+      "description": "Тамақтану, ұйқы және еске салғыштар",
+      "caption": "Live Activities күйлерінің мысалдары"
+    },
+    "slides/05-statistics": {
+      "title": "Күн\nсандармен",
+      "description": "Тамақтану, ұйқы мен жөргек қорытындылары"
+    },
+    "slides/06-watch": {
+      "title": "Тамақтану таймері\nбілегіңізде",
+      "description": "Apple Watch-та тамақтандыру жағы мен уақыты"
+    },
+    "slides/07-siri": {
+      "title": "Сәби күтімін\nSiri арқылы белгілеңіз",
+      "description": "Әрекетті дауыспен бастаңыз"
+    },
+    "slides/08-growth": {
+      "title": "Сәби қалай\nөсіп келеді?",
+      "description": "Салмақ, бой және бас шеңбері"
+    },
+    "slides/09-photos": {
+      "title": "Алғашқы айлардың\nфотолары",
+      "description": "Қымбат сәттерді сақтаңыз"
+    },
+    "slides/10-report": {
+      "title": "Педиатрға\nарналған есеп",
+      "description": "Өлшемдер мен жазбалар бір PDF ішінде"
+    },
+    "watchSlides/01-diary": {
+      "title": "Күнделік\nбілегіңізде"
+    },
+    "watchSlides/02-feeding": {
+      "title": "Сағаттан\nтамақтануды белгілеу"
+    },
+    "watchSlides/03-sleep": {
+      "title": "Ұйықтайтын\nуақыт"
+    },
+    "watchSlides/04-today": {
+      "title": "Күн\nсандармен"
+    },
+    "duoSlides/01-diary": {
+      "title": "Сәби туралы\nбарлық маңызды дерек",
+      "description": "iPhone Duo-дағы күнделік"
+    },
+    "duoSlides/02-history": {
+      "title": "Күннен\nкүнге",
+      "description": "Тарих пен мәліметтер қатар"
+    },
+    "duoOuter/02-history": {
+      "title": "Күндізгі және\nтүнгі виджеттер",
+      "description": "iPhone Duo сыртқы экранындағы XL виджеті"
+    },
+    "duoSlides/03-statistics": {
+      "title": "Күн\nсандармен",
+      "description": "Қорытынды мен күн ырғағы қатар"
+    },
+    "duoSlides/04-profile": {
+      "title": "Сәби\nөсіп келеді",
+      "description": "Профиль мен өлшемдер қатар"
+    },
+    "duoSlides/05-gallery": {
+      "title": "Алғашқы айлардың\nфотолары",
+      "description": "Альбом мен алдын ала қарау қатар"
+    },
+    "creative/02-search-results": {
+      "title": "Екеуіне ортақ\nсәби күнделігі",
+      "description": "Тамақтану, ұйқы және жөргектер"
+    },
+    "social/cover": {
+      "title": "Екі ата-анаға\nортақ күнделік",
+      "description": "Malysh · Сәби күнделігі"
+    }
+  }
+}

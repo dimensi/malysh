@@ -254,7 +254,7 @@ enum DiaryPDFRenderer {
                   width: columns[0] - 13, size: 12, face: today ? .strong : .regular)
             if today {
                 label(String(localized: "сегодня до \(shortTime(report.generatedAt))"), at: margin + 10, y: y + 16,
-                      width: columns[0] - 13, size: 10, color: muted)
+                      width: columns[0] - 10, size: 10, color: muted)
             }
             let values: [String?] = [
                 day.breastFeeds.map(String.init), day.bottleFeeds.map(String.init),
