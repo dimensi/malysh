@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { entries, locales, pages, renderPage, route } from "../i18n/pages.mjs";
+import { entries, locales, pages, renderPage, requiredLocalizedLandingAssets, route } from "../i18n/pages.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const origin = "https://malysh.dimensi.dev";
@@ -98,4 +98,25 @@ test("complete localized groups take precedence; partial groups stay Russian rat
   assert.match(html, /class="container section export-inner text-only"/);
   const onlyLocalized = renderPage("en", "index", (path) => path.includes("en-US") && available.has(path));
   assert.doesNotMatch(onlyLocalized, /screens-language-note|screens\/en-US\/care\.webp/);
+
+  const notes = ["en", "kk"].map((locale) => {
+    const assetRoot = `screens/${locales[locale].asset}`;
+    const assets = requiredLocalizedLandingAssets();
+    const completeUI = new Set(assets.map((asset) => `${assetRoot}/${asset}`));
+    const illustrations = ["pro-diary.webp", "pro-schedule.webp"];
+    const files = new Set([...completeUI, ...illustrations.map((asset) => `screens/${asset}`)]);
+    const page = renderPage(locale, "index", (path) => files.has(path));
+    for (const asset of assets) assert.ok(page.includes(`src="/${assetRoot}/${asset}"`), asset);
+    for (const asset of illustrations) assert.ok(page.includes(`src="/screens/${asset}"`), asset);
+
+    files.add(`${assetRoot}/${illustrations[0]}`);
+    const partialPro = renderPage(locale, "index", (path) => files.has(path));
+    for (const asset of illustrations) assert.ok(partialPro.includes(`src="/screens/${asset}"`), asset);
+    assert.doesNotMatch(partialPro, new RegExp(`src="/${assetRoot}/pro-`));
+    files.add(`${assetRoot}/${illustrations[1]}`);
+    const completePro = renderPage(locale, "index", (path) => files.has(path));
+    for (const asset of illustrations) assert.ok(completePro.includes(`src="/${assetRoot}/${asset}"`), asset);
+    return [locale, /screens-language-note/.test(page), /screens-language-note/.test(partialPro)];
+  });
+  assert.deepEqual(notes, [["en", false, false], ["kk", false, false]]);
 });

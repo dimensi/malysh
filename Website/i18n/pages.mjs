@@ -44,10 +44,11 @@ const screenshotAssets = (template) => [...template.matchAll(blocks)]
   .map(([, group, block]) => [
     group, [...block.matchAll(/\{\{asset\.([^{}]+)\}\}/g)].map((match) => match[1]),
   ]);
+const localizedScreenGroup = (group) => group !== "export";
 
 export function requiredLocalizedLandingAssets() {
   return screenshotAssets(read("templates/index.html"))
-    .filter(([group]) => group !== "export")
+    .filter(([group]) => localizedScreenGroup(group))
     .flatMap(([, assets]) => assets);
 }
 
@@ -66,7 +67,9 @@ export function renderPage(locale, page, assetExists = (file) => existsSync(reso
       config.asset && complete("screens") ? "screens" : null;
     return [group, directory];
   }));
-  const usesRussianScreens = config.asset && [...screenshotGroups.values()].includes("screens");
+  const usesRussianScreens = config.asset && [...screenshotGroups].some(
+    ([group, directory]) => localizedScreenGroup(group) && directory === "screens",
+  );
   screenshotGroups.set("any", [...screenshotGroups.values()].some(Boolean));
   template = template.replace(blocks, (_, group, content) => {
     const directory = screenshotGroups.get(group);

@@ -197,17 +197,9 @@ python3 Publication/AppStore/capture/record-provenance.py --repo "$PWD" \
   "$raw/widget-feeding-dark.png" "$raw/widget-sleep-dark.png" "$raw/widget-dashboard-dark.png"
 ```
 
-Если готовятся дополнительные картинки Pro для сайта (не приватный App Review),
-откройте настоящий экран с DEBUG-фикстурой без личных данных и снимите вычитанные
-композиции `pro-diary.webp` и `pro-schedule.webp`. Для них используйте те же
-конвертацию и путь `"$raw/<file>.webp"`, затем запишите их provenance:
-
-```sh
-python3 Publication/AppStore/capture/record-provenance.py --repo "$PWD" \
-  --release "$MALYSH_CAPTURE_REF" --locale "$locale" --udid "$CAPTURE_UDID" \
-  "$raw/pro-diary.webp" "$raw/pro-schedule.webp"
-```
-
-Опциональные картинки Pro для сайта готовятся отдельно; не копируйте в публичный
-каталог `.cache/private/<locale>/19-pro-paywall.png`. Не добавляйте картинки к
-локализованной странице, пока снимки и тексты не пройдут вычитку.
+Текущие `Website/screens/pro-diary.webp` и `pro-schedule.webp` — общие
+нейтральные иллюстрации без текста, не снимки интерфейса: их не нужно переводить
+или переснимать, и они не требуют отдельного предупреждения о русском интерфейсе.
+Не копируйте в публичный каталог `.cache/private/<locale>/19-pro-paywall.png`.
+Новые локализованные снимки и тексты добавляйте только после вычитки и проверки
+происхождения, как описано выше.
