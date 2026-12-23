@@ -139,7 +139,7 @@ struct DiaryEventDetail: View {
                 field("Правая грудь", value: durationText(durations.right))
             case .bottle:
                 field("Содержимое", value: event.bottleType.label)
-                field("Объём", value: "\(event.volumeML) мл")
+                field("Объём", value: String(localized: "\(event.volumeML) мл"))
             case .diaper:
                 field("Тип", value: event.diaperType.label)
                 if let details = event.stoolDetails {
@@ -160,7 +160,7 @@ struct DiaryEventDetail: View {
         .diaryCard(color: AppDesign.Palette.cardBackground)
     }
 
-    private func field(_ title: String, value: String) -> some View {
+    private func field(_ title: LocalizedStringKey, value: String) -> some View {
         VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
             Text(title)
                 .font(AppDesign.Typography.detail)

@@ -262,12 +262,15 @@ struct EventRow: View {
         if let end = intervalEnd {
             let endTime = end.formatted(crossesMidnight ? format.day().month(.abbreviated) : format)
                 .replacingOccurrences(of: " ", with: "\u{00A0}")
-            return ("\(start)\u{00A0}– \(endTime)", "Начало \(start), окончание \(endTime)")
+            return (
+                String(localized: "\(start)\u{00A0}– \(endTime)"),
+                String(localized: "Начало \(start), окончание \(endTime)")
+            )
         }
         if event.isActive {
-            return ("С \(start)", "Начало \(start)")
+            return (String(localized: "С \(start)"), String(localized: "Начало \(start)"))
         }
-        return (start, "Время события \(start)")
+        return (start, String(localized: "Время события \(start)"))
     }
 
     private var recency: String? {
@@ -278,9 +281,9 @@ struct EventRow: View {
 
         let ago: String
         if elapsed < 60 {
-            ago = "только что"
+            ago = String(localized: "только что")
         } else if elapsed < 24 * 60 * 60 {
-            ago = "\(durationText(elapsed)) назад"
+            ago = String(localized: "\(durationText(elapsed)) назад")
         } else {
             let formatter = RelativeDateTimeFormatter()
             formatter.locale = locale

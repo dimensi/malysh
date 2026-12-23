@@ -5,15 +5,22 @@ struct HealthValueItem: Identifiable, Equatable, Sendable {
     let value: String
     var detail: String?
     var searchTerms: [String]
+    /// Presentation-only translation of a canonical catalog value; `value` stays canonical.
+    var displayValue: String?
 
-    init(value: String, detail: String? = nil, searchTerms: [String] = []) {
+    init(value: String, detail: String? = nil, searchTerms: [String] = [], displayValue: String? = nil) {
         self.value = value
         self.detail = detail
         self.searchTerms = searchTerms
+        self.displayValue = displayValue
     }
 
     var id: String {
         Self.identifier(for: value)
+    }
+
+    var displayText: String {
+        displayValue ?? value
     }
 
     /// Trimmed, whitespace-collapsed and lowercased id used for duplicate removal.
@@ -43,6 +50,7 @@ struct HealthValueItem: Identifiable, Equatable, Sendable {
 
         return value.localizedStandardContains(text)
             || (detail?.localizedStandardContains(text) ?? false)
+            || (displayValue?.localizedStandardContains(text) ?? false)
             || searchTerms.contains { $0.localizedStandardContains(text) }
     }
 }
@@ -50,16 +58,17 @@ struct HealthValueItem: Identifiable, Equatable, Sendable {
 /// Native searchable picker with recent and known suggestions plus free input;
 /// works fully offline and returns to the form after choosing.
 struct HealthValuePicker: View {
-    let title: String
-    var searchPrompt = "Поиск"
-    let knownTitle: String
-    var matchingTitle: String?
+    let title: LocalizedStringKey
+    var searchPrompt: LocalizedStringKey = "Поиск"
+    var manualSearchHint: LocalizedStringKey?
+    let knownTitle: LocalizedStringKey
+    var matchingTitle: LocalizedStringKey?
     var matching: [HealthValueItem] = []
-    var recentTitle = "Ранее использованные"
+    var recentTitle: LocalizedStringKey = "Ранее использованные"
     let known: [HealthValueItem]
     let recent: [HealthValueItem]
     var allowsFreeInput = true
-    var freeInputTitle: (String) -> String = { "Использовать «\($0)»" }
+    var freeInputTitle: (String) -> String = { String(localized: "Использовать «\($0)»") }
     @Binding var selection: String?
     var accessibilityPrefix: String?
 
@@ -103,6 +112,7 @@ struct HealthValuePicker: View {
                 // so free input must not offer a duplicate row for it.
                 HealthValueItem.inputKey(for: item.value) == queryKey
                     || item.searchTerms.contains { HealthValueItem.inputKey(for: $0) == queryKey }
+                    || item.displayValue.map { HealthValueItem.inputKey(for: $0) == queryKey } == true
             }
         let hasAnyMatch = !matchingMatches.isEmpty || !recentMatches.isEmpty || !knownMatches.isEmpty
 
@@ -124,7 +134,7 @@ struct HealthValuePicker: View {
                     }
                 }
 
-                if !hasAnyMatch {
+                if !hasAnyMatch, manualSearchHint == nil || !allowsFreeInput || hasExactOption {
                     ContentUnavailableView.search(text: query)
                 }
 
@@ -138,11 +148,25 @@ struct HealthValuePicker: View {
                     }
                 }
             } else {
+                if !hasAnyMatch, let manualSearchHint {
+                    ContentUnavailableView(
+                        "Врачей пока нет",
+                        systemImage: "person.crop.circle",
+                        description: Text(manualSearchHint)
+                    )
+                }
                 if selection != nil {
                     Section {
                         Button("Очистить выбор") {
                             choose(nil)
                         }
+                    }
+                }
+                if hasAnyMatch, let manualSearchHint {
+                    Section {
+                        Text(manualSearchHint)
+                            .font(AppDesign.Typography.detail)
+                            .foregroundStyle(.secondary)
                     }
                 }
 
@@ -184,7 +208,7 @@ struct HealthValuePicker: View {
             } label: {
                 HStack {
                     VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
-                        Text(item.value)
+                        Text(item.displayText)
 
                         if let detail = item.detail {
                             Text(detail)

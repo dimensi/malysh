@@ -1,5 +1,19 @@
 import XCTest
 
+/// Existing UI scenarios exercise the source Russian localization explicitly.
+@MainActor
+func testLaunchArguments(_ extra: [String] = [], language: String = "ru", region: String = "RU") -> [String] {
+    let localeLanguage = language.split(separator: "-").first.map(String.init) ?? language
+    return ["-AppleLanguages", "(\(language))", "-AppleLocale", "\(localeLanguage)_\(region)"] + extra
+}
+
+@MainActor
+func testApplication(language: String = "ru", region: String = "RU") -> XCUIApplication {
+    let app = XCUIApplication()
+    app.launchArguments = testLaunchArguments(language: language, region: region)
+    return app
+}
+
 @MainActor
 func returnToSettingsRoot(_ app: XCUIApplication, from title: String) {
     // The native back button can be untitled; exclude the explicit close action.

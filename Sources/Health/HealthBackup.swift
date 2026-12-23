@@ -46,13 +46,13 @@ actor HealthBackup {
 
         var errorDescription: String? {
             switch self {
-            case .size: "В копии слишком много данных."
-            case .key: "Введите полный ключ, полученный при экспорте."
-            case .damaged: "Не удалось открыть копию. Проверьте файл и ключ."
-            case .version: "Эта версия медицинской копии не поддерживается."
-            case .scope: "Копия относится к другому ребёнку."
-            case .collision: "В копии есть конфликтующие записи. Ничего не было заменено."
-            case .invalidRecord: "В копии есть запись с недопустимыми данными."
+            case .size: String(localized: "В копии слишком много данных.")
+            case .key: String(localized: "Введите полный ключ, полученный при экспорте.")
+            case .damaged: String(localized: "Не удалось открыть копию. Проверьте файл и ключ.")
+            case .version: String(localized: "Эта версия медицинской копии не поддерживается.")
+            case .scope: String(localized: "Копия относится к другому ребёнку.")
+            case .collision: String(localized: "В копии есть конфликтующие записи. Ничего не было заменено.")
+            case .invalidRecord: String(localized: "В копии есть запись с недопустимыми данными.")
             }
         }
     }

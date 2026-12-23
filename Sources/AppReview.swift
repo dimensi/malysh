@@ -46,27 +46,27 @@ enum AppReviewBlockReason: Hashable, Sendable {
     var message: String {
         switch self {
         case .testFlight:
-            "В TestFlight механизм оценки отключён."
+            String(localized: "В TestFlight механизм оценки отключён.")
         case .firstLaunchUnknown:
-            "Дата первого запуска неизвестна."
+            String(localized: "Дата первого запуска неизвестна.")
         case .firstLaunchTooRecent:
-            "С первого запуска прошло меньше 7 дней."
+            String(localized: "С первого запуска прошло меньше 7 дней.")
         case .notEnoughCreatedEntries:
-            "Создано меньше 30 записей."
+            String(localized: "Создано меньше 30 записей.")
         case .lastAttemptCooldown:
-            "С последней попытки прошло меньше 120 дней."
+            String(localized: "С последней попытки прошло меньше 120 дней.")
         case .currentVersionAttempted:
-            "В этой версии запрос уже выполнялся."
+            String(localized: "В этой версии запрос уже выполнялся.")
         case .marketingVersionUnknown:
-            "Не удалось определить маркетинговую версию приложения."
+            String(localized: "Не удалось определить маркетинговую версию приложения.")
         case .outsideReviewHours:
-            "Сейчас не время для запроса: он доступен с 10:00 до 21:00."
+            String(localized: "Сейчас не время для запроса: он доступен с 10:00 до 21:00.")
         case .activeTimers:
-            "Идёт активный таймер."
+            String(localized: "Идёт активный таймер.")
         case .appNotActive:
-            "Приложение не на переднем плане."
+            String(localized: "Приложение не на переднем плане.")
         case .systemPresentation:
-            "Открыт экран, диалог или системное окно."
+            String(localized: "Открыт экран, диалог или системное окно.")
         }
     }
 }

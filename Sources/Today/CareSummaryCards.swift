@@ -13,7 +13,7 @@ struct CardHeading: View {
     @ScaledMetric(relativeTo: .title3) private var iconColumnWidth: CGFloat = 24
 
     let symbol: String
-    let title: String
+    let title: LocalizedStringKey
     var subtitle: String?
     var compact = false
 
@@ -123,7 +123,7 @@ struct LastFeedingSummary: View {
 }
 
 struct AwakeSummary: View {
-    let title: String
+    let title: LocalizedStringKey
     let duration: String
     var caption: String?
     var compactHeading = false
@@ -234,7 +234,7 @@ struct BalancedCareSummary: View {
     }
 
     private var lastFeedingText: String {
-        "Последнее кормление \(lastFeedingAgo) назад"
+        String(localized: "Последнее кормление \(lastFeedingAgo) назад")
     }
 }
 
@@ -281,7 +281,7 @@ struct CompactStatusCard: View {
         }
     }
 
-    private var title: String {
+    private var title: LocalizedStringKey {
         switch kind {
         case .awake: "Бодрствует"
         case .feedingCountdown: "Кормление"

@@ -5,8 +5,13 @@ final class MilestoneUITests: XCTestCase {
     /// MI-U / MA-A: cancelling leaves Today unconsumed; fresh openings always ask about sound.
     func testTodayCelebrationCollectionDetailAndPostcard() {
         continueAfterFailure = false
-        let app = XCUIApplication()
-        app.launchArguments = ["--ui-testing", "--reset-data", "--milestone-fixture", "--enable-milestones"]
+        let app = testApplication()
+        app.launchArguments = testLaunchArguments([
+            "--ui-testing",
+            "--reset-data",
+            "--milestone-fixture",
+            "--enable-milestones",
+        ])
         app.launch()
 
         let today = app.buttons["milestone.today.open"]
@@ -153,8 +158,8 @@ final class MilestoneUITests: XCTestCase {
     // MI-U: the same confirmed-child fixture remains navigable without exposing milestone entry points.
     func testWithoutFlagHidesMilestonesAndKeepsDiaryNavigation() {
         continueAfterFailure = false
-        let app = XCUIApplication()
-        app.launchArguments = ["--ui-testing", "--reset-data", "--milestone-fixture"]
+        let app = testApplication()
+        app.launchArguments = testLaunchArguments(["--ui-testing", "--reset-data", "--milestone-fixture"])
         app.launch()
 
         let openProfile = app.buttons["child.profile.open"]
@@ -211,12 +216,13 @@ final class MilestoneUITests: XCTestCase {
         XCTAssertTrue(waitForHittable(cancel, timeout: 10))
         let savedAlert = app.alerts["Видео сохранено в «Фото»"]
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
-        let addOnlyPrompt = springboard.staticTexts[addOnlyUsageDescription]
+        let promptText = NSPredicate(format: "label IN %@", addOnlyUsageDescriptions)
+        let addOnlyPrompt = springboard.staticTexts.matching(promptText).firstMatch
         XCTAssertTrue(waitForEither(savedAlert, addOnlyPrompt, timeout: 120))
         if addOnlyPrompt.exists {
             let alert = springboard.alerts.firstMatch
             XCTAssertTrue(alert.waitForExistence(timeout: 5))
-            XCTAssertTrue(alert.staticTexts[addOnlyUsageDescription].exists)
+            XCTAssertTrue(alert.staticTexts.matching(promptText).firstMatch.exists)
             let allow = alert.buttons.matching(
                 NSPredicate(format: "label IN %@", ["Allow", "Разрешить"])
             ).firstMatch
@@ -231,7 +237,10 @@ final class MilestoneUITests: XCTestCase {
         XCTAssertTrue(app.otherElements["ActivityListView"].waitForExistence(timeout: 15))
     }
 
-    private let addOnlyUsageDescription = "Сохранять фото и видео в «Фото» на этом iPhone."
+    private let addOnlyUsageDescriptions = [
+        "Сохранять фото и видео в «Фото» на этом iPhone.",
+        "Save photos and videos to Photos on this iPhone.",
+    ]
 
     private func waitForEither(_ first: XCUIElement, _ second: XCUIElement, timeout: TimeInterval) -> Bool {
         let predicate = NSPredicate { _, _ in first.exists || second.exists }

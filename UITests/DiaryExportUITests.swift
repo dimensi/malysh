@@ -60,8 +60,8 @@ final class DiaryExportUITests: XCTestCase {
     }
 
     private func launch(locked: Bool = false) -> XCUIApplication {
-        let app = XCUIApplication()
-        app.launchArguments = ["--ui-testing", "--reset-data"]
+        let app = testApplication()
+        app.launchArguments = testLaunchArguments(["--ui-testing", "--reset-data"])
         if locked {
             app.launchArguments.append("--pro-locked")
         }

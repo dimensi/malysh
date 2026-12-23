@@ -355,3 +355,106 @@ func assertPartnerEvent(t *testing.T, push notification, want map[string]any) {
 		t.Fatalf("partnerEvent = %s, want %s", encoded, expected)
 	}
 }
+
+func TestLocalizedAlertCapabilityUsesKeysAndKeepsOldFingerprint(t *testing.T) {
+	f := newFixture(t, false)
+	register := f.guest
+	register.Revision++
+	register.Kinds = []string{"sleep", "breast", "bottle", "diaper"}
+	register.LocalizedAlertsV1 = true
+	post(t, f.server, "/v1/devices", register, 2, 204)
+	// A retry with the same revision and flag stays idempotent.
+	post(t, f.server, "/v1/devices", register, 2, 204)
+	// Changing only the flag at the same revision changes the fingerprint.
+	withoutFlag := register
+	withoutFlag.LocalizedAlertsV1 = false
+	post(t, f.server, "/v1/devices", withoutFlag, 2, 400)
+
+	bottle := f.event("bottle", "created", createID, 0)
+	bottle.EventID = "30000000-0000-4000-8000-000000000041"
+	bottle.ActorRole = "mother"
+	bottle.VolumeML = 120
+	post(t, f.server, "/v1/events", bottle, 1, 204)
+	if got := len(f.push.messages); got != 1 || f.push.messages[0].pushType != "alert" {
+		t.Fatalf("localized bottle submitted %d pushes, want one alert", got)
+	}
+	alert, ok := f.push.messages[0].payload["aps"].(map[string]any)["alert"].(map[string]any)
+	if !ok {
+		t.Fatalf("localized alert is not a dictionary: %v", f.push.messages[0].payload)
+	}
+	if alert["title-loc-key"] != "notification.partner.title" ||
+		alert["loc-key"] != "notification.partner.mother.bottle.recorded" {
+		t.Fatalf("localized alert keys: %v", alert)
+	}
+	if _, exists := alert["loc-args"]; exists {
+		t.Fatalf("remote preview must not expose volume: %v", alert)
+	}
+	if partnerEvent, ok := f.push.messages[0].payload["partnerEvent"].(map[string]any); !ok ||
+		partnerEvent["volumeML"] != 120 {
+		t.Fatalf("partnerEvent must still carry volume: %v", f.push.messages[0].payload)
+	}
+	if _, exists := alert["title"]; exists {
+		t.Fatalf("localized alert kept plain title: %v", alert)
+	}
+	if _, exists := alert["body"]; exists {
+		t.Fatalf("localized alert kept plain body: %v", alert)
+	}
+
+	// ActivityKit has its own nested alert.title/alert.body localization structure.
+	sleep := f.event("sleep", "created", updateID, 0)
+	sleep.EventID = "30000000-0000-4000-8000-000000000042"
+	sleep.ActorRole = "father"
+	post(t, f.server, "/v1/events", sleep, 1, 204)
+	if got := len(f.push.messages); got != 2 || f.push.messages[1].pushType != "liveactivity" {
+		t.Fatalf("localized start submitted %d pushes, want one activity start", got)
+	}
+	activityAlert, ok := f.push.messages[1].payload["aps"].(map[string]any)["alert"].(map[string]any)
+	if !ok {
+		t.Fatalf("localized activity alert is not a dictionary: %v", f.push.messages[1].payload)
+	}
+	title, titleOK := activityAlert["title"].(map[string]any)
+	body, bodyOK := activityAlert["body"].(map[string]any)
+	if !titleOK || !bodyOK || title["loc-key"] != "notification.partner.title" ||
+		body["loc-key"] != "notification.partner.father.sleep.started" {
+		t.Fatalf("localized activity alert: %v", activityAlert)
+	}
+
+	// When an update arrives before the create, the start alert still names the creator,
+	// while the content-state keeps the latest event state.
+	orderedEventID := "30000000-0000-4000-8000-000000000044"
+	updatedFirst := f.event("breast", "updated", "30000000-0000-4000-8000-000000000045", 0)
+	updatedFirst.EventID = orderedEventID
+	updatedFirst.Side = "right"
+	updatedFirst.ActorRole = "father"
+	post(t, f.server, "/v1/events", updatedFirst, 1, 204)
+	createdAfter := f.event("breast", "created", "30000000-0000-4000-8000-000000000046", time.Second)
+	createdAfter.EventID = orderedEventID
+	createdAfter.Side = "left"
+	createdAfter.ActorRole = "mother"
+	before := len(f.push.messages)
+	post(t, f.server, "/v1/events", createdAfter, 1, 204)
+	if got := len(f.push.messages) - before; got != 1 || f.push.messages[before].pushType != "liveactivity" {
+		t.Fatalf("created after update submitted %d pushes, want one activity start", got)
+	}
+	orderedAlert, ok := f.push.messages[before].payload["aps"].(map[string]any)["alert"].(map[string]any)
+	if !ok {
+		t.Fatalf("ordered localized activity alert is not a dictionary: %v", f.push.messages[before].payload)
+	}
+	if body, ok := orderedAlert["body"].(map[string]any); !ok ||
+		body["loc-key"] != "notification.partner.mother.breast.started" {
+		t.Fatalf("ordered localized activity alert names the wrong actor: %v", orderedAlert)
+	}
+
+	// An older client can re-register with a newer revision and receives the old text again.
+	rollback := register
+	rollback.Revision++
+	rollback.LocalizedAlertsV1 = false
+	post(t, f.server, "/v1/devices", rollback, 2, 204)
+	diaper := f.event("diaper", "created", endID, 0)
+	diaper.EventID = "30000000-0000-4000-8000-000000000043"
+	post(t, f.server, "/v1/events", diaper, 1, 204)
+	oldAlert := f.push.messages[len(f.push.messages)-1].payload["aps"].(map[string]any)["alert"].(map[string]string)
+	if oldAlert["title"] != "Малыш" || oldAlert["body"] != "Добавлена запись о смене подгузника" {
+		t.Fatalf("rolled back client alert = %v", oldAlert)
+	}
+}

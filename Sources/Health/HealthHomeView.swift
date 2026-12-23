@@ -156,8 +156,8 @@ struct HealthHomeView: View {
                     rowDivider(if: outcome.id != outcomes.first?.id)
                     NavigationLink(value: HealthRoute.visit(outcome.id)) {
                         rowLabel(HealthHomeRow(
-                            title: outcome.visit.title,
-                            detail: "Записать результат · \(healthHomeVisitDate(outcome.visit))",
+                            title: outcome.visit.displayTitle,
+                            detail: String(localized: "Записать результат · \(healthHomeVisitDate(outcome.visit))"),
                             icon: .visit
                         ))
                     }
@@ -166,8 +166,8 @@ struct HealthHomeView: View {
                     rowDivider(if: !outcomes.isEmpty)
                     NavigationLink(value: HealthHomeRoute.page(.visits)) {
                         rowLabel(HealthHomeRow(
-                            title: "Проверить конфликты",
-                            detail: "Визиты: совпадение времени или разные версии записи",
+                            title: String(localized: "Проверить конфликты"),
+                            detail: String(localized: "Визиты: совпадение времени или разные версии записи"),
                             icon: .conflict
                         ))
                     }
@@ -176,21 +176,23 @@ struct HealthHomeView: View {
                     rowDivider(if: !outcomes.isEmpty || hasVisitConflict)
                     NavigationLink(value: HealthHomeRoute.page(.history)) {
                         rowLabel(HealthHomeRow(
-                            title: "Проверить конфликты", detail: "История: конфликтующие записи о выполненном",
+                            title: String(localized: "Проверить конфликты"),
+                            detail: String(localized: "История: конфликтующие записи о выполненном"),
                             icon: .conflict
                         ))
                     }
                 }
                 if hasRecordConflict, !hasVisitConflict, !hasFactConflict {
                     rowDivider(if: !outcomes.isEmpty)
-                    rowLabel(HealthHomeRow(title: "У некоторых записей есть разные версии.", detail: nil,
-                                           icon: .conflict), showsChevron: false)
+                    rowLabel(HealthHomeRow(title: String(localized: "У некоторых записей есть разные версии."),
+                                           detail: nil, icon: .conflict), showsChevron: false)
                 }
                 if sync.hasConflict {
                     rowDivider(if: !outcomes.isEmpty || hasRecordConflict || hasVisitConflict || hasFactConflict)
                     Button(action: openSettings) {
                         rowLabel(HealthHomeRow(
-                            title: "Конфликт синхронизации", detail: "Семейная синхронизация",
+                            title: String(localized: "Конфликт синхронизации"),
+                            detail: String(localized: "Семейная синхронизация"),
                             icon: .conflict
                         ), showsChevron: false)
                     }
@@ -291,7 +293,7 @@ struct HealthHomeView: View {
                 Text("Укажите дату рождения, чтобы видеть рекомендации по возрасту.")
                     .font(AppDesign.Typography.note)
                     .foregroundStyle(.secondary)
-                PrimaryCardButton("Указать дату рождения", symbol: "calendar") {
+                PrimaryCardButton(String(localized: "Указать дату рождения"), symbol: "calendar") {
                     showsBirthDateEditor = true
                 }
                 .accessibilityLabel(Text("Указать дату рождения"))
@@ -350,24 +352,28 @@ struct HealthHomeView: View {
             NavigationLink(value: HealthRoute.visit(id)) {
                 let detail = [healthHomeVisitDate(visit), visit.facility?.facility.name]
                     .compactMap(\.self).joined(separator: " · ")
-                rowLabel(HealthHomeRow(title: visit.title, detail: detail, icon: .visit))
+                rowLabel(HealthHomeRow(title: visit.displayTitle, detail: detail, icon: .visit))
             }
         case let .plan(item):
             NavigationLink(value: HealthRoute.plan(item.key)) {
                 let name = item.kind == .vaccine && !item.healthIsManualPlan && !item.infections.isEmpty
-                    ? item.infections.joined(separator: ", ") : item.title
-                let dose = item.kind == .vaccine ? item.dose : nil
+                    ? HealthLocalization.joinedInfections(item.displayInfections) : item.displayTitle
+                let dose = item.kind == .vaccine ? item.displayDose : nil
                 let title = [name, dose?.healthUnbreakableDose].compactMap(\.self).joined(separator: " · ")
                 let date = item.recommended?.healthDate
                 let detail = date.map { healthHomeDateRange($0, item.recommendedUntil?.healthDate) }
-                    ?? item.age ?? "Дата не указана"
+                    ?? item.displayAge ?? String(localized: "Дата не указана")
                 rowLabel(HealthHomeRow(title: title, detail: detail, icon: .kind(item.kind),
                                        spokenTitle: [name, dose].compactMap(\.self).joined(separator: " · ")))
             }
         case let .stage(age, date, end):
             NavigationLink(value: HealthHomeRoute.page(.stage(age))) {
-                rowLabel(HealthHomeRow(title: "Осмотры и обследования в \(age)", detail: healthHomeDateRange(date, end),
-                                       icon: .kind(.doctor)))
+                let displayedAge = HealthLocalization.localized(age)
+                rowLabel(HealthHomeRow(
+                    title: String(localized: "Осмотры и обследования в \(displayedAge)"),
+                    detail: healthHomeDateRange(date, end),
+                    icon: .kind(.doctor)
+                ))
             }
         }
     }

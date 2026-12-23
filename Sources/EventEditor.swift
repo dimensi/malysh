@@ -99,7 +99,7 @@ struct EventEditor: View {
                         bottleTypeControl
                         labeledNumberField(
                             label: "Объём, мл",
-                            prompt: "",
+                            prompt: nil,
                             id: "editor.volume",
                             text: $volumeText,
                             focus: $volumeInputFocused
@@ -159,7 +159,7 @@ struct EventEditor: View {
 
                 if onDelete != nil {
                     Section("История записи") {
-                        LabeledContent("Автор", value: creatorLabel ?? "Автор не указан")
+                        LabeledContent("Автор", value: creatorLabel ?? String(localized: "Автор не указан"))
                             .accessibilityElement(children: .combine)
                             .accessibilityIdentifier("editor.created-by")
                         if draft.createdBy != nil {
@@ -294,8 +294,8 @@ struct EventEditor: View {
     }
 
     private func labeledNumberField(
-        label: String,
-        prompt: String,
+        label: LocalizedStringKey,
+        prompt: LocalizedStringKey?,
         id: String,
         text: Binding<String>,
         focus: FocusState<Bool>.Binding? = nil
@@ -313,8 +313,10 @@ struct EventEditor: View {
         }
     }
 
-    private func numberField(label: String, prompt: String, id: String, text: Binding<String>) -> some View {
-        TextField(label, text: text, prompt: Text(prompt))
+    private func numberField(label: LocalizedStringKey, prompt: LocalizedStringKey?, id: String,
+                             text: Binding<String>) -> some View
+    {
+        TextField(label, text: text, prompt: prompt.map { Text($0) })
             .keyboardType(.numberPad)
             .accessibilityIdentifier(id)
     }
@@ -326,7 +328,9 @@ struct EventEditor: View {
             guard let left = resolvedBreastSeconds(editedText: editedLeftMinutes, exact: draft.leftSeconds),
                   let right = resolvedBreastSeconds(editedText: editedRightMinutes, exact: draft.rightSeconds)
             else {
-                errorMessage = "Длительность кормления каждой груди должна быть от 0 до 240 минут."
+                errorMessage = String(
+                    localized: "Длительность кормления каждой груди должна быть от 0 до 240 минут."
+                )
                 return
             }
             event.applyBreastEditorTiming(openedStart: openedStart, left: left, right: right)

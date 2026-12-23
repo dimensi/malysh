@@ -9,6 +9,8 @@ enum MilestoneNotification {
     static let prefix = "milestone."
     static let preferenceKey = "milestones.notificationsEnabled"
     static let ownerKey = "milestones.notificationOwner"
+    static let localizationVersionKey = "localizationVersion"
+    static let currentLocalizationVersion = 1
 
     static func identifier(for id: MilestoneID) -> String {
         "\(prefix)\(id.babyID.uuidString).\(id.kind.rawValue)"
@@ -20,24 +22,37 @@ enum MilestoneNotification {
         let components = DateComponents(year: day.year, month: day.month, day: day.day, hour: 10, minute: 0)
         let content = UNMutableNotificationContent()
         content.title = title(for: window.id.kind)
-        content.body = "Откройте «Малыш», чтобы отметить ещё один важный день."
+        content.body = NSString.localizedUserNotificationString(
+            forKey: "Откройте «Малыш», чтобы отметить ещё один важный день.", arguments: nil
+        )
         content.sound = .default
-        content.userInfo = ["milestoneBabyID": window.id.babyID.uuidString, "milestoneKind": window.id.kind.rawValue]
+        content.userInfo = [
+            "milestoneBabyID": window.id.babyID.uuidString,
+            "milestoneKind": window.id.kind.rawValue,
+            localizationVersionKey: currentLocalizationVersion,
+        ]
 
         return UNNotificationRequest(identifier: identifier(for: window.id), content: content,
                                      trigger: UNCalendarNotificationTrigger(dateMatching: components, repeats: false))
     }
 
+    static func hasCurrentLocalizationFormat(_ request: UNNotificationRequest) -> Bool {
+        request.content.userInfo[localizationVersionKey] as? Int == currentLocalizationVersion
+    }
+
     private static func title(for kind: MilestoneKind) -> String {
         switch kind {
         case .week01:
-            return "Первая неделя! 🎉"
+            return NSString.localizedUserNotificationString(forKey: "Первая неделя! 🎉", arguments: nil)
         case .month12:
-            return "Первый день рождения! 🎉"
+            return NSString.localizedUserNotificationString(forKey: "Первый день рождения! 🎉", arguments: nil)
         default:
-            let month = MilestoneKind.allCases.firstIndex(of: kind)!
-            let unit = month == 1 ? "месяц" : (2 ... 4).contains(month) ? "месяца" : "месяцев"
-            return "Уже \(month) \(unit)! 🎉"
+            // One stable plain-string key per month because notification localization resolves
+            // strings at delivery time and does not process stringsdict plural variables.
+            let month = min(11, max(1, kind.monthNumber ?? 1))
+            return NSString.localizedUserNotificationString(
+                forKey: "milestone.month.\(month).title", arguments: nil
+            )
         }
     }
 
@@ -95,14 +110,15 @@ enum MilestoneNotificationScheduler {
                   matches(request, byID[request.identifier]) else { return nil }
             return request.identifier
         })
+        // Legacy requests without the current localization format are replaced atomically with
+        // the same identifier. Keeping the old request until add succeeds avoids losing the
+        // reminder when the replacement is rejected.
+        let sameSchedule = sameScheduleIDs(owned, desired: desired, byID: byID)
         center.removePendingNotificationRequests(withIdentifiers: owned
-            .map(\.identifier).filter { !unchanged.contains($0) })
-        center.removeDeliveredNotifications(withIdentifiers: delivered.compactMap {
-            let request = $0.request
-            guard request.identifier.hasPrefix(MilestoneNotification.prefix),
-                  reset || !matches(request, byID[request.identifier]) else { return nil }
-            return request.identifier
-        })
+            .map(\.identifier).filter { !sameSchedule.contains($0) })
+        center.removeDeliveredNotifications(withIdentifiers: removableDeliveredIDs(
+            delivered, byID: byID, reset: reset
+        ))
         for (request, date) in future where !unchanged.contains(request.identifier) {
             guard isCurrent() else { return }
             guard date > Date() else { continue }
@@ -120,9 +136,37 @@ enum MilestoneNotificationScheduler {
         }
     }
 
-    private static func matches(_ request: UNNotificationRequest, _ expected: UNNotificationRequest?) -> Bool {
+    private static func sameScheduleIDs(
+        _ pending: [UNNotificationRequest], desired: Set<String>, byID: [String: UNNotificationRequest]
+    ) -> Set<String> {
+        Set(pending.compactMap { request in
+            guard desired.contains(request.identifier), scheduleMatches(request, byID[request.identifier]) else {
+                return nil
+            }
+            return request.identifier
+        })
+    }
+
+    private static func removableDeliveredIDs(
+        _ delivered: [UNNotification], byID: [String: UNNotificationRequest], reset: Bool
+    ) -> [String] {
+        delivered.compactMap { notification in
+            let request = notification.request
+            guard request.identifier.hasPrefix(MilestoneNotification.prefix),
+                  reset || !scheduleMatches(request, byID[request.identifier]) else { return nil }
+            return request.identifier
+        }
+    }
+
+    private static func scheduleMatches(
+        _ request: UNNotificationRequest, _ expected: UNNotificationRequest?
+    ) -> Bool {
         guard let actual = request.trigger as? UNCalendarNotificationTrigger,
               let desired = expected?.trigger as? UNCalendarNotificationTrigger else { return false }
-        return actual.dateComponents == desired.dateComponents && request.content.title == expected?.content.title
+        return actual.dateComponents == desired.dateComponents
+    }
+
+    private static func matches(_ request: UNNotificationRequest, _ expected: UNNotificationRequest?) -> Bool {
+        scheduleMatches(request, expected) && MilestoneNotification.hasCurrentLocalizationFormat(request)
     }
 }

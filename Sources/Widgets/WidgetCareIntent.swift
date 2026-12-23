@@ -48,8 +48,10 @@ enum WidgetCommandFailure: LocalizedError {
     case invalidParameters, applicationRequired
     var errorDescription: String? {
         switch self {
-        case .invalidParameters: "Данные виджета устарели. Обновите виджет в приложении «Малыш»."
-        case .applicationRequired: "Не удалось выполнить действие в приложении «Малыш»."
+        case .invalidParameters:
+            String(localized: "Данные виджета устарели. Обновите виджет в приложении «Малыш».")
+        case .applicationRequired:
+            String(localized: "Не удалось выполнить действие в приложении «Малыш».")
         }
     }
 }

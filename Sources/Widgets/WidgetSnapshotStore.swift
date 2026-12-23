@@ -97,7 +97,7 @@ actor WidgetSnapshotWriter {
 
     func publish(baby: Baby?, events: [CareEvent], feeding: (dueAt: Date?, includesBreastfeeding: Bool),
                  avatar: WidgetAvatarInput?, pendingPartnerEventIDs: Set<UUID>,
-                 verifyCachedFile: Bool = false) -> WidgetSnapshotPublication
+                 verifyCachedFile: Bool = false, forceTimelineReload: Bool = false) -> WidgetSnapshotPublication
     {
         let coldStart = !didReadBaseline
         if coldStart {
@@ -122,7 +122,7 @@ actor WidgetSnapshotWriter {
             // be missing or stale: a dropped write, a system purge, a previous
             // process. A throttled verification restores it without churning the
             // action token; unchanged content never rewrites the file.
-            if verifyCachedFile {
+            if verifyCachedFile || forceTimelineReload {
                 let cached = try? store.read()
                 if cached?.hasSameContent(as: candidate, includingAvatar: false) != true {
                     let snapshot = candidate.forPublication(keepingCommandsFrom: lastPublished)

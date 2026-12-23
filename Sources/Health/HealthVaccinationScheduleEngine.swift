@@ -237,16 +237,16 @@ enum HealthVaccinationScheduleEngine {
             HealthVaccinationEvaluation(items: [], status: status, completedCount: 0, totalCount: nil)
         }
 
-        let clarify = "Уточните схему с педиатром"
-        guard course.enabled else { return unresolved("Календарь выключен") }
-        guard let productID = course.productID else { return unresolved("Препарат ещё не выбран") }
+        let clarify = String(localized: "Уточните схему с педиатром")
+        guard course.enabled else { return unresolved(String(localized: "Календарь выключен")) }
+        guard let productID = course.productID else { return unresolved(String(localized: "Препарат ещё не выбран")) }
         guard course.rulesVersion == 1,
               let product = catalog?.product(id: productID), product.direction == course.direction,
               product.automatic, !product.historical, product.hasValidSchemes
-        else { return unresolved("Ручной учёт") }
+        else { return unresolved(String(localized: "Ручной учёт")) }
         guard baby.birthDateConfirmed, let birth = baby.birthDay?.healthDate,
               let current = today.healthDate, birth <= current
-        else { return unresolved("Нужна подтверждённая дата рождения") }
+        else { return unresolved(String(localized: "Нужна подтверждённая дата рождения")) }
 
         let dates = CourseDates(birth: birth, current: current)
         guard let recorded = recordedDoses(
@@ -377,7 +377,9 @@ private extension HealthVaccineProduct {
         }
 
         return HealthVaccinationEvaluation(items: items,
-                                           status: items.isEmpty ? "Курс записан полностью" : "Справочный план",
+                                           status: items
+                                               .isEmpty ? String(localized: "Курс записан полностью") :
+                                               String(localized: "Справочный план"),
                                            completedCount: recorded.count, totalCount: scheme.doses.count)
     }
 }

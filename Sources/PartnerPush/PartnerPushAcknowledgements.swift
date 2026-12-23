@@ -46,12 +46,26 @@ actor PartnerPushAcknowledgements {
         currentScope()?.generation
     }
 
-    func record(_ acks: [PartnerPushAck], fallbackGeneration: UUID? = nil) {
-        guard !acks.isEmpty, let scope = currentScope(),
-              fallbackGeneration.map({ $0 == scope.generation }) ?? true else { return }
+    func record(_ acks: [PartnerPushAck], fallbackGeneration: UUID? = nil, accountScope: String? = nil) {
+        guard !acks.isEmpty else { return }
+        // One installation snapshot feeds both the scope binding and the
+        // account gate; the constraint is never written to disk — a scope's
+        // key and generation already pin it to one installation, and the
+        // flush of another scope skips the entry by generation.
+        guard !requiresAccountCheck, let identity = installation() else { return }
+        let scope = queue.bind(key: key(for: identity))
+        guard let scope, fallbackGeneration.map({ $0 == scope.generation }) ?? true,
+              Self.accepts(accountScope: accountScope, installationAccount: identity.account)
+        else { return }
         for ack in acks {
             queue.enqueue(ack, in: scope)
         }
+    }
+
+    /// An observation scoped to another installation's account never lands in
+    /// the current scope; a missing scope accepts it.
+    static func accepts(accountScope: String?, installationAccount: String?) -> Bool {
+        accountScope == nil || accountScope == installationAccount
     }
 
     func scanDeliveredFallbacks() async {
@@ -188,7 +202,9 @@ actor PartnerPushAcknowledgements {
     /// UIKit grants a best-effort window without holding notification completions
     /// or waiting for the relay's separate registration/event worker.
     @MainActor
-    static func submit(_ acks: [PartnerPushAck] = [], fallbackGeneration: UUID? = nil, scanFallbacks: Bool = false) {
+    static func submit(_ acks: [PartnerPushAck] = [], fallbackGeneration: UUID? = nil, scanFallbacks: Bool = false,
+                       accountScope: String? = nil)
+    {
         guard let shared else { return }
         var task: Task<Void, Never>?
         var lease = UIBackgroundTaskIdentifier.invalid
@@ -205,7 +221,7 @@ actor PartnerPushAcknowledgements {
                     UIApplication.shared.endBackgroundTask(lease)
                 }
             }
-            await shared.record(acks, fallbackGeneration: fallbackGeneration)
+            await shared.record(acks, fallbackGeneration: fallbackGeneration, accountScope: accountScope)
             if scanFallbacks, !Task.isCancelled {
                 await shared.scanDeliveredFallbacks()
             }

@@ -129,6 +129,7 @@ final class DomainTests: XCTestCase {
         check(start: 48, end: fortyMinutes + 3, elapsed: fortyMinutes - 45, detail: "≈40 мин")
         check(start: 3, end: fortyMinutes + 48, elapsed: fortyMinutes + 45, detail: "40 мин")
         check(start: 0, end: fortyMinutes, elapsed: fortyMinutes, detail: "40 мин")
+        check(start: 0, end: 3600, elapsed: 3600, detail: "1 ч 0 мин")
     }
 
     func testDaylightSavingDaysUseCalendarBoundaries() throws {

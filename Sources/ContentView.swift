@@ -21,17 +21,28 @@ extension EventKind {
 
 func durationText(_ seconds: TimeInterval) -> String {
     let minutes = max(0, Int(seconds / 60))
-    return minutes >= 60 ? "\(minutes / 60) ч \(minutes % 60) мин" : "\(minutes) мин"
+    let units: Set<Duration.UnitsFormatStyle.Unit> = minutes >= 60 ? [.hours, .minutes] : [.minutes]
+    return Duration.seconds(minutes * 60).formatted(
+        .units(allowed: units, width: .abbreviated, zeroValueUnits: .show(length: 1))
+    )
 }
 
-func sleepDurationText(from start: Date, to end: Date) -> String {
+func sleepDurationParts(from start: Date, to end: Date) -> (minutes: Int, approximate: Bool) {
     // The time pickers show whole minutes. Compare the same endpoints the user sees.
     let calendar = Calendar.current
     let startMinute = calendar.dateInterval(of: .minute, for: start)?.start ?? start
     let endMinute = calendar.dateInterval(of: .minute, for: end)?.start ?? end
-    let displayed = durationText(endMinute.timeIntervalSince(startMinute))
-    let actual = durationText(end.timeIntervalSince(start))
-    return displayed == actual ? displayed : "≈\(displayed)"
+    let displayedSeconds = endMinute.timeIntervalSince(startMinute)
+    let actualSeconds = end.timeIntervalSince(start)
+    let displayedMinutes = max(0, Int(displayedSeconds / 60))
+    let matchesMinute = displayedMinutes == max(0, Int(actualSeconds / 60))
+    return (displayedMinutes, !matchesMinute)
+}
+
+func sleepDurationText(from start: Date, to end: Date) -> String {
+    let duration = sleepDurationParts(from: start, to: end)
+    let displayed = durationText(Double(duration.minutes * 60))
+    return duration.approximate ? String(localized: "≈\(displayed)") : displayed
 }
 
 extension CareEvent {
@@ -39,10 +50,10 @@ extension CareEvent {
         switch kind {
         case .breast:
             let sides = breastDurations()
-            return "Л \(durationText(sides.left)) · П \(durationText(sides.right))"
-        case .bottle: return "\(bottleType.label) · \(volumeML) мл"
+            return String(localized: "Л \(durationText(sides.left)) · П \(durationText(sides.right))")
+        case .bottle: return String(localized: "\(bottleType.label) · \(volumeML) мл")
         case .diaper: return diaperType.label
-        case .sleep: return end.map { sleepDurationText(from: start, to: $0) } ?? "Спит сейчас"
+        case .sleep: return end.map { sleepDurationText(from: start, to: $0) } ?? String(localized: "Спит сейчас")
         }
     }
 
@@ -61,7 +72,7 @@ struct ContentView: View {
         let stoolEventID: UUID?
 
         var message: String {
-            "\(title) · \(detail)"
+            String(localized: "\(title) · \(detail)")
         }
     }
 
@@ -591,8 +602,10 @@ struct ContentView: View {
 
                     ActionTileGrid {
                         ActionTile(
-                            title: "Кормление",
-                            subtitle: hasActiveBreastTimer ? "Таймер уже идёт" : "Грудь или бутылочка",
+                            title: String(localized: "Кормление"),
+                            subtitle: hasActiveBreastTimer
+                                ? String(localized: "Таймер уже идёт")
+                                : String(localized: "Грудь или бутылочка"),
                             symbol: "heart.fill",
                             color: AppDesign.Palette.feeding,
                             id: "action.feed"
@@ -611,8 +624,8 @@ struct ContentView: View {
                         }
                         .disabled(hasActiveBreastTimer)
                         ActionTile(
-                            title: "Подгузник",
-                            subtitle: "Записать смену",
+                            title: String(localized: "Подгузник"),
+                            subtitle: String(localized: "Записать смену"),
                             symbol: "drop.fill",
                             color: AppDesign.Palette.diaper,
                             id: "action.diaper"
@@ -640,8 +653,10 @@ struct ContentView: View {
                         }
                         .tint(AppDesign.Palette.primaryText)
                         ActionTile(
-                            title: "Сон",
-                            subtitle: hasActiveSleepTimer ? "Таймер уже идёт" : "Начать таймер",
+                            title: String(localized: "Сон"),
+                            subtitle: hasActiveSleepTimer
+                                ? String(localized: "Таймер уже идёт")
+                                : String(localized: "Начать таймер"),
                             symbol: "moon.zzz.fill",
                             color: AppDesign.Palette.sleep,
                             id: "action.sleep"
@@ -664,8 +679,8 @@ struct ContentView: View {
                         }
                         .disabled(hasActiveSleepTimer)
                         ActionTile(
-                            title: "Сводка",
-                            subtitle: "Как прошёл день",
+                            title: String(localized: "Сводка"),
+                            subtitle: String(localized: "Как прошёл день"),
                             symbol: "chart.bar.fill",
                             color: AppDesign.Palette.cardBackground,
                             id: "action.summary"
@@ -853,7 +868,7 @@ struct ContentView: View {
             .accessibilityIdentifier("photo.gallery.open")
             .accessibilityValue(ChildPhotoAvatar.accessibilityValue(for: store))
         } name: {
-            Text(store.baby?.name ?? "Малыш")
+            Text(store.baby?.name ?? String(localized: "app.name"))
         } details: {
             TimelineView(.everyMinute) { context in
                 if let age = store.baby?.ageLabel(now: context.date) {
@@ -993,20 +1008,22 @@ struct ContentView: View {
         let identifier: String
         switch event.kind {
         case .sleep:
-            title = "Сон сохранён"
+            title = String(localized: "Сон сохранён")
             detail = event.detail
             identifier = "today.sleep.saved"
         case .breast:
-            title = "Кормление сохранено"
+            title = String(localized: "Кормление сохранено")
             let sides = event.breastDurations()
-            detail = "Левая \(durationText(sides.left)) · Правая \(durationText(sides.right))"
+            detail = String(
+                localized: "Левая \(durationText(sides.left)) · Правая \(durationText(sides.right))"
+            )
             identifier = "today.event.saved"
         case .bottle:
-            title = "Бутылочка сохранена"
+            title = String(localized: "Бутылочка сохранена")
             detail = event.detail
             identifier = "today.event.saved"
         case .diaper:
-            title = "Подгузник записан"
+            title = String(localized: "Подгузник записан")
             detail = event.detail
             identifier = "today.event.saved"
         }
@@ -1441,7 +1458,7 @@ struct ContentView: View {
         case .paywall:
             presentProPaywall(.healthLink)
         case .unavailable:
-            store.errorMessage = "Эта запись о здоровье недоступна в текущем дневнике."
+            store.errorMessage = String(localized: "Эта запись о здоровье недоступна в текущем дневнике.")
         case let .open(route):
             openHealth(route)
         }
@@ -1521,7 +1538,9 @@ struct ContentView: View {
 
     private func openActivityRoute(_ route: WidgetRoute) async {
         guard let babyID = route.babyID, let eventID = route.eventID else {
-            store.errorMessage = "Дневник недоступен. Проверьте доступ к нему и попробуйте ещё раз."
+            store.errorMessage = String(
+                localized: "Дневник недоступен. Проверьте доступ к нему и попробуйте ещё раз."
+            )
             return
         }
         do {
@@ -1535,7 +1554,9 @@ struct ContentView: View {
             guard store.visibleBabies.contains(where: { $0.id == babyID }),
                   try store.persistence.babyObject(id: babyID) != nil
             else {
-                store.errorMessage = "Дневник недоступен. Проверьте доступ к нему и попробуйте ещё раз."
+                store.errorMessage = String(
+                    localized: "Дневник недоступен. Проверьте доступ к нему и попробуйте ещё раз."
+                )
                 return
             }
             if store.selectedID != babyID {
@@ -1565,7 +1586,9 @@ struct ContentView: View {
     /// background import pipeline while the user is in the target diary.
     private func waitForPartnerRecord(eventID: UUID, babyID: UUID) async throws {
         guard PartnerPushConfiguration.current != nil else {
-            store.errorMessage = "Запись недоступна. Возможно, она была удалена или доступ к дневнику изменился."
+            store.errorMessage = String(
+                localized: "Запись недоступна. Возможно, она была удалена или доступ к дневнику изменился."
+            )
             return
         }
         tab = 0
@@ -1577,7 +1600,7 @@ struct ContentView: View {
                 return
             }
         }
-        store.errorMessage = "Запись пока недоступна. Проверьте синхронизацию дневника."
+        store.errorMessage = String(localized: "Запись пока недоступна. Проверьте синхронизацию дневника.")
     }
 
     private func showActivity(_ event: CareEvent) {

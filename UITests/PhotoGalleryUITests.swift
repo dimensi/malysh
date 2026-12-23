@@ -7,8 +7,8 @@ final class PhotoGalleryUITests: XCTestCase {
     }
 
     private func launch(_ extra: [String] = []) -> XCUIApplication {
-        let app = XCUIApplication()
-        app.launchArguments = ["--ui-testing", "--reset-data"] + extra
+        let app = testApplication()
+        app.launchArguments = testLaunchArguments(["--ui-testing", "--reset-data"] + extra)
         app.launch()
         XCTAssertTrue(app.buttons["photo.gallery.open"].waitUntilExists(timeout: 10))
         return app
@@ -43,7 +43,7 @@ final class PhotoGalleryUITests: XCTestCase {
         XCTAssertTrue(olderPinnedValue?.hasPrefix("Главное фото от ") == true)
         XCTAssertNotEqual(olderPinnedValue, newestValue)
         app.terminate()
-        app.launchArguments = ["--ui-testing"]
+        app.launchArguments = testLaunchArguments(["--ui-testing"])
         app.launch()
         XCTAssertTrue(avatar.waitUntilExists(timeout: 10))
         XCTAssertEqual(avatar.value as? String, olderPinnedValue)

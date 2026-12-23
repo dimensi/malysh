@@ -42,8 +42,10 @@ struct SystemWatchTimerFallbackNotifier: WatchTimerFallbackNotifying {
               !pending.contains(where: { $0.identifier == identifier })
         else { return }
         let content = UNMutableNotificationContent()
-        content.title = "Таймер запущен на Apple Watch"
-        content.body = switch kind {
+        content.title = NSString.localizedUserNotificationString(
+            forKey: "Таймер запущен на Apple Watch", arguments: nil
+        )
+        let bodyKey = switch kind {
         case .breast:
             "Кормление уже идёт. Откройте «Малыш», чтобы показать его на экране блокировки."
         case .sleep:
@@ -51,6 +53,7 @@ struct SystemWatchTimerFallbackNotifier: WatchTimerFallbackNotifying {
         default:
             "Откройте «Малыш», чтобы показать таймер на экране блокировки."
         }
+        content.body = NSString.localizedUserNotificationString(forKey: bodyKey, arguments: nil)
         content.sound = nil
         content.interruptionLevel = .passive
         content.userInfo = [Self.eventIDKey: eventID.uuidString]

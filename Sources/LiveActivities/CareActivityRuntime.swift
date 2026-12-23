@@ -78,7 +78,9 @@ final class CareActivityRuntime {
                         Task { await DiaryAutoExportRuntime.shared.invalidateRevokedDeliveries(in: store) }
                     }
                     guard store.cloudMirroringEnabled else { return }
-                    store.syncStatus = "Доступ к дневнику изменён · ожидаем обновление iCloud"
+                    store.syncStatus = String(
+                        localized: "Доступ к дневнику изменён · ожидаем обновление iCloud"
+                    )
                     store.perform { try store.refreshAccess() }
                     store.publishOutputsNow()
                     PartnerPushClient.shared?.accessDidChange()
@@ -87,8 +89,11 @@ final class CareActivityRuntime {
                 }
             }
             .store(in: &subscriptions)
-        store.persistence.cloudAccountDidChange = { [weak store] in
-            PartnerPushClient.shared?.accountDidChange()
+        store.persistence.cloudAccountDidChange = { [weak store] previousAccount in
+            // The raw signal arms the per-card decision; the cards close only
+            // after the verified check confirms a different account or a
+            // sign-out.
+            PartnerPushClient.shared?.accountDidChange(previousVerifiedAccount: previousAccount)
             store?.handleCloudAccountChange()
         }
         NotificationCenter.default.publisher(for: NSPersistentCloudKitContainer.eventChangedNotification)
@@ -217,7 +222,9 @@ final class CareActivityRuntime {
         // read; `ensureReady` re-reads it so the route resolves against the
         // fresh pending event.
         await ensureReady(checkCloudAccount: false)
-        let unavailable = "Дневник недоступен. Проверьте доступ к нему и попробуйте ещё раз."
+        let unavailable = String(
+            localized: "Дневник недоступен. Проверьте доступ к нему и попробуйте ещё раз."
+        )
         guard store.ready, let babyID = route.babyID,
               store.visibleBabies.contains(where: { $0.id == babyID })
         else {

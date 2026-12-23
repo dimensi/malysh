@@ -204,13 +204,13 @@ private struct MilestoneDetailContent: View {
             if photoBaseScope.diary != nil {
                 let selected = visibleKeepsake
                 MilestoneDiaryPhotoPicker(
-                    title: "Фото достижения",
+                    title: String(localized: "Фото достижения"),
                     period: payload.window.period,
                     provider: MilestonePhotoProvider(store: store, payload: payload),
                     selectedID: selected?.diaryID,
                     autoSelected: selected == nil || selected?.source == .automatic,
-                    emptyMessage: "В дневнике нет снимков за этот период.",
-                    failureMessage: "Не удалось загрузить снимки из дневника."
+                    emptyMessage: String(localized: "В дневнике нет снимков за этот период."),
+                    failureMessage: String(localized: "Не удалось загрузить снимки из дневника.")
                 ) { photoID in
                     chooseDiaryPhoto(photoID)
                 }
@@ -372,9 +372,7 @@ private struct MilestoneDetailContent: View {
         var format = Date.FormatStyle(date: .long, time: .omitted, locale: locale)
         format.calendar = Calendar(identifier: .gregorian)
         format.timeZone = TimeZone(identifier: payload.window.timeZoneIdentifier) ?? .gmt
-        let date = payload.window.period.endExclusive.formatted(format)
-        guard locale.language.languageCode?.identifier == "ru", date.hasSuffix("г.") else { return date }
-        return date.dropLast(2).trimmingCharacters(in: .whitespaces)
+        return payload.window.period.endExclusive.formatted(format)
     }
 
     private var personalPhotoSection: some View {
@@ -493,7 +491,7 @@ private struct MilestoneDetailContent: View {
             let data = try await item.loadTransferable(type: Data.self)
             try Task.checkCancellation()
             guard let data else {
-                photoError = "Не удалось открыть выбранное фото."
+                photoError = String(localized: "Не удалось открыть выбранное фото.")
                 return
             }
             let prepared = try await MilestonePhotoOverrideStore.prepareLibraryPhoto(data)
@@ -508,7 +506,7 @@ private struct MilestoneDetailContent: View {
             return
         } catch {
             guard !Task.isCancelled, request.isCurrent(store: store, payload: payload) else { return }
-            photoError = "Фото недоступно. Выберите снимок, сохранённый на устройстве."
+            photoError = String(localized: "Фото недоступно. Выберите снимок, сохранённый на устройстве.")
         }
     }
 
@@ -527,7 +525,7 @@ private struct MilestoneDetailContent: View {
                 return
             } catch {
                 guard store.milestoneScope == scope else { return }
-                photoError = "Не удалось сохранить выбранное фото."
+                photoError = String(localized: "Не удалось сохранить выбранное фото.")
             }
         }
     }
@@ -542,7 +540,7 @@ private struct MilestoneDetailContent: View {
                 PostcardAction(settingsKey: key) { presentation = .postcard(payload) }
                     .id(key)
             } else {
-                PrimaryCardButton("Создать открытку", symbol: "photo.badge.plus") {
+                PrimaryCardButton(String(localized: "Создать открытку"), symbol: "photo.badge.plus") {
                     presentation = .postcard(payload)
                 }
             }
@@ -635,9 +633,9 @@ private struct MilestoneDetailContent: View {
 
         var body: some View {
             if let savedOptions, (try? JSONDecoder().decode(MilestonePostcardOptions.self, from: savedOptions)) != nil {
-                PrimaryCardButton("Продолжить оформление", symbol: "photo", action: action)
+                PrimaryCardButton(String(localized: "Продолжить оформление"), symbol: "photo", action: action)
             } else {
-                PrimaryCardButton("Создать открытку", symbol: "photo.badge.plus", action: action)
+                PrimaryCardButton(String(localized: "Создать открытку"), symbol: "photo.badge.plus", action: action)
             }
         }
     }

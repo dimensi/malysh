@@ -62,7 +62,7 @@ final class ChildProfileTests: XCTestCase {
         baby.birthTimeZoneIdentifier = atBirth.timeZone.identifier
 
         for calendar in [atBirth, elsewhere] {
-            XCTAssertEqual(baby.ageLabel(now: birth.addingTimeInterval(86340), calendar: calendar), "23 ч. 59 мин.")
+            XCTAssertEqual(baby.ageLabel(now: birth.addingTimeInterval(86340), calendar: calendar), "23 ч 59 мин")
             XCTAssertEqual(baby.ageLabel(now: birth.addingTimeInterval(86400), calendar: calendar), "1 дн.")
         }
 
@@ -73,11 +73,16 @@ final class ChildProfileTests: XCTestCase {
     }
 
     func testEditorPreservesFractionalPrecisionAcrossUnitsAndNoteOnlyEdits() throws {
-        for value in [3500.5, 0.4, 52.123456789] {
-            XCTAssertEqual(Double(ChildMeasurement.editorText(value: value)), value)
-            let kilograms = try XCTUnwrap(ChildMeasurement.convertedWeightText(String(value), toKilograms: true))
+        for value in [3500.5, 0.4, 52.123456789, 1.23e-16] {
+            let editorText = ChildMeasurement.editorText(value: value)
+            XCTAssertEqual(ChildMeasurement.editorValue(editorText), value)
+            let kilograms = try XCTUnwrap(ChildMeasurement.convertedWeightText(editorText, toKilograms: true))
             let grams = try XCTUnwrap(ChildMeasurement.convertedWeightText(kilograms, toKilograms: false))
-            XCTAssertEqual(try XCTUnwrap(Double(grams)), value, accuracy: 0.000000001)
+            XCTAssertEqual(
+                try XCTUnwrap(ChildMeasurement.editorValue(grams)),
+                value,
+                accuracy: max(abs(value) * 1e-12, 1e-18)
+            )
         }
     }
 }

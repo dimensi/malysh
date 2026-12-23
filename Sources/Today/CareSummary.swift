@@ -11,6 +11,9 @@ struct CareSummaryActions {
 
 struct CareSummary<FeedingDialog: View>: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.locale) private var locale
+    @Environment(\.calendar) private var calendar
+    @Environment(\.timeZone) private var timeZone
 
     let state: CareSummaryState
     let actions: CareSummaryActions
@@ -23,7 +26,7 @@ struct CareSummary<FeedingDialog: View>: View {
         if let balanced = balancedAwakeSummary {
             BalancedCareSummary(
                 awakeDuration: elapsedText(balanced.wakeTime),
-                awakeStart: "с \(clockText(balanced.wakeTime))",
+                awakeStart: String(localized: "с \(clockText(balanced.wakeTime))"),
                 countdown: balanced.schedule.countdown(at: state.now),
                 due: clockText(balanced.schedule.dueAt),
                 lastFeedingAgo: elapsedText(balanced.schedule.lastFeeding)
@@ -61,7 +64,7 @@ struct CareSummary<FeedingDialog: View>: View {
             ForEach(events) { feedingTimer($0) }
         case let .last(date):
             if case .empty = state.sleep {
-                LastFeedingSummary(ago: "\(elapsedText(date)) назад")
+                LastFeedingSummary(ago: String(localized: "\(elapsedText(date)) назад"))
             } else {
                 lastFeedingCard(date)
             }
@@ -101,7 +104,7 @@ struct CareSummary<FeedingDialog: View>: View {
     @ViewBuilder
     private func awakeSummary(_ wakeTime: Date) -> some View {
         let awakeDuration = elapsedText(wakeTime)
-        let awakeStart = "с \(clockText(wakeTime))"
+        let awakeStart = String(localized: "с \(clockText(wakeTime))")
 
         switch state.feeding {
         case .empty:
@@ -139,7 +142,7 @@ struct CareSummary<FeedingDialog: View>: View {
     }
 
     private func lastFeedingCard(_ date: Date) -> some View {
-        CompactStatusCard(kind: .lastFeeding(caption: "\(elapsedText(date)) назад"))
+        CompactStatusCard(kind: .lastFeeding(caption: String(localized: "\(elapsedText(date)) назад")))
             .accessibilityElement(children: .combine)
             .accessibilityIdentifier("today.feeding.last")
     }
@@ -148,7 +151,9 @@ struct CareSummary<FeedingDialog: View>: View {
         CompactStatusCard(
             kind: .feedingCountdown(
                 value: schedule.countdown(at: state.now),
-                caption: "в \(clockText(schedule.dueAt)) · Последнее \(elapsedText(schedule.lastFeeding)) назад"
+                caption: String(
+                    localized: "в \(clockText(schedule.dueAt)) · Последнее \(elapsedText(schedule.lastFeeding)) назад"
+                )
             )
         )
     }
@@ -157,7 +162,9 @@ struct CareSummary<FeedingDialog: View>: View {
         NextFeedingSummary(
             value: schedule.countdown(at: state.now),
             due: clockText(schedule.dueAt),
-            footnote: "Последнее кормление \(elapsedText(schedule.lastFeeding)) назад"
+            footnote: String(
+                localized: "Последнее кормление \(elapsedText(schedule.lastFeeding)) назад"
+            )
         )
         .diaryCard(color: AppDesign.Palette.feeding, inset: inset)
     }
@@ -169,7 +176,7 @@ struct CareSummary<FeedingDialog: View>: View {
     }
 
     private var feedingReminderButton: some View {
-        PrimaryCardButton("Записать кормление", symbol: "plus") {
+        PrimaryCardButton(String(localized: "Записать кормление"), symbol: "plus") {
             actions.openFeedingReminder()
         }
         .accessibilityIdentifier("today.reminder.feed")
@@ -226,7 +233,10 @@ struct CareSummary<FeedingDialog: View>: View {
     }
 
     private func clockText(_ date: Date) -> String {
-        date.formatted(date: .omitted, time: .shortened)
+        date.formatted(
+            Date.FormatStyle(date: .omitted, time: .shortened, locale: locale, calendar: calendar,
+                             timeZone: timeZone)
+        )
     }
 }
 

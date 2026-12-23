@@ -150,10 +150,12 @@ enum WatchRejection: String, Codable, Equatable, LocalizedError, Sendable {
 
     var errorDescription: String? {
         switch self {
-        case .diaryUnavailable: "Дневник больше недоступен для записи."
-        case .timerChanged: "Таймер уже идёт или изменился. Проверьте его состояние."
-        case .diaperChanged: "Запись о подгузнике изменилась или была удалена. Подробности не сохранены."
-        case .invalidOperation: "Не удалось сохранить запись с такими данными."
+        case .diaryUnavailable: String(localized: "Дневник больше недоступен для записи.")
+        case .timerChanged: String(localized: "Таймер уже идёт или изменился. Проверьте его состояние.")
+        case .diaperChanged: String(
+                localized: "Запись о подгузнике изменилась или была удалена. Подробности не сохранены."
+            )
+        case .invalidOperation: String(localized: "Не удалось сохранить запись с такими данными.")
         }
     }
 }

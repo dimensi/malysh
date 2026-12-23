@@ -83,12 +83,17 @@ final class HealthNavigationUITests: XCTestCase {
 
     // PL: a locked cold visit link shows only the paywall, and dismissing it does not open the visit.
     func testLockedHealthRejectsColdVisitLink() throws {
-        let app = XCUIApplication()
+        let app = testApplication()
         let visitURL = try XCTUnwrap(URL(
             string: "malysh://health/visits/11111111-1111-4111-8111-111111111111"
                 + "?baby=22222222-2222-4222-8222-222222222222"
         ))
-        app.launchArguments = ["--ui-testing", "--reset-data", "--health-navigation-fixture", "--pro-locked"]
+        app.launchArguments = testLaunchArguments([
+            "--ui-testing",
+            "--reset-data",
+            "--health-navigation-fixture",
+            "--pro-locked",
+        ])
         try app.open(visitURL)
 
         let dismiss = app.buttons["diary.pro.dismiss"]
@@ -173,7 +178,7 @@ final class HealthNavigationUITests: XCTestCase {
     }
 
     // HE-V: a calendar vaccination records paper-certificate fields, note and reaction.
-    func testVaccinationFromCalendarRecordsPaperCertificateFields() {
+    func testVaccinationFromCalendarRecordsPaperCertificateFields() throws {
         let app = launch(["--health-navigation-fixture"])
         openHealthHome(app)
 
@@ -184,6 +189,53 @@ final class HealthNavigationUITests: XCTestCase {
         ).firstMatch
         XCTAssertTrue(vaccineRow.waitUntilHittable())
         vaccineRow.tap()
+
+        // HE-F: an inline draft must not disappear when leaving the plan.
+        let planNote = app.textFields["health.plan.note"]
+        scrollToAndTap(planNote, in: app)
+        planNote.typeText("Черновик плана")
+        let leaveNote = app.buttons["health.plan.note.back"]
+        XCTAssertTrue(leaveNote.waitUntilHittable())
+        leaveNote.tap()
+        let discardNote = app.buttons["Закрыть без сохранения"]
+        XCTAssertTrue(discardNote.waitUntilHittable())
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.8)).tap()
+        XCTAssertTrue(discardNote.waitUntilGone())
+        XCTAssertEqual(planNote.value as? String, "Черновик плана")
+
+        let healthURL = try XCTUnwrap(URL(
+            string: "malysh://health?baby=22222222-2222-4222-8222-222222222222"
+        ))
+        XCUIDevice.shared.system.open(healthURL)
+        XCTAssertTrue(leaveNote.waitUntilHittable())
+        XCTAssertEqual(planNote.value as? String, "Черновик плана")
+        leaveNote.tap()
+        XCTAssertTrue(discardNote.waitUntilHittable())
+        discardNote.tap()
+        XCTAssertTrue(app.navigationBars["Здоровье"].waitUntilExists())
+        scrollToAndTap(app.buttons["health.home.vaccine"], in: app)
+        XCTAssertTrue(app.navigationBars["Прививки"].waitUntilExists())
+
+        XCTAssertTrue(vaccineRow.waitUntilHittable())
+        vaccineRow.tap()
+        XCTAssertTrue(planNote.waitUntilExists())
+        let emptyNote = planNote.value as? String ?? ""
+        XCTAssertTrue(emptyNote.isEmpty || emptyNote == planNote.placeholderValue)
+        scrollToAndTap(planNote, in: app)
+        planNote.typeText("Заметка плана")
+        let savePlanNote = app.buttons["Сохранить заметку"]
+        scrollToAndTap(savePlanNote, in: app)
+        XCTAssertTrue(savePlanNote.waitUntilGone())
+        let planBar = app.navigationBars["Прививка"]
+        let backToVaccines = planBar.buttons["Прививки"]
+        XCTAssertTrue(backToVaccines.waitUntilHittable())
+        backToVaccines.tap()
+        XCTAssertTrue(vaccineRow.waitUntilHittable())
+        vaccineRow.tap()
+        XCTAssertEqual(planNote.value as? String, "Заметка плана")
+        scrollToAndTap(app.buttons["Очистить заметку"], in: app)
+        scrollToAndTap(savePlanNote, in: app)
+        XCTAssertTrue(savePlanNote.waitUntilGone())
 
         let primary = app.buttons["health.plan.primary"]
         XCTAssertTrue(primary.waitUntilHittable())
@@ -231,8 +283,17 @@ final class HealthNavigationUITests: XCTestCase {
         openFormPicker(app, labelContains: "Врач", title: "Врач", searchPrompt: "Иванова", result: "Иванова")
         XCTAssertTrue(row(app, labelContains: "Иванова").waitUntilExists())
 
-        let addNote = row(app, labelContains: "Добавить заметку")
-        scrollToAndTap(addNote, in: app)
+        let manufacturer = app.textFields["health.fact.manufacturer"]
+        scrollToAndTap(manufacturer, in: app)
+        manufacturer.typeText("Производитель из сертификата")
+        dismissKeyboard(app)
+        let reaction = app.textFields["health.fact.reaction"]
+        scrollToAndTap(reaction, in: app)
+        reaction.typeText("Покраснение")
+        dismissKeyboard(app)
+        XCTAssertFalse(app.buttons["Указать производителя"].exists)
+        XCTAssertFalse(app.buttons["Указать реакцию"].exists)
+        XCTAssertFalse(app.buttons["Добавить заметку"].exists)
         let note = app.textFields["health.fact.note"]
         scrollToAndTap(note, in: app)
         note.typeText("Заметка из сертификата")
@@ -250,20 +311,43 @@ final class HealthNavigationUITests: XCTestCase {
         // The plan card and the record details share the navigation title "Прививка"; wait for a detail-only action.
         let detailsBar = app.navigationBars["Прививка"]
         XCTAssertTrue(detailsBar.buttons["Изменить"].waitUntilHittable())
-        for value in ["БЦЖ-М", "A123", "0.5 мл", "Северный сад", "Иванова", "Заметка из сертификата"] {
+        for value in [
+            "БЦЖ-М", "A123", "0.5 мл", "Северный сад", "Иванова",
+            "Производитель из сертификата", "Покраснение", "Заметка из сертификата",
+        ] {
             scrollToVisible(row(app, labelContains: value), in: app)
             XCTAssertTrue(row(app, labelContains: value).exists, "Ожидалась строка: \(value)")
         }
 
-        let addReaction = row(app, labelContains: "Добавить реакцию")
-        scrollToAndTap(addReaction, in: app)
+        let editReaction = row(app, labelContains: "Изменить реакцию")
+        scrollToAndTap(editReaction, in: app)
         let reactionBar = app.navigationBars["Реакция"]
         XCTAssertTrue(reactionBar.waitUntilExists())
-        let reaction = app.textFields["health.fact.reaction"]
-        XCTAssertTrue(reaction.waitUntilHittable())
-        reaction.tap()
-        reaction.typeText("Покраснение")
+        let reactionField = app.textFields["health.fact.reaction"]
+        XCTAssertTrue(reactionField.waitUntilHittable())
+        reactionField.tap()
+        reactionField.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.5)).press(forDuration: 1)
+        let selectAll = app.menuItems.matching(
+            NSPredicate(format: "label IN %@", ["Выбрать всё", "Выбрать все", "Select All"])
+        ).firstMatch
+        XCTAssertTrue(selectAll.waitUntilHittable(), app.debugDescription)
+        selectAll.tap()
+        reactionField.typeText(XCUIKeyboardKey.delete.rawValue)
+        let clearedValue = reactionField.value as? String
+        XCTAssertTrue(
+            clearedValue == "" || (clearedValue != nil && clearedValue == reactionField.placeholderValue),
+            "Поле реакции не очищено: \(reactionField.debugDescription)"
+        )
         let reactionSave = reactionBar.buttons["Сохранить"]
+        XCTAssertTrue(reactionSave.waitUntilEnabled())
+        reactionSave.tap()
+        XCTAssertTrue(reactionBar.waitUntilGone())
+        let addReaction = row(app, labelContains: "Добавить реакцию")
+        scrollToAndTap(addReaction, in: app)
+        XCTAssertTrue(reactionBar.waitUntilExists())
+        XCTAssertTrue(reactionField.waitUntilHittable())
+        reactionField.tap()
+        reactionField.typeText("Покраснение")
         XCTAssertTrue(reactionSave.waitUntilEnabled())
         reactionSave.tap()
         XCTAssertTrue(reactionBar.waitUntilGone())
@@ -401,8 +485,8 @@ final class HealthNavigationUITests: XCTestCase {
         openHealthHome(app)
 
         let setBirthDate = app.buttons["health.birthdate.set"]
-        XCTAssertTrue(setBirthDate.waitUntilHittable())
-        setBirthDate.tap()
+        XCTAssertTrue(setBirthDate.waitUntilExists())
+        scrollToAndTap(setBirthDate, in: app)
         let birthBar = app.navigationBars["Дата рождения"]
         XCTAssertTrue(birthBar.waitUntilExists())
         XCTAssertTrue(app.datePickers.firstMatch.waitUntilExists() || app.staticTexts["Дата рождения"]
@@ -416,7 +500,20 @@ final class HealthNavigationUITests: XCTestCase {
         scrollToAndTap(app.buttons["health.home.vaccine"], in: app)
         XCTAssertTrue(app.navigationBars["Прививки"].waitUntilExists())
         XCTAssertFalse(app.buttons["health.birthdate.set"].exists)
-        XCTAssertTrue(row(app, labelContains: "Вакцинация против вирусного гепатита B").waitUntilExists())
+        let hepatitis = app.buttons.matching(
+            NSPredicate(format: "label == %@", "Вакцинация против вирусного гепатита B")
+        ).firstMatch
+        scrollToVisible(hepatitis, in: app)
+        XCTAssertTrue(hepatitis.waitUntilExists())
+
+        // This fixture has a clinic but no facts or visits with saved doctors.
+        scrollToAndTap(hepatitis, in: app)
+        XCTAssertTrue(app.navigationBars["Прививка"].waitUntilExists())
+        scrollToAndTap(app.buttons["health.plan.primary"], in: app)
+        XCTAssertTrue(app.navigationBars["Прививка"].waitUntilExists())
+        openFormPicker(app, labelContains: "Врач", title: "Врач", searchPrompt: "Иванова",
+                       result: "Иванова", expectsEmptyDoctorSearch: true)
+        XCTAssertTrue(row(app, labelContains: "Иванова").waitUntilExists())
     }
 
     // HE-V: a standalone vaccination keeps its automatically generated title in sync with the drug.
@@ -698,8 +795,8 @@ final class HealthNavigationUITests: XCTestCase {
     }
 
     private func launch(_ extra: [String]) -> XCUIApplication {
-        let app = XCUIApplication()
-        app.launchArguments = ["--ui-testing", "--reset-data"] + extra
+        let app = testApplication()
+        app.launchArguments = testLaunchArguments(["--ui-testing", "--reset-data"] + extra)
         app.launch()
         XCTAssertTrue(app.buttons["child.profile.open"].waitUntilExists(timeout: 10))
         return app
@@ -773,7 +870,7 @@ final class HealthNavigationUITests: XCTestCase {
     /// Opens a form selection row, optionally types into the pushed search field and picks the result.
     private func openFormPicker(
         _ app: XCUIApplication, labelContains: String, title: String, searchPrompt: String? = nil,
-        result: String? = nil
+        result: String? = nil, expectsEmptyDoctorSearch: Bool = false
     ) {
         scrollToAndTap(row(app, labelContains: labelContains), in: app)
         let pickerBar = app.navigationBars[title]
@@ -781,8 +878,17 @@ final class HealthNavigationUITests: XCTestCase {
         if let searchPrompt {
             let search = app.searchFields.firstMatch
             XCTAssertTrue(search.waitUntilHittable())
+            if expectsEmptyDoctorSearch {
+                XCTAssertTrue(app.staticTexts["Врачей пока нет"].waitUntilExists())
+                XCTAssertEqual(search.placeholderValue, "Поиск врача")
+                let displayedValue = search.value as? String ?? ""
+                XCTAssertTrue(displayedValue.isEmpty || displayedValue == search.placeholderValue)
+            }
             search.tap()
             search.typeText(searchPrompt)
+            if expectsEmptyDoctorSearch {
+                XCTAssertTrue(app.buttons["Использовать «\(searchPrompt)»"].waitUntilHittable())
+            }
         }
         // Buttons only: a bare label match can hit ContentUnavailableView's "Нет результатов…" text.
         let fragment = result ?? labelContains

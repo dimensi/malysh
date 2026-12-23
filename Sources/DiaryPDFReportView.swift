@@ -231,10 +231,10 @@ private struct PDFReportSettings: Equatable, Sendable {
 
         var label: String {
             switch self {
-            case .three: "3 дня"
-            case .seven: "7 дней"
-            case .thirty: "30 дней"
-            case .custom: "Выбрать даты"
+            case .three: String(localized: "3 дня")
+            case .seven: String(localized: "7 дней")
+            case .thirty: String(localized: "30 дней")
+            case .custom: String(localized: "Выбрать даты")
             }
         }
     }
@@ -410,7 +410,7 @@ final class DiaryPDFFile: Identifiable, Sendable {
 
     init() throws {
         directory = Self.sessionDirectory.appendingPathComponent(id.uuidString, isDirectory: true)
-        url = directory.appendingPathComponent("Отчёт для педиатра.pdf")
+        url = directory.appendingPathComponent(String(localized: "Отчёт для педиатра.pdf"))
         try FileManager.default.createDirectory(
             at: directory, withIntermediateDirectories: true,
             attributes: [.protectionKey: FileProtectionType.complete]

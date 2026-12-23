@@ -92,12 +92,15 @@ struct HealthVisitEditor: View {
         self.onCreated = onCreated
         _record = State(initialValue: record)
         _epoch = State(initialValue: store.epoch)
-        let initialVisit: MedicalVisit = if let record, case let .visit(visit) = record.body {
-            visit
+        let initialVisit: MedicalVisit
+        if let record, case let .visit(visit) = record.body {
+            initialVisit = visit
         } else {
-            MedicalVisit(
-                title: items.first?.title ?? "", start: Self.defaultStart(for: items), durationMinutes: 60,
-                facility: items.first?.facility, items: items
+            let title = items.first?.title ?? ""
+            initialVisit = MedicalVisit(
+                title: title, start: Self.defaultStart(for: items), durationMinutes: 60,
+                facility: items.first?.facility, items: items,
+                titleIsAutomatic: title.healthFieldValue.map { $0 != "Визит" }
             )
         }
         _visit = State(initialValue: initialVisit)
@@ -142,7 +145,13 @@ struct HealthVisitEditor: View {
             Section {
                 HealthInputField(
                     label: "Название",
-                    text: $visit.title,
+                    text: Binding(
+                        get: { visit.displayTitle },
+                        set: {
+                            visit.title = $0
+                            visit.titleIsAutomatic = $0.healthFieldValue == nil
+                        }
+                    ),
                     prompt: record == nil ? "Например, осмотр педиатра" : ""
                 )
                 DatePicker("Дата", selection: startDateBinding, displayedComponents: .date)
@@ -229,7 +238,7 @@ struct HealthVisitEditor: View {
             }
         }
         .disabled(operation != nil)
-        .navigationTitle(rescheduling ? "Перенести визит" : record == nil ? "Новый визит" : "Изменить визит")
+        .navigationTitle(navigationTitle)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
@@ -317,12 +326,23 @@ struct HealthVisitEditor: View {
         .healthVisitError($error)
     }
 
+    private var navigationTitle: LocalizedStringKey {
+        if rescheduling {
+            return "Перенести визит"
+        }
+        if record == nil {
+            return "Новый визит"
+        }
+        return "Изменить визит"
+    }
+
     private var doctorPicker: some View {
         let suggestions = HealthDoctorSuggestions.items(store: store, babyID: baby.id, clinicID: visit.facility?.id)
 
         return HealthValuePicker(
             title: "Врач",
             searchPrompt: "Поиск врача",
+            manualSearchHint: "Введите имя или фамилию врача, затем выберите «Использовать …».",
             knownTitle: "Из истории",
             recentTitle: "Из истории",
             known: suggestions,
@@ -419,7 +439,9 @@ struct HealthVisitEditor: View {
     }
 
     private func durationLabel(_ minutes: Int) -> String {
-        guard (1 ... 1440).contains(minutes) else { return "\(minutes.formatted()) мин" }
+        guard (1 ... 1440).contains(minutes) else {
+            return String(localized: "\(minutes.formatted()) мин")
+        }
 
         return Duration.seconds(Double(minutes) * 60).formatted(.units(width: .wide))
     }
@@ -447,22 +469,35 @@ struct HealthVisitEditor: View {
 
     private func planLinkTitle(_ item: HealthPlanItem) -> String {
         if item.kind == .vaccine, item.vaccineDose != nil {
-            return item.title
+            return item.displayTitle
         }
         if item.kind == .vaccine, item.source != nil, !item.infections.isEmpty {
-            return item.infections.joined(separator: ", ")
+            return HealthLocalization.joinedInfections(item.displayInfections)
         }
 
-        return item.title
+        return item.displayTitle
     }
 
     private func applyPlanSelection(_ selected: [HealthPlanItem]) {
-        let wasEmpty = visit.items.isEmpty
+        visit = Self.applyingPlanSelection(selected, to: visit)
+    }
+
+    /// Recomputes only titles explicitly owned by plan selection. Legacy visits without the
+    /// provenance flag may carry a user-entered title equal to a linked item and stay untouched.
+    static func applyingPlanSelection(_ selected: [HealthPlanItem], to visit: MedicalVisit) -> MedicalVisit {
+        var updated = visit
         var seen = Set<String>()
-        visit.items = selected.filter { seen.insert($0.key).inserted }
-        if wasEmpty, visit.title.healthFieldValue == nil, let first = visit.items.first {
-            visit.title = first.title
+        updated.items = selected.filter { seen.insert($0.key).inserted }
+        let hasAutomaticTitle = updated.titleIsAutomatic == true || updated.title.healthFieldValue == nil
+        guard hasAutomaticTitle else { return updated }
+        if let first = updated.items.first {
+            updated.title = first.title
+            updated.titleIsAutomatic = first.title != "Визит"
+        } else {
+            updated.title = "Визит"
+            updated.titleIsAutomatic = true
         }
+        return updated
     }
 
     /// Pre-fills a new booking with a future recommended day at 10:00, or the next sensible
@@ -518,11 +553,16 @@ struct HealthVisitEditor: View {
             (visit.start == originalStart && previousItems.contains($0))
                 || projection.healthOptionalDoseIsActionable($0, visitDate: visit.start, timeZone: timeZone)
         }) else {
-            error = "Дата визита вне расчётного периода или доза больше не актуальна. Выберите другую дату либо отвяжите дозу."
+            error = String(
+                localized: "Дата визита вне расчётного периода или доза больше не актуальна. Выберите другую дату либо отвяжите дозу."
+            )
             return
         }
         var value = visit
         value.title = title
+        if visit.title.healthFieldValue == nil, let planTitle = value.items.first?.title.healthFieldValue {
+            value.titleIsAutomatic = planTitle != "Визит"
+        }
         value.durationMinutes = durationMinutes
         value.doctor = value.doctor?.healthFieldValue
         value.room = value.room?.healthFieldValue
