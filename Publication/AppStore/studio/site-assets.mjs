@@ -6,7 +6,7 @@ import sharp from "sharp";
 import { buildJobs } from "./jobs.mjs";
 import { jobKey, selectLocales } from "./locales.mjs";
 import { siteArtifactName, siteWidgetArtifacts } from "./site-artifacts.mjs";
-import { entryPath, normalizeManifest, verifyCapture, verifyManifestSource } from "./provenance.mjs";
+import { entryPath, normalizeManifest, verifyCapture, verifyManifestSource, verifyRenderedJob } from "./provenance.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const website = path.resolve(root, "../../Website");
@@ -31,6 +31,7 @@ try {
       if (entry?.status !== "ready" || entry.release !== catalog.release ||
           entry.path !== entryPath(job) || entry.commit !== catalog.commit)
         throw new Error(`${jobKey(job)}: сначала выполните npm run render -- --device site --locale ${locale}.`);
+      verifyRenderedJob(job, entry);
       const bytes = await fs.readFile(path.join(root, "output", entry.path));
       const metadata = await sharp(bytes).metadata();
       if (hash(bytes) !== entry.sha256 || metadata.width !== entry.width ||

@@ -41,7 +41,7 @@ with log.open("w") as stream:
         time.sleep(0.2)
     status = process.wait()
 if status or completed != set(names):
-    raise RuntimeError("Duo capture incomplete; inspect " + str(log))
+    raise RuntimeError("Duo capture incomplete.\n" + log.read_text(errors="replace"))
 for name in names:
     source = staging / (name + ".png")
     size = struct.unpack(">II", source.read_bytes()[16:24])

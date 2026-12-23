@@ -41,7 +41,7 @@ with tempfile.TemporaryDirectory(prefix="malysh-finalize-") as temporary:
         for source, target in extras:
             command.extend(["--extra", str(source), str(target)])
         subprocess.run(command, check=True)
-    elif locale != "ru-RU":
+    elif locale != "ru-RU" and not private:
         raise RuntimeError("No public localized captures were exported.")
     for source, target in private:
         target.parent.mkdir(parents=True, exist_ok=True)

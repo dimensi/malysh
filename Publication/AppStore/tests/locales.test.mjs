@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { buildJobs } from "../studio/jobs.mjs";
 import { jobKey, selectLocales, validateCopy } from "../studio/locales.mjs";
-import { entryPath, normalizeManifest, verifyCapture, verifyManifestSource } from "../studio/provenance.mjs";
+import { entryPath, jobFingerprint, normalizeManifest, verifyCapture, verifyManifestSource, verifyRenderedJob } from "../studio/provenance.mjs";
 import { renderHTML } from "../studio/template.mjs";
 import { galleryHTML } from "../studio/gallery-template.mjs";
 import { missingGlyphs } from "../studio/font-coverage.mjs";
@@ -74,12 +74,22 @@ test("LOC-P: localized provenance rejects Russian substitutes and stale digests 
   assert.throws(() => verifyCapture("ru-RU", "raw/01-today.png", undefined, meta, verified.sha256));
   assert.throws(() => verifyCapture("en-US", raw, verified, meta, verified.sha256,
     { "raw/01-today.png": { sha256: verified.sha256 } }), /русским снимком/);
+  assert.throws(() => verifyCapture("en-US", raw, verified, meta, verified.sha256,
+    { "raw/kk-KZ/01-today.png": { sha256: verified.sha256 } }), /локализован/);
   const recorded = { path: raw, ...verified };
   assert.doesNotThrow(() => verifyManifestSource(raw, recorded, verified));
   assert.throws(() => verifyManifestSource(raw, recorded, { ...verified, commit: "c".repeat(40) }));
   assert.throws(() => verifyManifestSource(raw, recorded, { ...verified, device: "other" }));
+  const historical = { path: "raw/01-today.png", sha256: verified.sha256 };
+  assert.doesNotThrow(() => verifyManifestSource(historical.path, historical, {
+    locale: "ru-RU", sha256: verified.sha256,
+  }));
   const legacy = normalizeManifest({ schemaVersion: 1, locale: "ru-RU", entries: [{ path: "site/gallery.webp" }] });
   assert.deepEqual(legacy.entries, [{ locale: "ru-RU", path: "site/gallery.webp" }]);
+  const job = { locale: "en-US", description: "First translation" };
+  const entry = { path: "en-US/site/cover.webp", jobFingerprint: jobFingerprint(job) };
+  assert.doesNotThrow(() => verifyRenderedJob(job, entry));
+  assert.throws(() => verifyRenderedJob({ ...job, description: "Revised translation" }, entry), /перевод изменились/);
 });
 
 test("LOC-P: bundled font stack covers all Kazakh milestone letters without system fallback", () => {

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Record baseline metadata for actual captured files; never infer it from folder names."""
-import argparse, datetime, hashlib, json, os, pathlib, struct, subprocess
+import argparse, datetime, fcntl, hashlib, json, os, pathlib, struct, subprocess
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--release", default="v1.13.0")
@@ -24,13 +24,32 @@ if args.udid and (not args.device or not args.runtime):
     args.runtime = runtime.split(".")[-1]
 if not all([args.commit, args.device, args.runtime]):
     parser.error("Supply --repo/--udid or explicit --commit/--device/--runtime")
+if args.locale != "ru-RU":
+    if not args.repo:
+        parser.error("Localized provenance requires --repo to verify the selected commit")
+    if args.commit != os.environ.get("MALYSH_CAPTURE_REVIEWED_REF"):
+        parser.error("Localized provenance requires the exact reviewed capture commit")
+    try:
+        raw_catalog = subprocess.check_output(
+            ["git", "-C", args.repo, "show", args.commit + ":Resources/Localizable.xcstrings"],
+            stderr=subprocess.DEVNULL,
+        )
+        strings = json.loads(raw_catalog)["strings"]
+        language = {"en-US": "en-US", "kk-KZ": "kk-Cyrl"}[args.locale]
+        if not any(entry.get("localizations", {}).get(language, {}).get("stringUnit", {}).get("value")
+                   for entry in strings.values()):
+            parser.error("Selected capture revision does not contain the requested app locale: " + language)
+    except (subprocess.CalledProcessError, ValueError, KeyError):
+        parser.error("Selected capture revision does not contain a valid localization catalog")
 base = pathlib.Path(__file__).resolve().parent.parent
 manifest = base / "capture/provenance.json"
+lock_path = base / ".cache/capture-provenance.lock"
+lock_path.parent.mkdir(parents=True, exist_ok=True)
+lock = lock_path.open("a")
+fcntl.flock(lock, fcntl.LOCK_EX)
 data = json.loads(manifest.read_text()) if manifest.exists() else {"sources": {}}
 if args.locale == "ru-RU":
     data.update({"release": args.release, "commit": args.commit})
-elif args.commit != os.environ.get("MALYSH_CAPTURE_REVIEWED_REF"):
-    parser.error("Localized provenance requires the exact reviewed capture commit")
 for filename in args.files:
     path = pathlib.Path(filename).resolve()
     try:

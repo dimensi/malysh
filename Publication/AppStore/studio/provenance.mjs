@@ -1,6 +1,16 @@
 import { defaultLocale, outputPrefix } from "./locales.mjs";
+import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import path from "node:path";
+
+export function jobFingerprint(job) {
+  return createHash("sha256").update(JSON.stringify(job)).digest("hex");
+}
+
+export function verifyRenderedJob(job, entry) {
+  if ((job.locale !== defaultLocale || entry.jobFingerprint) && entry.jobFingerprint !== jobFingerprint(job))
+    throw new Error(`${entry.path}: задание или перевод изменились после рендера; пересоберите материал.`);
+}
 
 export function verifyCapture(locale, filename, capture, metadata, sha256, sources = {}) {
   const legacyWidget = locale === defaultLocale &&
@@ -31,11 +41,19 @@ export function verifyCapture(locale, filename, capture, metadata, sha256, sourc
   if (locale !== defaultLocale && Object.entries(sources).some(([path, item]) =>
     path.startsWith("raw/") && !/^raw\/(?:ru-RU|en-US|kk-KZ)\//.test(path) && item.sha256 === sha256))
     throw new Error(`${filename}: исходник совпадает с русским снимком; требуется локализованная съёмка.`);
+  if (locale !== defaultLocale && Object.entries(sources).some(([sourcePath, item]) =>
+    /^raw\/(?:en-US|kk-KZ)\//.test(sourcePath) &&
+    !sourcePath.startsWith(`raw/${locale}/`) && item.sha256 === sha256))
+    throw new Error(`${filename}: исходник совпадает со снимком другой локали; требуется локализованная съёмка.`);
 }
 
 export function verifyManifestSource(filename, source, capture) {
   if (!source || source.path !== filename) throw new Error(`${filename}: неверный источник манифеста.`);
   const { path, ...recorded } = source;
+  // Pre-localization Russian manifests did not include the locale in sources.
+  if (!Object.hasOwn(recorded, "locale") && capture?.locale === defaultLocale &&
+      filename.startsWith("raw/") && !/^raw\/(?:ru-RU|en-US|kk-KZ)\//.test(filename))
+    recorded.locale = defaultLocale;
   if (!isDeepStrictEqual(recorded, capture))
     throw new Error(`${filename}: происхождение изменилось после рендера; пересоберите материал.`);
 }

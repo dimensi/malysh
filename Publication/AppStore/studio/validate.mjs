@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import sharp from "sharp";
 import { buildJobs } from "./jobs.mjs";
 import { defaultLocale, jobKey, locales, selectLocales } from "./locales.mjs";
-import { entryPath, normalizeManifest, verifyCapture, verifyManifestSource } from "./provenance.mjs";
+import { entryPath, normalizeManifest, verifyCapture, verifyManifestSource, verifyRenderedJob } from "./provenance.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const output = path.join(root, "output");
@@ -44,6 +44,7 @@ try {
       continue;
     }
     if (entry.path !== entryPath(job)) throw new Error(`${key}: неверный путь файла.`);
+    verifyRenderedJob(job, entry);
     const bytes = await fs.readFile(path.join(output, entry.path));
     const info = await sharp(bytes).metadata();
     if (info.width !== entry.width || info.height !== entry.height ||

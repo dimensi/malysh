@@ -10,7 +10,7 @@ import { headerReference, renderHeaderPreview } from "./header-preview.mjs";
 import { galleryHTML } from "./gallery-template.mjs";
 import { renderContactSheets } from "./contact-sheets.mjs";
 import { defaultLocale, jobKey, locales, selectLocales } from "./locales.mjs";
-import { entryPath, normalizeManifest, verifyCapture, verifyManifestSource } from "./provenance.mjs";
+import { entryPath, jobFingerprint, normalizeManifest, verifyCapture, verifyManifestSource } from "./provenance.mjs";
 import { missingGlyphs } from "./font-coverage.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -268,6 +268,7 @@ async function renderOne(
       format,
       bytes: image.length,
       sha256: hash(image),
+      jobFingerprint: jobFingerprint(job),
       release: catalog.release,
       commit: catalog.commit,
       ...(job.artwork

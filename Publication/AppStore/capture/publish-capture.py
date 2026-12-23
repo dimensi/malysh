@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Prepare provenance in isolation, then publish a batch with rollback on errors."""
 import argparse
+import fcntl
 import os
 import pathlib
 import shutil
@@ -22,6 +23,11 @@ base = capture.parent
 if not args.file:
     parser.error("No public captures")
 
+# All writers use this stable lock, covering read, merge, replace and rollback.
+lock_path = base / ".cache/capture-provenance.lock"
+lock_path.parent.mkdir(parents=True, exist_ok=True)
+lock = lock_path.open("a")
+fcntl.flock(lock, fcntl.LOCK_EX)
 with tempfile.TemporaryDirectory(prefix="malysh-publish-") as temporary:
     staging = pathlib.Path(temporary)
     (staging / "capture").mkdir()
