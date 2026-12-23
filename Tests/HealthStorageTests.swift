@@ -692,19 +692,36 @@ final class HealthStorageTests: XCTestCase {
             if action == 0 {
                 let unbound = UUID()
                 let unboundFolder = root.appendingPathComponent(localHash).appendingPathComponent(unbound.uuidString)
-                try FileManager.default.createDirectory(at: unboundFolder, withIntermediateDirectories: true)
+                restarted.bind(babyID: unbound, scope: "local", localMode: true)
+                await restarted.waitForLoad()
+                let unboundWrite = try XCTUnwrap(restarted.queueEditorDraft(
+                    "unbound draft", context: context, creationID: unbound, babyID: unbound, epoch: restarted.epoch
+                ))
+                await unboundWrite.value
+                let unboundFile = try XCTUnwrap(FileManager.default.contentsOfDirectory(
+                    at: unboundFolder, includingPropertiesForKeys: nil
+                ).first { $0.pathExtension == "json" })
                 let foreignHash = SHA256.hash(data: Data("account:other".utf8))
                     .map { String(format: "%02x", $0) }.joined()
                 let foreignFolder = root.appendingPathComponent(foreignHash)
                     .appendingPathComponent(pendingPurge.uuidString)
-                try FileManager.default.createDirectory(at: foreignFolder, withIntermediateDirectories: true)
+                restarted.bind(babyID: pendingPurge, scope: "account:other")
+                await restarted.waitForLoad()
+                let foreignWrite = try XCTUnwrap(restarted.queueEditorDraft(
+                    "foreign draft", context: context, creationID: pendingPurge, babyID: pendingPurge,
+                    epoch: restarted.epoch
+                ))
+                await foreignWrite.value
+                let foreignFile = try XCTUnwrap(FileManager.default.contentsOfDirectory(
+                    at: foreignFolder, includingPropertiesForKeys: nil
+                ).first { $0.pathExtension == "json" })
                 let scopes: Set<String> = foreign ? ["local", "account:other", "offline:account:other"] : ["local"]
                 try await restarted.purge(reset ? nil : [pendingPurge], scopes: scopes,
                                           unboundLocalDiaries: reset && !foreign ? [] : [unbound])
                 XCTAssertTrue(FileManager.default.fileExists(atPath: pendingFile.path))
                 XCTAssertTrue(FileManager.default.fileExists(atPath: pendingTargetFile.path))
-                XCTAssertEqual(FileManager.default.fileExists(atPath: unboundFolder.path), !reset)
-                XCTAssertEqual(FileManager.default.fileExists(atPath: foreignFolder.path), !foreign)
+                XCTAssertEqual(FileManager.default.fileExists(atPath: unboundFile.path), !reset)
+                XCTAssertEqual(FileManager.default.fileExists(atPath: foreignFile.path), !foreign)
                 try FileManager.default.removeItem(at: pendingTargetFile)
                 restarted.bind(babyID: pendingPurge, scope: owner.scope, promoteLocal: true)
                 await restarted.waitForLoad()

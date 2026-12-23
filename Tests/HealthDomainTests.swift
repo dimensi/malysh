@@ -150,7 +150,8 @@ final class HealthDomainTests: XCTestCase {
     }
 
     // HE-D: a catalog update must not discard a parent's override or their individual plan.
-    func testScheduleUpdateKeepsOverrideByKeyAndIndividualPlan() throws {
+    @MainActor
+    func testScheduleUpdateKeepsOverrideByKeyAndIndividualPlan() async throws {
         let original = try fixtureSchedule(version: "v1", routineMonths: 36)
         let updated = try fixtureSchedule(version: "v2", routineMonths: 37)
         let child = baby(2024, 1, 31)
@@ -192,6 +193,25 @@ final class HealthDomainTests: XCTestCase {
                                                  ordinal: 1, rulesVersion: 1)
         XCTAssertFalse(calendarOff.hasUnavailableNewPlanLinks([optional], existing: []))
         XCTAssertFalse(calendarOff.hasUnavailableNewPlanLinks([], existing: []))
+        let store = HealthStore(inMemory: true)
+        store.bind(babyID: child.id, scope: "local")
+        await store.waitForLoad()
+        try await store.create([noRU], epoch: store.epoch)
+        let newFact = HealthRecord(babyID: child.id, body: .fact(.init(
+            title: "Осмотр", kind: .exam, day: day(2024, 4, 1), items: [virtual]
+        )))
+        let zone = utc
+        do {
+            try await store.commit(creating: [newFact], updating: [], epoch: store.epoch) {
+                let fresh = HealthProjection(baby: child, records: store.records, now: now,
+                                             timeZone: zone, schedule: original)
+                return !fresh.hasUnavailableNewPlanLinks([virtual], existing: [])
+            }
+            XCTFail("A disabled calendar item must not be newly linked")
+        } catch let error as HealthStorageError {
+            XCTAssertEqual(error, .conflict)
+        }
+        XCTAssertEqual(store.records.map(\.id), [noRU.id])
 
         let fullSetting = HealthRecord(babyID: child.id, body: .calendar("RU-all"))
         let full = HealthProjection(baby: child, records: [fullSetting], now: now, timeZone: utc, schedule: updated)
