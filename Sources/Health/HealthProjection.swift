@@ -543,7 +543,8 @@ public struct HealthProjection: Sendable {
     ) -> Bool {
         let allowed = Set((linkablePlanItems + existing + contextual).map(\.key))
         return items.contains {
-            !$0.isReferenceOnly && $0.vaccineDose == nil && !allowed.contains($0.key)
+            !$0.isReferenceOnly && $0.vaccineDose == nil && !$0.key.hasPrefix("optional-vaccine:")
+                && !allowed.contains($0.key)
         }
     }
 

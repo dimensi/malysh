@@ -192,6 +192,9 @@ final class HealthDomainTests: XCTestCase {
         optional.vaccineDose = HealthVaccineDose(direction: .acwy, productID: "product", schemeID: "manual",
                                                  ordinal: 1, rulesVersion: 1)
         XCTAssertFalse(calendarOff.hasUnavailableNewPlanLinks([optional], existing: []))
+        optional.vaccineDose = nil
+        optional.key = "optional-vaccine:legacy"
+        XCTAssertFalse(calendarOff.hasUnavailableNewPlanLinks([optional], existing: []))
         XCTAssertFalse(calendarOff.hasUnavailableNewPlanLinks([], existing: []))
         let store = HealthStore(inMemory: true)
         store.bind(babyID: child.id, scope: "local")
