@@ -34,12 +34,14 @@ struct HealthVisitEditor: View {
 
     @State private var creationID = UUID()
     @State private var didLoadDraft = false
+    @State private var skipsDraft = false
     @State private var savedDraft: DraftSnapshot?
     @State private var offersDraft = false
     @State private var dismissAfterRecoveryError = false
     @State private var draftReadFailed = false
     @State private var draftReadMessage: LocalizedStringKey = "Черновик недоступен. Повторите попытку или удалите его."
     @State private var draftDeleteFailed = false
+    @State private var failedClosingDraft = false
     @State private var recoveryNotice = false
     @State private var recoveryMessage: LocalizedStringKey = "Связанный визит или доза больше недоступны. Проверьте данные перед сохранением."
     @State private var draftContext: HealthDraftContext
@@ -66,18 +68,19 @@ struct HealthVisitEditor: View {
     }
 
     private func queueDraft(_ value: DraftSnapshot?) {
-        guard didLoadDraft else { return }
+        guard didLoadDraft, !skipsDraft else { return }
         store.queueEditorDraft(value, context: draftContext, creationID: record == nil ? creationID : nil,
                                babyID: baby.id, epoch: epoch)
     }
 
     private func clearRecoveryDraft(unknownCreation: Bool = false) async throws {
+        guard !skipsDraft else { return }
         let id = record == nil && !unknownCreation ? (savedDraft?.creationID ?? creationID) : nil
         try await store.removeEditorDraft(context: draftContext, creationID: id, babyID: baby.id, epoch: epoch)
     }
 
     private func loadRecoveryDraft() async {
-        guard store.isReady, !didLoadDraft else { return }
+        guard store.isReady, !didLoadDraft, !skipsDraft else { return }
         do {
             let saved = try await store.readEditorDraft(
                 DraftSnapshot.self, context: draftContext, babyID: baby.id, epoch: epoch
@@ -116,6 +119,7 @@ struct HealthVisitEditor: View {
                     draftReadMessage = "Не удалось удалить черновик. Повторите попытку или закройте форму."
                     draftReadFailed = true
                 } else {
+                    failedClosingDraft = close
                     draftDeleteFailed = true
                 }
             }
@@ -371,18 +375,32 @@ struct HealthVisitEditor: View {
             Button("Удалить черновик", role: .destructive) {
                 discardRecoveryDraft(close: false, afterReadFailure: true)
             }
+            Button("Продолжить без восстановления") {
+                guard store.canAccessEditor(babyID: baby.id, epoch: epoch) else { dismiss(); return }
+                skipsDraft = true
+                didLoadDraft = true
+            }
             Button("Закрыть форму", role: .cancel) { dismiss() }
         } message: {
-            Text(draftReadMessage)
+            Text(draftReadMessage) + Text(" При продолжении без восстановления черновик в этом сеансе не сохраняется.")
         }
         .alert("Не удалось удалить черновик", isPresented: $draftDeleteFailed) {
-            Button("OK", role: .cancel) {
-                if savedDraft != nil {
-                    offersDraft = true
+            if failedClosingDraft {
+                Button("Закрыть без удаления", role: .destructive) { dismiss() }
+                Button("Остаться", role: .cancel) {}
+            } else {
+                Button("OK", role: .cancel) {
+                    if savedDraft != nil {
+                        offersDraft = true
+                    }
                 }
             }
         } message: {
-            Text("Попробуйте снова. Изменения не удалены.")
+            if failedClosingDraft {
+                Text("Можно остаться или закрыть форму. Несохранённые данные могут остаться в черновике.")
+            } else {
+                Text("Попробуйте снова. Изменения не удалены.")
+            }
         }
         .alert("Восстановление черновика", isPresented: $recoveryNotice) {
             Button("OK", role: .cancel) {
@@ -692,7 +710,7 @@ struct HealthVisitEditor: View {
             }
             value.snoozeUntil = nil
         }
-        let checkpoint = store.queueEditorDraft(
+        let checkpoint = skipsDraft ? nil : store.queueEditorDraft(
             draftSnapshot, context: draftContext, creationID: record == nil ? creationID : nil,
             babyID: baby.id, epoch: epoch
         )

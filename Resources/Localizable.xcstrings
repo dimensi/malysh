@@ -1,6 +1,34 @@
 {
   "sourceLanguage": "ru",
   "strings": {
+    "Продолжить без восстановления": {
+      "localizations": {
+        "ru": { "stringUnit": { "state": "translated", "value": "Продолжить без восстановления" } },
+        "en-US": { "stringUnit": { "state": "needs_review", "value": "Continue without restoring" } },
+        "kk-Cyrl": { "stringUnit": { "state": "needs_review", "value": "Қалпына келтірмей жалғастыру" } }
+      }
+    },
+    " При продолжении без восстановления черновик в этом сеансе не сохраняется.": {
+      "localizations": {
+        "ru": { "stringUnit": { "state": "translated", "value": " При продолжении без восстановления черновик в этом сеансе не сохраняется." } },
+        "en-US": { "stringUnit": { "state": "needs_review", "value": " If you continue without restoring, no draft will be saved during this session." } },
+        "kk-Cyrl": { "stringUnit": { "state": "needs_review", "value": " Қалпына келтірмей жалғастырсаңыз, бұл сеанста нобай сақталмайды." } }
+      }
+    },
+    "Закрыть без удаления": {
+      "localizations": {
+        "ru": { "stringUnit": { "state": "translated", "value": "Закрыть без удаления" } },
+        "en-US": { "stringUnit": { "state": "needs_review", "value": "Close without deleting" } },
+        "kk-Cyrl": { "stringUnit": { "state": "needs_review", "value": "Жоймай жабу" } }
+      }
+    },
+    "Можно остаться или закрыть форму. Несохранённые данные могут остаться в черновике.": {
+      "localizations": {
+        "ru": { "stringUnit": { "state": "translated", "value": "Можно остаться или закрыть форму. Несохранённые данные могут остаться в черновике." } },
+        "en-US": { "stringUnit": { "state": "needs_review", "value": "You can stay or close the form. Unsaved data may remain in the draft." } },
+        "kk-Cyrl": { "stringUnit": { "state": "needs_review", "value": "Қалуға немесе пішінді жабуға болады. Сақталмаған деректер нобайда қалуы мүмкін." } }
+      }
+    },
     "Некоторые связанные пункты недоступны или уже выполнены. Отвяжите их перед сохранением.": {
       "localizations": {
         "ru": { "stringUnit": { "state": "translated", "value": "Некоторые связанные пункты недоступны или уже выполнены. Отвяжите их перед сохранением." } },

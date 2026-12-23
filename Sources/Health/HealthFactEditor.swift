@@ -47,12 +47,14 @@ struct HealthFactEditor: View {
 
     @State private var creationID = UUID()
     @State private var didLoadDraft = false
+    @State private var skipsDraft = false
     @State private var savedDraft: HealthFactDraftSnapshot?
     @State private var offersDraft = false
     @State private var dismissAfterRecoveryError = false
     @State private var draftReadFailed = false
     @State private var draftReadMessage: LocalizedStringKey = "Черновик недоступен. Повторите попытку или удалите его."
     @State private var draftDeleteFailed = false
+    @State private var failedClosingDraft = false
     @State private var recoveryNotice = false
     @State private var recoveryMessage: LocalizedStringKey = "Связанный визит или доза больше недоступны. Проверьте данные перед сохранением."
 
@@ -84,19 +86,19 @@ struct HealthFactEditor: View {
     }
 
     private func queueDraft(_ value: HealthFactDraftSnapshot?) {
-        guard didLoadDraft, supportsDraft else { return }
+        guard didLoadDraft, supportsDraft, !skipsDraft else { return }
         store.queueEditorDraft(value, context: draftContext, creationID: record == nil ? creationID : nil,
                                babyID: baby.id, epoch: epoch)
     }
 
     private func clearRecoveryDraft(unknownCreation: Bool = false) async throws {
-        guard supportsDraft else { return }
+        guard supportsDraft, !skipsDraft else { return }
         let id = record == nil && !unknownCreation ? (savedDraft?.creationID ?? creationID) : nil
         try await store.removeEditorDraft(context: draftContext, creationID: id, babyID: baby.id, epoch: epoch)
     }
 
     private func loadRecoveryDraft() async {
-        guard supportsDraft, store.isReady, !didLoadDraft else { return }
+        guard supportsDraft, store.isReady, !didLoadDraft, !skipsDraft else { return }
         do {
             let saved = try await store.readEditorDraft(
                 HealthFactDraftSnapshot.self, context: draftContext, babyID: baby.id, epoch: epoch
@@ -136,6 +138,7 @@ struct HealthFactEditor: View {
                     draftReadMessage = "Не удалось удалить черновик. Повторите попытку или закройте форму."
                     draftReadFailed = true
                 } else {
+                    failedClosingDraft = close
                     draftDeleteFailed = true
                 }
             }
@@ -334,18 +337,35 @@ struct HealthFactEditor: View {
             Button("Удалить черновик", role: .destructive) {
                 discardRecoveryDraft(close: false, afterReadFailure: true)
             }
+            Button("Продолжить без восстановления") {
+                guard store.canAccessEditor(babyID: baby.id, epoch: epoch) else { dismiss(); return }
+                skipsDraft = true
+                didLoadDraft = true
+            }
             Button("Закрыть форму", role: .cancel) { dismiss() }
         } message: {
-            Text(draftReadMessage)
+            Text(draftReadMessage) + Text(" При продолжении без восстановления черновик в этом сеансе не сохраняется.")
         }
         .alert("Не удалось удалить черновик", isPresented: $draftDeleteFailed) {
-            Button("OK", role: .cancel) {
-                if savedDraft != nil {
-                    offersDraft = true
+            if failedClosingDraft {
+                Button("Закрыть без удаления", role: .destructive) {
+                    healthDismissKeyboard()
+                    dismiss()
+                }
+                Button("Остаться", role: .cancel) {}
+            } else {
+                Button("OK", role: .cancel) {
+                    if savedDraft != nil {
+                        offersDraft = true
+                    }
                 }
             }
         } message: {
-            Text("Попробуйте снова. Изменения не удалены.")
+            if failedClosingDraft {
+                Text("Можно остаться или закрыть форму. Несохранённые данные могут остаться в черновике.")
+            } else {
+                Text("Попробуйте снова. Изменения не удалены.")
+            }
         }
         .alert("Восстановление черновика", isPresented: $recoveryNotice) {
             Button("OK", role: .cancel) {
@@ -1492,10 +1512,11 @@ struct HealthFactEditor: View {
     }
 
     private func hasUnavailablePlanLinks(_ value: HealthFact) -> Bool {
-        let visitItems = projection.visits.first {
+        let current = projection
+        let visitItems = current.visits.first {
             $0.id == value.visitID && $0.healthLinkedVisit?.healthOccurred == true
         }?.healthLinkedVisit?.items ?? []
-        return projection.hasUnavailableNewPlanLinks(
+        return current.hasUnavailableNewPlanLinks(
             value.items, existing: record == nil ? [] : originalItems, contextual: visitItems
         )
     }
@@ -1805,7 +1826,7 @@ struct HealthFactEditor: View {
             creating.append(Self.draftVisitRecord(for: draft, fact: value, babyID: baby.id))
         }
 
-        let checkpoint = supportsDraft ? store.queueEditorDraft(
+        let checkpoint = supportsDraft && !skipsDraft ? store.queueEditorDraft(
             draftSnapshot, context: draftContext, creationID: record == nil ? creationID : nil,
             babyID: baby.id, epoch: epoch
         ) : nil
