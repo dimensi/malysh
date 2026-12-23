@@ -11,6 +11,7 @@ struct HealthVisitEditor: View {
     private static let customDuration = -1
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.healthDraftPresented) private var draftPresented
     @State private var record: HealthRecord?
     @State private var epoch: UUID
@@ -36,6 +37,11 @@ struct HealthVisitEditor: View {
     @State private var savedDraft: DraftSnapshot?
     @State private var offersDraft = false
     @State private var dismissAfterRecoveryError = false
+    @State private var draftReadFailed = false
+    @State private var draftReadMessage: LocalizedStringKey = "Черновик недоступен. Повторите попытку или удалите его."
+    @State private var draftDeleteFailed = false
+    @State private var recoveryNotice = false
+    @State private var recoveryMessage: LocalizedStringKey = "Связанный визит или доза больше недоступны. Проверьте данные перед сохранением."
 
     private var draftContext: HealthDraftContext {
         .visit(recordID: record?.id, rescheduling: rescheduling, items: items)
@@ -63,12 +69,51 @@ struct HealthVisitEditor: View {
         store.queueEditorDraft(value, context: draftContext, babyID: baby.id, epoch: epoch)
     }
 
-    private func clearRecoveryDraft() async {
-        didLoadDraft = false
-        let cleared = store.queueEditorDraft(
-            DraftSnapshot?.none, context: draftContext, babyID: baby.id, epoch: epoch
-        )
-        await cleared?.value
+    private func clearRecoveryDraft() async throws {
+        try await store.removeEditorDraft(context: draftContext, babyID: baby.id, epoch: epoch)
+    }
+
+    private func loadRecoveryDraft() async {
+        guard store.isReady, !didLoadDraft else { return }
+        do {
+            let saved = try await store.readEditorDraft(
+                DraftSnapshot.self, context: draftContext, babyID: baby.id, epoch: epoch
+            )
+            guard !Task.isCancelled, store.epoch == epoch else { return }
+            didLoadDraft = true
+            if let saved, record == nil, store.records.contains(where: { $0.id == saved.creationID }) {
+                queueDraft(nil)
+                return
+            }
+            savedDraft = saved
+            offersDraft = saved != nil
+        } catch {
+            guard !Task.isCancelled, store.epoch == epoch else { return }
+            draftReadMessage = "Черновик недоступен. Повторите попытку или удалите его."
+            draftReadFailed = true
+        }
+    }
+
+    private func discardRecoveryDraft(close: Bool, afterReadFailure: Bool = false) {
+        guard operation == nil else { return }
+        operation = Task {
+            defer { operation = nil }
+            do {
+                try await clearRecoveryDraft()
+                savedDraft = nil
+                didLoadDraft = !close
+                if close {
+                    dismiss()
+                }
+            } catch {
+                if afterReadFailure {
+                    draftReadMessage = "Не удалось удалить черновик. Повторите попытку или закройте форму."
+                    draftReadFailed = true
+                } else {
+                    draftDeleteFailed = true
+                }
+            }
+        }
     }
 
     private var draftMessage: LocalizedStringKey {
@@ -251,10 +296,7 @@ struct HealthVisitEditor: View {
                 .disabled(operation != nil)
                 .confirmationDialog("Закрыть без сохранения?", isPresented: $confirmsClose, titleVisibility: .visible) {
                     Button("Закрыть без сохранения", role: .destructive) {
-                        Task {
-                            await clearRecoveryDraft()
-                            dismiss()
-                        }
+                        discardRecoveryDraft(close: true)
                     }
                     Button("Остаться", role: .cancel) {}
                 }
@@ -276,30 +318,23 @@ struct HealthVisitEditor: View {
         .interactiveDismissDisabled(hasChanges || operation != nil)
         .disabled(!didLoadDraft)
         .task(id: store.isReady) {
-            guard store.isReady, !didLoadDraft else { return }
-            let saved = await store.readEditorDraft(
-                DraftSnapshot.self, context: draftContext, babyID: baby.id, epoch: epoch
-            )
-            guard !Task.isCancelled, store.epoch == epoch else { return }
-            didLoadDraft = true
-            if let saved, record == nil, store.records.contains(where: { $0.id == saved.creationID }) {
-                // A crash after commit but before cleanup must not offer a duplicate.
-                queueDraft(nil)
-                return
-            }
-            savedDraft = saved
-            offersDraft = saved != nil
+            await loadRecoveryDraft()
         }
         .onChange(of: draftSnapshot) { _, snapshot in
-            guard didLoadDraft, savedDraft == nil else { return }
+            guard didLoadDraft, savedDraft == nil, operation == nil else { return }
             queueDraft(hasChanges ? snapshot : nil)
+        }
+        .onChange(of: scenePhase) { _, phase in
+            guard phase != .active, didLoadDraft, savedDraft == nil, operation == nil, hasChanges else { return }
+            queueDraft(draftSnapshot)
         }
         .alert("Незаконченная форма", isPresented: $offersDraft) {
             if canRestoreDraft {
                 Button("Продолжить заполнение") {
                     guard canRestoreDraft, let snapshot = savedDraft else {
                         dismissAfterRecoveryError = true
-                        error = HealthStorageError.conflict.localizedDescription
+                        recoveryMessage = "Исходная запись изменилась. Этот черновик нельзя применить без риска перезаписи."
+                        recoveryNotice = true
                         return
                     }
                     let itemsValid = canConfirmItems(snapshot.visit)
@@ -309,17 +344,44 @@ struct HealthVisitEditor: View {
                     creationID = snapshot.creationID
                     savedDraft = nil
                     if !itemsValid {
-                        error = HealthStorageError.conflict.localizedDescription
+                        recoveryMessage = "Связанный визит или доза больше недоступны. Проверьте данные перед сохранением."
+                        recoveryNotice = true
                     }
                 }
             }
             Button("Удалить черновик", role: .destructive) {
-                savedDraft = nil
-                queueDraft(nil)
+                discardRecoveryDraft(close: false)
             }
             Button("Закрыть форму", role: .cancel) { dismiss() }
         } message: {
             Text(draftMessage)
+        }
+        .alert("Черновик недоступен", isPresented: $draftReadFailed) {
+            Button("Повторить") { Task { await loadRecoveryDraft() } }
+            Button("Удалить черновик", role: .destructive) {
+                discardRecoveryDraft(close: false, afterReadFailure: true)
+            }
+            Button("Закрыть форму", role: .cancel) { dismiss() }
+        } message: {
+            Text(draftReadMessage)
+        }
+        .alert("Не удалось удалить черновик", isPresented: $draftDeleteFailed) {
+            Button("OK", role: .cancel) {
+                if savedDraft != nil {
+                    offersDraft = true
+                }
+            }
+        } message: {
+            Text("Попробуйте снова. Изменения не удалены.")
+        }
+        .alert("Восстановление черновика", isPresented: $recoveryNotice) {
+            Button("OK", role: .cancel) {
+                if dismissAfterRecoveryError {
+                    dismiss()
+                }
+            }
+        } message: {
+            Text(recoveryMessage)
         }
         .onAppear { draftPresented.wrappedValue = true }
         .onDisappear {
@@ -328,11 +390,7 @@ struct HealthVisitEditor: View {
         }
         .onChange(of: store.epoch) { _, _ in dismiss() }
         .alert("Не удалось сохранить изменения", isPresented: .healthError($error)) {
-            Button("OK", role: .cancel) {
-                if dismissAfterRecoveryError {
-                    dismiss()
-                }
-            }
+            Button("OK", role: .cancel) {}
         } message: {
             Text(error ?? "")
         }
@@ -619,8 +677,8 @@ struct HealthVisitEditor: View {
                     try await store.commit(creating: [created], updating: [], epoch: epoch, validating: validate)
                     createdID = created.id
                 }
-                await clearRecoveryDraft()
-                try Task.checkCancellation()
+                didLoadDraft = false
+                try? await clearRecoveryDraft()
                 if let createdID {
                     onCreated(createdID)
                 }

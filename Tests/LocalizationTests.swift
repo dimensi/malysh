@@ -78,6 +78,25 @@ final class LocalizationTests: XCTestCase {
                        "Сәбиді суретке түсіріп, отбасылық күнделікке қосу үшін.")
         XCTAssertEqual(localized("Дневник Малыша.json", in: en), "Malysh Diary.json")
         XCTAssertEqual(localized("Отчёт для педиатра.pdf", in: en), "Pediatrician Report.pdf")
+        let draftKeys = [
+            "Незаконченная форма",
+            "Продолжить заполнение",
+            "Удалить черновик",
+            "Закрыть форму",
+            "Есть незаконченные изменения этой формы. В медицинскую карту они ещё не записаны.",
+            "Исходная запись изменилась. Этот черновик нельзя применить без риска перезаписи.",
+            "Черновик недоступен",
+            "Черновик недоступен. Повторите попытку или удалите его.",
+            "Не удалось удалить черновик. Повторите попытку или закройте форму.",
+            "Не удалось удалить черновик",
+            "Попробуйте снова. Изменения не удалены.",
+            "Восстановление черновика",
+            "Связанный визит или доза больше недоступны. Проверьте данные перед сохранением.",
+        ]
+        for key in draftKeys {
+            XCTAssertNotEqual(localized(key, in: en), key)
+            XCTAssertNotEqual(localized(key, in: kk), key)
+        }
     }
 
     func testDefaultDiaryNameIsLocalizedOnceAndLegacyStarterStaysRecognized() async throws {

@@ -219,12 +219,28 @@ final class HealthStore {
 
     func readEditorDraft<T: Codable & Sendable>(
         _ type: T.Type, context: HealthDraftContext, babyID: UUID, epoch: UUID
-    ) async -> T? {
-        guard let access = try? readyAccess(epoch: epoch), access.babyID == babyID else { return nil }
+    ) async throws -> T? {
+        let access = try readyAccess(epoch: epoch)
+        guard access.babyID == babyID else { throw HealthStorageError.contextChanged }
         await draftTail?.value
-        let result = await draftDisk.read(type, context: context, access: access)
-        guard self.access === access, self.epoch == epoch, !Task.isCancelled else { return nil }
+        let result = try await draftDisk.read(type, context: context, access: access)
+        try Task.checkCancellation()
+        guard self.access === access, self.epoch == epoch else { throw HealthStorageError.contextChanged }
+        try access.check()
         return result
+    }
+
+    func removeEditorDraft(context: HealthDraftContext, babyID: UUID, epoch: UUID) async throws {
+        let access = try readyAccess(epoch: epoch)
+        guard access.babyID == babyID else { throw HealthStorageError.contextChanged }
+        let previous = draftTail
+        let disk = draftDisk
+        let operation = Task {
+            await previous?.value
+            try await disk.remove(context, access: access)
+        }
+        draftTail = Task { _ = await operation.result }
+        try await operation.value
     }
 
     /// Keep write/remove ordering independent of SwiftUI task cancellation.
@@ -350,22 +366,40 @@ private actor HealthDraftDisk {
 
     func read<T: Codable & Sendable>(
         _: T.Type, context: HealthDraftContext, access: HealthAccess
-    ) -> T? {
-        pruneExpired()
-        guard (try? access.check()) != nil, let url = file(context, access: access),
-              let data = try? Data(contentsOf: url),
-              let envelope = try? JSONDecoder().decode(Envelope<T>.self, from: data)
-        else { return nil }
+    ) throws -> T? {
+        try access.check()
+        guard directory != nil else { return nil }
+        guard let url = file(context, access: access) else { throw HealthStorageError.unavailable }
+        pruneExpired(excluding: url)
+        let data: Data
+        do {
+            data = try Data(contentsOf: url)
+        } catch {
+            if isMissing(error) {
+                return nil
+            }
+            throw HealthStorageError.unavailable
+        }
+        guard let envelope = try? JSONDecoder().decode(Envelope<T>.self, from: data) else {
+            throw HealthStorageError.damagedRecords
+        }
         guard Date().timeIntervalSince(envelope.savedAt) < 14 * 24 * 60 * 60 else {
-            try? FileManager.default.removeItem(at: url)
+            try removeIfPresent(url)
             return nil
         }
         return envelope.value
     }
 
+    func remove(_ context: HealthDraftContext, access: HealthAccess) throws {
+        try access.check()
+        guard directory != nil else { return }
+        guard let url = file(context, access: access) else { throw HealthStorageError.unavailable }
+        try removeIfPresent(url)
+    }
+
     func write(_ value: (some Codable & Sendable)?, context: HealthDraftContext, access: HealthAccess) {
-        pruneExpired()
         guard (try? access.check()) != nil, let url = file(context, access: access) else { return }
+        pruneExpired(excluding: url)
         if let value {
             do {
                 guard var root = directory else { return }
@@ -396,7 +430,7 @@ private actor HealthDraftDisk {
                 // Do not log private values or paths.
             }
         } else {
-            try? FileManager.default.removeItem(at: url)
+            try? removeIfPresent(url)
         }
     }
 
@@ -444,18 +478,22 @@ private actor HealthDraftDisk {
         do {
             try FileManager.default.removeItem(at: url)
         } catch {
-            let nsError = error as NSError
-            let underlying = nsError.userInfo[NSUnderlyingErrorKey] as? NSError
-            if nsError.domain == NSCocoaErrorDomain, nsError.code == NSFileNoSuchFileError,
-               underlying == nil || (underlying?.domain == NSPOSIXErrorDomain && underlying?.code == Int(ENOENT))
-            {
+            if isMissing(error) {
                 return
             }
             throw error
         }
     }
 
-    private func pruneExpired() {
+    private func isMissing(_ error: Error) -> Bool {
+        let nsError = error as NSError
+        let underlying = nsError.userInfo[NSUnderlyingErrorKey] as? NSError
+        return nsError.domain == NSCocoaErrorDomain
+            && (nsError.code == NSFileNoSuchFileError || nsError.code == NSFileReadNoSuchFileError)
+            && (underlying == nil || (underlying?.domain == NSPOSIXErrorDomain && underlying?.code == Int(ENOENT)))
+    }
+
+    private func pruneExpired(excluding current: URL) {
         let now = Date()
         guard now.timeIntervalSince(lastPrune) >= 24 * 60 * 60 else { return }
         lastPrune = now
@@ -465,7 +503,7 @@ private actor HealthDraftDisk {
                   options: [.skipsHiddenFiles]
               )
         else { return }
-        for case let url as URL in files where url.pathExtension == "json" {
+        for case let url as URL in files where url.pathExtension == "json" && url != current {
             let modified = try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
             if let modified, now.timeIntervalSince(modified) >= 14 * 24 * 60 * 60 {
                 try? FileManager.default.removeItem(at: url)

@@ -14,6 +14,12 @@ final class HealthStorageTests: XCTestCase {
         let context = HealthDraftContext.fact(kind: .vaccine, recordID: nil, items: [item],
                                               visitID: nil, manualDose: nil)
         let otherForm = HealthDraftContext.visit(recordID: nil, rescheduling: false, items: [item])
+        let memory = HealthStore(inMemory: true)
+        memory.bind(babyID: baby, scope: "local")
+        await memory.waitForLoad()
+        let empty = try await memory.readEditorDraft(HealthFactDraftSnapshot.self, context: context,
+                                                     babyID: baby, epoch: memory.epoch)
+        XCTAssertNil(empty)
         let editID = UUID()
         XCTAssertEqual(
             HealthDraftContext.fact(
@@ -48,7 +54,7 @@ final class HealthStorageTests: XCTestCase {
                               visitID: visitDraft.id, doctor: "Врач", note: "Заметка", lot: "123")
         let snapshot = HealthFactDraftSnapshot(
             recordRevision: nil, creationID: UUID(), fact: fact, pastVisit: visitDraft,
-            showsForm: true, titleIsAutomatic: false, dateIsManual: true, facilityIsManual: false,
+            titleIsAutomatic: false, dateIsManual: true, facilityIsManual: false,
             doctorIsManual: true, followsPlanInfections: false
         )
         let first = HealthStore(testing: false, directory: directory)
@@ -63,15 +69,35 @@ final class HealthStorageTests: XCTestCase {
         ))
         await write.value
         XCTAssertTrue(first.records.isEmpty)
+        let files = try XCTUnwrap(FileManager.default.enumerator(
+            at: directory.appendingPathComponent("HealthDrafts"), includingPropertiesForKeys: nil
+        ))
+        let draftFile = try XCTUnwrap(files.allObjects.compactMap { $0 as? URL }.first { $0.pathExtension == "json" })
+        try Data("damaged".utf8).write(to: draftFile)
+        try FileManager.default.setAttributes(
+            [.modificationDate: Date(timeIntervalSinceNow: -15 * 24 * 60 * 60)], ofItemAtPath: draftFile.path
+        )
 
         let reopened = HealthStore(testing: false, directory: directory)
         reopened.bind(babyID: baby, scope: "account:first")
         await reopened.waitForLoad()
         let epoch = reopened.epoch
-        let resumed = await reopened.readEditorDraft(HealthFactDraftSnapshot.self, context: context,
-                                                     babyID: baby, epoch: epoch)
-        let unrelated = await reopened.readEditorDraft(HealthFactDraftSnapshot.self, context: otherForm,
-                                                       babyID: baby, epoch: epoch)
+        await assertError(.damagedRecords) {
+            _ = try await reopened.readEditorDraft(
+                HealthFactDraftSnapshot.self, context: context, babyID: baby, epoch: epoch
+            )
+        }
+        let restored = try XCTUnwrap(first.queueEditorDraft(
+            snapshot,
+            context: context,
+            babyID: baby,
+            epoch: firstEpoch
+        ))
+        await restored.value
+        let resumed = try await reopened.readEditorDraft(HealthFactDraftSnapshot.self, context: context,
+                                                         babyID: baby, epoch: epoch)
+        let unrelated = try await reopened.readEditorDraft(HealthFactDraftSnapshot.self, context: otherForm,
+                                                           babyID: baby, epoch: epoch)
         XCTAssertTrue(reopened.records.isEmpty)
         let recovered = try XCTUnwrap(resumed)
         XCTAssertEqual(recovered, snapshot)
@@ -92,14 +118,15 @@ final class HealthStorageTests: XCTestCase {
             try await reopened.commit(creating: [partial, created], updating: [], epoch: epoch)
         }
         XCTAssertEqual(Set(reopened.records.map(\.id)), [visitDraft.id, snapshot.creationID])
-        let anotherDiary = await reopened.readEditorDraft(HealthFactDraftSnapshot.self, context: context,
-                                                          babyID: UUID(), epoch: epoch)
         XCTAssertNil(unrelated)
-        XCTAssertNil(anotherDiary)
+        await assertError(.contextChanged) {
+            _ = try await reopened.readEditorDraft(HealthFactDraftSnapshot.self, context: context,
+                                                   babyID: UUID(), epoch: epoch)
+        }
 
         reopened.bind(babyID: baby, scope: "account:second")
         await reopened.waitForLoad()
-        let anotherAccount = await reopened.readEditorDraft(
+        let anotherAccount = try await reopened.readEditorDraft(
             HealthFactDraftSnapshot.self, context: context, babyID: baby, epoch: reopened.epoch
         )
         XCTAssertNil(anotherAccount)
@@ -107,12 +134,9 @@ final class HealthStorageTests: XCTestCase {
 
         reopened.bind(babyID: baby, scope: "account:first")
         await reopened.waitForLoad()
-        let erase = try XCTUnwrap(reopened.queueEditorDraft(
-            String?.none, context: context, babyID: baby, epoch: reopened.epoch
-        ))
-        await erase.value
-        let discarded = await reopened.readEditorDraft(
-            String.self, context: context, babyID: baby, epoch: reopened.epoch
+        try await reopened.removeEditorDraft(context: context, babyID: baby, epoch: reopened.epoch)
+        let discarded = try await reopened.readEditorDraft(
+            HealthFactDraftSnapshot.self, context: context, babyID: baby, epoch: reopened.epoch
         )
         XCTAssertNil(discarded)
 
@@ -120,6 +144,11 @@ final class HealthStorageTests: XCTestCase {
             "Перед удалением", context: context, babyID: baby, epoch: reopened.epoch
         ))
         await savedAgain.value
+        await assertError(.damagedRecords) {
+            _ = try await reopened.readEditorDraft(
+                HealthFactDraftSnapshot.self, context: context, babyID: baby, epoch: reopened.epoch
+            )
+        }
         let lateWrite = try XCTUnwrap(reopened.queueEditorDraft(
             "В очереди перед удалением", context: context, babyID: baby, epoch: reopened.epoch
         ))
@@ -127,7 +156,7 @@ final class HealthStorageTests: XCTestCase {
         await lateWrite.value
         reopened.bind(babyID: baby, scope: "account:first")
         await reopened.waitForLoad()
-        let afterPurge = await reopened.readEditorDraft(
+        let afterPurge = try await reopened.readEditorDraft(
             String.self, context: context, babyID: baby, epoch: reopened.epoch
         )
         XCTAssertNil(afterPurge)
@@ -155,7 +184,7 @@ final class HealthStorageTests: XCTestCase {
         for (id, shouldRemain) in [(target, false), (outside, true), (bound, true)] {
             reopened.bind(babyID: id, scope: "local")
             await reopened.waitForLoad()
-            let value = await reopened.readEditorDraft(
+            let value = try await reopened.readEditorDraft(
                 String.self, context: context, babyID: id, epoch: reopened.epoch
             )
             XCTAssertEqual(value, shouldRemain ? id.uuidString : nil)
@@ -171,6 +200,15 @@ final class HealthStorageTests: XCTestCase {
         let backup = directory.appendingPathComponent("HealthDrafts-held")
         try FileManager.default.moveItem(at: root, to: backup)
         XCTAssertTrue(FileManager.default.createFile(atPath: root.path, contents: Data()))
+        await assertError(.unavailable) {
+            _ = try await reopened.readEditorDraft(
+                HealthFactDraftSnapshot.self, context: context, babyID: failureDiary, epoch: reopened.epoch
+            )
+        }
+        do {
+            try await reopened.removeEditorDraft(context: context, babyID: failureDiary, epoch: reopened.epoch)
+            XCTFail("Expected draft removal to fail")
+        } catch {}
         do {
             _ = try await reopened.purge([failureDiary], scopes: ["account:first"])
             XCTFail("Expected draft purge to report an inaccessible directory")
