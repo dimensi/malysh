@@ -35,8 +35,14 @@ type healthRosterState struct {
 	ExpiresAt int64
 }
 
-func healthCloudAuthorization(environment string, ck cloudKit) healthAuthorize {
-	if environment == "sandbox" {
+// Production v1 retains direct CloudKit verification for installed clients.
+// The v2 route uses the native membership and public identity protocol.
+func healthUsesRoster(environment, path string) bool {
+	return environment == "sandbox" || path == "/v2/health"
+}
+
+func healthCloudAuthorization(environment, path string, ck cloudKit) healthAuthorize {
+	if healthUsesRoster(environment, path) {
 		return healthIdentityAuthorization(ck.publicIdentity)
 	}
 	return healthShareAuthorization(ck)

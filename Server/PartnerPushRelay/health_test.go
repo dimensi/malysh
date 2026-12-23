@@ -180,28 +180,31 @@ func newStubHealthHandler() (healthHandler, *healthMemoryRepository) {
 	}, repo
 }
 
-// HE-SYNC: sandbox spends one token on public identity and never tries a private lookup.
+// HE-SYNC: the roster protocol spends one token on public identity and never tries a private lookup.
 func TestHealthCloudAuthorization(t *testing.T) {
 	for _, tc := range []struct {
-		name, env        string
+		name, env, path  string
 		upstream, status int
 		body, code       string
 	}{
-		{"identity denied", "sandbox", 403, 403, `{"serverErrorCode":"ACCESS_DENIED"}`, "identity_denied"},
-		{"identity unavailable", "sandbox", 429, 503, "", "identity_unavailable"},
-		{"different caller", "sandbox", 200, 403, `{"userRecordName":"_other"}`, "identity_denied"},
-		{"production", "production", 403, 403, `{"serverErrorCode":"ACCESS_DENIED"}`, "share_denied"},
+		{"identity denied", "sandbox", "/v1/health", 403, 403, `{"serverErrorCode":"ACCESS_DENIED"}`, "identity_denied"},
+		{"identity unavailable", "sandbox", "/v1/health", 429, 503, "", "identity_unavailable"},
+		{"different caller", "sandbox", "/v1/health", 200, 403, `{"userRecordName":"_other"}`, "identity_denied"},
+		{"legacy production", "production", "/v1/health", 403, 403, `{"serverErrorCode":"ACCESS_DENIED"}`, "share_denied"},
+		{"production identity denied", "production", "/v2/health", 403, 403, `{"serverErrorCode":"ACCESS_DENIED"}`, "identity_denied"},
+		{"production identity unavailable", "production", "/v2/health", 429, 503, "", "identity_unavailable"},
+		{"production different caller", "production", "/v2/health", 200, 403, `{"userRecordName":"_other"}`, "identity_denied"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			calls := 0
 			client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 				calls++
-				if tc.env == "sandbox" && (req.Method != http.MethodGet ||
+				if (tc.env == "sandbox" || tc.path == "/v2/health") && (req.Method != http.MethodGet ||
 					!strings.HasSuffix(req.URL.Path, "/public/users/current") || !req.Close ||
 					req.URL.Query().Get("ckWebAuthToken") != "health-stub-reader-token") {
-					t.Fatalf("invalid sandbox upstream request: %s %s", req.Method, req.URL.Path)
+					t.Fatalf("invalid public identity upstream request: %s %s", req.Method, req.URL.Path)
 				}
-				if tc.env == "production" && !strings.HasSuffix(req.URL.Path, "/shared/records/lookup") {
+				if tc.name == "legacy production" && !strings.HasSuffix(req.URL.Path, "/shared/records/lookup") {
 					t.Fatalf("production changed upstream path: %s", req.URL.Path)
 				}
 				return &http.Response{StatusCode: tc.upstream, Body: io.NopCloser(strings.NewReader(tc.body))}, nil
@@ -209,7 +212,7 @@ func TestHealthCloudAuthorization(t *testing.T) {
 			ck := cloudKit{client: client, apiTokens: map[string]string{tc.env: "api-token"}}
 			handler := healthHandler{
 				environment: tc.env, apiToken: "api-token",
-				authorize: healthCloudAuthorization(tc.env, ck),
+				authorize: healthCloudAuthorization(tc.env, tc.path, ck),
 				open: func(context.Context) (healthRepository, func(), error) {
 					t.Fatal("repository opened after CloudKit denial")
 					return nil, nil, nil
@@ -225,7 +228,7 @@ func TestHealthCloudAuthorization(t *testing.T) {
 				t.Fatal(err)
 			}
 			w := httptest.NewRecorder()
-			handler.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/v1/health", bytes.NewReader(body)))
+			handler.ServeHTTP(w, httptest.NewRequest(http.MethodPost, tc.path, bytes.NewReader(body)))
 			if w.Code != tc.status || w.Body.Len() != 0 || w.Header().Get("X-Health-Error") != tc.code || calls != 1 {
 				t.Fatalf("unexpected denial: HTTP %d, headers %v, body %q", w.Code, w.Header(), w.Body)
 			}
@@ -235,10 +238,93 @@ func TestHealthCloudAuthorization(t *testing.T) {
 
 // HE-SYNC: public identity binds the owner, and roster/capability independently
 // gate the guest; revoking a share or erasing a backup must not restore access.
-func TestHealthSandboxRosterLifecycle(t *testing.T) {
+func TestHealthRosterLifecycle(t *testing.T) {
+	for _, target := range []struct{ environment, path string }{
+		{"sandbox", "/v1/health"},
+		{"production", "/v2/health"},
+	} {
+		t.Run(target.environment, func(t *testing.T) {
+			testHealthRosterLifecycle(t, target.environment, target.path)
+		})
+	}
+	t.Run("existing production copy", testHealthProductionLegacyCopy)
+}
+
+// HE-SYNC: switching a production family to the roster protocol preserves the
+// existing family key, capability and history, including installed v1 clients.
+func testHealthProductionLegacyCopy(t *testing.T) {
+	handler, _ := newStubHealthHandler()
+	handler.environment = "production"
+	owner := participant(stubHealthOwner, "OWNER", "READ_WRITE", "ACCEPTED")
+	guest := participant(stubHealthReader, "PRIVATE_USER", "READ_ONLY", "ACCEPTED")
+	share := ckShare{Name: stubHealthShare, Type: "cloudKit.share", Permission: "NONE",
+		Owner: owner, Current: owner, Participants: []ckParticipant{owner, guest}}
+	ck := cloudKit{apiTokens: map[string]string{"production": "api-token"}, client: &http.Client{
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			var value any
+			switch {
+			case strings.HasSuffix(req.URL.Path, "/private/records/lookup"):
+				value = map[string]any{"records": []ckShare{share}}
+			case strings.HasSuffix(req.URL.Path, "/public/users/current"):
+				value = publicUser{UserRecordName: req.URL.Query().Get("ckWebAuthToken")}
+			default:
+				t.Fatalf("unexpected CloudKit lookup: %s", req.URL.Path)
+			}
+			body, err := json.Marshal(value)
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(body))}, err
+		}),
+	}}
+	isOwner, isGuest, version := true, false, int64(0)
+	blob := "AAEC"
+	input := healthRequest{Environment: "production", Account: stubHealthOwner, WebAuthToken: stubHealthOwner,
+		Diary:  diaryRef{stubHealthDiaryID, stubHealthShare, stubHealthZone, stubHealthOwner, &isOwner},
+		Action: "push", Version: &version, Capability: strings.Repeat("a", 64), Blob: &blob}
+	send := func(path string) *httptest.ResponseRecorder {
+		t.Helper()
+		handler.authorize = healthCloudAuthorization("production", path, ck)
+		data, err := json.Marshal(input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, httptest.NewRequest(http.MethodPost, path, bytes.NewReader(data)))
+		return w
+	}
+	if w := send("/v1/health"); w.Code != 200 || strings.TrimSpace(w.Body.String()) != `{"version":1}` {
+		t.Fatalf("legacy upload: HTTP %d, %s", w.Code, w.Body.String())
+	}
+	input.Action, input.Blob = "pull", nil
+	input.Roster = &partnerRoster{Version: 1, DiaryID: stubHealthDiaryID, OwnerRecordName: stubHealthOwner,
+		IssuedAt: time.Now().UnixMilli(), Participants: []rosterParticipant{{stubHealthOwner, "owner"}, {stubHealthReader, "readOnly"}}}
+	want := `{"version":1,"changes":[{"version":1,"blob":"AAEC","reset":true}],"more":false}`
+	if w := send("/v2/health"); w.Code != 200 || strings.TrimSpace(w.Body.String()) != want {
+		t.Fatalf("upgraded owner: HTTP %d, %s", w.Code, w.Body.String())
+	}
+	input.Roster = nil
+	if w := send("/v1/health"); w.Code != 200 || strings.TrimSpace(w.Body.String()) != want {
+		t.Fatalf("legacy owner: HTTP %d, %s", w.Code, w.Body.String())
+	}
+	input.Diary.IsOwner, input.Account, input.WebAuthToken = &isGuest, stubHealthReader, stubHealthReader
+	if w := send("/v2/health"); w.Code != 200 || strings.TrimSpace(w.Body.String()) != want {
+		t.Fatalf("upgraded guest: HTTP %d, %s", w.Code, w.Body.String())
+	}
+}
+
+func testHealthRosterLifecycle(t *testing.T, environment, path string) {
 	handler, repo := newStubHealthHandler()
-	handler.authorize = healthIdentityAuthorization(func(_ context.Context, _, token string) (string, error) {
-		return token, nil
+	handler.environment = environment
+	client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.Method != http.MethodGet || !strings.HasSuffix(req.URL.Path, "/public/users/current") {
+			t.Fatalf("unexpected CloudKit lookup: %s %s", req.Method, req.URL.Path)
+		}
+		body, err := json.Marshal(publicUser{UserRecordName: req.URL.Query().Get("ckWebAuthToken")})
+		if err != nil {
+			return nil, err
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(body))}, nil
+	})}
+	handler.authorize = healthCloudAuthorization(environment, path, cloudKit{
+		client: client, apiTokens: map[string]string{environment: "api-token"},
 	})
 	owner, guest := true, false
 	version := int64(0)
@@ -250,7 +336,7 @@ func TestHealthSandboxRosterLifecycle(t *testing.T) {
 		Participants: []rosterParticipant{{stubHealthOwner, "owner"}, {stubHealthWriter, "readWrite"}, {stubHealthReader, "readOnly"}},
 	}
 	ownerReq := healthRequest{
-		Environment: "sandbox", Account: stubHealthOwner, WebAuthToken: stubHealthOwner,
+		Environment: environment, Account: stubHealthOwner, WebAuthToken: stubHealthOwner,
 		Diary:  diaryRef{stubHealthDiaryID, stubHealthShare, stubHealthZone, stubHealthOwner, &owner},
 		Action: "pull", Version: &version, Capability: capability, Roster: roster,
 	}
@@ -264,7 +350,7 @@ func TestHealthSandboxRosterLifecycle(t *testing.T) {
 			t.Fatal(err)
 		}
 		w := httptest.NewRecorder()
-		handler.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/v1/health", bytes.NewReader(data)))
+		handler.ServeHTTP(w, httptest.NewRequest(http.MethodPost, path, bytes.NewReader(data)))
 		if w.Code != status || w.Header().Get("X-Health-Error") != code {
 			t.Fatalf("%s for %s: HTTP %d (%q), want %d (%q)", input.Action, input.Account, w.Code, w.Header().Get("X-Health-Error"), status, code)
 		}
@@ -296,7 +382,7 @@ func TestHealthSandboxRosterLifecycle(t *testing.T) {
 	input.Action, input.Blob = "push", &blob
 	send(input, 403, "permission")
 
-	family := digest("sandbox", stubHealthOwner, stubHealthZone, stubHealthShare)
+	family := digest(environment, stubHealthOwner, stubHealthZone, stubHealthShare)
 	expires := repo.rosters[family].ExpiresAt
 	repo.now = repo.now.Add(time.Minute)
 	send(ownerReq, 200, "")
@@ -493,6 +579,7 @@ func TestHealthInvocationIsolation(t *testing.T) {
 		{http.MethodGet, "/v1/config", "", 200},
 		{http.MethodPost, "/v1/devices", "", 404},
 		{http.MethodGet, "/v1/health", "", 405},
+		{http.MethodGet, "/v2/health", "", 405},
 	} {
 		res, err := Handler(context.Background(), invocation{
 			Method: tc.method, Query: map[string]string{"route": tc.path}, Body: tc.body,

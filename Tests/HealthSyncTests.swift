@@ -116,7 +116,7 @@ import XCTest
             await assertError(.code) {
                 _ = try await large.exchange(action: "head", version: 0, key: self.wrongKey)
             }
-            // HE-SYNC: keep access failures distinct from a rejected code; only Dev 403 share_denied accepts a check.
+            // HE-SYNC: both environments preserve access failures instead of reporting a rejected family code.
             let failures: [(HealthRelayProtocol.Fault, HealthSyncError)] = [
                 (.reject(403, nil, check: "cloud_access"), .denied),
                 (.reject(401, "share_denied", check: "cloud_access"), .denied),
@@ -140,9 +140,11 @@ import XCTest
                 }
             }
             let production = transport(diary: largeID, endpoint: endpoint, session: session, environment: "production")
-            HealthRelayProtocol.simulate(largeID, fault: .reject(403, "share_denied", check: "cloud_access"))
-            await assertError(.shareDenied) {
-                _ = try await production.exchange(action: "pull", version: 0, key: self.key)
+            for (fault, error) in failures {
+                HealthRelayProtocol.simulate(largeID, fault: fault)
+                await assertError(error) {
+                    _ = try await production.exchange(action: "pull", version: 0, key: self.key)
+                }
             }
             HealthRelayProtocol.simulate(largeID, fault: .ignoreCapability)
             await assertError(.damaged) {
@@ -198,6 +200,12 @@ import XCTest
 
         // HE-SYNC: check membership even between pull pages; losing access must stop the next POST.
         func testFreshMembershipGatesEveryPost() async throws {
+            for environment in ["sandbox", "production"] {
+                try await assertFreshMembershipGatesEveryPost(environment: environment)
+            }
+        }
+
+        private func assertFreshMembershipGatesEveryPost(environment: String) async throws {
             let configuration = URLSessionConfiguration.ephemeral
             configuration.protocolClasses = [HealthRelayProtocol.self]
             let session = URLSession(configuration: configuration)
@@ -209,7 +217,7 @@ import XCTest
 
             let endpoint = try XCTUnwrap(URL(string: "https://health-sync.invalid"))
             let ownerName = "_health-sync-owner"
-            let owner = transport(diary: diary, endpoint: endpoint, session: session)
+            let owner = transport(diary: diary, endpoint: endpoint, session: session, environment: environment)
             try await seedAndEdit(owner, records: records(diary: diary, count: 3))
             let roster = try XCTUnwrap(HealthRelayProtocol.lastRoster(diary))
             XCTAssertEqual(roster.diaryID, diary.uuidString.lowercased())
@@ -219,7 +227,7 @@ import XCTest
                                          zoneName: "health-sync-zone", ownerRecordName: ownerName, isOwner: false)
             let checks = OSAllocatedUnfairLock(initialState: 0)
             let reader = transport(reference: guest, account: "_reader", token: "reader-token",
-                                   endpoint: endpoint, session: session, freshMembership: {
+                                   endpoint: endpoint, session: session, environment: environment, freshMembership: {
                                        let count = checks.withLock {
                                            $0 += 1
                                            return $0
@@ -253,7 +261,7 @@ import XCTest
             let ownerChecks = OSAllocatedUnfairLock(initialState: 0)
             let stoppedSharing = transport(
                 reference: owner.context.membership.diary, account: ownerName, token: "owner-token",
-                endpoint: endpoint, session: session,
+                endpoint: endpoint, session: session, environment: environment,
                 freshMembership: { throw HealthSyncError.shareMissing },
                 verifyAccount: { ownerChecks.withLock { $0 += 1 } }
             )
@@ -510,6 +518,7 @@ import XCTest
         }
 
         private struct Request: Decodable {
+            let environment: String
             let diary: PartnerPushDiary
             let action: String
             let version: Int64
@@ -587,11 +596,16 @@ import XCTest
         override func startLoading() {
             do {
                 let input = try JSONDecoder().decode(Request.self, from: body())
+                guard let url = request.url else { throw URLError(.badURL) }
+                let route = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+                    .queryItems?.first(where: { $0.name == "route" })?.value
+                let expected = input.environment == "production" ? "/v2/health" : "/v1/health"
+                guard route == expected else { throw URLError(.badURL) }
                 let reply = try Self.respond(to: input)
                 var headers = ["Content-Type": "application/json"]
                 headers["X-Health-Error"] = reply.reason
                 headers["X-Health-Check"] = reply.check
-                guard let url = request.url, let response = HTTPURLResponse(
+                guard let response = HTTPURLResponse(
                     url: url, statusCode: reply.status, httpVersion: nil, headerFields: headers
                 ) else { throw URLError(.badServerResponse) }
                 client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)

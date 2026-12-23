@@ -103,7 +103,7 @@ GitHub Actions Variable `MALYSH_HEALTH_PRODUCTION_URL` задана как `http
 
 Переменная должна содержать только `https://functions.yandexcloud.net/<function-id>?tag=live`, где ID состоит ровно из 20 строчных ASCII-букв или цифр и не совпадает с ID sandbox, push или настроенного релея. Некорректное значение останавливает выпуск до сборки и подписи приложения.
 
-Перед загрузкой Fastlane сверяет в архиве Health Sync environment (`production`) и URL, а также production bundle ID, контейнер CloudKit и App Group.
+Перед загрузкой Fastlane сверяет в архиве Health Sync environment (`production`) и URL, а также production bundle ID, контейнер CloudKit и App Group. При выпуске клиента с `/v2/health` сначала разверните совместимый сервер Health Sync (с таблицей `health_rosters` из `health_schema.sql`), проверьте `/health` и доступность `/v2/health`. Ранее установленные клиенты продолжают обращаться к `/v1/health`.
 
 ## Результаты и ограничения
 

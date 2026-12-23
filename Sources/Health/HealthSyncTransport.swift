@@ -138,7 +138,7 @@ struct HealthSyncTransport: Sendable {
     #endif
 
     func updateAccess(key: Data, revoke: Bool) async throws {
-        guard context.configuration.environment == "sandbox", context.membership.diary.isOwner
+        guard context.membership.diary.isOwner
         else { throw HealthSyncError.permission }
         let capability = try HealthSyncCrypto.capability(for: key)
         _ = try await post(revoke ? "revoke" : "roster", version: 0, capability: capability,
@@ -249,7 +249,7 @@ struct HealthSyncTransport: Sendable {
             try await verifyAccount()
             access = nil
         } else {
-            access = context.configuration.environment == "sandbox" ? try await freshMembership() : nil
+            access = try await freshMembership()
         }
         try Task.checkCancellation()
         if let access, !access.canWrite, action != "pull" {
@@ -259,7 +259,9 @@ struct HealthSyncTransport: Sendable {
         if action == "roster", roster == nil {
             throw HealthSyncError.shareDenied
         }
-        var request = URLRequest(url: context.configuration.url(for: "/v1/health"))
+        // Keep Dev on its existing roster endpoint and use the roster protocol in Release.
+        let route = context.configuration.environment == "production" ? "/v2/health" : "/v1/health"
+        var request = URLRequest(url: context.configuration.url(for: route))
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
 
@@ -318,7 +320,7 @@ struct HealthSyncTransport: Sendable {
     }
 
     private func rejection(_ http: HTTPURLResponse?) -> HealthSyncError {
-        if context.configuration.environment == "sandbox", let error = sandboxRejection(http) {
+        if let error = rosterRejection(http) {
             return error
         }
         switch (http?.statusCode, http?.value(forHTTPHeaderField: "X-Health-Error")) {
@@ -333,7 +335,7 @@ struct HealthSyncTransport: Sendable {
         }
     }
 
-    private func sandboxRejection(_ http: HTTPURLResponse?) -> HealthSyncError? {
+    private func rosterRejection(_ http: HTTPURLResponse?) -> HealthSyncError? {
         switch (http?.statusCode, http?.value(forHTTPHeaderField: "X-Health-Error")) {
         case (403, "roster_expired"): return .rosterExpired
         case (403, "identity_denied"): return .identityDenied
