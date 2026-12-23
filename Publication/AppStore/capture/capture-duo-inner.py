@@ -46,7 +46,7 @@ for name in names:
     source = staging / (name + ".png")
     size = struct.unpack(">II", source.read_bytes()[16:24])
     if size not in [(2853, 2007), (2007, 2853)]: raise ValueError("Wrong inner dimensions: " + str(size))
-    mean = float(subprocess.check_output(["magick", str(source), "-format", "%[fx:mean]", "info:"], text=True))
+    mean = float(subprocess.check_output(["magick", str(source), "-alpha", "off", "-format", "%[fx:mean]", "info:"], text=True))
     if mean < 0.001: raise ValueError("Black inner screenshot rejected: " + str(source))
 subprocess.run([sys.executable, str(capture / "system-locale.py"), udid, args.locale], check=True)
 command = [sys.executable, str(capture / "publish-capture.py"), "--capture", str(capture),

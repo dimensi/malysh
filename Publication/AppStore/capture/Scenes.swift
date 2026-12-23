@@ -204,6 +204,10 @@ final class StorefrontScenes: XCTestCase {
         }
         shot("05-statistics")
         Thread.sleep(forTimeInterval: 5)
+        if expanded {
+            let done = app.buttons["statistics.event.done"].firstMatch
+            if done.exists { tap(done) }
+        }
 
         tap(app.buttons[StorefrontLocale.label("Малыш", "Baby", "Сәби")].firstMatch)
         shot("06-profile")
