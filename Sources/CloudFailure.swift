@@ -46,13 +46,20 @@ enum CloudFailure {
 
     private static func userMessage(codes: Set<Int>, networkFailure: Bool, missingProductionSchema: Bool) -> String {
         if missingProductionSchema {
-            return "Облачная база приложения ещё не подготовлена. Требуется настройка со стороны разработчика. Записи сохранены на iPhone."
+            return String(
+                localized: "Облачная база приложения ещё не подготовлена. Требуется настройка со стороны разработчика. Записи сохранены на iPhone."
+            )
         }
         if codes.contains(CKError.badContainer.rawValue) {
-            return "Контейнер iCloud недоступен. Проверьте команду разработчика и настройку контейнера приложения. Записи сохранены на iPhone."
+            return String(
+                localized: """
+                Контейнер iCloud недоступен. Проверьте команду разработчика и настройку контейнера приложения. \
+                Записи сохранены на iPhone.
+                """
+            )
         }
         if codes.contains(CKError.notAuthenticated.rawValue) {
-            return "Войдите в iCloud в настройках iPhone. Записи доступны локально."
+            return String(localized: "Войдите в iCloud в настройках iPhone. Записи доступны локально.")
         }
         if networkFailure || !codes.isDisjoint(with: [
             CKError.networkUnavailable.rawValue,
@@ -60,9 +67,11 @@ enum CloudFailure {
             CKError.serviceUnavailable.rawValue,
             CKError.requestRateLimited.rawValue,
         ]) {
-            return "Не удалось связаться с iCloud. Проверьте сеть и повторите позже. Записи доступны локально."
+            return String(
+                localized: "Не удалось связаться с iCloud. Проверьте сеть и повторите позже. Записи доступны локально."
+            )
         }
-        return "iCloud временно недоступен. Повторите позже. Записи доступны локально."
+        return String(localized: "iCloud временно недоступен. Повторите позже. Записи доступны локально.")
     }
 }
 

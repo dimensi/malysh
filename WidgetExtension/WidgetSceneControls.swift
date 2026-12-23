@@ -25,9 +25,17 @@ struct SceneButton<Label: View>: View {
                     .accessibilityLabel("Открыть выбор кормления")
                     .accessibilityIdentifier("widget.breast.open")
             case .left:
-                start(.startBreastLeft, label: "Начать кормление левой грудью", id: "widget.breast.left")
+                start(
+                    .startBreastLeft,
+                    label: String(localized: "Начать кормление левой грудью"),
+                    id: "widget.breast.left"
+                )
             case .right:
-                start(.startBreastRight, label: "Начать кормление правой грудью", id: "widget.breast.right")
+                start(
+                    .startBreastRight,
+                    label: String(localized: "Начать кормление правой грудью"),
+                    id: "widget.breast.right"
+                )
             case .switchSide:
                 if let breast = scene.breast, breast.pending != true {
                     let right = breast.side == .left
@@ -38,21 +46,29 @@ struct SceneButton<Label: View>: View {
                 }
             case .finishFeed:
                 if let breast = scene.breast {
-                    finish(breast, label: "Завершить кормление", id: "widget.breast.finish")
-                        .accessibilityValue(Text("\(breast.side.label) грудь, \(breast.start, style: .timer)"))
+                    finish(
+                        breast,
+                        label: String(localized: "Завершить кормление"),
+                        id: "widget.breast.finish"
+                    )
+                    .accessibilityValue(
+                        breast.side == .left
+                            ? Text("Левая грудь, \(breast.start, style: .timer)")
+                            : Text("Правая грудь, \(breast.start, style: .timer)")
+                    )
                 }
             case .wet:
-                start(.wetDiaper, label: "Мокрый подгузник", id: "widget.diaper.wet")
+                start(.wetDiaper, label: String(localized: "Мокрый подгузник"), id: "widget.diaper.wet")
                     .accessibilityValue(lastRecord(scene.summary.lastWetDiaper))
             case .stool:
-                start(.dirtyDiaper, label: "Стул", id: "widget.diaper.dirty")
+                start(.dirtyDiaper, label: String(localized: "Стул"), id: "widget.diaper.dirty")
                     .accessibilityValue(lastRecord(scene.summary.lastStool))
             case .sleep:
                 if let sleep = scene.sleep {
-                    finish(sleep, label: "Завершить сон", id: "widget.sleep.finish")
+                    finish(sleep, label: String(localized: "Завершить сон"), id: "widget.sleep.finish")
                         .accessibilityValue(Text("Спит \(sleep.start, style: .timer)"))
                 } else {
-                    start(.startSleep, label: "Начать сон", id: "widget.sleep.start")
+                    start(.startSleep, label: String(localized: "Начать сон"), id: "widget.sleep.start")
                 }
             }
         }
@@ -83,7 +99,7 @@ struct SceneButton<Label: View>: View {
         let timestamp = Calendar.current.isDate(date, inSameDayAs: scene.entry.date)
             ? date.formatted(date: .omitted, time: .shortened)
             : date.formatted(.dateTime.day().month(.twoDigits))
-        return "Последняя запись: " + timestamp
+        return String(localized: "Последняя запись: \(timestamp)")
     }
 }
 

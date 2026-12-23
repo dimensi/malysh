@@ -142,7 +142,7 @@ final class WatchStore: NSObject, WCSessionDelegate {
             storageMessage = nil
             return true
         } catch {
-            storageMessage = "Не удалось прочитать данные на часах."
+            storageMessage = String(localized: "Не удалось прочитать данные на часах.")
             return false
         }
     }
@@ -185,7 +185,7 @@ final class WatchStore: NSObject, WCSessionDelegate {
             }
             return true
         } catch {
-            storageMessage = "Не удалось сохранить данные на часах."
+            storageMessage = String(localized: "Не удалось сохранить данные на часах.")
             return false
         }
     }

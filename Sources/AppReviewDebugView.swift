@@ -37,8 +37,10 @@ struct AppReviewDebugView: View {
                 Text(environmentDescription)
                 if store.appReview.isTestFlightDistribution {
                     Text(
-                        "Это TestFlight-сборка: системное окно оценки Apple здесь не показывает. "
-                            + "Переключите среду на App Store, чтобы проверить логику и интерфейс."
+                        """
+                        Это TestFlight-сборка: системное окно оценки Apple здесь не показывает. Переключите среду на App \
+                        Store, чтобы проверить логику и интерфейс.
+                        """
                     )
                 }
             }
@@ -47,7 +49,9 @@ struct AppReviewDebugView: View {
                 LabeledContent("Первый запуск", value: dateLabel(store.appReview.firstLaunchDate))
                 LabeledContent(
                     "Создано записей",
-                    value: "\(store.appReview.createdEntryCount) из \(AppReview.minimumCreatedEntries)"
+                    value: String(
+                        localized: "\(store.appReview.createdEntryCount) из \(AppReview.minimumCreatedEntries)"
+                    )
                 )
                 LabeledContent("Последняя попытка", value: dateLabel(store.appReview.lastAttemptDate))
                 LabeledContent("Версия последней попытки", value: store.appReview.lastAttemptVersion ?? "—")
@@ -93,8 +97,10 @@ struct AppReviewDebugView: View {
                 .accessibilityIdentifier("review.debug.reset")
             } footer: {
                 Text(
-                    "Принудительный вызов записывает попытку текущей версии. "
-                        + "После сброса первый запуск считается сегодняшним днём, а счётчик записей — нулевым."
+                    """
+                    Принудительный вызов записывает попытку текущей версии. После сброса первый запуск считается \
+                    сегодняшним днём, а счётчик записей — нулевым.
+                    """
                 )
             }
         }
@@ -105,11 +111,13 @@ struct AppReviewDebugView: View {
     private var environmentDescription: String {
         switch store.appReview.environment {
         case .debug:
-            "Debug: механизм работает как в App Store."
+            String(localized: "Debug: механизм работает как в App Store.")
         case .appStore:
-            "App Store: автоматический запрос и ручной пункт настроек включены."
+            String(localized: "App Store: автоматический запрос и ручной пункт настроек включены.")
         case .testFlight:
-            "TestFlight: requestReview не вызывается, пункт «Оценить приложение» скрыт, состояние не изменяется."
+            String(
+                localized: "TestFlight: requestReview не вызывается, пункт «Оценить приложение» скрыт, состояние не изменяется."
+            )
         }
     }
 

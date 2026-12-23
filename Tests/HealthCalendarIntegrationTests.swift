@@ -144,6 +144,22 @@ final class HealthCalendarIntegrationTests: XCTestCase {
         XCTAssertEqual(interval.end, parser.date(from: "2026-03-09T07:00:00Z"))
     }
 
+    func testCalendarLinkFingerprintsCanonicalTitleWhileCopyUsesLocalizedDisplayTitle() async throws {
+        let directory = try temporaryDirectory()
+        let localizedVisit = HealthCalendarIntegrationStore.Visit(
+            title: "Педиатр", displayTitle: "Pediatrician", doctor: "", facility: "",
+            start: start, minutes: 20, timeZoneID: "UTC"
+        )
+        XCTAssertEqual(localizedVisit.displayTitle, "Pediatrician")
+        let selected = event(title: "Pediatrician")
+        let store = store(directory, events: [selected])
+        try await store.link(selected, visit: localizedVisit, babyID: babyID, visitID: visitID)
+        let record = try await store.record(babyID: babyID, visitID: visitID)
+        let link = try XCTUnwrap(record.link)
+        XCTAssertFalse(link.visitTitleChanged("Педиатр"))
+        XCTAssertTrue(link.visitTitleChanged("Pediatrician"))
+    }
+
     private var visit: HealthCalendarIntegrationStore.Visit {
         .init(title: "Визит", doctor: "", facility: "", start: start, minutes: 20, timeZoneID: "UTC")
     }

@@ -23,14 +23,24 @@ enum PhotoFailure: LocalizedError, Equatable {
     case permission, invalidImage, unknownWrite, diaryReadOnly, sharedDiaryUnavailable, storageFull, missingDate
     var errorDescription: String? {
         switch self {
-        case .permission: "Разрешите добавление фотографий в настройках iPhone."
-        case .invalidImage: "Не удалось прочитать фотографию."
-        case .unknownWrite: "Сохранение в Фото было прервано. Проверьте медиатеку: повторное сохранение остановлено, чтобы избежать дубликата."
-        case .missingDate: "У фотографии нет доступной даты съёмки. Выберите дату перед добавлением."
-        case .storageFull: "Недостаточно места для новых снимков. Завершите сохранение ожидающих фотографий и повторите."
-        case .diaryReadOnly: "Для добавления фото попросите владельца дневника дать вам право на изменения."
+        case .permission:
+            String(localized: "Разрешите добавление фотографий в настройках iPhone.")
+        case .invalidImage:
+            String(localized: "Не удалось прочитать фотографию.")
+        case .unknownWrite:
+            String(
+                localized: "Сохранение в Фото было прервано. Проверьте медиатеку: повторное сохранение остановлено, чтобы избежать дубликата."
+            )
+        case .missingDate:
+            String(localized: "У фотографии нет доступной даты съёмки. Выберите дату перед добавлением.")
+        case .storageFull:
+            String(
+                localized: "Недостаточно места для новых снимков. Завершите сохранение ожидающих фотографий и повторите."
+            )
+        case .diaryReadOnly:
+            String(localized: "Для добавления фото попросите владельца дневника дать вам право на изменения.")
         case .sharedDiaryUnavailable:
-            "Синхронизация iCloud недоступна. Проверьте её состояние в настройках приложения."
+            String(localized: "Синхронизация iCloud недоступна. Проверьте её состояние в настройках приложения.")
         }
     }
 }

@@ -178,15 +178,15 @@ struct PreparedMilestoneCelebration {
                         guard isActive(request, session: session), !Task.isCancelled else { return }
                         alert = VideoExportAlert(
                             request: request, scope: session.scope,
-                            title: "Видео сохранено в «Фото»", message: "", file: file
+                            title: String(localized: "Видео сохранено в «Фото»"), message: "", file: file
                         )
                     } catch {
                         videoSavingToPhotos = false
                         guard isActive(request, session: session), !Task.isCancelled else { return }
                         alert = VideoExportAlert(
                             request: request, scope: session.scope,
-                            title: "Видео готово",
-                            message: "Не удалось сохранить в «Фото»: \(error.localizedDescription)",
+                            title: String(localized: "Видео готово"),
+                            message: String(localized: "Не удалось сохранить в «Фото»: \(error.localizedDescription)"),
                             file: file
                         )
                     }
@@ -194,8 +194,10 @@ struct PreparedMilestoneCelebration {
                     guard isActive(request, session: session), !Task.isCancelled else { return }
                     alert = VideoExportAlert(
                         request: request, scope: session.scope,
-                        title: "Видео готово",
-                        message: "Разрешите добавление видео в настройках iPhone, чтобы сохранить его в «Фото».",
+                        title: String(localized: "Видео готово"),
+                        message: String(
+                            localized: "Разрешите добавление видео в настройках iPhone, чтобы сохранить его в «Фото»."
+                        ),
                         file: file
                     )
                 }
@@ -213,7 +215,7 @@ struct PreparedMilestoneCelebration {
                 videoRequest = nil
                 videoAlert = VideoExportAlert(
                     request: request, scope: session.scope,
-                    title: "Не удалось создать видео",
+                    title: String(localized: "Не удалось создать видео"),
                     message: error.localizedDescription,
                     file: nil
                 )
@@ -456,7 +458,7 @@ struct PreparedMilestoneCelebration {
             last: photos.last,
             newborn: photos.newborn,
             months: photos.months,
-            finale: "Целый год твоих улыбок, открытий и наших первых разов."
+            finale: String(localized: "Целый год твоих улыбок, открытий и наших первых разов.")
         )
     }
 

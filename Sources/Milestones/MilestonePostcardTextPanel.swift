@@ -14,7 +14,7 @@ struct MilestonePostcardTextPanel: View {
     ]
 
     private var defaultGreeting: String {
-        options.template.usesMonths ? "Мой первый год" : artwork.value(for: .age) ?? ""
+        options.template.usesMonths ? String(localized: "Мой первый год") : artwork.value(for: .age) ?? ""
     }
 
     private var showsCustomGreeting: Bool {
@@ -91,8 +91,8 @@ struct MilestonePostcardTextPanel: View {
                 if let date {
                     chip(.date, value: date)
                 }
-                chip(.age, title: "Поздравление")
-                chip(.logo, value: "Малыш")
+                chip(.age, title: String(localized: "Поздравление"))
+                chip(.logo, value: String(localized: "app.name"))
             }
             greetingEditor
             if !metrics.isEmpty {
@@ -166,6 +166,7 @@ struct MilestonePostcardTextPanel: View {
         let title = title ?? field.label
         let isVisible = field == .age ? showsGreeting : !options.hidden.contains(field)
         let isFocused = focus == field || (field == .age && focus == .caption)
+        let accessibilityTitle = value.map { String(localized: "\(title), \($0)") } ?? title
         let shape = RoundedRectangle(cornerRadius: 14)
         return Button {
             if field == .age {
@@ -210,9 +211,11 @@ struct MilestonePostcardTextPanel: View {
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(Text(value.map { "\(title), \($0)" } ?? title))
-        .accessibilityValue(isVisible ? "Показано" : "Скрыто")
-        .accessibilityHint(isVisible ? "Скрывает на открытке" : "Показывает на открытке")
+        .accessibilityLabel(Text(verbatim: accessibilityTitle))
+        .accessibilityValue(isVisible ? String(localized: "Показано") : String(localized: "Скрыто"))
+        .accessibilityHint(isVisible
+            ? String(localized: "Скрывает на открытке")
+            : String(localized: "Показывает на открытке"))
         .accessibilityIdentifier("milestone.postcard.visibility.\(field.rawValue)")
     }
 }

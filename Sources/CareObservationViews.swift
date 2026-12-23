@@ -10,15 +10,15 @@ private extension CareObservationCategory {
 
     var observationTitle: String {
         switch self {
-        case .breast: "Кормления грудью стали отмечаться чаще"
-        case .bottle: "Кормления из бутылочки стали отмечаться чаще"
+        case .breast: String(localized: "Кормления грудью стали отмечаться чаще")
+        case .bottle: String(localized: "Кормления из бутылочки стали отмечаться чаще")
         }
     }
 
     var coverageQuestion: String {
         switch self {
-        case .breast: "Обычно вы отмечаете каждое кормление грудью?"
-        case .bottle: "Обычно вы отмечаете каждое кормление из бутылочки?"
+        case .breast: String(localized: "Обычно вы отмечаете каждое кормление грудью?")
+        case .bottle: String(localized: "Обычно вы отмечаете каждое кормление из бутылочки?")
         }
     }
 }
@@ -26,8 +26,8 @@ private extension CareObservationCategory {
 private extension CareObservationCoverage {
     var label: String {
         switch self {
-        case .all: "Да, стараемся отмечать все"
-        case .some: "Только некоторые"
+        case .all: String(localized: "Да, стараемся отмечать все")
+        case .some: String(localized: "Только некоторые")
         }
     }
 }
@@ -104,9 +104,9 @@ struct CareObservationHomeCard: View {
         let counts = observation.recentCounts
         guard let first = counts.first, let last = counts.last else { return "" }
         if first == last {
-            return "Два последних завершённых дня — по \(first) в сутки"
+            return String(localized: "Два последних завершённых дня — по \(first) в сутки")
         }
-        return "Два последних завершённых дня — \(first) и \(last)"
+        return String(localized: "Два последних завершённых дня — \(first) и \(last)")
     }
 }
 
@@ -141,14 +141,20 @@ struct CareObservationSection: View {
         let title: String
         let description: String
         if !coverage.contains(.all) {
-            title = coverage.contains(nil) ? "Укажите полноту записей" : "Сравнение выключено"
-            description = "Сравнение доступно для видов кормления, которые вы обычно записываете полностью."
+            title = coverage.contains(nil)
+                ? String(localized: "Укажите полноту записей")
+                : String(localized: "Сравнение выключено")
+            description = String(
+                localized: "Сравнение доступно для видов кормления, которые вы обычно записываете полностью."
+            )
         } else if hasComparableDays {
-            title = "Пока нет новых наблюдений"
-            description = "Здесь появятся заметные изменения в частоте записей."
+            title = String(localized: "Пока нет новых наблюдений")
+            description = String(localized: "Здесь появятся заметные изменения в частоте записей.")
         } else {
-            title = "Пока недостаточно данных для сравнения"
-            description = "Когда накопится достаточно сопоставимых записей, здесь смогут появляться наблюдения."
+            title = String(localized: "Пока недостаточно данных для сравнения")
+            description = String(
+                localized: "Когда накопится достаточно сопоставимых записей, здесь смогут появляться наблюдения."
+            )
         }
         return VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
             Text(title).font(AppDesign.Typography.itemTitle)
@@ -213,8 +219,10 @@ private struct CareObservationSettings: View {
                 .accessibilityIdentifier("observations.enabled")
             } footer: {
                 Text(
-                    "Приложение сравнивает частоту записей в дневнике. Настройки и отметки о пропусках сохраняются на этом iPhone. "
-                        + "Записи дневника синхронизируются как обычно."
+                    """
+                    Приложение сравнивает частоту записей в дневнике. Настройки и отметки о пропусках сохраняются \
+                    на этом iPhone. Записи дневника синхронизируются как обычно.
+                    """
                 )
             }
             if store.careObservationPreferences.isEnabled {
@@ -227,8 +235,10 @@ private struct CareObservationSettings: View {
                     let timeZone = store.careObservationCalendar.timeZone
                     let name = timeZone.localizedName(for: .generic, locale: .current) ?? timeZone.identifier
                     Text(
-                        "Для сравнения нужны дни, в которые вы обычно записываете все кормления выбранного вида. "
-                            + "Часовой пояс сравнения — \(name)."
+                        """
+                        Для сравнения нужны дни, в которые вы обычно записываете все кормления выбранного вида. \
+                        Часовой пояс сравнения — \(name).
+                        """
                     )
                 }
                 Section("Дни с пропусками") {
@@ -267,9 +277,12 @@ private struct CareObservationCoverageButton: View {
             VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
                 Text(category.kind.label)
                     .foregroundStyle(.primary)
-                Text(store.careObservationPreferences.coverage(for: category)?.label ?? "Указать полноту записей")
-                    .font(AppDesign.Typography.detail)
-                    .foregroundStyle(.secondary)
+                Text(
+                    store.careObservationPreferences.coverage(for: category)?.label
+                        ?? String(localized: "Указать полноту записей")
+                )
+                .font(AppDesign.Typography.detail)
+                .foregroundStyle(.secondary)
             }
             .frame(maxWidth: .infinity, minHeight: AppDesign.Metrics.minimumTouch, alignment: .leading)
             .contentShape(Rectangle())
@@ -323,14 +336,23 @@ private struct CareObservationDetail: View {
                     .accessibilityIdentifier("observations.events")
                 }
                 Section("Как мы это определили") {
-                    let period = observation.isActive ? "последние два дня" : "два указанных дня"
+                    let explanation: LocalizedStringKey = if observation.isActive {
+                        """
+                        Мы сравнили последние два дня с предыдущими записями кормлений. Частота зарегистрированных \
+                        кормлений стала выше привычной. Это наблюдение не определяет причину изменений.
+                        """
+                    } else {
+                        """
+                        Мы сравнили два указанных дня с предыдущими записями кормлений. Частота зарегистрированных \
+                        кормлений стала выше привычной. Это наблюдение не определяет причину изменений.
+                        """
+                    }
+                    Text(explanation)
                     Text(
-                        "Мы сравнили \(period) с предыдущими записями кормлений. "
-                            + "Частота зарегистрированных кормлений стала выше привычной. Это наблюдение не определяет причину изменений."
-                    )
-                    Text(
-                        "Обычное значение — медиана за \(observation.baselineDayCount) предыдущих дней, которые подошли для сравнения. "
-                            + "Используем от 10 до 14 таких дней и учитываем привычный разброс."
+                        """
+                        Обычное значение — медиана за \(observation.baselineDayCount) предыдущих дней, которые подошли \
+                        для сравнения. Используем от 10 до 14 таких дней и учитываем привычный разброс.
+                        """
                     )
                     .foregroundStyle(.secondary)
                 }
@@ -343,7 +365,8 @@ private struct CareObservationDetail: View {
                     )
                     .accessibilityIdentifier("observations.missing.\(observation.category.rawValue)")
                     CareObservationRestartButton(
-                        store: store, category: observation.category, title: "Стали записывать подробнее",
+                        store: store, category: observation.category,
+                        title: String(localized: "Стали записывать подробнее"),
                         identifier: "observations.restart", afterRestart: { dismiss() }
                     )
                     Button("Скрыть наблюдение") {
@@ -592,7 +615,7 @@ private extension CareObservation {
         let format = careObservationDateFormat(in: calendar, month: .abbreviated)
         let start = recentInterval.start.formatted(format)
         let end = lastDay.formatted(format)
-        return "\(start) — \(end)"
+        return String(localized: "\(start) — \(end)")
     }
 }
 

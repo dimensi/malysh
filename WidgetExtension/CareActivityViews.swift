@@ -139,11 +139,12 @@ struct CareActivityTimer: View {
     let start: Date
     var end: Date?
     var alignment: TextAlignment = .leading
+    @Environment(\.locale) private var locale
 
     var body: some View {
         Group {
             if let end {
-                Text(Self.finishedDuration(from: start, to: end))
+                Text(finishedDuration(from: start, to: end))
             } else {
                 // WidgetKit advances this text while the app is suspended.
                 Text(timerInterval: start ... Date.distantFuture, countsDown: false, showsHours: true)
@@ -158,21 +159,20 @@ struct CareActivityTimer: View {
 
     private var accessibilityDuration: Text {
         if let end {
-            Text(Self.finishedDuration(from: start, to: end))
+            Text(finishedDuration(from: start, to: end))
         } else {
             Text(timerInterval: start ... Date.distantFuture, countsDown: false, showsHours: true)
         }
     }
 
-    private static func finishedDuration(from start: Date, to end: Date) -> String {
-        let formatter = DateComponentsFormatter()
-        var calendar = Calendar.current
-        calendar.locale = Locale(identifier: "ru_RU")
-        formatter.calendar = calendar
-        formatter.allowedUnits = [.hour, .minute, .second]
-        formatter.unitsStyle = .abbreviated
-        formatter.maximumUnitCount = 2
-        return formatter.string(from: max(0, end.timeIntervalSince(start))) ?? "0 сек."
+    private func finishedDuration(from start: Date, to end: Date) -> String {
+        let duration = Duration.seconds(max(0, end.timeIntervalSince(start)))
+        return duration.formatted(
+            .units(
+                allowed: [.hours, .minutes, .seconds], width: .abbreviated,
+                maximumUnitCount: 2
+            ).locale(locale)
+        )
     }
 }
 
@@ -418,30 +418,32 @@ struct CareActivityIslandIcon: View {
 extension CareActivityAttributes.ContentState {
     var subtitle: String? {
         if kind == .sleep {
-            return end == nil ? "Идёт сон" : "Сон завершён"
+            return end == nil ? String(localized: "Идёт сон") : String(localized: "Сон завершён")
         }
         if end != nil {
-            return "Кормление завершено"
+            return String(localized: "Кормление завершено")
         }
-        return side.map { "\($0.label) грудь" }
+        return side.map {
+            $0 == .left ? String(localized: "Левая грудь") : String(localized: "Правая грудь")
+        }
     }
 
     var title: String {
-        kind == .breast ? "Кормление" : "Сон"
+        kind == .breast ? String(localized: "Кормление") : String(localized: "Сон")
     }
 
     /// Lock screen headline without the diary name when it is unknown.
     func headline(replacing name: String?) -> String {
-        name.map { "\($0) · \(title)" } ?? title
+        name.map { String(localized: "\($0) · \(title)") } ?? title
     }
 
     /// Active sleep reads as a state. The narrow card always uses the compact «Грудь» for breast
     /// so the label never truncates next to the timer.
     var smallTitle: String {
         if kind == .sleep {
-            return end == nil ? "Спит" : "Сон"
+            return end == nil ? String(localized: "Спит") : String(localized: "Сон")
         }
-        return "Грудь"
+        return String(localized: "Грудь")
     }
 
     var appearance: CareActivityAppearance {

@@ -70,19 +70,19 @@ enum DiaryWidgetSurface: String, CaseIterable {
 
     var title: String {
         switch self {
-        case .feeding: "Кормление"
-        case .feedingScene: "Кормление с бутылочкой"
-        case .diaper: "Подгузник"
-        case .sleep: "Сон"
-        case .sleepScene: "Сон на облаках"
-        case .quickActions: "Быстрые действия"
-        case .summary: "Сегодня"
-        case .dashboard: "Дневник и действия"
-        case .now: "Сейчас"
-        case .lastFeeding: "Последнее кормление"
-        case .wetDiapers: "Мокрые подгузники"
-        case .sleepStatus: "Сон малыша"
-        case .age: "Возраст малыша"
+        case .feeding: String(localized: "Кормление")
+        case .feedingScene: String(localized: "Кормление с бутылочкой")
+        case .diaper: String(localized: "Подгузник")
+        case .sleep: String(localized: "Сон")
+        case .sleepScene: String(localized: "Сон на облаках")
+        case .quickActions: String(localized: "Быстрые действия")
+        case .summary: String(localized: "Сегодня")
+        case .dashboard: String(localized: "Дневник и действия")
+        case .now: String(localized: "Сейчас")
+        case .lastFeeding: String(localized: "Последнее кормление")
+        case .wetDiapers: String(localized: "Мокрые подгузники")
+        case .sleepStatus: String(localized: "Сон малыша")
+        case .age: String(localized: "Возраст малыша")
         }
     }
 
@@ -132,19 +132,42 @@ struct CareDiaryWidget: Widget {
 
     private var description: String {
         switch surface {
-        case .feeding: "Начните кормление с нужной стороны, смените грудь или завершите таймер."
-        case .feedingScene: "Время с последнего кормления, кольцо напоминания и текущий таймер."
-        case .diaper: "Запишите мокрый подгузник или стул одним нажатием."
-        case .sleep: "Начните или завершите сон, не открывая дневник."
-        case .sleepScene: "Текущий сон или время с последнего пробуждения."
-        case .quickActions: "Кормление, подгузник и сон одним нажатием."
-        case .summary: "Кормления, мокрые подгузники и длительность сна за сегодня, включая текущий сон."
-        case .dashboard: "Дневные итоги, таймеры, быстрые действия и последние события."
-        case .now: "Активные таймеры, время до кормления и последние записи об уходе."
-        case .lastFeeding: "Время последнего завершённого кормления."
-        case .wetDiapers: "Мокрые и смешанные подгузники за сегодня."
-        case .sleepStatus: "Длительность завершённого сна за сегодня."
-        case .age: "Календарный возраст по подтверждённой дате рождения."
+        case .feeding:
+            String(
+                localized: "Начните кормление с нужной стороны, смените грудь или завершите таймер."
+            )
+        case .feedingScene:
+            String(
+                localized: "Время с последнего кормления, кольцо напоминания и текущий таймер."
+            )
+        case .diaper:
+            String(localized: "Запишите мокрый подгузник или стул одним нажатием.")
+        case .sleep:
+            String(localized: "Начните или завершите сон, не открывая дневник.")
+        case .sleepScene:
+            String(localized: "Текущий сон или время с последнего пробуждения.")
+        case .quickActions:
+            String(localized: "Кормление, подгузник и сон одним нажатием.")
+        case .summary:
+            String(
+                localized: "Кормления, мокрые подгузники и длительность сна за сегодня, включая текущий сон."
+            )
+        case .dashboard:
+            String(
+                localized: "Дневные итоги, таймеры, быстрые действия и последние события."
+            )
+        case .now:
+            String(
+                localized: "Активные таймеры, время до кормления и последние записи об уходе."
+            )
+        case .lastFeeding:
+            String(localized: "Время последнего завершённого кормления.")
+        case .wetDiapers:
+            String(localized: "Мокрые и смешанные подгузники за сегодня.")
+        case .sleepStatus:
+            String(localized: "Длительность завершённого сна за сегодня.")
+        case .age:
+            String(localized: "Календарный возраст по подтверждённой дате рождения.")
         }
     }
 }
@@ -203,30 +226,33 @@ struct DiaryWidgetView: View {
 
     private var lockMetric: LockMetric {
         guard entry.snapshot != nil, let summary else {
-            return LockMetric("—", "Откройте дневник", spoken: "\(surface.title). Откройте дневник")
+            return LockMetric("—", String(localized: "Откройте дневник"),
+                              spoken: String(localized: "\(surface.title). Откройте дневник"))
         }
         guard ready else {
-            return LockMetric("—", "Выберите дневник", spoken: "\(surface.title). Выберите дневник")
+            return LockMetric("—", String(localized: "Выберите дневник"),
+                              spoken: String(localized: "\(surface.title). Выберите дневник"))
         }
         switch surface {
         case .age:
             return lockAgeMetric
         case .wetDiapers:
             let count = summary.wetDiapers
-            let unit = plural(count, "мокрый", "мокрых", "мокрых")
             let last = summary.lastWetDiaper?.start
             let detail = if count > 0, let last, Calendar.current.isDate(last, inSameDayAs: entry.date) {
-                "Последний в \(last.formatted(date: .omitted, time: .shortened))"
+                String(localized: "Последний в \(last.formatted(date: .omitted, time: .shortened))")
             } else {
-                "За сегодня"
+                String(localized: "За сегодня")
             }
-            let value = "\(count) \(unit)"
-            return LockMetric(value, detail, compact: "\(count)", number: "\(count)",
-                              spoken: "Мокрых подгузников сегодня: \(count). \(detail)")
+            let value = String(localized: "\(count) мокрых")
+            return LockMetric(value, detail, compact: count.formatted(), number: count.formatted(),
+                              spoken: String(localized: "Мокрых подгузников сегодня: \(count). \(detail)"))
         case .sleepStatus:
             let value = lockDuration(summary.sleepSeconds)
-            return LockMetric(value, "Сон за сегодня", compact: lockDuration(summary.sleepSeconds, style: .compact),
-                              spoken: "Завершённый сон сегодня: \(lockDuration(summary.sleepSeconds, style: .spoken))")
+            let spokenDuration = lockDuration(summary.sleepSeconds, style: .spoken)
+            return LockMetric(value, String(localized: "Сон за сегодня"),
+                              compact: lockDuration(summary.sleepSeconds, style: .compact),
+                              spoken: String(localized: "Завершённый сон сегодня: \(spokenDuration)"))
         default:
             return feedingMetric(summary.lastFeeding)
         }
@@ -235,59 +261,76 @@ struct DiaryWidgetView: View {
     private var lockAgeMetric: LockMetric {
         let calendar = WidgetCalendarAge.localCalendar
         guard let birth = entry.snapshot?.birthDay?.date(calendar: calendar) ?? summary?.birthDate else {
-            return LockMetric("—", "Нет даты рождения", spoken: "Возраст малыша. Укажите дату рождения")
+            return LockMetric("—", String(localized: "Нет даты рождения"),
+                              spoken: String(localized: "Возраст малыша. Укажите дату рождения"))
         }
         guard let age = WidgetCalendarAge(birth: birth, at: entry.date, calendar: calendar) else {
-            return LockMetric("—", "Дата рождения в будущем", spoken: "Возраст малыша. Дата рождения в будущем")
+            return LockMetric("—", String(localized: "Дата рождения в будущем"),
+                              spoken: String(localized: "Возраст малыша. Дата рождения в будущем"))
         }
         let (days, years, months, remainingDays) = (age.days, age.years, age.months, age.remainingDays)
         let dayText = age.dayText
         let week = age.weekText
         guard years > 0 || months > 0 else {
-            return LockMetric(dayText, week, compact: "\(days) дн", number: "\(days)",
-                              spoken: "Возраст малыша: \(dayText). \(week)")
+            return LockMetric(dayText, week, compact: String(localized: "\(days) дн"),
+                              number: days.formatted(),
+                              spoken: String(localized: "Возраст малыша: \(dayText). \(week)"))
         }
 
         let monthText = age.monthText
         let value = years > 0 ? age.yearText : monthText
-        let compact = years > 0 ? "\(years) г" : "\(months) мес"
+        let compact = years > 0 ? String(localized: "\(years) г") : String(localized: "\(months) мес")
         let remainder = years > 0
             ? (months > 0 ? monthText : nil)
             : (remainingDays > 0 ? WidgetCalendarAge.dayText(remainingDays) : nil)
-        let compactRemainder = years > 0
-            ? (months > 0 ? " \(months) мес" : "")
-            : (remainingDays > 0 ? " \(remainingDays) дн" : "")
-        let full = compact + compactRemainder
-        let spoken = remainder.map { "\(value) \($0)" } ?? value
+        let full: String = if years > 0 {
+            months > 0 ? String(localized: "\(years) г \(months) мес") : compact
+        } else {
+            remainingDays > 0 ? String(localized: "\(months) мес \(remainingDays) дн") : compact
+        }
+        let spoken: String = if years > 0, months > 0 {
+            "\(String(localized: "\(years) лет")) \(String(localized: "\(months) месяцев"))"
+        } else if years == 0, months > 0, remainingDays > 0 {
+            "\(String(localized: "\(months) месяцев")) \(String(localized: "\(remainingDays) дней"))"
+        } else {
+            value
+        }
 
-        return LockMetric(remainder == nil ? value : full, "Всего \(dayText)", compact: compact, number: "\(days)",
-                          inline: full,
-                          spoken: "Возраст малыша: \(spoken). Всего \(dayText)")
+        return LockMetric(remainder == nil ? value : full, String(localized: "Всего \(dayText)"),
+                          compact: compact, number: days.formatted(), inline: full,
+                          spoken: String(localized: "Возраст малыша: \(spoken). Всего \(dayText)"))
     }
 
     private func feedingMetric(_ feed: WidgetSnapshotEvent?) -> LockMetric {
         guard let feed else {
-            return LockMetric("—", "Нет кормлений", spoken: "Кормлений ещё нет")
+            return LockMetric("—", String(localized: "Нет кормлений"),
+                              spoken: String(localized: "Кормлений ещё нет"))
         }
         let time = feed.start.formatted(date: .omitted, time: .shortened)
             .replacingOccurrences(of: " ", with: "\u{00A0}")
-        let kind = feed.kind.label
+        let kind = switch feed.kind {
+        case .breast: String(localized: "Грудь")
+        case .bottle: String(localized: "Бутылочка")
+        case .diaper: String(localized: "Подгузник")
+        case .sleep: String(localized: "Сон")
+        }
         let amount: String?
         let spokenAmount: String?
         if feed.kind == .bottle {
             let volume = feed.volumeML
-            amount = volume > 0 ? "\(volume) мл" : nil
-            spokenAmount = volume > 0 ? "\(volume) \(plural(volume, "миллилитр", "миллилитра", "миллилитров"))" : nil
+            amount = volume > 0 ? String(localized: "\(volume) мл") : nil
+            spokenAmount = volume > 0 ? String(localized: "\(volume) миллилитров") : nil
         } else {
             let duration = feed.end.timeIntervalSince(feed.start)
             amount = duration > 0 ? lockDuration(duration) : nil
             spokenAmount = duration > 0 ? lockDuration(duration, style: .spoken) : nil
         }
-        let detail = amount.map { "\(kind) · \($0)" } ?? kind
-        let spokenDetail = spokenAmount.map { "\(kind), \($0)" } ?? kind
+        let detail = amount.map { String(localized: "\(kind) · \($0)") } ?? kind
+        let spokenDetail = spokenAmount.map { String(localized: "\(kind), \($0)") } ?? kind
         let calendar = Calendar.current
         if calendar.isDate(feed.start, inSameDayAs: entry.date) {
-            return LockMetric(time, detail, spoken: "Последнее кормление сегодня в \(time). \(spokenDetail)")
+            return LockMetric(time, detail,
+                              spoken: String(localized: "Последнее кормление сегодня в \(time). \(spokenDetail)"))
         }
         let previousYear = !calendar.isDate(feed.start, equalTo: entry.date, toGranularity: .year)
         let dateStyle = Date.FormatStyle.dateTime.day().month(.wide)
@@ -295,7 +338,7 @@ struct DiaryWidgetView: View {
         let date = feed.start.formatted(previousYear ? dateStyle.year() : dateStyle)
         let compactDate = feed.start.formatted(previousYear ? compactStyle.year(.twoDigits) : compactStyle)
         return LockMetric(time, detail, context: compactDate,
-                          spoken: "Последнее кормление \(date) в \(time). \(spokenDetail)")
+                          spoken: String(localized: "Последнее кормление \(date) в \(time). \(spokenDetail)"))
     }
 
     private enum LockDurationStyle {
@@ -304,36 +347,22 @@ struct DiaryWidgetView: View {
 
     private func lockDuration(_ seconds: TimeInterval, style: LockDurationStyle = .standard) -> String {
         if seconds > 0, seconds < 60 {
-            return style == .spoken ? "меньше минуты" : style == .compact ? "<1м" : "<1 мин"
+            return lockSubminuteDuration(style)
         }
         let minutes = Int(seconds / 60)
-        let hours = minutes / 60
-        let remainder = minutes % 60
-        let minuteText = switch style {
-        case .standard: "\(remainder) мин"
-        case .compact: "\(remainder)м"
-        case .spoken: "\(remainder) \(plural(remainder, "минута", "минуты", "минут"))"
+        let duration = Duration.seconds(minutes * 60)
+        return switch style {
+        case .standard: duration.formatted(.units(allowed: [.hours, .minutes], width: .abbreviated))
+        case .compact: duration.formatted(.units(allowed: [.hours, .minutes], width: .narrow))
+        case .spoken: duration.formatted(.units(allowed: [.hours, .minutes], width: .wide))
         }
-        if hours == 0 {
-            return minuteText
-        }
-        let hourText = switch style {
-        case .standard: "\(hours) ч"
-        case .compact: "\(hours)ч"
-        case .spoken: "\(hours) \(plural(hours, "час", "часа", "часов"))"
-        }
-
-        return remainder == 0 ? hourText : "\(hourText) \(minuteText)"
     }
 
-    private func plural(_ count: Int, _ one: String, _ few: String, _ many: String) -> String {
-        if (11 ... 14).contains(count % 100) {
-            return many
-        }
-        switch count % 10 {
-        case 1: return one
-        case 2 ... 4: return few
-        default: return many
+    private func lockSubminuteDuration(_ style: LockDurationStyle) -> String {
+        switch style {
+        case .standard: String(localized: "<1 мин")
+        case .compact: String(localized: "<1м")
+        case .spoken: String(localized: "меньше минуты")
         }
     }
 
@@ -348,19 +377,24 @@ struct DiaryWidgetView: View {
     }
 
     private var ageText: String {
-        guard let birth = confirmedBirthDate else { return ready ? "Укажите дату рождения" : "—" }
+        guard let birth = confirmedBirthDate else {
+            return ready ? String(localized: "Укажите дату рождения") : "—"
+        }
         let parts = Calendar.current.dateComponents(
             [.year, .month, .day],
             from: Calendar.current.startOfDay(for: birth),
             to: Calendar.current.startOfDay(for: entry.date)
         )
-        if (parts.year ?? 0) > 0 {
-            return "\(parts.year ?? 0) г \(parts.month ?? 0) мес"
+        let years = parts.year ?? 0
+        let months = parts.month ?? 0
+        let days = parts.day ?? 0
+        if years > 0 {
+            return String(localized: "\(years) г \(months) мес")
         }
-        if (parts.month ?? 0) > 0 {
-            return "\(parts.month ?? 0) мес \(parts.day ?? 0) дн"
+        if months > 0 {
+            return String(localized: "\(months) мес \(days) дн")
         }
-        return "\(ageDays ?? 0) дн"
+        return String(localized: "\(ageDays ?? 0) дн")
     }
 }
 
@@ -375,7 +409,7 @@ private struct LockMetric {
 
     var inline: String {
         if let context {
-            return "\(context) \(value)"
+            return String(localized: "\(context) \(value)")
         }
         return inlineValue ?? (value == "—" ? detail : value)
     }

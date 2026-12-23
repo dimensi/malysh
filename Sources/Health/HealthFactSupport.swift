@@ -45,22 +45,10 @@ extension Binding where Value == String? {
     }
 }
 
-/// Russian plural wording for the number of linked plan points.
+/// Pluralized number of linked plan points; plural forms live in the String Catalog.
 enum HealthPlanCount {
     static func label(_ count: Int) -> String {
-        let tens = count % 100
-        let ones = count % 10
-        let noun = if (11 ... 14).contains(tens) {
-            "пунктов"
-        } else if ones == 1 {
-            "пункт"
-        } else if (2 ... 4).contains(ones) {
-            "пункта"
-        } else {
-            "пунктов"
-        }
-
-        return "\(count) \(noun)"
+        String(localized: "\(count) пункта")
     }
 }
 
@@ -404,12 +392,13 @@ enum HealthVaccinePlanMatcher {
 }
 
 /// A past visit typed directly in the vaccination editor; committed together with the fact on save.
-struct HealthPastVisitDraft: Identifiable, Equatable {
+struct HealthPastVisitDraft: Identifiable, Equatable, Codable, Sendable {
     let id: UUID
     var title: String
     var day: CivilDay
     var facility: HealthFacilitySnapshot?
     var doctor: String?
+    var titleIsAutomatic: Bool?
 
     /// Midday of the chosen civil day in the given time zone, or the current moment for today
     /// before noon. Keeps the visit start and its civil actual day in the same zone.
@@ -432,26 +421,40 @@ struct HealthPastVisitDraftEditor: View {
     let defaultDay: CivilDay
     let defaultFacility: HealthFacilitySnapshot?
     let defaultDoctor: String?
+    let displayTitle: (String) -> String
     let onSave: (HealthPastVisitDraft) -> Void
     var onRemove: (() -> Void)?
 
     @Environment(\.dismiss) private var dismiss
     @State private var title: String
+    @State private var titleIsAutomatic: Bool
     @State private var day: CivilDay
 
     init(
         initialDraft: HealthPastVisitDraft?, defaultDay: CivilDay,
         defaultFacility: HealthFacilitySnapshot?, defaultDoctor: String?,
-        defaultTitle: String = "", onSave: @escaping (HealthPastVisitDraft) -> Void, onRemove: (() -> Void)? = nil
+        defaultTitle: String = "", displayTitle: @escaping (String) -> String = { $0 },
+        onSave: @escaping (HealthPastVisitDraft) -> Void, onRemove: (() -> Void)? = nil
     ) {
         self.initialDraft = initialDraft
         self.defaultDay = defaultDay
         self.defaultFacility = defaultFacility
         self.defaultDoctor = defaultDoctor
+        self.displayTitle = displayTitle
         self.onSave = onSave
         self.onRemove = onRemove
         _title = State(initialValue: initialDraft?.title ?? defaultTitle)
+        _titleIsAutomatic = State(initialValue: initialDraft?.titleIsAutomatic ?? (initialDraft == nil))
         _day = State(initialValue: initialDraft?.day ?? defaultDay)
+    }
+
+    private var titleBinding: Binding<String> {
+        Binding {
+            titleIsAutomatic ? displayTitle(title) : title
+        } set: { value in
+            title = value
+            titleIsAutomatic = false
+        }
     }
 
     private var today: CivilDay {
@@ -465,7 +468,7 @@ struct HealthPastVisitDraftEditor: View {
     var body: some View {
         Form {
             Section {
-                HealthInputField(label: "Название", text: $title, prompt: "Например, осмотр педиатра")
+                HealthInputField(label: "Название", text: titleBinding, prompt: "Например, осмотр педиатра")
                 DatePicker("Дата", selection: $day.healthPickerDate, in: ...today.healthPickerDate,
                            displayedComponents: .date)
                     .environment(\.calendar, CivilDay.healthCalendar)
@@ -500,7 +503,8 @@ struct HealthPastVisitDraftEditor: View {
             title: name,
             day: day,
             facility: initialDraft?.facility ?? defaultFacility,
-            doctor: initialDraft?.doctor ?? defaultDoctor
+            doctor: initialDraft?.doctor ?? defaultDoctor,
+            titleIsAutomatic: titleIsAutomatic
         )
         onSave(draft)
         dismiss()
@@ -570,7 +574,7 @@ struct HealthVisitPicker: View {
 
         return HStack {
             VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
-                Text(visit.title)
+                Text(visit.displayTitle)
 
                 Text(details.joined(separator: " · "))
                     .font(AppDesign.Typography.detail)

@@ -112,7 +112,7 @@ struct BirthdayStage: View {
                     .font(.title)
                     .foregroundStyle(celebrationGold)
                     .accessibilityHidden(true)
-                Text("Кажется, это было совсем недавно…")
+                Text("Кажется, это было совсем недавно…", bundle: .module)
                     .font(.system(.largeTitle, design: .serif).weight(.semibold))
             }
         case .week:
@@ -128,7 +128,7 @@ struct BirthdayStage: View {
                     HeroArt(kind: "week01", assets: assets, cloudWidth: width, showsCloudLayers: false)
                         .frame(width: artSize, height: artSize)
                 }
-                Text("Первая неделя").font(.system(.title, design: .serif).weight(.semibold))
+                Text("Первая неделя", bundle: .module).font(.system(.title, design: .serif).weight(.semibold))
             }
         case let .month(month):
             let kind = monthArtKey(month)
@@ -159,7 +159,7 @@ struct BirthdayStage: View {
                 constellation(size: artSize, progress: reduceMotion ? 1 : Motion.smooth(
                     BirthdayBeat.collectTime, BirthdayBeat.circleEnd, time
                 ))
-                Text("Двенадцать маленьких глав")
+                Text("Двенадцать маленьких глав", bundle: .module)
                     .font(.system(.title, design: .serif).weight(.semibold))
             }
         case .cake:
@@ -171,7 +171,7 @@ struct BirthdayStage: View {
             let nowOpacity = finaleReveal(BirthdayBeat.finaleNowTime, 0.55)
             let greetingOpacity = finaleReveal(BirthdayBeat.finaleGreetingTime, 0.65)
             content(height: height) {
-                Text("А ведь совсем недавно…")
+                Text("А ведь совсем недавно…", bundle: .module)
                     .font(.system(.title, design: .serif).weight(.semibold))
                     .accessibilityAddTraits(.isHeader)
                 if let photos {
@@ -202,13 +202,13 @@ struct BirthdayStage: View {
                 }
                 VStack(spacing: 10) {
                     if payload.livedDays > 0 {
-                        Text(daysTogether).font(.system(.title, design: .serif).weight(.semibold))
+                        Text(daysTogether, bundle: .module).font(.system(.title, design: .serif).weight(.semibold))
                             .foregroundStyle(celebrationGold)
                     }
                     Text(verbatim: finaleMessage)
                         .font(.body)
                         .foregroundStyle(.white.opacity(0.9))
-                    Text(greeting)
+                    Text(greeting, bundle: .module)
                         .font(.system(.title2, design: .serif).weight(.semibold))
                         .accessibilityAddTraits(.isHeader)
                 }
@@ -257,7 +257,7 @@ struct BirthdayStage: View {
                 }
             }
             .frame(height: size * 1.13)
-            Text(caption)
+            Text(caption, bundle: .module)
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(celebrationGold)
         }
@@ -265,7 +265,9 @@ struct BirthdayStage: View {
 
     private var finaleMessage: String {
         let custom = photos?.finale.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return custom.isEmpty ? "Целый год твоих улыбок, открытий и наших первых разов." : custom
+        return custom.isEmpty ? CelebrationLocalization.string(LocalizedStringResource(
+            "Целый год твоих улыбок, открытий и наших первых разов.", locale: .current, bundle: .module
+        )) : custom
     }
 
     private var greeting: LocalizedStringKey {
@@ -274,15 +276,7 @@ struct BirthdayStage: View {
     }
 
     private var daysTogether: LocalizedStringKey {
-        let days = payload.livedDays
-        if (11 ... 14).contains(days % 100) {
-            return "\(days) дней вместе"
-        }
-        switch days % 10 {
-        case 1: return "\(days) день вместе"
-        case 2 ... 4: return "\(days) дня вместе"
-        default: return "\(days) дней вместе"
-        }
+        "\(payload.livedDays) дней вместе"
     }
 
     @ViewBuilder
@@ -381,19 +375,19 @@ struct BirthdayStage: View {
 
     private var facts: some View {
         VStack(spacing: 14) {
-            Text("Наш первый год")
+            Text("Наш первый год", bundle: .module)
                 .font(.system(.largeTitle, design: .serif).weight(.semibold))
                 .accessibilityAddTraits(.isHeader)
 
             if payload.livedDays > 0 {
-                Text(daysTogether)
+                Text(daysTogether, bundle: .module)
                     .font(.title2.weight(.semibold))
                     .foregroundStyle(celebrationGold)
             }
             if let stats = payload.yearlyStatistics {
                 let lines = warmFacts(stats)
                 if lines.isEmpty {
-                    Text("Самое важное не измерить цифрами.").font(.body)
+                    Text("Самое важное не измерить цифрами.", bundle: .module).font(.body)
                 } else {
                     VStack(spacing: 10) {
                         ForEach(lines, id: \.self) { line in
@@ -406,7 +400,7 @@ struct BirthdayStage: View {
                     .padding(.horizontal, 8)
                 }
             } else {
-                Text("Самое важное не измерить цифрами.").font(.body)
+                Text("Самое важное не измерить цифрами.", bundle: .module).font(.body)
             }
         }
     }
@@ -430,54 +424,47 @@ struct BirthdayStage: View {
         return VStack(spacing: 12) {
             BirthdayCakeArt(time: time, reduceMotion: reduceMotion, assets: assets)
                 .frame(width: artSize, height: artSize * 1.08)
-            Text(title)
+            Text(title, bundle: .module)
                 .font(.system(.title2, design: .serif).weight(.semibold))
         }
     }
 }
 
 enum BirthdayFacts {
-    static func lines(for stats: CelebrationMetrics) -> [String] {
+    static func lines(for stats: CelebrationMetrics, locale: Locale = .current) -> [String] {
         var lines: [String] = []
         if stats.feedings > 0 {
-            let text = number(Double(stats.feedings), fractionDigits: 0)
-            lines
-                .append("\(text) \(plural(stats.feedings, "тёплое кормление", "тёплых кормления", "тёплых кормлений"))")
+            lines.append(CelebrationLocalization.string(LocalizedStringResource(
+                "\(stats.feedings) тёплых кормлений", locale: locale, bundle: .module
+            )))
         }
         if stats.sleepSeconds > 0 {
             let hours = Int((stats.sleepSeconds / 3600).rounded())
             if hours > 0 {
-                lines.append(
-                    "\(number(Double(hours), fractionDigits: 0)) "
-                        + plural(hours, "час сладких снов", "часа сладких снов", "часов сладких снов")
-                )
+                lines.append(CelebrationLocalization.string(LocalizedStringResource(
+                    "\(hours) часов сладких снов", locale: locale, bundle: .module
+                )))
             }
         }
         if let grams = stats.weightGrams, grams > 0 {
             let kilograms = rounded(grams / 1000, fractionDigits: 1)
             if kilograms > 0 {
-                lines.append("На \(number(kilograms, fractionDigits: 1)) кг больше счастья")
+                let kilogramsText = number(kilograms, fractionDigits: 1, locale: locale)
+                lines.append(CelebrationLocalization.string(LocalizedStringResource(
+                    "На \(kilogramsText) кг больше счастья", locale: locale, bundle: .module
+                )))
             }
         }
         if let height = stats.heightCM, height > 0 {
             let centimeters = rounded(height, fractionDigits: 1)
             if centimeters > 0 {
-                lines.append("На \(number(centimeters, fractionDigits: 1)) см ближе к звёздам")
+                let centimetersText = number(centimeters, fractionDigits: 1, locale: locale)
+                lines.append(CelebrationLocalization.string(LocalizedStringResource(
+                    "На \(centimetersText) см ближе к звёздам", locale: locale, bundle: .module
+                )))
             }
         }
         return lines
-    }
-
-    static func plural(_ value: Int, _ one: String, _ few: String, _ many: String) -> String {
-        let mod100 = abs(value) % 100
-        if (11 ... 14).contains(mod100) {
-            return many
-        }
-        return switch abs(value) % 10 {
-        case 1: one
-        case 2 ... 4: few
-        default: many
-        }
     }
 
     private static func rounded(_ value: Double, fractionDigits: Int) -> Double {
@@ -485,13 +472,7 @@ enum BirthdayFacts {
         return (value * scale).rounded() / scale
     }
 
-    private static func number(_ value: Double, fractionDigits: Int) -> String {
-        let formatter = NumberFormatter()
-        formatter.locale = Locale(identifier: "ru_RU")
-        formatter.numberStyle = .decimal
-        formatter.usesGroupingSeparator = true
-        formatter.minimumFractionDigits = 0
-        formatter.maximumFractionDigits = fractionDigits
-        return formatter.string(from: NSNumber(value: value)) ?? String(value)
+    private static func number(_ value: Double, fractionDigits: Int, locale: Locale) -> String {
+        value.formatted(.number.precision(.fractionLength(0 ... fractionDigits)).locale(locale))
     }
 }

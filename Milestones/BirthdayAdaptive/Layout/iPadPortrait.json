@@ -1,0 +1,68 @@
+{
+  "canvas": [
+    1152,
+    1536
+  ],
+  "state": "celebrating",
+  "wall": [
+    0,
+    -78.5,
+    1152,
+    1152
+  ],
+  "tableTop": 995,
+  "tableTile": [
+    112,
+    995,
+    1858,
+    541
+  ],
+  "centerTransform": [
+    0.740352,
+    176.20992,
+    39.207936000000245
+  ],
+  "freeFromY": 1208,
+  "decor": [
+    {
+      "file": "Art/birthday_balloon_purple.png",
+      "center": [
+        112.896,
+        485.376
+      ],
+      "width": 195.84,
+      "degrees": -7,
+      "blur": 2.5459199999999997
+    },
+    {
+      "file": "Art/birthday_balloon_pink.png",
+      "center": [
+        1011.456,
+        453.12
+      ],
+      "width": 162.432,
+      "degrees": 8,
+      "blur": 2.1116159999999997
+    },
+    {
+      "file": "Art/birthday_balloon_gold.png",
+      "center": [
+        1067.904,
+        700.416
+      ],
+      "width": 135.93599999999998,
+      "degrees": 6,
+      "blur": 1.7671679999999996
+    },
+    {
+      "file": "Art/birthday_garland_wide.png",
+      "center": [
+        576,
+        65.29897858319605
+      ],
+      "width": 1165.824,
+      "degrees": 0,
+      "blur": 0.92544
+    }
+  ]
+}

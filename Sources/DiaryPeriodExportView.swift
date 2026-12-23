@@ -10,11 +10,13 @@ extension AppStore {
     }
 
     func diaryExportDisplayName(for id: UUID) -> String {
-        guard let baby = visibleBabies.first(where: { $0.id == id }) else { return "Ранее выбранный дневник" }
+        guard let baby = visibleBabies.first(where: { $0.id == id }) else {
+            return String(localized: "Ранее выбранный дневник")
+        }
         let sameName = visibleBabies.filter { $0.name == baby.name }.sorted { $0.id.uuidString < $1.id.uuidString }
         guard sameName.count > 1, let index = sameName.firstIndex(where: { $0.id == id }) else { return baby.name }
 
-        return "\(baby.name) — дневник \(index + 1)"
+        return String(localized: "\(baby.name) — дневник \(index + 1)")
     }
 }
 
@@ -215,7 +217,7 @@ final class DiaryPeriodExportModel {
             }
         } catch {
             guard (try? check(job.request, job: job)) != nil else { return }
-            exportError = "Не удалось подготовить файл. Попробуйте ещё раз."
+            exportError = String(localized: "Не удалось подготовить файл. Попробуйте ещё раз.")
         }
     }
 
@@ -338,14 +340,14 @@ struct DiaryPeriodExportView: View {
         ) { result in
             model.document = nil
             if model.hasProAccess, case .failure = result {
-                model.exportError = "Не удалось сохранить файл."
+                model.exportError = String(localized: "Не удалось сохранить файл.")
             }
         } onCancellation: {
             model.document = nil
         }
         .sheet(item: $model.sharedFile, onDismiss: {
             if model.shareFailed {
-                model.exportError = "Не удалось поделиться файлом. Попробуйте ещё раз."
+                model.exportError = String(localized: "Не удалось поделиться файлом. Попробуйте ещё раз.")
                 model.shareFailed = false
             }
         }) { file in
@@ -423,7 +425,9 @@ struct DiaryPeriodExportView: View {
 }
 
 final class CompactDiaryFile: Identifiable, Sendable {
-    static let filename = "Дневник за период.json"
+    static var filename: String {
+        String(localized: "Дневник за период.json")
+    }
 
     let url: URL
     private let directory: URL

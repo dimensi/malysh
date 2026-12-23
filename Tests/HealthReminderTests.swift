@@ -24,7 +24,11 @@ final class HealthReminderTests: XCTestCase {
             XCTAssertEqual(request.content.title, "Напоминание")
             XCTAssertEqual(request.content.body, "Откройте приложение, чтобы посмотреть подробности.")
             XCTAssertTrue(request.content.subtitle.isEmpty)
-            XCTAssertEqual(request.content.userInfo.count, 1)
+            XCTAssertEqual(request.content.userInfo.count, 2)
+            XCTAssertEqual(
+                request.content.userInfo[HealthReminderNotification.localizationVersionKey] as? Int,
+                HealthReminderNotification.currentLocalizationVersion
+            )
             let url = try XCTUnwrap(HealthReminderNotification.route(from: request))
             let link = try XCTUnwrap(HealthLink(url: url))
             XCTAssertEqual(link.route, .visit(original.id))
@@ -34,6 +38,19 @@ final class HealthReminderTests: XCTestCase {
             XCTAssertFalse(url.absoluteString.contains("PRIVATE"))
             XCTAssertFalse(request.identifier.contains("PRIVATE"))
         }
+        let localizedRequest = try XCTUnwrap(initial.add.first)
+        XCTAssertTrue(HealthReminderNotification.staleLocalization(in: [localizedRequest]).isEmpty)
+        let legacyContent = try XCTUnwrap(
+            localizedRequest.content.mutableCopy() as? UNMutableNotificationContent
+        )
+        legacyContent.userInfo.removeValue(forKey: HealthReminderNotification.localizationVersionKey)
+        let legacyRequest = UNNotificationRequest(
+            identifier: localizedRequest.identifier, content: legacyContent, trigger: localizedRequest.trigger
+        )
+        XCTAssertEqual(
+            HealthReminderNotification.staleLocalization(in: [legacyRequest]),
+            [localizedRequest.identifier]
+        )
         let unchanged = changes(records: [original], pending: ids + [feeding], delivered: ids + [feeding])
         XCTAssertTrue(unchanged.add.isEmpty)
         XCTAssertTrue(unchanged.removePending.isEmpty)

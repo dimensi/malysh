@@ -17,7 +17,7 @@ struct HealthCalendarCopyEditor: UIViewControllerRepresentable {
         let store = EKEventStore()
         editor.eventStore = store
         let event = EKEvent(eventStore: store)
-        event.title = visit.title
+        event.title = visit.displayTitle
         event.startDate = visit.start
         event.endDate = visit.end
         event.timeZone = visit.timeZone

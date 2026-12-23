@@ -11,7 +11,9 @@ struct MilestoneTodayCard: View {
     var body: some View {
         let kind = snapshot.id.kind
         let name = snapshot.payload.babyName.trimmingCharacters(in: .whitespacesAndNewlines)
-        let headline = name.isEmpty ? "\(kind.ageTitle)!" : "\(name) · \(kind.ageTitle)!"
+        let headline = name.isEmpty
+            ? String(localized: "\(kind.ageTitle)!")
+            : String(localized: "\(name) · \(kind.ageTitle)!")
         HStack(alignment: .center, spacing: AppDesign.Spacing.related) {
             Button(action: open) {
                 HStack(spacing: AppDesign.Spacing.group) {

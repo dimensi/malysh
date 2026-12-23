@@ -87,9 +87,9 @@ final class MalyshPro {
 
             var title: String {
                 switch self {
-                case .storeKit: "StoreKit"
-                case .locked: "Без покупки"
-                case .unlocked: "С доступом"
+                case .storeKit: String(localized: "StoreKit")
+                case .locked: String(localized: "Без покупки")
+                case .unlocked: String(localized: "С доступом")
                 }
             }
         }
@@ -349,7 +349,7 @@ final class MalyshPro {
                 if await process(result) {
                     purchaseState = .idle
                 } else {
-                    purchaseState = .failed("Не удалось подтвердить покупку.")
+                    purchaseState = .failed(String(localized: "Не удалось подтвердить покупку."))
                 }
             case .pending:
                 purchaseState = .pending
@@ -360,7 +360,7 @@ final class MalyshPro {
                 )
                 purchaseState = .cancelled
             @unknown default:
-                purchaseState = .failed("Не удалось завершить покупку.")
+                purchaseState = .failed(String(localized: "Не удалось завершить покупку."))
             }
         } catch StoreKitError.userCancelled {
             await refreshIfPurchaseStorefrontChanged(
@@ -378,7 +378,7 @@ final class MalyshPro {
             ) {
                 purchaseState = .cancelled
             } else {
-                purchaseState = .failed("Не удалось завершить покупку. Попробуйте ещё раз.")
+                purchaseState = .failed(String(localized: "Не удалось завершить покупку. Попробуйте ещё раз."))
             }
         }
     }
@@ -408,7 +408,7 @@ final class MalyshPro {
         } catch is CancellationError {
             purchaseState = restoreStatus(after: .cancelled, wasPending: wasPending)
         } catch {
-            restoreError = "Не удалось восстановить покупки. Попробуйте ещё раз."
+            restoreError = String(localized: "Не удалось восстановить покупки. Попробуйте ещё раз.")
             purchaseState = restoreStatus(after: .idle, wasPending: wasPending)
         }
     }

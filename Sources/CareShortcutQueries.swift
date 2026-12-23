@@ -68,7 +68,8 @@ struct DiarySummaryIntent: AppIntent {
     func perform() async throws -> some IntentResult & ReturnsValue<String> & ProvidesDialog {
         do {
             let runtime = try await CareShortcutAccess.require()
-            guard case let .range(period) = (period ?? .today).selection else {
+            let selectedPeriod = period ?? .today
+            guard case let .range(period) = selectedPeriod.selection else {
                 throw AppIntentError(wrapping: DiaryAutoExportError.invalidPeriod)
             }
             let snapshot = try CareShortcutQuerySnapshot(store: runtime.store)
@@ -77,9 +78,14 @@ struct DiarySummaryIntent: AppIntent {
             )
             try snapshot.validate(in: runtime.store)
 
-            let text = "\(period.label). Кормления: \(summary.feedings). Из бутылочки: \(summary.bottleML) мл. "
-                + "Сон: \(summary.sleepMinutes) мин. Подгузники: \(summary.diapers)."
-            return .result(value: text, dialog: "\(text)")
+            let summaryResource: LocalizedStringResource = """
+            \(selectedPeriod.localizedStringResource). Кормления: \(summary.feedings). Из бутылочки: \
+            \(summary.bottleML) мл. Сон: \(summary.sleepMinutes) мин. Подгузники: \(summary.diapers).
+            """
+            return .result(
+                value: String(localized: summaryResource),
+                dialog: IntentDialog(summaryResource)
+            )
         } catch let error as CareShortcutAccess.Failure {
             throw AppIntentError(wrapping: error)
         }

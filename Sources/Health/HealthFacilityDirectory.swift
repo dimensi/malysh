@@ -189,7 +189,7 @@ final class HealthMapSearchModel: NSObject, MKLocalSearchCompleterDelegate {
             guard completer.queryFragment == requestedFragment else { return }
             completions = []
             loading = false
-            message = "Поиск в Apple Картах недоступен. Можно добавить клинику вручную."
+            message = String(localized: "Поиск в Apple Картах недоступен. Можно добавить клинику вручную.")
         }
     }
 }
@@ -386,7 +386,7 @@ struct HealthFacilityPicker: View {
     private var mapSection: some View {
         Section("В Apple Картах") {
             if mapSearch.loading || resolving != nil {
-                ProgressView(resolving == nil ? "Поиск…" : "Загрузка…")
+                ProgressView(resolving == nil ? String(localized: "Поиск…") : String(localized: "Загрузка…"))
             }
 
             if let message = mapSearch.message {
@@ -447,7 +447,7 @@ struct HealthFacilityPicker: View {
             resolveTask = nil
             guard !Task.isCancelled else { return }
             guard let place else {
-                mapSearch.message = "Не удалось получить данные клиники. Можно добавить её вручную."
+                mapSearch.message = String(localized: "Не удалось получить данные клиники. Можно добавить её вручную.")
                 return
             }
 

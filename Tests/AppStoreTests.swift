@@ -88,7 +88,7 @@ final class AppStoreTests: XCTestCase {
         persistence.rememberCurrentUserRecordName(account)
         let store = AppStore(persistence: persistence)
         let owner = FamilyMember(id: "owner", name: "Алексей", role: "Папа",
-                                 status: "В семье", isCurrentUser: true, isOwner: true)
+                                 acceptance: .accepted, isCurrentUser: true, isOwner: true)
         let ownerOnly = FamilySnapshot(isOwner: true, members: [owner])
         store.testingFamily = ownerOnly
         await store.load(checkCloudAccount: false)
@@ -97,7 +97,7 @@ final class AppStoreTests: XCTestCase {
         XCTAssertEqual(store.family, ownerOnly)
 
         let participant = FamilyMember(id: "participant-1", name: "Анна", role: "Мама",
-                                       status: "В семье", isCurrentUser: false)
+                                       acceptance: .accepted, isCurrentUser: false)
         let completeFamily = FamilySnapshot(isOwner: true, members: [owner, participant])
         store.testingFamily = completeFamily
         var publishedFamily: FamilySnapshot?
@@ -121,9 +121,9 @@ final class AppStoreTests: XCTestCase {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let diary = UUID()
-        let owner = FamilyMember(id: "owner", name: "Алексей", role: "Папа", status: "В семье", isCurrentUser: true)
+        let owner = FamilyMember(id: "owner", name: "Алексей", role: "Папа", acceptance: .accepted, isCurrentUser: true)
         let partner = FamilyMember(id: "record-name-not-for-disk", name: "Анна", role: "Мама",
-                                   status: "В семье", isCurrentUser: false)
+                                   acceptance: .accepted, isCurrentUser: false)
         let full = FamilySnapshot(isOwner: true, members: [owner, partner])
         let partial = FamilySnapshot(isOwner: true, members: [owner])
         var cache = FamilyRosterCache(directory: directory)
@@ -144,10 +144,10 @@ final class AppStoreTests: XCTestCase {
         XCTAssertFalse(saved.contains(where: \.canEdit))
 
         let renamedOwner = FamilyMember(id: owner.id, name: "Саша", role: owner.role,
-                                        status: owner.status, isCurrentUser: true)
+                                        acceptance: owner.acceptance, isCurrentUser: true)
         let renamed = FamilySnapshot(isOwner: true, members: [renamedOwner, partner])
         let pendingPartner = FamilyMember(id: "pending-1", name: "", role: "Родитель",
-                                          status: "Приглашение отправлено", isCurrentUser: false)
+                                          acceptance: .pending, isCurrentUser: false)
         let pending = FamilySnapshot(isOwner: true, members: [owner, pendingPartner])
         XCTAssertNil(cache.fallback(account: "dad", diaryID: diary, live: renamed))
         XCTAssertEqual(cache.fallback(account: "dad", diaryID: diary, live: pending)?.last?.name, "Анна")

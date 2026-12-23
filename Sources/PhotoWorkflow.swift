@@ -92,8 +92,9 @@ final class PhotoGalleryStore {
             do {
                 journal = try JSONDecoder().decode(Journal.self, from: Data(contentsOf: url))
             } catch {
-                journal = Journal(); journalUnavailable = true; errorMessage =
-                    "Не удалось прочитать журнал сохранения фото. Сохранение остановлено, чтобы не создавать дубликаты."
+                journal = Journal(); journalUnavailable = true; errorMessage = String(
+                    localized: "Не удалось прочитать журнал сохранения фото. Сохранение остановлено, чтобы не создавать дубликаты."
+                )
             }
         } else {
             journal = Journal()

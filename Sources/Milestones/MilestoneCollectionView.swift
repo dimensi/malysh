@@ -399,27 +399,27 @@ struct MilestonePosterArt: View {
 extension MilestoneKind {
     var ageTitle: String {
         switch self {
-        case .week01: "1 неделя"
-        case .month12: "1 год"
+        case .week01: String(localized: "1 неделя")
+        case .month12: String(localized: "1 год")
         default: displayTitle
         }
     }
 
     var displayTitle: String {
         switch self {
-        case .week01: "Первая неделя"
-        case .month01: "1 месяц"
-        case .month02: "2 месяца"
-        case .month03: "3 месяца"
-        case .month04: "4 месяца"
-        case .month05: "5 месяцев"
-        case .month06: "6 месяцев"
-        case .month07: "7 месяцев"
-        case .month08: "8 месяцев"
-        case .month09: "9 месяцев"
-        case .month10: "10 месяцев"
-        case .month11: "11 месяцев"
-        case .month12: "Первый день рождения"
+        case .week01: String(localized: "Первая неделя")
+        case .month01: String(localized: "1 месяц")
+        case .month02: String(localized: "2 месяца")
+        case .month03: String(localized: "3 месяца")
+        case .month04: String(localized: "4 месяца")
+        case .month05: String(localized: "5 месяцев")
+        case .month06: String(localized: "6 месяцев")
+        case .month07: String(localized: "7 месяцев")
+        case .month08: String(localized: "8 месяцев")
+        case .month09: String(localized: "9 месяцев")
+        case .month10: String(localized: "10 месяцев")
+        case .month11: String(localized: "11 месяцев")
+        case .month12: String(localized: "Первый день рождения")
         }
     }
 }

@@ -7,8 +7,8 @@ final class MalyshUITests: XCTestCase {
     }
 
     private func launch(reset: Bool = true, appearance: [String] = []) -> XCUIApplication {
-        let app = XCUIApplication()
-        app.launchArguments = ["--ui-testing"] + (reset ? ["--reset-data"] : []) + appearance
+        let app = testApplication()
+        app.launchArguments = testLaunchArguments(["--ui-testing"] + (reset ? ["--reset-data"] : []) + appearance)
         app.launch()
         XCTAssertTrue(app.buttons["action.feed"].waitUntilExists(timeout: 10))
         return app
@@ -162,7 +162,7 @@ final class MalyshUITests: XCTestCase {
         tap(app, id: "diaper.wet", label: "Мокрый")
         XCTAssertTrue(button(app, prefix: "event.").waitUntilExists(timeout: 5))
         app.terminate()
-        app.launchArguments = ["--ui-testing"]
+        app.launchArguments = testLaunchArguments(["--ui-testing"])
         app.launch()
         let row = button(app, prefix: "event.")
         XCTAssertTrue(row.waitUntilExists(timeout: 10))
@@ -399,7 +399,7 @@ final class MalyshUITests: XCTestCase {
         capture(app, name: "Записи кормлений наблюдения")
 
         app.terminate()
-        app.launchArguments = ["--ui-testing", "--dark-mode", "--large-text"]
+        app.launchArguments = testLaunchArguments(["--ui-testing", "--dark-mode", "--large-text"])
         app.launch()
         tap(app, id: "observations.home")
         XCTAssertTrue(app.navigationBars["Наблюдение"].waitUntilExists(timeout: 5))
@@ -462,7 +462,7 @@ final class MalyshUITests: XCTestCase {
         XCTAssertTrue(lastFeed.exists)
         XCTAssertFalse(app.buttons["action.sleep"].isEnabled)
         app.terminate()
-        app.launchArguments = ["--ui-testing"]
+        app.launchArguments = testLaunchArguments(["--ui-testing"])
         app.launch()
         let finishSleep = button(app, prefix: "timer.finish.")
         XCTAssertTrue(finishSleep.waitUntilExists(timeout: 10))
@@ -611,7 +611,12 @@ final class MalyshUITests: XCTestCase {
         XCTAssertTrue(familyStatus.waitUntilExists(timeout: 5))
         XCTAssertTrue(sharedDiaryLabel.waitUntilExists(timeout: 5))
         app.terminate()
-        app.launchArguments = ["--ui-testing", "--cached-family-fixture", "--dark-mode", "--large-text"]
+        app.launchArguments = testLaunchArguments([
+            "--ui-testing",
+            "--cached-family-fixture",
+            "--dark-mode",
+            "--large-text",
+        ])
         app.launch()
         XCTAssertTrue(app.buttons["settings.open"].waitUntilExists(timeout: 10))
         let restoredEvents = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "event."))
@@ -678,7 +683,7 @@ final class MalyshUITests: XCTestCase {
         XCTAssertTrue(app.buttons["onboarding.create"].waitUntilExists(timeout: 5))
         XCTAssertFalse(app.tabBars.firstMatch.exists)
         app.terminate()
-        app.launchArguments = ["--ui-testing"]
+        app.launchArguments = testLaunchArguments(["--ui-testing"])
         app.launch()
         XCTAssertTrue(app.buttons["onboarding.create"].waitUntilExists(timeout: 10))
         XCTAssertFalse(event.exists)
@@ -989,8 +994,8 @@ final class MalyshUITests: XCTestCase {
     }
 
     func testFirstLaunchCanReturnFromFamilyAndCreateBeforeBirthOffline() {
-        let app = XCUIApplication()
-        app.launchArguments = ["--ui-testing", "--test-onboarding", "--reset-data", "--light-mode"]
+        let app = testApplication()
+        app.launchArguments = testLaunchArguments(["--ui-testing", "--test-onboarding", "--reset-data", "--light-mode"])
         app.launch()
         XCTAssertTrue(app.buttons["onboarding.create"].waitUntilExists(timeout: 10))
         capture(app, name: "onboarding-welcome")
@@ -999,7 +1004,7 @@ final class MalyshUITests: XCTestCase {
         XCTAssertFalse(app.tabBars.firstMatch.exists)
         XCTAssertTrue(app.staticTexts["Ожидаем приглашение"].exists)
         app.terminate()
-        app.launchArguments = ["--ui-testing", "--test-onboarding", "--light-mode", "--large-text"]
+        app.launchArguments = testLaunchArguments(["--ui-testing", "--test-onboarding", "--light-mode", "--large-text"])
         app.launch()
         XCTAssertTrue(app.buttons["onboarding.create"].waitUntilExists(timeout: 10))
         capture(app, name: "onboarding-welcome-large-text")
@@ -1020,9 +1025,116 @@ final class MalyshUITests: XCTestCase {
         XCTAssertFalse(app.buttons["onboarding.create"].exists)
     }
 
+    func testInterfaceResolvesEnglishAndKazakhPreferences() {
+        struct Expectation {
+            let language: String
+            let region: String
+            let today: String
+            let history: String
+            let statistics: String
+            let settings: String
+            let largeText: Bool
+            let languageSettingsLabel: String
+        }
+        let cases = [
+            Expectation(language: "en-US", region: "US", today: "Today", history: "History",
+                        statistics: "Statistics", settings: "Settings", largeText: false,
+                        languageSettingsLabel: "Language"),
+            Expectation(language: "en", region: "DE", today: "Today", history: "History",
+                        statistics: "Statistics", settings: "Settings", largeText: true,
+                        languageSettingsLabel: "Language"),
+            Expectation(language: "kk-KZ", region: "KZ", today: "Бүгін", history: "Тарих",
+                        statistics: "Статистика", settings: "Параметрлер", largeText: false,
+                        languageSettingsLabel: "Тіл"),
+        ]
+        for item in cases {
+            let app = testApplication(language: item.language, region: item.region)
+            let localizationFixture = item.region == "DE" ? ["--localization-fixture"] : []
+            app.launchArguments = testLaunchArguments(
+                ["--ui-testing", "--reset-data", "--light-mode"] + localizationFixture
+                    + (item.largeText ? ["--large-text"] : []),
+                language: item.language, region: item.region
+            )
+            app.launch()
+            XCTAssertTrue(app.buttons["action.feed"].waitUntilExists(timeout: 15))
+            for title in [item.today, item.history, item.statistics] {
+                let tabBarItem = app.tabBars.buttons[title]
+                let tab = tabBarItem.exists ? tabBarItem : app.buttons[title].firstMatch
+                XCTAssertTrue(tab.waitUntilExists(timeout: 5),
+                              "\(item.language): missing tab \(title)")
+            }
+            let settings = app.buttons["settings.open"]
+            XCTAssertTrue(settings.waitUntilExists(timeout: 5))
+            XCTAssertEqual(settings.label, item.settings)
+            settings.tap()
+            XCTAssertTrue(app.navigationBars[item.settings].waitUntilExists(timeout: 5),
+                          "\(item.language): settings title is not localized")
+            let language = app.buttons["settings.language"]
+            reveal(language, in: app)
+            XCTAssertTrue(language.waitUntilHittable(timeout: 5),
+                          "\(item.language): language row is not reachable")
+            XCTAssertEqual(language.label, item.languageSettingsLabel)
+            if item.language == "en", item.region == "DE" {
+                let done = app.buttons["settings.done"].firstMatch
+                XCTAssertTrue(done.waitUntilHittable(timeout: 5))
+                done.tap()
+                openTab(app, "History")
+                XCTAssertTrue(app.navigationBars["History"].waitUntilExists(timeout: 5))
+                let event = app.buttons.matching(
+                    NSPredicate(format: "identifier BEGINSWITH %@", "event.")
+                ).firstMatch
+                XCTAssertTrue(event.waitUntilExists(timeout: 5))
+                reveal(event, in: app)
+                event.tap()
+                let start = app.datePickers["editor.start"]
+                XCTAssertTrue(start.waitUntilExists(timeout: 5), app.debugDescription)
+                let timeValue = app.staticTexts.matching(
+                    NSPredicate(format: "label CONTAINS %@", "14:05")
+                ).firstMatch
+                XCTAssertTrue(timeValue.waitUntilExists(timeout: 5), app.debugDescription)
+                XCTAssertFalse(timeValue.label.contains("AM") || timeValue.label.contains("PM"),
+                               "English/DE must keep 24-hour regional time: \(timeValue.label)")
+                let cancel = app.buttons["editor.cancel"]
+                XCTAssertTrue(cancel.waitUntilHittable(timeout: 5))
+                cancel.tap()
+
+                openTab(app, "Baby")
+                let addMeasurement = app.buttons["child.measurement.add"]
+                reveal(addMeasurement, in: app)
+                XCTAssertTrue(addMeasurement.waitUntilHittable(timeout: 5))
+                addMeasurement.tap()
+                let weight = app.buttons["Weight"].firstMatch
+                XCTAssertTrue(weight.waitUntilExists(timeout: 5))
+                weight.tap()
+                let value = app.textFields["measurement.editor.value"]
+                XCTAssertTrue(value.waitUntilExists(timeout: 5))
+                value.tap()
+                value.typeText("4250,5")
+                let save = app.buttons["measurement.editor.save"]
+                XCTAssertTrue(save.waitUntilEnabled(timeout: 5))
+                save.tap()
+                let weightHistory = app.buttons["measurement.history.weight"]
+                app.swipeDown()
+                XCTAssertTrue(weightHistory.waitUntilHittable(timeout: 5))
+                XCTAssertTrue(weightHistory.label.contains("4.250,5"), weightHistory.label)
+                weightHistory.tap()
+                let row = app.buttons.matching(
+                    NSPredicate(format: "identifier BEGINSWITH %@", "measurement.row.")
+                ).firstMatch
+                reveal(row, in: app)
+                XCTAssertTrue(row.waitUntilExists(timeout: 5))
+                XCTAssertTrue(row.label.contains("4.250,5"), row.label)
+                row.tap()
+                XCTAssertTrue(value.waitUntilExists(timeout: 5))
+                XCTAssertEqual(value.value as? String, "4250,5")
+            }
+            app.terminate()
+        }
+    }
+
     func testFirstLaunchSavesConfirmedBirthdayAndOffersExistingProfile() {
-        let app = XCUIApplication()
-        app.launchArguments = ["--ui-testing", "--test-onboarding", "--reset-data", "--dark-mode"]
+        let app = testApplication()
+        app.launchArguments = testLaunchArguments(["--ui-testing", "--test-onboarding", "--reset-data", "--dark-mode"])
         app.launch()
         XCTAssertTrue(app.buttons["onboarding.create"].waitUntilExists(timeout: 10))
         capture(app, name: "onboarding-welcome-dark")

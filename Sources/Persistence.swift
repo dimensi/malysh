@@ -54,7 +54,9 @@ final class Persistence {
     private(set) var authorBackfillAccountToken = UUID()
     private var currentUserIdentityGeneration = UUID()
     private var currentUserIdentityTask: (token: UUID, task: Task<String?, Never>)?
-    var cloudAccountDidChange: (() -> Void)?
+    /// Called on `CKAccountChanged` with the confirmed record name captured
+    /// before the identity caches clear, for the partner-card account check.
+    var cloudAccountDidChange: ((String?) -> Void)?
     private var accountChangeObserver: AnyCancellable?
     private(set) var isLoaded = false
     private(set) var generation = UUID()
@@ -75,15 +77,15 @@ final class Persistence {
 
         var errorDescription: String? {
             switch self {
-            case .missingModel: "Не найдена модель базы данных."
-            case .notLoaded: "База данных ещё не открыта."
-            case .missingBaby: "Профиль ребёнка не найден."
-            case .missingStore: "Хранилище недоступно."
-            case .cloudDisabled: "Включите iCloud в настройках."
+            case .missingModel: String(localized: "Не найдена модель базы данных.")
+            case .notLoaded: String(localized: "База данных ещё не открыта.")
+            case .missingBaby: String(localized: "Профиль ребёнка не найден.")
+            case .missingStore: String(localized: "Хранилище недоступно.")
+            case .cloudDisabled: String(localized: "Включите iCloud в настройках.")
             case .cloudRollbackFailed:
-                "Не удалось открыть базу данных после переключения iCloud. Повторите попытку."
-            case .diaryChanged: "Список дневников изменился. Проверьте его и повторите действие."
-            case .diaryAlreadyImported: "Этот дневник уже импортирован."
+                String(localized: "Не удалось открыть базу данных после переключения iCloud. Повторите попытку.")
+            case .diaryChanged: String(localized: "Список дневников изменился. Проверьте его и повторите действие.")
+            case .diaryAlreadyImported: String(localized: "Этот дневник уже импортирован.")
             }
         }
     }
@@ -111,11 +113,17 @@ final class Persistence {
         }
         accountChangeObserver = NotificationCenter.default.publisher(for: .CKAccountChanged)
             .receive(on: RunLoop.main)
-            .sink { [weak self] _ in
-                try? self?.clearEventAuthorCache()
-                self?.clearCurrentUserIdentity()
-                self?.cloudAccountDidChange?()
-            }
+            .sink { [weak self] _ in self?.handleAccountChanged() }
+    }
+
+    /// One `.CKAccountChanged` delivery: capture the confirmed identity before
+    /// clearing it, then hand it to the observer. Internal for the regression
+    /// test.
+    func handleAccountChanged() {
+        let confirmedAccount = currentUserRecordName
+        try? clearEventAuthorCache()
+        clearCurrentUserIdentity()
+        cloudAccountDidChange?(confirmedAccount)
     }
 
     private func makeContainer(
@@ -922,7 +930,9 @@ final class Persistence {
             // Validate the complete batch before making any changes.
             for baby in babies {
                 let value: Baby = try decode(baby)
-                guard baby.objectID.persistentStore == privateStore, value.name == "Малыш" else {
+                guard baby.objectID.persistentStore == privateStore, value.name == Baby.legacyStarterName,
+                      value.explicitlyCreated != true
+                else {
                     throw Failure.missingBaby
                 }
             }

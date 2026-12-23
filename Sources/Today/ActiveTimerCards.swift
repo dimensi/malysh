@@ -1,14 +1,10 @@
 import SwiftUI
 
 private func timerClockText(_ elapsed: TimeInterval) -> String {
-    let total = Int(elapsed)
-    let hours = total / 3600
-    let minutes = (total % 3600) / 60
-    let seconds = total % 60
-    if hours > 0 {
-        return "\(hours):\(String(format: "%02d:%02d", minutes, seconds))"
-    }
-    return "\(minutes):\(String(format: "%02d", seconds))"
+    let total = max(0, Int(elapsed))
+    return Duration.seconds(total).formatted(
+        .time(pattern: total >= 3600 ? .hourMinuteSecond : .minuteSecond)
+    )
 }
 
 private struct TimerCardHeader: View {
@@ -19,7 +15,7 @@ private struct TimerCardHeader: View {
 
     let event: CareEvent
     let symbol: String
-    let title: String
+    let title: LocalizedStringKey
     var subtitle: String?
     let isPending: Bool
     let editStart: (() -> Void)?
@@ -44,7 +40,7 @@ private struct TimerCardHeader: View {
             if let editStart, !isPending {
                 SecondaryCardButton(
                     symbol: "pencil",
-                    accessibilityLabel: "Изменить время начала",
+                    accessibilityLabel: String(localized: "Изменить время начала"),
                     action: editStart
                 )
                 .accessibilityValue(Text(activeTimerStartText(
@@ -88,7 +84,7 @@ private struct BreastfeedingStats: View {
         }
     }
 
-    private func side(title: String, value: String) -> some View {
+    private func side(title: LocalizedStringKey, value: String) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(title)
                 .font(.caption)
@@ -99,7 +95,7 @@ private struct BreastfeedingStats: View {
         }
     }
 
-    private func sideRow(title: String, value: String) -> some View {
+    private func sideRow(title: LocalizedStringKey, value: String) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: AppDesign.Spacing.group) {
             Text(title)
                 .font(.subheadline)
@@ -122,9 +118,9 @@ struct FeedingTimerActions: View {
     var body: some View {
         ViewThatFits(in: .horizontal) {
             HStack(spacing: AppDesign.Spacing.group) {
-                switchSideButton(title: "Сменить", inlineLabel: true)
+                switchSideButton(title: String(localized: "Сменить"), inlineLabel: true)
                 PrimaryCardButton(
-                    "Завершить",
+                    String(localized: "Завершить"),
                     symbol: "checkmark.circle.fill",
                     inlineLabel: true,
                     action: finish
@@ -133,9 +129,9 @@ struct FeedingTimerActions: View {
                 .accessibilityIdentifier(finishIdentifier)
             }
             VStack(spacing: AppDesign.Spacing.row) {
-                switchSideButton(title: "Сменить грудь", inlineLabel: false)
+                switchSideButton(title: String(localized: "Сменить грудь"), inlineLabel: false)
                 PrimaryCardButton(
-                    "Завершить кормление",
+                    String(localized: "Завершить кормление"),
                     symbol: "checkmark.circle.fill",
                     action: finish
                 )
@@ -149,7 +145,7 @@ struct FeedingTimerActions: View {
             title,
             symbol: "arrow.left.arrow.right",
             inlineLabel: inlineLabel,
-            accessibilityLabel: "Сменить грудь",
+            accessibilityLabel: String(localized: "Сменить грудь"),
             action: switchSide
         )
         .disabled(isPending)
@@ -174,7 +170,9 @@ struct FeedingTimerCard: View {
                     event: event,
                     symbol: "heart.fill",
                     title: "Кормление",
-                    subtitle: "\(event.side.label.lowercased()) грудь",
+                    subtitle: event.side == .left
+                        ? String(localized: "левая грудь")
+                        : String(localized: "правая грудь"),
                     isPending: isPending,
                     editStart: editStart,
                     now: now
@@ -273,7 +271,7 @@ struct SleepTimerCard: View {
                 )
                 .padding(.top, AppDesign.Spacing.related)
                 PrimaryCardButton(
-                    "Завершить сон",
+                    String(localized: "Завершить сон"),
                     symbol: "sun.max.fill",
                     action: finish
                 )

@@ -126,8 +126,8 @@ final class EventAuthorTests: XCTestCase {
 
     func testMissingAuthorUsesCloudCreatorAndNeverTheCurrentParticipant() {
         let family = FamilySnapshot(isOwner: false, members: [
-            FamilyMember(id: "owner", name: "Никита", role: "Папа", status: "В семье", isCurrentUser: false),
-            FamilyMember(id: "user-mother", name: "Юлия", role: "Мама", status: "В семье", isCurrentUser: true),
+            FamilyMember(id: "owner", name: "Никита", role: "Папа", acceptance: .accepted, isCurrentUser: false),
+            FamilyMember(id: "user-mother", name: "Юлия", role: "Мама", acceptance: .accepted, isCurrentUser: true),
         ], ownerRecordName: "owner-record")
         let profiles = ["owner": ParentProfile(name: "Никита", role: .father)]
         let cases: [(String?, EventAuthor?)] = [
@@ -147,8 +147,8 @@ final class EventAuthorTests: XCTestCase {
         // The current participant's share can hide their record name behind the
         // default owner placeholder; a confirmed identity restores their signature.
         let identityFamily = FamilySnapshot(isOwner: false, members: [
-            FamilyMember(id: "owner", name: "Никита", role: "Папа", status: "В семье", isCurrentUser: false),
-            FamilyMember(id: "user-mother-record", name: "Юлия", role: "Мама", status: "В семье",
+            FamilyMember(id: "owner", name: "Никита", role: "Папа", acceptance: .accepted, isCurrentUser: false),
+            FamilyMember(id: "user-mother-record", name: "Юлия", role: "Мама", acceptance: .accepted,
                          isCurrentUser: true),
         ], ownerRecordName: "owner-record")
         XCTAssertEqual(FamilySnapshot.recoveredEventAuthor(
@@ -156,7 +156,7 @@ final class EventAuthorTests: XCTestCase {
             family: identityFamily, profiles: profiles, currentUserRecordName: "mother-record"
         ), EventAuthor(id: "user-mother-record", nameSnapshot: "Юлия"))
         let ownerFamily = FamilySnapshot(isOwner: true, members: [
-            FamilyMember(id: "owner", name: "Никита", role: "Папа", status: "В семье", isCurrentUser: true),
+            FamilyMember(id: "owner", name: "Никита", role: "Папа", acceptance: .accepted, isCurrentUser: true),
         ], ownerRecordName: "owner-record")
         XCTAssertEqual(FamilySnapshot.recoveredEventAuthor(
             creatorRecordName: CKCurrentUserDefaultName, zoneOwnerName: "zone-owner",
@@ -349,7 +349,7 @@ final class EventAuthorTests: XCTestCase {
         _ = try await reader.bootstrap()
 
         let family = FamilySnapshot(isOwner: true, members: [
-            .init(id: "owner", name: "Никита", role: "Папа", status: "В семье",
+            .init(id: "owner", name: "Никита", role: "Папа", acceptance: .accepted,
                   isCurrentUser: true, isOwner: true),
         ], ownerRecordName: "owner-record")
         let families: [UUID: FamilySnapshot?] = [baby.id: family]
@@ -447,7 +447,7 @@ final class EventAuthorTests: XCTestCase {
         _ = try await reader.bootstrap()
 
         let family = FamilySnapshot(isOwner: true, members: [
-            .init(id: "owner", name: "Никита", role: "Папа", status: "В семье",
+            .init(id: "owner", name: "Никита", role: "Папа", acceptance: .accepted,
                   isCurrentUser: true, isOwner: true),
         ], ownerRecordName: "owner-record")
         let families: [UUID: FamilySnapshot?] = [baby.id: family]
