@@ -265,6 +265,10 @@ func testHealthProductionLegacyCopy(t *testing.T) {
 			switch {
 			case strings.HasSuffix(req.URL.Path, "/private/records/lookup"):
 				value = map[string]any{"records": []ckShare{share}}
+			case strings.HasSuffix(req.URL.Path, "/shared/records/lookup"):
+				guestShare := share
+				guestShare.Current = guest
+				value = map[string]any{"records": []ckShare{guestShare}}
 			case strings.HasSuffix(req.URL.Path, "/public/users/current"):
 				value = publicUser{UserRecordName: req.URL.Query().Get("ckWebAuthToken")}
 			default:
@@ -294,9 +298,14 @@ func testHealthProductionLegacyCopy(t *testing.T) {
 		t.Fatalf("legacy upload: HTTP %d, %s", w.Code, w.Body.String())
 	}
 	input.Action, input.Blob = "pull", nil
+	want := `{"version":1,"changes":[{"version":1,"blob":"AAEC","reset":true}],"more":false}`
+	input.Diary.IsOwner, input.Account, input.WebAuthToken = &isGuest, stubHealthReader, stubHealthReader
+	if w := send("/v1/health"); w.Code != 200 || strings.TrimSpace(w.Body.String()) != want {
+		t.Fatalf("legacy guest before roster: HTTP %d, %s", w.Code, w.Body.String())
+	}
+	input.Diary.IsOwner, input.Account, input.WebAuthToken = &isOwner, stubHealthOwner, stubHealthOwner
 	input.Roster = &partnerRoster{Version: 1, DiaryID: stubHealthDiaryID, OwnerRecordName: stubHealthOwner,
 		IssuedAt: time.Now().UnixMilli(), Participants: []rosterParticipant{{stubHealthOwner, "owner"}, {stubHealthReader, "readOnly"}}}
-	want := `{"version":1,"changes":[{"version":1,"blob":"AAEC","reset":true}],"more":false}`
 	if w := send("/v2/health"); w.Code != 200 || strings.TrimSpace(w.Body.String()) != want {
 		t.Fatalf("upgraded owner: HTTP %d, %s", w.Code, w.Body.String())
 	}
@@ -307,6 +316,21 @@ func testHealthProductionLegacyCopy(t *testing.T) {
 	input.Diary.IsOwner, input.Account, input.WebAuthToken = &isGuest, stubHealthReader, stubHealthReader
 	if w := send("/v2/health"); w.Code != 200 || strings.TrimSpace(w.Body.String()) != want {
 		t.Fatalf("upgraded guest: HTTP %d, %s", w.Code, w.Body.String())
+	}
+	if w := send("/v1/health"); w.Code != 200 || strings.TrimSpace(w.Body.String()) != want {
+		t.Fatalf("legacy guest after roster: HTTP %d, %s", w.Code, w.Body.String())
+	}
+	input.Diary.IsOwner, input.Account, input.WebAuthToken = &isOwner, stubHealthOwner, stubHealthOwner
+	input.Action = "revoke"
+	if w := send("/v2/health"); w.Code != 200 {
+		t.Fatalf("upgraded owner revoke: HTTP %d, %s", w.Code, w.Body.String())
+	}
+	input.Diary.IsOwner, input.Account, input.WebAuthToken = &isGuest, stubHealthReader, stubHealthReader
+	input.Action = "pull"
+	for _, path := range []string{"/v1/health", "/v2/health"} {
+		if w := send(path); w.Code != 403 || w.Header().Get("X-Health-Error") != "revoked" {
+			t.Fatalf("guest after revoke through %s: HTTP %d, %s", path, w.Code, w.Body.String())
+		}
 	}
 }
 

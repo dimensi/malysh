@@ -22,9 +22,10 @@ const (
 )
 
 type healthAuthorization struct {
-	guest  string
-	write  bool
-	roster *storedRoster
+	guest         string
+	write         bool
+	verifiedShare bool
+	roster        *storedRoster
 }
 
 func (a healthAuthorization) usesRoster() bool { return a.guest != "" || a.roster != nil }
@@ -52,7 +53,13 @@ func (a healthAuthorization) checkGuest(r healthRosterState, now time.Time) erro
 	if r.Revoked {
 		return healthRevoked
 	}
-	if now.UnixMilli() >= r.ExpiresAt {
+	// A v1 client already proved current membership through CloudKit. An
+	// unpublished roster grants it the legacy access, but once a roster is
+	// published its participant and revocation fences apply to both routes.
+	if a.verifiedShare && r.IssuedAt == 0 {
+		return nil
+	}
+	if !a.verifiedShare && now.UnixMilli() >= r.ExpiresAt {
 		return healthRosterExpired
 	}
 	switch r.Participants[a.guest] {
@@ -164,6 +171,11 @@ func healthShareAuthorization(ck shareVerifier) healthAuthorize {
 		if input.Action == "push" && !owner && !access.CanWrite {
 			writeHealthError(w, http.StatusForbidden, "permission")
 			return "", false, auth
+		}
+		if !owner {
+			auth.guest = access.Current
+			auth.write = input.Action == "push"
+			auth.verifiedShare = true
 		}
 		return access.Family, owner, auth
 	}
