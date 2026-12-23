@@ -743,7 +743,7 @@ final class HealthDraftDisk: @unchecked Sendable {
     func purge(_ ids: Set<UUID>?, scopes: Set<String>, unbound: Set<UUID>, bound: Set<UUID>) throws {
         guard ids?.isEmpty != true else { return }
         try purgePending(ids, scopes: scopes, bound: bound)
-        for scope in scopes {
+        for scope in scopes where scope != "local" {
             guard let folder = scopeDirectory(scope) else { continue }
             if let ids {
                 for id in ids {
@@ -754,7 +754,12 @@ final class HealthDraftDisk: @unchecked Sendable {
             }
         }
         if let local = scopeDirectory("local") {
-            for id in unbound {
+            var candidates = unbound
+            if scopes.contains("local") {
+                let selected = try ids ?? Set(fileNames(in: local).compactMap(UUID.init(uuidString:)))
+                candidates.formUnion(selected.subtracting(bound))
+            }
+            for id in candidates {
                 try Self.removeIfPresent(local.appendingPathComponent(id.uuidString, isDirectory: true))
             }
         }

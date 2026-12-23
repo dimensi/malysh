@@ -656,7 +656,13 @@ final class HealthStorageTests: XCTestCase {
         let localHash = SHA256.hash(data: Data("local".utf8)).map { String(format: "%02x", $0) }.joined()
         let ownerHash = SHA256.hash(data: Data(owner.scope.utf8)).map { String(format: "%02x", $0) }.joined()
         let restarted = HealthStore(testing: false, directory: directory)
-        for action in 0 ... 2 {
+        let cases = [
+            (false, false), (false, true), (true, false), (true, true),
+            (false, false), (false, false),
+        ]
+        for (index, flags) in cases.enumerated() {
+            let action = max(0, index - 3)
+            let (reset, foreign) = flags
             let pendingPurge = UUID()
             restarted.bind(babyID: pendingPurge, scope: "local", localMode: true)
             await restarted.waitForLoad()
@@ -683,7 +689,30 @@ final class HealthStorageTests: XCTestCase {
             restarted.bind(babyID: pendingPurge, scope: owner.scope, promoteLocal: true)
             await restarted.waitForLoad()
             XCTAssertTrue(restarted.isReady)
-            if action == 1 {
+            if action == 0 {
+                let unbound = UUID()
+                let unboundFolder = root.appendingPathComponent(localHash).appendingPathComponent(unbound.uuidString)
+                try FileManager.default.createDirectory(at: unboundFolder, withIntermediateDirectories: true)
+                let foreignHash = SHA256.hash(data: Data("account:other".utf8))
+                    .map { String(format: "%02x", $0) }.joined()
+                let foreignFolder = root.appendingPathComponent(foreignHash)
+                    .appendingPathComponent(pendingPurge.uuidString)
+                try FileManager.default.createDirectory(at: foreignFolder, withIntermediateDirectories: true)
+                let scopes: Set<String> = foreign ? ["local", "account:other", "offline:account:other"] : ["local"]
+                try await restarted.purge(reset ? nil : [pendingPurge], scopes: scopes,
+                                          unboundLocalDiaries: [unbound])
+                XCTAssertTrue(FileManager.default.fileExists(atPath: pendingFile.path))
+                XCTAssertTrue(FileManager.default.fileExists(atPath: pendingTargetFile.path))
+                XCTAssertEqual(FileManager.default.fileExists(atPath: unboundFolder.path), !reset)
+                XCTAssertEqual(FileManager.default.fileExists(atPath: foreignFolder.path), !foreign)
+                try FileManager.default.removeItem(at: pendingTargetFile)
+                restarted.bind(babyID: pendingPurge, scope: owner.scope, promoteLocal: true)
+                await restarted.waitForLoad()
+                let recovered = try await restarted.readEditorDraft(
+                    String.self, context: context, babyID: pendingPurge, epoch: restarted.epoch
+                )
+                XCTAssertEqual(recovered, "pending purge")
+            } else if action == 1 {
                 try await restarted.removeEditorDraft(context: context, babyID: pendingPurge, epoch: restarted.epoch)
                 XCTAssertFalse(FileManager.default.fileExists(atPath: pendingFile.path))
                 XCTAssertFalse(FileManager.default.fileExists(atPath: pendingTargetFile.path))
