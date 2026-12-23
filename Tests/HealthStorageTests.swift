@@ -10,17 +10,57 @@ final class HealthStorageTests: XCTestCase {
         let directory = temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         let baby = UUID()
-        let context = HealthDraftContext(
-            editor: "fact-vaccine", recordID: nil, entryItems: ["plan-item"], entryVisit: nil
+        let item = HealthPlanItem(key: "plan-item", title: "Вакцина", kind: .vaccine)
+        let context = HealthDraftContext.fact(kind: .vaccine, recordID: nil, items: [item],
+                                              visitID: nil, manualDose: nil)
+        let otherForm = HealthDraftContext.visit(recordID: nil, rescheduling: false, items: [item])
+        let editID = UUID()
+        XCTAssertEqual(
+            HealthDraftContext.fact(
+                kind: .vaccine,
+                recordID: editID,
+                items: [item],
+                visitID: UUID(),
+                manualDose: nil
+            ),
+            HealthDraftContext.fact(kind: .exam, recordID: editID, items: [], visitID: nil, manualDose: nil)
         )
-        let otherForm = HealthDraftContext(
-            editor: "visit", recordID: nil, entryItems: ["plan-item"], entryVisit: nil
+        XCTAssertEqual(
+            HealthDraftContext.visit(recordID: editID, rescheduling: false, items: [item]),
+            HealthDraftContext.visit(recordID: editID, rescheduling: false, items: [])
+        )
+        XCTAssertNotEqual(
+            HealthDraftContext.visit(recordID: editID, rescheduling: false, items: []),
+            HealthDraftContext.visit(recordID: editID, rescheduling: true, items: [])
+        )
+        let dose = HealthVaccineDose(direction: .acwy, productID: "product", schemeID: "manual",
+                                     ordinal: 1, rulesVersion: 1)
+        XCTAssertNotEqual(
+            HealthDraftContext.fact(kind: .vaccine, recordID: nil, items: [], visitID: nil, manualDose: dose),
+            HealthDraftContext.fact(kind: .vaccine, recordID: nil, items: [], visitID: nil, manualDose: nil)
+        )
+        XCTAssertNotEqual(context, HealthDraftContext.fact(kind: .vaccine, recordID: nil, items: [item],
+                                                           visitID: UUID(), manualDose: nil))
+        let day = CivilDay(date: Date(), timeZone: .current)
+        let visitDraft = HealthPastVisitDraft(id: UUID(), title: "Визит", day: day, facility: nil,
+                                              doctor: "Врач", titleIsAutomatic: true)
+        let fact = HealthFact(title: "Прививка", kind: .vaccine, day: day, items: [item],
+                              visitID: visitDraft.id, doctor: "Врач", note: "Заметка", lot: "123")
+        let snapshot = HealthFactDraftSnapshot(
+            recordRevision: nil, creationID: UUID(), fact: fact, pastVisit: visitDraft,
+            showsForm: true, titleIsAutomatic: false, dateIsManual: true, facilityIsManual: false,
+            doctorIsManual: true, followsPlanInfections: false
         )
         let first = HealthStore(testing: false, directory: directory)
         first.bind(babyID: baby, scope: "account:first")
         await first.waitForLoad()
         let firstEpoch = first.epoch
-        let write = try XCTUnwrap(first.queueEditorDraft("Черновик", context: context, babyID: baby, epoch: firstEpoch))
+        let write = try XCTUnwrap(first.queueEditorDraft(
+            snapshot,
+            context: context,
+            babyID: baby,
+            epoch: firstEpoch
+        ))
         await write.value
         XCTAssertTrue(first.records.isEmpty)
 
@@ -28,26 +68,39 @@ final class HealthStorageTests: XCTestCase {
         reopened.bind(babyID: baby, scope: "account:first")
         await reopened.waitForLoad()
         let epoch = reopened.epoch
-        let resumed = await reopened.readEditorDraft(String.self, context: context, babyID: baby, epoch: epoch)
-        let unrelated = await reopened.readEditorDraft(String.self, context: otherForm, babyID: baby, epoch: epoch)
+        let resumed = await reopened.readEditorDraft(HealthFactDraftSnapshot.self, context: context,
+                                                     babyID: baby, epoch: epoch)
+        let unrelated = await reopened.readEditorDraft(HealthFactDraftSnapshot.self, context: otherForm,
+                                                       babyID: baby, epoch: epoch)
+        XCTAssertTrue(reopened.records.isEmpty)
+        let recovered = try XCTUnwrap(resumed)
+        XCTAssertEqual(recovered, snapshot)
+        let recoveredVisit = try XCTUnwrap(recovered.pastVisit)
         // Stable UUID protects the create/checkpoint cleanup window even if the draft file survives.
-        let intendedID = UUID()
-        let visit = MedicalVisit(title: "Тест", start: Date(), durationMinutes: 60)
-        let created = HealthRecord(id: intendedID, babyID: baby, body: .visit(visit))
-        try await reopened.create([created], epoch: epoch)
+        let visit = HealthFactEditor.draftVisitRecord(for: recoveredVisit, fact: recovered.fact, babyID: baby)
+        let created = HealthRecord(id: recovered.creationID, babyID: baby, body: .fact(recovered.fact))
         await assertError(.conflict) {
-            try await reopened.create([created], epoch: epoch)
+            try await reopened.commit(creating: [visit, created], updating: [], epoch: epoch, validating: { false })
         }
-        XCTAssertEqual(reopened.records.map(\.id), [intendedID])
-        let anotherDiary = await reopened.readEditorDraft(String.self, context: context, babyID: UUID(), epoch: epoch)
-        XCTAssertEqual(resumed, "Черновик")
+        XCTAssertTrue(reopened.records.isEmpty)
+        try await reopened.commit(creating: [visit, created], updating: [], epoch: epoch)
+        await assertError(.conflict) {
+            try await reopened.commit(creating: [visit, created], updating: [], epoch: epoch)
+        }
+        let partial = HealthRecord(babyID: baby, body: .visit(MedicalVisit(title: "Другая", start: .now)))
+        await assertError(.conflict) {
+            try await reopened.commit(creating: [partial, created], updating: [], epoch: epoch)
+        }
+        XCTAssertEqual(Set(reopened.records.map(\.id)), [visitDraft.id, snapshot.creationID])
+        let anotherDiary = await reopened.readEditorDraft(HealthFactDraftSnapshot.self, context: context,
+                                                          babyID: UUID(), epoch: epoch)
         XCTAssertNil(unrelated)
         XCTAssertNil(anotherDiary)
 
         reopened.bind(babyID: baby, scope: "account:second")
         await reopened.waitForLoad()
         let anotherAccount = await reopened.readEditorDraft(
-            String.self, context: context, babyID: baby, epoch: reopened.epoch
+            HealthFactDraftSnapshot.self, context: context, babyID: baby, epoch: reopened.epoch
         )
         XCTAssertNil(anotherAccount)
         XCTAssertNil(reopened.queueEditorDraft("Не сохранять", context: context, babyID: baby, epoch: epoch))

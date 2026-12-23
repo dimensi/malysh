@@ -35,12 +35,10 @@ struct HealthVisitEditor: View {
     @State private var didLoadDraft = false
     @State private var savedDraft: DraftSnapshot?
     @State private var offersDraft = false
+    @State private var dismissAfterRecoveryError = false
 
     private var draftContext: HealthDraftContext {
-        HealthDraftContext(
-            editor: rescheduling ? "reschedule" : "visit", recordID: record?.id,
-            entryItems: items.map(\.key).sorted(), entryVisit: nil
-        )
+        .visit(recordID: record?.id, rescheduling: rescheduling, items: items)
     }
 
     private var draftSnapshot: DraftSnapshot {
@@ -51,7 +49,7 @@ struct HealthVisitEditor: View {
     }
 
     private var canRestoreDraft: Bool {
-        guard let savedDraft else { return false }
+        guard let savedDraft, store.canAccessEditor(babyID: baby.id, epoch: epoch) else { return false }
         if let id = record?.id {
             return store.records.contains {
                 $0.id == id && $0.babyID == baby.id && $0.revision == savedDraft.recordRevision
@@ -299,12 +297,20 @@ struct HealthVisitEditor: View {
         .alert("Незаконченная форма", isPresented: $offersDraft) {
             if canRestoreDraft {
                 Button("Продолжить заполнение") {
-                    guard canRestoreDraft, let snapshot = savedDraft else { return }
+                    guard canRestoreDraft, let snapshot = savedDraft else {
+                        dismissAfterRecoveryError = true
+                        error = HealthStorageError.conflict.localizedDescription
+                        return
+                    }
+                    let itemsValid = canConfirmItems(snapshot.visit)
                     visit = snapshot.visit
                     end = snapshot.end
                     showsCustomEnd = snapshot.showsCustomEnd
                     creationID = snapshot.creationID
                     savedDraft = nil
+                    if !itemsValid {
+                        error = HealthStorageError.conflict.localizedDescription
+                    }
                 }
             }
             Button("Удалить черновик", role: .destructive) {
@@ -321,7 +327,15 @@ struct HealthVisitEditor: View {
             draftPresented.wrappedValue = false
         }
         .onChange(of: store.epoch) { _, _ in dismiss() }
-        .healthVisitError($error)
+        .alert("Не удалось сохранить изменения", isPresented: .healthError($error)) {
+            Button("OK", role: .cancel) {
+                if dismissAfterRecoveryError {
+                    dismiss()
+                }
+            }
+        } message: {
+            Text(error ?? "")
+        }
     }
 
     private var navigationTitle: LocalizedStringKey {
@@ -543,14 +557,19 @@ struct HealthVisitEditor: View {
         return candidate
     }
 
-    private func save() {
-        guard let title, let durationMinutes else { return }
+    private func canConfirmItems(_ value: MedicalVisit) -> Bool {
         let projection = HealthProjection(baby: baby, records: store.records)
         let previousItems = record?.healthLinkedVisit?.items ?? []
-        guard visit.items.allSatisfy({
-            (visit.start == originalStart && previousItems.contains($0))
-                || projection.healthOptionalDoseIsActionable($0, visitDate: visit.start, timeZone: timeZone)
-        }) else {
+        let zone = TimeZone(identifier: value.timeZoneID) ?? .current
+        return value.items.allSatisfy {
+            (value.start == originalStart && previousItems.contains($0))
+                || projection.healthOptionalDoseIsActionable($0, visitDate: value.start, timeZone: zone)
+        }
+    }
+
+    private func save() {
+        guard let title, let durationMinutes else { return }
+        guard canConfirmItems(visit) else {
             error = String(
                 localized: "Дата визита вне расчётного периода или доза больше не актуальна. Выберите другую дату либо отвяжите дозу."
             )
@@ -581,19 +600,23 @@ struct HealthVisitEditor: View {
         let checkpoint = store.queueEditorDraft(
             draftSnapshot, context: draftContext, babyID: baby.id, epoch: epoch
         )
+        let validatedValue = value
         operation = Task {
             defer { operation = nil }
             do {
                 await checkpoint?.value
                 try Task.checkCancellation()
+                let validate: @MainActor @Sendable () -> Bool = {
+                    store.canAccessEditor(babyID: baby.id, epoch: epoch) && canConfirmItems(validatedValue)
+                }
                 let createdID: UUID?
                 if var record {
                     record.body = .visit(value)
-                    try await store.save([record], epoch: epoch)
+                    try await store.commit(creating: [], updating: [record], epoch: epoch, validating: validate)
                     createdID = nil
                 } else {
                     let created = HealthRecord(id: creationID, babyID: baby.id, body: .visit(value))
-                    try await store.create([created], epoch: epoch)
+                    try await store.commit(creating: [created], updating: [], epoch: epoch, validating: validate)
                     createdID = created.id
                 }
                 await clearRecoveryDraft()

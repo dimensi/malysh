@@ -85,6 +85,11 @@ final class HealthStore {
         await loadTask?.value
     }
 
+    func canAccessEditor(babyID: UUID, epoch: UUID) -> Bool {
+        guard let access = try? readyAccess(epoch: epoch), access.babyID == babyID else { return false }
+        return (try? access.check()) != nil
+    }
+
     func create(_ records: [HealthRecord], epoch: UUID) async throws {
         try await commit(creating: records, updating: [], epoch: epoch)
     }
@@ -93,7 +98,10 @@ final class HealthStore {
         try await commit(creating: [], updating: records, epoch: epoch ?? self.epoch)
     }
 
-    func commit(creating: [HealthRecord], updating: [HealthRecord], epoch: UUID) async throws {
+    func commit(
+        creating: [HealthRecord], updating: [HealthRecord], epoch: UUID,
+        validating: (@MainActor () -> Bool)? = nil
+    ) async throws {
         let author = creating.isEmpty ? nil : currentAuthor?()
         let created = creating.map { record in
             guard let author, record.author == nil else { return record }
@@ -106,7 +114,7 @@ final class HealthStore {
                 return record
             }
         }
-        try await mutate(.commit(creating: created, updating: updating), epoch: epoch)
+        try await mutate(.commit(creating: created, updating: updating), epoch: epoch, validating: validating)
     }
 
     func delete(_ record: HealthRecord, epoch: UUID? = nil) async throws {
@@ -235,10 +243,13 @@ final class HealthStore {
         return task
     }
 
-    private func mutate(_ write: HealthStorage.Write, epoch: UUID) async throws {
+    private func mutate(
+        _ write: HealthStorage.Write, epoch: UUID, validating: (@MainActor () -> Bool)? = nil
+    ) async throws {
         let access = try readyAccess(epoch: epoch)
         let storage = storage
         try await enqueueWrite { [weak self] in
+            guard validating?() ?? true else { throw HealthStorageError.conflict }
             let changed = try await storage.write(write, access: access)
             guard let self, self.access === access else { return }
             let affected: Set<UUID> = if case let .delete(record) = write {
@@ -291,11 +302,32 @@ final class HealthStore {
 }
 
 /// Entry point identity, never the mutable selections in the draft itself.
-struct HealthDraftContext: Codable, Sendable {
+struct HealthDraftContext: Codable, Equatable, Sendable {
     let editor: String
     let recordID: UUID?
     let entryItems: [String]
     let entryVisit: UUID?
+    var manualDose: HealthVaccineDose?
+
+    static func fact(
+        kind: HealthKind, recordID: UUID?, items: [HealthPlanItem], visitID: UUID?, manualDose: HealthVaccineDose?
+    ) -> Self {
+        if let recordID {
+            return Self(editor: "fact-edit", recordID: recordID, entryItems: [], entryVisit: nil)
+        }
+        var context = Self(
+            editor: "fact-\(kind.rawValue)", recordID: nil, entryItems: items.map(\.key).sorted(), entryVisit: visitID
+        )
+        context.manualDose = manualDose
+        return context
+    }
+
+    static func visit(recordID: UUID?, rescheduling: Bool, items: [HealthPlanItem]) -> Self {
+        Self(
+            editor: rescheduling ? "reschedule" : "visit", recordID: recordID,
+            entryItems: recordID == nil ? items.map(\.key).sorted() : [], entryVisit: nil
+        )
+    }
 }
 
 private actor HealthDraftDisk {
