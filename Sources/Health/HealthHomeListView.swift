@@ -7,7 +7,7 @@ enum HealthHomePage: Hashable {
         switch self {
         case .history: "История"
         case .visits: "Мои визиты"
-        case let .stage(age): LocalizedStringKey(age)
+        case let .stage(age): LocalizedStringKey(HealthLocalization.localized(age))
         case .manualPlans: "Назначения врача"
         case .kind(.vaccine): "Прививки"
         case .kind(.doctor): "Врачи"
@@ -223,12 +223,14 @@ struct HealthHomeListView: View {
             groupedFactIDs.formUnion(results.map(\.id))
 
             let time = visit.status != .needsPlanning && day == plannedDay ? visit.start.formatted(
-                Date.FormatStyle(date: .omitted, time: .shortened, locale: Locale(identifier: "ru_RU"), timeZone: zone)
+                Date.FormatStyle(date: .omitted, time: .shortened, locale: .current, timeZone: zone)
             ) : nil
-            let lowerTitle = visit.title.lowercased()
+            let displayedTitle = visit.displayTitle
+            let lowerTitle = displayedTitle.lowercased()
             let firstWord = lowerTitle.split(whereSeparator: { $0.isWhitespace || $0 == ":" }).first
-            let hasVisitPrefix = firstWord == "визит"
-            let title = hasVisitPrefix ? visit.title : "Визит: \(visit.title)"
+            let prefixes = Set(["визит", String(localized: "Визит").lowercased()])
+            let hasVisitPrefix = firstWord.map { prefixes.contains(String($0)) } ?? false
+            let title = hasVisitPrefix ? displayedTitle : String(localized: "Визит: \(displayedTitle)")
             let detail = visitSummary(
                 visit,
                 dateOrTime: time,
@@ -243,13 +245,13 @@ struct HealthHomeListView: View {
             let fact = entry.fact
             guard !groupedFactIDs.contains(entry.id), let day = fact.day.healthDate else { return nil }
             let kind = switch fact.kind {
-            case .doctor: "Осмотр врача"
-            case .exam: "Обследование"
-            case .vaccine: "Прививка"
+            case .doctor: String(localized: "Осмотр врача")
+            case .exam: String(localized: "Обследование")
+            case .vaccine: String(localized: "Прививка")
             }
-            let mark = fact.quickMark == true ? "Отмечено отдельно" : nil
+            let mark = fact.quickMark == true ? String(localized: "Отмечено отдельно") : nil
             let clinic = fact.facility?.facility.name
-            return TimelineEntry(id: .fact(entry.id), day: day, title: fact.title,
+            return TimelineEntry(id: .fact(entry.id), day: day, title: fact.displayTitle,
                                  detail: [kind, mark, clinic].compactMap(\.self).joined(separator: " · "),
                                  icon: .kind(fact.kind))
         }
@@ -311,7 +313,7 @@ struct HealthHomeListView: View {
         ForEach(records) { record in
             if case let .visit(visit) = record.body {
                 NavigationLink(value: HealthRoute.visit(record.id)) {
-                    HealthHomeRow(title: visit.title,
+                    HealthHomeRow(title: visit.displayTitle,
                                   detail: visitSummary(
                                       visit, dateOrTime: healthHomeVisitDate(visit),
                                       conflict: projection.conflicts.contains(record.id),
@@ -329,7 +331,7 @@ struct HealthHomeListView: View {
             parts.append(clinic)
         }
         if conflict {
-            parts.append("Проверьте конфликт")
+            parts.append(String(localized: "Проверьте конфликт"))
         }
         return parts.joined(separator: " · ")
     }
@@ -339,7 +341,11 @@ struct HealthHomeListView: View {
             Button {
                 editor = .fact(kind)
             } label: {
-                Label(kind == .vaccine ? "Записать прививку" : "Отметить выполненное", systemImage: "plus")
+                Label(
+                    kind == .vaccine
+                        ? String(localized: "Записать прививку") : String(localized: "Отметить выполненное"),
+                    systemImage: "plus"
+                )
             }
             Button {
                 editor = .plan(kind)
@@ -356,12 +362,12 @@ struct HealthManualPlanLink: View {
 
     var body: some View {
         NavigationLink(value: HealthRoute.plan(item.key)) {
-            HealthHomeRow(title: item.title, detail: detail, icon: .kind(item.kind))
+            HealthHomeRow(title: item.displayTitle, detail: detail, icon: .kind(item.kind))
         }
     }
 
     private var detail: String {
-        var parts: [String] = [completed ? "Выполнено" : item.disposition.healthDispositionLabel]
+        var parts: [String] = [completed ? String(localized: "Выполнено") : item.disposition.healthDispositionLabel]
         if let date = item.recommended?.healthDate {
             parts.append(healthHomeDayLabel(date))
         }
@@ -410,12 +416,12 @@ struct HealthHomeRow: View {
 }
 
 func healthHomeDayLabel(_ date: Date) -> String {
-    date.formatted(Date.FormatStyle(date: .abbreviated, time: .omitted, locale: Locale(identifier: "ru_RU"),
+    date.formatted(Date.FormatStyle(date: .abbreviated, time: .omitted, locale: .current,
                                     timeZone: CivilDay.healthCalendar.timeZone))
 }
 
 func healthHomeVisitDate(_ visit: MedicalVisit) -> String {
-    visit.start.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened, locale: Locale(identifier: "ru_RU"),
+    visit.start.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened, locale: .current,
                                            timeZone: TimeZone(identifier: visit.timeZoneID) ?? .current))
 }
 
@@ -458,17 +464,17 @@ extension MedicalVisit {
 
     func healthHomeStatus(at now: Date) -> String {
         if status.hasScheduledTime, end <= now {
-            return "Результат не записан"
+            return String(localized: "Результат не записан")
         }
 
         return switch status {
-        case .planned: "Запись на приём"
-        case .awaiting: "Результат не записан"
-        case .completed: "Визит состоялся"
-        case .partial: "Частично выполнен"
-        case .cancelled: "Визит отменён"
-        case .rescheduled: "Запись перенесена"
-        case .needsPlanning: "Нужно запланировать"
+        case .planned: String(localized: "Запись на приём")
+        case .awaiting: String(localized: "Результат не записан")
+        case .completed: String(localized: "Визит состоялся")
+        case .partial: String(localized: "Частично выполнен")
+        case .cancelled: String(localized: "Визит отменён")
+        case .rescheduled: String(localized: "Запись перенесена")
+        case .needsPlanning: String(localized: "Нужно запланировать")
         }
     }
 }

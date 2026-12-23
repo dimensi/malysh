@@ -18,7 +18,7 @@ struct HealthSyncView: View {
     private enum OnboardingScreen {
         case unavailable, welcome, enable, join, share
 
-        var title: String {
+        var title: LocalizedStringKey {
             switch self {
             case .unavailable: "Нет доступа"
             case .welcome: "Здоровье малыша — вместе"
@@ -92,10 +92,9 @@ struct HealthSyncView: View {
 
             manuallySyncing = false
             if setupStep == .starting, sync.connected {
-                setupStep = sync.status == "Синхронизировано" ? .share : .backup
+                setupStep = sync.phase == .synced ? .share : .backup
             } else if joining, sync.connected,
-                      sync.status == "Синхронизировано" || sync.status == "Есть конфликт изменений" ||
-                      sync.status == "Синхронизация: только чтение"
+                      sync.phase == .synced || sync.phase == .conflict || sync.phase == .readOnly
             {
                 clearSecrets()
             }
@@ -205,7 +204,7 @@ struct HealthSyncView: View {
         case .unavailable:
             Text(
                 store.healthSyncUnavailableReason
-                    ?? "Проверьте доступ к дневнику: «Настройки» → «Семья и доступ»."
+                    ?? String(localized: "Проверьте доступ к дневнику: «Настройки» → «Семья и доступ».")
             )
         case .welcome:
             Text("""
@@ -228,12 +227,7 @@ struct HealthSyncView: View {
     }
 
     private var syncIssue: String? {
-        switch sync.status {
-        case "Синхронизация недоступна", "Синхронизация выключена", "Синхронизировано", "Есть конфликт изменений":
-            nil
-        default:
-            sync.status
-        }
+        sync.phase.hasIssue ? sync.status : nil
     }
 
     @ViewBuilder
@@ -241,7 +235,7 @@ struct HealthSyncView: View {
         if sync.busy, setupStep != .starting {
             ProgressView(joining || onboardingScreen == .join ? "Проверяем код подключения" : "Выполняем запрос")
         } else if !sync.busy, let syncIssue {
-            if syncIssue == "Синхронизация: только чтение" {
+            if sync.phase == .readOnly {
                 Text(syncIssue)
             } else {
                 let tint = AppDesign.Palette.error
@@ -270,18 +264,25 @@ struct HealthSyncView: View {
         }
     }
 
-    private func syncIssueDetail(_ issue: String) -> String? {
-        switch issue {
-        case "Неверный код подключения":
-            "Попросите владельца прислать действующий код и введите его снова."
-        case "Не удалось прочитать данные синхронизации.":
-            "Проверьте, что используете действующий код, и повторите попытку."
-        case "Облачная копия слишком большая.":
-            "Повторите попытку позже. Если ошибка останется, обратитесь в поддержку."
-        case "Облачная копия удалена":
-            sync.isOwner
-                ? "Чтобы создать новую семейную копию, включите синхронизацию снова."
-                : "Попросите владельца настроить синхронизацию и прислать новый код."
+    private func syncIssueDetail(_: String, phase: HealthSyncPhase? = nil) -> String? {
+        switch phase ?? sync.phase {
+        case .invalidCode:
+            String(localized: "Попросите владельца прислать действующий код и введите его снова.")
+        case .failure:
+            switch sync.failureIssue {
+            case .damaged:
+                String(localized: "Проверьте, что используете действующий код, и повторите попытку.")
+            case .tooLarge:
+                String(localized: "Повторите попытку позже. Если ошибка останется, обратитесь в поддержку.")
+            case nil:
+                nil
+            }
+        case .deleted:
+            if sync.isOwner {
+                String(localized: "Чтобы создать новую семейную копию, включите синхронизацию снова.")
+            } else {
+                String(localized: "Попросите владельца настроить синхронизацию и прислать новый код.")
+            }
         default:
             nil
         }
@@ -382,14 +383,14 @@ struct HealthSyncView: View {
         }
     }
 
-    private func secondaryLabel(_ title: String) -> some View {
+    private func secondaryLabel(_ title: LocalizedStringKey) -> some View {
         Text(title)
             .padding(.vertical, AppDesign.Spacing.group)
             .frame(minHeight: AppDesign.Metrics.minimumTouch)
             .contentShape(Rectangle())
     }
 
-    private func primary(_ title: String, action: @escaping () -> Void) -> some View {
+    private func primary(_ title: LocalizedStringKey, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(title)
                 .font(.headline)
@@ -401,10 +402,12 @@ struct HealthSyncView: View {
     }
 
     private var transferDetails: String {
-        """
-        Записи «Здоровья» шифруются на iPhone до отправки. В сервис «Малыш» в Yandex Cloud передаются \
-        зашифрованные записи, идентификаторы дневника и аккаунта, данные проверки доступа и версии копии.
-        """
+        String(
+            localized: """
+            Записи «Здоровья» шифруются на iPhone до отправки. В сервис «Малыш» в Yandex Cloud передаются \
+            зашифрованные записи, идентификаторы дневника и аккаунта, данные проверки доступа и версии копии.
+            """
+        )
     }
 
     private var codeField: some View {
@@ -436,10 +439,10 @@ struct HealthSyncView: View {
     private var connectedForm: some View {
         Form {
             Section {
-                if sync.hasConflict, sync.status != "Есть конфликт изменений" {
-                    statusLabel("Есть конфликт изменений")
+                if sync.hasConflict, sync.phase != .conflict {
+                    statusLabel(String(localized: "Есть конфликт изменений"), phase: .conflict)
                 }
-                statusLabel(sync.status)
+                statusLabel(sync.status, phase: sync.phase)
                 LabeledContent("Последнее обновление") {
                     if let date = sync.lastSuccessfulSync {
                         if calendar.isDateInToday(date) {
@@ -491,7 +494,7 @@ struct HealthSyncView: View {
         }
     }
 
-    private func detailLink(_ title: String, to destination: Detail) -> some View {
+    private func detailLink(_ title: LocalizedStringKey, to destination: Detail) -> some View {
         Button {
             detail = destination
         } label: {
@@ -509,18 +512,23 @@ struct HealthSyncView: View {
         .buttonStyle(.plain)
     }
 
-    private func statusLabel(_ status: String) -> some View {
-        let (symbol, tint): (String, Color) = switch status {
-        case "Синхронизировано": ("checkmark.circle.fill", AppDesign.Palette.success)
-        case "Синхронизация: только чтение": ("lock.circle", .secondary)
-        case "Есть конфликт изменений": ("exclamationmark.circle", AppDesign.Palette.error)
+    private func statusLabel(_ status: String, phase: HealthSyncPhase? = nil) -> some View {
+        let phase = phase ?? sync.phase
+        let (symbol, tint): (String, Color) = switch phase {
+        case .synced: ("checkmark.circle.fill", AppDesign.Palette.success)
+        case .readOnly: ("lock.circle", .secondary)
+        case .conflict: ("exclamationmark.circle", AppDesign.Palette.error)
         default: ("exclamationmark.triangle", AppDesign.Palette.error)
         }
 
         return Label {
             VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
-                Text(status == "Синхронизировано" && dynamicTypeSize.isAccessibilitySize ? "Обновлено" : status)
-                if let detail = syncIssueDetail(status) {
+                if phase == .synced, dynamicTypeSize.isAccessibilitySize {
+                    Text("Обновлено")
+                } else {
+                    Text(status)
+                }
+                if let detail = syncIssueDetail(status, phase: phase) {
                     Text(detail)
                         .font(AppDesign.Typography.detail)
                         .foregroundStyle(.secondary)
@@ -661,8 +669,8 @@ struct HealthSyncView: View {
         // The base64 representation of a 32-byte key occupies 44 monospaced characters.
         let placeholder = String(repeating: "A", count: 43) + "="
         let notice = isSceneCaptured
-            ? "Код скрыт во время записи или трансляции экрана"
-            : "Код пока недоступен"
+            ? String(localized: "Код скрыт во время записи или трансляции экрана")
+            : String(localized: "Код пока недоступен")
         let showsNotice = code == nil && (isSceneCaptured || scenePhase == .active)
 
         return ZStack {
@@ -710,10 +718,12 @@ struct HealthSyncView: View {
     }
 
     private var codeInstructions: String {
-        """
-        Передавайте код только тому, кому доверяете. \
-        Партнёру нужно открыть тот же общий дневник iCloud и ввести код в настройках семейной синхронизации.
-        """
+        String(
+            localized: """
+            Передавайте код только тому, кому доверяете. Партнёру нужно открыть тот же общий дневник iCloud и \
+            ввести код в настройках семейной синхронизации.
+            """
+        )
     }
 
     private func resetSetup() {

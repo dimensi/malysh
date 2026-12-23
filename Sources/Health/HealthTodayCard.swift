@@ -35,18 +35,22 @@ struct HealthTodayContextCard: View {
     @ViewBuilder
     private func bookingCard(_ item: HealthPlanItem) -> some View {
         let count = specialistCount(for: item)
-        if let age = item.age, count > 1 {
-            CheckupCard(
-                subtitle: "\(agePhrase(age).capitalizingFirst) · \(count) \(specialistWord(count))"
-            ) { openStage(age) }
+        if let age = item.age, count > 1, let phrase = agePhrase(item)?.capitalizingFirst {
+            CheckupCard(subtitle: "\(phrase) · \(specialistCountLabel(count))") {
+                openStage(age)
+            }
         } else {
-            card(item.title, subtitle: bookingSubtitle(item), symbol: symbol(for: item.kind)) {
+            card(item.displayTitle, subtitle: bookingSubtitle(item), symbol: symbol(for: item.kind)) {
                 if dynamicTypeSize.isAccessibilitySize {
-                    actionButton("Запись на визит", accessibilityTitle: "Запланировать визит") {
+                    actionButton(String(localized: "Запись на визит"),
+                                 accessibilityTitle: String(localized: "Запланировать визит"))
+                    {
                         openEditor(.book(item))
                     }
                 } else {
-                    actionButton("Запланировать визит", symbol: "plus") { openEditor(.book(item)) }
+                    actionButton(String(localized: "Запланировать визит"), symbol: "plus") {
+                        openEditor(.book(item))
+                    }
                 }
             }
         }
@@ -67,47 +71,35 @@ struct HealthTodayContextCard: View {
         }).count
     }
 
-    private func specialistWord(_ count: Int) -> String {
-        if (11 ... 14).contains(count % 100) {
-            return "специалистов"
-        }
-
-        return switch count % 10 {
-        case 1: "специалист"
-        case 2 ... 4: "специалиста"
-        default: "специалистов"
-        }
+    private func specialistCountLabel(_ count: Int) -> String {
+        String(localized: "\(count) специалист")
     }
 
     private func bookingSubtitle(_ item: HealthPlanItem) -> String {
         if item.healthIsManualPlan {
-            return "Назначение врача"
+            return String(localized: "Назначение врача")
         }
         if projection.explicitlyDeferredKeys.contains(item.key) {
-            return "Перенесено"
+            return String(localized: "Перенесено")
         }
 
         let category = switch item.kind {
-        case .doctor: "Плановый осмотр"
-        case .vaccine: "Вакцинация"
-        case .exam: "Плановое обследование"
+        case .doctor: String(localized: "Плановый осмотр")
+        case .vaccine: String(localized: "Вакцинация")
+        case .exam: String(localized: "Плановое обследование")
         }
 
-        return item.age.map { "\(category) \(agePhrase($0))" } ?? category
+        guard let phrase = agePhrase(item) else { return category }
+
+        return switch item.kind {
+        case .doctor: String(localized: "Плановый осмотр \(phrase)")
+        case .vaccine: String(localized: "Вакцинация \(phrase)")
+        case .exam: String(localized: "Плановое обследование \(phrase)")
+        }
     }
 
-    private func agePhrase(_ age: String) -> String {
-        switch age {
-        case "Первые 24 часа жизни": "в первые 24 часа жизни"
-        case "Первые 28 дней": "в первые 28 дней"
-        case "3–7-й день жизни": "на 3–7-й день жизни"
-        default:
-            if age.first?.isNumber == true {
-                "в \(age)"
-            } else {
-                age.lowercased()
-            }
-        }
+    private func agePhrase(_ item: HealthPlanItem) -> String? {
+        HealthLocalization.planAgePhrase(item)
     }
 
     private func symbol(for kind: HealthKind) -> String {
@@ -126,8 +118,8 @@ struct HealthTodayContextCard: View {
         _ record: HealthRecord, visit: MedicalVisit, now: Date, presentation: VisitPresentation
     ) -> some View {
         let zone = TimeZone(identifier: visit.timeZoneID) ?? .current
-        let format = Date.FormatStyle(locale: Locale(identifier: "ru_RU"), timeZone: zone)
-        let timeFormat = format.hour(.twoDigits(amPM: .omitted)).minute(.twoDigits)
+        let format = Date.FormatStyle(locale: .current, timeZone: zone)
+        let timeFormat = format.hour().minute()
         let time = visit.start.formatted(zone == .current ? timeFormat : timeFormat.timeZone(.specificName(.short)))
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = zone
@@ -135,11 +127,12 @@ struct HealthTodayContextCard: View {
         let sameYear = calendar.isDate(visit.start, equalTo: now, toGranularity: .year)
         let day = visit.start.formatted(sameYear ? dayFormat : dayFormat.year())
 
-        let title = presentation == .imminent ? countdown(to: visit.start, now: now) : visit.title
+        let displayedTitle = visit.displayTitle
+        let title = presentation == .imminent ? countdown(to: visit.start, now: now) : displayedTitle
         let subtitle = switch presentation {
-        case .upcoming: "\(day) в \(time)"
-        case .imminent: "\(visit.title) · \(time)"
-        case .postVisit: "\(calendar.isDate(visit.start, inSameDayAs: now) ? "Сегодня" : day) в \(time)"
+        case .upcoming: String(localized: "\(day) в \(time)")
+        case .imminent: "\(displayedTitle) · \(time)"
+        case .postVisit: visitDaySubtitle(day, time: time, isToday: calendar.isDate(visit.start, inSameDayAs: now))
         }
 
         return card(title, subtitle: subtitle) {
@@ -148,9 +141,9 @@ struct HealthTodayContextCard: View {
                 : AnyLayout(HStackLayout(spacing: AppDesign.Spacing.group))
             layout {
                 if presentation == .postVisit {
-                    actionButton("Отметить посещение") { openEditor(.outcome(record, visit)) }
+                    actionButton(String(localized: "Отметить посещение")) { openEditor(.outcome(record, visit)) }
                 } else {
-                    actionButton("Подробнее") { openVisit(record.id) }
+                    actionButton(String(localized: "Подробнее")) { openVisit(record.id) }
                 }
                 Menu {
                     Button("Перенести", systemImage: "calendar") { openEditor(.reschedule(record)) }
@@ -167,32 +160,29 @@ struct HealthTodayContextCard: View {
         }
     }
 
+    private func visitDaySubtitle(_ day: String, time: String, isToday: Bool) -> String {
+        let displayedDay = isToday ? String(localized: "Сегодня") : day
+        return String(localized: "\(displayedDay) в \(time)")
+    }
+
     private func countdown(to start: Date, now: Date) -> String {
         let remaining = start.timeIntervalSince(now)
-        guard remaining > 0 else { return "Приём начался" }
+        guard remaining > 0 else { return String(localized: "Приём начался") }
 
         let minutes = Int((remaining / 60).rounded(.up))
         let hours = minutes / 60
         let remainder = minutes % 60
-        let hourWord = switch hours {
-        case 1, 21: "час"
-        case 2 ... 4, 22 ... 24: "часа"
-        default: "часов"
-        }
-        let minuteWord = switch remainder {
-        case 1, 21, 31, 41, 51: "минуту"
-        case 2 ... 4, 22 ... 24, 32 ... 34, 42 ... 44, 52 ... 54: "минуты"
-        default: "минут"
-        }
 
         if hours == 0 {
-            return "Через \(remainder) \(minuteWord)"
+            return String(localized: "Через \(remainder) минуты")
         }
         if remainder == 0 {
-            return "Через \(hours) \(hourWord)"
+            return String(localized: "Через \(hours) часа")
         }
 
-        return "Через \(hours) \(hourWord) \(remainder) \(minuteWord)"
+        let hoursLabel = String(localized: "\(hours) часа")
+        let duration = String(localized: "\(hoursLabel) \(remainder) минуты")
+        return String(localized: "Через \(duration)")
     }
 
     private func card(

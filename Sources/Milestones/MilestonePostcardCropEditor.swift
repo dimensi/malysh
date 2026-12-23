@@ -139,7 +139,8 @@ struct MilestonePostcardCropEditor: View {
         )
         .frame(width: opening.width, height: opening.height)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(month.map { "Кадрирование фото, месяц \($0)" } ?? "Кадрирование фото")
+        .accessibilityLabel(month.map { String(localized: "Кадрирование фото, месяц \($0)") }
+            ?? String(localized: "Кадрирование фото"))
         .accessibilityValue(Double(draft.zoom).formatted(.percent.precision(.fractionLength(0))))
         .accessibilityIdentifier("milestone.postcard.preview.photo")
         .accessibilityAdjustableAction { direction in

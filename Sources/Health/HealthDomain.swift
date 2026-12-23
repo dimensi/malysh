@@ -99,6 +99,9 @@ public struct HealthPlanItem: Identifiable, Codable, Equatable, Sendable {
     public var vaccineDose: HealthVaccineDose?
     public var personalization: HealthPlanPersonalization?
     public var exemptionUntil: CivilDay?
+    /// Presentation provenance for values chosen from the closed catalog picker in manual plans.
+    public var doseIsCatalogSelection: Bool?
+    public var infectionsAreCatalogSelections: Bool?
 
     public var isReferenceOnly: Bool {
         annual == true
@@ -121,7 +124,9 @@ public struct HealthPlanItem: Identifiable, Codable, Equatable, Sendable {
         yearWindow: Bool? = nil, annual: Bool? = nil, guidance: String? = nil,
         personalization: HealthPlanPersonalization? = nil,
         vaccineDose: HealthVaccineDose? = nil,
-        exemptionUntil: CivilDay? = nil
+        exemptionUntil: CivilDay? = nil,
+        doseIsCatalogSelection: Bool? = nil,
+        infectionsAreCatalogSelections: Bool? = nil
     ) {
         self.key = key
         self.title = title
@@ -144,6 +149,8 @@ public struct HealthPlanItem: Identifiable, Codable, Equatable, Sendable {
         self.personalization = personalization
         self.vaccineDose = vaccineDose
         self.exemptionUntil = exemptionUntil
+        self.doseIsCatalogSelection = doseIsCatalogSelection
+        self.infectionsAreCatalogSelections = infectionsAreCatalogSelections
     }
 }
 
@@ -164,6 +171,8 @@ public enum HealthVisitStatus: String, Codable, CaseIterable, Sendable {
 
 public struct MedicalVisit: Codable, Equatable, Sendable {
     public var title: String
+    /// `true` when `title` is the app-generated default "Визит" rather than user content.
+    public var titleIsAutomatic: Bool?
     public var start: Date
     public var durationMinutes: Int
     public var timeZoneID: String
@@ -189,9 +198,10 @@ public struct MedicalVisit: Codable, Equatable, Sendable {
         title: String, start: Date, durationMinutes: Int = 30, timeZoneID: String = TimeZone.current.identifier,
         doctor: String? = nil, room: String? = nil, note: String? = nil, facility: HealthFacilitySnapshot? = nil,
         items: [HealthPlanItem] = [], status: HealthVisitStatus = .planned, actualDay: CivilDay? = nil,
-        snoozeUntil: Date? = nil, reminderMinutes: Int? = nil
+        snoozeUntil: Date? = nil, reminderMinutes: Int? = nil, titleIsAutomatic: Bool? = nil
     ) {
         self.title = title
+        self.titleIsAutomatic = titleIsAutomatic
         self.start = start
         self.durationMinutes = durationMinutes
         self.timeZoneID = timeZoneID

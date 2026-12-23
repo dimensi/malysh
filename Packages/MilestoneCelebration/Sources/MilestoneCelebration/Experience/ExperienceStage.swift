@@ -56,8 +56,8 @@ struct ExperienceStage<Backdrop: View>: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @ScaledMetric(relativeTo: .body) private var iconSize = 36
     @ScaledMetric(relativeTo: .title) private var numberSize = 26
-    @ScaledMetric(relativeTo: .title) private var daySize = 28
     @ScaledMetric(relativeTo: .title3) private var unitSize = 18
+    @ScaledMetric(relativeTo: .title) private var daySize = 28
     @ScaledMetric(relativeTo: .subheadline) private var captionClearance = 11.0
     @ScaledMetric(relativeTo: .title) private var dayLabelClearance = 18.0
     private let cardSpacing: CGFloat = 4
@@ -190,9 +190,9 @@ struct ExperienceStage<Backdrop: View>: View {
     private var periodCaption: String? {
         guard daysTogether != payload.totalDays, !visibleItems.isEmpty else { return nil }
 
-        let days = payload.totalDays
-        let unit = plural(days, String(localized: "день"), String(localized: "дня"), String(localized: "дней"))
-        return String(localized: "Статистика за \(number(days)) \(unit)")
+        return CelebrationLocalization.string(LocalizedStringResource(
+            "Статистика за \(payload.totalDays) дней", locale: .current, bundle: .module
+        ))
     }
 
     private func accessibleLayout(size: CGSize) -> some View {
@@ -254,24 +254,27 @@ struct ExperienceStage<Backdrop: View>: View {
     }
 
     private func card(_ item: ExperienceItem, values: ExperienceValues) -> some View {
-        let parts = metric(item, values: values, final: time >= ExperienceProgress.full)
+        let phrase = metric(item, values: values, final: time >= ExperienceProgress.full)
+        let numberFont = Font.system(size: numberSize, weight: .bold)
+        let unitFont = Font.system(size: unitSize, weight: .semibold)
+        let styled = ExperienceMetricText.styled(phrase, numberFont: numberFont, unitFont: unitFont)
+        let parts = ExperienceMetricText.parts(phrase)
         return HStack(spacing: 10) {
             ExperienceIcon(item: item, image: assets.image(item.miniAsset))
                 .frame(width: iconSize, height: iconSize)
                 .accessibilityHidden(true)
-            let value = Text(parts.value).font(.system(size: numberSize, weight: .bold)).monospacedDigit()
-            let unit = Text(parts.unit).font(.system(size: unitSize, weight: .semibold))
             if typeSize.isAccessibilitySize {
                 VStack(alignment: .leading, spacing: 1) {
-                    value
-                    unit
+                    Text(parts.number).font(numberFont).monospacedDigit()
+                    Text(parts.unit).font(unitFont)
                 }
             } else {
                 ViewThatFits(in: .horizontal) {
-                    Text("\(value) \(unit)")
+                    Text(styled)
+                        .monospacedDigit()
                         .fixedSize(horizontal: true, vertical: false)
                     VStack(alignment: .leading, spacing: 0) {
-                        value
+                        Text(parts.number).font(numberFont).monospacedDigit()
                         Text(parts.unit).font(.caption.weight(.semibold))
                     }
                 }
@@ -300,98 +303,97 @@ struct ExperienceStage<Backdrop: View>: View {
                     allowedUnits: [.hours, .minutes, .seconds], width: .wide,
                     fractionalPart: final.sleepSeconds == final.sleepSeconds.rounded(.down)
                         ? .hide : .show(length: 3)
-                ).locale(Locale(identifier: "ru_RU"))
-                return String(localized: "\(Duration.seconds(final.sleepSeconds).formatted(style)) сна")
+                )
+                let duration = Duration.seconds(final.sleepSeconds).formatted(style)
+                return CelebrationLocalization.string(LocalizedStringResource(
+                    "\(duration) сна", locale: .current, bundle: .module
+                ))
             }
-            let parts = metric(item, values: final, final: true)
-            return "\(parts.value) \(parts.unit)"
+            return String(metric(item, values: final, final: true).characters)
         }
 
         return ([together(daysTogether), periodCaption].compactMap(\.self) + lines).joined(separator: ", ")
     }
 
-    private func number(_ n: Int) -> String {
-        n.formatted(.number.locale(Locale(identifier: "ru_RU")))
-    }
-
-    private func plural(_ n: Int, _ one: String, _ few: String, _ many: String) -> String {
-        if 11 ... 14 ~= n % 100 {
-            return many
-        }
-        switch n % 10 {
-        case 1: return one
-        case 2 ... 4: return few
-        default: return many
-        }
-    }
-
     private func together(_ days: Int) -> String {
-        let unit = plural(days, String(localized: "день"), String(localized: "дня"), String(localized: "дней"))
-        return String(localized: "\(number(days)) \(unit) вместе")
+        CelebrationLocalization.string(LocalizedStringResource(
+            "\(days) дней вместе", locale: .current, bundle: .module
+        ))
     }
 
     private func inProgress(_ day: Int) -> String {
-        let total = number(payload.totalDays)
-        let unit = plural(
-            payload.totalDays,
-            String(localized: "дня"),
-            String(localized: "дней"),
-            String(localized: "дней")
-        )
-        return String(localized: "\(number(day)) из \(total) \(unit)")
+        let dayText = day.formatted(.number)
+        return CelebrationLocalization.string(LocalizedStringResource(
+            "\(dayText) из \(payload.totalDays) дней", locale: .current, bundle: .module
+        ))
     }
 
-    private func metric(
-        _ item: ExperienceItem, values: ExperienceValues, final: Bool
-    ) -> (value: String, unit: String) {
+    private func metric(_ item: ExperienceItem, values: ExperienceValues, final: Bool) -> AttributedString {
         switch item {
         case .bottle:
             let count = final ? payload.totals.feedings : Int(values.feedings)
-            return (
-                number(count),
-                plural(
-                    count,
-                    String(localized: "кормление"),
-                    String(localized: "кормления"),
-                    String(localized: "кормлений")
-                )
-            )
+            return CelebrationLocalization.attributed(LocalizedStringResource(
+                "\(count) кормлений", locale: .current, bundle: .module
+            ))
         case .moon:
             let minutes = Int(values.sleepSeconds / 60)
             let hours = minutes / 60
             let remainder = minutes % 60
             if final, remainder == 0, hours > 0 {
-                let hoursUnit = plural(
-                    hours,
-                    String(localized: "час"),
-                    String(localized: "часа"),
-                    String(localized: "часов")
-                )
-                return (number(hours), String(localized: "\(hoursUnit) сна"))
+                return CelebrationLocalization.attributed(LocalizedStringResource(
+                    "\(hours) часов сна", locale: .current, bundle: .module
+                ))
             }
             if hours > 0 {
-                return (number(hours), String(localized: "ч \(number(remainder)) мин сна"))
+                return CelebrationLocalization.attributed(LocalizedStringResource(
+                    "\(hours) ч \(remainder) мин сна", locale: .current, bundle: .module
+                ))
             }
-            return (number(remainder), String(localized: "мин сна"))
+            return CelebrationLocalization.attributed(LocalizedStringResource(
+                "\(remainder) мин сна", locale: .current, bundle: .module
+            ))
         case .diaper:
             let count = final ? payload.totals.diapers : Int(values.diapers)
-            return (
-                number(count),
-                plural(
-                    count,
-                    String(localized: "подгузник"),
-                    String(localized: "подгузника"),
-                    String(localized: "подгузников")
-                )
-            )
+            return CelebrationLocalization.attributed(LocalizedStringResource(
+                "\(count) подгузников", locale: .current, bundle: .module
+            ))
         }
+    }
+}
+
+private enum ExperienceMetricText {
+    static func styled(_ phrase: AttributedString, numberFont: Font, unitFont: Font) -> AttributedString {
+        let runs = phrase.runs.map { run in
+            (AttributedString(phrase[run.range]), run.replacementIndex)
+        }
+        var result = AttributedString()
+        for (slice, index) in runs {
+            var styled = slice
+            styled.font = index == 1 ? numberFont : unitFont
+            result.append(styled)
+        }
+        return result
+    }
+
+    static func parts(_ phrase: AttributedString) -> (number: String, unit: String) {
+        var number = ""
+        var unit = ""
+        for run in phrase.runs {
+            let text = String(phrase.characters[run.range])
+            if run.replacementIndex == 1 {
+                number += text
+            } else {
+                unit += text
+            }
+        }
+        return (number, unit.trimmingCharacters(in: .whitespacesAndNewlines))
     }
 }
 
 #Preview("Month one · charged") {
     let day = CelebrationMetrics(feedings: 9, sleepSeconds: 52200, diapers: 7)
     let payload = MilestoneCelebrationPayload(
-        kind: "month01", babyName: "Андрей", period: "Первый месяц",
+        kind: "month01", babyName: "Андрей", period: "01.10 — 01.11",
         totalDays: 31, livedDays: 31, daily: Array(repeating: day, count: 31),
         totals: CelebrationMetrics(feedings: 279, sleepSeconds: 1_618_200, diapers: 217)
     )
@@ -405,5 +407,4 @@ struct ExperienceStage<Backdrop: View>: View {
         assets: CelebrationAssets()
     )
     .background(.linearGradient(colors: [.indigo, .purple], startPoint: .top, endPoint: .bottom))
-    .environment(\.locale, Locale(identifier: "ru"))
 }

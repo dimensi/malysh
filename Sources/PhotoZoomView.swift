@@ -103,7 +103,9 @@ final class PhotoZoomContainerView: UIView, UIScrollViewDelegate, UIGestureRecog
         }
         imageView.accessibilityIdentifier = identifier
         imageView.accessibilityLabel = label
-        imageView.accessibilityHint = "Двойное касание скрывает или показывает элементы управления."
+        imageView.accessibilityHint = String(
+            localized: "Двойное касание скрывает или показывает элементы управления."
+        )
         if photoChanged || self.resetToken != resetToken {
             self.resetToken = resetToken
             resetZoom()

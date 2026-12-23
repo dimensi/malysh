@@ -47,6 +47,7 @@ FULL_SHARDS = {
         "MalyshUITests/MalyshUITests/testCareObservationsOptInInspectAndHide",
         "MalyshUITests/MalyshUITests/testFeedingReminderSettingsOfferSystemSettingsWhenDenied",
         "MalyshUITests/MalyshUITests/testFirstLaunchSavesConfirmedBirthdayAndOffersExistingProfile",
+        "MalyshUITests/MalyshUITests/testInterfaceResolvesEnglishAndKazakhPreferences",
     ],
     "live-activity": [
         "MalyshUITests/LiveActivityUITests",

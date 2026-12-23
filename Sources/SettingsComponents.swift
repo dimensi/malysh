@@ -114,9 +114,9 @@ struct PartnerNotificationPreview: View {
         Group {
             if let kind = kinds.contains(.bottle) ? EventKind.bottle : kinds.first {
                 NotificationPreview(
-                    title: "Малыш",
+                    title: String(localized: "app.name"),
                     message: sampleMessage(for: kind),
-                    time: "сейчас"
+                    time: String(localized: "сейчас")
                 )
             } else {
                 Text("Не выбран ни один вид событий. Уведомления не будут приходить.")
@@ -132,10 +132,10 @@ struct PartnerNotificationPreview: View {
     /// Mirrors the remote alert copy in Server/PartnerPushRelay/apns.go, not the local fallback.
     private func sampleMessage(for kind: EventKind) -> String {
         switch kind {
-        case .bottle: "Папа записал бутылочку"
-        case .breast: "Мама начала кормление грудью"
-        case .diaper: "Папа сменил подгузник"
-        case .sleep: "Папа начал сон"
+        case .bottle: String(localized: "Папа записал бутылочку")
+        case .breast: String(localized: "Мама начала кормление грудью")
+        case .diaper: String(localized: "Папа сменил подгузник")
+        case .sleep: String(localized: "Папа начал сон")
         }
     }
 }

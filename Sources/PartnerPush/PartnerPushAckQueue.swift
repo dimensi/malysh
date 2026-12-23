@@ -24,6 +24,7 @@ enum PartnerPushAckReason: String, Codable, Sendable {
     case activitiesDisabled = "activities_disabled"
     case kindDisabled = "kind_disabled"
     case accountMismatch = "account_mismatch"
+    case accountChanged = "account_changed"
     case unspecified
 }
 

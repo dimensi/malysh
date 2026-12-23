@@ -167,7 +167,7 @@ struct HealthChecklistSections: View {
             itemRows(items)
         } label: {
             VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
-                Text(stage.age)
+                Text(items.compactMap(\.displayAge).first ?? stage.age)
                     .font(AppDesign.Typography.itemTitle)
                 if isVaccine, let start = stage.start {
                     Text(stage.end.map { "\(compactDate(start)) — \(compactDate($0))" } ?? compactDate(start))
@@ -199,8 +199,11 @@ struct HealthChecklistSections: View {
             let completed = projection.completedKeys.contains(item.key)
             if item.key == "doctor-pediatrician-0m", item.disposition == .normal, !completed {
                 NavigationLink(value: HealthRoute.plan(item.key)) {
-                    HealthHomeRow(title: item.title, detail: "Профилактический осмотр в первые 28 дней жизни.",
-                                  icon: .kind(item.kind))
+                    HealthHomeRow(
+                        title: item.displayTitle,
+                        detail: String(localized: "Профилактический осмотр в первые 28 дней жизни."),
+                        icon: .kind(item.kind)
+                    )
                 }
                 .listRowInsets(.vertical, AppDesign.Spacing.related)
             } else {
@@ -230,36 +233,38 @@ private struct HealthChecklistPlanLink: View {
     let toggle: () -> Void
 
     private var title: String {
-        guard item.kind == .vaccine, item.source != nil, !item.infections.isEmpty else { return item.title }
-        let infection = item.infections.joined(separator: ", ")
-        guard let dose = item.dose else { return infection }
+        guard item.kind == .vaccine, item.source != nil, !item.infections.isEmpty else { return item.displayTitle }
+        let infection = HealthLocalization.joinedInfections(item.displayInfections)
+        guard let dose = item.displayDose else { return infection }
         return "\(infection) · \(dose.components(separatedBy: " (")[0].healthUnbreakableDose)"
     }
 
     private var status: String? {
         if completed {
-            return "Выполнено"
+            return String(localized: "Выполнено")
         }
         switch item.disposition {
         case .normal:
             if item.approximate == true {
-                return "Примерный срок"
+                return String(localized: "Примерный срок")
             }
-            return item.isReferenceOnly ? "Сезонная вакцинация" : nil
-        case .deferred: return "Перенесено"
+            return item.isReferenceOnly ? String(localized: "Сезонная вакцинация") : nil
+        case .deferred: return String(localized: "Перенесено")
         case .exempt:
-            return HealthExemptionPolicy.isExpired(item.exemptionUntil) ? "Срок медотвода истёк" : "Медотвод"
-        case .notApplicable: return "Неприменимо"
+            return HealthExemptionPolicy.isExpired(item.exemptionUntil)
+                ? String(localized: "Срок медотвода истёк") : String(localized: "Медотвод")
+        case .notApplicable: return String(localized: "Неприменимо")
         }
     }
 
     private var detail: String {
-        var parts = [status, item.condition].compactMap(\.self)
+        var parts = [status, item.displayCondition].compactMap(\.self)
         if let risk = item.dose?.components(separatedBy: "; ").last, risk.hasPrefix("для групп риска") {
-            parts.append(String(risk.trimmingCharacters(in: CharacterSet(charactersIn: ")"))))
+            let value = String(risk.trimmingCharacters(in: CharacterSet(charactersIn: ")")))
+            parts.append(HealthLocalization.localized(value))
         }
         if item.disposition == .exempt, let until = item.exemptionUntil, let date = until.healthDate {
-            parts.append("до \(compactDate(date))")
+            parts.append(String(localized: "до \(compactDate(date))"))
         }
         if let day = actualDay?.healthDate, completed {
             parts.append(compactDate(day))
@@ -288,12 +293,12 @@ private struct HealthChecklistPlanLink: View {
 
     private var toggleLabel: String {
         if !completed {
-            return "Отметить выполнение: \(item.title)"
+            return String(localized: "Отметить выполнение: \(item.displayTitle)")
         }
         if canRemove {
-            return "Снять отметку о выполнении: \(item.title)"
+            return String(localized: "Снять отметку о выполнении: \(item.displayTitle)")
         }
-        return "Открыть подробности: \(item.title)"
+        return String(localized: "Открыть подробности: \(item.displayTitle)")
     }
 
     private var marker: some View {
@@ -310,8 +315,8 @@ private struct HealthChecklistPlanLink: View {
                 Button(action: toggle) { marker }
                     .buttonStyle(.borderless)
                     .disabled(isWriting)
-                    .accessibilityLabel(toggleLabel)
-                    .accessibilityValue(detail.isEmpty ? "Не выполнено" : detail)
+                    .accessibilityLabel(Text(toggleLabel))
+                    .accessibilityValue(detail.isEmpty ? String(localized: "Не выполнено") : detail)
             } else if item.kind == .vaccine, !item.isReferenceOnly {
                 marker.accessibilityHidden(true)
             }
@@ -328,8 +333,10 @@ private struct HealthChecklistPlanLink: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(minHeight: AppDesign.Metrics.minimumTouch, alignment: .leading)
             }
-            .accessibilityLabel(item.title)
-            .accessibilityValue(detail.isEmpty && !item.isReferenceOnly ? "Не выполнено" : detail)
+            .accessibilityLabel(Text(item.displayTitle))
+            .accessibilityValue(
+                detail.isEmpty && !item.isReferenceOnly ? String(localized: "Не выполнено") : detail
+            )
         }
         .listRowInsets(.vertical, AppDesign.Spacing.related)
         .listRowInsets(.leading, AppDesign.Spacing.related)
@@ -338,7 +345,7 @@ private struct HealthChecklistPlanLink: View {
 
 private func compactDate(_ date: Date) -> String {
     let calendar = CivilDay.healthCalendar
-    let format = Date.FormatStyle(locale: Locale(identifier: "ru_RU"), calendar: calendar,
+    let format = Date.FormatStyle(locale: .current, calendar: calendar,
                                   timeZone: calendar.timeZone).day().month(.abbreviated)
     return date.formatted(calendar.isDate(date, equalTo: .now, toGranularity: .year) ? format : format.year())
 }

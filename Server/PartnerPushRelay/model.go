@@ -142,6 +142,7 @@ type devicesRequest struct {
 	PushToStartToken   string         `json:"pushToStartToken"`
 	Kinds              []string       `json:"kinds"`
 	SuppressActivities bool           `json:"suppressActivities,omitempty"`
+	LocalizedAlertsV1  bool           `json:"localizedAlertsV1,omitempty"`
 	Roster             *partnerRoster `json:"roster,omitempty"`
 }
 
@@ -369,6 +370,7 @@ type registration struct {
 	PushToStartToken   string
 	Kinds              []string
 	SuppressActivities bool
+	LocalizedAlertsV1  bool `json:",omitempty"`
 	Inactive           bool
 	AppVersion         string `json:",omitempty"`
 }

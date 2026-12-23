@@ -62,7 +62,8 @@ struct DiaryRootView: View {
             ProgressView()
         case .loadFailed:
             heading("Не удалось открыть дневник", symbol: "exclamationmark.icloud")
-            Text(store.errorMessage ?? "Попробуйте открыть хранилище ещё раз.").foregroundStyle(.secondary)
+            Text(store.errorMessage ?? String(localized: "Попробуйте открыть хранилище ещё раз."))
+                .foregroundStyle(.secondary)
             primary("Попробовать снова", id: "onboarding.storage.retry") {
                 Task {
                     await CareActivityRuntime.shared.ensureReady(checkCloudAccount: false)
@@ -155,7 +156,8 @@ struct DiaryRootView: View {
             Text("Имя ребёнка").font(.headline)
                 .accessibilityHidden(true)
             TextField("Имя ребёнка", text: $name,
-                      prompt: Text("Малыш").foregroundStyle(AppDesign.Palette.primaryText.opacity(0.72)))
+                      prompt: Text(verbatim: String(localized: "app.name"))
+                          .foregroundStyle(AppDesign.Palette.primaryText.opacity(0.72)))
                 .textContentType(.givenName)
                 .textInputAutocapitalization(.words)
                 .textFieldStyle(.plain)
@@ -185,8 +187,12 @@ struct DiaryRootView: View {
             if received {
                 receivedInvitationStatus
             } else {
-                Text("Попросите другого родителя отправить приглашение из настроек семейного дневника. "
-                    + "Откройте полученную ссылку на этом iPhone.")
+                Text(
+                    """
+                    Попросите другого родителя отправить приглашение из настроек семейного дневника. \
+                    Откройте полученную ссылку на этом iPhone.
+                    """
+                )
                 Label("Ожидаем приглашение", systemImage: "envelope")
                     .font(.headline)
                     .diaryCard(color: AppDesign.Palette.sleep)
@@ -241,7 +247,7 @@ struct DiaryRootView: View {
         .accessibilityIdentifier("onboarding.restore.local")
     }
 
-    private func heading(_ title: String, symbol: String) -> some View {
+    private func heading(_ title: LocalizedStringKey, symbol: String) -> some View {
         VStack(alignment: .leading, spacing: AppDesign.Spacing.row) {
             if !dynamicTypeSize.isAccessibilitySize {
                 Image(systemName: symbol)
@@ -255,7 +261,7 @@ struct DiaryRootView: View {
         }
     }
 
-    private func primary(_ title: String, id: String, action: @escaping () -> Void) -> some View {
+    private func primary(_ title: LocalizedStringKey, id: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(title)
                 .font(.headline)
@@ -274,7 +280,7 @@ struct DiaryRootView: View {
         .accessibilityIdentifier("onboarding.back")
     }
 
-    private func choice(_ title: String, detail: String, symbol: String, prominent: Bool,
+    private func choice(_ title: LocalizedStringKey, detail: LocalizedStringKey, symbol: String, prominent: Bool,
                         action: @escaping () -> Void) -> some View
     {
         Button(action: action) {

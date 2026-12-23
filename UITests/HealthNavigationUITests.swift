@@ -83,12 +83,17 @@ final class HealthNavigationUITests: XCTestCase {
 
     // PL: a locked cold visit link shows only the paywall, and dismissing it does not open the visit.
     func testLockedHealthRejectsColdVisitLink() throws {
-        let app = XCUIApplication()
+        let app = testApplication()
         let visitURL = try XCTUnwrap(URL(
             string: "malysh://health/visits/11111111-1111-4111-8111-111111111111"
                 + "?baby=22222222-2222-4222-8222-222222222222"
         ))
-        app.launchArguments = ["--ui-testing", "--reset-data", "--health-navigation-fixture", "--pro-locked"]
+        app.launchArguments = testLaunchArguments([
+            "--ui-testing",
+            "--reset-data",
+            "--health-navigation-fixture",
+            "--pro-locked",
+        ])
         try app.open(visitURL)
 
         let dismiss = app.buttons["diary.pro.dismiss"]
@@ -235,6 +240,10 @@ final class HealthNavigationUITests: XCTestCase {
         scrollToAndTap(manufacturer, in: app)
         manufacturer.typeText("Производитель из сертификата")
         dismissKeyboard(app)
+        let reaction = app.textFields["health.fact.reaction"]
+        scrollToAndTap(reaction, in: app)
+        reaction.typeText("Покраснение")
+        dismissKeyboard(app)
         XCTAssertFalse(app.buttons["Указать производителя"].exists)
         XCTAssertFalse(app.buttons["Указать реакцию"].exists)
         XCTAssertFalse(app.buttons["Добавить заметку"].exists)
@@ -255,20 +264,32 @@ final class HealthNavigationUITests: XCTestCase {
         // The plan card and the record details share the navigation title "Прививка"; wait for a detail-only action.
         let detailsBar = app.navigationBars["Прививка"]
         XCTAssertTrue(detailsBar.buttons["Изменить"].waitUntilHittable())
-        for value in ["БЦЖ-М", "A123", "0.5 мл", "Северный сад", "Иванова", "Заметка из сертификата"] {
+        for value in [
+            "БЦЖ-М", "A123", "0.5 мл", "Северный сад", "Иванова",
+            "Производитель из сертификата", "Покраснение", "Заметка из сертификата",
+        ] {
             scrollToVisible(row(app, labelContains: value), in: app)
             XCTAssertTrue(row(app, labelContains: value).exists, "Ожидалась строка: \(value)")
         }
 
-        let addReaction = row(app, labelContains: "Добавить реакцию")
-        scrollToAndTap(addReaction, in: app)
+        let editReaction = row(app, labelContains: "Изменить реакцию")
+        scrollToAndTap(editReaction, in: app)
         let reactionBar = app.navigationBars["Реакция"]
         XCTAssertTrue(reactionBar.waitUntilExists())
-        let reaction = app.textFields["health.fact.reaction"]
-        XCTAssertTrue(reaction.waitUntilHittable())
-        reaction.tap()
-        reaction.typeText("Покраснение")
+        let reactionField = app.textFields["health.fact.reaction"]
+        XCTAssertTrue(reactionField.waitUntilHittable())
+        reactionField.tap()
+        reactionField.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: "Покраснение".count))
         let reactionSave = reactionBar.buttons["Сохранить"]
+        XCTAssertTrue(reactionSave.waitUntilEnabled())
+        reactionSave.tap()
+        XCTAssertTrue(reactionBar.waitUntilGone())
+        let addReaction = row(app, labelContains: "Добавить реакцию")
+        scrollToAndTap(addReaction, in: app)
+        XCTAssertTrue(reactionBar.waitUntilExists())
+        XCTAssertTrue(reactionField.waitUntilHittable())
+        reactionField.tap()
+        reactionField.typeText("Покраснение")
         XCTAssertTrue(reactionSave.waitUntilEnabled())
         reactionSave.tap()
         XCTAssertTrue(reactionBar.waitUntilGone())
@@ -712,8 +733,8 @@ final class HealthNavigationUITests: XCTestCase {
     }
 
     private func launch(_ extra: [String]) -> XCUIApplication {
-        let app = XCUIApplication()
-        app.launchArguments = ["--ui-testing", "--reset-data"] + extra
+        let app = testApplication()
+        app.launchArguments = testLaunchArguments(["--ui-testing", "--reset-data"] + extra)
         app.launch()
         XCTAssertTrue(app.buttons["child.profile.open"].waitUntilExists(timeout: 10))
         return app

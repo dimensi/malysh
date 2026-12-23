@@ -326,7 +326,7 @@ struct ChildProfileView: View {
         case .headCircumference: "circle.dashed"
         }
         let latest = store.measurements.filter { $0.type == type }.min(by: ChildMeasurement.newestFirst)
-        let value = latest.map(measurementValue) ?? "Нет данных"
+        let value = latest.map(measurementValue) ?? String(localized: "Нет данных")
         return NavigationLink(value: Destination.history(type)) {
             VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
                 Image(systemName: symbol)
@@ -334,8 +334,11 @@ struct ChildProfileView: View {
                     .frame(height: measurementIconHeight)
                     .foregroundStyle(.secondary)
                     .accessibilityHidden(true)
-                Text(type == .headCircumference && dynamicTypeSize < .xxLarge ? "Голова" : type.label)
-                    .font(AppDesign.Typography.itemTitle)
+                Text(
+                    type == .headCircumference && dynamicTypeSize < .xxLarge
+                        ? String(localized: "Голова") : type.label
+                )
+                .font(AppDesign.Typography.itemTitle)
                 Text(value)
                     .font(AppDesign.Typography.detail)
                     .foregroundStyle(latest == nil ? AppDesign.Palette.secondaryText : AppDesign.Palette.primaryText)
@@ -490,7 +493,7 @@ private struct ChildProfileEditor: View {
             if !original.birthMeasurementsCompleted {
                 Section {
                     ForEach(MeasurementType.allCases, id: \.self) { type in
-                        let label = "\(type.label), \(type.unit)"
+                        let label = String(localized: "\(type.label), \(type.unit)")
                         VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
                             Text(label).font(AppDesign.Typography.detail)
                                 .accessibilityHidden(true)
@@ -541,8 +544,10 @@ private struct ChildProfileEditor: View {
         for (type, input) in birthInputs {
             let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty else { continue }
-            guard let value = Double(text.replacingOccurrences(of: ",", with: ".")), value.isFinite, value > 0 else {
-                errorMessage = "Проверьте введённые значения. Измерение должно быть больше нуля."
+            guard let value = ChildMeasurement.editorValue(text), value.isFinite, value > 0 else {
+                errorMessage = String(
+                    localized: "Проверьте введённые значения. Измерение должно быть больше нуля."
+                )
                 return
             }
             values[type] = value
@@ -566,7 +571,15 @@ private struct ChildProfileEditor: View {
 }
 
 private func measurementValue(_ measurement: ChildMeasurement) -> String {
-    "\(measurement.value.formatted(.number.precision(.fractionLength(0 ... 2)))) \(measurement.type.unit)"
+    let number = FloatingPointFormatStyle<Double>.number.precision(.fractionLength(0 ... 2))
+    return switch measurement.type {
+    case .weight:
+        Measurement(value: measurement.value, unit: UnitMass.grams)
+            .formatted(.measurement(width: .abbreviated, usage: .asProvided, numberFormatStyle: number))
+    case .height, .headCircumference:
+        Measurement(value: measurement.value, unit: UnitLength.centimeters)
+            .formatted(.measurement(width: .abbreviated, usage: .asProvided, numberFormatStyle: number))
+    }
 }
 
 struct MeasurementPresentation: Identifiable {
@@ -650,9 +663,12 @@ private struct MeasurementHistoryView: View {
     private func typePicker(shortLabels: Bool) -> some View {
         Picker("Показатель", selection: $type) {
             ForEach(MeasurementType.allCases, id: \.self) { option in
-                Text(shortLabels && option == .headCircumference ? "Голова" : option.label)
-                    .tag(option)
-                    .accessibilityLabel(option.label)
+                Text(
+                    shortLabels && option == .headCircumference
+                        ? String(localized: "Голова") : option.label
+                )
+                .tag(option)
+                .accessibilityLabel(option.label)
             }
         }
         .accessibilityIdentifier("measurement.type")
@@ -787,7 +803,7 @@ struct MeasurementEditor: View {
     }
 
     private var numericValue: Double? {
-        Double(value.replacingOccurrences(of: ",", with: "."))
+        ChildMeasurement.editorValue(value)
     }
 
     private var valid: Bool {

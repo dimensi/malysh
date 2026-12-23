@@ -30,8 +30,10 @@ public struct MilestoneCelebrationPayload: Decodable, Equatable, Sendable {
         self.yearlyStatistics = yearlyStatistics
     }
 
-    public static func decode(_ data: Data) throws -> Self {
-        try JSONDecoder().decode(Self.self, from: data)
+    public static func decode(_ data: Data, locale: Locale = .current) throws -> Self {
+        let decoder = JSONDecoder()
+        decoder.userInfo[.milestoneLocale] = locale
+        return try decoder.decode(Self.self, from: data)
     }
 
     public init(from decoder: Decoder) throws {
@@ -42,11 +44,16 @@ public struct MilestoneCelebrationPayload: Decodable, Equatable, Sendable {
             )
         }
 
+        let locale = decoder.userInfo[.milestoneLocale] as? Locale ?? .current
         let window = try values.decode(Window.self, forKey: .window)
+        let zone = window.timeZoneIdentifier.flatMap(TimeZone.init(identifier:)) ?? .gmt
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = zone
         try self.init(
             kind: window.id.kind,
             babyName: values.decode(String.self, forKey: .babyName),
-            period: "\(window.period.startDay.label) – \(window.period.endDayExclusive.label)",
+            period: "\(window.period.startDay.label(locale: locale, calendar: calendar)) – "
+                + "\(window.period.endDayExclusive.label(locale: locale, calendar: calendar))",
             totalDays: values.decode(Int.self, forKey: .totalDays),
             livedDays: values.decode(Int.self, forKey: .livedDays),
             daily: values.decode([Day].self, forKey: .daily).map(\.metrics.projection),
@@ -64,8 +71,13 @@ public struct MilestoneCelebrationPayload: Decodable, Equatable, Sendable {
         let month: Int
         let day: Int
 
-        var label: String {
-            String(format: "%02d.%02d.%04d", day, month, year)
+        func label(locale: Locale, calendar: Calendar) -> String {
+            guard let date = calendar.date(from: DateComponents(year: year, month: month, day: day, hour: 12)) else {
+                return String(format: "%02d.%02d.%04d", day, month, year)
+            }
+            return date.formatted(Date.FormatStyle(
+                date: .numeric, time: .omitted, locale: locale, calendar: calendar, timeZone: calendar.timeZone
+            ))
         }
     }
 
@@ -77,6 +89,7 @@ public struct MilestoneCelebrationPayload: Decodable, Equatable, Sendable {
         }
 
         let id: ID
+        let timeZoneIdentifier: String?
         let period: Period
     }
 
@@ -154,4 +167,8 @@ public struct CelebrationMetrics: Equatable, Sendable {
         self.weightGrams = weightGrams
         self.heightCM = heightCM
     }
+}
+
+private extension CodingUserInfoKey {
+    static let milestoneLocale = CodingUserInfoKey(rawValue: "MilestoneCelebration.locale")!
 }

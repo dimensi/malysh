@@ -58,11 +58,13 @@ struct HealthPlanDetailView: View {
         let legacy = projection.legacyCalendarKeys.contains(key)
         let hasBaseline = projection.calendarBaseline(for: key) != nil
         let resetMessage = if !hasBaseline {
-            "Пункт больше не входит в актуальный календарь; сохранённые данные пункта будут удалены."
+            String(localized: "Пункт больше не входит в актуальный календарь; сохранённые данные пункта будут удалены.")
         } else if legacy {
-            "Старая копия будет удалена; сроки снова будут по календарю. Заметка и клиника сохранятся."
+            String(
+                localized: "Старая копия будет удалена; сроки снова будут по календарю. Заметка и клиника сохранятся."
+            )
         } else {
-            "Перенос, медотвод и причина будут сняты. Заметка и клиника сохранятся."
+            String(localized: "Перенос, медотвод и причина будут сняты. Заметка и клиника сохранятся.")
         }
         Group {
             if let item = projection.planItem(for: key) {
@@ -213,7 +215,7 @@ struct HealthPlanDetailView: View {
     ) -> some View {
         Section {
             VStack(alignment: .leading, spacing: AppDesign.Spacing.group) {
-                Text(item.title)
+                Text(item.displayTitle)
                     .font(.title2.bold())
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityAddTraits(.isHeader)
@@ -226,13 +228,13 @@ struct HealthPlanDetailView: View {
     private func statusBlock(
         _ item: HealthPlanItem, baseline: HealthPlanItem?, legacy: Bool, showsMoveControl: Bool
     ) -> some View {
-        if item.kind == .vaccine, let stage = item.dose {
+        if item.kind == .vaccine, let stage = item.displayDose {
             Text(stage)
                 .foregroundStyle(.secondary)
         }
         timingRows(item, baseline: baseline)
         if let condition = item.condition, !condition.isEmpty {
-            Label(condition, systemImage: "info.circle")
+            Label(item.displayCondition ?? condition, systemImage: "info.circle")
                 .font(.subheadline)
         }
         if let facility = item.facility {
@@ -268,7 +270,7 @@ struct HealthPlanDetailView: View {
     private func referenceTiming(_ item: HealthPlanItem) -> some View {
         Text("Сезонная вакцинация")
             .foregroundStyle(.secondary)
-        if let age = item.age {
+        if let age = item.displayAge {
             Text(age)
                 .foregroundStyle(.secondary)
         }
@@ -279,7 +281,7 @@ struct HealthPlanDetailView: View {
         if let start = baseline?.recommended {
             LabeledContent("По календарю", value: HealthDateFormatting.range(start, baseline?.recommendedUntil))
         }
-        if let age = item.age {
+        if let age = item.displayAge {
             Text(age)
                 .foregroundStyle(.secondary)
         }
@@ -316,7 +318,7 @@ struct HealthPlanDetailView: View {
             Text(HealthDateFormatting.range(start, item.recommendedUntil))
                 .foregroundStyle(.secondary)
         }
-        if let age = item.age {
+        if let age = item.displayAge {
             Text(age)
                 .foregroundStyle(.secondary)
         }
@@ -374,7 +376,7 @@ struct HealthPlanDetailView: View {
                     case .completed:
                         EmptyView()
                     case let .active(record):
-                        primaryLink("Открыть визит", symbol: "calendar", route: .visit(record.id))
+                        primaryLink(String(localized: "Открыть визит"), symbol: "calendar", route: .visit(record.id))
                         if projection.healthOptionalDoseIsActionable(item) {
                             secondaryButton(completionTitle(item.kind), symbol: completionSymbol(item.kind)) {
                                 editor = .fact(item)
@@ -382,12 +384,16 @@ struct HealthPlanDetailView: View {
                         }
                     case let .outcome(record, visit):
                         if projection.healthOptionalDoseIsActionable(item) {
-                            primaryButton("Записать результат", symbol: "square.and.pencil") {
+                            primaryButton(String(localized: "Записать результат"), symbol: "square.and.pencil") {
                                 editor = .outcome(record, visit)
                             }
-                            secondaryLink("Открыть визит", symbol: "calendar", route: .visit(record.id))
+                            secondaryLink(
+                                String(localized: "Открыть визит"), symbol: "calendar", route: .visit(record.id)
+                            )
                         } else {
-                            primaryLink("Открыть визит", symbol: "calendar", route: .visit(record.id))
+                            primaryLink(
+                                String(localized: "Открыть визит"), symbol: "calendar", route: .visit(record.id)
+                            )
                         }
                     case .none:
                         itemActions(item, projection: projection, due: due, canSchedule: canSchedule)
@@ -463,12 +469,19 @@ struct HealthPlanDetailView: View {
             switch item.disposition {
             case .exempt:
                 let expired = HealthExemptionPolicy.isExpired(item.exemptionUntil)
-                primaryButton(expired ? "Пересмотреть медотвод" : "Изменить медотвод",
-                              symbol: "cross.case") { editor = .exempt(item) }
-                secondaryButton("Вернуть к календарю", symbol: "arrow.counterclockwise") { requestReset() }
+                let title = expired
+                    ? String(localized: "Пересмотреть медотвод") : String(localized: "Изменить медотвод")
+                primaryButton(title, symbol: "cross.case") { editor = .exempt(item) }
+                secondaryButton(String(localized: "Вернуть к календарю"), symbol: "arrow.counterclockwise") {
+                    requestReset()
+                }
             case .notApplicable:
-                primaryButton("Изменить статус", symbol: "circle.slash") { editor = .notApplicable(item) }
-                secondaryButton("Вернуть к календарю", symbol: "arrow.counterclockwise") { requestReset() }
+                primaryButton(String(localized: "Изменить статус"), symbol: "circle.slash") {
+                    editor = .notApplicable(item)
+                }
+                secondaryButton(String(localized: "Вернуть к календарю"), symbol: "arrow.counterclockwise") {
+                    requestReset()
+                }
             case .deferred:
                 deferredActions(item, due: due, canSchedule: canSchedule)
             case .normal:
@@ -481,9 +494,13 @@ struct HealthPlanDetailView: View {
     private func manualActions(_ item: HealthPlanItem, due: Bool, canSchedule: Bool) -> some View {
         if due {
             primaryButton(completionTitle(item.kind), symbol: completionSymbol(item.kind)) { editor = .fact(item) }
-            secondaryButton("Изменить назначение", symbol: "pencil") { editor = .plan(item, planRecord(item)) }
+            secondaryButton(String(localized: "Изменить назначение"), symbol: "pencil") {
+                editor = .plan(item, planRecord(item))
+            }
         } else if canSchedule {
-            primaryButton("Запланировать визит", symbol: "calendar.badge.plus") { editor = .newVisit(item) }
+            primaryButton(String(localized: "Запланировать визит"), symbol: "calendar.badge.plus") {
+                editor = .newVisit(item)
+            }
             secondaryButton(completionTitle(item.kind), symbol: completionSymbol(item.kind)) { editor = .fact(item) }
         } else {
             primaryButton(completionTitle(item.kind), symbol: completionSymbol(item.kind)) { editor = .fact(item) }
@@ -494,13 +511,19 @@ struct HealthPlanDetailView: View {
     private func deferredActions(_ item: HealthPlanItem, due: Bool, canSchedule: Bool) -> some View {
         if due {
             primaryButton(completionTitle(item.kind), symbol: completionSymbol(item.kind)) { editor = .fact(item) }
-            secondaryButton("Изменить перенос", symbol: "calendar.badge.clock") { editor = .deferred(item) }
+            secondaryButton(String(localized: "Изменить перенос"), symbol: "calendar.badge.clock") {
+                editor = .deferred(item)
+            }
         } else if canSchedule {
-            primaryButton("Запланировать визит", symbol: "calendar.badge.plus") { editor = .newVisit(item) }
+            primaryButton(String(localized: "Запланировать визит"), symbol: "calendar.badge.plus") {
+                editor = .newVisit(item)
+            }
             secondaryButton(completionTitle(item.kind), symbol: completionSymbol(item.kind)) { editor = .fact(item) }
         } else {
             primaryButton(completionTitle(item.kind), symbol: completionSymbol(item.kind)) { editor = .fact(item) }
-            secondaryButton("Изменить перенос", symbol: "calendar.badge.clock") { editor = .deferred(item) }
+            secondaryButton(String(localized: "Изменить перенос"), symbol: "calendar.badge.clock") {
+                editor = .deferred(item)
+            }
         }
     }
 
@@ -509,10 +532,14 @@ struct HealthPlanDetailView: View {
         if due {
             primaryButton(completionTitle(item.kind), symbol: completionSymbol(item.kind)) { editor = .fact(item) }
             if canSchedule {
-                secondaryButton("Запланировать визит", symbol: "calendar.badge.plus") { editor = .newVisit(item) }
+                secondaryButton(String(localized: "Запланировать визит"), symbol: "calendar.badge.plus") {
+                    editor = .newVisit(item)
+                }
             }
         } else if canSchedule {
-            primaryButton("Запланировать визит", symbol: "calendar.badge.plus") { editor = .newVisit(item) }
+            primaryButton(String(localized: "Запланировать визит"), symbol: "calendar.badge.plus") {
+                editor = .newVisit(item)
+            }
             secondaryButton(completionTitle(item.kind), symbol: completionSymbol(item.kind)) { editor = .fact(item) }
         } else {
             primaryButton(completionTitle(item.kind), symbol: completionSymbol(item.kind)) { editor = .fact(item) }
@@ -521,9 +548,9 @@ struct HealthPlanDetailView: View {
 
     private func completionTitle(_ kind: HealthKind) -> String {
         switch kind {
-        case .vaccine: "Отметить прививку"
-        case .doctor: "Отметить посещение"
-        case .exam: "Отметить обследование"
+        case .vaccine: String(localized: "Отметить прививку")
+        case .doctor: String(localized: "Отметить посещение")
+        case .exam: String(localized: "Отметить обследование")
         }
     }
 
@@ -628,24 +655,27 @@ struct HealthPlanDetailView: View {
                     text: Binding(
                         get: { noteEdit == nil ? item.note : noteEdit?.text },
                         set: { value in
-                            if value == item.note {
-                                noteEdit = nil
-                            } else if var draft = noteEdit {
+                            if var draft = noteEdit {
                                 draft.text = value
                                 noteEdit = draft
-                            } else {
+                            } else if value != item.note {
                                 noteEdit = NoteEdit(original: item.note?.healthFieldValue, text: value)
                             }
                         }
                     ),
-                    accessibilityIdentifier: "health.plan.note",
-                    onEditingEnded: {
-                        if let noteEdit, noteEdit.text?.healthFieldValue == item.note?.healthFieldValue {
-                            self.noteEdit = nil
+                    accessibilityIdentifier: "health.plan.note"
+                )
+                if (noteEdit == nil ? item.note : noteEdit?.text)?.healthFieldValue != nil {
+                    Button("Очистить заметку") {
+                        if var draft = noteEdit {
+                            draft.text = nil
+                            noteEdit = draft
+                        } else {
+                            noteEdit = NoteEdit(original: item.note?.healthFieldValue, text: nil)
                         }
                     }
-                )
-                if let noteEdit, noteEdit.text?.healthFieldValue != item.note?.healthFieldValue {
+                }
+                if let noteEdit {
                     Button("Сохранить заметку") { saveNote(item, edit: noteEdit) }
                     Button("Отменить изменения") { self.noteEdit = nil }
                 }
@@ -680,7 +710,10 @@ struct HealthPlanDetailView: View {
                     return
                 }
                 guard saved == edit.original else {
-                    noteError = String(localized: "Заметка уже изменилась. Скопируйте свой текст, затем отмените изменения, чтобы увидеть сохранённую версию.")
+                    noteError =
+                        String(
+                            localized: "Заметка уже изменилась. Скопируйте свой текст, затем отмените изменения, чтобы увидеть сохранённую версию."
+                        )
                     return
                 }
                 var draft = target.personalization
@@ -710,7 +743,7 @@ struct HealthPlanDetailView: View {
             return visit.status == .awaiting || (visit.status.hasScheduledTime && visit.end > now)
         }
         if !visits.isEmpty || !candidates.isEmpty {
-            Section(current.isEmpty ? "Визиты" : "Визит") {
+            Section(current.isEmpty ? String(localized: "Визиты") : String(localized: "Визит")) {
                 visitLinks(visits)
                 if !candidates.isEmpty {
                     Button("Привязать существующий визит") { editor = .existingVisit(item) }
@@ -725,9 +758,9 @@ struct HealthPlanDetailView: View {
                 let zone = TimeZone(identifier: visit.timeZoneID) ?? .current
                 HealthDetailLink(store: store, baby: baby, route: .visit(record.id), path: path) {
                     LabeledContent(
-                        visit.title,
+                        visit.displayTitle,
                         value: visit.start.formatted(
-                            Date.FormatStyle(date: .abbreviated, time: .shortened, timeZone: zone)
+                            Date.FormatStyle(date: .abbreviated, time: .shortened, locale: .current, timeZone: zone)
                         )
                     )
                 }
@@ -744,7 +777,7 @@ struct HealthPlanDetailView: View {
                 ForEach(history) { record in
                     if case let .fact(fact) = record.body {
                         HealthDetailLink(store: store, baby: baby, route: .fact(record.id), path: path) {
-                            LabeledContent(fact.title, value: fact.day.healthDayLabel)
+                            LabeledContent(fact.displayTitle, value: fact.day.healthDayLabel)
                         }
                     }
                 }
@@ -811,7 +844,7 @@ struct HealthPlanInfoView: View {
 
     var body: some View {
         List {
-            if let guidance = item.guidance ?? baseline?.guidance {
+            if let guidance = item.displayGuidance ?? baseline?.displayGuidance {
                 Section {
                     Text(guidance)
                 }
@@ -819,13 +852,16 @@ struct HealthPlanInfoView: View {
             Section {
                 if let source = item.source ?? baseline?.source {
                     if let reference = sources.first(where: { $0.id == source }) {
+                        let localizedSource = HealthLocalization.localizedScheduleSource(reference)
+                        let version = HealthLocalization.localizedScheduleVersion(reference)
+                        let checked = HealthLocalization.referenceDate(reference.checked) ?? reference.checked
                         VStack(alignment: .leading, spacing: AppDesign.Spacing.group) {
                             Link(destination: reference.url) {
-                                Label(reference.title, systemImage: "arrow.up.right.square")
+                                Label(localizedSource.title, systemImage: "arrow.up.right.square")
                                     .frame(minHeight: AppDesign.Metrics.minimumTouch, alignment: .leading)
                             }
-                            Text("Документ: \(reference.version) · Проверено: \(reference.checked)")
-                            if let limitations = reference.limitations {
+                            Text("Документ: \(version) · Проверено: \(checked)")
+                            if let limitations = localizedSource.limitations {
                                 Text(limitations)
                             }
                         }
@@ -895,7 +931,10 @@ private struct HealthPlanVisitPicker: View {
                 Button {
                     attach(record, visit: visit)
                 } label: {
-                    LabeledContent(visit.title, value: visit.start.formatted(date: .abbreviated, time: .shortened))
+                    LabeledContent(
+                        visit.displayTitle,
+                        value: visit.start.formatted(date: .abbreviated, time: .shortened)
+                    )
                 }
             }
         }

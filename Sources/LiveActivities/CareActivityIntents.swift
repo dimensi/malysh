@@ -6,8 +6,10 @@ private enum CareIntentFailure: Error, LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .invalidParameters: "Не удалось найти запись для этого действия. Откройте приложение «Малыш»."
-        case .appUnavailable: "Для изменения записи откройте приложение «Малыш»."
+        case .invalidParameters:
+            String(localized: "Не удалось найти запись для этого действия. Откройте приложение «Малыш».")
+        case .appUnavailable:
+            String(localized: "Для изменения записи откройте приложение «Малыш».")
         }
     }
 }

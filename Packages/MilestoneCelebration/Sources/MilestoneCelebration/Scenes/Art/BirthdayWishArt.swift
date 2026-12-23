@@ -46,8 +46,8 @@ struct BirthdayWishArt: View {
         GeometryReader { proxy in
             let scale = min(proxy.size.width / 1080, proxy.size.height / 1920)
             let caption = ZStack {
-                Text("Первый день рождения").hidden()
-                Text(elapsed < 0 ? "Загадай желание" : "Первый день рождения")
+                Text("Первый день рождения", bundle: .module).hidden()
+                Text(elapsed < 0 ? "Загадай желание" : "Первый день рождения", bundle: .module)
             }
             .font(.system(.title2, design: .serif).weight(.semibold))
             .fixedSize(horizontal: false, vertical: true)

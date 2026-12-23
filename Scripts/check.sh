@@ -36,5 +36,6 @@ run xcodebuild \
     -derivedDataPath "$DERIVED_DATA_PATH" \
     -resultBundlePath "$RESULT_BUNDLE_PATH" \
     -parallel-testing-enabled NO \
+    -testLanguage ru -testRegion RU \
     "$@" \
     test

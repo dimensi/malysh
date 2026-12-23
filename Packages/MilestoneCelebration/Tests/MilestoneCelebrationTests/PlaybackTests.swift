@@ -65,7 +65,8 @@ final class PlaybackTests: XCTestCase {
         let stats = CelebrationMetrics(
             feedings: 21, sleepSeconds: 487 * 3600 + 100, diapers: 999, weightGrams: 6400, heightCM: 24
         )
-        XCTAssertEqual(BirthdayFacts.lines(for: stats), [
+        let ru = Locale(identifier: "ru_RU")
+        XCTAssertEqual(BirthdayFacts.lines(for: stats, locale: ru), [
             "21 тёплое кормление",
             "487 часов сладких снов",
             "На 6,4 кг больше счастья",
@@ -76,7 +77,7 @@ final class PlaybackTests: XCTestCase {
             (11, "11 тёплых кормлений"), (21, "21 тёплое кормление"),
         ]
         for form in feedingForms {
-            let lines = BirthdayFacts.lines(for: CelebrationMetrics(feedings: form.0))
+            let lines = BirthdayFacts.lines(for: CelebrationMetrics(feedings: form.0), locale: ru)
             XCTAssertEqual(lines, [form.1])
         }
         let sleepForms: [(Double, String)] = [
@@ -84,14 +85,27 @@ final class PlaybackTests: XCTestCase {
             (39600, "11 часов сладких снов"), (75600, "21 час сладких снов"),
         ]
         for form in sleepForms {
-            let lines = BirthdayFacts.lines(for: CelebrationMetrics(sleepSeconds: form.0))
+            let lines = BirthdayFacts.lines(for: CelebrationMetrics(sleepSeconds: form.0), locale: ru)
             XCTAssertEqual(lines, [form.1])
         }
         XCTAssertEqual(BirthdayFacts.lines(for: CelebrationMetrics(
             feedings: 0, sleepSeconds: 0, diapers: 40, weightGrams: 0, heightCM: -5
-        )), [])
-        XCTAssertEqual(BirthdayFacts.lines(for: CelebrationMetrics(weightGrams: 40, heightCM: 0)), [])
-        XCTAssertEqual(BirthdayFacts.lines(for: CelebrationMetrics(weightGrams: 7200)), ["На 7,2 кг больше счастья"])
+        ), locale: ru), [])
+        XCTAssertEqual(BirthdayFacts.lines(for: CelebrationMetrics(weightGrams: 40, heightCM: 0), locale: ru), [])
+        XCTAssertEqual(BirthdayFacts.lines(for: CelebrationMetrics(weightGrams: 7200), locale: ru),
+                       ["На 7,2 кг больше счастья"])
+        let en = Locale(identifier: "en_US")
+        XCTAssertEqual(BirthdayFacts.lines(for: stats, locale: en), [
+            "21 warm feedings",
+            "487 hours of sweet sleep",
+            "6.4 kg more happiness",
+            "24 cm closer to the stars",
+        ])
+        let kk = Locale(identifier: "kk_KZ")
+        XCTAssertEqual(BirthdayFacts.lines(for: CelebrationMetrics(feedings: 2, sleepSeconds: 7200), locale: kk), [
+            "2 жылы тамақтандыру",
+            "2 сағат тәтті ұйқы",
+        ])
     }
 
     @MainActor

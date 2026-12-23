@@ -29,24 +29,30 @@ struct HealthOnboardingView: View {
 
                 TabView(selection: $page) {
                     previewPage(
-                        "Всё по возрасту",
-                        description: "Смотрите, какие осмотры, обследования и прививки предстоят, и отмечайте выполненные."
+                        String(localized: "Всё по возрасту"),
+                        description: String(
+                            localized: "Смотрите, какие осмотры, обследования и прививки предстоят, и отмечайте выполненные."
+                        )
                     ) {
                         checklist
                     }
                     .tag(0)
 
                     previewPage(
-                        "Визиты и напоминания",
-                        description: "Записывайте время приёма и ставьте напоминание, чтобы не забыть о визите."
+                        String(localized: "Визиты и напоминания"),
+                        description: String(
+                            localized: "Записывайте время приёма и ставьте напоминание, чтобы не забыть о визите."
+                        )
                     ) {
                         visit
                     }
                     .tag(1)
 
                     previewPage(
-                        "История под рукой",
-                        description: "Храните результаты осмотров, обследований и прививок в одном месте."
+                        String(localized: "История под рукой"),
+                        description: String(
+                            localized: "Храните результаты осмотров, обследований и прививок в одном месте."
+                        )
                     ) {
                         history
                     }
@@ -101,7 +107,7 @@ struct HealthOnboardingView: View {
         .padding(.vertical, AppDesign.Spacing.row)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Страница")
-        .accessibilityValue("\(page + 1) из 3")
+        .accessibilityValue(String(localized: "\(page + 1) из 3"))
         .accessibilityAdjustableAction { direction in
             withAnimation(animation) {
                 switch direction {
@@ -135,7 +141,7 @@ struct HealthOnboardingView: View {
         .frame(maxWidth: contentMaxWidth)
     }
 
-    private var footerTitle: String {
+    private var footerTitle: LocalizedStringKey {
         guard page == 2 else { return "Продолжить" }
 
         return unlocked ? "Открыть Здоровье" : "Открыть с Малыш Про"
@@ -200,7 +206,7 @@ struct HealthOnboardingView: View {
         }
     }
 
-    private func checklistRow(_ title: String, completed: Binding<Bool>) -> some View {
+    private func checklistRow(_ title: LocalizedStringKey, completed: Binding<Bool>) -> some View {
         let isCompleted = completed.wrappedValue
 
         return Button {
@@ -225,7 +231,11 @@ struct HealthOnboardingView: View {
 
     private var visit: some View {
         VStack(alignment: .leading, spacing: AppDesign.Spacing.row) {
-            HealthHomeRow(title: "Приём у педиатра", detail: "15 мая, 10:30", icon: .visit)
+            HealthHomeRow(
+                title: String(localized: "Приём у педиатра"),
+                detail: String(localized: "15 мая, 10:30"),
+                icon: .visit
+            )
 
             Divider()
 
@@ -235,9 +245,9 @@ struct HealthOnboardingView: View {
 
             if reminderEnabled {
                 NotificationPreview(
-                    title: "Напоминание",
-                    message: "Откройте приложение, чтобы посмотреть подробности.",
-                    time: "9:30"
+                    title: String(localized: "Напоминание"),
+                    message: String(localized: "Откройте приложение, чтобы посмотреть подробности."),
+                    time: String(localized: "9:30")
                 )
                 .transition(.opacity)
             }
@@ -251,7 +261,11 @@ struct HealthOnboardingView: View {
                 withAnimation(animation) { resultExpanded.toggle() }
             } label: {
                 disclosureRow(expanded: resultExpanded) {
-                    HealthHomeRow(title: "Осмотр педиатра", detail: "15 мая · Осмотр пройден", icon: .kind(.doctor))
+                    HealthHomeRow(
+                        title: String(localized: "Осмотр педиатра"),
+                        detail: String(localized: "15 мая · Осмотр пройден"),
+                        icon: .kind(.doctor)
+                    )
                 }
             }
             .buttonStyle(.plain)
@@ -273,11 +287,19 @@ struct HealthOnboardingView: View {
 
             Divider()
 
-            HealthHomeRow(title: "УЗИ тазобедренных суставов", detail: "17 мая · Заключение", icon: .kind(.exam))
+            HealthHomeRow(
+                title: String(localized: "УЗИ тазобедренных суставов"),
+                detail: String(localized: "17 мая · Заключение"),
+                icon: .kind(.exam)
+            )
 
             Divider()
 
-            HealthHomeRow(title: "Вакцинация против гепатита B", detail: "20 мая · 2-я доза", icon: .kind(.vaccine))
+            HealthHomeRow(
+                title: String(localized: "Вакцинация против гепатита B"),
+                detail: String(localized: "20 мая · 2-я доза"),
+                icon: .kind(.vaccine)
+            )
         }
     }
 

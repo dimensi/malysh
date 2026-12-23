@@ -40,9 +40,10 @@ struct MilestoneDetailMetrics: View {
                     } else if nursing > 0 {
                         value(compactDuration(nursing), label: "Грудное вскармливание", artwork: "WidgetFeedingArt")
                     } else if feeding.formulaML > 0 {
-                        value("\(feeding.formulaML) мл", label: "Смесь", artwork: "WidgetFeedingArt")
+                        value(String(localized: "\(feeding.formulaML) мл"), label: "Смесь", artwork: "WidgetFeedingArt")
                     } else if feeding.expressedML > 0 {
-                        value("\(feeding.expressedML) мл", label: "Сцеженное молоко", artwork: "WidgetFeedingArt")
+                        value(String(localized: "\(feeding.expressedML) мл"), label: "Сцеженное молоко",
+                              artwork: "WidgetFeedingArt")
                     }
                     if hasFeeding, hasSleep || diaperCount > 0 {
                         Divider().padding(.horizontal, AppDesign.Spacing.actionInset)
@@ -88,16 +89,16 @@ struct MilestoneDetailMetrics: View {
                     value(duration(nursing), label: "Грудное вскармливание", detail: true)
                 }
                 if feeding.formulaML > 0 {
-                    value("\(feeding.formulaML) мл", label: "Смесь", detail: true)
+                    value(String(localized: "\(feeding.formulaML) мл"), label: "Смесь", detail: true)
                 }
                 if feeding.expressedML > 0 {
-                    value("\(feeding.expressedML) мл", label: "Сцеженное молоко", detail: true)
+                    value(String(localized: "\(feeding.expressedML) мл"), label: "Сцеженное молоко", detail: true)
                 }
                 if sleep.totalSeconds > 0 {
                     value(duration(sleep.totalSeconds), label: "Всего сна", detail: true)
                 }
                 if sleep.totalSeconds > 0, sleep.count > 0 {
-                    value("\(sleep.count)", label: "Снов", detail: true)
+                    value(sleep.count.formatted(), label: "Снов", detail: true)
                 }
                 if sleep.longestSeconds > 0, sleep.longestSeconds < sleep.totalSeconds {
                     value(duration(sleep.longestSeconds), label: "Самый долгий сон", detail: true)
@@ -162,7 +163,7 @@ struct MilestoneDetailMetrics: View {
         if let last = summary.last {
             let latest = last.value.formatted(.number.precision(.fractionLength(0 ... 2)))
             VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
-                value("\(latest) \(type.unit)", label: LocalizedStringKey(type.label))
+                value(String(localized: "\(latest) \(type.unit)"), label: LocalizedStringKey(type.label))
                 if summary.count > 1, let first = summary.first, first.value != last.value {
                     let start = first.value.formatted(.number.precision(.fractionLength(0 ... 2)))
                     Text("Было \(start) \(type.unit) · \(window.displayDate(first.measuredAt))")

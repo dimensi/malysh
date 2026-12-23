@@ -132,7 +132,9 @@ struct HealthCalendarEventPicker: View {
                 let allowed = try await store.requestAccess()
                 try Task.checkCancellation()
                 guard allowed else {
-                    message = "Чтобы выбрать событие, разрешите полный доступ к календарю в настройках iOS."
+                    message = String(
+                        localized: "Чтобы выбрать событие, разрешите полный доступ к календарю в настройках iOS."
+                    )
                     return
                 }
                 let choices = await store.calendars()
@@ -142,7 +144,7 @@ struct HealthCalendarEventPicker: View {
             } catch is CancellationError {
                 return
             } catch {
-                message = "Не удалось получить доступ к календарю. Проверьте настройки iOS."
+                message = String(localized: "Не удалось получить доступ к календарю. Проверьте настройки iOS.")
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .EKEventStoreChanged)) { _ in
@@ -163,7 +165,7 @@ struct HealthCalendarEventPicker: View {
                 selected = []
                 events = []
                 candidate = nil
-                message = "Доступ к календарю отозван. Его можно вернуть в настройках iOS."
+                message = String(localized: "Доступ к календарю отозван. Его можно вернуть в настройках iOS.")
                 return
             }
             loading = true
@@ -180,7 +182,7 @@ struct HealthCalendarEventPicker: View {
                 return
             } catch {
                 loading = false
-                message = "Не удалось прочитать события календаря."
+                message = String(localized: "Не удалось прочитать события календаря.")
             }
         }
         .task(id: pending?.id) {
@@ -193,16 +195,16 @@ struct HealthCalendarEventPicker: View {
                 return
             } catch is HealthCalendarSelectionChanged {
                 self.pending = nil
-                message = "Событие изменилось или недоступно. Откройте выбор заново."
+                message = String(localized: "Событие изменилось или недоступно. Откройте выбор заново.")
             } catch {
                 self.pending = nil
-                message = "Не удалось сохранить локальную связь."
+                message = String(localized: "Не удалось сохранить локальную связь.")
             }
         }
     }
 
     private func eventTitle(_ event: HealthCalendarIntegrationStore.Event) -> String {
-        event.title.isEmpty ? "Без названия" : event.title
+        event.title.isEmpty ? String(localized: "Без названия") : event.title
     }
 
     private func eventTime(_ event: HealthCalendarIntegrationStore.Event) -> String {
@@ -213,8 +215,8 @@ struct HealthCalendarEventPicker: View {
 func healthCalendarTime(start: Date, end: Date, timeZone: TimeZone, includesDate: Bool = false) -> String {
     var calendar = Calendar.current
     calendar.timeZone = timeZone
-    let dateTime = Date.FormatStyle(date: .abbreviated, time: .shortened, timeZone: timeZone)
-    let time = Date.FormatStyle(date: .omitted, time: .shortened, timeZone: timeZone)
+    let dateTime = Date.FormatStyle(date: .abbreviated, time: .shortened, locale: .current, timeZone: timeZone)
+    let time = Date.FormatStyle(date: .omitted, time: .shortened, locale: .current, timeZone: timeZone)
     let startLabel = start.formatted(includesDate ? dateTime : time)
     let endLabel = end.formatted(calendar.isDate(start, inSameDayAs: end) ? time : dateTime)
 

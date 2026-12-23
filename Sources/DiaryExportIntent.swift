@@ -73,7 +73,7 @@ struct FullDiaryExportIntent: AppIntent {
 
 extension DiaryAutoExportError: CustomLocalizedStringResourceConvertible {
     var localizedStringResource: LocalizedStringResource {
-        "\(localizedDescription)"
+        LocalizedStringResource(stringLiteral: localizedDescription)
     }
 }
 
@@ -99,7 +99,7 @@ enum DiaryExportShortcutPeriod: String, AppEnum {
             return "Весь дневник отправлен."
         }
 
-        return "Дневник отправлен. Период: \(String(localized: localizedStringResource))."
+        return "Дневник отправлен. Период: \(localizedStringResource)."
     }
 
     enum Selection {
@@ -192,7 +192,7 @@ struct DiaryExportShortcut {
             guard let binding = catalogue[identifier] else { continue }
             do {
                 let descriptor = try await descriptor(binding)
-                let detail = "\(descriptor.kind.label) · \(identifier.uuidString.prefix(8))"
+                let detail = String(localized: "\(descriptor.kind.label) · \(identifier.uuidString.prefix(8))")
                 profiles.append(DiaryExportShortcutProfile(id: identifier, name: descriptor.name, detail: detail))
             } catch DiaryAutoExportError.diaryUnavailable {
                 continue
