@@ -42,9 +42,10 @@ struct HealthVisitEditor: View {
     @State private var draftDeleteFailed = false
     @State private var recoveryNotice = false
     @State private var recoveryMessage: LocalizedStringKey = "Связанный визит или доза больше недоступны. Проверьте данные перед сохранением."
+    @State private var draftContext: HealthDraftContext
 
-    private var draftContext: HealthDraftContext {
-        .visit(recordID: record?.id, rescheduling: rescheduling, items: items)
+    private var canUpdateUI: Bool {
+        !Task.isCancelled && store.canAccessEditor(babyID: baby.id, epoch: epoch)
     }
 
     private var draftSnapshot: DraftSnapshot {
@@ -100,12 +101,14 @@ struct HealthVisitEditor: View {
             defer { operation = nil }
             do {
                 try await clearRecoveryDraft()
+                guard canUpdateUI else { return }
                 savedDraft = nil
                 didLoadDraft = !close
                 if close {
                     dismiss()
                 }
             } catch {
+                guard canUpdateUI else { return }
                 if afterReadFailure {
                     draftReadMessage = "Не удалось удалить черновик. Повторите попытку или закройте форму."
                     draftReadFailed = true
@@ -131,6 +134,7 @@ struct HealthVisitEditor: View {
         self.items = items
         self.rescheduling = rescheduling
         self.onCreated = onCreated
+        _draftContext = State(initialValue: .visit(recordID: record?.id, rescheduling: rescheduling, items: items))
         _record = State(initialValue: record)
         _epoch = State(initialValue: store.epoch)
         let initialVisit: MedicalVisit
@@ -338,13 +342,16 @@ struct HealthVisitEditor: View {
                         return
                     }
                     let itemsValid = canConfirmItems(snapshot.visit)
+                    let stalePlanLinks = hasStalePlanLinks(snapshot.visit)
                     visit = snapshot.visit
                     end = snapshot.end
                     showsCustomEnd = snapshot.showsCustomEnd
                     creationID = snapshot.creationID
                     savedDraft = nil
-                    if !itemsValid {
-                        recoveryMessage = "Связанный визит или доза больше недоступны. Проверьте данные перед сохранением."
+                    if !itemsValid || stalePlanLinks {
+                        recoveryMessage = stalePlanLinks
+                            ? "Некоторые связанные пункты уже выполнены. Отвяжите их перед сохранением."
+                            : "Связанный визит или доза больше недоступны. Проверьте данные перед сохранением."
                         recoveryNotice = true
                     }
                 }
@@ -625,6 +632,24 @@ struct HealthVisitEditor: View {
         }
     }
 
+    private func hasStalePlanLinks(_ value: MedicalVisit) -> Bool {
+        HealthProjection(baby: baby, records: store.records).hasStaleNewPlanLinks(
+            value.items, existing: record?.healthLinkedVisit?.items ?? [], excluding: record?.id
+        )
+    }
+
+    private func canCommit(_ value: MedicalVisit) -> Bool {
+        store.canAccessEditor(babyID: baby.id, epoch: epoch)
+            && canConfirmItems(value) && !hasStalePlanLinks(value)
+    }
+
+    private func showSaveError(_ error: Error, value: MedicalVisit) {
+        guard canUpdateUI else { return }
+        self.error = hasStalePlanLinks(value)
+            ? String(localized: "Некоторые связанные пункты уже выполнены. Отвяжите их перед сохранением.")
+            : error.localizedDescription
+    }
+
     private func save() {
         guard let title, let durationMinutes else { return }
         guard canConfirmItems(visit) else {
@@ -665,7 +690,7 @@ struct HealthVisitEditor: View {
                 await checkpoint?.value
                 try Task.checkCancellation()
                 let validate: @MainActor @Sendable () -> Bool = {
-                    store.canAccessEditor(babyID: baby.id, epoch: epoch) && canConfirmItems(validatedValue)
+                    canCommit(validatedValue)
                 }
                 let createdID: UUID?
                 if var record {
@@ -679,6 +704,7 @@ struct HealthVisitEditor: View {
                 }
                 didLoadDraft = false
                 try? await clearRecoveryDraft()
+                guard canUpdateUI else { return }
                 if let createdID {
                     onCreated(createdID)
                 }
@@ -686,7 +712,7 @@ struct HealthVisitEditor: View {
             } catch is CancellationError {
                 return
             } catch {
-                self.error = error.localizedDescription
+                showSaveError(error, value: validatedValue)
             }
         }
     }

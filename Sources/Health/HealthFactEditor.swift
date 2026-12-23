@@ -15,12 +15,12 @@ struct HealthFactDraftSnapshot: Codable, Equatable, Sendable {
 struct HealthFactEditor: View {
     let store: HealthStore
     let baby: Baby
-    private let originalItems: [HealthPlanItem]
+    @State private var originalItems: [HealthPlanItem]
     private let showsCancelButton: Bool
-    private let startsWithChoice: Bool
+    @State private var startsWithChoice: Bool
     private let allowsVisitChanges: Bool
     private let onDraftSave: ((HealthRecord) -> Void)?
-    private let draftContext: HealthDraftContext
+    @State private var draftContext: HealthDraftContext
     /// Plan keys and reference keys already closed by sibling drafts or selected items in the
     /// host outcome editor; offered plan choices exclude them so one item cannot be recorded twice.
     private let occupiedPlanKeys: Set<String>
@@ -58,6 +58,10 @@ struct HealthFactEditor: View {
 
     private var supportsDraft: Bool {
         onDraftSave == nil
+    }
+
+    private var canUpdateUI: Bool {
+        !Task.isCancelled && store.canAccessEditor(babyID: baby.id, epoch: epoch)
     }
 
     private var draftSnapshot: HealthFactDraftSnapshot {
@@ -116,6 +120,7 @@ struct HealthFactEditor: View {
             defer { operation = nil }
             do {
                 try await clearRecoveryDraft()
+                guard canUpdateUI else { return }
                 savedDraft = nil
                 didLoadDraft = !close
                 if close {
@@ -123,6 +128,7 @@ struct HealthFactEditor: View {
                     dismiss()
                 }
             } catch {
+                guard canUpdateUI else { return }
                 if afterReadFailure {
                     draftReadMessage = "Не удалось удалить черновик. Повторите попытку или закройте форму."
                     draftReadFailed = true
@@ -183,19 +189,19 @@ struct HealthFactEditor: View {
     ) {
         self.store = store
         self.baby = baby
-        originalItems = fact.items
+        _originalItems = State(initialValue: fact.items)
         self.showsCancelButton = showsCancelButton
         self.allowsVisitChanges = allowsVisitChanges
         self.onDraftSave = onDraftSave
-        draftContext = .fact(
+        _draftContext = State(initialValue: .fact(
             kind: fact.kind, recordID: record?.id, items: fact.items, visitID: entryVisitID,
             manualDose: record == nil && fact.items.isEmpty ? fact.vaccineDose : nil
-        )
+        ))
         self.occupiedPlanKeys = occupiedPlanKeys
         let startsWithChoice = fact.kind == .vaccine && record == nil && fact.items.isEmpty
             && fact.vaccineDose == nil && fact.title.healthFieldValue == nil
             && fact.vaccine?.healthFieldValue == nil && fact.infections.isEmpty
-        self.startsWithChoice = startsWithChoice
+        _startsWithChoice = State(initialValue: startsWithChoice)
         _record = State(initialValue: record)
         _epoch = State(initialValue: store.epoch)
         _fact = State(initialValue: fact)
@@ -291,6 +297,7 @@ struct HealthFactEditor: View {
                     }
                     let linkValid = validVisitLink(snapshot.fact, pastVisit: snapshot.pastVisit)
                     let doseValid = canConfirmOptionalDose(snapshot.fact)
+                    let stalePlanLinks = hasStalePlanLinks(snapshot.fact)
                     fact = snapshot.fact
                     draftVisit = snapshot.pastVisit
                     if !linkValid, snapshot.pastVisit == nil {
@@ -304,8 +311,10 @@ struct HealthFactEditor: View {
                     followsPlanInfections = snapshot.followsPlanInfections
                     creationID = snapshot.creationID
                     savedDraft = nil
-                    if !linkValid || !doseValid {
-                        recoveryMessage = "Связанный визит или доза больше недоступны. Проверьте данные перед сохранением."
+                    if !linkValid || !doseValid || stalePlanLinks {
+                        recoveryMessage = stalePlanLinks
+                            ? "Некоторые связанные пункты уже выполнены. Отвяжите их перед сохранением."
+                            : "Связанный визит или доза больше недоступны. Проверьте данные перед сохранением."
                         recoveryNotice = true
                     }
                 }
@@ -1473,6 +1482,33 @@ struct HealthFactEditor: View {
         ))
     }
 
+    private func hasStalePlanLinks(_ value: HealthFact) -> Bool {
+        projection.hasStaleNewPlanLinks(
+            value.items, existing: record == nil ? [] : originalItems, excluding: record?.id
+        )
+    }
+
+    private func canCommit(_ value: HealthFact, pastVisit: HealthPastVisitDraft?) -> Bool {
+        store.canAccessEditor(babyID: baby.id, epoch: epoch)
+            && validVisitLink(value, pastVisit: pastVisit)
+            && canConfirmOptionalDose(value)
+            && !hasStalePlanLinks(value)
+    }
+
+    private func showSaveError(_ error: Error, value: HealthFact) {
+        guard canUpdateUI else { return }
+        self.error = hasStalePlanLinks(value)
+            ? String(localized: "Некоторые связанные пункты уже выполнены. Отвяжите их перед сохранением.")
+            : error.localizedDescription
+    }
+
+    private func finishSave() {
+        if startsWithChoice {
+            showsForm = false
+        }
+        dismiss()
+    }
+
     @ViewBuilder
     private func visitSection(_ projection: HealthProjection, linkedVisit: HealthRecord?) -> some View {
         if !allowsVisitChanges {
@@ -1764,9 +1800,7 @@ struct HealthFactEditor: View {
                 await checkpoint?.value
                 try Task.checkCancellation()
                 let validate: @MainActor @Sendable () -> Bool = {
-                    store.canAccessEditor(babyID: baby.id, epoch: epoch)
-                        && validVisitLink(validatedValue, pastVisit: acceptedVisit)
-                        && canConfirmOptionalDose(validatedValue)
+                    canCommit(validatedValue, pastVisit: acceptedVisit)
                 }
                 if record == nil {
                     try await store.commit(creating: creating + [updated], updating: [], epoch: epoch,
@@ -1776,14 +1810,12 @@ struct HealthFactEditor: View {
                 }
                 didLoadDraft = false
                 try? await clearRecoveryDraft()
-                if startsWithChoice {
-                    showsForm = false
-                }
-                dismiss()
+                guard canUpdateUI else { return }
+                finishSave()
             } catch is CancellationError {
                 return
             } catch {
-                self.error = error.localizedDescription
+                showSaveError(error, value: validatedValue)
             }
         }
     }

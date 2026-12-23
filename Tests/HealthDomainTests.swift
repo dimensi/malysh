@@ -348,7 +348,8 @@ final class HealthDomainTests: XCTestCase {
     }
 
     // HE-V: a combined fact completes only the selected items; multiple facts may conflict.
-    func testPartialVisitCompletesSelectedItemsAndDetectsConflictingFacts() {
+    @MainActor
+    func testPartialVisitCompletesSelectedItemsAndDetectsConflictingFacts() async throws {
         let child = baby(2024, 1, 31)
         let now = date(2024, 5, 30)
         let a = HealthPlanItem(key: "a", title: "Компонент А", kind: .vaccine)
@@ -365,6 +366,42 @@ final class HealthDomainTests: XCTestCase {
         XCTAssertEqual(partial.completedItemKeys(for: visit.id), ["a", "b"])
         XCTAssertEqual(partial.completedKeys, ["a", "b"])
         XCTAssertFalse(partial.conflict)
+        let route = UUID()
+        XCTAssertEqual(
+            HealthDraftContext.fact(kind: .vaccine, recordID: nil, items: [a], visitID: route, manualDose: nil),
+            HealthDraftContext.fact(kind: .vaccine, recordID: nil, items: [], visitID: route, manualDose: nil)
+        )
+        XCTAssertNotEqual(
+            HealthDraftContext.fact(kind: .vaccine, recordID: nil, items: [a], visitID: route, manualDose: nil),
+            HealthDraftContext.fact(kind: .vaccine, recordID: nil, items: [a], visitID: nil, manualDose: nil)
+        )
+        XCTAssertTrue(partial.hasStaleNewPlanLinks([a, c], existing: []))
+        XCTAssertFalse(partial.hasStaleNewPlanLinks([c], existing: []))
+        XCTAssertFalse(partial.hasStaleNewPlanLinks([a], existing: [a]))
+        XCTAssertFalse(partial.hasStaleNewPlanLinks([a], existing: [], excluding: combo.id))
+        var reference = a
+        reference.annual = true
+        XCTAssertFalse(partial.hasStaleNewPlanLinks([reference], existing: []))
+        var optional = a
+        optional.vaccineDose = HealthVaccineDose(direction: .acwy, productID: "product", schemeID: "course",
+                                                 ordinal: 1, rulesVersion: 1)
+        XCTAssertFalse(partial.hasStaleNewPlanLinks([optional], existing: []))
+        let fromVisit = HealthDraftContext.fact(
+            kind: .vaccine,
+            recordID: nil,
+            items: [],
+            visitID: route,
+            manualDose: nil
+        )
+        XCTAssertNotEqual(fromVisit, HealthDraftContext.fact(
+            kind: .vaccine, recordID: nil, items: [], visitID: nil, manualDose: optional.vaccineDose
+        ))
+        XCTAssertNotEqual(fromVisit, HealthDraftContext.fact(
+            kind: .vaccine, recordID: combo.id, items: [a], visitID: route, manualDose: nil
+        ))
+        XCTAssertNotEqual(fromVisit, HealthDraftContext.fact(
+            kind: .doctor, recordID: nil, items: [], visitID: route, manualDose: nil
+        ))
 
         let followUp = HealthRecord(babyID: child.id, body: .fact(.init(
             title: "Отдельная запись", kind: .vaccine, day: day(2024, 5, 30), items: [b, c], visitID: visit.id
@@ -382,6 +419,24 @@ final class HealthDomainTests: XCTestCase {
         guard case let .visit(restored)? = afterDeletion.visits.first?.body else { return XCTFail("Expected visit") }
         XCTAssertEqual(restored.status, .partial)
         XCTAssertEqual(afterDeletion.visits.first?.revision, savedCompleted.revision)
+
+        let store = HealthStore(inMemory: true)
+        store.bind(babyID: child.id, scope: "local")
+        await store.waitForLoad()
+        try await store.create([combo], epoch: store.epoch)
+        let duplicate = HealthRecord(babyID: child.id, body: .fact(.init(
+            title: "Другая вакцина", kind: .vaccine, day: day(2024, 5, 30), items: [a]
+        )))
+        do {
+            try await store.commit(creating: [duplicate], updating: [], epoch: store.epoch) {
+                let current = HealthProjection(baby: child, records: store.records, now: now, schedule: nil)
+                return !current.hasStaleNewPlanLinks([a], existing: [])
+            }
+            XCTFail("A newly completed plan item must not be committed twice")
+        } catch let error as HealthStorageError {
+            XCTAssertEqual(error, .conflict)
+        }
+        XCTAssertEqual(store.records.map(\.id), [combo.id])
     }
 
     // HE-V: editing the visit or facility must not rewrite the history fact after a round trip.

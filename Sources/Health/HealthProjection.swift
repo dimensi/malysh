@@ -527,6 +527,17 @@ public struct HealthProjection: Sendable {
         return keys
     }
 
+    func hasStaleNewPlanLinks(
+        _ items: [HealthPlanItem], existing: [HealthPlanItem], excluding recordID: UUID? = nil
+    ) -> Bool {
+        let originalKeys = Set(existing.map(\.key))
+        let completed = completedKeys(excluding: recordID)
+        return items.contains {
+            !$0.isReferenceOnly && $0.vaccineDose == nil
+                && !originalKeys.contains($0.key) && completed.contains($0.key)
+        }
+    }
+
     private static func newer(_ left: HealthRecord, _ right: HealthRecord) -> Bool {
         if left.modifiedAt != right.modifiedAt {
             return left.modifiedAt > right.modifiedAt

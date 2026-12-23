@@ -359,7 +359,8 @@ struct HealthDraftContext: Codable, Equatable, Sendable {
             return Self(editor: "fact-edit", recordID: recordID, entryItems: [], entryVisit: nil)
         }
         var context = Self(
-            editor: "fact-\(kind.rawValue)", recordID: nil, entryItems: items.map(\.key).sorted(), entryVisit: visitID
+            editor: "fact-\(kind.rawValue)", recordID: nil,
+            entryItems: visitID == nil ? items.map(\.key).sorted() : [], entryVisit: visitID
         )
         context.manualDose = manualDose
         return context
