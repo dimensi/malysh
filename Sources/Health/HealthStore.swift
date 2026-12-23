@@ -16,6 +16,7 @@ final class HealthStore {
     @ObservationIgnored private var writeTail: Task<Void, Never>?
     @ObservationIgnored private var draftTail: Task<Void, Never>?
     @ObservationIgnored private let draftDisk: HealthDraftDisk
+    @ObservationIgnored private var pendingPurges = 0
     @ObservationIgnored private var syncStates: [String: HealthSyncState] = [:]
     @ObservationIgnored var didWrite: (() -> Void)?
     @ObservationIgnored var syncNow: (() -> Void)?
@@ -24,9 +25,11 @@ final class HealthStore {
     init(inMemory: Bool = false, testing: Bool = ProcessInfo.processInfo.arguments.contains("--ui-testing"),
          directory: URL? = nil)
     {
-        draftDisk = HealthDraftDisk(directory: inMemory ? nil : (
-            directory ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-        )?.appendingPathComponent(testing ? "HealthDrafts-UI" : "HealthDrafts", isDirectory: true))
+        let root = directory ?? FileManager.default.urls(
+            for: .applicationSupportDirectory, in: .userDomainMask
+        ).first?.appendingPathComponent(testing ? "UITesting" : "", isDirectory: true)
+        draftDisk = HealthDraftDisk(directory: inMemory ? nil : root?
+            .appendingPathComponent("HealthDrafts", isDirectory: true))
         storage = HealthStorage(inMemory: inMemory, testing: testing, directory: directory)
     }
 
@@ -57,7 +60,7 @@ final class HealthStore {
     }
 
     func retry() {
-        guard let access, !isReady, loadTask == nil else { return }
+        guard pendingPurges == 0, let access, !isReady, loadTask == nil else { return }
         let storage = storage
         loadTask = Task { [weak self] in
             defer {
@@ -178,6 +181,13 @@ final class HealthStore {
     func purge(
         _ ids: Set<UUID>? = nil, scopes: Set<String>, unboundLocalDiaries: Set<UUID> = []
     ) async throws -> [UUID: Set<UUID>] {
+        pendingPurges += 1
+        defer {
+            pendingPurges -= 1
+            if pendingPurges == 0 {
+                retry()
+            }
+        }
         syncStates.removeAll()
         if let babyID, ids?.contains(babyID) ?? true {
             bind(babyID: nil, scope: nil)
@@ -185,12 +195,12 @@ final class HealthStore {
         let storage = storage
         let operation = queueOperation {
             defer { self.syncStates.removeAll() }
+            await self.draftTail?.value
+            let unbound = try await storage.unboundLocalDiaries(unboundLocalDiaries, ids: ids)
+            try await self.draftDisk.purge(ids, scopes: scopes, unbound: unbound)
             return try await storage.purge(ids, scopes: scopes, unboundLocalDiaries: unboundLocalDiaries)
         }
-        let removed = try await operation.value
-        await draftTail?.value
-        await draftDisk.purge(ids, scopes: scopes, unbound: unboundLocalDiaries)
-        return removed
+        return try await operation.value
     }
 
     #if DEBUG
@@ -379,22 +389,37 @@ private actor HealthDraftDisk {
         directory?.appendingPathComponent(digest(Data(scope.utf8)), isDirectory: true)
     }
 
-    func purge(_ ids: Set<UUID>?, scopes: Set<String>, unbound: Set<UUID>) {
-        let manager = FileManager.default
+    func purge(_ ids: Set<UUID>?, scopes: Set<String>, unbound: Set<UUID>) throws {
+        guard ids?.isEmpty != true else { return }
         for scope in scopes {
             guard let folder = scopeDirectory(scope) else { continue }
             if let ids {
                 for id in ids {
-                    try? manager.removeItem(at: folder.appendingPathComponent(id.uuidString, isDirectory: true))
+                    try removeIfPresent(folder.appendingPathComponent(id.uuidString, isDirectory: true))
                 }
             } else {
-                try? manager.removeItem(at: folder)
+                try removeIfPresent(folder)
             }
         }
         if let local = scopeDirectory("local") {
             for id in unbound {
-                try? manager.removeItem(at: local.appendingPathComponent(id.uuidString, isDirectory: true))
+                try removeIfPresent(local.appendingPathComponent(id.uuidString, isDirectory: true))
             }
+        }
+    }
+
+    private func removeIfPresent(_ url: URL) throws {
+        do {
+            try FileManager.default.removeItem(at: url)
+        } catch {
+            let nsError = error as NSError
+            let underlying = nsError.userInfo[NSUnderlyingErrorKey] as? NSError
+            if nsError.domain == NSCocoaErrorDomain, nsError.code == NSFileNoSuchFileError,
+               underlying == nil || (underlying?.domain == NSPOSIXErrorDomain && underlying?.code == Int(ENOENT))
+            {
+                return
+            }
+            throw error
         }
     }
 

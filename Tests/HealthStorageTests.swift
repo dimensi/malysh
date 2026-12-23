@@ -67,13 +67,70 @@ final class HealthStorageTests: XCTestCase {
             "Перед удалением", context: context, babyID: baby, epoch: reopened.epoch
         ))
         await savedAgain.value
+        let lateWrite = try XCTUnwrap(reopened.queueEditorDraft(
+            "В очереди перед удалением", context: context, babyID: baby, epoch: reopened.epoch
+        ))
         _ = try await reopened.purge([baby], scopes: ["account:first"])
+        await lateWrite.value
         reopened.bind(babyID: baby, scope: "account:first")
         await reopened.waitForLoad()
         let afterPurge = await reopened.readEditorDraft(
             String.self, context: context, babyID: baby, epoch: reopened.epoch
         )
         XCTAssertNil(afterPurge)
+
+        // HE-DRAFT / HE-S: local drafts obey both the diary filter and the account binding,
+        // even when none of these diaries has an official Health record.
+        let target = UUID()
+        let outside = UUID()
+        let bound = UUID()
+        reopened.bind(babyID: bound, scope: "account:owner", promoteLocal: true)
+        await reopened.waitForLoad()
+        XCTAssertTrue(reopened.records.isEmpty)
+        for id in [target, outside, bound] {
+            reopened.bind(babyID: id, scope: "local")
+            await reopened.waitForLoad()
+            let pending = try XCTUnwrap(reopened.queueEditorDraft(
+                id.uuidString, context: context, babyID: id, epoch: reopened.epoch
+            ))
+            await pending.value
+            XCTAssertTrue(reopened.records.isEmpty)
+        }
+        _ = try await reopened.purge(
+            [target, bound], scopes: ["account:owner"], unboundLocalDiaries: [target, outside, bound]
+        )
+        for (id, shouldRemain) in [(target, false), (outside, true), (bound, true)] {
+            reopened.bind(babyID: id, scope: "local")
+            await reopened.waitForLoad()
+            let value = await reopened.readEditorDraft(
+                String.self, context: context, babyID: id, epoch: reopened.epoch
+            )
+            XCTAssertEqual(value, shouldRemain ? id.uuidString : nil)
+        }
+
+        // A failed draft purge must be reported before deleting Health rows and their IDs.
+        let failureDiary = UUID()
+        reopened.bind(babyID: failureDiary, scope: "account:first")
+        await reopened.waitForLoad()
+        let calendar = HealthRecord(babyID: failureDiary, body: .calendar("RU"))
+        try await reopened.create([calendar], epoch: reopened.epoch)
+        let root = directory.appendingPathComponent("HealthDrafts")
+        let backup = directory.appendingPathComponent("HealthDrafts-held")
+        try FileManager.default.moveItem(at: root, to: backup)
+        XCTAssertTrue(FileManager.default.createFile(atPath: root.path, contents: Data()))
+        do {
+            _ = try await reopened.purge([failureDiary], scopes: ["account:first"])
+            XCTFail("Expected draft purge to report an inaccessible directory")
+        } catch {
+            // The database and calendar ID must remain available for a later retry.
+        }
+        try FileManager.default.removeItem(at: root)
+        try FileManager.default.moveItem(at: backup, to: root)
+        reopened.bind(babyID: failureDiary, scope: "account:first")
+        await reopened.waitForLoad()
+        XCTAssertEqual(reopened.records.map(\.id), [calendar.id])
+        let removed = try await reopened.purge([failureDiary], scopes: ["account:first"])
+        XCTAssertEqual(removed[failureDiary], [calendar.id])
     }
 
     // HE-OV-S: a course is an ordinary record for the sync machinery — the pending

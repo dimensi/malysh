@@ -468,6 +468,14 @@ actor HealthStorage {
         }
     }
 
+    func unboundLocalDiaries(_ candidates: Set<UUID>, ids: Set<UUID>?) throws -> Set<UUID> {
+        let selected = ids.map { candidates.intersection($0) } ?? candidates
+        guard !selected.isEmpty else { return [] }
+        return try transaction { context in
+            try Set(selected.filter { try !Self.isAccountBound($0, in: context) })
+        }
+    }
+
     @discardableResult
     func purge(
         _ ids: Set<UUID>?, scopes: Set<String>, unboundLocalDiaries: Set<UUID> = []
