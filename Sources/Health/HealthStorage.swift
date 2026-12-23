@@ -62,6 +62,7 @@ final class HealthAccess: Sendable {
 }
 
 actor HealthStorage {
+    private nonisolated static let firstBindingLock = NSLock()
     private enum Change {
         case create, update, restore, delete
     }
@@ -74,6 +75,8 @@ actor HealthStorage {
     struct Snapshot: Sendable {
         let records: [HealthRecord]
         let hasDamage: Bool
+        let scope: String
+        let isBound: Bool
     }
 
     private let inMemory: Bool
@@ -88,17 +91,39 @@ actor HealthStorage {
         self.directory = directory
     }
 
-    func read(_ access: HealthAccess) throws -> Snapshot {
+    #if DEBUG
+        func closeForTesting() throws {
+            context?.performAndWait { context?.reset() }
+            if let coordinator = container?.persistentStoreCoordinator {
+                for store in coordinator.persistentStores {
+                    try coordinator.remove(store)
+                }
+            }
+            context = nil
+            container = nil
+        }
+    #endif
+
+    func read(
+        _ access: HealthAccess, beforeFirstBinding: (@Sendable (Bool) throws -> Void)? = nil
+    ) throws -> Snapshot {
         try Task.checkCancellation()
         try access.check()
-        return try transaction { context in
-            let scope = try Self.resolveScope(access, in: context)
-            let rows = try Self.fetchRows(babyID: access.babyID, scope: scope, in: context)
-            let records = rows.compactMap { try? Self.decode($0) }
-            try Self.save(context, access: access)
+        let load = {
+            try self.transaction { context in
+                let scope = try Self.resolveScope(access, in: context, beforeFirstBinding: beforeFirstBinding)
+                let rows = try Self.fetchRows(babyID: access.babyID, scope: scope, in: context)
+                let records = rows.compactMap { try? Self.decode($0) }
+                let bound = try Self.isAccountBound(access.babyID, in: context)
+                try Self.save(context, access: access)
 
-            return Snapshot(records: records, hasDamage: rows.count != records.count)
+                return Snapshot(records: records, hasDamage: rows.count != records.count, scope: scope, isBound: bound)
+            }
         }
+        if access.promoteLocal, !access.localMode, beforeFirstBinding != nil {
+            return try Self.firstBindingLock.withLock { try load() }
+        }
+        return try load()
     }
 
     func syncState(channel: String, access: HealthAccess) throws -> HealthSyncState {
@@ -299,7 +324,10 @@ actor HealthStorage {
         }
     }
 
-    private static func resolveScope(_ access: HealthAccess, in context: NSManagedObjectContext) throws -> String {
+    private static func resolveScope(
+        _ access: HealthAccess, in context: NSManagedObjectContext,
+        beforeFirstBinding: (@Sendable (Bool) throws -> Void)? = nil
+    ) throws -> String {
         guard access.localMode || access.promoteLocal else { return access.scope }
         let bound = try isAccountBound(access.babyID, in: context)
         if access.localMode {
@@ -314,7 +342,8 @@ actor HealthStorage {
         if bound {
             try moveRows(babyID: access.babyID, from: "offline:" + access.scope, to: access.scope, in: context)
         } else {
-            try adoptUnboundRows(access, in: context)
+            let adopted = try adoptUnboundRows(access, in: context)
+            try beforeFirstBinding?(adopted)
         }
         return access.scope
     }
@@ -326,14 +355,16 @@ actor HealthStorage {
         return try !context.fetch(binding).isEmpty
     }
 
-    private static func adoptUnboundRows(_ access: HealthAccess, in context: NSManagedObjectContext) throws {
+    private static func adoptUnboundRows(_ access: HealthAccess, in context: NSManagedObjectContext) throws -> Bool {
         let all = try fetchRows(babyID: access.babyID, scope: nil, in: context)
         let scopes: Set<String> = ["local", access.scope]
-        if all.allSatisfy({ row in (row.value(forKey: "scope") as? String).map(scopes.contains) == true }) {
+        let adopted = all.allSatisfy { row in (row.value(forKey: "scope") as? String).map(scopes.contains) == true }
+        if adopted {
             try moveRows(babyID: access.babyID, from: "local", to: access.scope, in: context)
         }
         let marker = NSEntityDescription.insertNewObject(forEntityName: "HealthAccountBinding", into: context)
         marker.setValue(access.babyID, forKey: "babyID")
+        return adopted
     }
 
     private static func moveRows(
@@ -473,6 +504,19 @@ actor HealthStorage {
         guard !selected.isEmpty else { return [] }
         return try transaction { context in
             try Set(selected.filter { try !Self.isAccountBound($0, in: context) })
+        }
+    }
+
+    func boundDiaries(_ ids: Set<UUID>?) throws -> Set<UUID> {
+        if ids?.isEmpty == true {
+            return []
+        }
+        return try transaction { context in
+            let request = NSFetchRequest<NSManagedObject>(entityName: "HealthAccountBinding")
+            if let ids {
+                request.predicate = NSPredicate(format: "babyID IN %@", ids.map { $0 as NSUUID })
+            }
+            return try Set(context.fetch(request).compactMap { $0.value(forKey: "babyID") as? UUID })
         }
     }
 
