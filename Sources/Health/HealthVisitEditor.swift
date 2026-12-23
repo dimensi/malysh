@@ -30,12 +30,11 @@ struct HealthVisitEditor: View {
         let end: Date
         let showsCustomEnd: Bool
     }
+
     @State private var creationID = UUID()
     @State private var didLoadDraft = false
     @State private var savedDraft: DraftSnapshot?
     @State private var offersDraft = false
-
-    private var supportsDraft: Bool { true }
 
     private var draftContext: HealthDraftContext {
         HealthDraftContext(
@@ -62,15 +61,14 @@ struct HealthVisitEditor: View {
     }
 
     private func queueDraft(_ value: DraftSnapshot?) {
-        guard didLoadDraft, supportsDraft else { return }
+        guard didLoadDraft else { return }
         store.queueEditorDraft(value, context: draftContext, babyID: baby.id, epoch: epoch)
     }
 
     private func clearRecoveryDraft() async {
-        guard supportsDraft else { return }
         didLoadDraft = false
         let cleared = store.queueEditorDraft(
-            Optional<DraftSnapshot>.none, context: draftContext, babyID: baby.id, epoch: epoch
+            DraftSnapshot?.none, context: draftContext, babyID: baby.id, epoch: epoch
         )
         await cleared?.value
     }
@@ -278,9 +276,9 @@ struct HealthVisitEditor: View {
             }
         }
         .interactiveDismissDisabled(hasChanges || operation != nil)
-        .disabled(supportsDraft && !didLoadDraft)
+        .disabled(!didLoadDraft)
         .task(id: store.isReady) {
-            guard supportsDraft, store.isReady, !didLoadDraft else { return }
+            guard store.isReady, !didLoadDraft else { return }
             let saved = await store.readEditorDraft(
                 DraftSnapshot.self, context: draftContext, babyID: baby.id, epoch: epoch
             )
@@ -302,9 +300,9 @@ struct HealthVisitEditor: View {
             if canRestoreDraft {
                 Button("Продолжить заполнение") {
                     guard canRestoreDraft, let snapshot = savedDraft else { return }
-                visit = snapshot.visit
-                end = snapshot.end
-                showsCustomEnd = snapshot.showsCustomEnd
+                    visit = snapshot.visit
+                    end = snapshot.end
+                    showsCustomEnd = snapshot.showsCustomEnd
                     creationID = snapshot.creationID
                     savedDraft = nil
                 }
@@ -580,9 +578,9 @@ struct HealthVisitEditor: View {
             }
             value.snoozeUntil = nil
         }
-        let checkpoint = supportsDraft ? store.queueEditorDraft(
+        let checkpoint = store.queueEditorDraft(
             draftSnapshot, context: draftContext, babyID: baby.id, epoch: epoch
-        ) : nil
+        )
         operation = Task {
             defer { operation = nil }
             do {

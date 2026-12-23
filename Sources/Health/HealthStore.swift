@@ -211,8 +211,8 @@ final class HealthStore {
 
     /// Keep write/remove ordering independent of SwiftUI task cancellation.
     @discardableResult
-    func queueEditorDraft<T: Codable & Sendable>(
-        _ value: T?, context: HealthDraftContext, babyID: UUID, epoch: UUID
+    func queueEditorDraft(
+        _ value: (some Codable & Sendable)?, context: HealthDraftContext, babyID: UUID, epoch: UUID
     ) -> Task<Void, Never>? {
         guard let access = try? readyAccess(epoch: epoch), access.babyID == babyID else { return nil }
         let previous = draftTail
@@ -280,7 +280,6 @@ final class HealthStore {
     }
 }
 
-
 /// Entry point identity, never the mutable selections in the draft itself.
 struct HealthDraftContext: Codable, Sendable {
     let editor: String
@@ -292,7 +291,9 @@ struct HealthDraftContext: Codable, Sendable {
 private actor HealthDraftDisk {
     let directory: URL?
     private var lastPrune = Date.distantPast
-    init(directory: URL?) { self.directory = directory }
+    init(directory: URL?) {
+        self.directory = directory
+    }
 
     private struct Envelope<T: Codable & Sendable>: Codable, Sendable {
         let savedAt: Date
@@ -306,7 +307,7 @@ private actor HealthDraftDisk {
     }
 
     func read<T: Codable & Sendable>(
-        _ type: T.Type, context: HealthDraftContext, access: HealthAccess
+        _: T.Type, context: HealthDraftContext, access: HealthAccess
     ) -> T? {
         pruneExpired()
         guard (try? access.check()) != nil, let url = file(context, access: access),
@@ -320,7 +321,7 @@ private actor HealthDraftDisk {
         return envelope.value
     }
 
-    func write<T: Codable & Sendable>(_ value: T?, context: HealthDraftContext, access: HealthAccess) {
+    func write(_ value: (some Codable & Sendable)?, context: HealthDraftContext, access: HealthAccess) {
         pruneExpired()
         guard (try? access.check()) != nil, let url = file(context, access: access) else { return }
         if let value {
@@ -329,16 +330,21 @@ private actor HealthDraftDisk {
                 var directoryAttributes: [FileAttributeKey: Any] = [:]
                 var options: Data.WritingOptions = [.atomic]
                 #if os(iOS)
-                directoryAttributes[.protectionKey] = FileProtectionType.complete
-                options.insert(.completeFileProtection)
+                    directoryAttributes[.protectionKey] = FileProtectionType.complete
+                    options.insert(.completeFileProtection)
                 #endif
                 let manager = FileManager.default
-                try manager.createDirectory(at: root, withIntermediateDirectories: true, attributes: directoryAttributes)
+                try manager.createDirectory(
+                    at: root,
+                    withIntermediateDirectories: true,
+                    attributes: directoryAttributes
+                )
                 var excluded = URLResourceValues()
                 excluded.isExcludedFromBackup = true
                 try root.setResourceValues(excluded)
                 try manager.createDirectory(
-                    at: url.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: directoryAttributes
+                    at: url.deletingLastPathComponent(), withIntermediateDirectories: true,
+                    attributes: directoryAttributes
                 )
                 try access.check()
                 let bytes = try JSONEncoder().encode(Envelope(savedAt: Date(), value: value))

@@ -130,7 +130,7 @@ final class HealthNavigationUITests: XCTestCase {
         XCTAssertFalse(healthHome.exists)
     }
 
-    // HE-V: create a vaccination, find it in History, open it and delete it with confirmation.
+    /// HE-V / HE-DRAFT: recover the last input after background and relaunch, then save exactly once.
     func testVaccinationCreateAndDeleteFromHistory() {
         let app = launch(["--health-navigation-fixture"])
         openHealthHome(app)
@@ -153,7 +153,22 @@ final class HealthNavigationUITests: XCTestCase {
         let name = app.textFields["Название прививки"]
         XCTAssertTrue(name.waitUntilHittable())
         name.tap()
-        name.typeText("\(title)\n")
+        name.typeText(title)
+        XCUIDevice.shared.press(.home)
+        app.terminate()
+        app.launchArguments = testLaunchArguments(["--ui-testing", "--health-navigation-fixture"])
+        app.launch()
+        XCTAssertTrue(app.buttons["child.profile.open"].waitUntilExists(timeout: 10))
+        openHealthHome(app)
+        XCTAssertTrue(add.waitUntilHittable())
+        add.tap()
+        XCTAssertTrue(vaccination.waitUntilHittable())
+        vaccination.tap()
+        let recovery = app.alerts["Незаконченная форма"]
+        XCTAssertTrue(recovery.waitUntilExists())
+        recovery.buttons["Продолжить заполнение"].tap()
+        XCTAssertTrue(name.waitUntilExists())
+        XCTAssertEqual(name.value as? String, title)
         let save = app.buttons["health.fact.save"]
         XCTAssertTrue(save.waitUntilEnabled())
         save.tap()
@@ -164,6 +179,9 @@ final class HealthNavigationUITests: XCTestCase {
         XCTAssertTrue(historyBar.waitUntilExists())
         let row = app.collectionViews.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", title)).firstMatch
         XCTAssertTrue(row.waitUntilHittable())
+        XCTAssertEqual(app.collectionViews.buttons.matching(
+            NSPredicate(format: "label BEGINSWITH %@", title)
+        ).count, 1)
 
         row.tap()
         let details = app.navigationBars["Прививка"]

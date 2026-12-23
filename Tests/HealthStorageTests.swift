@@ -55,7 +55,7 @@ final class HealthStorageTests: XCTestCase {
         reopened.bind(babyID: baby, scope: "account:first")
         await reopened.waitForLoad()
         let erase = try XCTUnwrap(reopened.queueEditorDraft(
-            Optional<String>.none, context: context, babyID: baby, epoch: reopened.epoch
+            String?.none, context: context, babyID: baby, epoch: reopened.epoch
         ))
         await erase.value
         let discarded = await reopened.readEditorDraft(

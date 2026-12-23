@@ -42,15 +42,16 @@ struct HealthFactEditor: View {
         let facilityIsManual: Bool
         let doctorIsManual: Bool
         let followsPlanInfections: Bool
-        let showsManufacturerField: Bool
-        let showsReactionField: Bool
     }
+
     @State private var creationID = UUID()
     @State private var didLoadDraft = false
     @State private var savedDraft: DraftSnapshot?
     @State private var offersDraft = false
 
-    private var supportsDraft: Bool { onDraftSave == nil }
+    private var supportsDraft: Bool {
+        onDraftSave == nil
+    }
 
     private var draftContext: HealthDraftContext {
         HealthDraftContext(
@@ -64,8 +65,7 @@ struct HealthFactEditor: View {
             recordRevision: record?.revision, creationID: creationID,
             fact: fact, pastVisit: draftVisit, showsForm: showsForm, titleIsAutomatic: titleIsAutomatic,
             dateIsManual: dateIsManual, facilityIsManual: facilityIsManual, doctorIsManual: doctorIsManual,
-            followsPlanInfections: followsPlanInfections, showsManufacturerField: showsManufacturerField,
-            showsReactionField: showsReactionField
+            followsPlanInfections: followsPlanInfections
         )
     }
 
@@ -88,7 +88,7 @@ struct HealthFactEditor: View {
         guard supportsDraft else { return }
         didLoadDraft = false
         let cleared = store.queueEditorDraft(
-            Optional<DraftSnapshot>.none, context: draftContext, babyID: baby.id, epoch: epoch
+            DraftSnapshot?.none, context: draftContext, babyID: baby.id, epoch: epoch
         )
         await cleared?.value
     }
@@ -248,16 +248,14 @@ struct HealthFactEditor: View {
             if canRestoreDraft {
                 Button("Продолжить заполнение") {
                     guard canRestoreDraft, let snapshot = savedDraft else { return }
-                fact = snapshot.fact
-                draftVisit = snapshot.pastVisit
-                showsForm = snapshot.showsForm
-                titleIsAutomatic = snapshot.titleIsAutomatic
-                dateIsManual = snapshot.dateIsManual
-                facilityIsManual = snapshot.facilityIsManual
-                doctorIsManual = snapshot.doctorIsManual
-                followsPlanInfections = snapshot.followsPlanInfections
-                showsManufacturerField = snapshot.showsManufacturerField
-                showsReactionField = snapshot.showsReactionField
+                    fact = snapshot.fact
+                    draftVisit = snapshot.pastVisit
+                    showsForm = snapshot.showsForm
+                    titleIsAutomatic = snapshot.titleIsAutomatic
+                    dateIsManual = snapshot.dateIsManual
+                    facilityIsManual = snapshot.facilityIsManual
+                    doctorIsManual = snapshot.doctorIsManual
+                    followsPlanInfections = snapshot.followsPlanInfections
                     creationID = snapshot.creationID
                     savedDraft = nil
                 }
