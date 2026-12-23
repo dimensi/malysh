@@ -10,7 +10,8 @@ enum StorefrontActivityScene {
 
     static func install(store: AppStore) async {
         let arguments = ProcessInfo.processInfo.arguments
-        guard arguments.contains("--ui-testing"), arguments.contains("--storefront-live-states"),
+        let cleanup = arguments.contains("--storefront-clear-activities")
+        guard arguments.contains("--ui-testing"), (cleanup || arguments.contains("--storefront-live-states")),
               !installed, store.ready, let baby = store.baby else { return }
         precondition(!store.persistence.cloudEnabled)
         installed = true
@@ -23,6 +24,7 @@ enum StorefrontActivityScene {
         for activity in Activity<FeedingReminderActivityAttributes>.activities {
             await activity.end(nil, dismissalPolicy: .immediate)
         }
+        if cleanup { return }
         let now = Date()
         let reminderElapsed = StorefrontLocale.label("3 часа", "3 hours", "3 сағат")
         var outcomes: [[String: String]] = []

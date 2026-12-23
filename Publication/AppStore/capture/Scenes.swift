@@ -110,49 +110,57 @@ final class StorefrontScenes: XCTestCase {
         let app = launch(appearance: ["--light-mode", "--widget-testing"])
         tap(app.buttons["action.feed"])
         tap(app.buttons.matching(identifier: "feed.left").firstMatch)
-        tap(timer(in: app), open: false)
-        shot("02-feeding")
+        let activeTimer = timer(in: app)
+        tap(activeTimer, open: false)
+        let readyID = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            guard let value = activeTimer.value as? String else { return false }
+            return UUID(uuidString: value) != nil
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [readyID], timeout: 40), .completed,
+                       "The app did not expose a unique ActivityKit identity")
+        let activityID = activeTimer.value as? String ?? ""
+        XCTAssertNotNil(UUID(uuidString: activityID))
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        checkedShot("02-feeding", system: springboard, cover: springboard.windows["SBCoverSheetWindow"])
 
         XCUIDevice.shared.press(.home)
-        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
-        allowActivities(in: springboard)
+        let cover = openCover(in: springboard)
+        let finish = StorefrontLocale.label("Завершить кормление", "End feeding", "Тамақтандыруды аяқтау")
+        XCTAssertTrue(cover.buttons[finish].firstMatch.waitForExistence(timeout: 40))
+        StorefrontActivityPermission.resolve(in: springboard, cover: cover)
         // A second Home press returns to the first Home page.
+        XCUIDevice.shared.press(.home)
         XCUIDevice.shared.press(.home)
         Thread.sleep(forTimeInterval: 2)
         springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.031)).press(forDuration: 1.2)
-        let finish = springboard.buttons[StorefrontLocale.label("Завершить кормление", "End feeding", "Тамақтандыруды аяқтау")].firstMatch
-        XCTAssertTrue(finish.waitForExistence(timeout: 5) && finish.isHittable)
-        shot("12a-dynamic-island-expanded")
+        let island = springboard.otherElements.matching(NSPredicate(
+            format: "identifier CONTAINS[cd] %@", "element-identifier:activity:\(activityID):"
+        )).containing(.other, identifier: "regular.view").containing(.button, identifier: finish)
+        XCTAssertTrue(island.firstMatch.waitForExistence(timeout: 5))
+        XCTAssertEqual(island.count, 1, "Expanded Dynamic Island must have a unique host")
+        XCTAssertFalse(cover.isHittable, "Cover Sheet is still visible instead of Dynamic Island")
+        let islandFinish = island.element.buttons.matching(identifier: finish).element
+        XCTAssertTrue(islandFinish.isHittable)
+        checkedShot("12a-dynamic-island-expanded", system: springboard, cover: cover)
     }
 
     func testSleepAndLockScreen() {
         let app = launch()
         tap(app.buttons["action.sleep"])
         tap(timer(in: app), open: false)
-        shot("03-sleep")
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        checkedShot("03-sleep", system: springboard, cover: springboard.windows["SBCoverSheetWindow"])
 
         XCUIDevice.shared.press(.home)
-        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
-        allowActivities(in: springboard)
-        let cover = springboard.windows["SBCoverSheetWindow"]
-        for _ in 0 ..< 3 where !cover.isHittable {
-            springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.12, dy: 0.005))
-                .press(forDuration: 0.05, thenDragTo: springboard.coordinate(
-                    withNormalizedOffset: CGVector(dx: 0.12, dy: 0.71)
-                ))
-        }
-        XCTAssertTrue(cover.isHittable)
+        let cover = openCover(in: springboard)
         let finish = cover.buttons[StorefrontLocale.label("Завершить сон", "End sleep", "Ұйқыны аяқтау")]
         for _ in 0 ..< 3 {
-            allowActivities(in: springboard)
-            if finish.waitForExistence(timeout: 9), finish.isHittable {
+            if finish.waitForExistence(timeout: 9) {
+                StorefrontActivityPermission.resolve(in: springboard, cover: cover)
+            }
+            if finish.exists, finish.isHittable {
                 Thread.sleep(forTimeInterval: 1)
-                allowActivities(in: springboard)
-                XCTAssertFalse(StorefrontLocale.allow.contains { title in
-                    let button = springboard.buttons[title].firstMatch
-                    return button.exists && button.isHittable
-                })
-                shot("10-lock-screen")
+                checkedShot("10-lock-screen", system: springboard, cover: cover)
                 return
             }
             cover.scrollViews.firstMatch.swipeUp()
@@ -243,14 +251,16 @@ final class StorefrontScenes: XCTestCase {
         app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "timer.finish.")).firstMatch
     }
 
-    private func allowActivities(in springboard: XCUIApplication) {
-        for title in StorefrontLocale.allow {
-            let button = springboard.buttons[title].firstMatch
-            if button.exists, button.isHittable {
-                button.tap()
-                return
-            }
+    private func openCover(in springboard: XCUIApplication) -> XCUIElement {
+        let cover = springboard.windows["SBCoverSheetWindow"]
+        for _ in 0 ..< 3 where !cover.isHittable {
+            springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.12, dy: 0.005))
+                .press(forDuration: 0.05, thenDragTo: springboard.coordinate(
+                    withNormalizedOffset: CGVector(dx: 0.12, dy: 0.71)
+                ))
         }
+        XCTAssertTrue(cover.isHittable)
+        return cover
     }
 
     private func tap(_ element: XCUIElement, open: Bool = true, file: StaticString = #filePath, line: UInt = #line) {
@@ -263,6 +273,15 @@ final class StorefrontScenes: XCTestCase {
 
     private func shot(_ name: String) {
         let screenshot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        screenshot.name = name
+        screenshot.lifetime = .keepAlways
+        add(screenshot)
+    }
+
+    private func checkedShot(_ name: String, system: XCUIApplication, cover: XCUIElement) {
+        StorefrontActivityPermission.assertClear(in: system, cover: cover)
+        let screenshot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        StorefrontActivityPermission.assertClear(in: system, cover: cover)
         screenshot.name = name
         screenshot.lifetime = .keepAlways
         add(screenshot)

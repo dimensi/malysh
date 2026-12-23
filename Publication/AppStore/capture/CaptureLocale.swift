@@ -16,5 +16,6 @@ enum StorefrontLocale {
     static let mother = label("Лена", "Emma", "Айгерім")
     static let father = label("Миша", "Noah", "Әлихан")
     static let allow = ["Always Allow", "Allow", "Разрешать всегда", "Всегда разрешать", "Разрешить",
-                        "Әрқашан рұқсат ету", "Рұқсат ету"]
+                         "Әрқашан рұқсат ету", "Рұқсат ету"]
+    static let activityAllow = allow + ["Рұқсат беру", "Әрдайым рұқсат ету"]
 }

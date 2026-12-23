@@ -1,5 +1,18 @@
+import ActivityKit
 
 #if DEBUG && targetEnvironment(simulator)
+    /// Accessibility-only binding between the app's timer and its system activity.
+    @MainActor
+    enum StorefrontActivityIdentity {
+        static func forTimer(_ identifier: String) -> String {
+            let prefix = "timer.finish."
+            guard identifier.hasPrefix(prefix),
+                  let eventID = UUID(uuidString: String(identifier.dropFirst(prefix.count))) else { return "" }
+            let matches = Activity<CareActivityAttributes>.activities.filter { $0.attributes.eventID == eventID }
+            return matches.count == 1 ? matches[0].id : ""
+        }
+    }
+
     fileprivate extension AppStore {
         /// In an isolated UI-test store only. The production app does not include this source.
         func prepareStorefrontFixture() throws {

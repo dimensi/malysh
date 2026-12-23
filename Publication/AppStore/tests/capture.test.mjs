@@ -54,3 +54,27 @@ test("LOC-P: private-only localized capture is retained without publishing", asy
     await rm(base, { recursive: true, force: true });
   }
 });
+
+test("LOC-P: simulator system language cannot be mislabeled as the capture locale", async () => {
+  const code = `
+import runpy, sys
+validate = runpy.run_path(sys.argv[1])["validate"]
+for locale, language, region in [
+    ("ru-RU", "ru-RU", "ru_RU"), ("en-US", "en-US", "en_US"),
+    ("kk-KZ", "kk-Cyrl-KZ", "kk_KZ"),
+]:
+    validate({"AppleLanguages": [language], "AppleLocale": region}, locale)
+for locale, prefs in [
+    ("ru-RU", {"AppleLanguages": ["en-US"], "AppleLocale": "en_US"}),
+    ("kk-KZ", {"AppleLanguages": ["kk-Latn-KZ"], "AppleLocale": "kk_KZ"}),
+    ("kk-KZ", {"AppleLanguages": ["kk-Arab-KZ"], "AppleLocale": "kk_KZ"}),
+    ("ru-RU", {"AppleLanguages": ["ru-Latn-RU"], "AppleLocale": "ru_RU"}),
+    ("en-US", {"AppleLanguages": ["en-GB"], "AppleLocale": "en_US"}),
+    ("en-US", {"AppleLanguages": [], "AppleLocale": "en_US"}),
+]:
+    try: validate(prefs, locale)
+    except ValueError: continue
+    raise AssertionError("wrong or unknown system language was accepted")
+`;
+  await exec("python3", ["-c", code, path.join(capture, "system-locale.py")]);
+});

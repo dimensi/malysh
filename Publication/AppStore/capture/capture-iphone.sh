@@ -19,7 +19,6 @@ validate_capture_output
 validate_capture_source
 
 selection="${3:-MalyshUITests/StorefrontScenes}"
-mkdir -p "$output"
 
 run() {
     if command -v rtk >/dev/null 2>&1; then
@@ -39,6 +38,8 @@ print(next((d["name"] for runtime, group in devices.items() if ".iOS-" in runtim
     echo "The capture device must be a dedicated simulator named Malysh – App Store Launch." >&2
     exit 1
 }
+validate_capture_system_locale
+mkdir -p "$output"
 
 build="${MALYSH_CAPTURE_BUILD_DIR:-$(mktemp -d "${TMPDIR:-/tmp}/malysh-storefront.XXXXXX")}"
 mkdir -p "$build"
@@ -105,6 +106,22 @@ if "enum FamilyMemberAcceptance:" in (build / "Sources/Sharing.swift").read_text
                                     'acceptance: .accepted, isCurrentUser:', fixture_source)
     assert count == 2
 store.write_text(source + locale_code + fixture_source)
+# Expose the actual ActivityKit ID only as the timer button's accessibility
+# value in this disposable build; this does not alter the captured pixels.
+timer_sources = [build / "Sources/Today/ActiveTimerCards.swift", build / "Sources/ContentView.swift"]
+modern = '.accessibilityIdentifier(finishIdentifier)'
+legacy = '.accessibilityIdentifier("timer.finish.\\(event.id.uuidString)")'
+matches = []
+for timer_source in timer_sources:
+    if not timer_source.exists(): continue
+    timer_code = timer_source.read_text()
+    if modern in timer_code:
+        matches.append((timer_source, timer_code, modern, "finishIdentifier"))
+    elif legacy in timer_code:
+        matches.append((timer_source, timer_code, legacy, '"timer.finish.\\(event.id.uuidString)"'))
+assert len(matches) == 1, "Cannot safely bind capture timer to ActivityKit identity"
+timer_source, timer_code, needle, identifier = matches[0]
+timer_source.write_text(timer_code.replace(needle, needle + '\n                .accessibilityValue(StorefrontActivityIdentity.forTimer(' + identifier + '))'))
 application = build / "Sources/MalyshApp.swift"
 application_source = application.read_text()
 assert application_source.count("await store.resumeInvitation()") == 1, "Missing resumeInvitation capture hook"
@@ -194,6 +211,7 @@ fi
 if [[ -d "$result/Capture.xcresult" ]]; then
     run xcrun xcresulttool export attachments --path "$result/Capture.xcresult" --output-path "$result/attachments"
     if [[ "${MALYSH_CAPTURE_NATIVE_DISPLAY:-}" != "3" ]]; then
+        validate_capture_system_locale
         python3 "$capture/finalize-capture.py" "$capture" "$repo" "$ref" "$udid" "$result/attachments" "$output" "$capture_locale"
     fi
 fi

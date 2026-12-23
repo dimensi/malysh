@@ -26,6 +26,9 @@ configure_capture_locale() {
     capture_raw_root="$raw_root"
     export MALYSH_CAPTURE_LOCALE="$capture_locale"
 }
+validate_capture_system_locale() {
+    python3 "$capture/system-locale.py" "$udid" "$capture_locale"
+}
 validate_capture_source() {
     local commit
     commit="$(git -C "$repo" rev-parse --verify "$ref^{commit}")"
