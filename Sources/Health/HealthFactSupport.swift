@@ -392,7 +392,7 @@ enum HealthVaccinePlanMatcher {
 }
 
 /// A past visit typed directly in the vaccination editor; committed together with the fact on save.
-struct HealthPastVisitDraft: Identifiable, Equatable {
+struct HealthPastVisitDraft: Identifiable, Equatable, Codable, Sendable {
     let id: UUID
     var title: String
     var day: CivilDay

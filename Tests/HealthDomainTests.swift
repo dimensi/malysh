@@ -150,7 +150,8 @@ final class HealthDomainTests: XCTestCase {
     }
 
     // HE-D: a catalog update must not discard a parent's override or their individual plan.
-    func testScheduleUpdateKeepsOverrideByKeyAndIndividualPlan() throws {
+    @MainActor
+    func testScheduleUpdateKeepsOverrideByKeyAndIndividualPlan() async throws {
         let original = try fixtureSchedule(version: "v1", routineMonths: 36)
         let updated = try fixtureSchedule(version: "v2", routineMonths: 37)
         let child = baby(2024, 1, 31)
@@ -177,6 +178,43 @@ final class HealthDomainTests: XCTestCase {
         let individualOnly = HealthProjection(baby: child, records: records + [noRU], now: now, schedule: updated)
         XCTAssertEqual(Set(individualOnly.planItems.map(\.key)), ["routine", "individual"])
         XCTAssertEqual(individualOnly.visiblePlanItems, individualOnly.planItems)
+        let virtual = try XCTUnwrap(before.linkablePlanItems.first { $0.key == "routine" })
+        let calendarOff = HealthProjection(baby: child, records: [noRU], now: now, timeZone: utc, schedule: original)
+        XCTAssertFalse(before.hasUnavailableNewPlanLinks([virtual], existing: []))
+        XCTAssertTrue(calendarOff.hasUnavailableNewPlanLinks([virtual], existing: []))
+        XCTAssertFalse(calendarOff.hasUnavailableNewPlanLinks([virtual], existing: [virtual]))
+        XCTAssertFalse(calendarOff.hasUnavailableNewPlanLinks([virtual], existing: [], contextual: [virtual]))
+        XCTAssertFalse(individualOnly.hasUnavailableNewPlanLinks([individual], existing: []))
+        var reference = virtual
+        reference.annual = true
+        XCTAssertFalse(calendarOff.hasUnavailableNewPlanLinks([reference], existing: []))
+        var optional = virtual
+        optional.vaccineDose = HealthVaccineDose(direction: .acwy, productID: "product", schemeID: "manual",
+                                                 ordinal: 1, rulesVersion: 1)
+        XCTAssertFalse(calendarOff.hasUnavailableNewPlanLinks([optional], existing: []))
+        optional.vaccineDose = nil
+        optional.key = "optional-vaccine:legacy"
+        XCTAssertFalse(calendarOff.hasUnavailableNewPlanLinks([optional], existing: []))
+        XCTAssertFalse(calendarOff.hasUnavailableNewPlanLinks([], existing: []))
+        let store = HealthStore(inMemory: true)
+        store.bind(babyID: child.id, scope: "local")
+        await store.waitForLoad()
+        try await store.create([noRU], epoch: store.epoch)
+        let newFact = HealthRecord(babyID: child.id, body: .fact(.init(
+            title: "Осмотр", kind: .exam, day: day(2024, 4, 1), items: [virtual]
+        )))
+        let zone = utc
+        do {
+            try await store.commit(creating: [newFact], updating: [], epoch: store.epoch) {
+                let fresh = HealthProjection(baby: child, records: store.records, now: now,
+                                             timeZone: zone, schedule: original)
+                return !fresh.hasUnavailableNewPlanLinks([virtual], existing: [])
+            }
+            XCTFail("A disabled calendar item must not be newly linked")
+        } catch let error as HealthStorageError {
+            XCTAssertEqual(error, .conflict)
+        }
+        XCTAssertEqual(store.records.map(\.id), [noRU.id])
 
         let fullSetting = HealthRecord(babyID: child.id, body: .calendar("RU-all"))
         let full = HealthProjection(baby: child, records: [fullSetting], now: now, timeZone: utc, schedule: updated)
@@ -348,7 +386,8 @@ final class HealthDomainTests: XCTestCase {
     }
 
     // HE-V: a combined fact completes only the selected items; multiple facts may conflict.
-    func testPartialVisitCompletesSelectedItemsAndDetectsConflictingFacts() {
+    @MainActor
+    func testPartialVisitCompletesSelectedItemsAndDetectsConflictingFacts() async throws {
         let child = baby(2024, 1, 31)
         let now = date(2024, 5, 30)
         let a = HealthPlanItem(key: "a", title: "Компонент А", kind: .vaccine)
@@ -365,6 +404,43 @@ final class HealthDomainTests: XCTestCase {
         XCTAssertEqual(partial.completedItemKeys(for: visit.id), ["a", "b"])
         XCTAssertEqual(partial.completedKeys, ["a", "b"])
         XCTAssertFalse(partial.conflict)
+        let route = UUID()
+        XCTAssertEqual(
+            HealthDraftContext.fact(kind: .vaccine, recordID: nil, items: [a], visitID: route, manualDose: nil),
+            HealthDraftContext.fact(kind: .vaccine, recordID: nil, items: [], visitID: route, manualDose: nil)
+        )
+        XCTAssertNotEqual(
+            HealthDraftContext.fact(kind: .vaccine, recordID: nil, items: [a], visitID: route, manualDose: nil),
+            HealthDraftContext.fact(kind: .vaccine, recordID: nil, items: [a], visitID: nil, manualDose: nil)
+        )
+        XCTAssertTrue(partial.hasStaleNewPlanLinks([a, c], existing: []))
+        XCTAssertFalse(partial.hasStaleNewPlanLinks([c], existing: []))
+        XCTAssertFalse(partial.hasUnavailableNewPlanLinks([c], existing: [], contextual: [c]))
+        XCTAssertFalse(partial.hasStaleNewPlanLinks([a], existing: [a]))
+        XCTAssertFalse(partial.hasStaleNewPlanLinks([a], existing: [], excluding: combo.id))
+        var reference = a
+        reference.annual = true
+        XCTAssertFalse(partial.hasStaleNewPlanLinks([reference], existing: []))
+        var optional = a
+        optional.vaccineDose = HealthVaccineDose(direction: .acwy, productID: "product", schemeID: "course",
+                                                 ordinal: 1, rulesVersion: 1)
+        XCTAssertFalse(partial.hasStaleNewPlanLinks([optional], existing: []))
+        let fromVisit = HealthDraftContext.fact(
+            kind: .vaccine,
+            recordID: nil,
+            items: [],
+            visitID: route,
+            manualDose: nil
+        )
+        XCTAssertNotEqual(fromVisit, HealthDraftContext.fact(
+            kind: .vaccine, recordID: nil, items: [], visitID: nil, manualDose: optional.vaccineDose
+        ))
+        XCTAssertNotEqual(fromVisit, HealthDraftContext.fact(
+            kind: .vaccine, recordID: combo.id, items: [a], visitID: route, manualDose: nil
+        ))
+        XCTAssertNotEqual(fromVisit, HealthDraftContext.fact(
+            kind: .doctor, recordID: nil, items: [], visitID: route, manualDose: nil
+        ))
 
         let followUp = HealthRecord(babyID: child.id, body: .fact(.init(
             title: "Отдельная запись", kind: .vaccine, day: day(2024, 5, 30), items: [b, c], visitID: visit.id
@@ -382,6 +458,24 @@ final class HealthDomainTests: XCTestCase {
         guard case let .visit(restored)? = afterDeletion.visits.first?.body else { return XCTFail("Expected visit") }
         XCTAssertEqual(restored.status, .partial)
         XCTAssertEqual(afterDeletion.visits.first?.revision, savedCompleted.revision)
+
+        let store = HealthStore(inMemory: true)
+        store.bind(babyID: child.id, scope: "local")
+        await store.waitForLoad()
+        try await store.create([combo], epoch: store.epoch)
+        let duplicate = HealthRecord(babyID: child.id, body: .fact(.init(
+            title: "Другая вакцина", kind: .vaccine, day: day(2024, 5, 30), items: [a]
+        )))
+        do {
+            try await store.commit(creating: [duplicate], updating: [], epoch: store.epoch) {
+                let current = HealthProjection(baby: child, records: store.records, now: now, schedule: nil)
+                return !current.hasStaleNewPlanLinks([a], existing: [])
+            }
+            XCTFail("A newly completed plan item must not be committed twice")
+        } catch let error as HealthStorageError {
+            XCTAssertEqual(error, .conflict)
+        }
+        XCTAssertEqual(store.records.map(\.id), [combo.id])
     }
 
     // HE-V: editing the visit or facility must not rewrite the history fact after a round trip.

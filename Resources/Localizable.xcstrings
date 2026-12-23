@@ -1,6 +1,132 @@
 {
   "sourceLanguage": "ru",
   "strings": {
+    "Продолжить без восстановления": {
+      "localizations": {
+        "ru": { "stringUnit": { "state": "translated", "value": "Продолжить без восстановления" } },
+        "en-US": { "stringUnit": { "state": "needs_review", "value": "Continue without restoring" } },
+        "kk-Cyrl": { "stringUnit": { "state": "needs_review", "value": "Қалпына келтірмей жалғастыру" } }
+      }
+    },
+    " При продолжении без восстановления черновик в этом сеансе не сохраняется.": {
+      "localizations": {
+        "ru": { "stringUnit": { "state": "translated", "value": " При продолжении без восстановления черновик в этом сеансе не сохраняется." } },
+        "en-US": { "stringUnit": { "state": "needs_review", "value": " If you continue without restoring, no draft will be saved during this session." } },
+        "kk-Cyrl": { "stringUnit": { "state": "needs_review", "value": " Қалпына келтірмей жалғастырсаңыз, бұл сеанста нобай сақталмайды." } }
+      }
+    },
+    "Закрыть без удаления": {
+      "localizations": {
+        "ru": { "stringUnit": { "state": "translated", "value": "Закрыть без удаления" } },
+        "en-US": { "stringUnit": { "state": "needs_review", "value": "Close without deleting" } },
+        "kk-Cyrl": { "stringUnit": { "state": "needs_review", "value": "Жоймай жабу" } }
+      }
+    },
+    "Можно остаться или закрыть форму. Несохранённые данные могут остаться в черновике.": {
+      "localizations": {
+        "ru": { "stringUnit": { "state": "translated", "value": "Можно остаться или закрыть форму. Несохранённые данные могут остаться в черновике." } },
+        "en-US": { "stringUnit": { "state": "needs_review", "value": "You can stay or close the form. Unsaved data may remain in the draft." } },
+        "kk-Cyrl": { "stringUnit": { "state": "needs_review", "value": "Қалуға немесе пішінді жабуға болады. Сақталмаған деректер нобайда қалуы мүмкін." } }
+      }
+    },
+    "Некоторые связанные пункты недоступны или уже выполнены. Отвяжите их перед сохранением.": {
+      "localizations": {
+        "ru": { "stringUnit": { "state": "translated", "value": "Некоторые связанные пункты недоступны или уже выполнены. Отвяжите их перед сохранением." } },
+        "en-US": { "stringUnit": { "state": "needs_review", "value": "Some linked plan items are unavailable or already completed. Unlink them before saving." } },
+        "kk-Cyrl": { "stringUnit": { "state": "needs_review", "value": "Байланыстырылған жоспардың кейбір тармақтары қолжетімсіз немесе орындалған. Сақтамас бұрын олардың байланысын алып тастаңыз." } }
+      }
+    },
+    "Некоторые связанные пункты уже выполнены. Отвяжите их перед сохранением.": {
+      "localizations": {
+        "ru": { "stringUnit": { "state": "translated", "value": "Некоторые связанные пункты уже выполнены. Отвяжите их перед сохранением." } },
+        "en-US": { "stringUnit": { "state": "needs_review", "value": "Some linked plan items have already been completed. Unlink them before saving." } },
+        "kk-Cyrl": { "stringUnit": { "state": "needs_review", "value": "Байланыстырылған жоспардың кейбір тармақтары орындалған. Сақтамас бұрын олардың байланысын алып тастаңыз." } }
+      }
+    },
+    "Незаконченная форма": {
+      "localizations": {
+        "ru": { "stringUnit": { "state": "translated", "value": "Незаконченная форма" } },
+        "en-US": { "stringUnit": { "state": "needs_review", "value": "Unfinished form" } },
+        "kk-Cyrl": { "stringUnit": { "state": "needs_review", "value": "Аяқталмаған пішін" } }
+      }
+    },
+    "Удалить черновик": {
+      "localizations": {
+        "ru": { "stringUnit": { "state": "translated", "value": "Удалить черновик" } },
+        "en-US": { "stringUnit": { "state": "needs_review", "value": "Delete draft" } },
+        "kk-Cyrl": { "stringUnit": { "state": "needs_review", "value": "Нобайды жою" } }
+      }
+    },
+    "Закрыть форму": {
+      "localizations": {
+        "ru": { "stringUnit": { "state": "translated", "value": "Закрыть форму" } },
+        "en-US": { "stringUnit": { "state": "needs_review", "value": "Close form" } },
+        "kk-Cyrl": { "stringUnit": { "state": "needs_review", "value": "Пішінді жабу" } }
+      }
+    },
+    "Есть незаконченные изменения этой формы. В медицинскую карту они ещё не записаны.": {
+      "localizations": {
+        "ru": { "stringUnit": { "state": "translated", "value": "Есть незаконченные изменения этой формы. В медицинскую карту они ещё не записаны." } },
+        "en-US": { "stringUnit": { "state": "needs_review", "value": "This form has unfinished changes. They have not been saved to the medical record." } },
+        "kk-Cyrl": { "stringUnit": { "state": "needs_review", "value": "Бұл пішінде аяқталмаған өзгерістер бар. Олар медициналық картаға әлі жазылған жоқ." } }
+      }
+    },
+    "Исходная запись изменилась. Этот черновик нельзя применить без риска перезаписи.": {
+      "localizations": {
+        "ru": { "stringUnit": { "state": "translated", "value": "Исходная запись изменилась. Этот черновик нельзя применить без риска перезаписи." } },
+        "en-US": { "stringUnit": { "state": "needs_review", "value": "The original record has changed. This draft cannot be applied without risking an overwrite." } },
+        "kk-Cyrl": { "stringUnit": { "state": "needs_review", "value": "Бастапқы жазба өзгерді. Бұл нобайды жазбаның үстінен жазу қаупінсіз қолдану мүмкін емес." } }
+      }
+    },
+    "Черновик недоступен": {
+      "localizations": {
+        "ru": { "stringUnit": { "state": "translated", "value": "Черновик недоступен" } },
+        "en-US": { "stringUnit": { "state": "needs_review", "value": "Draft unavailable" } },
+        "kk-Cyrl": { "stringUnit": { "state": "needs_review", "value": "Нобай қолжетімсіз" } }
+      }
+    },
+    "Черновик недоступен. Повторите попытку или удалите его.": {
+      "localizations": {
+        "ru": { "stringUnit": { "state": "translated", "value": "Черновик недоступен. Повторите попытку или удалите его." } },
+        "en-US": { "stringUnit": { "state": "needs_review", "value": "The draft is unavailable. Try again or delete it." } },
+        "kk-Cyrl": { "stringUnit": { "state": "needs_review", "value": "Нобай қолжетімсіз. Қайталап көріңіз немесе оны жойыңыз." } }
+      }
+    },
+    "Не удалось удалить черновик. Повторите попытку или закройте форму.": {
+      "localizations": {
+        "ru": { "stringUnit": { "state": "translated", "value": "Не удалось удалить черновик. Повторите попытку или закройте форму." } },
+        "en-US": { "stringUnit": { "state": "needs_review", "value": "The draft could not be deleted. Try again or close the form." } },
+        "kk-Cyrl": { "stringUnit": { "state": "needs_review", "value": "Нобайды жою мүмкін болмады. Қайталап көріңіз немесе пішінді жабыңыз." } }
+      }
+    },
+    "Не удалось удалить черновик": {
+      "localizations": {
+        "ru": { "stringUnit": { "state": "translated", "value": "Не удалось удалить черновик" } },
+        "en-US": { "stringUnit": { "state": "needs_review", "value": "Unable to delete draft" } },
+        "kk-Cyrl": { "stringUnit": { "state": "needs_review", "value": "Нобайды жою мүмкін болмады" } }
+      }
+    },
+    "Попробуйте снова. Изменения не удалены.": {
+      "localizations": {
+        "ru": { "stringUnit": { "state": "translated", "value": "Попробуйте снова. Изменения не удалены." } },
+        "en-US": { "stringUnit": { "state": "needs_review", "value": "Try again. Your changes have not been deleted." } },
+        "kk-Cyrl": { "stringUnit": { "state": "needs_review", "value": "Қайталап көріңіз. Өзгерістер жойылған жоқ." } }
+      }
+    },
+    "Восстановление черновика": {
+      "localizations": {
+        "ru": { "stringUnit": { "state": "translated", "value": "Восстановление черновика" } },
+        "en-US": { "stringUnit": { "state": "needs_review", "value": "Draft recovery" } },
+        "kk-Cyrl": { "stringUnit": { "state": "needs_review", "value": "Нобайды қалпына келтіру" } }
+      }
+    },
+    "Связанный визит или доза больше недоступны. Проверьте данные перед сохранением.": {
+      "localizations": {
+        "ru": { "stringUnit": { "state": "translated", "value": "Связанный визит или доза больше недоступны. Проверьте данные перед сохранением." } },
+        "en-US": { "stringUnit": { "state": "needs_review", "value": "The linked visit or dose is no longer available. Check the details before saving." } },
+        "kk-Cyrl": { "stringUnit": { "state": "needs_review", "value": "Байланыстырылған қабылдау немесе доза енді қолжетімсіз. Сақтамас бұрын деректерді тексеріңіз." } }
+      }
+    },
     " · ": {
       "localizations": {
         "en-US": {
@@ -33591,6 +33717,12 @@
     },
     "Продолжить заполнение": {
       "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Продолжить заполнение"
+          }
+        },
         "en-US": {
           "stringUnit": {
             "state": "needs_review",

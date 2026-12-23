@@ -1,18 +1,32 @@
 import SwiftUI
 
+struct HealthFactDraftSnapshot: Codable, Equatable, Sendable {
+    let recordRevision: UUID?
+    let creationID: UUID
+    let fact: HealthFact
+    let pastVisit: HealthPastVisitDraft?
+    let titleIsAutomatic: Bool
+    let dateIsManual: Bool
+    let facilityIsManual: Bool
+    let doctorIsManual: Bool
+    let followsPlanInfections: Bool
+}
+
 struct HealthFactEditor: View {
     let store: HealthStore
     let baby: Baby
-    private let originalItems: [HealthPlanItem]
+    @State private var originalItems: [HealthPlanItem]
     private let showsCancelButton: Bool
-    private let startsWithChoice: Bool
+    @State private var startsWithChoice: Bool
     private let allowsVisitChanges: Bool
     private let onDraftSave: ((HealthRecord) -> Void)?
+    @State private var draftContext: HealthDraftContext
     /// Plan keys and reference keys already closed by sibling drafts or selected items in the
     /// host outcome editor; offered plan choices exclude them so one item cannot be recorded twice.
     private let occupiedPlanKeys: Set<String>
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.healthDraftPresented) private var draftPresented
     @State private var record: HealthRecord?
     @State private var epoch: UUID
@@ -30,6 +44,112 @@ struct HealthFactEditor: View {
     @State private var confirmsClose = false
     @State private var operation: Task<Void, Never>?
     @State private var error: String?
+
+    @State private var creationID = UUID()
+    @State private var didLoadDraft = false
+    @State private var skipsDraft = false
+    @State private var savedDraft: HealthFactDraftSnapshot?
+    @State private var offersDraft = false
+    @State private var dismissAfterRecoveryError = false
+    @State private var draftReadFailed = false
+    @State private var draftReadMessage: LocalizedStringKey = "Черновик недоступен. Повторите попытку или удалите его."
+    @State private var draftDeleteFailed = false
+    @State private var failedClosingDraft = false
+    @State private var recoveryNotice = false
+    @State private var recoveryMessage: LocalizedStringKey = "Связанный визит или доза больше недоступны. Проверьте данные перед сохранением."
+
+    private var supportsDraft: Bool {
+        onDraftSave == nil
+    }
+
+    private var canUpdateUI: Bool {
+        !Task.isCancelled && store.canAccessEditor(babyID: baby.id, epoch: epoch)
+    }
+
+    private var draftSnapshot: HealthFactDraftSnapshot {
+        HealthFactDraftSnapshot(
+            recordRevision: record?.revision, creationID: creationID,
+            fact: fact, pastVisit: draftVisit, titleIsAutomatic: titleIsAutomatic,
+            dateIsManual: dateIsManual, facilityIsManual: facilityIsManual, doctorIsManual: doctorIsManual,
+            followsPlanInfections: followsPlanInfections
+        )
+    }
+
+    private var canRestoreDraft: Bool {
+        guard let savedDraft, store.canAccessEditor(babyID: baby.id, epoch: epoch) else { return false }
+        if let id = record?.id {
+            return store.records.contains {
+                $0.id == id && $0.babyID == baby.id && $0.revision == savedDraft.recordRevision
+            }
+        }
+        return savedDraft.recordRevision == nil && !store.records.contains { $0.id == savedDraft.creationID }
+    }
+
+    private func queueDraft(_ value: HealthFactDraftSnapshot?) {
+        guard didLoadDraft, supportsDraft, !skipsDraft else { return }
+        store.queueEditorDraft(value, context: draftContext, creationID: record == nil ? creationID : nil,
+                               babyID: baby.id, epoch: epoch)
+    }
+
+    private func clearRecoveryDraft(unknownCreation: Bool = false) async throws {
+        guard supportsDraft, !skipsDraft else { return }
+        let id = record == nil && !unknownCreation ? (savedDraft?.creationID ?? creationID) : nil
+        try await store.removeEditorDraft(context: draftContext, creationID: id, babyID: baby.id, epoch: epoch)
+    }
+
+    private func loadRecoveryDraft() async {
+        guard supportsDraft, store.isReady, !didLoadDraft, !skipsDraft else { return }
+        do {
+            let saved = try await store.readEditorDraft(
+                HealthFactDraftSnapshot.self, context: draftContext, babyID: baby.id, epoch: epoch
+            )
+            guard !Task.isCancelled, store.epoch == epoch else { return }
+            didLoadDraft = true
+            if let saved, record == nil, store.records.contains(where: { $0.id == saved.creationID }) {
+                store.queueEditorDraft(HealthFactDraftSnapshot?.none, context: draftContext,
+                                       creationID: saved.creationID, babyID: baby.id, epoch: epoch)
+                return
+            }
+            savedDraft = saved
+            offersDraft = saved != nil
+        } catch {
+            guard !Task.isCancelled, store.epoch == epoch else { return }
+            draftReadMessage = "Черновик недоступен. Повторите попытку или удалите его."
+            draftReadFailed = true
+        }
+    }
+
+    private func discardRecoveryDraft(close: Bool, afterReadFailure: Bool = false) {
+        guard operation == nil else { return }
+        operation = Task {
+            defer { operation = nil }
+            do {
+                try await clearRecoveryDraft(unknownCreation: afterReadFailure)
+                guard canUpdateUI else { return }
+                savedDraft = nil
+                didLoadDraft = !close
+                if close {
+                    healthDismissKeyboard()
+                    dismiss()
+                }
+            } catch {
+                guard canUpdateUI else { return }
+                if afterReadFailure {
+                    draftReadMessage = "Не удалось удалить черновик. Повторите попытку или закройте форму."
+                    draftReadFailed = true
+                } else {
+                    failedClosingDraft = close
+                    draftDeleteFailed = true
+                }
+            }
+        }
+    }
+
+    private var draftMessage: LocalizedStringKey {
+        canRestoreDraft
+            ? "Есть незаконченные изменения этой формы. В медицинскую карту они ещё не записаны."
+            : "Исходная запись изменилась. Этот черновик нельзя применить без риска перезаписи."
+    }
 
     init(
         store: HealthStore, baby: Baby, kind: HealthKind, items: [HealthPlanItem],
@@ -63,7 +183,7 @@ struct HealthFactEditor: View {
         self.init(
             store: store, baby: baby, fact: fact, record: nil, initialDay: initialDay,
             showsCancelButton: showsCancelButton, allowsVisitChanges: allowsVisitChanges,
-            occupiedPlanKeys: occupiedPlanKeys, onDraftSave: onDraftSave
+            occupiedPlanKeys: occupiedPlanKeys, onDraftSave: onDraftSave, entryVisitID: visitID
         )
     }
 
@@ -71,19 +191,23 @@ struct HealthFactEditor: View {
         store: HealthStore, baby: Baby, fact: HealthFact, record: HealthRecord?, initialDay: CivilDay? = nil,
         showsCancelButton: Bool = true, allowsVisitChanges: Bool = true,
         occupiedPlanKeys: Set<String> = [],
-        onDraftSave: ((HealthRecord) -> Void)? = nil
+        onDraftSave: ((HealthRecord) -> Void)? = nil, entryVisitID: UUID? = nil
     ) {
         self.store = store
         self.baby = baby
-        originalItems = fact.items
+        _originalItems = State(initialValue: fact.items)
         self.showsCancelButton = showsCancelButton
         self.allowsVisitChanges = allowsVisitChanges
         self.onDraftSave = onDraftSave
+        _draftContext = State(initialValue: .fact(
+            kind: fact.kind, recordID: record?.id, items: fact.items, visitID: entryVisitID,
+            manualDose: record == nil && fact.items.isEmpty ? fact.vaccineDose : nil
+        ))
         self.occupiedPlanKeys = occupiedPlanKeys
         let startsWithChoice = fact.kind == .vaccine && record == nil && fact.items.isEmpty
             && fact.vaccineDose == nil && fact.title.healthFieldValue == nil
             && fact.vaccine?.healthFieldValue == nil && fact.infections.isEmpty
-        self.startsWithChoice = startsWithChoice
+        _startsWithChoice = State(initialValue: startsWithChoice)
         _record = State(initialValue: record)
         _epoch = State(initialValue: store.epoch)
         _fact = State(initialValue: fact)
@@ -156,6 +280,103 @@ struct HealthFactEditor: View {
         }
         .disabled(operation != nil)
         .interactiveDismissDisabled(hasChanges || operation != nil)
+        .disabled(supportsDraft && !didLoadDraft)
+        .task(id: store.isReady) {
+            await loadRecoveryDraft()
+        }
+        .onChange(of: draftSnapshot) { _, snapshot in
+            guard didLoadDraft, savedDraft == nil, operation == nil else { return }
+            queueDraft(hasChanges ? snapshot : nil)
+        }
+        .onChange(of: scenePhase) { _, phase in
+            guard phase != .active, didLoadDraft, savedDraft == nil, operation == nil, hasChanges else { return }
+            queueDraft(draftSnapshot)
+        }
+        .alert("Незаконченная форма", isPresented: $offersDraft) {
+            if canRestoreDraft {
+                Button("Продолжить заполнение") {
+                    guard canRestoreDraft, let snapshot = savedDraft else {
+                        dismissAfterRecoveryError = true
+                        recoveryMessage = "Исходная запись изменилась. Этот черновик нельзя применить без риска перезаписи."
+                        recoveryNotice = true
+                        return
+                    }
+                    let linkValid = validVisitLink(snapshot.fact, pastVisit: snapshot.pastVisit)
+                    let doseValid = canConfirmOptionalDose(snapshot.fact)
+                    let stalePlanLinks = hasStalePlanLinks(snapshot.fact) || hasUnavailablePlanLinks(snapshot.fact)
+                    fact = snapshot.fact
+                    draftVisit = snapshot.pastVisit
+                    if !linkValid, snapshot.pastVisit == nil {
+                        fact.visitID = nil
+                    }
+                    showsForm = true
+                    titleIsAutomatic = snapshot.titleIsAutomatic
+                    dateIsManual = snapshot.dateIsManual
+                    facilityIsManual = snapshot.facilityIsManual
+                    doctorIsManual = snapshot.doctorIsManual
+                    followsPlanInfections = snapshot.followsPlanInfections
+                    creationID = snapshot.creationID
+                    savedDraft = nil
+                    if !linkValid || !doseValid || stalePlanLinks {
+                        recoveryMessage = stalePlanLinks
+                            ? "Некоторые связанные пункты недоступны или уже выполнены. Отвяжите их перед сохранением."
+                            : "Связанный визит или доза больше недоступны. Проверьте данные перед сохранением."
+                        recoveryNotice = true
+                    }
+                }
+            }
+            Button("Удалить черновик", role: .destructive) {
+                discardRecoveryDraft(close: false)
+            }
+            Button("Закрыть форму", role: .cancel) { dismiss() }
+        } message: {
+            Text(draftMessage)
+        }
+        .alert("Черновик недоступен", isPresented: $draftReadFailed) {
+            Button("Повторить") { Task { await loadRecoveryDraft() } }
+            Button("Удалить черновик", role: .destructive) {
+                discardRecoveryDraft(close: false, afterReadFailure: true)
+            }
+            Button("Продолжить без восстановления") {
+                guard store.canAccessEditor(babyID: baby.id, epoch: epoch) else { dismiss(); return }
+                skipsDraft = true
+                didLoadDraft = true
+            }
+            Button("Закрыть форму", role: .cancel) { dismiss() }
+        } message: {
+            Text(draftReadMessage) + Text(" При продолжении без восстановления черновик в этом сеансе не сохраняется.")
+        }
+        .alert("Не удалось удалить черновик", isPresented: $draftDeleteFailed) {
+            if failedClosingDraft {
+                Button("Закрыть без удаления", role: .destructive) {
+                    healthDismissKeyboard()
+                    dismiss()
+                }
+                Button("Остаться", role: .cancel) {}
+            } else {
+                Button("OK", role: .cancel) {
+                    if savedDraft != nil {
+                        offersDraft = true
+                    }
+                }
+            }
+        } message: {
+            if failedClosingDraft {
+                Text("Можно остаться или закрыть форму. Несохранённые данные могут остаться в черновике.")
+            } else {
+                Text("Попробуйте снова. Изменения не удалены.")
+            }
+        }
+        .alert("Восстановление черновика", isPresented: $recoveryNotice) {
+            Button("OK", role: .cancel) {
+                if dismissAfterRecoveryError {
+                    dismiss()
+                }
+            }
+        } message: {
+            Text(recoveryMessage)
+        }
+        .onChange(of: store.epoch) { _, _ in dismiss() }
         .onAppear { draftPresented.wrappedValue = true }
         .onDisappear {
             operation?.cancel()
@@ -1264,20 +1485,64 @@ struct HealthFactEditor: View {
     }
 
     private var canConfirmOptionalDose: Bool {
-        guard let dose = structuredDose else { return true }
-        let itemActionable = fact.items.first.map {
+        canConfirmOptionalDose(fact)
+    }
+
+    private func canConfirmOptionalDose(_ value: HealthFact) -> Bool {
+        guard let dose = value.items.compactMap(\.vaccineDose).first ?? value.vaccineDose else { return true }
+        let itemActionable = value.items.first.map {
             projection.healthOptionalDoseIsActionable($0, excludingCompletedBy: record?.id)
         } ?? true
 
         return HealthOptionalDosePolicy.canConfirm(HealthOptionalDoseConfirmation(
             dose: dose,
-            items: fact.items,
+            items: value.items,
             hasRecord: record != nil,
             originalItems: originalItems,
-            vaccine: fact.vaccine,
+            vaccine: value.vaccine,
             itemIsActionable: itemActionable,
             productTitle: HealthVaccineReference.productTitle(forOptionalDoseProductID: dose.productID)
         ))
+    }
+
+    private func hasStalePlanLinks(_ value: HealthFact) -> Bool {
+        projection.hasStaleNewPlanLinks(
+            value.items, existing: record == nil ? [] : originalItems, excluding: record?.id
+        )
+    }
+
+    private func hasUnavailablePlanLinks(_ value: HealthFact) -> Bool {
+        let current = projection
+        let visitItems = current.visits.first {
+            $0.id == value.visitID && $0.healthLinkedVisit?.healthOccurred == true
+        }?.healthLinkedVisit?.items ?? []
+        return current.hasUnavailableNewPlanLinks(
+            value.items, existing: record == nil ? [] : originalItems, contextual: visitItems
+        )
+    }
+
+    private func canCommit(_ value: HealthFact, pastVisit: HealthPastVisitDraft?) -> Bool {
+        store.canAccessEditor(babyID: baby.id, epoch: epoch)
+            && validVisitLink(value, pastVisit: pastVisit)
+            && canConfirmOptionalDose(value)
+            && !hasStalePlanLinks(value) && !hasUnavailablePlanLinks(value)
+    }
+
+    private func showSaveError(_ error: Error, value: HealthFact) {
+        guard canUpdateUI else { return }
+        self.error = hasStalePlanLinks(value) || hasUnavailablePlanLinks(value)
+            ?
+            String(
+                localized: "Некоторые связанные пункты недоступны или уже выполнены. Отвяжите их перед сохранением."
+            )
+            : error.localizedDescription
+    }
+
+    private func finishSave() {
+        if startsWithChoice {
+            showsForm = false
+        }
+        dismiss()
     }
 
     @ViewBuilder
@@ -1369,6 +1634,19 @@ struct HealthFactEditor: View {
 
     private func linkedVisit(in projection: HealthProjection) -> HealthRecord? {
         fact.visitID.flatMap { id in projection.visits.first { $0.id == id } }
+    }
+
+    private func validVisitLink(_ value: HealthFact, pastVisit: HealthPastVisitDraft?) -> Bool {
+        if let pastVisit {
+            return value.visitID == pastVisit.id && !store.records.contains { $0.id == pastVisit.id }
+        }
+        guard let id = value.visitID else { return true }
+        if record != nil, initialFact.visitID == id {
+            return true
+        }
+        return projection.visits.contains {
+            $0.id == id && $0.babyID == baby.id && $0.healthLinkedVisit?.healthOccurred == true
+        }
     }
 
     private func occurredVisits(in projection: HealthProjection) -> [HealthRecord] {
@@ -1468,8 +1746,7 @@ struct HealthFactEditor: View {
         .disabled(operation != nil)
         .confirmationDialog("Закрыть без сохранения?", isPresented: $confirmsClose, titleVisibility: .visible) {
             Button("Закрыть без сохранения", role: .destructive) {
-                healthDismissKeyboard()
-                dismiss()
+                discardRecoveryDraft(close: true)
             }
             Button("Остаться", role: .cancel) {}
         }
@@ -1535,7 +1812,7 @@ struct HealthFactEditor: View {
             }
         }
 
-        var updated = record ?? HealthRecord(babyID: baby.id, body: .fact(value))
+        var updated = record ?? HealthRecord(id: creationID, babyID: baby.id, body: .fact(value))
         updated.body = .fact(value)
 
         if let onDraftSave {
@@ -1543,34 +1820,45 @@ struct HealthFactEditor: View {
             return
         }
 
+        let acceptedVisit = draftVisit
         var creating: [HealthRecord] = []
-        if let draft = draftVisit, value.visitID == draft.id {
+        if let draft = acceptedVisit, value.visitID == draft.id {
             creating.append(Self.draftVisitRecord(for: draft, fact: value, babyID: baby.id))
         }
 
+        let checkpoint = supportsDraft && !skipsDraft ? store.queueEditorDraft(
+            draftSnapshot, context: draftContext, creationID: record == nil ? creationID : nil,
+            babyID: baby.id, epoch: epoch
+        ) : nil
+        let validatedValue = value
         operation = Task {
             defer { operation = nil }
             do {
-                if record == nil {
-                    try await store.commit(creating: creating + [updated], updating: [], epoch: epoch)
-                } else {
-                    try await store.commit(creating: creating, updating: [updated], epoch: epoch)
-                }
+                await checkpoint?.value
                 try Task.checkCancellation()
-                if startsWithChoice {
-                    showsForm = false
+                let validate: @MainActor @Sendable () -> Bool = {
+                    canCommit(validatedValue, pastVisit: acceptedVisit)
                 }
-                dismiss()
+                if record == nil {
+                    try await store.commit(creating: creating + [updated], updating: [], epoch: epoch,
+                                           validating: validate)
+                } else {
+                    try await store.commit(creating: creating, updating: [updated], epoch: epoch, validating: validate)
+                }
+                didLoadDraft = false
+                try? await clearRecoveryDraft()
+                guard canUpdateUI else { return }
+                finishSave()
             } catch is CancellationError {
                 return
             } catch {
-                self.error = error.localizedDescription
+                showSaveError(error, value: validatedValue)
             }
         }
     }
 
     /// The quick past visit typed in the editor, stored atomically with the fact; all its items count as done.
-    private static func draftVisitRecord(
+    static func draftVisitRecord(
         for draft: HealthPastVisitDraft, fact: HealthFact, babyID: UUID
     ) -> HealthRecord {
         let timeZone = TimeZone.current
