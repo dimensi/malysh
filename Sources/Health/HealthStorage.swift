@@ -82,6 +82,7 @@ actor HealthStorage {
     private let inMemory: Bool
     private let testing: Bool
     private let directory: URL?
+    let draftDisk: HealthDraftDisk
     private var container: NSPersistentContainer?
     private var context: NSManagedObjectContext?
 
@@ -89,6 +90,11 @@ actor HealthStorage {
         self.inMemory = inMemory
         self.testing = testing
         self.directory = directory
+        let root = directory ?? FileManager.default.urls(
+            for: .applicationSupportDirectory, in: .userDomainMask
+        ).first?.appendingPathComponent(testing ? "UITesting" : "", isDirectory: true)
+        draftDisk = HealthDraftDisk(directory: inMemory ? nil : root?
+            .appendingPathComponent("HealthDrafts", isDirectory: true))
     }
 
     #if DEBUG
@@ -124,6 +130,17 @@ actor HealthStorage {
             return try Self.firstBindingLock.withLock { try load() }
         }
         return try load()
+    }
+
+    func readWithDraftBinding(_ access: HealthAccess) throws -> Snapshot {
+        let directory = draftDisk.directory
+        return try read(access) { adopted in
+            try HealthDraftDisk.prepareFirstBinding(directory: directory, access: access, adopted: adopted)
+        }
+    }
+
+    func withDraft<T: Sendable>(_ operation: @Sendable (HealthDraftDisk) throws -> T) rethrows -> T {
+        try operation(draftDisk)
     }
 
     func syncState(channel: String, access: HealthAccess) throws -> HealthSyncState {
@@ -167,7 +184,7 @@ actor HealthStorage {
 
     func applySync(
         channel: String, access: HealthAccess, expected: [HealthRecord], records: [HealthRecord], version: Int64,
-        remoteBaseline: [HealthRecord]? = nil
+        remoteBaseline: [HealthRecord]? = nil, draftLocation: (scope: String, bound: Bool)? = nil
     ) throws -> Bool {
         try Task.checkCancellation()
         try access.check()
@@ -226,6 +243,7 @@ actor HealthStorage {
             if checkpoint?.value(forKey: "pending") != nil {
                 checkpoint?.setValue(nil, forKey: "pending")
             }
+            try draftDisk.consume(local.filter { next[$0.id] == nil }, location: draftLocation, access: access)
             try Self.save(context, access: access)
 
             return next != current
@@ -284,7 +302,9 @@ actor HealthStorage {
         }
     }
 
-    func write(_ write: Write, access: HealthAccess) throws -> [HealthRecord] {
+    func write(
+        _ write: Write, access: HealthAccess, draftLocation: (scope: String, bound: Bool)? = nil
+    ) throws -> [HealthRecord] {
         try Task.checkCancellation()
         try access.check()
         return try transaction { context in
@@ -302,13 +322,21 @@ actor HealthStorage {
             else { throw HealthStorageError.conflict }
 
             let encoder = JSONEncoder()
-            let changed = try changes.compactMap { record, change in
+            let staged = try changes.compactMap { record, change in
                 try Self.stage(record, change: change, scope: scope, context: context, encoder: encoder)
+            }
+            let changed: [HealthRecord] = if case .delete = write {
+                []
+            } else {
+                staged
             }
             let keys = Set(changed.compactMap { Self.singletonKey($0.body) })
             if !keys.isEmpty {
                 let rows = try Self.fetchRows(babyID: access.babyID, scope: scope, in: context)
                 try Self.checkSingletons(rows, keys: keys)
+            }
+            if case .delete = write, let draftLocation {
+                try draftDisk.consume(staged, scope: draftLocation.scope, bound: draftLocation.bound, access: access)
             }
             try Self.save(context, access: access)
 
@@ -457,7 +485,7 @@ actor HealthStorage {
                   current.revision == record.revision else { throw HealthStorageError.conflict }
             if case .delete = change {
                 context.delete(existing)
-                return nil
+                return current
             }
             next.createdAt = current.createdAt
             next.modifiedAt = Date()

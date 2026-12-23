@@ -15,7 +15,6 @@ final class HealthStore {
     @ObservationIgnored private var loadTask: Task<Void, Never>?
     @ObservationIgnored private var writeTail: Task<Void, Never>?
     @ObservationIgnored private var draftTail: Task<Void, Never>?
-    @ObservationIgnored private let draftDisk: HealthDraftDisk
     @ObservationIgnored private var draftScope: String?
     @ObservationIgnored private var draftBound = false
     @ObservationIgnored private var removingDraftIDs: Set<UUID> = []
@@ -28,11 +27,6 @@ final class HealthStore {
     init(inMemory: Bool = false, testing: Bool = ProcessInfo.processInfo.arguments.contains("--ui-testing"),
          directory: URL? = nil)
     {
-        let root = directory ?? FileManager.default.urls(
-            for: .applicationSupportDirectory, in: .userDomainMask
-        ).first?.appendingPathComponent(testing ? "UITesting" : "", isDirectory: true)
-        draftDisk = HealthDraftDisk(directory: inMemory ? nil : root?
-            .appendingPathComponent("HealthDrafts", isDirectory: true))
         storage = HealthStorage(inMemory: inMemory, testing: testing, directory: directory)
     }
 
@@ -68,7 +62,6 @@ final class HealthStore {
     func retry() {
         guard pendingPurges == 0, let access, !isReady, loadTask == nil else { return }
         let storage = storage
-        let disk = draftDisk
         loadTask = Task { [weak self] in
             defer {
                 if let self, self.access === access {
@@ -77,14 +70,12 @@ final class HealthStore {
             }
             do {
                 await self?.draftTail?.value
-                let snapshot = try await storage.read(access) { adopted in
-                    try HealthDraftDisk.prepareFirstBinding(
-                        directory: disk.directory, access: access, adopted: adopted
-                    )
-                }
+                let snapshot = try await storage.readWithDraftBinding(access)
                 guard !Task.isCancelled, let self, self.access === access else { return }
                 let scope = access.localMode && snapshot.isBound ? access.scope : snapshot.scope
-                try? await disk.finishFirstBinding(scope: scope, bound: snapshot.isBound, access: access)
+                try? await storage.withDraft {
+                    try $0.finishFirstBinding(scope: scope, bound: snapshot.isBound, access: access)
+                }
                 guard !Task.isCancelled, self.access === access else { return }
                 draftScope = scope
                 draftBound = snapshot.isBound
@@ -184,32 +175,19 @@ final class HealthStore {
         let storage = storage
         try await enqueueWrite { [weak self] in
             guard let self, self.access === access else { throw HealthStorageError.contextChanged }
-            let nextIDs = Set(records.map(\.id))
-            let removed = expected.filter { record in
-                guard !nextIDs.contains(record.id) else { return false }
-                switch record.body {
-                case .fact, .visit: return true
-                default: return false
-                }
-            }
-            let ids = Set(removed.map(\.id))
+            let ids = Set(expected.map(\.id)).subtracting(records.map(\.id))
             removingDraftIDs.formUnion(ids)
             defer {
                 if self.access === access {
                     removingDraftIDs.subtract(ids)
                 }
             }
-            if !removed.isEmpty {
-                let state = try await storage.syncState(channel: channel, access: access)
-                guard HealthSyncMerge.ordered(state.local) == HealthSyncMerge.ordered(expected) else {
-                    throw HealthStorageError.conflict
-                }
-                try await consumeCreationDrafts(removed, access: access)
+            let changed = try await withDraftQueue {
+                try await storage.applySync(
+                    channel: channel, access: access, expected: expected, records: records, version: version,
+                    remoteBaseline: remoteBaseline, draftLocation: self.draftLocation(access)
+                )
             }
-            let changed = try await storage.applySync(
-                channel: channel, access: access, expected: expected, records: records, version: version,
-                remoteBaseline: remoteBaseline
-            )
             guard self.access === access else { throw HealthStorageError.contextChanged }
             if changed {
                 syncStates.removeAll()
@@ -246,7 +224,7 @@ final class HealthStore {
             await self.draftTail?.value
             let unbound = try await storage.unboundLocalDiaries(unboundLocalDiaries, ids: ids)
             let bound = try await storage.boundDiaries(ids)
-            try await self.draftDisk.purge(ids, scopes: scopes, unbound: unbound, bound: bound)
+            try await storage.withDraft { try $0.purge(ids, scopes: scopes, unbound: unbound, bound: bound) }
             return try await storage.purge(ids, scopes: scopes, unboundLocalDiaries: unboundLocalDiaries)
         }
         return try await operation.value
@@ -272,7 +250,11 @@ final class HealthStore {
         guard access.babyID == babyID, let scope = draftScope else { throw HealthStorageError.contextChanged }
         let bound = draftBound
         await draftTail?.value
-        let result = try await draftDisk.read(type, context: context, scope: scope, bound: bound, access: access)
+        let result = try await withDraftQueue {
+            try await self.storage.withDraft {
+                try $0.read(type, context: context, scope: scope, bound: bound, access: access)
+            }
+        }
         try Task.checkCancellation()
         guard self.access === access, self.epoch == epoch else { throw HealthStorageError.contextChanged }
         try access.check()
@@ -285,21 +267,10 @@ final class HealthStore {
         let access = try readyAccess(epoch: epoch)
         guard access.babyID == babyID, let scope = draftScope else { throw HealthStorageError.contextChanged }
         let bound = draftBound
-        let previous = draftTail
-        let disk = draftDisk
-        let operation = Task {
-            await previous?.value
-            try await disk.remove(context, creationID: creationID, scope: scope, bound: bound, access: access)
-        }
-        draftTail = Task { _ = await operation.result }
-        do {
-            try await operation.value
-        } catch let error as HealthStorageError {
-            throw error
-        } catch is CancellationError {
-            throw CancellationError()
-        } catch {
-            throw HealthStorageError.unavailable
+        try await withDraftQueue {
+            try await self.storage.withDraft {
+                try $0.remove(context, creationID: creationID, scope: scope, bound: bound, access: access)
+            }
         }
     }
 
@@ -314,16 +285,12 @@ final class HealthStore {
               creationID.map({ !removingDraftIDs.contains($0) }) ?? true else { return nil }
         let bound = draftBound
         let previous = draftTail
-        let disk = draftDisk
+        let storage = storage
         let task = Task {
             await previous?.value
-            await disk.write(
-                value,
-                context: context,
-                creationID: creationID,
-                location: (scope, bound),
-                access: access
-            )
+            await storage.withDraft {
+                $0.write(value, context: context, creationID: creationID, location: (scope, bound), access: access)
+            }
         }
         draftTail = task
         return task
@@ -346,14 +313,9 @@ final class HealthStore {
                     removingDraftIDs.remove(deleting.id)
                 }
             }
-            if let record = deleting {
-                let snapshot = try await storage.read(access)
-                guard snapshot.records.contains(where: { $0.id == record.id && $0.revision == record.revision }) else {
-                    throw HealthStorageError.conflict
-                }
-                try await consumeCreationDrafts([record], access: access)
+            let changed = try await withDraftQueue {
+                try await storage.write(write, access: access, draftLocation: self.draftLocation(access))
             }
-            let changed = try await storage.write(write, access: access)
             guard self.access === access else { return }
             let affected: Set<UUID> = if case let .delete(record) = write {
                 [record.id]
@@ -368,19 +330,28 @@ final class HealthStore {
         }
     }
 
-    private func consumeCreationDrafts(_ records: [HealthRecord], access: HealthAccess) async throws {
+    private func draftLocation(_ access: HealthAccess) throws -> (scope: String, bound: Bool) {
         guard self.access === access, let scope = draftScope else { throw HealthStorageError.contextChanged }
         try access.check()
+        return (scope, draftBound)
+    }
+
+    private func withDraftQueue<T: Sendable>(
+        _ work: @escaping @MainActor () async throws -> T
+    ) async throws -> T {
         let previous = draftTail
-        let disk = draftDisk
-        let bound = draftBound
         let operation = Task {
             await previous?.value
-            try await disk.consume(records, scope: scope, bound: bound, access: access)
+            try Task.checkCancellation()
+            return try await work()
         }
         draftTail = Task { _ = await operation.result }
         do {
-            try await operation.value
+            return try await withTaskCancellationHandler {
+                try await operation.value
+            } onCancel: {
+                operation.cancel()
+            }
         } catch let error as HealthStorageError {
             throw error
         } catch is CancellationError {
@@ -464,8 +435,13 @@ struct HealthDraftContext: Codable, Equatable, Sendable {
     }
 }
 
-private actor HealthDraftDisk {
-    nonisolated let directory: URL?
+/// Confined to HealthStorage: its synchronous Core Data transaction may use the
+/// disk while the storage actor is blocked in performAndWait, never concurrently.
+final class HealthDraftDisk: @unchecked Sendable {
+    private static let digestLength = digest(Data()).count
+    private static let contextLength = 1 + digestLength
+    private static let creationNameLength = contextLength + 1 + digestLength + ".json".count
+    let directory: URL?
     private var lastPrune = Date.distantPast
     init(directory: URL?) {
         self.directory = directory
@@ -559,7 +535,9 @@ private actor HealthDraftDisk {
         let targets = try manager.contentsOfDirectory(at: target, includingPropertiesForKeys: nil)
             .filter { $0.pathExtension == "json" }
         guard !sources.contains(where: { source in
-            targets.contains { $0.lastPathComponent.prefix(65) == source.lastPathComponent.prefix(65) }
+            targets.contains {
+                $0.lastPathComponent.prefix(Self.contextLength) == source.lastPathComponent.prefix(Self.contextLength)
+            }
         }) else { throw HealthStorageError.conflict }
         for source in sources {
             try access.check()
@@ -714,6 +692,11 @@ private actor HealthDraftDisk {
         directory.map { Self.scopeDirectory(scope, in: $0) }
     }
 
+    func consume(_ records: [HealthRecord], location: (scope: String, bound: Bool)?, access: HealthAccess) throws {
+        guard let location else { return }
+        try consume(records, scope: location.scope, bound: location.bound, access: access)
+    }
+
     func consume(_ records: [HealthRecord], scope: String, bound: Bool, access: HealthAccess) throws {
         guard let directory else { return }
         let suffixes = Set(records.compactMap { record -> String? in
@@ -728,17 +711,17 @@ private actor HealthDraftDisk {
         guard !suffixes.isEmpty else { return }
         let target = Self.scopeDirectory(scope, in: directory)
             .appendingPathComponent(access.babyID.uuidString, isDirectory: true)
-        try consume(in: target, suffixes: suffixes, access: access)
+        try consume(in: target, files: fileNames(in: target), suffixes: suffixes, access: access)
         guard bound, scope != "local" else { return }
         let local = Self.scopeDirectory("local", in: directory)
             .appendingPathComponent(access.babyID.uuidString, isDirectory: true)
         let files = try fileNames(in: local)
         guard files.contains(".first-owner-" + Self.digest(Data(scope.utf8))) else { return }
-        try consume(in: local, suffixes: suffixes, access: access)
+        try consume(in: local, files: files, suffixes: suffixes, access: access)
     }
 
-    private func consume(in folder: URL, suffixes: Set<String>, access: HealthAccess) throws {
-        for name in try fileNames(in: folder) where name.utf8.count == 135 && suffixes.contains(where: { suffix in
+    private func consume(in folder: URL, files: [String], suffixes: Set<String>, access: HealthAccess) throws {
+        for name in files where name.utf8.count == Self.creationNameLength && suffixes.contains(where: { suffix in
             name.hasPrefix(String(suffix.prefix(1))) && name.hasSuffix(String(suffix.dropFirst()))
         }) {
             try access.check()
@@ -854,15 +837,18 @@ private actor HealthDraftDisk {
                   options: [.skipsHiddenFiles]
               )
         else { return }
+        let local = Self.scopeDirectory("local", in: directory)
+        var pendingFolders: [URL: Bool] = [:]
         for case let url as URL in files where url.pathExtension == "json" && url != current {
             let folder = url.deletingLastPathComponent()
-            do {
-                let files = try FileManager.default.contentsOfDirectory(atPath: folder.path)
-                if files.contains(where: { $0.hasPrefix(".first-owner-") }) {
-                    continue
-                }
-            } catch {
-                if !Self.isMissing(error) {
+            if folder.deletingLastPathComponent() == local {
+                let pending = pendingFolders[folder] ?? {
+                    let names = try? FileManager.default.contentsOfDirectory(atPath: folder.path)
+                    let pending = names?.contains(where: { $0.hasPrefix(".first-owner-") }) ?? true
+                    pendingFolders[folder] = pending
+                    return pending
+                }()
+                if pending {
                     continue
                 }
             }
