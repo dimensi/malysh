@@ -43,6 +43,8 @@ if not any(entry.get("localizations", {}).get(locale, {}).get("stringUnit", {}).
     sys.exit("Selected capture revision does not contain the requested app locale: " + locale)
 ' "$capture_language"
     fi
+    # Archive and provenance must use the same immutable revision that was checked.
+    ref="$commit"
 }
 validate_capture_output() {
     python3 - "$capture" "$capture_locale" "$output" <<'PY'

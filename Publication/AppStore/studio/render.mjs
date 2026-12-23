@@ -10,7 +10,7 @@ import { headerReference, renderHeaderPreview } from "./header-preview.mjs";
 import { galleryHTML } from "./gallery-template.mjs";
 import { renderContactSheets } from "./contact-sheets.mjs";
 import { defaultLocale, jobKey, locales, selectLocales } from "./locales.mjs";
-import { entryPath, normalizeManifest, verifyCapture } from "./provenance.mjs";
+import { entryPath, normalizeManifest, verifyCapture, verifyManifestSource } from "./provenance.mjs";
 import { missingGlyphs } from "./font-coverage.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -59,7 +59,7 @@ async function validateInput(job, frames, sourceHashes, provenance) {
     const statistics = await sharp(bytes).stats();
     if (statistics.channels.slice(0, 3).every((channel) => channel.max < 8))
       return `Чёрный кадр ${filename}. Повторите съёмку экрана.`;
-    verifyCapture(job.locale, filename, provenance.sources?.[filename], metadata, sourceHashes.get(filename));
+    verifyCapture(job.locale, filename, provenance.sources?.[filename], metadata, sourceHashes.get(filename), provenance.sources);
     const isDocument =
       job.layout === "document" ||
       (job.layout === "report" && sourceIndex === 1);
@@ -275,10 +275,7 @@ async function renderOne(
         : {
             sources: job.sources.map((filename) => ({
               path: filename,
-              ...(provenance.sources?.[filename] || {
-                release: "unknown",
-                verification: "provenance missing",
-              }),
+              ...provenance.sources[filename],
               sha256: sourceHashes.get(filename),
             })),
             mockups: jobFrames(job).map((key) => ({
@@ -421,11 +418,14 @@ async function main() {
         console.log(`Готово · ${jobKey(job)}`);
       }
     }
+    const currentProvenance = await readJSON(path.join(root, "capture/provenance.json"));
     for (const [filename, checksum] of sourceHashes) {
       if (hash(await fs.readFile(path.join(root, filename))) !== checksum)
         throw new Error(
           `Исходник ${filename} изменился во время рендера. Повторите команду.`,
         );
+      verifyManifestSource(filename, { path: filename, ...provenance.sources[filename] },
+        currentProvenance.sources?.[filename]);
     }
     const manifest = {
       schemaVersion: 2,

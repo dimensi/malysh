@@ -41,12 +41,14 @@ print(next((d["name"] for runtime, group in devices.items() if ".iOS-" in runtim
 }
 
 build="${MALYSH_CAPTURE_BUILD_DIR:-$(mktemp -d "${TMPDIR:-/tmp}/malysh-storefront.XXXXXX")}"
-mkdir -p "$build/source"
+mkdir -p "$build"
+source_dir="$(mktemp -d "$build/source.XXXXXX")"
+trap 'rm -rf "$source_dir"' EXIT
 echo "Capture build directory: $build"
 capture_paths
 run git -C "$repo" archive "$ref" "${paths[@]}" \
-    | run tar -x -C "$build/source"
-python3 - "$capture" "$build/source" "$capture_language" "$capture_system_locale" <<'PY'
+    | run tar -x -C "$source_dir"
+python3 - "$capture" "$source_dir" "$capture_language" "$capture_system_locale" <<'PY'
 import pathlib, plistlib, re, sys
 
 capture, build = map(pathlib.Path, sys.argv[1:3])
@@ -89,6 +91,7 @@ source = source.replace(reminder_needle, """
         #endif
 """ + reminder_needle)
 # Only this separate demonstration scene suppresses the app's automatic reconciliation.
+assert source.count("self.activityCoordinator = activityCoordinator") == 1, "Missing activityCoordinator capture hook"
 source = source.replace("self.activityCoordinator = activityCoordinator", """
 #if DEBUG && targetEnvironment(simulator)
         self.activityCoordinator = ProcessInfo.processInfo.arguments.contains("--storefront-live-states") ? nil : activityCoordinator
@@ -103,7 +106,9 @@ if "enum FamilyMemberAcceptance:" in (build / "Sources/Sharing.swift").read_text
     assert count == 2
 store.write_text(source + locale_code + fixture_source)
 application = build / "Sources/MalyshApp.swift"
-application_source = application.read_text().replace("await store.resumeInvitation()", """await store.resumeInvitation()
+application_source = application.read_text()
+assert application_source.count("await store.resumeInvitation()") == 1, "Missing resumeInvitation capture hook"
+application_source = application_source.replace("await store.resumeInvitation()", """await store.resumeInvitation()
                     #if DEBUG && targetEnvironment(simulator)
                     await StorefrontActivityScene.install(store: store)
                     #endif""", 1)
@@ -120,6 +125,7 @@ entitlements.write_bytes(plistlib.dumps({key: existing[key]}))
 # Preserve the actual file written by the native PDF flow for marketing export.
 pdf = build / "Sources/DiaryPDFReportView.swift"
 pdf_source = pdf.read_text()
+assert pdf_source.count("try file.protectContents()") == 1, "Missing PDF capture hook"
 pdf_source = pdf_source.replace("try file.protectContents()", """try file.protectContents()
                 #if DEBUG && targetEnvironment(simulator)
                 if ProcessInfo.processInfo.arguments.contains("--storefront-fixture") {
@@ -156,7 +162,7 @@ else:
     tests.write_text(tests.read_text() + (capture / "PreparedWidgetScene.swift").read_text())
 
 PY
-python3 "$capture/album.py" "$build/source/Resources/Assets.xcassets"
+python3 "$capture/album.py" "$source_dir/Resources/Assets.xcassets"
 
 # Use the real clock so that the status bar agrees with the seeded diary's dates.
 run xcrun simctl status_bar "$udid" clear
@@ -176,13 +182,13 @@ if [[ "$capture_locale" != ru-RU ]]; then
     extra+=(-testLanguage "${capture_language%%-*}" -testRegion "$capture_region")
 fi
 status=0
-run xcodebuild -workspace "$build/source/Malysh.xcworkspace" -scheme Malysh -configuration Debug \
+run xcodebuild -workspace "$source_dir/Malysh.xcworkspace" -scheme Malysh -configuration Debug \
     -destination "platform=iOS Simulator,id=$udid" -parallel-testing-enabled NO \
     -derivedDataPath "$build/DerivedData" -resultBundlePath "$result/Capture.xcresult" \
     CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- -only-testing:"$selection" ${extra[@]+"${extra[@]}"} test || status=$?
 
-if [[ "$capture_locale" != ru-RU && "$status" != 0 ]]; then
-    echo "Localized capture tests failed; do not finalize attachments." >&2
+if [[ "$status" != 0 ]]; then
+    echo "Capture tests failed; do not finalize attachments." >&2
     exit "$status"
 fi
 if [[ -d "$result/Capture.xcresult" ]]; then

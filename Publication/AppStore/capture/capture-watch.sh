@@ -39,45 +39,47 @@ print(next((d["name"] for k,g in devices.items() if ".watchOS-" in k for d in g 
     exit 1
 }
 
-# This build uses the unmodified watchOS source and ad hoc simulator signing.
+# A prebuilt app cannot be tied to the checked ref.
 if [[ -n "${MALYSH_WATCH_CAPTURE_APP:-}" ]]; then
-    if [[ "$capture_locale" != ru-RU ]]; then
-        echo "Localized Watch captures require building the reviewed ref (no prebuilt override)." >&2
-        exit 2
-    fi
-    app="$MALYSH_WATCH_CAPTURE_APP"
-else
-    mkdir -p "$build/source"
-    capture_paths
-    run git -C "$repo" archive "$ref" "${paths[@]}" | run tar -x -C "$build/source"
-    run xcodebuild -workspace "$build/source/Malysh.xcworkspace" -scheme MalyshWatch -configuration Debug \
-        -destination "platform=watchOS Simulator,id=$udid" -derivedDataPath "$build" \
-        CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- build
-    app="$build/Build/Products/Debug-watchsimulator/MalyshWatch.app"
+    echo "Prebuilt Watch apps cannot be verified against the selected ref; build it from source." >&2
+    exit 2
 fi
+mkdir -p "$build"
+source_dir="$(mktemp -d "$build/source.XXXXXX")"
+trap 'rm -rf "$source_dir"' EXIT
+capture_paths
+run git -C "$repo" archive "$ref" "${paths[@]}" | run tar -x -C "$source_dir"
+run xcodebuild -workspace "$source_dir/Malysh.xcworkspace" -scheme MalyshWatch -configuration Debug \
+    -destination "platform=watchOS Simulator,id=$udid" -derivedDataPath "$build" \
+    CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- build
+app="$build/Build/Products/Debug-watchsimulator/MalyshWatch.app"
 run xcrun simctl install "$udid" "$app"
 group="$(run xcrun simctl get_app_container "$udid" "$bundle_id" group.dev.dimensi.malysh)"
 [[ -d "$group" && "$group" == *"/$udid/data/Containers/Shared/AppGroup/"* ]]
 
 snapshot="$group/WatchDiary.json"
+staging="$(mktemp -d "${TMPDIR:-/tmp}/malysh-watch-capture.XXXXXX")"
+trap 'rm -rf "$staging" "$source_dir"' EXIT
 # These changes affect only the designated simulator's local App Group.
 run xcrun simctl terminate "$udid" "$bundle_id" >/dev/null 2>&1 || true
 python3 "$capture/watch-fixture.py" "$snapshot" home --locale "$capture_locale"
 run xcrun simctl launch "$udid" "$bundle_id" -AppleLanguages "($capture_language)" -AppleLocale "$capture_system_locale"
 sleep 8
-run xcrun simctl io "$udid" screenshot "$output/01-watch-diary.png"
+run xcrun simctl io "$udid" screenshot "$staging/01-watch-diary.png"
 
 run xcrun simctl terminate "$udid" "$bundle_id"
 python3 "$capture/watch-fixture.py" "$snapshot" active --locale "$capture_locale"
 run xcrun simctl launch "$udid" "$bundle_id" -AppleLanguages "($capture_language)" -AppleLocale "$capture_system_locale"
 sleep 8
-run xcrun simctl io "$udid" screenshot "$output/02-watch-feeding.png"
+run xcrun simctl io "$udid" screenshot "$staging/02-watch-feeding.png"
 
 run xcrun simctl terminate "$udid" "$bundle_id"
 python3 "$capture/watch-fixture.py" "$snapshot" sleep --locale "$capture_locale"
 run xcrun simctl launch "$udid" "$bundle_id" -AppleLanguages "($capture_language)" -AppleLocale "$capture_system_locale"
 sleep 8
-run xcrun simctl io "$udid" screenshot "$output/03-watch-sleep.png"
+run xcrun simctl io "$udid" screenshot "$staging/03-watch-sleep.png"
 
-python3 "$capture/record-provenance.py" --repo "$repo" --release "$ref" --locale "$capture_locale" --udid "$udid" \
-    "$output/01-watch-diary.png" "$output/02-watch-feeding.png" "$output/03-watch-sleep.png"
+python3 "$capture/publish-capture.py" --capture "$capture" --repo "$repo" --release "$ref" --locale "$capture_locale" --udid "$udid" \
+    --file "$staging/01-watch-diary.png" "$output/01-watch-diary.png" \
+    --file "$staging/02-watch-feeding.png" "$output/02-watch-feeding.png" \
+    --file "$staging/03-watch-sleep.png" "$output/03-watch-sleep.png"

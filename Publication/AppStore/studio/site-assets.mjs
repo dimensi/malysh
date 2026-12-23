@@ -6,7 +6,7 @@ import sharp from "sharp";
 import { buildJobs } from "./jobs.mjs";
 import { jobKey, selectLocales } from "./locales.mjs";
 import { siteArtifactName, siteWidgetArtifacts } from "./site-artifacts.mjs";
-import { entryPath, normalizeManifest, verifyCapture } from "./provenance.mjs";
+import { entryPath, normalizeManifest, verifyCapture, verifyManifestSource } from "./provenance.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const website = path.resolve(root, "../../Website");
@@ -37,12 +37,15 @@ try {
           metadata.height !== entry.height || metadata.space !== "srgb" ||
           Boolean(metadata.hasAlpha) !== Boolean(job.transparent))
         throw new Error(`${entry.path}: хеш или геометрия изменились после рендера.`);
+      if (!Array.isArray(entry.sources) || entry.sources.length !== job.sources.length)
+        throw new Error(`${jobKey(job)}: не совпадают источники задания.`);
       for (const [index, source] of job.sources.entries()) {
         const captured = await fs.readFile(path.join(root, source));
         const checksum = hash(captured);
         if (entry.sources?.[index]?.path !== source || entry.sources[index].sha256 !== checksum)
           throw new Error(`${source}: исходник изменился после рендера.`);
-        verifyCapture(locale, source, provenance.sources?.[source], await sharp(captured).metadata(), checksum);
+        verifyCapture(locale, source, provenance.sources?.[source], await sharp(captured).metadata(), checksum, provenance.sources);
+        verifyManifestSource(source, entry.sources[index], provenance.sources?.[source]);
       }
       files.push({
         name: siteArtifactName(job),
@@ -52,7 +55,7 @@ try {
     for (const { input, name } of siteWidgetArtifacts(catalog, locale)) {
       const original = await fs.readFile(path.join(root, input));
       const image = sharp(original);
-      verifyCapture(locale, input, provenance.sources?.[input], await image.metadata(), hash(original));
+      verifyCapture(locale, input, provenance.sources?.[input], await image.metadata(), hash(original), provenance.sources);
       files.push({
         name,
         bytes: path.extname(input) === ".webp" ? original : await image.webp({ quality: 93, alphaQuality: 100, effort: 6 }).toBuffer(),

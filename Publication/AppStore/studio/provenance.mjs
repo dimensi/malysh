@@ -1,10 +1,25 @@
 import { defaultLocale, outputPrefix } from "./locales.mjs";
+import { isDeepStrictEqual } from "node:util";
+import path from "node:path";
 
-export function verifyCapture(locale, filename, capture, metadata, sha256) {
-  if (locale !== defaultLocale &&
-      (!filename.startsWith(`raw/${locale}/`) || capture?.locale !== locale ||
-       !capture.sha256 || !Array.isArray(capture.dimensions) ||
-       capture.dimensions.length !== 2 || !/^[a-f0-9]{7,40}$/i.test(capture.commit ?? "")))
+export function verifyCapture(locale, filename, capture, metadata, sha256, sources = {}) {
+  const legacyWidget = locale === defaultLocale &&
+    ["raw/widget-light.webp", "raw/widget-dark.webp"].includes(filename);
+  const validPath = locale === defaultLocale
+    ? filename.startsWith("raw/") && !/^raw\/(?:ru-RU|en-US|kk-KZ)\//.test(filename)
+    : filename.startsWith(`raw/${locale}/`);
+  const text = (value) => typeof value === "string" && value.trim().length > 0;
+  if (!validPath || path.posix.normalize(filename) !== filename || !capture || capture.locale !== locale ||
+      !/^[a-f0-9]{40}$/i.test(capture.commit ?? "") ||
+      !/^[a-f0-9]{64}$/i.test(capture.sha256 ?? "") ||
+      !Array.isArray(capture.dimensions) || capture.dimensions.length !== 2 ||
+      !capture.dimensions.every((size) => Number.isInteger(size) && size > 0) ||
+      !text(capture.method) ||
+      (!legacyWidget && (!text(capture.device) || !text(capture.runtime))) ||
+      (locale !== defaultLocale && (!text(capture.release) ||
+       capture.scene !== path.posix.parse(filename).name ||
+       !["capture/Fixture.swift", "capture/watch-fixture.py", "capture/LiveActivityScene.swift"].includes(capture.fixture) ||
+       !text(capture.exportedAt) || !Number.isFinite(Date.parse(capture.exportedAt)) || capture.syntheticData !== true)))
     throw new Error(`${filename}: требуется подлинная локализованная съёмка ${locale} с locale, commit, SHA-256 и размерами (capture/provenance.json).`);
   if (capture?.locale && capture.locale !== locale)
     throw new Error(`${filename}: локаль provenance не совпадает с ${locale}.`);
@@ -13,6 +28,16 @@ export function verifyCapture(locale, filename, capture, metadata, sha256) {
     throw new Error(`${filename}: ${metadata.width}×${metadata.height} не соответствует размерам из capture/provenance.json.`);
   if (capture?.sha256 && capture.sha256 !== sha256)
     throw new Error(`${filename}: снимок изменён после записи provenance. Обновите capture/provenance.json.`);
+  if (locale !== defaultLocale && Object.entries(sources).some(([path, item]) =>
+    path.startsWith("raw/") && !/^raw\/(?:ru-RU|en-US|kk-KZ)\//.test(path) && item.sha256 === sha256))
+    throw new Error(`${filename}: исходник совпадает с русским снимком; требуется локализованная съёмка.`);
+}
+
+export function verifyManifestSource(filename, source, capture) {
+  if (!source || source.path !== filename) throw new Error(`${filename}: неверный источник манифеста.`);
+  const { path, ...recorded } = source;
+  if (!isDeepStrictEqual(recorded, capture))
+    throw new Error(`${filename}: происхождение изменилось после рендера; пересоберите материал.`);
 }
 
 export function entryPath(job) {

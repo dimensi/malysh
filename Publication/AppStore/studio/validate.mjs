@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import sharp from "sharp";
 import { buildJobs } from "./jobs.mjs";
 import { defaultLocale, jobKey, locales, selectLocales } from "./locales.mjs";
-import { entryPath, normalizeManifest, verifyCapture } from "./provenance.mjs";
+import { entryPath, normalizeManifest, verifyCapture, verifyManifestSource } from "./provenance.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const output = path.join(root, "output");
@@ -67,7 +67,8 @@ try {
         if (source.sha256 !== checksum ||
             (entry.locale !== defaultLocale && source.locale !== entry.locale))
           throw new Error(`${source.path}: SHA-256 или локаль манифеста не совпадает.`);
-        verifyCapture(entry.locale, source.path, current.sources?.[source.path], metadata, checksum);
+        verifyCapture(entry.locale, source.path, current.sources?.[source.path], metadata, checksum, current.sources);
+        verifyManifestSource(source.path, source, current.sources?.[source.path]);
       }
     }
     counts.get(entry.locale).ready++;

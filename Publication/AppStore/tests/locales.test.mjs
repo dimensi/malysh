@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { buildJobs } from "../studio/jobs.mjs";
 import { jobKey, selectLocales, validateCopy } from "../studio/locales.mjs";
-import { entryPath, normalizeManifest, verifyCapture } from "../studio/provenance.mjs";
+import { entryPath, normalizeManifest, verifyCapture, verifyManifestSource } from "../studio/provenance.mjs";
 import { renderHTML } from "../studio/template.mjs";
 import { galleryHTML } from "../studio/gallery-template.mjs";
 import { missingGlyphs } from "../studio/font-coverage.mjs";
@@ -56,7 +56,10 @@ test("LOC-P: incomplete copy and accidental Russian text cannot pass English val
 test("LOC-P: localized provenance rejects Russian substitutes and stale digests while preserving legacy Russian entries", () => {
   const meta = { width: 8, height: 10 };
   const raw = "raw/en-US/01-today.png";
-  const verified = { locale: "en-US", commit: "0123456", sha256: "fixture-hash", dimensions: [8, 10] };
+  const verified = { locale: "en-US", release: "reviewed", commit: "a".repeat(40),
+    device: "iPhone", runtime: "iOS", scene: "01-today", method: "native simulator screenshot",
+    fixture: "capture/Fixture.swift", syntheticData: true, exportedAt: "2026-12-23T00:00:00Z",
+    sha256: "b".repeat(64), dimensions: [8, 10] };
   assert.doesNotThrow(() => verifyCapture("en-US", raw, verified, meta, verified.sha256));
   for (const [path, capture, info, hash] of [
     ["raw/01-today.png", verified, meta, verified.sha256],
@@ -64,7 +67,17 @@ test("LOC-P: localized provenance rejects Russian substitutes and stale digests 
     [raw, { ...verified, locale: "ru-RU" }, meta, verified.sha256],
     [raw, verified, { width: 9, height: 10 }, verified.sha256],
     [raw, verified, meta, "unexpected"],
+    [raw, { ...verified, commit: "0123456" }, meta, verified.sha256],
+    [raw, { ...verified, device: "" }, meta, verified.sha256],
+    [raw, { ...verified, scene: "other" }, meta, verified.sha256],
   ]) assert.throws(() => verifyCapture("en-US", path, capture, info, hash), /локализованная съёмка|размерам|изменён/);
+  assert.throws(() => verifyCapture("ru-RU", "raw/01-today.png", undefined, meta, verified.sha256));
+  assert.throws(() => verifyCapture("en-US", raw, verified, meta, verified.sha256,
+    { "raw/01-today.png": { sha256: verified.sha256 } }), /русским снимком/);
+  const recorded = { path: raw, ...verified };
+  assert.doesNotThrow(() => verifyManifestSource(raw, recorded, verified));
+  assert.throws(() => verifyManifestSource(raw, recorded, { ...verified, commit: "c".repeat(40) }));
+  assert.throws(() => verifyManifestSource(raw, recorded, { ...verified, device: "other" }));
   const legacy = normalizeManifest({ schemaVersion: 1, locale: "ru-RU", entries: [{ path: "site/gallery.webp" }] });
   assert.deepEqual(legacy.entries, [{ locale: "ru-RU", path: "site/gallery.webp" }]);
 });

@@ -1,6 +1,6 @@
 # Настоящие экраны для промоматериалов
 
-Основной набор iPhone и Apple Watch снят с релизного `v1.13.0`, commit `6001cb1bf6413e0ab7d9427ba4044ce96aaf73b5`. Кадры iPhone Duo пересняты с `v1.18.2`, commit `f2e5cb891886c23a4bffeed28a5604c5741ea7a4`: пять сюжетов outer/inner. Источник каждого файла, модель и размер записаны в `capture/provenance.json`. `raw/iphone-medium` содержит предыдущую съёмку 1.12.0 и не используется как источник текущего набора. Рендер двух размеров iPhone использует целые новые снимки Pro Max с сохранением пропорций.
+Происхождение записано пофайлово в `capture/provenance.json`: набор объединяет съёмки разных ревизий, а не одной версии. Для двух исторических производных WebP виджетов модель и runtime не записаны. `raw/iphone-medium` содержит предыдущую съёмку 1.12.0 и не используется как источник текущего набора. Рендер двух размеров iPhone использует целые новые снимки Pro Max с сохранением пропорций.
 
 ## Изоляция
 
@@ -51,7 +51,6 @@ xcrun simctl shutdown "$CAPTURE_UDID"
 После удаления своего предыдущего симулятора создайте `com.apple.CoreSimulator.SimDeviceType.Apple-Watch-Ultra-4-49mm` в `com.apple.CoreSimulator.SimRuntime.watchOS-27-2` с именем `Malysh – App Store Launch Watch…`. Скрипт проверяет имя и путь App Group перед записью фикстуры.
 
 ```sh
-export MALYSH_WATCH_CAPTURE_APP="$MALYSH_CAPTURE_BUILD_DIR/DerivedData/Build/Products/Debug-watchsimulator/MalyshWatch.app"
 xcrun simctl bootstatus "$WATCH_UDID" -b
 bash Publication/AppStore/capture/capture-watch.sh "$WATCH_UDID"
 xcrun simctl shutdown "$WATCH_UDID"
@@ -141,7 +140,7 @@ xcrun simctl shutdown "$CAPTURE_UDID"
 `en-US` / `kk-Cyrl` и `en_US` / `kk_KZ`). Нужны macOS, Xcode с нужными runtimes, отдельные
 симуляторы и коммит с локализацией приложения. Не используйте старый `v1.13.0` для переводов.
 
-Сначала вычитайте тексты (казахский с носителем), затем зафиксируйте одобренный
+Сначала вычитайте английский текст с редактором, казахский с носителем и правовые тексты с человеком/юристом, затем зафиксируйте одобренный
 коммит. `MALYSH_CAPTURE_REVIEWED_REF` — подтверждение оператора, а не автоматическая
 проверка качества перевода. Скрипты отклоняют отсутствующий или несовпадающий
 отпечаток коммита и ревизию без каталога нужного языка.

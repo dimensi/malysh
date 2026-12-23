@@ -18,10 +18,14 @@ if args.locale != "ru-RU":
 output = pathlib.Path(args.output or raw / "duo-inner").resolve()
 repository = os.environ.get("MALYSH_CAPTURE_REPO", str(capture.parents[2]))
 release = os.environ.get("MALYSH_CAPTURE_REF", "v1.13.0")
+release = subprocess.check_output(["git", "-C", repository, "rev-parse", "--verify", release + "^{commit}"], text=True).strip()
+if args.locale != "ru-RU" and release != os.environ.get("MALYSH_CAPTURE_REVIEWED_REF"):
+    parser.error("Localized capture requires the exact reviewed commit")
 names = ["01-today", "04-history", "05-statistics", "06-profile", "08-gallery"]
-staging = pathlib.Path(tempfile.mkdtemp(prefix="duo-inner-capture."))
+temporary = tempfile.TemporaryDirectory(prefix="duo-inner-capture.")
+staging = pathlib.Path(temporary.name)
 log = staging / "capture.log"
-environment = dict(os.environ, MALYSH_CAPTURE_NATIVE_DISPLAY="3")
+environment = dict(os.environ, MALYSH_CAPTURE_NATIVE_DISPLAY="3", MALYSH_CAPTURE_REF=release)
 with log.open("w") as stream:
     process = subprocess.Popen(["bash", str(capture / "capture-iphone.sh"), "--locale", args.locale, udid, str(output),
                                 "MalyshUITests/StorefrontScenes/testDuoScreens"],
@@ -44,12 +48,9 @@ for name in names:
     if size not in [(2853, 2007), (2007, 2853)]: raise ValueError("Wrong inner dimensions: " + str(size))
     mean = float(subprocess.check_output(["magick", str(source), "-format", "%[fx:mean]", "info:"], text=True))
     if mean < 0.001: raise ValueError("Black inner screenshot rejected: " + str(source))
-output.mkdir(parents=True, exist_ok=True)
+command = [sys.executable, str(capture / "publish-capture.py"), "--capture", str(capture),
+           "--repo", repository, "--release", release, "--locale", args.locale, "--udid", udid]
 for name in names:
-    target = output / (name + ".png")
-    temporary = target.with_suffix(".capturing")
-    shutil.copyfile(staging / (name + ".png"), temporary)
-    temporary.replace(target)
-subprocess.run([sys.executable, str(capture / "record-provenance.py"), "--repo", repository,
-                "--release", release, "--locale", args.locale, "--udid", udid, *[str(output / (n + ".png")) for n in names]], check=True)
-print("Native inner display captured. Driver log: " + str(log))
+    command.extend(["--file", str(staging / (name + ".png")), str(output / (name + ".png"))])
+subprocess.run(command, check=True)
+print("Native inner display captured.")
