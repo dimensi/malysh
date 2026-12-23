@@ -78,9 +78,16 @@ struct HealthPlanDetailView: View {
             String(localized: "Перенос, медотвод и причина будут сняты. Заметка и клиника сохранятся.")
         }
         Group {
-            if let item = projection.planItem(for: key) {
+            if store.epoch == epoch, let item = projection.planItem(for: key) {
                 details(item, projection: projection)
                     .navigationTitle(shortTitle(item.kind))
+            } else if store.epoch == epoch, let text = noteEdit?.text, !text.isEmpty {
+                ContentUnavailableView {
+                    Label("Пункт недоступен", systemImage: "list.bullet")
+                } description: {
+                    Text(text)
+                        .textSelection(.enabled)
+                }
             } else {
                 ContentUnavailableView("Пункт недоступен", systemImage: "list.bullet")
             }
@@ -88,6 +95,30 @@ struct HealthPlanDetailView: View {
         .navigationBarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden(noteNeedsProtection)
         .interactiveDismissDisabled(noteNeedsProtection)
+        .toolbar {
+            ToolbarItem(placement: .topBarLeading) {
+                if noteNeedsProtection {
+                    Button {
+                        healthDismissKeyboard()
+                        confirmsNoteExit = true
+                    } label: {
+                        Label("Назад", systemImage: "chevron.backward")
+                    }
+                    .accessibilityIdentifier("health.plan.note.back")
+                    .disabled(isSavingNote)
+                    .confirmationDialog(
+                        "Закрыть без сохранения?", isPresented: $confirmsNoteExit, titleVisibility: .visible
+                    ) {
+                        Button("Закрыть без сохранения", role: .destructive) {
+                            isLeavingNote = true
+                            noteEdit = nil
+                            dismiss()
+                        }
+                        Button("Остаться", role: .cancel) {}
+                    }
+                }
+            }
+        }
         .disabled(operation != nil)
         .sheet(item: $editor, onDismiss: openCreatedVisit) { selection in
             HealthFormStack {
@@ -229,28 +260,6 @@ struct HealthPlanDetailView: View {
                 .disabled(noteNeedsProtection)
         }
         .toolbar {
-            ToolbarItem(placement: .topBarLeading) {
-                if noteNeedsProtection {
-                    Button {
-                        healthDismissKeyboard()
-                        confirmsNoteExit = true
-                    } label: {
-                        Label("Назад", systemImage: "chevron.backward")
-                    }
-                    .accessibilityIdentifier("health.plan.note.back")
-                    .disabled(isSavingNote)
-                    .confirmationDialog(
-                        "Закрыть без сохранения?", isPresented: $confirmsNoteExit, titleVisibility: .visible
-                    ) {
-                        Button("Закрыть без сохранения", role: .destructive) {
-                            isLeavingNote = true
-                            noteEdit = nil
-                            dismiss()
-                        }
-                        Button("Остаться", role: .cancel) {}
-                    }
-                }
-            }
             ToolbarItem(placement: .topBarTrailing) {
                 if manual {
                     Button { editor = .plan(item, record) } label: {
@@ -760,6 +769,11 @@ struct HealthPlanDetailView: View {
                     Button("Сохранить заметку") { saveNote(item, edit: noteEdit) }
                     Button("Отменить изменения") { self.noteEdit = nil }
                 }
+            }
+        } else if let draft = noteEdit, store.epoch == epoch {
+            Section("Заметка") {
+                Text(draft.text ?? "")
+                    .textSelection(.enabled)
             }
         } else if let note = item.note, !note.isEmpty {
             Section("Заметка") {
