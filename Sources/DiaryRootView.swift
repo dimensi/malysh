@@ -7,6 +7,9 @@ struct DiaryRootView: View {
     @State private var name = ""
     @State private var born = false
     @State private var birthday = Date()
+    @State private var archiveJobsIdentity: String?
+    @State private var hasArchiveJobs = false
+    @State private var showsArchiveJobs = false
     @FocusState private var nameFocused: Bool
 
     private enum Step {
@@ -40,6 +43,17 @@ struct DiaryRootView: View {
             .scrollDismissesKeyboard(.interactively)
             .background(AppDesign.Palette.groupedBackground.ignoresSafeArea())
             .tint(AppDesign.Palette.accent)
+            .task(id: store.archiveEraseIdentity) { await refreshArchiveJobs() }
+            .sheet(isPresented: $showsArchiveJobs, onDismiss: { Task { await refreshArchiveJobs() } }) {
+                NavigationStack {
+                    DiaryManagementView(store: store)
+                        .toolbar {
+                            ToolbarItem(placement: .confirmationAction) {
+                                Button("Готово") { showsArchiveJobs = false }
+                            }
+                        }
+                }
+            }
             .alert("Не удалось выполнить действие", isPresented: Binding(
                 get: { store.ready && store.errorMessage != nil },
                 set: {
@@ -53,6 +67,14 @@ struct DiaryRootView: View {
                 Text(store.errorMessage ?? "")
             }
         }
+    }
+
+    private func refreshArchiveJobs() async {
+        let identity = store.archiveEraseIdentity
+        let jobs = try? await store.pendingArchiveEraseJobs()
+        guard identity == store.archiveEraseIdentity else { return }
+        archiveJobsIdentity = identity
+        hasArchiveJobs = jobs?.isEmpty != true
     }
 
     @ViewBuilder private var screen: some View {
@@ -122,6 +144,11 @@ struct DiaryRootView: View {
                 Button("Восстановить из iCloud") { store.requestCloud(true) }
                     .frame(minHeight: AppDesign.Metrics.minimumTouch)
                     .accessibilityIdentifier("onboarding.restore")
+            }
+            if let identity = store.archiveEraseIdentity, identity == archiveJobsIdentity, hasArchiveJobs {
+                Button("Оставшиеся медицинские файлы") { showsArchiveJobs = true }
+                    .frame(minHeight: AppDesign.Metrics.minimumTouch)
+                    .accessibilityIdentifier("onboarding.archive.erase")
             }
         }
         .padding(.top, AppDesign.Spacing.section)

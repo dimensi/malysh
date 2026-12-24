@@ -434,7 +434,176 @@ final class HealthStorageTests: XCTestCase {
         try await store.retryDocumentArchive(epoch: store.epoch)
         let recovered = try await store.archive.items(access)
         XCTAssertTrue(recovered.isEmpty)
-        try await closeStores([store], storage: [], directory: directory)
+
+        // HE-ARCH / HE-S: the same archive I/O failure during the first confirmed
+        // cloud binding must not make Health unavailable or transfer the archive
+        // to a different account, even across a process restart.
+        let record = HealthRecord(babyID: baby, body: .calendar("RU"))
+        try await store.create([record], epoch: store.epoch)
+        let savedRecord = try XCTUnwrap(store.records.first)
+        let image = UIGraphicsImageRenderer(size: CGSize(width: 4, height: 4)).pngData { _ in }
+        _ = try await store.archive.importPhoto(image, access: access)
+        let savedFolder = parent.appendingPathComponent("interrupted-fixture")
+        try FileManager.default.moveItem(at: invalid, to: savedFolder)
+        try Data("not a folder".utf8).write(to: invalid)
+        store.bind(babyID: baby, scope: "account:first", promoteLocal: true)
+        await store.waitForLoad()
+        XCTAssertTrue(store.isReady, "Archive failure must not block first Health binding")
+        XCTAssertEqual(store.records, [savedRecord])
+        let blocked = try XCTUnwrap(store.documentArchiveAccess(epoch: store.epoch))
+        do {
+            _ = try await store.archive.items(blocked)
+            XCTFail("The damaged archive must stay closed")
+        } catch HealthArchiveAccessError.unavailable {}
+        try await store.closeForTesting()
+
+        let reopened = HealthStore(testing: false, directory: directory)
+        reopened.bind(babyID: baby, scope: "account:other", promoteLocal: true)
+        await reopened.waitForLoad()
+        XCTAssertTrue(reopened.isReady)
+        XCTAssertTrue(reopened.records.isEmpty)
+        try FileManager.default.removeItem(at: invalid)
+        let foreign = try XCTUnwrap(reopened.documentArchiveAccess(epoch: reopened.epoch))
+        do {
+            try await reopened.retryDocumentArchive(epoch: reopened.epoch)
+            XCTFail("Another account must not complete the pending first binding")
+        } catch HealthArchiveAccessError.needsAccount {}
+        do {
+            _ = try await reopened.archive.items(foreign)
+            XCTFail("Another account must not open the pending archive")
+        } catch HealthArchiveAccessError.needsAccount {}
+
+        reopened.bind(babyID: baby, scope: "account:first", localMode: true)
+        await reopened.waitForLoad()
+        XCTAssertTrue(reopened.isReady)
+        let owner = try XCTUnwrap(reopened.documentArchiveAccess(epoch: reopened.epoch))
+        do {
+            _ = try await reopened.archive.items(owner)
+            XCTFail("An absent archive cannot discharge pending ownership evidence")
+        } catch HealthArchiveAccessError.unavailable {}
+        do {
+            try await reopened.prepareArchiveEraseJobs([baby], access: owner)
+            XCTFail("A pending first owner must not be orphaned by diary deletion")
+        } catch HealthArchiveAccessError.unavailable {}
+        try FileManager.default.moveItem(at: savedFolder, to: invalid)
+        try await reopened.retryDocumentArchive(epoch: reopened.epoch)
+        let retained = try await reopened.archive.items(owner)
+        XCTAssertEqual(retained.count, 1)
+        let original = try await reopened.archive.original(XCTUnwrap(retained.first), access: owner)
+        XCTAssertEqual(original, image)
+        try await closeStores([reopened], storage: [], directory: directory)
+    }
+
+    /// HE-ARCH / DR: erase intent survives reopening, is owner-scoped and never deletes later imports.
+    func testArchiveEraseIntentSurvivesReopenAndKeepsNewAndForeignOriginals() async throws {
+        let directory = temporaryDirectory()
+        let baby = UUID()
+        let store = HealthStore(testing: false, directory: directory)
+        let first = HealthAccess(babyID: baby, scope: "account:first")
+        let other = HealthAccess(babyID: baby, scope: "account:other")
+        let old = UIGraphicsImageRenderer(size: CGSize(width: 4, height: 4)).pngData { _ in }
+        let later = UIGraphicsImageRenderer(size: CGSize(width: 5, height: 5)).pngData { _ in }
+        _ = try await store.archive.importPhoto(old, access: first)
+        _ = try await store.archive.importPhoto(old, access: other)
+        try await store.prepareArchiveEraseJobs([baby], access: first)
+        let initial = try await store.archiveEraseJobs(access: first)
+        XCTAssertEqual(initial.count, 1)
+        let otherInitial = try await store.archiveEraseJobs(access: other)
+        XCTAssertEqual(otherInitial.count, 1)
+        try await store.prepareArchiveEraseJobs([baby], access: first)
+        let repeatedPreparation = try await store.archiveEraseJobs(access: first)
+        XCTAssertEqual(repeatedPreparation, initial)
+        _ = try await store.archive.importPhoto(later, access: first)
+        try await store.closeForTesting()
+
+        let reopened = HealthStore(testing: false, directory: directory)
+        let jobs = try await reopened.archiveEraseJobs(access: first)
+        XCTAssertEqual(jobs, initial)
+        let selected = try XCTUnwrap(jobs.first)
+        let labels = try await reopened.archiveEraseLabels(selected, access: first)
+        XCTAssertEqual(labels, ["Фото документа"])
+        let forged = MedicalArchiveEraseJob(id: UUID(), babyID: selected.babyID, ownerHash: selected.ownerHash,
+                                            scopeHash: selected.scopeHash, entries: selected.entries)
+        try await reopened.eraseArchiveJob(forged, access: first)
+        let afterForged = try await reopened.archive.items(first)
+        XCTAssertEqual(afterForged.count, 2)
+        do {
+            try await reopened.eraseArchiveJob(selected, access: other)
+            XCTFail("A different account cannot erase this owner's originals")
+        } catch HealthArchiveAccessError.needsAccount {}
+        let revoked = HealthAccess(babyID: baby, scope: first.scope)
+        revoked.invalidate()
+        do {
+            try await reopened.eraseArchiveJob(XCTUnwrap(jobs.first), access: revoked)
+            XCTFail("A stale owner cannot erase originals")
+        } catch HealthStorageError.contextChanged {}
+        try await reopened.eraseArchiveJob(XCTUnwrap(jobs.first), access: first)
+        try await reopened.eraseArchiveJob(XCTUnwrap(jobs.first), access: first)
+        let remaining = try await reopened.archive.items(first)
+        let foreign = try await reopened.archive.items(other)
+        XCTAssertEqual(remaining.count, 1)
+        let remainingOriginal = try await reopened.archive.original(XCTUnwrap(remaining.first), access: first)
+        XCTAssertEqual(remainingOriginal, later)
+        XCTAssertEqual(foreign.count, 1)
+        let done = try await reopened.archiveEraseJobs(access: first)
+        XCTAssertTrue(done.isEmpty)
+        let otherJobs = try await reopened.archiveEraseJobs(access: other)
+        XCTAssertEqual(otherJobs.count, 1)
+
+        // A replaced original at the same path is not part of the earlier consent.
+        try await reopened.prepareArchiveEraseJobs([baby], access: first)
+        let replacementJobs = try await reopened.archiveEraseJobs(access: first)
+        let replacementJob = try XCTUnwrap(replacementJobs.first)
+        let scope = SHA256.hash(data: Data(first.scope.utf8)).map { String(format: "%02x", $0) }.joined()
+        let originalURL = try directory.appendingPathComponent("MedicalArchive").appendingPathComponent(scope)
+            .appendingPathComponent(baby.uuidString)
+            .appendingPathComponent(XCTUnwrap(remaining.first).id.uuidString)
+            .appendingPathComponent("original")
+        let handle = try FileHandle(forWritingTo: originalURL)
+        try handle.truncate(atOffset: 0)
+        try handle.write(contentsOf: old)
+        try handle.close()
+        do {
+            _ = try await reopened.archiveEraseLabels(replacementJob, access: first)
+            XCTFail("A replaced original must not be presented as the confirmed file")
+        } catch MedicalArchiveEraseError.changed {}
+        do {
+            try await reopened.eraseArchiveJob(replacementJob, access: first)
+            XCTFail("A replacement was not in the confirmed set")
+        } catch MedicalArchiveEraseError.changed {}
+        XCTAssertEqual(try Data(contentsOf: originalURL), old)
+        let stillPending = try await reopened.archiveEraseJobs(access: first)
+        XCTAssertEqual(stillPending.count, 1)
+
+        // HE-ARCH: a recovered interrupted import and a partially removed staging
+        // directory remain addressable by the original, durable consent.
+        let recoveryBaby = UUID()
+        let recoveryAccess = HealthAccess(babyID: recoveryBaby, scope: first.scope)
+        let imported = try await reopened.archive.importPhoto(old, access: recoveryAccess)
+        let recoveryFolder = directory.appendingPathComponent("MedicalArchive").appendingPathComponent(scope)
+            .appendingPathComponent(recoveryBaby.uuidString)
+        let visible = recoveryFolder.appendingPathComponent(imported.id.uuidString)
+        let interrupted = recoveryFolder.appendingPathComponent("." + imported.id.uuidString)
+        try FileManager.default.moveItem(at: visible, to: interrupted)
+        try await reopened.prepareArchiveEraseJobs([recoveryBaby], access: recoveryAccess)
+        let recoveryJobs = try await reopened.archiveEraseJobs(access: recoveryAccess)
+        let recoveryJob = try XCTUnwrap(recoveryJobs.first(where: { $0.babyID == recoveryBaby }))
+        _ = try await reopened.archive.items(recoveryAccess)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: visible.path))
+        let recoveryLabels = try await reopened.archiveEraseLabels(recoveryJob, access: recoveryAccess)
+        XCTAssertEqual(recoveryLabels, ["Фото документа"])
+        let staging = recoveryFolder
+            .appendingPathComponent(".erasing-\(recoveryJob.id.uuidString)-.\(imported.id.uuidString)")
+        try FileManager.default.moveItem(at: visible, to: staging)
+        try FileManager.default.removeItem(at: staging.appendingPathComponent("original"))
+        try await reopened.closeForTesting()
+        let retry = HealthStore(testing: false, directory: directory)
+        try await retry.eraseArchiveJob(recoveryJob, access: recoveryAccess)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: staging.path))
+        let afterRetry = try await retry.archiveEraseJobs(access: recoveryAccess)
+        XCTAssertFalse(afterRetry.contains(where: { $0.id == recoveryJob.id }))
+        try await retry.closeForTesting()
+        try await closeStores([reopened], storage: [], directory: directory)
     }
 
     // HE-S: damaged rows are isolated in protected SQLite; malformed rows cannot

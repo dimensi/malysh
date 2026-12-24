@@ -1,6 +1,7 @@
 import CloudKit
 import CoreData
 @testable import Malysh
+import UIKit
 import XCTest
 
 @MainActor
@@ -419,6 +420,11 @@ final class AppStoreTests: XCTestCase {
         try persistence.saveMeasurement(measurement)
         try await store.refresh()
         store.select(named.id)
+        // HE-ARCH / DR: removing the diary preserves originals until a separate,
+        // addressable owner confirmation, even after the diary disappears.
+        let archiveAccess = HealthAccess(babyID: named.id, scope: "local", localMode: true)
+        let image = UIGraphicsImageRenderer(size: CGSize(width: 4, height: 4)).pngData { _ in }
+        _ = try await store.health.archive.importPhoto(image, access: archiveAccess)
         // U: detail and editor lookups must not resolve an event from another diary.
         XCTAssertNil(store.selectedEvent(id: event.id))
 
@@ -428,7 +434,16 @@ final class AppStoreTests: XCTestCase {
         XCTAssertEqual(store.selectedEvent(id: event.id), store.events.first)
         XCTAssertNil(try persistence.photoData(id: photo.id))
         XCTAssertTrue(try persistence.measurements(babyID: named.id).isEmpty)
+        let pending = try await store.pendingArchiveEraseJobs()
+        XCTAssertEqual(pending.count, 1)
+        let retainedOriginals = try await store.health.archive.items(archiveAccess)
+        XCTAssertEqual(retainedOriginals.count, 1)
+        try await store.erasePendingArchiveJob(XCTUnwrap(pending.first))
+        let afterErase = try await store.health.archive.items(archiveAccess)
+        XCTAssertTrue(afterErase.isEmpty)
 
+        let starterArchive = HealthAccess(babyID: starter.id, scope: "local", localMode: true)
+        _ = try await store.health.archive.importPhoto(image, access: starterArchive)
         try await store.removeDiaries(.all)
         XCTAssertNil(store.baby)
         XCTAssertTrue(try persistence.babies().isEmpty)
@@ -441,6 +456,13 @@ final class AppStoreTests: XCTestCase {
 
         try store.createFirstDiary(name: "Новый дневник", birthDate: nil)
         let replacement = try XCTUnwrap(store.baby)
+        let resetJobs = try await store.pendingArchiveEraseJobs()
+        XCTAssertEqual(resetJobs.count, 1)
+        let afterReset = try await store.health.archive.items(starterArchive)
+        XCTAssertEqual(afterReset.count, 1)
+        try await store.erasePendingArchiveJob(XCTUnwrap(resetJobs.first))
+        let removedAfterConfirmation = try await store.health.archive.items(starterArchive)
+        XCTAssertTrue(removedAfterConfirmation.isEmpty)
         // L/W: a failed diary switch must not show the old diary under a different child.
         store.diaper(.wet)
         let eventsBeforeFailure = store.events
@@ -453,6 +475,63 @@ final class AppStoreTests: XCTestCase {
         XCTAssertEqual(store.baby?.id, replacement.id)
         XCTAssertEqual(store.events, eventsBeforeFailure)
         XCTAssertEqual(UserDefaults.standard.string(forKey: "selectedBaby"), preferenceBeforeFailure)
+    }
+
+    /// HE-ARCH / DR: deferred cleanup is visible and executable only for its verified owner.
+    func testArchiveEraseJobsFollowVerifiedAccount() async throws {
+        let persistence = Persistence(inMemory: true)
+        try await persistence.load()
+        let baby = Baby(name: "Синтетический")
+        try persistence.saveBaby(baby)
+        persistence.rememberCurrentUserRecordName("first")
+        let store = AppStore(persistence: persistence)
+        await store.load(checkCloudAccount: false)
+        store.applyVerifiedPartnerAccount("first", previous: nil)
+        let first = HealthAccess(babyID: baby.id, scope: "account:first")
+        let second = HealthAccess(babyID: baby.id, scope: "account:second")
+        let root = try await store.health.archive.bindingRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let image = UIGraphicsImageRenderer(size: CGSize(width: 4, height: 4)).pngData { _ in }
+        _ = try await store.health.archive.importPhoto(image, access: first)
+        _ = try await store.health.archive.importPhoto(image, access: second)
+        try await store.health.prepareArchiveEraseJobs([baby.id], access: first)
+        let firstJobs = try await store.pendingArchiveEraseJobs()
+        XCTAssertEqual(firstJobs.count, 1)
+
+        persistence.rememberCurrentUserRecordName("second")
+        store.applyVerifiedPartnerAccount("second", previous: "first")
+        let secondJobs = try await store.pendingArchiveEraseJobs()
+        XCTAssertEqual(secondJobs.count, 1)
+        XCTAssertNotEqual(firstJobs.first?.id, secondJobs.first?.id)
+        do {
+            try await store.erasePendingArchiveJob(XCTUnwrap(firstJobs.first))
+            XCTFail("A different account must not use a stale erase confirmation")
+        } catch HealthArchiveAccessError.needsAccount {}
+        let firstItems = try await store.health.archive.items(first)
+        XCTAssertEqual(firstItems.count, 1)
+    }
+
+    /// HE-ARCH / DR: if the archive cannot be inspected, a diary removal must not begin.
+    func testArchiveErasePreparationFailureKeepsDiary() async throws {
+        let persistence = Persistence(inMemory: true)
+        try await persistence.load()
+        let baby = Baby(name: "Синтетический")
+        try persistence.saveBaby(baby)
+        let store = AppStore(persistence: persistence)
+        await store.load(checkCloudAccount: false)
+        let root = try await store.health.archive.bindingRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let opaque = Data("synthetic inaccessible archive".utf8)
+        try opaque.write(to: root)
+        do {
+            try await store.removeDiaries(.one(baby.id, invited: false))
+            XCTFail("An unreadable archive must not be treated as empty")
+        } catch MedicalArchiveEraseError.unavailable {}
+        XCTAssertNotNil(try persistence.baby(id: baby.id))
+        XCTAssertEqual(try Data(contentsOf: root), opaque)
+        try FileManager.default.removeItem(at: root)
+        try await store.removeDiaries(.one(baby.id, invited: false))
+        XCTAssertNil(try persistence.baby(id: baby.id))
     }
 
     func testObservationPreferencesSurviveReloadAndStayWithTheirDiary() async throws {

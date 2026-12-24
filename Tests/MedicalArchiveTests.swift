@@ -104,6 +104,21 @@ final class MedicalArchiveTests: XCTestCase {
         let snapshots = try FileManager.default.contentsOfDirectory(at: destination, includingPropertiesForKeys: nil)
         XCTAssertEqual(snapshots, [prior])
         XCTAssertEqual(try Data(contentsOf: prior.appendingPathComponent("manifest.json")), priorManifest)
+        // HE-ARCH: an interrupted import must not permanently block export,
+        // and deleting its unavailable entry must not touch a healthy original.
+        let brokenName = "." + UUID().uuidString
+        let brokenDraft = parent.appendingPathComponent(brokenName)
+        try FileManager.default.createDirectory(at: brokenDraft, withIntermediateDirectories: false)
+        let interruptedInspection = try await archive.inspection(access)
+        XCTAssertEqual(interruptedInspection.unavailableEntries, [brokenName])
+        do {
+            try await archive.removeUnavailable(item.id.uuidString, access: access)
+            XCTFail("A healthy original cannot be removed as an unavailable entry")
+        } catch MedicalArchive.Failure.invalid {}
+        try await archive.removeUnavailable(brokenName, access: access)
+        XCTAssertEqual(try Data(contentsOf: itemFolder.appendingPathComponent("original")), data)
+        let cleared = try await archive.inspection(access)
+        XCTAssertTrue(cleared.unavailableEntries.isEmpty)
         try Data("damaged".utf8).write(to: itemFolder.appendingPathComponent("original"))
         let damaged = try await archive.inspection(access)
         XCTAssertTrue(damaged.items.isEmpty)
@@ -185,5 +200,35 @@ final class MedicalArchiveTests: XCTestCase {
         try await archive.purge([second.babyID], scopes: ["offline:account:fixture"])
         let onlineAfterPurge = try await archive.items(online)
         XCTAssertEqual(onlineAfterPurge.count, 1)
+
+        // HE-ARCH: confirming an account before the first scan must not lose it
+        // if the archive is opened before the account is confirmed on relaunch.
+        let freshID = UUID()
+        let firstOwner = HealthAccess(babyID: freshID, scope: "account:first", localMode: true)
+        try await archive.configureScope(firstOwner, bound: false)
+        try await archive.importFile(fixture, access: firstOwner)
+        let unknown = HealthAccess(babyID: freshID, scope: "local", localMode: true)
+        try await archive.configureScope(unknown, bound: false)
+        do {
+            _ = try await archive.items(unknown)
+            XCTFail("Unverified access must not create an empty competing archive")
+        } catch HealthArchiveAccessError.needsAccount {}
+        let again = HealthAccess(babyID: freshID, scope: firstOwner.scope, localMode: true)
+        try await archive.configureScope(again, bound: false)
+        let retainedAfterRelaunch = try await archive.items(again)
+        XCTAssertEqual(retainedAfterRelaunch.count, 1)
+        let localHash = SHA256.hash(data: Data("local".utf8)).map { String(format: "%02x", $0) }.joined()
+        let foreignHash = SHA256.hash(data: Data("account:second".utf8)).map { String(format: "%02x", $0) }.joined()
+        let localFolder = root.appendingPathComponent("archive").appendingPathComponent(localHash)
+            .appendingPathComponent(freshID.uuidString)
+        try Data().write(to: localFolder.appendingPathComponent(".first-owner-" + foreignHash))
+        for scope in ["account:first", "account:second"] {
+            let conflicting = HealthAccess(babyID: freshID, scope: scope, localMode: true)
+            try await archive.configureScope(conflicting, bound: false)
+            do {
+                _ = try await archive.items(conflicting)
+                XCTFail("Conflicting first-owner markers must not expose the archive")
+            } catch HealthArchiveAccessError.unavailable {}
+        }
     }
 }

@@ -61,6 +61,70 @@ final class HealthNavigationUITests: XCTestCase {
         add(filed)
     }
 
+    // HE-ARCH: a failed import can be discarded only after confirmation, without deleting healthy originals.
+    func testMedicalArchiveUnavailableEntryRequiresConfirmation() {
+        let app = launch(["--health-navigation-fixture", "--medical-archive-fixture",
+                          "--medical-archive-damaged-fixture"])
+        openHealthHome(app)
+        scrollToAndTap(app.descendants(matching: .any).matching(identifier: "health.home.archive").firstMatch, in: app)
+        let unavailable = app.buttons.containing(.staticText, identifier: "Недоступный документ").firstMatch
+        XCTAssertTrue(unavailable.waitUntilHittable())
+        unavailable.tap()
+        let alert = app.alerts["Удалить недоступный документ?"]
+        XCTAssertTrue(alert.waitUntilExists())
+        alert.buttons["Отмена"].tap()
+        XCTAssertTrue(unavailable.exists)
+        unavailable.tap()
+        XCTAssertTrue(alert.waitUntilExists())
+        alert.buttons["Удалить"].tap()
+        XCTAssertTrue(app.staticTexts["Скан документа"].waitUntilExists())
+        expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: unavailable)
+        waitForExpectations(timeout: 10)
+    }
+
+    /// HE-ARCH / DR: an ambiguous removal stays available after relaunch without the old diary.
+    func testMedicalArchiveDeferredEraseRequiresConfirmationAfterRelaunch() {
+        let app = launch(["--health-navigation-fixture", "--medical-archive-fixture",
+                          "--medical-archive-deletion-fixture"])
+        openDiaryManagement(app)
+        let button = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "diary.archive.erase."))
+            .firstMatch
+        XCTAssertTrue(button.waitUntilHittable(timeout: 10))
+        button.tap()
+        let alert = app.alerts["Удалить отмеченные файлы?"]
+        XCTAssertTrue(alert.waitUntilExists())
+        alert.buttons["Отмена"].tap()
+        XCTAssertTrue(button.exists)
+        app.buttons["diary.reset"].tap()
+        let reset = app.alerts["Начать заново?"]
+        XCTAssertTrue(reset.waitUntilExists())
+        reset.buttons["diary.reset.confirm"].firstMatch.tap()
+        let welcomeCleanup = app.buttons["onboarding.archive.erase"]
+        XCTAssertTrue(welcomeCleanup.waitUntilHittable(timeout: 15))
+        app.terminate()
+        app.launchArguments = testLaunchArguments(["--ui-testing"])
+        app.launch()
+        XCTAssertTrue(welcomeCleanup.waitUntilHittable(timeout: 15))
+        welcomeCleanup.tap()
+        XCTAssertTrue(button.waitUntilHittable(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Скан документа"].waitUntilExists())
+        let screenshot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        screenshot.name = "medical-archive-deferred-erase"
+        screenshot.lifetime = .keepAlways
+        add(screenshot)
+        button.tap()
+        XCTAssertTrue(alert.waitUntilExists())
+        alert.buttons["Удалить"].tap()
+        XCTAssertTrue(button.waitUntilGone(timeout: 10))
+    }
+
+    private func openDiaryManagement(_ app: XCUIApplication) {
+        app.buttons["settings.open"].tap()
+        let manage = app.buttons["diary.manage"]
+        scrollToAndTap(manage, in: app)
+        XCTAssertTrue(app.navigationBars["Дневники"].waitUntilExists())
+    }
+
     // HE-N: placement changes only after settings dismiss; general settings keeps the current tab.
     func testHealthTabPlacementAppliesAfterDismissal() throws {
         let app = launch(["--health-navigation-fixture"])

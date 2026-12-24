@@ -49,6 +49,7 @@ final class AppStore {
     private(set) var healthSyncRevision = UUID()
     @ObservationIgnored private var healthSyncMembership: PartnerPushMembership?
     @ObservationIgnored private var healthAccountBlocked = false
+    @ObservationIgnored private var archiveEraseAccesses: [HealthAccess] = []
     private var verifiedHealthAccount: String?
     @ObservationIgnored private var hadHealthAccount = false
     private static let hadHealthAccountKey = "health.hadAppleAccount"
@@ -1170,6 +1171,14 @@ final class AppStore {
                     )
                 }
                 _ = try await health.archive.importScan(pdf, access: HealthAccess(babyID: id, scope: "local"))
+                if ProcessInfo.processInfo.arguments.contains("--medical-archive-damaged-fixture") {
+                    try await health.archive.seedInterruptedImportForTesting(
+                        access: HealthAccess(babyID: id, scope: "local")
+                    )
+                }
+                if ProcessInfo.processInfo.arguments.contains("--medical-archive-deletion-fixture") {
+                    try await health.prepareArchiveEraseJobs([id], access: HealthAccess(babyID: id, scope: "local"))
+                }
             }
             let calendar = Calendar.current
             let today = calendar.startOfDay(for: Date())
@@ -1178,10 +1187,13 @@ final class AppStore {
             let appointment = calendar.date(bySettingHour: 10, minute: 0, second: 0, of: tomorrow)!
             let yesterday = calendar.date(byAdding: .day, value: -1, to: today)!
             let pastAppointment = calendar.date(bySettingHour: 10, minute: 0, second: 0, of: yesterday)!
-            if try persistence.baby(id: id) == nil {
-                try persistence.saveBaby(Baby(id: id, name: "Малыш", birthDate: birthday, birthDateConfirmed: true))
+            let visibleID = ProcessInfo.processInfo.arguments.contains("--medical-archive-deletion-fixture")
+                ? UUID(uuidString: "99999999-9999-4999-8999-999999999999")! : id
+            if try persistence.baby(id: visibleID) == nil {
+                try persistence.saveBaby(Baby(id: visibleID, name: "Малыш", birthDate: birthday,
+                                              birthDateConfirmed: true))
             }
-            UserDefaults.standard.set(id.uuidString, forKey: selectionPreferenceKey)
+            UserDefaults.standard.set(visibleID.uuidString, forKey: selectionPreferenceKey)
             let facilityID = UUID(uuidString: "44444444-4444-4444-8444-444444444444")!
             let clinic = MedicalFacility(name: "Северный сад")
             let place = HealthFacilitySnapshot(id: facilityID, facility: clinic)
@@ -2869,6 +2881,10 @@ final class AppStore {
     }
 
     private func bindHealth() {
+        for access in archiveEraseAccesses where archiveEraseIdentity != access.scope || diaryRemovalInProgress {
+            access.invalidate()
+        }
+        archiveEraseAccesses.removeAll { archiveEraseIdentity != $0.scope || diaryRemovalInProgress }
         defer { updateHealthSyncBinding() }
         guard healthProAccess.allowsHealth,
               ready, persistence.isLoaded, !cloudSwitchInProgress, !diaryRemovalInProgress,
@@ -3044,6 +3060,66 @@ final class AppStore {
     private var confirmedHealthAccount: String? {
         guard !healthAccountBlocked, verifiedHealthAccount == persistence.currentUserRecordName else { return nil }
         return verifiedHealthAccount
+    }
+
+    var archiveEraseIdentity: String? {
+        guard ready, !healthAccountBlocked, !cloudSwitchInProgress else { return nil }
+        if let account = confirmedHealthAccount {
+            return "account:\(account)"
+        }
+        return persistence.cloudEnabled ? nil : "local"
+    }
+
+    private func archiveEraseGate(babyID: UUID) throws -> HealthAccess {
+        guard let scope = archiveEraseIdentity else { throw MedicalArchiveEraseError.unavailable }
+        let access = HealthAccess(babyID: babyID, scope: scope)
+        archiveEraseAccesses.append(access)
+        return access
+    }
+
+    private func finishArchiveEraseGate(_ access: HealthAccess) {
+        access.invalidate()
+        archiveEraseAccesses.removeAll { $0 === access }
+    }
+
+    private func prepareArchiveErase(_ ids: Set<UUID>) async throws {
+        guard let first = ids.first else { return }
+        let access = try archiveEraseGate(babyID: first)
+        defer { finishArchiveEraseGate(access) }
+        do {
+            try await health.prepareArchiveEraseJobs(ids, access: access)
+            try access.check()
+            guard archiveEraseIdentity == access.scope else { throw HealthStorageError.contextChanged }
+        } catch {
+            throw MedicalArchiveEraseError.unavailable
+        }
+    }
+
+    func pendingArchiveEraseJobs() async throws -> [MedicalArchiveEraseJob] {
+        guard archiveEraseIdentity != nil else { return [] }
+        let access = try archiveEraseGate(babyID: UUID())
+        defer { finishArchiveEraseGate(access) }
+        let jobs = try await health.archiveEraseJobs(access: access)
+        try access.check()
+        guard archiveEraseIdentity == access.scope else { throw HealthStorageError.contextChanged }
+        return jobs
+    }
+
+    func erasePendingArchiveJob(_ job: MedicalArchiveEraseJob) async throws {
+        let access = try archiveEraseGate(babyID: job.babyID)
+        defer { finishArchiveEraseGate(access) }
+        try await health.eraseArchiveJob(job, access: access)
+        try access.check()
+        guard archiveEraseIdentity == access.scope else { throw HealthStorageError.contextChanged }
+    }
+
+    func archiveEraseLabels(_ job: MedicalArchiveEraseJob) async throws -> [String] {
+        let access = try archiveEraseGate(babyID: job.babyID)
+        defer { finishArchiveEraseGate(access) }
+        let labels = try await health.archiveEraseLabels(job, access: access)
+        try access.check()
+        guard archiveEraseIdentity == access.scope else { throw HealthStorageError.contextChanged }
+        return labels
     }
 
     private func healthPurgeScopes(shared: Bool) -> Set<String> {
@@ -3265,6 +3341,29 @@ final class AppStore {
         }
     }
 
+    private struct DiaryRemovalIdentity {
+        let generation: UUID
+        let accountToken: UUID
+        let account: String?
+        let cloudEnabled: Bool
+    }
+
+    private func diaryRemovalIdentity() throws -> DiaryRemovalIdentity {
+        let identity = DiaryRemovalIdentity(generation: persistence.generation,
+                                            accountToken: persistence.authorBackfillAccountToken,
+                                            account: confirmedHealthAccount, cloudEnabled: persistence.cloudEnabled)
+        guard !identity.cloudEnabled || identity.account != nil else { throw Persistence.Failure.diaryChanged }
+        return identity
+    }
+
+    private func checkDiaryRemovalIdentity(_ identity: DiaryRemovalIdentity) throws {
+        guard persistence.generation == identity.generation,
+              persistence.authorBackfillAccountToken == identity.accountToken,
+              persistence.cloudEnabled == identity.cloudEnabled,
+              confirmedHealthAccount == identity.account
+        else { throw Persistence.Failure.diaryChanged }
+    }
+
     func removeDiaries(_ removal: DiaryRemoval) async throws {
         appReview.cancelScheduledRequest()
         guard canChangeCloudMode,
@@ -3273,6 +3372,7 @@ final class AppStore {
         else {
             throw Persistence.Failure.diaryChanged
         }
+        let identity = try diaryRemovalIdentity()
         let invitedDraftViewer = verifiedCloudMilestoneViewer
         diaryRemovalInProgress = true
         bindHealth()
@@ -3289,10 +3389,11 @@ final class AppStore {
         }
         await milestoneLifecycle?.suspend()
         try await stopAutoExportForRemoval(removal)
+        try checkDiaryRemovalIdentity(identity)
         switch removal {
         case let .one(id, invited):
-            let accountToken = persistence.authorBackfillAccountToken
             let scopes = healthPurgeScopes(shared: invited)
+            try await prepareArchiveErase([id])
             // The owned diary's roster must be revoked before its share and
             // zone are purged; the worker queues the revocation durably, so
             // even a failed attempt is retried after the share is gone.
@@ -3303,9 +3404,13 @@ final class AppStore {
                     await client.revokePartnerRoster(diaryID: id.uuidString.lowercased())
                 }
             }
-            let healthRevocations = !invited && accountToken == persistence.authorBackfillAccountToken
-                ? healthAccessContexts(for: [id]) : []
+            try checkDiaryRemovalIdentity(identity)
+            let healthRevocations = !invited ? healthAccessContexts(for: [id]) : []
+            // The remote result may be unknown after an error. Persist the captured
+            // owner-scoped revoke while the share and its membership still exist.
+            healthAccessUpdates?.enqueue(healthRevocations, revoke: true)
             try await persistence.removeDiary(id: id, invited: invited)
+            try checkDiaryRemovalIdentity(identity)
             if invited {
                 if storesPreferences, let viewer = invitedDraftViewer {
                     MilestonePostcardDraft.removeDrafts(for: id, viewer: viewer)
@@ -3314,29 +3419,36 @@ final class AppStore {
             } else {
                 removeMilestonePostcardDrafts(for: [id])
             }
-            healthAccessUpdates?.enqueue(healthRevocations, revoke: true)
             let unboundLocalDiaries: Set<UUID> = invited ? [] : [id]
-            let cleanup = await cleanupHealth([id], scopes: scopes, unboundLocalDiaries: unboundLocalDiaries)
+            let cleanup = await cleanupHealth(
+                [id], scopes: scopes, unboundLocalDiaries: unboundLocalDiaries, purgeArchive: false
+            )
             await cleanUpAutoExportProfiles(for: [id])
             diaryRemovalInProgress = false
             commitRemovedDiaries([id])
             try cleanup.get()
         case .all:
-            let account = confirmedHealthAccount
+            let account = identity.account
             let scopes = healthPurgeScopes(shared: false)
+            let privateDiaryIDs = try privateHealthDiaryIDsForCloudReset()
+            let unboundLocalDiaries = account == nil ? [] : privateDiaryIDs
+            let healthRevocations = healthAccessContexts(for: privateDiaryIDs)
+            let archiveIDs = Set(babies.map(\.id)).union(privateDiaryIDs)
+            try await prepareArchiveErase(archiveIDs)
             // The reset purges every share; revoke the owned rosters first —
             // including book entries no longer visible — so guests lose relay
             // access with no share left to check.
             if let client = PartnerPushClient.shared {
                 await client.revokeAllPartnerRosters()
             }
-            guard account == confirmedHealthAccount else { throw Persistence.Failure.diaryChanged }
-            let privateDiaryIDs = try privateHealthDiaryIDsForCloudReset()
-            let unboundLocalDiaries = account == nil ? [] : privateDiaryIDs
-            let healthRevocations = healthAccessContexts(for: privateDiaryIDs)
-            try await resetDiariesWithAutoExportCleanup()
+            try checkDiaryRemovalIdentity(identity)
+            // A reset may purge some zones before throwing; their memberships
+            // cannot be rediscovered on retry.
             healthAccessUpdates?.enqueue(healthRevocations, revoke: true)
-            let cleanup = await cleanupHealth(nil, scopes: scopes, unboundLocalDiaries: unboundLocalDiaries)
+            try await resetDiariesWithAutoExportCleanup()
+            try checkDiaryRemovalIdentity(identity)
+            let cleanup = await cleanupHealth(nil, scopes: scopes, unboundLocalDiaries: unboundLocalDiaries,
+                                              purgeArchive: false)
             await cleanUpAutoExportProfiles()
             familyRosterCache?.replace(with: nil)
             careObservationPreferencesByBaby.removeAll()
@@ -4096,6 +4208,10 @@ final class AppStore {
     }
 
     func applyVerifiedPartnerAccount(_ account: String, previous: String?) {
+        for access in archiveEraseAccesses where access.scope != "account:\(account)" {
+            access.invalidate()
+        }
+        archiveEraseAccesses.removeAll { $0.scope != "account:\(account)" }
         healthSyncAccount = account
         healthAccountBlocked = false
         milestoneCloudAccountDenied = false

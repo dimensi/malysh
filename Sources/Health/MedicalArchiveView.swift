@@ -39,8 +39,11 @@ private struct MedicalArchiveView: View {
     let retryArchive: () async throws -> Void
     let archiveChanged: () -> Void
     @Environment(\.openURL) private var openURL
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var items: [MedicalArchiveItem] = []
-    @State private var unavailableOriginals = 0
+    @State private var unavailableEntries: [String] = []
+    @State private var selectedUnavailable: String?
+    @State private var confirmUnavailableRemoval = false
     @State private var picking = false
     @State private var choosingExportFolder = false
     @State private var exportTask: Task<Void, Never>?
@@ -74,6 +77,12 @@ private struct MedicalArchiveView: View {
 
     var body: some View {
         List {
+            if dynamicTypeSize.isAccessibilitySize {
+                Text("Медицинский архив")
+                    .font(.largeTitle.bold())
+                    .listRowBackground(Color.clear)
+                    .accessibilityHidden(true)
+            }
             Section {
                 Text("Файлы хранятся только на этом устройстве и не входят в резервную копию. Не удаляйте исходники.")
                     .font(.footnote).foregroundStyle(.secondary)
@@ -96,7 +105,7 @@ private struct MedicalArchiveView: View {
                 } label: {
                     Label("Добавить документ", systemImage: "doc.badge.plus")
                 }
-                .disabled(working || !loaded)
+                .disabled(working || !loaded || pendingScan != nil)
                 .accessibilityIdentifier("health.archive.add")
                 Button("Экспортировать копию", systemImage: "folder.badge.plus") {
                     confirmExport = true
@@ -134,11 +143,27 @@ private struct MedicalArchiveView: View {
                         .disabled(working)
                 }
             }
-            if unavailableOriginals > 0 {
-                Text("Некоторые оригиналы недоступны или повреждены. Остальные документы сохранены.")
-                    .foregroundStyle(.secondary)
+            if !unavailableEntries.isEmpty {
+                Section("Недоступные документы") {
+                    Text("Некоторые оригиналы недоступны или повреждены. Остальные документы сохранены.")
+                        .foregroundStyle(.secondary)
+                    Button("Обновить") { Task { await perform { try await retryArchive() } } }
+                        .disabled(working)
+                    ForEach(unavailableEntries, id: \.self) { entry in
+                        Button {
+                            selectedUnavailable = entry
+                            confirmUnavailableRemoval = true
+                        } label: {
+                            VStack(alignment: .leading) {
+                                Text("Недоступный документ")
+                                Text(entry).font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                        .disabled(working)
+                    }
+                }
             }
-            if loaded, visible.isEmpty, !working, unavailableOriginals == 0 {
+            if loaded, visible.isEmpty, !working, unavailableEntries.isEmpty {
                 Text(search.isEmpty
                     ? String(localized: "В архиве пока нет документов.")
                     : String(localized: "Ничего не найдено."))
@@ -169,6 +194,7 @@ private struct MedicalArchiveView: View {
             }
         }
         .navigationTitle("Медицинский архив")
+        .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $search, prompt: "Название или категория")
         .privacySensitive()
         .accessibilityIdentifier("health.archive")
@@ -221,7 +247,7 @@ private struct MedicalArchiveView: View {
                 }
             }
             let operation = Task {
-                await perform {
+                await perform(exporting: exporting) {
                     if exporting {
                         try await archive.export(to: result.get(), access: access)
                         exported = true
@@ -236,6 +262,23 @@ private struct MedicalArchiveView: View {
             }
         }
         .onDisappear { exportTask?.cancel() }
+        .alert("Удалить недоступный документ?", isPresented: $confirmUnavailableRemoval,
+               presenting: selectedUnavailable)
+        { entry in
+            Button("Отмена", role: .cancel) {}
+            Button("Удалить", role: .destructive) {
+                Task {
+                    await perform {
+                        try await archive.removeUnavailable(entry, access: access)
+                        archiveChanged()
+                    }
+                }
+            }
+        } message: { _ in
+            Text(
+                "Возможно, файл станет доступен после разблокировки устройства. Удаление необратимо и удалит локальную копию."
+            )
+        }
         .alert("Копия создана в выбранной папке", isPresented: $exported) {
             Button("Готово", role: .cancel) {}
         } message: {
@@ -336,31 +379,30 @@ private struct MedicalArchiveView: View {
         }
     }
 
-    @MainActor private func perform(_ operation: () async throws -> Void) async {
+    @MainActor private func perform(exporting: Bool = false, _ operation: () async throws -> Void) async {
         guard !working else { return }
         working = true
         defer { working = false }
         failure = nil
         do {
             try await operation()
-            let snapshot = try await archive.inspection(access)
-            items = snapshot.items
-            unavailableOriginals = snapshot.unavailableOriginals
-            loaded = true
+            try await refreshArchive()
         } catch is CancellationError {
-            return
+            failure = exporting
+                ? String(localized: "Экспорт отменён. Проверьте выбранную папку перед повторной попыткой.")
+                : nil
         } catch MedicalArchive.Failure.duplicate {
             failure = String(localized: "Такой файл уже в архиве.")
         } catch MedicalArchive.Failure.tooLarge {
             failure = String(localized: "Выберите файл не больше 15 МБ.")
         } catch MedicalArchive.Failure.emptyExport {
             failure = String(localized: "В архиве больше нет документов для экспорта.")
-            items = []
         } catch MedicalArchive.Failure.incompleteExport {
             failure = String(localized: """
             Не удалось удалить незавершённую копию. Проверьте выбранную папку и удалите её вручную.
             """)
         } catch MedicalArchive.Failure.damagedArchive {
+            try? await refreshArchive()
             failure = String(localized: "Не удалось экспортировать все оригиналы: некоторые недоступны или повреждены.")
         } catch MedicalArchive.Failure.invalid {
             failure = choosingExportFolder
@@ -371,6 +413,13 @@ private struct MedicalArchiveView: View {
         } catch {
             failure = String(localized: "Не удалось открыть архив или сохранить документ.")
         }
+    }
+
+    @MainActor private func refreshArchive() async throws {
+        let snapshot = try await archive.inspection(access)
+        items = snapshot.items
+        unavailableEntries = snapshot.unavailableEntries
+        loaded = true
     }
 }
 

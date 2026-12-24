@@ -92,7 +92,10 @@ final class HealthStore {
                 let archiveRoot = try await archive.bindingRoot()
                 let snapshot = try await storage.readWithDraftBinding(access, archiveRoot: archiveRoot)
                 do {
+                    try await storage.finishPendingArchiveBinding(access, archiveRoot: archiveRoot)
                     try await archive.configureScope(access, bound: snapshot.isBound)
+                } catch let reason as HealthArchiveAccessError {
+                    try access.blockArchive(reason)
                 } catch {
                     try access.blockArchive(.unavailable)
                 }
@@ -228,6 +231,33 @@ final class HealthStore {
         let records = try await storage.occupiedDiaries(ids)
         let documents = try await archive.occupiedDiaries(ids)
         return records.union(documents)
+    }
+
+    func prepareArchiveEraseJobs(_ ids: Set<UUID>, access: HealthAccess) async throws {
+        guard !ids.isEmpty else { return }
+        await loadTask?.value
+        await writeTail?.value
+        try access.check()
+        let pending = try await storage.hasPendingArchiveBinding(ids)
+        guard !pending else { throw HealthArchiveAccessError.unavailable }
+        let bound = try await storage.boundDiaries(ids)
+        let jobs = try await archive.prepareEraseJobs(ids, bound: bound, access: access)
+        try await storage.saveArchiveEraseJobs(jobs, access: access)
+    }
+
+    func archiveEraseJobs(access: HealthAccess) async throws -> [MedicalArchiveEraseJob] {
+        try await storage.archiveEraseJobs(access: access)
+    }
+
+    func archiveEraseLabels(_ job: MedicalArchiveEraseJob, access: HealthAccess) async throws -> [String] {
+        guard try await storage.validateArchiveEraseJob(job, access: access) else { throw HealthStorageError.conflict }
+        return try await archive.eraseLabels(job, access: access)
+    }
+
+    func eraseArchiveJob(_ job: MedicalArchiveEraseJob, access: HealthAccess) async throws {
+        guard try await storage.validateArchiveEraseJob(job, access: access) else { return }
+        try await archive.erase(job, access: access)
+        try await storage.completeArchiveEraseJob(job, access: access)
     }
 
     @discardableResult
@@ -414,6 +444,8 @@ final class HealthStore {
 
     func retryDocumentArchive(epoch: UUID) async throws {
         let access = try readyAccess(epoch: epoch)
+        let root = try await archive.bindingRoot()
+        try await storage.finishPendingArchiveBinding(access, archiveRoot: root)
         try await archive.configureScope(access, bound: draftBound)
         guard self.access === access else { throw HealthStorageError.contextChanged }
     }

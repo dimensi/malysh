@@ -32,6 +32,39 @@ struct MedicalArchiveItem: Codable, Identifiable, Sendable {
     var documentDate: String?
 }
 
+struct MedicalArchiveEraseJob: Codable, Identifiable, Sendable, Equatable {
+    struct Identity: Codable, Sendable, Equatable {
+        let number: UInt64
+        let created: Date
+    }
+
+    struct Entry: Codable, Sendable, Equatable {
+        let name: String
+        let directory: Identity
+        let original: Identity?
+        let originalFingerprint: String?
+    }
+
+    let id: UUID
+    let babyID: UUID
+    let ownerHash: String
+    let scopeHash: String
+    let entries: [Entry]
+}
+
+enum MedicalArchiveEraseError: LocalizedError {
+    case changed, unavailable
+
+    var errorDescription: String? {
+        switch self {
+        case .changed:
+            String(localized: "Некоторые локальные файлы изменились и не были удалены.")
+        case .unavailable:
+            String(localized: "Не удалось безопасно подготовить очистку медицинских файлов. Документы сохранены.")
+        }
+    }
+}
+
 actor MedicalArchive {
     static let shared = MedicalArchive()
     static let maxBytes = 15 * 1024 * 1024
@@ -39,7 +72,10 @@ actor MedicalArchive {
 
     struct Inspection: Sendable {
         let items: [MedicalArchiveItem]
-        let unavailableOriginals: Int
+        let unavailableEntries: [String]
+        var unavailableOriginals: Int {
+            unavailableEntries.count
+        }
     }
 
     private let root: URL?
@@ -102,7 +138,9 @@ actor MedicalArchive {
 
     /// The original stays in the local-mode folder; the marker authorizes only
     /// the first confirmed owner to see it again after the Health DB is bound.
-    nonisolated static func prepareFirstBinding(root: URL, access: HealthAccess, adopted: Bool) throws {
+    nonisolated static func prepareFirstBinding(
+        root: URL, access: HealthAccess, adopted: Bool, requireExisting: Bool = false
+    ) throws -> Bool {
         try access.check()
         let local = root.appendingPathComponent(scopeFolder("local"), isDirectory: true)
             .appendingPathComponent(access.babyID.uuidString, isDirectory: true)
@@ -111,16 +149,22 @@ actor MedicalArchive {
         do {
             entries = try manager.contentsOfDirectory(at: local, includingPropertiesForKeys: nil)
         } catch where isMissing(error) {
-            return
+            return !requireExisting
         }
         let prefix = ".first-owner-"
         let marker = local.appendingPathComponent(prefix + scopeFolder(access.scope))
         let existingMarkers = entries.filter { $0.lastPathComponent.hasPrefix(prefix) }
-        if adopted, existingMarkers.isEmpty {
+        if existingMarkers.count == 1 {
+            let digest = String(existingMarkers[0].lastPathComponent.dropFirst(prefix.count))
+            return Self.isDigest(digest)
+        }
+        guard existingMarkers.isEmpty else { return false }
+        if adopted {
             try access.check()
             try Data().write(to: marker, options: [.atomic, .completeFileProtection])
         }
         try access.check()
+        return adopted
     }
 
     func configureScope(_ access: HealthAccess, bound: Bool) throws {
@@ -132,15 +176,23 @@ actor MedicalArchive {
             let exists = try Self.exists(local)
             let entries = exists ? try manager.contentsOfDirectory(at: local, includingPropertiesForKeys: nil) : []
             let markers = entries.filter { $0.lastPathComponent.hasPrefix(".first-owner-") }
+            guard markers.count <= 1,
+                  markers.allSatisfy({ Self.isDigest(String($0.lastPathComponent.dropFirst(".first-owner-".count))) })
+            else {
+                try access.blockArchive(.unavailable)
+                return
+            }
             if access.scope == "local" {
                 if !markers.isEmpty {
                     try access.blockArchive(.needsAccount)
                     return
                 }
                 scope = "local"
-            } else if exists, markers.isEmpty, !bound {
+            } else if markers.isEmpty, !bound {
                 let marker = local.appendingPathComponent(".first-owner-" + scopeFolder(access.scope))
                 try access.check()
+                try manager.createDirectory(at: local, withIntermediateDirectories: true,
+                                            attributes: [.protectionKey: FileProtectionType.complete])
                 try Data().write(to: marker, options: [.atomic, .completeFileProtection])
                 scope = "local"
             } else {
@@ -216,14 +268,16 @@ actor MedicalArchive {
         let entries = try fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
         try recoverInterrupted(entries, in: folder, access: access)
         var items: [MedicalArchiveItem] = []
-        var unavailable = 0
+        var unavailable: [String] = []
         let current = try fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
         for entry in current {
             guard let id = UUID(uuidString: entry.lastPathComponent) else {
-                if entry.lastPathComponent.hasPrefix("."),
-                   UUID(uuidString: String(entry.lastPathComponent.dropFirst())) != nil
-                {
-                    unavailable += 1
+                let name = entry.lastPathComponent
+                let interruptedImport = name.hasPrefix(".") && UUID(uuidString: String(name.dropFirst())) != nil
+                let interruptedExport = name.hasPrefix(".export-")
+                    && UUID(uuidString: String(name.dropFirst(".export-".count))) != nil
+                if interruptedImport || interruptedExport {
+                    unavailable.append(entry.lastPathComponent)
                 }
                 continue
             }
@@ -233,7 +287,7 @@ actor MedicalArchive {
             } catch where Self.isMissing(error) {
                 metadata = nil
             } catch {
-                unavailable += 1
+                unavailable.append(entry.lastPathComponent)
                 continue
             }
             if let metadata,
@@ -243,7 +297,7 @@ actor MedicalArchive {
                       data.count <= Self.maxBytes, Self.fingerprint(data) == item.fingerprint,
                       Self.kind(of: data) == item.kind
                 else {
-                    unavailable += 1
+                    unavailable.append(entry.lastPathComponent)
                     continue
                 }
                 items.append(item)
@@ -256,18 +310,22 @@ actor MedicalArchive {
                     title: String(localized: "Документ без сведений"), category: .other, reviewed: false
                 ))
             } else {
-                unavailable += 1
+                unavailable.append(entry.lastPathComponent)
             }
         }
         try access.check()
-        return Inspection(items: items.sorted { $0.added > $1.added }, unavailableOriginals: unavailable)
+        return Inspection(items: items.sorted { $0.added > $1.added }, unavailableEntries: unavailable.sorted())
     }
 
     private func recoverInterrupted(_ entries: [URL], in folder: URL, access: HealthAccess) throws {
         let fm = FileManager.default
         for entry in entries where entry.lastPathComponent.hasPrefix(".export-") {
             try access.check()
-            try fm.removeItem(at: entry)
+            do {
+                try fm.removeItem(at: entry)
+            } catch {
+                try access.check()
+            }
         }
         for entry in entries where entry.lastPathComponent.hasPrefix(".") {
             let name = String(entry.lastPathComponent.dropFirst())
@@ -281,7 +339,11 @@ actor MedicalArchive {
                   original.count <= Self.maxBytes,
                   Self.fingerprint(original) == item.fingerprint
             else { continue }
-            try access.withValidAccess { try fm.moveItem(at: entry, to: target) }
+            do {
+                try access.withValidAccess { try fm.moveItem(at: entry, to: target) }
+            } catch {
+                try access.check()
+            }
         }
     }
 
@@ -429,6 +491,220 @@ actor MedicalArchive {
         let url = try directory(access).appendingPathComponent(item.id.uuidString)
         try access.withValidAccess { try FileManager.default.removeItem(at: url) }
     }
+
+    func removeUnavailable(_ name: String, access: HealthAccess) throws {
+        guard try inspection(access).unavailableEntries.contains(name) else { throw Failure.invalid }
+        let url = try directory(access).appendingPathComponent(name)
+        try access.withValidAccess { try FileManager.default.removeItem(at: url) }
+    }
+
+    nonisolated static func eraseOwnerHashes(scope: String) -> Set<String> {
+        if scope == "local" {
+            return [scopeFolder(scope)]
+        }
+        return [scopeFolder(scope), scopeFolder("offline:" + scope)]
+    }
+
+    private nonisolated static func isDigest(_ value: String) -> Bool {
+        value.count == 64 && value.utf8.allSatisfy { (48 ... 57).contains($0) || (97 ... 102).contains($0) }
+    }
+
+    private nonisolated static func isArchiveEntry(_ name: String) -> Bool {
+        if UUID(uuidString: name) != nil {
+            return true
+        }
+        if name.hasPrefix(".export-") {
+            return UUID(uuidString: String(name.dropFirst(8))) != nil
+        }
+        return name.hasPrefix(".") && UUID(uuidString: String(name.dropFirst())) != nil
+    }
+
+    private func eraseIdentity(_ url: URL) throws -> MedicalArchiveEraseJob.Identity {
+        let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
+        guard let number = attributes[.systemFileNumber] as? NSNumber,
+              let created = attributes[.creationDate] as? Date
+        else { throw Failure.invalid }
+        return .init(number: number.uint64Value, created: created)
+    }
+
+    private func eraseEntry(_ url: URL) throws -> MedicalArchiveEraseJob.Entry {
+        let values = try url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+        guard values.isDirectory == true, values.isSymbolicLink != true else { throw Failure.invalid }
+        let original = url.appendingPathComponent("original")
+        if try Self.exists(original) {
+            let originalValues = try original.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+            guard originalValues.isRegularFile == true, originalValues.isSymbolicLink != true else {
+                throw Failure.invalid
+            }
+        }
+        let exists = try Self.exists(original)
+        return try .init(name: url.lastPathComponent, directory: eraseIdentity(url),
+                         original: exists ? eraseIdentity(original) : nil,
+                         originalFingerprint: exists ? Self.fingerprint(Self.boundedData(from: original)) : nil)
+    }
+
+    /// Capture only immutable filesystem identities. No file is deleted here.
+    func prepareEraseJobs(_ ids: Set<UUID>, bound: Set<UUID>, access: HealthAccess) throws -> [MedicalArchiveEraseJob] {
+        try access.check()
+        guard !ids.isEmpty else { return [] }
+        let base = try baseDirectory()
+        guard try Self.exists(base) else { return [] }
+        let fm = FileManager.default
+        let scopes = try fm.contentsOfDirectory(at: base, includingPropertiesForKeys: [.isDirectoryKey])
+        var jobs: [MedicalArchiveEraseJob] = []
+        for scope in scopes {
+            guard Self.isDigest(scope.lastPathComponent) else { throw Failure.invalid }
+            let scopeValues = try scope.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+            guard scopeValues.isDirectory == true, scopeValues.isSymbolicLink != true else { throw Failure.invalid }
+            for id in ids {
+                if let job = try prepareEraseJob(scope: scope, id: id, bound: bound.contains(id)) {
+                    jobs.append(job)
+                }
+            }
+        }
+        try access.check()
+        return jobs
+    }
+
+    private func prepareEraseJob(scope: URL, id: UUID, bound: Bool) throws -> MedicalArchiveEraseJob? {
+        let folder = scope.appendingPathComponent(id.uuidString, isDirectory: true)
+        guard try Self.exists(folder) else { return nil }
+        let values = try folder.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+        guard values.isDirectory == true, values.isSymbolicLink != true else { throw Failure.invalid }
+        let contents = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+        let markers = contents.map(\.lastPathComponent).filter { $0.hasPrefix(".first-owner-") }
+        let candidates = contents.filter { Self.isArchiveEntry($0.lastPathComponent) }
+        guard contents.allSatisfy({
+            Self.isArchiveEntry($0.lastPathComponent) || $0.lastPathComponent.hasPrefix(".first-owner-")
+        }) else { throw Failure.invalid }
+        guard !candidates.isEmpty else { return nil }
+        var owner = scope.lastPathComponent
+        if owner == Self.scopeFolder("local") {
+            guard markers.count <= 1 else { throw Failure.invalid }
+            if let marker = markers.first {
+                owner = String(marker.dropFirst(".first-owner-".count))
+                guard Self.isDigest(owner) else { throw Failure.invalid }
+            } else if bound {
+                throw HealthArchiveAccessError.unavailable
+            }
+        }
+        let entries = try candidates.sorted { $0.lastPathComponent < $1.lastPathComponent }
+            .map { try eraseEntry($0) }
+        return .init(id: UUID(), babyID: id, ownerHash: owner, scopeHash: scope.lastPathComponent, entries: entries)
+    }
+
+    private func eraseFolder(_ job: MedicalArchiveEraseJob, access: HealthAccess) throws -> URL? {
+        try access.check()
+        guard Self.isDigest(job.scopeHash), Self.eraseOwnerHashes(scope: access.scope).contains(job.ownerHash),
+              Set(job.entries.map(\.name)).count == job.entries.count,
+              job.entries.allSatisfy({ Self.isArchiveEntry($0.name) })
+        else { throw HealthArchiveAccessError.needsAccount }
+        let base = try baseDirectory()
+        let scope = base.appendingPathComponent(job.scopeHash, isDirectory: true)
+        let folder = scope.appendingPathComponent(job.babyID.uuidString, isDirectory: true)
+        guard try Self.exists(folder) else { return nil }
+        for url in [scope, folder] {
+            let values = try url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+            guard values.isDirectory == true, values.isSymbolicLink != true else { throw Failure.invalid }
+        }
+        if job.scopeHash == Self.scopeFolder("local") {
+            let markers = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+                .map(\.lastPathComponent).filter { $0.hasPrefix(".first-owner-") }
+            let expected = job.ownerHash == Self.scopeFolder("local") ? [] : [".first-owner-" + job.ownerHash]
+            guard markers.sorted() == expected else { throw HealthArchiveAccessError.needsAccount }
+        } else {
+            guard job.ownerHash == job.scopeHash else { throw HealthArchiveAccessError.needsAccount }
+        }
+        return folder
+    }
+
+    private func eraseLocation(_ entry: MedicalArchiveEraseJob.Entry, job: MedicalArchiveEraseJob,
+                               folder: URL) throws -> (URL, Bool)?
+    {
+        let staging = folder.appendingPathComponent(".erasing-\(job.id.uuidString)-\(entry.name)")
+        if try Self.exists(staging) {
+            let current = try eraseEntry(staging)
+            guard current.directory == entry.directory,
+                  current.original == nil || (current.original == entry.original
+                      && current.originalFingerprint == entry.originalFingerprint)
+            else { throw MedicalArchiveEraseError.changed }
+            return (staging, true)
+        }
+        let original = folder.appendingPathComponent(entry.name)
+        if try Self.exists(original) {
+            return (original, false)
+        }
+        if entry.name.hasPrefix("."), UUID(uuidString: String(entry.name.dropFirst())) != nil {
+            let recovered = folder.appendingPathComponent(String(entry.name.dropFirst()))
+            if try Self.exists(recovered) {
+                let current = try eraseEntry(recovered)
+                guard current.directory == entry.directory, current.original == entry.original,
+                      current.originalFingerprint == entry.originalFingerprint
+                else { throw MedicalArchiveEraseError.changed }
+                return (recovered, false)
+            }
+        }
+        return nil
+    }
+
+    func eraseLabels(_ job: MedicalArchiveEraseJob, access: HealthAccess) throws -> [String] {
+        guard let folder = try eraseFolder(job, access: access) else {
+            return job.entries.map { _ in String(localized: "Файл больше недоступен") }
+        }
+        let labels = try job.entries.map { entry in
+            guard let (url, staged) = try eraseLocation(entry, job: job, folder: folder)
+            else { return String(localized: "Файл больше недоступен") }
+            if staged {
+                return String(localized: "Файл больше недоступен")
+            }
+            let current = try eraseEntry(url)
+            guard current.directory == entry.directory, current.original == entry.original,
+                  current.originalFingerprint == entry.originalFingerprint
+            else { throw MedicalArchiveEraseError.changed }
+            if entry.name.hasPrefix(".export-") {
+                return String(localized: "Незавершённая копия")
+            }
+            let rawID = entry.name.hasPrefix(".") ? String(entry.name.dropFirst()) : entry.name
+            guard let id = UUID(uuidString: rawID) else { throw Failure.invalid }
+            let metadataURL = url.appendingPathComponent("metadata.json")
+            let metadata: Data
+            do {
+                metadata = try Self.boundedData(from: metadataURL)
+            } catch where Self.isMissing(error) {
+                return String(localized: "Документ без сведений")
+            }
+            guard let item = try? JSONDecoder().decode(MedicalArchiveItem.self, from: metadata), item.id == id
+            else { return String(localized: "Документ без сведений") }
+            return item.title
+        }
+        try access.check()
+        return labels
+    }
+
+    func erase(_ job: MedicalArchiveEraseJob, access: HealthAccess) throws {
+        guard let folder = try eraseFolder(job, access: access) else { return }
+        for entry in job.entries {
+            try Task.checkCancellation()
+            try access.check()
+            guard let (url, staged) = try eraseLocation(entry, job: job, folder: folder) else { continue }
+            let staging = folder.appendingPathComponent(".erasing-\(job.id.uuidString)-\(entry.name)")
+            if !staged {
+                let current = try eraseEntry(url)
+                guard current.directory == entry.directory, current.original == entry.original,
+                      current.originalFingerprint == entry.originalFingerprint
+                else { throw MedicalArchiveEraseError.changed }
+                try access.withValidAccess { try FileManager.default.moveItem(at: url, to: staging) }
+            }
+            try access.withValidAccess { try FileManager.default.removeItem(at: staging) }
+        }
+    }
+
+    #if DEBUG
+        func seedInterruptedImportForTesting(access: HealthAccess) throws {
+            let folder = try directory(access).appendingPathComponent(".\(UUID().uuidString)", isDirectory: true)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        }
+    #endif
 }
 
 extension MedicalArchive {
