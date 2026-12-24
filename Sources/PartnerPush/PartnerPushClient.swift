@@ -249,6 +249,7 @@ final class PartnerPushClient {
     private func publish() {
         guard var snapshot else { return }
         snapshot.preferences.suppressActivities = !ActivityAuthorizationInfo().areActivitiesEnabled
+        snapshot.preferences.alertLanguage = AppLocalizationIdentity.partnerAlertLanguage
         if !snapshot.preferences.kinds.isEmpty {
             snapshot.preferences.deviceToken = deviceToken
         }

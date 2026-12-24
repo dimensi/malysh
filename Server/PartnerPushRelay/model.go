@@ -143,11 +143,15 @@ type devicesRequest struct {
 	Kinds              []string       `json:"kinds"`
 	SuppressActivities bool           `json:"suppressActivities,omitempty"`
 	LocalizedAlertsV1  bool           `json:"localizedAlertsV1,omitempty"`
+	AlertLanguage      string         `json:"alertLanguage,omitempty"`
 	Roster             *partnerRoster `json:"roster,omitempty"`
 }
 
 func (d devicesRequest) valid() bool {
 	if !d.signedRequest.valid() || d.Revision == 0 || !validToken(d.DeviceToken) || !validToken(d.PushToStartToken) || len(d.Kinds) > 4 {
+		return false
+	}
+	if d.AlertLanguage != "" && (!d.LocalizedAlertsV1 || partnerAlertStrings[d.AlertLanguage] == nil) {
 		return false
 	}
 	if d.RetainDeviceToken && (d.DeviceToken != "" || len(d.Kinds) == 0) {
@@ -370,7 +374,8 @@ type registration struct {
 	PushToStartToken   string
 	Kinds              []string
 	SuppressActivities bool
-	LocalizedAlertsV1  bool `json:",omitempty"`
+	LocalizedAlertsV1  bool   `json:",omitempty"`
+	AlertLanguage      string `json:",omitempty"`
 	Inactive           bool
 	AppVersion         string `json:",omitempty"`
 }
