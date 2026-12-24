@@ -26,12 +26,16 @@ enum HealthStorageError: LocalizedError, Equatable {
 
     var errorDescription: String? {
         switch self {
-        case .unavailable: "Локальное здоровье недоступно."
-        case .contextChanged: "Дневник изменился. Откройте форму заново."
-        case .conflict: "Запись уже изменилась или удалена. Откройте её заново."
-        case .damagedRecords: "Некоторые записи здоровья не удалось прочитать."
+        case .unavailable: String(localized: "Локальное здоровье недоступно.")
+        case .contextChanged: String(localized: "Дневник изменился. Откройте форму заново.")
+        case .conflict: String(localized: "Запись уже изменилась или удалена. Откройте её заново.")
+        case .damagedRecords: String(localized: "Некоторые записи здоровья не удалось прочитать.")
         }
     }
+}
+
+enum HealthArchiveAccessError: Error {
+    case needsAccount, unavailable
 }
 
 /// The UI can revoke an outstanding operation without waiting for Core Data's queue.
@@ -42,6 +46,8 @@ final class HealthAccess: Sendable {
     let localMode: Bool
     private let valid = NSLock()
     private nonisolated(unsafe) var active = true
+    private nonisolated(unsafe) var archiveLocation: String?
+    private nonisolated(unsafe) var archiveBlocked: HealthArchiveAccessError?
 
     init(babyID: UUID, scope: String, promoteLocal: Bool = false, localMode: Bool = false) {
         self.babyID = babyID
@@ -59,9 +65,42 @@ final class HealthAccess: Sendable {
             guard active else { throw HealthStorageError.contextChanged }
         }
     }
+
+    func setArchiveScope(_ scope: String) throws {
+        try valid.withLock {
+            guard active else { throw HealthStorageError.contextChanged }
+            archiveLocation = scope
+            archiveBlocked = nil
+        }
+    }
+
+    func blockArchive(_ reason: HealthArchiveAccessError) throws {
+        try valid.withLock {
+            guard active else { throw HealthStorageError.contextChanged }
+            archiveBlocked = reason
+        }
+    }
+
+    func archiveScope() throws -> String {
+        try valid.withLock {
+            guard active else { throw HealthStorageError.contextChanged }
+            if let archiveBlocked {
+                throw archiveBlocked
+            }
+            return archiveLocation ?? (localMode && scope != "local" ? "offline:" + scope : scope)
+        }
+    }
+
+    func withValidAccess<T>(_ operation: () throws -> T) throws -> T {
+        try valid.withLock {
+            guard active else { throw HealthStorageError.contextChanged }
+            return try operation()
+        }
+    }
 }
 
 actor HealthStorage {
+    private nonisolated static let firstBindingLock = NSLock()
     private enum Change {
         case create, update, restore, delete
     }
@@ -74,11 +113,14 @@ actor HealthStorage {
     struct Snapshot: Sendable {
         let records: [HealthRecord]
         let hasDamage: Bool
+        let scope: String
+        let isBound: Bool
     }
 
     private let inMemory: Bool
     private let testing: Bool
     private let directory: URL?
+    let draftDisk: HealthDraftDisk
     private var container: NSPersistentContainer?
     private var context: NSManagedObjectContext?
 
@@ -86,19 +128,58 @@ actor HealthStorage {
         self.inMemory = inMemory
         self.testing = testing
         self.directory = directory
+        let root = directory ?? FileManager.default.urls(
+            for: .applicationSupportDirectory, in: .userDomainMask
+        ).first?.appendingPathComponent(testing ? "UITesting" : "", isDirectory: true)
+        draftDisk = HealthDraftDisk(directory: inMemory ? nil : root?
+            .appendingPathComponent("HealthDrafts", isDirectory: true))
     }
 
-    func read(_ access: HealthAccess) throws -> Snapshot {
+    #if DEBUG
+        func closeForTesting() throws {
+            context?.performAndWait { context?.reset() }
+            if let coordinator = container?.persistentStoreCoordinator {
+                for store in coordinator.persistentStores {
+                    try coordinator.remove(store)
+                }
+            }
+            context = nil
+            container = nil
+        }
+    #endif
+
+    func read(
+        _ access: HealthAccess, beforeFirstBinding: (@Sendable (Bool) throws -> Void)? = nil
+    ) throws -> Snapshot {
         try Task.checkCancellation()
         try access.check()
-        return try transaction { context in
-            let scope = try Self.resolveScope(access, in: context)
-            let rows = try Self.fetchRows(babyID: access.babyID, scope: scope, in: context)
-            let records = rows.compactMap { try? Self.decode($0) }
-            try Self.save(context, access: access)
+        let load = {
+            try self.transaction { context in
+                let scope = try Self.resolveScope(access, in: context, beforeFirstBinding: beforeFirstBinding)
+                let rows = try Self.fetchRows(babyID: access.babyID, scope: scope, in: context)
+                let records = rows.compactMap { try? Self.decode($0) }
+                let bound = try Self.isAccountBound(access.babyID, in: context)
+                try Self.save(context, access: access)
 
-            return Snapshot(records: records, hasDamage: rows.count != records.count)
+                return Snapshot(records: records, hasDamage: rows.count != records.count, scope: scope, isBound: bound)
+            }
         }
+        if access.promoteLocal, !access.localMode, beforeFirstBinding != nil {
+            return try Self.firstBindingLock.withLock { try load() }
+        }
+        return try load()
+    }
+
+    func readWithDraftBinding(_ access: HealthAccess, archiveRoot: URL) throws -> Snapshot {
+        let directory = draftDisk.directory
+        return try read(access) { adopted in
+            try HealthDraftDisk.prepareFirstBinding(directory: directory, access: access, adopted: adopted)
+            try MedicalArchive.prepareFirstBinding(root: archiveRoot, access: access, adopted: adopted)
+        }
+    }
+
+    func withDraft<T: Sendable>(_ operation: @Sendable (HealthDraftDisk) throws -> T) rethrows -> T {
+        try operation(draftDisk)
     }
 
     func syncState(channel: String, access: HealthAccess) throws -> HealthSyncState {
@@ -142,7 +223,7 @@ actor HealthStorage {
 
     func applySync(
         channel: String, access: HealthAccess, expected: [HealthRecord], records: [HealthRecord], version: Int64,
-        remoteBaseline: [HealthRecord]? = nil
+        remoteBaseline: [HealthRecord]? = nil, draftLocation: (scope: String, bound: Bool)? = nil
     ) throws -> Bool {
         try Task.checkCancellation()
         try access.check()
@@ -201,6 +282,7 @@ actor HealthStorage {
             if checkpoint?.value(forKey: "pending") != nil {
                 checkpoint?.setValue(nil, forKey: "pending")
             }
+            try draftDisk.consume(local.filter { next[$0.id] == nil }, location: draftLocation, access: access)
             try Self.save(context, access: access)
 
             return next != current
@@ -259,7 +341,9 @@ actor HealthStorage {
         }
     }
 
-    func write(_ write: Write, access: HealthAccess) throws -> [HealthRecord] {
+    func write(
+        _ write: Write, access: HealthAccess, draftLocation: (scope: String, bound: Bool)? = nil
+    ) throws -> [HealthRecord] {
         try Task.checkCancellation()
         try access.check()
         return try transaction { context in
@@ -277,13 +361,21 @@ actor HealthStorage {
             else { throw HealthStorageError.conflict }
 
             let encoder = JSONEncoder()
-            let changed = try changes.compactMap { record, change in
+            let staged = try changes.compactMap { record, change in
                 try Self.stage(record, change: change, scope: scope, context: context, encoder: encoder)
+            }
+            let changed: [HealthRecord] = if case .delete = write {
+                []
+            } else {
+                staged
             }
             let keys = Set(changed.compactMap { Self.singletonKey($0.body) })
             if !keys.isEmpty {
                 let rows = try Self.fetchRows(babyID: access.babyID, scope: scope, in: context)
                 try Self.checkSingletons(rows, keys: keys)
+            }
+            if case .delete = write, let draftLocation {
+                try draftDisk.consume(staged, scope: draftLocation.scope, bound: draftLocation.bound, access: access)
             }
             try Self.save(context, access: access)
 
@@ -299,7 +391,10 @@ actor HealthStorage {
         }
     }
 
-    private static func resolveScope(_ access: HealthAccess, in context: NSManagedObjectContext) throws -> String {
+    private static func resolveScope(
+        _ access: HealthAccess, in context: NSManagedObjectContext,
+        beforeFirstBinding: (@Sendable (Bool) throws -> Void)? = nil
+    ) throws -> String {
         guard access.localMode || access.promoteLocal else { return access.scope }
         let bound = try isAccountBound(access.babyID, in: context)
         if access.localMode {
@@ -314,7 +409,8 @@ actor HealthStorage {
         if bound {
             try moveRows(babyID: access.babyID, from: "offline:" + access.scope, to: access.scope, in: context)
         } else {
-            try adoptUnboundRows(access, in: context)
+            let adopted = try adoptUnboundRows(access, in: context)
+            try beforeFirstBinding?(adopted)
         }
         return access.scope
     }
@@ -326,14 +422,16 @@ actor HealthStorage {
         return try !context.fetch(binding).isEmpty
     }
 
-    private static func adoptUnboundRows(_ access: HealthAccess, in context: NSManagedObjectContext) throws {
+    private static func adoptUnboundRows(_ access: HealthAccess, in context: NSManagedObjectContext) throws -> Bool {
         let all = try fetchRows(babyID: access.babyID, scope: nil, in: context)
         let scopes: Set<String> = ["local", access.scope]
-        if all.allSatisfy({ row in (row.value(forKey: "scope") as? String).map(scopes.contains) == true }) {
+        let adopted = all.allSatisfy { row in (row.value(forKey: "scope") as? String).map(scopes.contains) == true }
+        if adopted {
             try moveRows(babyID: access.babyID, from: "local", to: access.scope, in: context)
         }
         let marker = NSEntityDescription.insertNewObject(forEntityName: "HealthAccountBinding", into: context)
         marker.setValue(access.babyID, forKey: "babyID")
+        return adopted
     }
 
     private static func moveRows(
@@ -392,6 +490,7 @@ actor HealthStorage {
         switch body {
         case let .plan(item): "plan:" + item.key
         case .calendar: "calendar"
+        case let .vaccinationCourse(course): "optional-vaccine-course:" + course.direction.rawValue
         default: nil
         }
     }
@@ -425,7 +524,7 @@ actor HealthStorage {
                   current.revision == record.revision else { throw HealthStorageError.conflict }
             if case .delete = change {
                 context.delete(existing)
-                return nil
+                return current
             }
             next.createdAt = current.createdAt
             next.modifiedAt = Date()
@@ -467,11 +566,24 @@ actor HealthStorage {
         }
     }
 
-    // Archive files can exist even if the diary has no Health database rows.
-    func unboundArchiveDiaries(_ candidates: Set<UUID>) throws -> Set<UUID> {
-        guard !candidates.isEmpty else { return [] }
+    func unboundLocalDiaries(_ candidates: Set<UUID>, ids: Set<UUID>?) throws -> Set<UUID> {
+        let selected = ids.map { candidates.intersection($0) } ?? candidates
+        guard !selected.isEmpty else { return [] }
         return try transaction { context in
-            try candidates.filter { try !Self.isAccountBound($0, in: context) }
+            try Set(selected.filter { try !Self.isAccountBound($0, in: context) })
+        }
+    }
+
+    func boundDiaries(_ ids: Set<UUID>?) throws -> Set<UUID> {
+        if ids?.isEmpty == true {
+            return []
+        }
+        return try transaction { context in
+            let request = NSFetchRequest<NSManagedObject>(entityName: "HealthAccountBinding")
+            if let ids {
+                request.predicate = NSPredicate(format: "babyID IN %@", ids.map { $0 as NSUUID })
+            }
+            return try Set(context.fetch(request).compactMap { $0.value(forKey: "babyID") as? UUID })
         }
     }
 
@@ -544,7 +656,8 @@ actor HealthStorage {
                     .appendingPathComponent(testing ? "UITesting/LocalHealth" : "LocalHealth", isDirectory: true)
             }
             try files.createDirectory(at: directory, withIntermediateDirectories: true,
-                                      attributes: [.protectionKey: FileProtectionType.complete])
+                                      attributes: [.protectionKey: FileProtectionType
+                                          .completeUntilFirstUserAuthentication])
             // Backup exclusion applies to the directory contents, including SQLite sidecars.
             var values = URLResourceValues()
             values.isExcludedFromBackup = true
@@ -572,7 +685,8 @@ actor HealthStorage {
 
     static var sqliteOptions: [String: NSObject] {
         [
-            NSPersistentStoreFileProtectionKey: FileProtectionType.complete.rawValue as NSString,
+            NSPersistentStoreFileProtectionKey: FileProtectionType.completeUntilFirstUserAuthentication.rawValue
+                as NSString,
             NSMigratePersistentStoresAutomaticallyOption: NSNumber(value: true),
             NSInferMappingModelAutomaticallyOption: NSNumber(value: true),
         ]

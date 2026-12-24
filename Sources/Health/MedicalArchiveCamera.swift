@@ -11,25 +11,31 @@ struct MedicalArchiveCamera: UIViewControllerRepresentable {
         return controller
     }
 
-    func updateUIViewController(_ controller: VNDocumentCameraViewController, context: Context) {}
-    func makeCoordinator() -> Coordinator { Coordinator(finish: finish) }
+    func updateUIViewController(_: VNDocumentCameraViewController, context _: Context) {}
+    func makeCoordinator() -> Coordinator {
+        Coordinator(finish: finish)
+    }
 
-    @MainActor final class Coordinator: NSObject, VNDocumentCameraViewControllerDelegate {
+    @MainActor final class Coordinator: NSObject, @preconcurrency VNDocumentCameraViewControllerDelegate {
         let finish: (Result<Data, Error>?) -> Void
 
-        init(finish: @escaping (Result<Data, Error>?) -> Void) { self.finish = finish }
+        init(finish: @escaping (Result<Data, Error>?) -> Void) {
+            self.finish = finish
+        }
 
-        func documentCameraViewControllerDidCancel(_ controller: VNDocumentCameraViewController) {
+        func documentCameraViewControllerDidCancel(_: VNDocumentCameraViewController) {
             finish(nil)
         }
 
-        func documentCameraViewController(_ controller: VNDocumentCameraViewController,
-                                          didFailWithError error: Error) {
+        func documentCameraViewController(_: VNDocumentCameraViewController,
+                                          didFailWithError error: Error)
+        {
             finish(.failure(error))
         }
 
-        func documentCameraViewController(_ controller: VNDocumentCameraViewController,
-                                          didFinishWith scan: VNDocumentCameraScan) {
+        func documentCameraViewController(_: VNDocumentCameraViewController,
+                                          didFinishWith scan: VNDocumentCameraScan)
+        {
             guard scan.pageCount > 0 else {
                 finish(.failure(MedicalArchive.Failure.invalid))
                 return
@@ -42,7 +48,7 @@ struct MedicalArchiveCamera: UIViewControllerRepresentable {
             // image resolution and page count before forming a local PDF.
             let page = CGRect(x: 0, y: 0, width: 595, height: 842)
             let data = UIGraphicsPDFRenderer(bounds: page).pdfData { renderer in
-                for index in 0..<scan.pageCount {
+                for index in 0 ..< scan.pageCount {
                     autoreleasepool {
                         let image = scan.imageOfPage(at: index)
                         let factor = min(1, 1600 / max(max(image.size.width, image.size.height), 1))
@@ -56,7 +62,8 @@ struct MedicalArchiveCamera: UIViewControllerRepresentable {
                             context.fill(CGRect(origin: .zero, size: size))
                             image.draw(in: CGRect(origin: .zero, size: size))
                         }
-                        let compressed = resized.jpegData(compressionQuality: 0.75).flatMap { UIImage(data: $0) } ?? resized
+                        let compressed = resized.jpegData(compressionQuality: 0.75)
+                            .flatMap { UIImage(data: $0) } ?? resized
                         let fit = min(page.width / size.width, page.height / size.height)
                         let rect = CGRect(x: (page.width - size.width * fit) / 2,
                                           y: (page.height - size.height * fit) / 2,

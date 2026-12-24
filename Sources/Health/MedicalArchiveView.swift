@@ -1,9 +1,21 @@
+import AVFoundation
+import CoreTransferable
 import PDFKit
 import PhotosUI
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 import VisionKit
+
+private struct MedicalArchivePhoto: Transferable {
+    let data: Data
+
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(importedContentType: .image, shouldAttemptToOpenInPlace: true) { received in
+            try MedicalArchivePhoto(data: MedicalArchive.boundedData(from: received.file))
+        }
+    }
+}
 
 struct MedicalArchiveRoute: View {
     let store: HealthStore
@@ -12,7 +24,9 @@ struct MedicalArchiveRoute: View {
 
     var body: some View {
         if store.babyID == babyID, let access = store.documentArchiveAccess(epoch: epoch) {
-            MedicalArchiveView(access: access)
+            MedicalArchiveView(access: access, archive: store.archive, retryArchive: {
+                try await store.retryDocumentArchive(epoch: epoch)
+            }) { store.didWrite?() }
         } else {
             ContentUnavailableView("Архив недоступен", systemImage: "lock")
         }
@@ -21,9 +35,15 @@ struct MedicalArchiveRoute: View {
 
 private struct MedicalArchiveView: View {
     let access: HealthAccess
+    let archive: MedicalArchive
+    let retryArchive: () async throws -> Void
+    let archiveChanged: () -> Void
+    @Environment(\.openURL) private var openURL
     @State private var items: [MedicalArchiveItem] = []
+    @State private var unavailableOriginals = 0
     @State private var picking = false
     @State private var choosingExportFolder = false
+    @State private var exportTask: Task<Void, Never>?
     @State private var confirmExport = false
     @State private var exported = false
     @State private var working = false
@@ -31,15 +51,25 @@ private struct MedicalArchiveView: View {
     @State private var failure: String?
     @State private var search = ""
     @State private var showingCamera = false
+    @State private var cameraHelp: CameraHelp?
     @State private var scanned: Result<Data, Error>?
+    @State private var pendingScan: Data?
     @State private var scanReview: MedicalArchiveItem?
     @State private var showingPhotos = false
     @State private var photo: PhotosPickerItem?
 
+    private enum CameraHelp: Identifiable, Equatable {
+        case unavailable, denied
+        var id: Self {
+            self
+        }
+    }
+
     private var visible: [MedicalArchiveItem] {
         guard !search.isEmpty else { return items }
         return items.filter { $0.title.localizedCaseInsensitiveContains(search)
-                           || $0.category.label.localizedCaseInsensitiveContains(search) }
+            || $0.category.label.localizedCaseInsensitiveContains(search)
+        }
     }
 
     var body: some View {
@@ -47,14 +77,18 @@ private struct MedicalArchiveView: View {
             Section {
                 Text("Файлы хранятся только на этом устройстве и не входят в резервную копию. Не удаляйте исходники.")
                     .font(.footnote).foregroundStyle(.secondary)
+                Text("При смене аккаунта или режима архив не переносится автоматически. Сначала сохраните копию.")
+                    .font(.footnote).foregroundStyle(.secondary)
                 Menu {
-                    if VNDocumentCameraViewController.isSupported {
-                        Button("Сканировать документ", systemImage: "doc.viewfinder") {
-                            showingCamera = true
-                        }
-                        .accessibilityIdentifier("health.archive.scan")
+                    Button("Сканировать документ", systemImage: "doc.viewfinder") {
+                        choosingExportFolder = false
+                        Task { await prepareCamera() }
                     }
-                    Button("Выбрать из Фото", systemImage: "photo") { showingPhotos = true }
+                    .accessibilityIdentifier("health.archive.scan")
+                    Button("Выбрать из Фото", systemImage: "photo") {
+                        choosingExportFolder = false
+                        showingPhotos = true
+                    }
                     Button("Выбрать PDF или фото из Файлов", systemImage: "folder") {
                         choosingExportFolder = false
                         picking = true
@@ -74,13 +108,40 @@ private struct MedicalArchiveView: View {
                         picking = true
                     }
                 } message: {
-                    Text("В копии будут оригиналы и названия документов. Малыш не шифрует копию в выбранной папке. Не выбирайте общую папку, если не хотите раскрывать эти данные.")
+                    Text("""
+                    В копии будут оригиналы и названия документов. Малыш не шифрует копию в выбранной папке. \
+                    Не выбирайте общую папку, если не хотите раскрывать эти данные.
+                    """)
                 }
             }
-            if working, items.isEmpty { ProgressView() }
-            if let failure { Text(failure).foregroundStyle(.secondary) }
-            if loaded, visible.isEmpty, !working {
-                Text(search.isEmpty ? "В архиве пока нет документов." : "Ничего не найдено.")
+            if working, items.isEmpty {
+                ProgressView()
+            }
+            if let failure {
+                VStack(alignment: .leading) {
+                    Text(failure).foregroundStyle(.secondary)
+                    if !loaded {
+                        Button("Повторить") { Task { await perform { try await retryArchive() } } }
+                            .disabled(working)
+                    }
+                }
+            }
+            if pendingScan != nil {
+                VStack(alignment: .leading) {
+                    Text("Скан не сохранён. Не закрывайте экран, пока не повторите сохранение.")
+                        .foregroundStyle(.secondary)
+                    Button("Повторить сохранение скана", action: savePendingScan)
+                        .disabled(working)
+                }
+            }
+            if unavailableOriginals > 0 {
+                Text("Некоторые оригиналы недоступны или повреждены. Остальные документы сохранены.")
+                    .foregroundStyle(.secondary)
+            }
+            if loaded, visible.isEmpty, !working, unavailableOriginals == 0 {
+                Text(search.isEmpty
+                    ? String(localized: "В архиве пока нет документов.")
+                    : String(localized: "Ничего не найдено."))
                     .foregroundStyle(.secondary)
             }
             archiveRows(visible.filter { !$0.reviewed }, title: "Входящие · На проверке")
@@ -121,12 +182,15 @@ private struct MedicalArchiveView: View {
         }
         .sheet(item: $scanReview) { item in
             NavigationStack {
-                MedicalArchiveDetail(item: item, access: access) { await perform {} }
-                    .toolbar {
-                        ToolbarItem(placement: .cancellationAction) {
-                            Button("Позже") { scanReview = nil }
-                        }
+                MedicalArchiveDetail(item: item, access: access, archive: archive) {
+                    archiveChanged()
+                    await perform {}
+                }
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Позже") { scanReview = nil }
                     }
+                }
             }
         }
         .photosPicker(isPresented: $showingPhotos, selection: $photo, matching: .images,
@@ -137,31 +201,83 @@ private struct MedicalArchiveView: View {
                 defer { photo = nil }
                 var imported: MedicalArchiveItem?
                 await perform {
-                    guard let bytes = try await selected.loadTransferable(type: Data.self)
+                    guard let photo = try await selected.loadTransferable(type: MedicalArchivePhoto.self)
                     else { throw MedicalArchive.Failure.invalid }
-                    imported = try await MedicalArchive.shared.importPhoto(bytes, access: access)
+                    imported = try await archive.importPhoto(photo.data, access: access)
+                    archiveChanged()
                 }
                 scanReview = imported
             }
         }
-        .fileImporter(isPresented: $picking, allowedContentTypes: choosingExportFolder ? [.folder] : [.pdf, .image]) { result in
+        .fileImporter(isPresented: $picking, allowedContentTypes: choosingExportFolder ? [.folder] : [
+            .pdf,
+            .image,
+        ]) { result in
             let exporting = choosingExportFolder
-            Task {
+            if case let .failure(error) = result {
+                let failure = error as NSError
+                if failure.domain == NSCocoaErrorDomain, failure.code == NSUserCancelledError {
+                    return
+                }
+            }
+            let operation = Task {
                 await perform {
                     if exporting {
-                        try await MedicalArchive.shared.export(to: result.get(), access: access)
+                        try await archive.export(to: result.get(), access: access)
                         exported = true
                     } else {
-                        try await MedicalArchive.shared.importFile(result.get(), access: access)
+                        try await archive.importFile(result.get(), access: access)
+                        archiveChanged()
                     }
                 }
             }
+            if exporting {
+                exportTask = operation
+            }
         }
+        .onDisappear { exportTask?.cancel() }
         .alert("Копия создана в выбранной папке", isPresented: $exported) {
             Button("Готово", role: .cancel) {}
         } message: {
             Text("Если папка облачная, отправку копии завершает её приложение. Малыш не проверяет её загрузку.")
         }
+        .alert(
+            cameraHelp == .denied ? String(localized: "Нет доступа к камере") : String(localized: "Камера недоступна"),
+            isPresented: Binding(get: { cameraHelp != nil }, set: {
+                if !$0 {
+                    cameraHelp = nil
+                }
+            })
+        ) {
+            if cameraHelp == .denied {
+                Button("Открыть Настройки") {
+                    if let url = URL(string: UIApplication.openSettingsURLString) {
+                        openURL(url)
+                    }
+                }
+            }
+            Button("Готово", role: .cancel) {}
+        } message: {
+            Text("Можно выбрать документ из Фото или Файлов.")
+        }
+    }
+
+    @MainActor private func prepareCamera() async {
+        #if targetEnvironment(simulator)
+            cameraHelp = .unavailable
+        #else
+            guard VNDocumentCameraViewController.isSupported else {
+                cameraHelp = .unavailable
+                return
+            }
+            let allowed = await AVCaptureDevice.requestAccess(for: .video)
+            guard (try? access.check()) != nil else { return }
+            if allowed {
+                showingCamera = true
+            } else {
+                cameraHelp = .denied
+            }
+        #endif
     }
 
     private func finishScan() {
@@ -170,29 +286,49 @@ private struct MedicalArchiveView: View {
         switch scanned {
         case let .failure(error):
             if (error as? MedicalArchive.Failure) == .tooLarge {
-                failure = "Скан слишком большой. Разделите его на части или выберите PDF из Файлов."
+                failure = String(localized: "Скан слишком большой. Разделите его на части или выберите PDF из Файлов.")
             } else {
-                failure = "Не удалось отсканировать. Проверьте доступ к камере или выберите файл."
+                failure = String(localized: "Не удалось отсканировать. Проверьте доступ к камере или выберите файл.")
             }
-        case .success(let data):
-            Task {
-                var imported: MedicalArchiveItem?
-                await perform { imported = try await MedicalArchive.shared.importScan(data, access: access) }
-                scanReview = imported
-            }
+        case let .success(data):
+            pendingScan = data
+            savePendingScan()
         }
     }
 
-    @ViewBuilder private func archiveRows(_ rows: [MedicalArchiveItem], title: String) -> some View {
+    private func savePendingScan() {
+        guard let data = pendingScan else { return }
+        Task {
+            var imported: MedicalArchiveItem?
+            await perform {
+                do {
+                    imported = try await archive.importScan(data, access: access)
+                } catch MedicalArchive.Failure.duplicate {
+                    pendingScan = nil
+                }
+                archiveChanged()
+            }
+            if imported != nil {
+                pendingScan = nil
+            }
+            scanReview = imported
+        }
+    }
+
+    @ViewBuilder private func archiveRows(_ rows: [MedicalArchiveItem], title: LocalizedStringKey) -> some View {
         if !rows.isEmpty {
             Section(title) {
                 ForEach(rows) { item in
                     NavigationLink {
-                        MedicalArchiveDetail(item: item, access: access) { await perform {} }
+                        MedicalArchiveDetail(item: item, access: access, archive: archive) {
+                            archiveChanged()
+                            await perform {}
+                        }
                     } label: {
                         VStack(alignment: .leading) {
                             Text(item.title)
-                            Text(item.category.label).font(.footnote).foregroundStyle(.secondary)
+                            Text(item.reviewed ? item.category.label : String(localized: "Сведения не подтверждены"))
+                                .font(.footnote).foregroundStyle(.secondary)
                         }
                     }
                 }
@@ -207,19 +343,33 @@ private struct MedicalArchiveView: View {
         failure = nil
         do {
             try await operation()
-            items = try await MedicalArchive.shared.items(access)
+            let snapshot = try await archive.inspection(access)
+            items = snapshot.items
+            unavailableOriginals = snapshot.unavailableOriginals
             loaded = true
+        } catch is CancellationError {
+            return
         } catch MedicalArchive.Failure.duplicate {
-            failure = "Такой файл уже в архиве."
+            failure = String(localized: "Такой файл уже в архиве.")
         } catch MedicalArchive.Failure.tooLarge {
-            failure = "Выберите файл не больше 15 МБ."
+            failure = String(localized: "Выберите файл не больше 15 МБ.")
         } catch MedicalArchive.Failure.emptyExport {
-            failure = "В архиве больше нет документов для экспорта."
+            failure = String(localized: "В архиве больше нет документов для экспорта.")
             items = []
+        } catch MedicalArchive.Failure.incompleteExport {
+            failure = String(localized: """
+            Не удалось удалить незавершённую копию. Проверьте выбранную папку и удалите её вручную.
+            """)
+        } catch MedicalArchive.Failure.damagedArchive {
+            failure = String(localized: "Не удалось экспортировать все оригиналы: некоторые недоступны или повреждены.")
         } catch MedicalArchive.Failure.invalid {
-            failure = choosingExportFolder ? "Не удалось создать копию в выбранной папке." : "Не удалось прочитать файл. Выберите изображение или PDF без пароля."
+            failure = choosingExportFolder
+                ? String(localized: "Не удалось создать копию в выбранной папке.")
+                : String(localized: "Не удалось прочитать файл. Выберите изображение или PDF без пароля.")
+        } catch HealthArchiveAccessError.needsAccount {
+            failure = String(localized: "Архив закрыт. Войдите в прежний Apple ID и откройте архив снова.")
         } catch {
-            failure = "Не удалось открыть архив или сохранить документ."
+            failure = String(localized: "Не удалось открыть архив или сохранить документ.")
         }
     }
 }
@@ -227,6 +377,7 @@ private struct MedicalArchiveView: View {
 private struct MedicalArchiveDetail: View {
     let item: MedicalArchiveItem
     let access: HealthAccess
+    let archive: MedicalArchive
     let changed: () async -> Void
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
@@ -239,34 +390,50 @@ private struct MedicalArchiveDetail: View {
     @State private var confirmRemoval = false
     @State private var suggestion: MedicalArchiveSuggestion?
     @State private var recognitionFailed = false
+    @State private var recognizing = false
 
     var body: some View {
         Form {
             Section("Сведения") {
-                TextField("Название", text: $title)
+                HealthInputField(label: "Название", text: $title)
                 Button("Распознать первую страницу", systemImage: "text.viewfinder") {
                     Task { await recognize() }
                 }.disabled(saving || data == nil)
+                if recognizing {
+                    ProgressView("Распознавание на устройстве…")
+                }
                 if let suggestion {
                     VStack(alignment: .leading, spacing: 6) {
                         Text("Предложение распознавания").font(.footnote.bold())
                         Text(suggestion.summary).foregroundStyle(.secondary)
                         Text(suggestion.title)
-                        if let date = suggestion.documentDate { Text("Возможная дата: \(date)") }
+                        if let date = suggestion.documentDate {
+                            Text("Возможная дата: \(date)")
+                        }
                         Button("Подставить предложение") {
                             title = suggestion.title
-                            if let suggested = suggestion.category { category = suggested }
-                            if let date = suggestion.documentDate { documentDate = date }
+                            if let suggested = suggestion.category {
+                                category = suggested
+                            }
+                            if let date = suggestion.documentDate {
+                                documentDate = date
+                            }
                             self.suggestion = nil
                         }
                     }
                 }
-                if recognitionFailed { Text("Не нашли текст. Название и категорию можно указать вручную.").foregroundStyle(.secondary) }
+                if recognitionFailed {
+                    Text("Не нашли текст. Название и категорию можно указать вручную.").foregroundStyle(.secondary)
+                }
                 Picker("Категория", selection: $category) {
                     ForEach(MedicalArchiveCategory.allCases, id: \.self) { Text($0.label).tag($0) }
                 }
-                TextField("Дата документа, ГГГГ-ММ-ДД (необязательно)", text: $documentDate)
-                    .autocorrectionDisabled()
+                HealthInputField(
+                    label: "Дата документа (необязательно)",
+                    text: $documentDate,
+                    prompt: "ГГГГ-ММ-ДД",
+                    autocorrectionDisabled: true
+                )
                 if !documentDate.isEmpty, !MedicalArchiveDocumentDate.isValid(documentDate) {
                     Text("Проверьте дату или оставьте поле пустым.").foregroundStyle(.secondary)
                 }
@@ -274,25 +441,28 @@ private struct MedicalArchiveDetail: View {
                     .foregroundStyle(.secondary)
                 Button("Подтвердить и сохранить", action: save)
                     .disabled(saving || data == nil || title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                              || (!documentDate.isEmpty && !MedicalArchiveDocumentDate.isValid(documentDate)))
+                        || (!documentDate.isEmpty && !MedicalArchiveDocumentDate.isValid(documentDate)))
             }
             if let data, scenePhase == .active {
                 Section("Оригинал") {
                     if item.kind == .pdf {
                         MedicalArchivePDF(data: data).frame(height: 360)
                     } else if let thumbnail = LocalMedicalDocumentRecognition.image(data) {
-                        Image(uiImage: UIImage(cgImage: thumbnail)).resizable().scaledToFit().accessibilityLabel("Документ")
+                        Image(uiImage: UIImage(cgImage: thumbnail)).resizable().scaledToFit()
+                            .accessibilityLabel("Документ")
                     }
                 }
             }
-            if failed { Text("Не удалось выполнить действие.").foregroundStyle(.secondary) }
+            if failed {
+                Text("Не удалось выполнить действие.").foregroundStyle(.secondary)
+            }
             Section {
                 Button("Удалить из архива", role: .destructive) { confirmRemoval = true }
                     .disabled(saving)
                     .alert("Удалить копию из архива?", isPresented: $confirmRemoval) {
                         Button("Отмена", role: .cancel) {}
                         Button("Удалить", role: .destructive) {
-                            update { try await MedicalArchive.shared.remove(item, access: access) }
+                            update { try await archive.remove(item, access: access) }
                         }
                     }
             }
@@ -305,20 +475,25 @@ private struct MedicalArchiveDetail: View {
             category = item.category
             documentDate = item.documentDate ?? ""
             do {
-                data = try await MedicalArchive.shared.original(item, access: access)
-                if !item.reviewed { await recognize() }
+                data = try await archive.original(item, access: access)
+                if !item.reviewed {
+                    await recognize()
+                }
             } catch { failed = true }
         }
-
     }
 
     @MainActor private func recognize() async {
         guard !saving else { return }
         saving = true
+        recognizing = true
         recognitionFailed = false
-        defer { saving = false }
+        defer {
+            recognizing = false
+            saving = false
+        }
         do {
-            suggestion = try await MedicalArchive.shared.suggestFiling(item, access: access)
+            suggestion = try await archive.suggestFiling(item, access: access)
             recognitionFailed = suggestion == nil
         } catch {
             recognitionFailed = true
@@ -329,8 +504,8 @@ private struct MedicalArchiveDetail: View {
         let title = title
         let category = category
         let date = documentDate.isEmpty ? nil : documentDate
-        update { try await MedicalArchive.shared.review(item, title: title, category: category,
-                                                         documentDate: date, access: access) }
+        update { try await archive.review(item, title: title, category: category,
+                                          documentDate: date, access: access) }
     }
 
     @MainActor private func update(_ operation: @escaping () async throws -> Void) {
@@ -350,11 +525,12 @@ private struct MedicalArchiveDetail: View {
 
 private struct MedicalArchivePDF: UIViewRepresentable {
     let data: Data
-    func makeUIView(context: Context) -> PDFView {
+    func makeUIView(context _: Context) -> PDFView {
         let view = PDFView()
         view.document = PDFDocument(data: data)
         view.autoScales = true
         return view
     }
-    func updateUIView(_ uiView: PDFView, context: Context) {}
+
+    func updateUIView(_: PDFView, context _: Context) {}
 }

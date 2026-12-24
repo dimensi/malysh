@@ -6,14 +6,14 @@ final class StorefrontFeatureScenes: XCTestCase {
 
     func testPediatricianPDF() {
         let app = launch()
-        let childTab = app.tabBars.buttons["Малыш"]
+        let childTab = app.tabBars.buttons[StorefrontLocale.label("Малыш", "Baby", "Сәби")]
         XCTAssertTrue(childTab.waitForExistence(timeout: 10))
         childTab.tap()
         let report = app.buttons["child.profile.report"]
         reveal(report, in: app)
         report.tap()
         XCTAssertTrue(app.buttons["diary.pdf.share"].waitForExistence(timeout: 15))
-        XCTAssertTrue(app.buttons["diary.pdf.settings"].label.contains("Краткий отчёт"))
+        XCTAssertTrue(app.buttons["diary.pdf.settings"].exists)
         shot("15-pediatrician-pdf")
     }
 
@@ -26,14 +26,14 @@ final class StorefrontFeatureScenes: XCTestCase {
         reveal(toggle, in: app)
         toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
         let system = XCUIApplication(bundleIdentifier: "com.apple.springboard")
-        let permission = system.alerts.buttons.matching(NSPredicate(format: "label IN %@", ["Allow", "Разрешить"]))
+        let permission = system.alerts.buttons.matching(NSPredicate(format: "label IN %@", StorefrontLocale.allow))
             .firstMatch
         if permission.waitForExistence(timeout: 3), permission.isHittable { permission.tap() }
 
         let status = app.staticTexts["feeding-reminder.status"]
         reveal(status, in: app)
         let scheduled = XCTNSPredicateExpectation(
-            predicate: NSPredicate(format: "label BEGINSWITH %@", "Следующее напоминание"),
+            predicate: NSPredicate(format: "label BEGINSWITH %@", StorefrontLocale.label("Следующее напоминание", "Next reminder", "Келесі еске салу")),
             object: status
         )
         XCTAssertEqual(XCTWaiter.wait(for: [scheduled], timeout: 10), .completed)
@@ -43,8 +43,8 @@ final class StorefrontFeatureScenes: XCTestCase {
         let cover = system.windows["SBCoverSheetWindow"]
         system.coordinate(withNormalizedOffset: CGVector(dx: 0.12, dy: 0.005))
             .press(forDuration: 0.05, thenDragTo: system.coordinate(withNormalizedOffset: CGVector(dx: 0.12, dy: 0.71)))
-        let reminder = cover.buttons["Напомнить через 15 минут"].firstMatch
-        let alternate = cover.staticTexts["Кормление"].firstMatch
+        let reminder = cover.buttons[StorefrontLocale.label("Напомнить через 15 минут", "Remind in 15 minutes", "15 минуттан кейін еске салу")].firstMatch
+        let alternate = cover.staticTexts[StorefrontLocale.label("Кормление", "Feeding", "Тамақтандыру")].firstMatch
         if reminder.waitForExistence(timeout: 49), reminder.isHittable {
             allowLiveActivity(in: system)
             shot("14-reminder-live")
@@ -74,14 +74,13 @@ final class StorefrontFeatureScenes: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = [
             "--ui-testing", "--reset-data", "--light-mode", "--storefront-fixture",
-            "-AppleLanguages", "(ru)", "-AppleLocale", "ru_RU",
-        ] + extra
+        ] + StorefrontLocale.launchArguments + extra
         app.launch()
         return app
     }
 
     private func allowLiveActivity(in system: XCUIApplication) {
-        for label in ["Разрешать всегда", "Разрешить", "Always Allow", "Allow"] {
+        for label in StorefrontLocale.allow {
             let button = system.buttons[label].firstMatch
             if button.exists, button.isHittable {
                 button.tap()

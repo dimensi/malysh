@@ -7,6 +7,7 @@ struct SmallCareWidget: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.widgetRenderingMode) private var renderingMode
     @Environment(\.calendar) private var calendar
+    @Environment(\.locale) private var locale
     @ScaledMetric(relativeTo: .title) private var timerSize = 25.0
     @ScaledMetric(relativeTo: .title) private var sceneTimerSize = 26.0
     @ScaledMetric(relativeTo: .title2) private var durationSize = 22.0
@@ -243,12 +244,11 @@ struct SmallCareWidget: View {
 
     private func diaperStatus(artSize: CGFloat) -> some View {
         let count = scene.summary.wetDiapers
-        let singular = count % 10 == 1 && count % 100 != 11
 
         return VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .firstTextBaseline, spacing: 0) {
                 HStack(alignment: .firstTextBaseline, spacing: 3) {
-                    diaperCount(count, singular: singular)
+                    diaperCount(count)
                 }
                 if typeSize <= .large, count < 10 {
                     Spacer(minLength: 0)
@@ -275,12 +275,24 @@ struct SmallCareWidget: View {
         }
     }
 
-    @ViewBuilder private func diaperCount(_ count: Int, singular: Bool) -> some View {
-        metric(Text("\(count)"), size: countSize, tint: SceneColor.wet)
+    @ViewBuilder private func diaperCount(_ count: Int) -> some View {
         if typeSize.isAccessibilitySize {
+            metric(Text(count.formatted()), size: countSize, tint: SceneColor.wet)
             statusSymbol("drop", label: "Мокрые подгузники")
         } else {
-            heading(singular ? "мокрый" : "мокрых").fixedSize()
+            let phrase = AttributedString(
+                localized: "\(count) мокрых", options: .applyReplacementIndexAttribute
+            )
+            let styled = WidgetLocalizedPhrase.styled(
+                phrase,
+                numberFont: .system(size: countSize, weight: .bold, design: .rounded),
+                unitFont: (typeSize >= .accessibility3 ? Font.caption2 : .subheadline).weight(.semibold),
+                numberColor: renderingMode == .fullColor ? SceneColor.wet : .primary,
+                unitColor: renderingMode == .fullColor ? SceneColor.text : .primary
+            )
+            Text(styled)
+                .monospacedDigit()
+                .fixedSize()
         }
     }
 
@@ -544,7 +556,8 @@ struct SmallCareWidget: View {
 
     private func sleepElapsedClock(_ start: Date) -> some View {
         // Leave headroom for the next hour while the live text advances beyond this timeline entry.
-        let compact = typeSize >= .xLarge || scene.entry.date.timeIntervalSince(start) >= 9.5 * 3600
+        let compact = locale.language.languageCode?.identifier == "kk"
+            || typeSize >= .xLarge || scene.entry.date.timeIntervalSince(start) >= 9.5 * 3600
         return clock(compact ? compactTime(start) : careElapsedTimer(start),
                      size: wakeDurationSize, tint: SceneColor.text, compact: compact)
             .accessibilityLabel(careElapsedTimer(start))

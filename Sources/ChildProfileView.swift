@@ -3,7 +3,7 @@ import SwiftUI
 struct ChildProfileView: View {
     enum Destination: Hashable {
         case edit, history(MeasurementType), photos, report(UUID, generation: UUID), holdingGuide,
-             holdingGuideSafety, holdingGuidePose(String)
+             holdingGuideSafety, holdingGuidePose(String), milestones(UUID), milestone(MilestoneID)
     }
 
     @Bindable var store: AppStore
@@ -49,19 +49,26 @@ struct ChildProfileView: View {
         case let .report(id, generation):
             DiaryPDFReportView(store: store, diaryID: id, generation: generation)
         case .holdingGuide:
-            if isHoldingGuideEntryVisible, let baby = store.baby {
-                HoldingGuideCatalogView(baby: baby)
-            } else {
-                HoldingGuideRouteUnavailableView()
-            }
+            holdingGuideDestination
         case .holdingGuideSafety:
-            if isHoldingGuideEntryVisible {
-                holdingGuideSafetyDestination
-            } else {
-                HoldingGuideRouteUnavailableView()
-            }
+            holdingGuideSafetyDestination
         case let .holdingGuidePose(id):
             holdingGuidePoseDestination(id: id)
+        case let .milestones(babyID):
+            milestoneDestination {
+                MilestoneCollectionView(store: store, babyID: babyID)
+            }
+        case let .milestone(id):
+            milestoneDestination {
+                MilestoneDetailView(store: store, id: id)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func milestoneDestination(@ViewBuilder _ content: () -> some View) -> some View {
+        if store.milestonesEnabled {
+            content()
         }
     }
 
@@ -73,12 +80,25 @@ struct ChildProfileView: View {
     }
 
     @ViewBuilder
+    private var holdingGuideDestination: some View {
+        if isHoldingGuideEntryVisible, let baby = store.baby {
+            HoldingGuideCatalogView(baby: baby)
+        } else {
+            HoldingGuideRouteUnavailableView()
+        }
+    }
+
+    @ViewBuilder
     private var holdingGuideSafetyDestination: some View {
-        switch HoldingGuideCatalogLoader.bundled {
-        case let .loaded(catalog):
-            HoldingGuideSafetyView(catalog: catalog)
-        case let .unavailable(error):
-            HoldingGuideUnavailableView(error: error)
+        if isHoldingGuideEntryVisible {
+            switch HoldingGuideCatalogLoader.bundled {
+            case let .loaded(catalog):
+                HoldingGuideSafetyView(catalog: catalog)
+            case let .unavailable(error):
+                HoldingGuideUnavailableView(error: error)
+            }
+        } else {
+            HoldingGuideRouteUnavailableView()
         }
     }
 
@@ -140,10 +160,26 @@ struct ChildProfileView: View {
                         Divider()
                         reportLink(babyID: baby.id)
                     }
+                    if baby.birthDateConfirmed, store.canOpenMilestones(for: baby.id) {
+                        milestoneLink(babyID: baby.id)
+                    }
                     holdingGuideSection()
                 }
             }
         }
+    }
+
+    private func milestoneLink(babyID: UUID) -> some View {
+        let count = store.milestones.count(where: { $0.id.babyID == babyID })
+        return NavigationLink(value: Destination.milestones(babyID)) {
+            profileCardLabel(
+                "Достижения",
+                subtitle: "Первый год · \(count) из \(MilestoneKind.allCases.count)",
+                symbol: "sparkles"
+            )
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("child.profile.milestones")
     }
 
     private func reportLink(babyID: UUID) -> some View {
@@ -290,7 +326,7 @@ struct ChildProfileView: View {
         case .headCircumference: "circle.dashed"
         }
         let latest = store.measurements.filter { $0.type == type }.min(by: ChildMeasurement.newestFirst)
-        let value = latest.map(measurementValue) ?? "Нет данных"
+        let value = latest.map(measurementValue) ?? String(localized: "Нет данных")
         return NavigationLink(value: Destination.history(type)) {
             VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
                 Image(systemName: symbol)
@@ -298,8 +334,11 @@ struct ChildProfileView: View {
                     .frame(height: measurementIconHeight)
                     .foregroundStyle(.secondary)
                     .accessibilityHidden(true)
-                Text(type == .headCircumference && dynamicTypeSize < .xxLarge ? "Голова" : type.label)
-                    .font(AppDesign.Typography.itemTitle)
+                Text(
+                    type == .headCircumference && dynamicTypeSize < .xxLarge
+                        ? String(localized: "Голова") : type.label
+                )
+                .font(AppDesign.Typography.itemTitle)
                 Text(value)
                     .font(AppDesign.Typography.detail)
                     .foregroundStyle(latest == nil ? AppDesign.Palette.secondaryText : AppDesign.Palette.primaryText)
@@ -454,7 +493,7 @@ private struct ChildProfileEditor: View {
             if !original.birthMeasurementsCompleted {
                 Section {
                     ForEach(MeasurementType.allCases, id: \.self) { type in
-                        let label = "\(type.label), \(type.unit)"
+                        let label = String(localized: "\(type.label), \(type.unit)")
                         VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
                             Text(label).font(AppDesign.Typography.detail)
                                 .accessibilityHidden(true)
@@ -505,8 +544,10 @@ private struct ChildProfileEditor: View {
         for (type, input) in birthInputs {
             let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty else { continue }
-            guard let value = Double(text.replacingOccurrences(of: ",", with: ".")), value.isFinite, value > 0 else {
-                errorMessage = "Проверьте введённые значения. Измерение должно быть больше нуля."
+            guard let value = ChildMeasurement.editorValue(text), value.isFinite, value > 0 else {
+                errorMessage = String(
+                    localized: "Проверьте введённые значения. Измерение должно быть больше нуля."
+                )
                 return
             }
             values[type] = value
@@ -530,7 +571,15 @@ private struct ChildProfileEditor: View {
 }
 
 private func measurementValue(_ measurement: ChildMeasurement) -> String {
-    "\(measurement.value.formatted(.number.precision(.fractionLength(0 ... 2)))) \(measurement.type.unit)"
+    let number = FloatingPointFormatStyle<Double>.number.precision(.fractionLength(0 ... 2))
+    return switch measurement.type {
+    case .weight:
+        Measurement(value: measurement.value, unit: UnitMass.grams)
+            .formatted(.measurement(width: .abbreviated, usage: .asProvided, numberFormatStyle: number))
+    case .height, .headCircumference:
+        Measurement(value: measurement.value, unit: UnitLength.centimeters)
+            .formatted(.measurement(width: .abbreviated, usage: .asProvided, numberFormatStyle: number))
+    }
 }
 
 struct MeasurementPresentation: Identifiable {
@@ -614,9 +663,12 @@ private struct MeasurementHistoryView: View {
     private func typePicker(shortLabels: Bool) -> some View {
         Picker("Показатель", selection: $type) {
             ForEach(MeasurementType.allCases, id: \.self) { option in
-                Text(shortLabels && option == .headCircumference ? "Голова" : option.label)
-                    .tag(option)
-                    .accessibilityLabel(option.label)
+                Text(
+                    shortLabels && option == .headCircumference
+                        ? String(localized: "Голова") : option.label
+                )
+                .tag(option)
+                .accessibilityLabel(option.label)
             }
         }
         .accessibilityIdentifier("measurement.type")
@@ -751,7 +803,7 @@ struct MeasurementEditor: View {
     }
 
     private var numericValue: Double? {
-        Double(value.replacingOccurrences(of: ",", with: "."))
+        ChildMeasurement.editorValue(value)
     }
 
     private var valid: Bool {

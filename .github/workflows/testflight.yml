@@ -1,19 +1,10 @@
 name: TestFlight
 
+# Privileged release workflow only: a version tag cut from main (or a manual
+# retry of an existing tag). It reuses a manual Fast CI run only when its
+# artifact certifies the exact Git tree of the release commit; otherwise it
+# runs the ordinary Fast CI scope for that commit before signing.
 on:
-  pull_request:
-    branches: [main]
-    paths:
-      - '.github/workflows/testflight.yml'
-      - 'Scripts/simulator-id.py'
-      - 'Scripts/testflight-test-results.py'
-      - 'Scripts/ci-signing.sh'
-      - 'Scripts/tests/test_simulator_id.py'
-      - 'Scripts/tests/test_testflight_test_results.py'
-      - 'Scripts/tests/test_testflight_delivery.rb'
-      - 'Gemfile'
-      - 'Gemfile.lock'
-      - 'fastlane/**'
   push:
     tags:
       - 'v*'
@@ -23,38 +14,44 @@ on:
         description: Existing release tag (vX.Y.Z)
         type: string
         required: true
-      limited_runners:
-        description: Run at most two test shards at once when hosted Macs are scarce
-        type: boolean
-        default: false
 
 permissions:
+  actions: read
   contents: read
+  pull-requests: read
 
+# Releases are serialized; a manual retry never runs beside a live release.
 concurrency:
-  group: testflight-${{ github.event.pull_request.number || 'release' }}
-  # Superseded PR runs are cancelled so re-pushes free the five test runners;
-  # tag/release runs are never cancelled.
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: testflight-release
+  cancel-in-progress: false
 
 jobs:
   source:
     name: Resolve and verify release source
-    if: ${{ github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:
       RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || github.ref_name }}
     outputs:
       commit: ${{ steps.commit.outputs.sha }}
+      tree: ${{ steps.commit.outputs.tree }}
     steps:
       - name: Validate release tag name
-        if: github.event_name != 'pull_request'
         shell: bash
         run: |
           set -euo pipefail
           [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
             echo 'Release tag must match vX.Y.Z' >&2
+            exit 1
+          }
+
+      - name: Require main ref for manual dispatch
+        if: github.event_name == 'workflow_dispatch'
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF" == "refs/heads/main" ]] || {
+            echo 'Manual TestFlight dispatch must use --ref main.' >&2
             exit 1
           }
 
@@ -66,7 +63,6 @@ jobs:
           persist-credentials: false
 
       - name: Validate tag and main ancestry
-        if: github.event_name != 'pull_request'
         shell: bash
         run: |
           set -euo pipefail
@@ -88,11 +84,60 @@ jobs:
             echo 'This tag predates the delivery checks. Use its original release workflow.'
             exit 1
           }
+          for required in Scripts/validated_tree.py Scripts/test_plan.py Scripts/ci-test.sh Scripts/ci-checks.sh; do
+            [[ -f "$required" ]] || {
+              echo "This tag predates Fast CI validation and Tree SHA reuse ($required is missing). Use its original release workflow."
+              exit 1
+            }
+          done
 
-      - name: Record source commit
+      - name: Record source commit and tree
         id: commit
         shell: bash
-        run: printf 'sha=%s\n' "$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+        run: |
+          set -euo pipefail
+          printf 'sha=%s\n' "$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          printf 'tree=%s\n' "$(git rev-parse 'HEAD^{tree}')" >> "$GITHUB_OUTPUT"
+
+  validate:
+    name: Validate Fast CI for tree
+    needs: source
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      reuse: ${{ steps.validate.outputs.reuse }}
+    steps:
+      - name: Check out release commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.source.outputs.commit }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check reusable Fast CI artefact for the release tree
+        id: validate
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_COMMIT: ${{ needs.source.outputs.commit }}
+        run: |
+          set -euo pipefail
+          mkdir -p Artifacts
+          python3 Scripts/validated_tree.py check \
+            --repo "$GITHUB_REPOSITORY" \
+            --commit "$RELEASE_COMMIT" \
+            --output Artifacts/fast-ci-reuse.txt \
+            --github-output "$GITHUB_OUTPUT"
+          cat Artifacts/fast-ci-reuse.txt
+
+      - name: Save Fast CI reuse report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: testflight-fast-ci-reuse-${{ github.run_id }}-${{ github.run_attempt }}
+          path: Artifacts/fast-ci-reuse.txt
+          if-no-files-found: ignore
+          retention-days: 7
 
   schema:
     name: Verify CloudKit schema
@@ -106,11 +151,24 @@ jobs:
           ref: ${{ needs.source.outputs.commit }}
           persist-credentials: false
 
-      - name: Verify Core Data model against versioned snapshot
-        run: python3 Scripts/cloudkit_schema.py check-model
+      - name: Install pinned lint tools
+        shell: bash
+        run: bash Scripts/ci-lint-tools.sh
+
+      - name: Set up Ruby
+        uses: ruby/setup-ruby@de492cf36cbab201753d720ce4f4e336cd688c94 # v1
+        with:
+          ruby-version: '4.0'
+          bundler-cache: true
+
+      # These checks depend on the release commit and its tooling, so they run
+      # immediately before signing even when Fast CI is reused. This is the
+      # complete Fast CI static/tooling suite, including the fallback path.
+      - name: Validate static checks, release tooling and Core Data model
+        shell: bash
+        run: bash Scripts/ci-checks.sh all
 
       - name: Verify Production matches versioned snapshot
-        if: github.event_name != 'pull_request'
         shell: bash
         env:
           CLOUDKIT_MANAGEMENT_TOKEN: ${{ secrets.CLOUDKIT_MANAGEMENT_TOKEN }}
@@ -131,18 +189,18 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
-  # Five concurrent build-for-testing jobs saturated the hosted Mac capacity
-  # (CI run 47951727718), so the test products are built once here and shared
-  # with every test leg through a build artifact. The build is arm64-only with
-  # ARCHS=arm64: ONLY_ACTIVE_ARCH=YES alone still compiles x86_64 for the
-  # watchOS simulator targets.
+  # Fallback Fast CI for the exact release commit. These jobs run only when
+  # validated_tree.py could not confirm the release tree from a successful
+  # Fast CI run; a successful validated tree skips both the shared test build
+  # and all tests.
   build:
     name: Build test products
-    outputs:
-      artifact: ${{ steps.products.outputs.artifact-id }}
-    needs: [source, schema]
+    needs: [source, validate, schema]
+    if: needs.validate.outputs.reuse != 'true'
     runs-on: xcode-27
     timeout-minutes: 15
+    outputs:
+      artifact: ${{ steps.products.outputs.artifact-id }}
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
     steps:
@@ -154,24 +212,14 @@ jobs:
 
       - name: Build test products once
         shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p Artifacts
-          xcodebuild -workspace Malysh.xcworkspace -scheme Malysh \
-            -destination "generic/platform=iOS Simulator" \
-            -derivedDataPath DerivedData/CI \
-            CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- \
-            ONLY_ACTIVE_ARCH=YES \
-            ARCHS=arm64 \
-            COMPILER_INDEX_STORE_ENABLE=NO \
-            build-for-testing 2>&1 | tee Artifacts/build.log
-          tar -czf Artifacts/build-products.tar.gz -C DerivedData/CI Build/Products
+        run: bash Scripts/ci-test.sh build
 
       - name: Save build products
         id: products
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
+          # A retried shard can depend on a successful build from an earlier attempt.
           name: testflight-build-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             Artifacts/build-products.tar.gz
@@ -179,21 +227,16 @@ jobs:
           if-no-files-found: warn
           retention-days: 1
 
-  # One shard per job: a 3-core runner cannot run three simulators and three
-  # xcodebuild sessions at once (CI run 47945915237), so the suite is split
-  # into five short matrix legs. Each leg boots its own base simulator in the
-  # background while the shared build products are downloaded, then runs
-  # exactly one shard from the downloaded xctestrun.
-  test:
-    name: Test on iPhone 18 Pro (${{ matrix.shard }})
-    needs: [source, schema, build]
+  tests:
+    name: Fallback Fast tests (${{ matrix.shard }})
+    needs: [source, validate, build]
+    if: needs.validate.outputs.reuse != 'true'
     runs-on: xcode-27
-    timeout-minutes: 35
+    timeout-minutes: 20
     strategy:
       fail-fast: false
-      max-parallel: ${{ inputs.limited_runners && 2 || 5 }}
       matrix:
-        shard: [app-timers, app-rest, live-activity, profile-photos, widget-system]
+        shard: [core, timers]
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
     steps:
@@ -203,36 +246,9 @@ jobs:
           ref: ${{ needs.source.outputs.commit }}
           persist-credentials: false
 
-      - name: Set up Ruby
-        if: matrix.shard == 'app-rest'
-        uses: ruby/setup-ruby@de492cf36cbab201753d720ce4f4e336cd688c94 # v1
-        with:
-          ruby-version: '4.0'
-          bundler-cache: true
-
-      - name: Validate release tooling
-        if: matrix.shard == 'app-rest'
-        run: |
-          bundle exec fastlane lanes
-          ruby Scripts/tests/test_testflight_delivery.rb
-          python3 -m unittest discover -s Scripts/tests -p test_simulator_id.py
-          python3 -m unittest discover -s Scripts/tests -p test_testflight_test_results.py
-
-      - name: Select simulator and start boot
+      - name: Prepare simulator and start boot
         shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p Artifacts
-          xcodebuild -version
-          sysctl -n hw.ncpu hw.memsize
-          xcrun simctl list devices available -j > Artifacts/simulators.json
-          SIMULATOR_ID="$(python3 Scripts/simulator-id.py --ci < Artifacts/simulators.json)"
-          echo "Simulator: $SIMULATOR_ID"
-          printf 'SIMULATOR_ID=%s\n' "$SIMULATOR_ID" >> "$GITHUB_ENV"
-
-          # The job's only simulator boots in the background while the shared
-          # build products are downloaded and extracted.
-          xcrun simctl bootstatus "$SIMULATOR_ID" -b > Artifacts/simulator-boot.log 2>&1 &
+        run: bash Scripts/ci-test.sh prepare-simulator
 
       - name: Require the artifact from the verified build
         env:
@@ -242,112 +258,19 @@ jobs:
       - name: Download build products
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          # A retried shard can depend on a successful build from an earlier attempt.
           artifact-ids: ${{ needs.build.outputs.artifact }}
           merge-multiple: true
           path: Artifacts
 
-      - name: Run shard
-        timeout-minutes: 30
+      - name: Run fallback Fast shard
+        timeout-minutes: 15
         shell: bash
-        env:
-          SHARD: ${{ matrix.shard }}
-        run: |
-          set -euo pipefail
-          mkdir -p DerivedData/CI
-          tar -xzf Artifacts/build-products.tar.gz -C DerivedData/CI
+        run: bash Scripts/ci-test.sh run fast "${{ matrix.shard }}"
 
-          # bootstatus returns once the simulator is booted; the boot started
-          # before the artifact download, so it overlapped the fetch.
-          if ! xcrun simctl bootstatus "$SIMULATOR_ID" -b >> Artifacts/simulator-boot.log 2>&1; then
-            echo "Simulator boot failed; see Artifacts/simulator-boot.log" >&2
-            exit 1
-          fi
-          echo "boots finished $(date -u +%H:%M:%S)"
-
-          XCTESTRUN="$(find DerivedData/CI/Build/Products -maxdepth 1 -name '*.xctestrun' -print -quit)"
-          [[ -n "$XCTESTRUN" ]] || {
-            echo "No .xctestrun found in the downloaded build products" >&2
-            exit 1
-          }
-          echo "Shared xctestrun: $XCTESTRUN"
-
-          case "$SHARD" in
-            app-timers)
-              selection=(
-                -only-testing:MalyshUITests/MalyshUITests/testBreastAndSleepTimersSurviveRestart
-                -only-testing:MalyshUITests/MalyshUITests/testDiaperPersistsCanBeEditedAndDeleted
-                -only-testing:MalyshUITests/MalyshUITests/testRedundantProfileCleanupRequiresConfirmationAndPreservesFamily
-                -only-testing:MalyshUITests/MalyshUITests/testCloudModeChangesInSettingsWithoutClosingDiary
-                -only-testing:MalyshUITests/MalyshUITests/testFirstLaunchCanReturnFromFamilyAndCreateBeforeBirthOffline
-              )
-              ;;
-            app-rest)
-              selection=(
-                -only-testing:MalyshTests
-                -only-testing:MalyshUITests/MalyshUITests/testFeedingReminderSettingsPersistAndShowNextReminder
-                -only-testing:MalyshUITests/MalyshUITests/testCareObservationsOptInInspectAndHide
-                -only-testing:MalyshUITests/MalyshUITests/testDiaryResetRequiresConfirmationAndStaysEmptyAfterRelaunch
-                -only-testing:MalyshUITests/MalyshUITests/testFeedingReminderSettingsOfferSystemSettingsWhenDenied
-                -only-testing:MalyshUITests/MalyshUITests/testBottleCancelKeepsTodayActionsAvailable
-                -only-testing:MalyshUITests/MalyshUITests/testSnackExcludedFromRemindersKeepsLastFeedWithoutCountdown
-                -only-testing:MalyshUITests/MalyshUITests/testFirstLaunchSavesConfirmedBirthdayAndOffersExistingProfile
-              )
-              ;;
-            live-activity)
-              selection=(-only-testing:MalyshUITests/LiveActivityUITests)
-              ;;
-            profile-photos)
-              selection=(
-                -only-testing:MalyshUITests/ProfileUITests
-                -only-testing:MalyshUITests/PhotoGalleryUITests
-                -only-testing:MalyshUITests/DiaryExportUITests
-              )
-              ;;
-            widget-system)
-              selection=(-only-testing:MalyshUITests/WidgetSystemUITests)
-              ;;
-            *) exit 1 ;;
-          esac
-
-          xcode_args=(
-            -xctestrun "$XCTESTRUN"
-            -destination "platform=iOS Simulator,id=$SIMULATOR_ID"
-            -derivedDataPath DerivedData/CI
-            CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=-
-            ARCHS=arm64
-            -parallel-testing-enabled NO
-            -test-timeouts-enabled YES
-            # Cold widget/Live Activity system cards can spend ~200s in the
-            # runner even before retries. GitHub's hosted macOS runners vary
-            # with capacity: the v1.20.1 run lost three shards to the
-            # per-test execution timeout on a slow pool, so the allowances
-            # leave slow hosts room; genuine hangs still fail at the maximum.
-            -default-test-execution-time-allowance 600
-            -maximum-test-execution-time-allowance 900
-          )
-
-          trap 'echo "shard finished $(date -u +%H:%M:%S)"' EXIT
-          echo "shard started $(date -u +%H:%M:%S)"
-          if xcodebuild "${xcode_args[@]}" -resultBundlePath Artifacts/Tests.xcresult \
-            "${selection[@]}" test-without-building 2>&1 | tee Artifacts/tests.log; then
-            exit 0
-          else
-            statuses=("${PIPESTATUS[@]}")
-          fi
-          [[ "${statuses[0]}" == 65 && "${statuses[1]}" == 0 ]] || exit 1
-
-          failed=$(python3 Scripts/testflight-test-results.py Artifacts/Tests.xcresult)
-          retry_ids=()
-          retry_selection=()
-          while IFS= read -r identifier; do
-            retry_ids+=("$identifier")
-            retry_selection+=("-only-testing:$identifier")
-          done <<< "$failed"
-          printf 'Retrying failed test: %s\n' "${retry_ids[@]}"
-          xcodebuild "${xcode_args[@]}" -resultBundlePath Artifacts/Retry.xcresult \
-            "${retry_selection[@]}" test-without-building 2>&1 | tee Artifacts/retry.log
-          python3 Scripts/testflight-test-results.py Artifacts/Retry.xcresult --verify "${retry_ids[@]}"
+      - name: Shut down the test simulator
+        if: always()
+        shell: bash
+        run: bash Scripts/ci-test.sh shutdown-simulator
 
       - name: Save test results and simulator logs
         if: always()
@@ -363,8 +286,20 @@ jobs:
 
   release:
     name: Sign, upload and verify TestFlight
-    needs: [source, schema, test]
-    if: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') }}
+    needs: [source, validate, schema, build, tests]
+    # A reused validated tree skips fallback build/tests; otherwise the
+    # fallback Fast CI must succeed for this exact commit. A failed fallback
+    # leaves this job skipped and the workflow failed: the release is blocked.
+    if: >-
+      ${{
+        always() &&
+        !cancelled() &&
+        needs.source.result == 'success' &&
+        needs.validate.result == 'success' &&
+        needs.schema.result == 'success' &&
+        (needs.validate.outputs.reuse == 'true' ||
+         (needs.build.result == 'success' && needs.tests.result == 'success'))
+      }}
     runs-on: xcode-27
     timeout-minutes: 55
     env:
@@ -380,6 +315,22 @@ jobs:
         with:
           ref: ${{ needs.source.outputs.commit }}
           persist-credentials: false
+
+      - name: Confirm exact release commit and tree
+        shell: bash
+        env:
+          SOURCE_COMMIT: ${{ needs.source.outputs.commit }}
+          SOURCE_TREE: ${{ needs.source.outputs.tree }}
+          FAST_CI_REUSE: ${{ needs.validate.outputs.reuse }}
+        run: |
+          set -euo pipefail
+          [[ "$(git rev-parse HEAD)" == "$SOURCE_COMMIT" ]]
+          [[ "$(git rev-parse 'HEAD^{tree}')" == "$SOURCE_TREE" ]]
+          if [[ "$FAST_CI_REUSE" == "true" ]]; then
+            echo "Signing $SOURCE_COMMIT: Fast CI validated this tree; fallback tests were skipped."
+          else
+            echo "Signing $SOURCE_COMMIT: fallback Fast CI passed for this release commit."
+          fi
 
       - name: Set up Ruby
         uses: ruby/setup-ruby@de492cf36cbab201753d720ce4f4e336cd688c94 # v1

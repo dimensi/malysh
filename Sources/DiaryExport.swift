@@ -71,6 +71,7 @@ private struct DiaryExport: Encodable {
         let sideStartedAt: Date?
         let leftSeconds: TimeInterval?
         let rightSeconds: TimeInterval?
+        let breastSwitchTimes: [Date]?
         let volumeML: Int?
         let bottleType: BottleType?
         let diaperType: DiaperType?
@@ -92,6 +93,7 @@ private struct DiaryExport: Encodable {
             sideStartedAt = event.kind == .breast ? event.sideStartedAt : nil
             leftSeconds = event.kind == .breast ? event.leftSeconds : nil
             rightSeconds = event.kind == .breast ? event.rightSeconds : nil
+            breastSwitchTimes = event.kind == .breast ? event.breastSwitchTimes : nil
             volumeML = event.kind == .bottle ? event.volumeML : nil
             bottleType = event.kind == .bottle ? event.bottleType : nil
             diaperType = event.kind == .diaper ? event.diaperType : nil
@@ -171,9 +173,14 @@ private enum DiaryImportError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .unsupportedVersion: "Эта версия экспорта дневника не поддерживается."
-        case .duplicateID: "В экспорте дневника есть повторяющиеся идентификаторы."
-        case .invalidExport: "Выберите полный архив JSON из „Малыша“. Отчёт за период не подходит для импорта."
+        case .unsupportedVersion:
+            String(localized: "Эта версия экспорта дневника не поддерживается.")
+        case .duplicateID:
+            String(localized: "В экспорте дневника есть повторяющиеся идентификаторы.")
+        case .invalidExport:
+            String(
+                localized: "Выберите полный архив JSON из „Малыша“. Отчёт за период не подходит для импорта."
+            )
         }
     }
 }
@@ -259,7 +266,8 @@ extension DiaryExport.Event: Decodable {
             babyID: babyID, kind: kind, start: start, end: kind.isDiaryTimer ? end : start,
             createdAt: createdAt, modifiedAt: modifiedAt,
             side: side ?? .left, sideStartedAt: sideStartedAt, leftSeconds: leftSeconds ?? 0,
-            rightSeconds: rightSeconds ?? 0, volumeML: volumeML ?? 60, bottleType: bottleType ?? .formula,
+            rightSeconds: rightSeconds ?? 0, breastSwitchTimes: breastSwitchTimes,
+            volumeML: volumeML ?? 60, bottleType: bottleType ?? .formula,
             diaperType: diaperType ?? .wet, stoolDetails: stoolDetails, note: note,
             createdBy: createdBy?.importedCopy, lastEditedBy: lastEditedBy?.importedCopy,
             excludedFromReminders: excludedFromReminders == true

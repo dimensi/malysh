@@ -76,7 +76,8 @@ struct CurrentCareWidget: View {
         if let breast = scene.breast {
             return Status(value: careSessionTimer(breast.start),
                           detail: breast.side == .left ? Text("Левая грудь") : Text("Правая грудь"), isTimer: true,
-                          symbol: "heart", side: breast.side == .left ? "Л" : "П")
+                          symbol: "heart",
+                          side: breast.side == .left ? String(localized: "Л") : String(localized: "П"))
         }
         guard let last = scene.summary.lastFeeding else {
             return Status(value: Text("Нет кормлений"))

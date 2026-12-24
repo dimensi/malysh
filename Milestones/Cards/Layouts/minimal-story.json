@@ -1,0 +1,149 @@
+{
+  "size": [
+    1080,
+    1920
+  ],
+  "ink": "#421D40",
+  "layers": [
+    {
+      "role": "background",
+      "rect": [
+        0,
+        0,
+        1,
+        1
+      ],
+      "file": "Cards/minimal/story/background.png"
+    },
+    {
+      "role": "frame",
+      "rect": [
+        0,
+        0,
+        1,
+        1
+      ],
+      "file": "Cards/minimal/story/frame.png"
+    },
+    {
+      "role": "header",
+      "rect": [
+        0,
+        0,
+        1,
+        1
+      ],
+      "file": "Cards/minimal/story/header.png"
+    },
+    {
+      "role": "name",
+      "rect": [
+        0.094444,
+        0.191146,
+        0.811111,
+        0.114062
+      ],
+      "font": "Georgia-Italic",
+      "size": 166,
+      "align": "center"
+    },
+    {
+      "role": "greeting",
+      "rect": [
+        0.094444,
+        0.317188,
+        0.811111,
+        0.057813
+      ],
+      "font": "Georgia-Italic",
+      "size": 70,
+      "align": "center"
+    },
+    {
+      "role": "date",
+      "rect": [
+        0.173611,
+        0.390625,
+        0.652778,
+        0.039583
+      ],
+      "font": "Georgia",
+      "size": 49,
+      "align": "center"
+    },
+    {
+      "role": "photo",
+      "rect": [
+        0.155093,
+        0.467448,
+        0.597222,
+        0.335938
+      ],
+      "month": null,
+      "mask": "Cards/minimal/story/photo-mask.png",
+      "frame": "Cards/minimal/story/photo-frame.png",
+      "rotation": 0,
+      "optional": true,
+      "inner": [
+        0.040816,
+        0.040816,
+        0.918367,
+        0.918367
+      ]
+    },
+    {
+      "role": "scene",
+      "rect": [
+        0.199074,
+        0.499566,
+        0.601852,
+        0.282118
+      ],
+      "when": "noPhoto",
+      "source": "Cards/themes.json"
+    },
+    {
+      "role": "scene",
+      "rect": [
+        0.610648,
+        0.672266,
+        0.269444,
+        0.126302
+      ],
+      "when": "photo",
+      "source": "Cards/themes.json"
+    },
+    {
+      "role": "foreground",
+      "rect": [
+        0,
+        0,
+        1,
+        1
+      ],
+      "file": "Cards/minimal/story/foreground.png"
+    },
+    {
+      "role": "footer",
+      "rect": [
+        0,
+        0,
+        1,
+        1
+      ],
+      "file": "Cards/minimal/story/footer.png"
+    },
+    {
+      "role": "brand",
+      "rect": [
+        0.396296,
+        0.916146,
+        0.207407,
+        0.027083
+      ],
+      "font": "Georgia-Italic",
+      "size": 42,
+      "align": "center"
+    }
+  ]
+}

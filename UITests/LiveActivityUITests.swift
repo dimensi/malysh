@@ -14,15 +14,16 @@ final class LiveActivityUITests: XCTestCase {
         XCTAssertTrue(timer.waitUntilExists(timeout: 5))
         let eventID = String(timer.identifier.dropFirst("timer.finish.".count))
         XCUIDevice.shared.press(.home)
-        let cover = showActivity(button: "Завершить сон")
-        let finish = cover.buttons["Завершить сон"]
+        let finishLabels = ActivityLabels.finishSleep
+        let cover = showActivity(buttonLabels: finishLabels)
+        let finish = button(in: cover, labels: finishLabels)
         capture("Сон — системные кнопки")
         finish.tap()
         let completedCard = assertSystemActivityFinished(
-            cover: cover, button: "Завершить сон", status: "Сон завершён", app: app
+            cover: cover, buttonLabels: finishLabels, statusLabels: ActivityLabels.sleepFinished, app: app
         )
         XCTAssertNotEqual(app.state, .runningForeground)
-        completedCard.staticTexts["Сон завершён"].tap()
+        staticText(in: completedCard, labels: ActivityLabels.sleepFinished).tap()
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: 10))
         let history = app.tabBars.buttons["История"]
         let route = XCTNSPredicateExpectation(predicate: NSPredicate(format: "selected == true"), object: history)
@@ -30,7 +31,7 @@ final class LiveActivityUITests: XCTestCase {
         waitForRemoval(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'timer.finish.'")).firstMatch)
         assertSavedEvent(eventID, in: app)
         app.terminate()
-        app.launchArguments = ["--ui-testing"]
+        app.launchArguments = testLaunchArguments(["--ui-testing"])
         app.launch()
         XCTAssertTrue(app.buttons["action.feed"].waitUntilExists(timeout: 10))
         XCTAssertFalse(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'timer.finish.'"))
@@ -48,14 +49,13 @@ final class LiveActivityUITests: XCTestCase {
         XCTAssertTrue(timer.waitUntilExists(timeout: 5))
         let eventID = String(timer.identifier.dropFirst("timer.finish.".count))
 
-        let title = "Малыш · Кормление"
-        let finishLabel = "Завершить кормление"
-        let switchLabel = "Переключить на правую грудь"
+        let finishLabels = ActivityLabels.finishFeeding
+        let switchLabels = ActivityLabels.switchRight
         XCUIDevice.shared.press(.home)
-        let activeCard = showActivity(button: finishLabel)
-        let activeTitle = activeCard.staticTexts[title]
-        let switchSide = activeCard.buttons[switchLabel]
-        let finish = activeCard.buttons[finishLabel]
+        let activeCard = showActivity(buttonLabels: finishLabels)
+        let activeTitle = staticText(in: activeCard, labels: ActivityLabels.feedingTitle)
+        let switchSide = button(in: activeCard, labels: switchLabels)
+        let finish = button(in: activeCard, labels: finishLabels)
         XCTAssertTrue(activeTitle.exists)
         XCTAssertTrue(switchSide.isHittable)
         XCTAssertGreaterThanOrEqual(switchSide.frame.minX, activeTitle.frame.maxX)
@@ -64,10 +64,11 @@ final class LiveActivityUITests: XCTestCase {
 
         finish.tap()
         let completedCard = assertSystemActivityFinished(
-            cover: activeCard, button: finishLabel, status: "Кормление завершено", app: app
+            cover: activeCard, buttonLabels: finishLabels,
+            statusLabels: ActivityLabels.feedingFinished, app: app
         )
-        XCTAssertTrue(completedCard.staticTexts[title].exists)
-        waitForSystemDismissal(completedCard.buttons[switchLabel])
+        XCTAssertTrue(staticText(in: completedCard, labels: ActivityLabels.feedingTitle).exists)
+        waitForSystemDismissal(button(in: completedCard, labels: switchLabels))
         app.activate()
         waitForRemoval(timer)
         assertSavedEvent(eventID, in: app)
@@ -101,17 +102,17 @@ final class LiveActivityUITests: XCTestCase {
     }
 
     private func launch() -> XCUIApplication {
-        let app = XCUIApplication()
-        app.launchArguments = ["--ui-testing", "--reset-data"]
+        let app = testApplication()
+        app.launchArguments = testLaunchArguments(["--ui-testing", "--reset-data"])
         app.launch()
         XCTAssertTrue(app.buttons["action.feed"].waitUntilExists(timeout: 10))
         return app
     }
 
-    private func showActivity(button: String) -> XCUIElement {
+    private func showActivity(buttonLabels: [String]) -> XCUIElement {
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
         let cover = openNotificationCenter(springboard)
-        let control = cover.buttons[button]
+        let control = button(in: cover, labels: buttonLabels)
         // Await the first WidgetKit render and its permission before interacting with the card.
         for scrollCount in 0 ... 3 {
             allowActivityIfNeeded(springboard)
@@ -133,24 +134,32 @@ final class LiveActivityUITests: XCTestCase {
 
     @discardableResult
     private func assertSystemActivityFinished(
-        cover: XCUIElement, button: String, status: String, app: XCUIApplication
+        cover: XCUIElement, buttonLabels: [String], statusLabels: [String], app: XCUIApplication
     ) -> XCUIElement {
         XCTAssertNotEqual(app.state, .runningForeground)
         // The system intent updates the open card in place; dismissing the cover first aborted
         // the still-pending command in CI. The first cold intent took 19 seconds to dispatch.
         var completed = cover
-        if !cover.staticTexts[status].waitUntilExists(timeout: 20) {
+        if !staticText(in: cover, labels: statusLabels).waitUntilExists(timeout: 20) {
             // Only a stale iOS 26 AX node of the in-place update warrants refreshing the cover.
             XCTAssertNotEqual(app.state, .runningForeground)
             XCUIDevice.shared.press(.home)
             completed = openNotificationCenter(XCUIApplication(bundleIdentifier: "com.apple.springboard"))
-            XCTAssertTrue(completed.staticTexts[status].waitUntilExists(timeout: 10))
+            XCTAssertTrue(staticText(in: completed, labels: statusLabels).waitUntilExists(timeout: 10))
         }
-        waitForSystemDismissal(completed.buttons[button])
-        capture("\(status) — итог")
+        waitForSystemDismissal(button(in: completed, labels: buttonLabels))
+        capture("\(statusLabels[0]) — итог")
         XCTAssertTrue(completed.isHittable)
         XCTAssertNotEqual(app.state, .runningForeground)
         return completed
+    }
+
+    private func button(in cover: XCUIElement, labels: [String]) -> XCUIElement {
+        cover.buttons.matching(NSPredicate(format: "label IN %@", labels)).firstMatch
+    }
+
+    private func staticText(in cover: XCUIElement, labels: [String]) -> XCUIElement {
+        cover.staticTexts.matching(NSPredicate(format: "label IN %@", labels)).firstMatch
     }
 
     private func allowActivityIfNeeded(_ springboard: XCUIApplication) {
@@ -181,4 +190,15 @@ final class LiveActivityUITests: XCTestCase {
         attachment.lifetime = .keepAlways
         add(attachment)
     }
+}
+
+/// Live Activity extensions resolve strings in the system language, not the app's
+/// `-AppleLanguages` launch arguments used by these tests.
+private enum ActivityLabels {
+    static let finishSleep = ["Завершить сон", "End sleep", "Ұйқыны аяқтау"]
+    static let sleepFinished = ["Сон завершён", "Sleep ended", "Ұйқы аяқталды"]
+    static let finishFeeding = ["Завершить кормление", "End feeding", "Тамақтандыруды аяқтау"]
+    static let switchRight = ["Переключить на правую грудь", "Switch to right breast", "Оң емшекке ауыстыру"]
+    static let feedingFinished = ["Кормление завершено", "Feeding finished", "Тамақтандыру аяқталды"]
+    static let feedingTitle = ["Малыш · Кормление", "Малыш · Feeding", "Малыш · Тамақтандыру"]
 }

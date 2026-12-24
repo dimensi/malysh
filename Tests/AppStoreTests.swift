@@ -88,7 +88,7 @@ final class AppStoreTests: XCTestCase {
         persistence.rememberCurrentUserRecordName(account)
         let store = AppStore(persistence: persistence)
         let owner = FamilyMember(id: "owner", name: "Алексей", role: "Папа",
-                                 status: "В семье", isCurrentUser: true, isOwner: true)
+                                 acceptance: .accepted, isCurrentUser: true, isOwner: true)
         let ownerOnly = FamilySnapshot(isOwner: true, members: [owner])
         store.testingFamily = ownerOnly
         await store.load(checkCloudAccount: false)
@@ -97,7 +97,7 @@ final class AppStoreTests: XCTestCase {
         XCTAssertEqual(store.family, ownerOnly)
 
         let participant = FamilyMember(id: "participant-1", name: "Анна", role: "Мама",
-                                       status: "В семье", isCurrentUser: false)
+                                       acceptance: .accepted, isCurrentUser: false)
         let completeFamily = FamilySnapshot(isOwner: true, members: [owner, participant])
         store.testingFamily = completeFamily
         var publishedFamily: FamilySnapshot?
@@ -121,9 +121,9 @@ final class AppStoreTests: XCTestCase {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let diary = UUID()
-        let owner = FamilyMember(id: "owner", name: "Алексей", role: "Папа", status: "В семье", isCurrentUser: true)
+        let owner = FamilyMember(id: "owner", name: "Алексей", role: "Папа", acceptance: .accepted, isCurrentUser: true)
         let partner = FamilyMember(id: "record-name-not-for-disk", name: "Анна", role: "Мама",
-                                   status: "В семье", isCurrentUser: false)
+                                   acceptance: .accepted, isCurrentUser: false)
         let full = FamilySnapshot(isOwner: true, members: [owner, partner])
         let partial = FamilySnapshot(isOwner: true, members: [owner])
         var cache = FamilyRosterCache(directory: directory)
@@ -144,10 +144,10 @@ final class AppStoreTests: XCTestCase {
         XCTAssertFalse(saved.contains(where: \.canEdit))
 
         let renamedOwner = FamilyMember(id: owner.id, name: "Саша", role: owner.role,
-                                        status: owner.status, isCurrentUser: true)
+                                        acceptance: owner.acceptance, isCurrentUser: true)
         let renamed = FamilySnapshot(isOwner: true, members: [renamedOwner, partner])
         let pendingPartner = FamilyMember(id: "pending-1", name: "", role: "Родитель",
-                                          status: "Приглашение отправлено", isCurrentUser: false)
+                                          acceptance: .pending, isCurrentUser: false)
         let pending = FamilySnapshot(isOwner: true, members: [owner, pendingPartner])
         XCTAssertNil(cache.fallback(account: "dad", diaryID: diary, live: renamed))
         XCTAssertEqual(cache.fallback(account: "dad", diaryID: diary, live: pending)?.last?.name, "Анна")
@@ -256,6 +256,56 @@ final class AppStoreTests: XCTestCase {
             XCTAssertEqual($0 as? ChildProfileError, .conflict)
         }
         XCTAssertNil(try persistence.event(id: snack.id, babyID: baby.id))
+    }
+
+    // SO/UI: a start correction of a just-created diaper is a local edit of the row the
+    // editor copy still matches; it must not report a cross-device conflict.
+    func testEditingJustCreatedDiaperAllowsStartCorrection() async throws {
+        let persistence = Persistence(inMemory: true)
+        let store = AppStore(persistence: persistence)
+        await store.load()
+        try store.createFirstDiary(name: "Малыш", birthDate: nil)
+        let baby = try XCTUnwrap(store.baby)
+        try store.saveFamilyProfile(babyID: baby.id, memberID: "owner", name: "Никита", role: .father)
+        let created = try XCTUnwrap(store.diaper(.dirty))
+        XCTAssertEqual(try persistence.event(id: created.id, babyID: baby.id)?.createdBy?.id, "owner")
+
+        // Between create and edit the app runs outputs and a history drain; the editor
+        // opens from the refreshed projection, exactly like the Today side pane.
+        try await store.refresh()
+        let original = try XCTUnwrap(store.selectedEvent(id: created.id))
+        XCTAssertEqual(original.createdBy?.nameSnapshot, "Никита")
+        var draft = original
+        draft.start = original.start.addingTimeInterval(-1200)
+        draft.end = draft.start
+        try store.save(draft, replacing: original)
+
+        let saved = try XCTUnwrap(try persistence.event(id: created.id, babyID: baby.id))
+        XCTAssertEqual(saved.start, draft.start)
+        XCTAssertGreaterThan(saved.modifiedAt, original.modifiedAt)
+        XCTAssertEqual(saved.createdAt, original.createdAt)
+        XCTAssertEqual(saved.createdBy?.id, "owner")
+        XCTAssertEqual(saved.lastEditedBy?.id, "owner")
+
+        // A background pass rewriting the stored row (mirroring touch, scalar repair)
+        // must not turn the next edit into a cross-device conflict when the payload
+        // the editor copy was opened from is still the stored one.
+        let touched = try XCTUnwrap(try persistence.event(id: created.id, babyID: baby.id))
+        let context = persistence.container.newBackgroundContext()
+        try await context.perform {
+            let request = NSFetchRequest<NSManagedObject>(entityName: "EventRecord")
+            request.predicate = NSPredicate(format: "id == %@", created.id as NSUUID)
+            let row = try XCTUnwrap(try context.fetch(request).first)
+            row.setValue(touched.modifiedAt.addingTimeInterval(1), forKey: "modifiedAt")
+            try context.save()
+        }
+        try await store.refresh()
+        let reopened = try XCTUnwrap(store.selectedEvent(id: created.id))
+        var correction = reopened
+        correction.start = reopened.start.addingTimeInterval(-600)
+        correction.end = correction.start
+        try store.save(correction, replacing: reopened)
+        XCTAssertEqual(try persistence.event(id: created.id, babyID: baby.id)?.start, correction.start)
     }
 
     func testTimerCompletionAuthorSurvivesLaterEdit() async throws {

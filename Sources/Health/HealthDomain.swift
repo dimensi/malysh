@@ -29,6 +29,7 @@ public enum HealthBody: Codable, Equatable, Sendable {
     case fact(HealthFact)
     case facility(MedicalFacility)
     case calendar(String)
+    case vaccinationCourse(HealthVaccinationCourse)
 }
 
 enum HealthCalendarMode: String, Sendable {
@@ -43,6 +44,33 @@ public enum HealthKind: String, Codable, CaseIterable, Sendable {
 
 public enum HealthDisposition: String, Codable, CaseIterable, Sendable {
     case normal, deferred, exempt, notApplicable
+}
+
+public struct HealthPlanPersonalization: Codable, Equatable, Sendable {
+    public var disposition: HealthDisposition
+    public var date: CivilDay?
+    public var reason: String?
+    public var note: String?
+    public var facility: HealthFacilitySnapshot?
+    /// Optional end date of a medical exemption; nil keeps the legacy indefinite exemption.
+    public var exemptionUntil: CivilDay?
+
+    public init(
+        disposition: HealthDisposition = .normal, date: CivilDay? = nil, reason: String? = nil,
+        note: String? = nil, facility: HealthFacilitySnapshot? = nil, exemptionUntil: CivilDay? = nil
+    ) {
+        self.disposition = disposition
+        self.date = date
+        self.reason = reason
+        self.note = note
+        self.facility = facility
+        self.exemptionUntil = exemptionUntil
+    }
+
+    public var isEmpty: Bool {
+        disposition == .normal && date == nil && reason == nil && note == nil
+            && facility == nil && exemptionUntil == nil
+    }
 }
 
 public struct HealthPlanItem: Identifiable, Codable, Equatable, Sendable {
@@ -68,6 +96,12 @@ public struct HealthPlanItem: Identifiable, Codable, Equatable, Sendable {
     public var yearWindow: Bool?
     public var annual: Bool?
     public var guidance: String?
+    public var vaccineDose: HealthVaccineDose?
+    public var personalization: HealthPlanPersonalization?
+    public var exemptionUntil: CivilDay?
+    /// Presentation provenance for values chosen from the closed catalog picker in manual plans.
+    public var doseIsCatalogSelection: Bool?
+    public var infectionsAreCatalogSelections: Bool?
 
     public var isReferenceOnly: Bool {
         annual == true
@@ -87,7 +121,12 @@ public struct HealthPlanItem: Identifiable, Codable, Equatable, Sendable {
         disposition: HealthDisposition = .normal, reason: String? = nil, note: String? = nil,
         infections: [String] = [], dose: String? = nil, facility: HealthFacilitySnapshot? = nil,
         source: String? = nil, age: String? = nil, condition: String? = nil, approximate: Bool? = nil,
-        yearWindow: Bool? = nil, annual: Bool? = nil, guidance: String? = nil
+        yearWindow: Bool? = nil, annual: Bool? = nil, guidance: String? = nil,
+        personalization: HealthPlanPersonalization? = nil,
+        vaccineDose: HealthVaccineDose? = nil,
+        exemptionUntil: CivilDay? = nil,
+        doseIsCatalogSelection: Bool? = nil,
+        infectionsAreCatalogSelections: Bool? = nil
     ) {
         self.key = key
         self.title = title
@@ -107,6 +146,18 @@ public struct HealthPlanItem: Identifiable, Codable, Equatable, Sendable {
         self.yearWindow = yearWindow
         self.annual = annual
         self.guidance = guidance
+        self.personalization = personalization
+        self.vaccineDose = vaccineDose
+        self.exemptionUntil = exemptionUntil
+        self.doseIsCatalogSelection = doseIsCatalogSelection
+        self.infectionsAreCatalogSelections = infectionsAreCatalogSelections
+    }
+}
+
+public extension HealthPlanItem {
+    /// The manual editor creates UUID keys; the bundled schedule always names its source.
+    var healthIsManualPlan: Bool {
+        UUID(uuidString: key) != nil || (source == nil && !isReferenceOnly)
     }
 }
 
@@ -120,6 +171,8 @@ public enum HealthVisitStatus: String, Codable, CaseIterable, Sendable {
 
 public struct MedicalVisit: Codable, Equatable, Sendable {
     public var title: String
+    /// `true` when `title` is the app-generated default "Визит" rather than user content.
+    public var titleIsAutomatic: Bool?
     public var start: Date
     public var durationMinutes: Int
     public var timeZoneID: String
@@ -145,9 +198,10 @@ public struct MedicalVisit: Codable, Equatable, Sendable {
         title: String, start: Date, durationMinutes: Int = 30, timeZoneID: String = TimeZone.current.identifier,
         doctor: String? = nil, room: String? = nil, note: String? = nil, facility: HealthFacilitySnapshot? = nil,
         items: [HealthPlanItem] = [], status: HealthVisitStatus = .planned, actualDay: CivilDay? = nil,
-        snoozeUntil: Date? = nil, reminderMinutes: Int? = nil
+        snoozeUntil: Date? = nil, reminderMinutes: Int? = nil, titleIsAutomatic: Bool? = nil
     ) {
         self.title = title
+        self.titleIsAutomatic = titleIsAutomatic
         self.start = start
         self.durationMinutes = durationMinutes
         self.timeZoneID = timeZoneID
@@ -175,16 +229,25 @@ public struct HealthFact: Codable, Equatable, Sendable {
     public var infections: [String]
     public var vaccine: String?
     public var dose: String?
+    public var vaccinationStage: String?
+    public var administeredDose: String?
+    public var doseUnit: String?
     public var lot: String?
     public var manufacturer: String?
     public var reaction: String?
     public var quickMark: Bool?
+    public var vaccineDose: HealthVaccineDose?
+    /// Whether the title was generated from the current selection. `nil` marks legacy records
+    /// resolved by the `HealthFactTitlePolicy` heuristic; explicit values survive reopening.
+    public var titleIsAutomatic: Bool?
 
     public init(
         title: String, kind: HealthKind, day: CivilDay, items: [HealthPlanItem] = [], visitID: UUID? = nil,
         facility: HealthFacilitySnapshot? = nil, doctor: String? = nil, note: String? = nil,
-        infections: [String] = [], vaccine: String? = nil, dose: String? = nil, lot: String? = nil,
-        manufacturer: String? = nil, reaction: String? = nil, quickMark: Bool? = nil
+        infections: [String] = [], vaccine: String? = nil, dose: String? = nil,
+        vaccinationStage: String? = nil, administeredDose: String? = nil, doseUnit: String? = nil,
+        lot: String? = nil, manufacturer: String? = nil, reaction: String? = nil, quickMark: Bool? = nil,
+        vaccineDose: HealthVaccineDose? = nil, titleIsAutomatic: Bool? = nil
     ) {
         self.title = title
         self.kind = kind
@@ -197,10 +260,15 @@ public struct HealthFact: Codable, Equatable, Sendable {
         self.infections = infections
         self.vaccine = vaccine
         self.dose = dose
+        self.vaccinationStage = vaccinationStage
+        self.administeredDose = administeredDose
+        self.doseUnit = doseUnit
         self.lot = lot
         self.manufacturer = manufacturer
         self.reaction = reaction
         self.quickMark = quickMark
+        self.vaccineDose = vaccineDose
+        self.titleIsAutomatic = titleIsAutomatic
     }
 }
 

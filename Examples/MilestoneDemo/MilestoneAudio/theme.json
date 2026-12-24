@@ -1,0 +1,108 @@
+{
+  "version": 1,
+  "master": 0.9,
+  "volumes": { "music": 1, "ui": 0.78, "celebration": 0.82, "reward": 0.86 },
+  "muted": [],
+  "solo": [],
+  "silence": 0,
+  "maxVoices": 12,
+  "duckGain": 0.62,
+  "attack": 0.08,
+  "release": 0.5,
+  "steps": { "sourceRoot": 62, "root": 62, "sequence": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10] },
+  "tracks": [
+    {
+      "asset": "month_theme", "birthday": false, "gain": 1, "start": 4,
+      "sourceOffset": 0, "fadeIn": 0.08, "fadeOut": 0.65, "loop": false
+    },
+    {
+      "asset": "year_theme", "birthday": true, "gain": 1, "start": 0,
+      "sourceOffset": 0, "fadeIn": 0.035, "fadeOut": 1.2, "loop": false, "duration": 50
+    }
+  ],
+  "events": {
+    "celebrationAppeared": {
+      "assets": ["sweep"], "channel": "celebration", "gain": 1.122, "pitch": 0, "offsetMS": 0, "enabled": true
+    },
+    "magicGather": {
+      "assets": ["shine"], "channel": "celebration", "gain": 0.5137, "pitch": 0, "offsetMS": 0, "enabled": true
+    },
+    "trumpetsAppeared": {
+      "assets": ["welcome"], "channel": "reward", "gain": 0.92, "pitch": 0, "offsetMS": 0, "enabled": true,
+      "ducksMusic": true
+    },
+    "balloonPop": {
+      "assets": ["spark"], "channel": "celebration", "gain": 0.8976, "pitch": 0, "offsetMS": 0, "enabled": true
+    },
+    "balloonShimmer": {
+      "assets": ["shine"], "channel": "celebration", "gain": 0.3424, "pitch": 0, "offsetMS": 0, "enabled": true
+    },
+    "fireworkBurst": {
+      "assets": ["spark"], "channel": "celebration", "gain": 0.5834, "pitch": 0, "offsetMS": 0, "enabled": true,
+      "panSpread": 0.75, "gainVariation": 0.15, "minimumInterval": 0.14, "duration": 0.45
+    },
+    "transitionStarted": {
+      "assets": ["sweep"], "channel": "ui", "gain": 0.8846, "pitch": 0, "offsetMS": 0, "enabled": true
+    },
+    "dayFilled": {
+      "assets": ["step00", "step01", "step02", "step03", "step04", "step05", "step06", "step07", "step08", "step09", "step10"],
+      "channel": "reward", "gain": 1, "pitch": 0, "offsetMS": 0, "enabled": true, "useSteps": true,
+      "panSpread": 0.26, "gainVariation": 0.05, "minimumInterval": 0.22, "accentEvery": 4, "accentGain": 1.2,
+      "fadeIn": 0.006, "fadeOut": 0.06, "duration": 0.32
+    },
+    "itemLaunched": {
+      "assets": [], "channel": "ui", "gain": 0.21, "pitch": 7, "offsetMS": 0, "enabled": false,
+      "panSpread": 0.64, "gainVariation": 0.14, "minimumInterval": 0.13, "duration": 0.25
+    },
+    "itemCollected": {
+      "assets": ["spark"], "channel": "celebration", "gain": 0.55, "pitch": 0, "offsetMS": 0, "enabled": true,
+      "panSpread": 0.5, "gainVariation": 0.12, "minimumInterval": 0.42, "duration": 0.55,
+      "fadeIn": 0.006, "fadeOut": 0.24
+    },
+    "energyCharging": {
+      "assets": ["rise"], "channel": "celebration", "gain": 0.9512, "pitch": 0, "offsetMS": -990, "enabled": true,
+      "fadeOut": 0.2
+    },
+    "levelUpExplosion": {
+      "assets": ["bloom"], "channel": "celebration", "gain": 0.4, "pitch": 0, "offsetMS": 0, "enabled": true,
+      "ducksMusic": true, "fadeIn": 0.035, "fadeOut": 0.7, "duration": 1.5
+    },
+    "heroRevealed": {
+      "assets": ["welcome"], "channel": "reward", "gain": 0.48, "pitch": 0, "offsetMS": 0, "enabled": true,
+      "ducksMusic": true, "fadeIn": 0.02, "fadeOut": 0.5, "duration": 1.8
+    },
+    "rewardCompleted": {
+      "assets": [], "channel": "reward", "gain": 0.52, "pitch": 0, "offsetMS": 0, "enabled": false
+    },
+    "firstWeekRevealed": {
+      "assets": ["sweep"], "channel": "ui", "gain": 0.46, "pitch": 0, "offsetMS": 0, "enabled": true
+    },
+    "memoryTransition": {
+      "assets": ["sweep"], "channel": "ui", "gain": 0.4718, "pitch": 0, "offsetMS": 0, "enabled": true, "minimumInterval": 5
+    },
+    "circleAssembled": {
+      "assets": ["sweep"], "channel": "ui", "gain": 0.7077, "pitch": 0, "offsetMS": 0, "enabled": true
+    },
+    "cakeAppeared": {
+      "assets": ["sweep"], "channel": "ui", "gain": 0.5897, "pitch": 0, "offsetMS": 0, "enabled": true
+    },
+    "candleIgnited": {
+      "assets": ["shine"], "channel": "celebration", "gain": 0.5049, "pitch": 0, "offsetMS": 0, "enabled": true,
+      "fadeIn": 0.02, "fadeOut": 0.3
+    },
+    "candleExtinguished": {
+      "assets": ["bloom"], "channel": "celebration", "gain": 0.561, "pitch": 0, "offsetMS": 0, "enabled": true,
+      "ducksMusic": true, "fadeIn": 0.04, "fadeOut": 0.8, "duration": 2.4
+    },
+    "birthdayFireworks": {
+      "assets": ["spark"], "channel": "celebration", "gain": 0.3815, "pitch": 0, "offsetMS": 0, "enabled": true,
+      "panSpread": 0.65, "gainVariation": 0.12, "minimumInterval": 0.16, "duration": 0.45
+    },
+    "yearStatistics": {
+      "assets": ["sweep"], "channel": "ui", "gain": 0.4718, "pitch": 0, "offsetMS": 0, "enabled": true
+    },
+    "finalMessage": {
+      "assets": ["sweep"], "channel": "ui", "gain": 0.5897, "pitch": 0, "offsetMS": 0, "enabled": true
+    }
+  }
+}

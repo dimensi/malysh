@@ -1,0 +1,90 @@
+{
+  "review": "draft",
+  "copy": {
+    "slides/01-together": {
+      "title": "One diary\nfor both parents",
+      "description": "Track feeds, sleep and diapers together"
+    },
+    "slides/02-partner": {
+      "title": "Who fed the baby,\nand when?",
+      "description": "Shared history and timers on both iPhones"
+    },
+    "slides/03-widgets": {
+      "title": "Widgets for\nday and night",
+      "description": "Feeds and sleep right on the Home Screen"
+    },
+    "slides/04-live-activities": {
+      "title": "Stay on top\nof baby care",
+      "description": "Feeding, sleep and reminders",
+      "caption": "Examples of Live Activity states"
+    },
+    "slides/05-statistics": {
+      "title": "Your day\nin numbers",
+      "description": "Feeding, sleep and diaper totals"
+    },
+    "slides/06-watch": {
+      "title": "A feeding timer\non your wrist",
+      "description": "Track side and duration on Apple Watch"
+    },
+    "slides/07-siri": {
+      "title": "Log baby care\nwith Siri",
+      "description": "Start tracking with your voice"
+    },
+    "slides/08-growth": {
+      "title": "Watch your\nbaby grow",
+      "description": "Weight, length and head circumference"
+    },
+    "slides/09-photos": {
+      "title": "Photos of the\nfirst months",
+      "description": "Save the little moments that matter"
+    },
+    "slides/10-report": {
+      "title": "A report for your\npediatrician",
+      "description": "Measurements and diary entries in one PDF"
+    },
+    "watchSlides/01-diary": {
+      "title": "Your diary\non your wrist"
+    },
+    "watchSlides/02-feeding": {
+      "title": "Feeding from\nyour watch"
+    },
+    "watchSlides/03-sleep": {
+      "title": "Time\nto sleep"
+    },
+    "watchSlides/04-today": {
+      "title": "Your day\nin numbers"
+    },
+    "duoSlides/01-diary": {
+      "title": "Baby care\nat a glance",
+      "description": "Your diary on iPhone Duo"
+    },
+    "duoSlides/02-history": {
+      "title": "Day\nby day",
+      "description": "History and details side by side"
+    },
+    "duoOuter/02-history": {
+      "title": "Widgets for\nday and night",
+      "description": "XL widget on the iPhone Duo cover display"
+    },
+    "duoSlides/03-statistics": {
+      "title": "Your day\nin numbers",
+      "description": "Totals and patterns side by side"
+    },
+    "duoSlides/04-profile": {
+      "title": "Baby\nis growing",
+      "description": "Profile and measurements side by side"
+    },
+    "duoSlides/05-gallery": {
+      "title": "Photos of the\nfirst months",
+      "description": "Album and preview side by side"
+    },
+    "creative/02-search-results": {
+      "title": "A baby diary\nfor two",
+      "description": "Feeds, sleep and diapers"
+    },
+    "social/cover": {
+      "title": "One diary\nfor both parents",
+      "description": "Malysh · Baby diary"
+    }
+  }
+}

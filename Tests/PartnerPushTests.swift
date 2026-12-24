@@ -59,6 +59,36 @@ final class PartnerPushTests: XCTestCase {
             .contains { $0.hasSuffix(".ack") })
     }
 
+    /// A legacy relay with the route but without the reason field rejects the
+    /// whole batch; the flush retries it once without reasons so receipts survive.
+    func testSendBatchesRetriesReasonBatchWithoutReasonsOnLegacyRejection() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let queue = PartnerPushAckQueue(directory: directory)
+        let scope = try XCTUnwrap(queue.bind(key: "legacy relay"))
+        let ack = try XCTUnwrap(PartnerPushAck(eventID: UUID(), diaryID: UUID(), stage: .activityDismissed,
+                                               transition: .ended, activityID: "system-activity", reason: .external))
+        queue.enqueue(ack, in: scope)
+        let entries = queue.pending(in: scope)
+        XCTAssertEqual(entries.count, 1)
+
+        var attempts: [[PartnerPushAck]] = []
+        await PartnerPushAcknowledgements.sendBatches(entries, queue: queue) { batch in
+            attempts.append(batch)
+            if attempts.count == 1 {
+                throw PartnerPushError.rejected(400)
+            }
+        }
+        XCTAssertEqual(attempts.count, 2)
+        XCTAssertEqual(attempts[0], entries.map(\.1.ack))
+        var expectedRetry = entries.map(\.1.ack)
+        for index in expectedRetry.indices {
+            expectedRetry[index].reason = nil
+        }
+        XCTAssertEqual(attempts[1], expectedRetry)
+        XCTAssertTrue(queue.pending(in: scope).isEmpty)
+    }
+
     func testAckPOSTUsesInstallationAuthorizationAndSafeMetadataOnly() throws {
         let diaryID = UUID()
         let eventID = UUID()
@@ -72,7 +102,8 @@ final class PartnerPushTests: XCTestCase {
         let date = Date()
         let alert = try XCTUnwrap(PartnerPushDelivery.payload(info)?.acknowledgement(.appForeground, at: date))
         let ended = try XCTUnwrap(PartnerPushAck(eventID: eventID, diaryID: diaryID, stage: .activityEnded,
-                                                 transition: .ended, observedAt: date, activityID: "system-activity"))
+                                                 transition: .ended, observedAt: date, activityID: "system-activity",
+                                                 reason: .external))
         let version = try XCTUnwrap(PartnerPushTransport.appVersion)
         for invalid in ["", "1.", "1.2.3.4", "1.2 beta", "１.2", "12345678901"] {
             XCTAssertNil(PartnerPushTransport.safeVersion(invalid))
@@ -101,8 +132,21 @@ final class PartnerPushTests: XCTestCase {
         XCTAssertEqual(rows[0]["diaryID"] as? String, diaryID.uuidString.lowercased())
         XCTAssertEqual(rows[0]["deliveryID"] as? String, deliveryID.uuidString.lowercased())
         XCTAssertNil(rows[0]["activityID"])
+        XCTAssertNil(rows[0]["reason"])
         XCTAssertEqual(rows[1]["stage"] as? String, "activity_ended")
+        XCTAssertEqual(rows[1]["reason"] as? String, "external")
         XCTAssertNil(rows[1]["deliveryID"])
+
+        // Old JSON without the field still decodes, and a reason stays
+        // lifecycle-only: other stages reject it even when they are valid.
+        let decoded = try JSONDecoder().decode(PartnerPushAck.self, from: JSONEncoder().encode(alert))
+        XCTAssertNil(decoded.reason)
+        XCTAssertNil(PartnerPushAck(eventID: eventID, diaryID: diaryID, stage: .activityStale,
+                                    transition: .updated, observedAt: date, activityID: "system-activity",
+                                    reason: .external))
+        XCTAssertNil(PartnerPushAck(eventID: eventID, diaryID: diaryID, stage: .nse,
+                                    transition: .created, observedAt: date, deliveryID: deliveryID,
+                                    reason: .finished))
     }
 
     func testOutboxPersistsOneMutationIdentityWithoutSavingDiaryContent() throws {
@@ -244,6 +288,14 @@ final class PartnerPushTests: XCTestCase {
         for key in ["\"roster\"", "\"recordName\"", "\"revoked\""] {
             XCTAssertTrue(json.contains(key), "payload JSON is missing \(key): \(json)")
         }
+        XCTAssertFalse(json.contains("localizedAlertsV1"), "default registration must omit the new flag")
+
+        let localized = PartnerPushWorker.RegistrationPayload(
+            preferences: .init(deviceToken: nil, pushToStartToken: nil, kinds: [.sleep]),
+            revision: 2, roster: nil, localizedAlertsV1: true
+        )
+        let localizedJSON = try XCTUnwrap(String(data: JSONEncoder().encode(localized), encoding: .utf8))
+        XCTAssertTrue(localizedJSON.contains("\"localizedAlertsV1\":true"), localizedJSON)
     }
 
     func testRelayMembershipResolvesHiddenCurrentParticipantIdentity() {
@@ -319,6 +371,13 @@ final class PartnerPushTests: XCTestCase {
         var changed = initial
         changed.note = "Updated"
         XCTAssertNil(PartnerPushMutation(event: changed, previous: initial))
+        var moved = initial
+        moved.start = start.addingTimeInterval(-300)
+        let shifted = try XCTUnwrap(PartnerPushMutation(event: moved, previous: initial))
+        XCTAssertEqual(shifted.transition, .updated)
+        XCTAssertEqual(shifted.start, Int64(moved.start.timeIntervalSince1970 * 1000))
+        let movedSideStart = try XCTUnwrap(moved.sideStartedAt)
+        XCTAssertEqual(shifted.sideStartedAt, Int64(movedSideStart.timeIntervalSince1970 * 1000))
         changed.side = .right
         let updated = try XCTUnwrap(PartnerPushMutation(event: changed, previous: initial))
         XCTAssertEqual(updated.transition, .updated)
@@ -777,5 +836,98 @@ final class PartnerPushTests: XCTestCase {
         XCTAssertTrue(PartnerPendingEventStore.upsert(pushedSnack, directory: directory))
         let cachedSnack = try XCTUnwrap(PartnerPendingEventStore.all(directory: directory).first)
         XCTAssertTrue(try XCTUnwrap(cachedSnack.careEvent()).excludedFromReminders)
+    }
+
+    /// The account-change decision closes only provable cards: a verified
+    /// different account closes a card bound elsewhere, an unknown binding is
+    /// never evidence of a change, a sign-out closes every armed card, and a
+    /// repeated signal keeps the original per-card binding. Matrix row PR: the
+    /// lifecycle ack carries `account_changed` from the relay allowlist, and
+    /// the first recorded cause wins over the generic remote dismissal.
+    func testAccountChangeExpectationClosesOnlyCardsProvableFromAnotherAccount() {
+        let armed = PartnerAccountChangeExpectation(
+            activityIDs: ["old-bound", "same-bound", "unknown-card"],
+            activityAccounts: [
+                "old-bound": "old-record",
+                "same-bound": "current-record",
+            ]
+        )
+
+        // A verified account closes only the cards provably bound elsewhere.
+        XCTAssertEqual(armed.cardsToClose(after: .verified(account: "current-record")), ["old-bound"])
+        // When the verified account matches every binding, nothing closes.
+        let uniform = PartnerAccountChangeExpectation(
+            activityIDs: ["a", "b"], activityAccounts: ["a": "record", "b": "record"]
+        )
+        XCTAssertTrue(uniform.cardsToClose(after: .verified(account: "record")).isEmpty)
+
+        // A confirmed sign-out closes every armed card, including the one
+        // whose account could not be proven.
+        XCTAssertEqual(armed.cardsToClose(after: .signedOut),
+                       ["old-bound", "same-bound", "unknown-card"])
+
+        // Without a captured binding a verified check closes nothing.
+        let unbound = PartnerAccountChangeExpectation(activityIDs: ["unknown"], activityAccounts: [:])
+        XCTAssertTrue(unbound.cardsToClose(after: .verified(account: "any-record")).isEmpty)
+        XCTAssertEqual(unbound.cardsToClose(after: .signedOut), ["unknown"])
+
+        // A repeated signal re-arms without losing the original IDs and
+        // bindings; only new cards adopt fresh bindings.
+        let repeated = armed.merging(PartnerAccountChangeExpectation(
+            activityIDs: ["old-bound", "new-card"],
+            activityAccounts: [
+                "old-bound": "re-read-account",
+                "new-card": "fresh-binding",
+            ]
+        ))
+        XCTAssertEqual(repeated.activityIDs, ["old-bound", "same-bound", "unknown-card", "new-card"])
+        XCTAssertEqual(repeated.activityAccounts, [
+            "old-bound": "old-record",
+            "same-bound": "current-record",
+            "new-card": "fresh-binding",
+        ])
+
+        // The relay allowlist accepts the raw value, and the dismissal ack is
+        // well-formed with it.
+        XCTAssertEqual(PartnerPushAckReason.accountChanged.rawValue, "account_changed")
+        let ack = PartnerPushAck(eventID: UUID(), diaryID: UUID(), stage: .activityDismissed,
+                                 transition: .ended, activityID: "system-activity", reason: .accountChanged)
+        XCTAssertNotNil(ack)
+
+        // The client records `account_changed` before the coordinator ends the
+        // same card with the generic remote dismissal; the first cause wins.
+        PartnerActivityCloseCauses.record(.accountChanged, for: "old-bound")
+        PartnerActivityCloseCauses.record(.remoteDismissed, for: "old-bound")
+        XCTAssertEqual(PartnerActivityCloseCauses.reason(for: "old-bound"), .accountChanged)
+        PartnerActivityCloseCauses.remove("old-bound")
+        XCTAssertNil(PartnerActivityCloseCauses.reason(for: "old-bound"))
+    }
+
+    /// A scoped observation never leaves its installation: the record gate
+    /// admits it only while the installation still belongs to that account,
+    /// and the scope's key and generation pin the rest of the flush path to
+    /// the same installation. Ack files never carry a CloudKit record name.
+    /// Matrix row PR: observations do not transfer between accounts after a
+    /// confirmed switch.
+    func testAccountChangeAckScopeGateAdmitsOnlyItsOwnInstallation() throws {
+        XCTAssertTrue(PartnerPushAcknowledgements.accepts(accountScope: nil, installationAccount: "new-record"))
+        XCTAssertTrue(PartnerPushAcknowledgements.accepts(accountScope: "old-record",
+                                                          installationAccount: "old-record"))
+        XCTAssertFalse(PartnerPushAcknowledgements.accepts(accountScope: "old-record",
+                                                           installationAccount: "new-record"))
+        XCTAssertFalse(PartnerPushAcknowledgements.accepts(accountScope: "old-record", installationAccount: nil))
+
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let queue = PartnerPushAckQueue(directory: directory)
+        let scope = try XCTUnwrap(queue.bind(key: "old installation"))
+        let ack = try XCTUnwrap(PartnerPushAck(eventID: UUID(), diaryID: UUID(), stage: .activityDismissed,
+                                               transition: .ended, activityID: "old-card",
+                                               reason: .accountChanged))
+        queue.enqueue(ack, in: scope)
+        let file = try XCTUnwrap(queue.pending(in: scope).first?.0)
+        let contents = try String(contentsOf: file, encoding: .utf8)
+        XCTAssertFalse(contents.contains("old-record"))
+        XCTAssertNotNil(try JSONDecoder().decode(PartnerPushAckQueue.Entry.self, from: Data(contentsOf: file)))
     }
 }

@@ -37,6 +37,8 @@ final class Persistence {
     private var activeContainer: NSPersistentCloudKitContainer?
     private(set) var cloudEnabled: Bool
     private(set) var cloudStartupError: Error?
+    private(set) var milestoneCloudFallback = false
+    private(set) var milestoneCloudOpenedAt: Date?
     private let model: NSManagedObjectModel?
     private let directory: URL
     private let inMemory: Bool
@@ -52,7 +54,9 @@ final class Persistence {
     private(set) var authorBackfillAccountToken = UUID()
     private var currentUserIdentityGeneration = UUID()
     private var currentUserIdentityTask: (token: UUID, task: Task<String?, Never>)?
-    var cloudAccountDidChange: (() -> Void)?
+    /// Called on `CKAccountChanged` with the confirmed record name captured
+    /// before the identity caches clear, for the partner-card account check.
+    var cloudAccountDidChange: ((String?) -> Void)?
     private var accountChangeObserver: AnyCancellable?
     private(set) var isLoaded = false
     private(set) var generation = UUID()
@@ -63,6 +67,8 @@ final class Persistence {
     // The scalar backfill serializes concurrent callers through these fields.
     var eventScalarBackfillRunning = false
     var eventScalarBackfillWaiters: [CheckedContinuation<Void, Never>] = []
+    var milestoneOperationRunning = false
+    var milestoneOperationWaiters: [CheckedContinuation<Void, Never>] = []
 
     enum Failure: LocalizedError {
         case missingModel, notLoaded, missingBaby, missingStore, cloudDisabled, diaryChanged
@@ -71,15 +77,15 @@ final class Persistence {
 
         var errorDescription: String? {
             switch self {
-            case .missingModel: "Не найдена модель базы данных."
-            case .notLoaded: "База данных ещё не открыта."
-            case .missingBaby: "Профиль ребёнка не найден."
-            case .missingStore: "Хранилище недоступно."
-            case .cloudDisabled: "Включите iCloud в настройках."
+            case .missingModel: String(localized: "Не найдена модель базы данных.")
+            case .notLoaded: String(localized: "База данных ещё не открыта.")
+            case .missingBaby: String(localized: "Профиль ребёнка не найден.")
+            case .missingStore: String(localized: "Хранилище недоступно.")
+            case .cloudDisabled: String(localized: "Включите iCloud в настройках.")
             case .cloudRollbackFailed:
-                "Не удалось открыть базу данных после переключения iCloud. Повторите попытку."
-            case .diaryChanged: "Список дневников изменился. Проверьте его и повторите действие."
-            case .diaryAlreadyImported: "Этот дневник уже импортирован."
+                String(localized: "Не удалось открыть базу данных после переключения iCloud. Повторите попытку.")
+            case .diaryChanged: String(localized: "Список дневников изменился. Проверьте его и повторите действие.")
+            case .diaryAlreadyImported: String(localized: "Этот дневник уже импортирован.")
             }
         }
     }
@@ -107,11 +113,17 @@ final class Persistence {
         }
         accountChangeObserver = NotificationCenter.default.publisher(for: .CKAccountChanged)
             .receive(on: RunLoop.main)
-            .sink { [weak self] _ in
-                try? self?.clearEventAuthorCache()
-                self?.clearCurrentUserIdentity()
-                self?.cloudAccountDidChange?()
-            }
+            .sink { [weak self] _ in self?.handleAccountChanged() }
+    }
+
+    /// One `.CKAccountChanged` delivery: capture the confirmed identity before
+    /// clearing it, then hand it to the observer. Internal for the regression
+    /// test.
+    func handleAccountChanged() {
+        let confirmedAccount = currentUserRecordName
+        try? clearEventAuthorCache()
+        clearCurrentUserIdentity()
+        cloudAccountDidChange?(confirmedAccount)
     }
 
     private func makeContainer(
@@ -164,7 +176,7 @@ final class Persistence {
             cloudStartupError = error
             // Reopen the same files locally; retain CloudKit metadata for a later launch.
             do {
-                try await openStores(cloudEnabled: false, allowsMigration: true)
+                try await openStores(cloudEnabled: false, allowsMigration: true, milestoneCloudFallback: true)
             } catch {
                 try await detachStores()
                 throw error
@@ -179,8 +191,9 @@ final class Persistence {
         defer { openingStores = false }
         let enabled = enabled && !inMemory
         let previousMode = cloudEnabled
+        let previousFallback = milestoneCloudFallback
         if isLoaded {
-            guard enabled != previousMode || (reopen && !inMemory) else {
+            guard enabled != previousMode || previousFallback || (reopen && !inMemory) else {
                 cloudStartupError = nil
                 return
             }
@@ -197,7 +210,10 @@ final class Persistence {
             let switchError = error
             do {
                 try await detachStores()
-                try await openStores(cloudEnabled: previousMode, allowsMigration: false)
+                try await openStores(
+                    cloudEnabled: previousMode, allowsMigration: false,
+                    milestoneCloudFallback: previousFallback
+                )
             } catch {
                 try? await detachStores()
                 throw Failure.cloudRollbackFailed(switchError: switchError, rollbackError: error)
@@ -209,7 +225,8 @@ final class Persistence {
     private func openStores(
         cloudEnabled: Bool,
         allowsMigration: Bool,
-        reusePreparedContainer: Bool = false
+        reusePreparedContainer: Bool = false,
+        milestoneCloudFallback: Bool = false
     ) async throws {
         let start = ContinuousClock.now
         defer {
@@ -221,6 +238,7 @@ final class Persistence {
             activeContainer = makeContainer(model: model, cloudEnabled: cloudEnabled, allowsMigration: allowsMigration)
         }
         let container = container
+        let milestoneCloudOpenedAt = cloudEnabled ? Date() : nil
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             let result = StoreLoadResult(continuation: continuation, count: container.persistentStoreDescriptions.count)
             container.loadPersistentStores { _, error in result.record(error) }
@@ -228,6 +246,8 @@ final class Persistence {
         let coordinator = container.persistentStoreCoordinator
         guard coordinator.persistentStores.count == 2 else { throw Failure.missingStore }
         self.cloudEnabled = cloudEnabled
+        self.milestoneCloudFallback = milestoneCloudFallback
+        self.milestoneCloudOpenedAt = milestoneCloudOpenedAt
         generation = UUID()
         diaryReader = DiaryReader(container: container, generation: generation, cloudEnabled: cloudEnabled)
         isLoaded = true
@@ -254,6 +274,7 @@ final class Persistence {
         // the pass sees isLoaded == false and stops after the current batch,
         // then releaseBackfillSlot resumes this waiter.
         await waitForEventScalarIndex()
+        await waitForMilestoneOperations()
         try autoreleasepool {
             guard let activeContainer else { return }
             activeContainer.viewContext.reset()
@@ -275,6 +296,18 @@ final class Persistence {
         guard isLoaded else { return nil }
         return container.persistentStoreCoordinator.persistentStores
             .first { $0.url?.lastPathComponent == "Malysh-shared.sqlite" }
+    }
+
+    /// The local SQLite stores are created on the first load. Their creation date is
+    /// the only pre-existing local evidence of how long this install has been used;
+    /// diary contents (which may be imported or synced) are deliberately not used.
+    var earliestStoreCreationDate: Date? {
+        guard !inMemory else { return nil }
+        let names = ["Malysh-private.sqlite", "Malysh-shared.sqlite"]
+        return names.compactMap { name in
+            let url = directory.appendingPathComponent(name)
+            return (try? url.resourceValues(forKeys: [.creationDateKey]))?.creationDate
+        }.min()
     }
 
     func babies() throws -> [Baby] {
@@ -796,7 +829,7 @@ final class Persistence {
             object.setValue(root, forKey: "baby")
             return photo
         }
-        for entity in ["EventRecord", "MeasurementRecord"] {
+        for entity in ["EventRecord", "MeasurementRecord", "MilestoneRecord"] {
             for record in try rows(entity) {
                 context.delete(record)
             }
@@ -823,26 +856,52 @@ final class Persistence {
             }
         }
         do {
-            try transaction {
-                guard let baby = try babyObject(id: event.babyID) else { throw Failure.missingBaby }
-                let existing = try objects(
-                    entity: "EventRecord",
-                    predicate: NSPredicate(format: "id == %@", event.id as NSUUID)
-                ).first
-                if let original {
-                    guard let existing, try decode(existing) == original else { throw ChildProfileError.conflict }
-                }
-                let object = try existing ?? insert(entity: "EventRecord", store: baby.objectID.persistentStore)
-                guard object.objectID.isTemporaryID || object.objectID.persistentStore == baby.objectID.persistentStore
-                else { throw Failure.missingStore }
-                try Self.writeEventFields(event, to: object, baby: baby)
+            try performEventWrite(event, original: original)
+        } catch let error as NSError where original != nil && isEventSaveConflict(error) {
+            // A background writer (mirroring touch, scalar repair, author backfill)
+            // can move the row version after the fetch while the payload still
+            // matches the verified editor copy. Refresh only the touched rows (a
+            // Watch command can register a whole diary here) and retry once; a
+            // real imported change then fails the equality check and stays a
+            // conflict. Without `original` there is no snapshot to re-check: no retry.
+            if let baby = try? babyObject(id: event.babyID) {
+                context.refresh(baby, mergeChanges: false)
             }
-        } catch let error as NSError where original != nil && error.domain == NSCocoaErrorDomain &&
-            (error.code == NSPersistentStoreSaveConflictsError || error.code == NSManagedObjectMergeError)
-        {
-            throw ChildProfileError.conflict
+            let staleRows = (try? objects(entity: "EventRecord",
+                                          predicate: NSPredicate(format: "id == %@", event.id as NSUUID))) ?? []
+            for row in staleRows {
+                context.refresh(row, mergeChanges: false)
+            }
+            do {
+                try performEventWrite(event, original: original)
+            } catch let retryError as NSError where isEventSaveConflict(retryError) {
+                throw ChildProfileError.conflict
+            }
         }
         try? eventAuthorBackfillCache.remove(eventIDs: [event.id])
+    }
+
+    private func isEventSaveConflict(_ error: Error) -> Bool {
+        let error = error as NSError
+        return error.domain == NSCocoaErrorDomain
+            && (error.code == NSPersistentStoreSaveConflictsError || error.code == NSManagedObjectMergeError)
+    }
+
+    private func performEventWrite(_ event: CareEvent, original: CareEvent?) throws {
+        try transaction {
+            guard let baby = try babyObject(id: event.babyID) else { throw Failure.missingBaby }
+            let existing = try objects(
+                entity: "EventRecord",
+                predicate: NSPredicate(format: "id == %@", event.id as NSUUID)
+            ).first
+            if let original {
+                guard let existing, try decode(existing) == original else { throw ChildProfileError.conflict }
+            }
+            let object = try existing ?? insert(entity: "EventRecord", store: baby.objectID.persistentStore)
+            guard object.objectID.isTemporaryID || object.objectID.persistentStore == baby.objectID.persistentStore
+            else { throw Failure.missingStore }
+            try Self.writeEventFields(event, to: object, baby: baby)
+        }
     }
 
     private nonisolated static func writeEventFields(
@@ -871,7 +930,9 @@ final class Persistence {
             // Validate the complete batch before making any changes.
             for baby in babies {
                 let value: Baby = try decode(baby)
-                guard baby.objectID.persistentStore == privateStore, value.name == "Малыш" else {
+                guard baby.objectID.persistentStore == privateStore, value.name == Baby.legacyStarterName,
+                      value.explicitlyCreated != true
+                else {
                     throw Failure.missingBaby
                 }
             }
@@ -943,7 +1004,7 @@ final class Persistence {
 
     private func deleteDiaryRecords(babyID: UUID?, in store: NSPersistentStore) throws {
         // The foreign key also finds legacy records without a Core Data relationship.
-        for entity in ["EventRecord", "MeasurementRecord", "PhotoRecord", "BabyRecord"] {
+        for entity in ["EventRecord", "MeasurementRecord", "PhotoRecord", "MilestoneRecord", "BabyRecord"] {
             let key = entity == "BabyRecord" ? "id" : "babyID"
             let predicate = babyID.map { NSPredicate(format: "%K == %@", key, $0 as NSUUID) }
             for record in try objects(entity: entity, predicate: predicate)

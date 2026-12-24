@@ -1,0 +1,23 @@
+{
+  "privacy.a.2": [
+    "<img src=\"/brand.png\" width=\"36\" height=\"36\" alt=\"\">"
+  ],
+  "privacy.p.7": [
+    "<a href=\"https://www.apple.com/legal/privacy/\">",
+    "</a>",
+    "<a href=\"https://www.apple.com/legal/internet-services/icloud/\">",
+    "</a>"
+  ],
+  "privacy.p.39": [
+    "<a href=\"{{route.support}}#contact\">",
+    "</a>"
+  ],
+  "privacy.p.40": [
+    "<a href=\"https://www.cloudflare.com/privacypolicy/\">",
+    "</a>"
+  ],
+  "privacy.p.42": [
+    "<a href=\"{{route.support}}\">",
+    "</a>"
+  ]
+}

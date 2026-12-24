@@ -1,0 +1,2894 @@
+{
+  "asOf": "2025-02-01T12:00:00Z",
+  "babyName": "Кира",
+  "coverage": {
+    "daysWithAnyData": 29,
+    "daysWithEvents": 29,
+    "daysWithMeasurements": 4,
+    "eventCount": 1709,
+    "measurementCount": 12
+  },
+  "daily": [
+    {
+      "day": {
+        "day": 1,
+        "month": 1,
+        "year": 2025
+      },
+      "dayIndex": 0,
+      "metrics": {
+        "diapers": {
+          "bloodReportedCount": 0,
+          "dirtyOnlyCount": 4,
+          "mixedCount": 4,
+          "mucusReportedCount": 0,
+          "stoolColors": {
+            "brown": 8
+          },
+          "stoolConsistencies": {
+            "soft": 8
+          },
+          "wetOnlyCount": 24
+        },
+        "feeding": {
+          "breastCount": 24,
+          "breastLeftSeconds": 8640,
+          "breastRightSeconds": 6720,
+          "expressedCount": 0,
+          "expressedML": 0,
+          "formulaCount": 8,
+          "formulaML": 560
+        },
+        "growth": {
+          "headCircumference": {
+            "count": 0
+          },
+          "height": {
+            "count": 0
+          },
+          "weight": {
+            "count": 0
+          }
+        },
+        "sleep": {
+          "count": 5,
+          "longestSeconds": 21600,
+          "totalSeconds": 46780
+        }
+      }
+    },
+    {
+      "day": {
+        "day": 2,
+        "month": 1,
+        "year": 2025
+      },
+      "dayIndex": 1,
+      "metrics": {
+        "diapers": {
+          "bloodReportedCount": 0,
+          "dirtyOnlyCount": 0,
+          "mixedCount": 4,
+          "mucusReportedCount": 0,
+          "stoolColors": {
+            "brown": 4
+          },
+          "stoolConsistencies": {
+            "soft": 4
+          },
+          "wetOnlyCount": 16
+        },
+        "feeding": {
+          "breastCount": 16,
+          "breastLeftSeconds": 5760,
+          "breastRightSeconds": 4480,
+          "expressedCount": 4,
+          "expressedML": 260,
+          "formulaCount": 4,
+          "formulaML": 320
+        },
+        "growth": {
+          "headCircumference": {
+            "count": 1,
+            "first": {
+              "measuredAt": "2025-01-02T10:00:00Z",
+              "value": 46.1
+            },
+            "last": {
+              "measuredAt": "2025-01-02T10:00:00Z",
+              "value": 46.1
+            }
+          },
+          "height": {
+            "count": 1,
+            "first": {
+              "measuredAt": "2025-01-02T10:00:00Z",
+              "value": 74.53
+            },
+            "last": {
+              "measuredAt": "2025-01-02T10:00:00Z",
+              "value": 74.53
+            }
+          },
+          "weight": {
+            "count": 1,
+            "first": {
+              "measuredAt": "2025-01-02T10:00:00Z",
+              "value": 9684
+            },
+            "last": {
+              "measuredAt": "2025-01-02T10:00:00Z",
+              "value": 9684
+            }
+          }
+        },
+        "sleep": {
+          "count": 5,
+          "longestSeconds": 21600,
+          "totalSeconds": 46720
+        }
+      }
+    },
+    {
+      "day": {
+        "day": 3,
+        "month": 1,
+        "year": 2025
+      },
+      "dayIndex": 2,
+      "metrics": {
+        "diapers": {
+          "bloodReportedCount": 0,
+          "dirtyOnlyCount": 4,
+          "mixedCount": 4,
+          "mucusReportedCount": 0,
+          "stoolColors": {
+            "brown": 8
+          },
+          "stoolConsistencies": {
+            "soft": 8
+          },
+          "wetOnlyCount": 20
+        },
+        "feeding": {
+          "breastCount": 20,
+          "breastLeftSeconds": 7200,
+          "breastRightSeconds": 5600,
+          "expressedCount": 0,
+          "expressedML": 0,
+          "formulaCount": 8,
+          "formulaML": 720
+        },
+        "growth": {
+          "headCircumference": {
+            "count": 0
+          },
+          "height": {
+            "count": 0
+          },
+          "weight": {
+            "count": 0
+          }
+        },
+        "sleep": {
+          "count": 5,
+          "longestSeconds": 21600,
+          "totalSeconds": 46660
+        }
+      }
+    },
+    {
+      "day": {
+        "day": 4,
+        "month": 1,
+        "year": 2025
+      },
+      "dayIndex": 3,
+      "metrics": {
+        "diapers": {
+          "bloodReportedCount": 0,
+          "dirtyOnlyCount": 0,
+          "mixedCount": 4,
+          "mucusReportedCount": 0,
+          "stoolColors": {
+            "brown": 4
+          },
+          "stoolConsistencies": {
+            "soft": 4
+          },
+          "wetOnlyCount": 24
+        },
+        "feeding": {
+          "breastCount": 24,
+          "breastLeftSeconds": 8640,
+          "breastRightSeconds": 6720,
+          "expressedCount": 0,
+          "expressedML": 0,
+          "formulaCount": 4,
+          "formulaML": 400
+        },
+        "growth": {
+          "headCircumference": {
+            "count": 0
+          },
+          "height": {
+            "count": 0
+          },
+          "weight": {
+            "count": 0
+          }
+        },
+        "sleep": {
+          "count": 5,
+          "longestSeconds": 21600,
+          "totalSeconds": 46600
+        }
+      }
+    },
+    {
+      "day": {
+        "day": 5,
+        "month": 1,
+        "year": 2025
+      },
+      "dayIndex": 4,
+      "metrics": {
+        "diapers": {
+          "bloodReportedCount": 0,
+          "dirtyOnlyCount": 4,
+          "mixedCount": 4,
+          "mucusReportedCount": 0,
+          "stoolColors": {
+            "brown": 8
+          },
+          "stoolConsistencies": {
+            "soft": 8
+          },
+          "wetOnlyCount": 16
+        },
+        "feeding": {
+          "breastCount": 16,
+          "breastLeftSeconds": 5760,
+          "breastRightSeconds": 4480,
+          "expressedCount": 4,
+          "expressedML": 260,
+          "formulaCount": 8,
+          "formulaML": 880
+        },
+        "growth": {
+          "headCircumference": {
+            "count": 0
+          },
+          "height": {
+            "count": 0
+          },
+          "weight": {
+            "count": 0
+          }
+        },
+        "sleep": {
+          "count": 5,
+          "longestSeconds": 21600,
+          "totalSeconds": 46540
+        }
+      }
+    },
+    {
+      "day": {
+        "day": 6,
+        "month": 1,
+        "year": 2025
+      },
+      "dayIndex": 5,
+      "metrics": {
+        "diapers": {
+          "bloodReportedCount": 0,
+          "dirtyOnlyCount": 0,
+          "mixedCount": 4,
+          "mucusReportedCount": 0,
+          "stoolColors": {
+            "brown": 4
+          },
+          "stoolConsistencies": {
+            "soft": 4
+          },
+          "wetOnlyCount": 20
+        },
+        "feeding": {
+          "breastCount": 20,
+          "breastLeftSeconds": 7200,
+          "breastRightSeconds": 5600,
+          "expressedCount": 0,
+          "expressedML": 0,
+          "formulaCount": 4,
+          "formulaML": 280
+        },
+        "growth": {
+          "headCircumference": {
+            "count": 0
+          },
+          "height": {
+            "count": 0
+          },
+          "weight": {
+            "count": 0
+          }
+        },
+        "sleep": {
+          "count": 5,
+          "longestSeconds": 21600,
+          "totalSeconds": 47500
+        }
+      }
+    },
+    {
+      "day": {
+        "day": 7,
+        "month": 1,
+        "year": 2025
+      },
+      "dayIndex": 6,
+      "metrics": {
+        "diapers": {
+          "bloodReportedCount": 0,
+          "dirtyOnlyCount": 4,
+          "mixedCount": 4,
+          "mucusReportedCount": 0,
+          "stoolColors": {
+            "brown": 8
+          },
+          "stoolConsistencies": {
+            "soft": 8
+          },
+          "wetOnlyCount": 24
+        },
+        "feeding": {
+          "breastCount": 24,
+          "breastLeftSeconds": 8640,
+          "breastRightSeconds": 6720,
+          "expressedCount": 0,
+          "expressedML": 0,
+          "formulaCount": 8,
+          "formulaML": 640
+        },
+        "growth": {
+          "headCircumference": {
+            "count": 0
+          },
+          "height": {
+            "count": 0
+          },
+          "weight": {
+            "count": 0
+          }
+        },
+        "sleep": {
+          "count": 5,
+          "longestSeconds": 21600,
+          "totalSeconds": 47440
+        }
+      }
+    },
+    {
+      "day": {
+        "day": 8,
+        "month": 1,
+        "year": 2025
+      },
+      "dayIndex": 7,
+      "metrics": {
+        "diapers": {
+          "bloodReportedCount": 0,
+          "dirtyOnlyCount": 0,
+          "mixedCount": 4,
+          "mucusReportedCount": 0,
+          "stoolColors": {
+            "brown": 4
+          },
+          "stoolConsistencies": {
+            "soft": 4
+          },
+          "wetOnlyCount": 16
+        },
+        "feeding": {
+          "breastCount": 16,
+          "breastLeftSeconds": 5760,
+          "breastRightSeconds": 4480,
+          "expressedCount": 4,
+          "expressedML": 260,
+          "formulaCount": 4,
+          "formulaML": 360
+        },
+        "growth": {
+          "headCircumference": {
+            "count": 0
+          },
+          "height": {
+            "count": 0
+          },
+          "weight": {
+            "count": 0
+          }
+        },
+        "sleep": {
+          "count": 5,
+          "longestSeconds": 21600,
+          "totalSeconds": 47380
+        }
+      }
+    },
+    {
+      "day": {
+        "day": 9,
+        "month": 1,
+        "year": 2025
+      },
+      "dayIndex": 8,
+      "metrics": {
+        "diapers": {
+          "bloodReportedCount": 0,
+          "dirtyOnlyCount": 4,
+          "mixedCount": 4,
+          "mucusReportedCount": 0,
+          "stoolColors": {
+            "brown": 8
+          },
+          "stoolConsistencies": {
+            "soft": 8
+          },
+          "wetOnlyCount": 20
+        },
+        "feeding": {
+          "breastCount": 20,
+          "breastLeftSeconds": 7200,
+          "breastRightSeconds": 5600,
+          "expressedCount": 0,
+          "expressedML": 0,
+          "formulaCount": 8,
+          "formulaML": 800
+        },
+        "growth": {
+          "headCircumference": {
+            "count": 1,
+            "first": {
+              "measuredAt": "2025-01-09T10:00:00Z",
+              "value": 46.35
+            },
+            "last": {
+              "measuredAt": "2025-01-09T10:00:00Z",
+              "value": 46.35
+            }
+          },
+          "height": {
+            "count": 1,
+            "first": {
+              "measuredAt": "2025-01-09T10:00:00Z",
+              "value": 75.04
+            },
+            "last": {
+              "measuredAt": "2025-01-09T10:00:00Z",
+              "value": 75.04
+            }
+          },
+          "weight": {
+            "count": 1,
+            "first": {
+              "measuredAt": "2025-01-09T10:00:00Z",
+              "value": 9817
+            },
+            "last": {
+              "measuredAt": "2025-01-09T10:00:00Z",
+              "value": 9817
+            }
+          }
+        },
+        "sleep": {
+          "count": 5,
+          "longestSeconds": 21600,
+          "totalSeconds": 47320
+        }
+      }
+    },
+    {
+      "day": {
+        "day": 10,
+        "month": 1,
+        "year": 2025
+      },
+      "dayIndex": 9,
+      "metrics": {
+        "diapers": {
+          "bloodReportedCount": 0,
+          "dirtyOnlyCount": 0,
+          "mixedCount": 4,
+          "mucusReportedCount": 0,
+          "stoolColors": {
+            "brown": 4
+          },
+          "stoolConsistencies": {
+            "soft": 4
+          },
+          "wetOnlyCount": 24
+        },
+        "feeding": {
+          "breastCount": 24,
+          "breastLeftSeconds": 8640,
+          "breastRightSeconds": 6720,
+          "expressedCount": 0,
+          "expressedML": 0,
+          "formulaCount": 4,
+          "formulaML": 440
+        },
+        "growth": {
+          "headCircumference": {
+            "count": 0
+          },
+          "height": {
+            "count": 0
+          },
+          "weight": {
+            "count": 0
+          }
+        },
+        "sleep": {
+          "count": 5,
+          "longestSeconds": 21600,
+          "totalSeconds": 47260
+        }
+      }
+    },
+    {
+      "day": {
+        "day": 11,
+        "month": 1,
+        "year": 2025
+      },
+      "dayIndex": 10,
+      "metrics": {
+        "diapers": {
+          "bloodReportedCount": 0,
+          "dirtyOnlyCount": 0,
+          "mixedCount": 0,
+          "mucusReportedCount": 0,
+          "stoolColors": {},
+          "stoolConsistencies": {},
+          "wetOnlyCount": 0
+        },
+        "feeding": {
+          "breastCount": 0,
+          "breastLeftSeconds": 0,
+          "breastRightSeconds": 0,
+          "expressedCount": 0,
+          "expressedML": 0,
+          "formulaCount": 0,
+          "formulaML": 0
+        },
+        "growth": {
+          "headCircumference": {
+            "count": 0
+          },
+          "height": {
+            "count": 0
+          },
+          "weight": {
+            "count": 0
+          }
+        },
+        "sleep": {
+          "count": 0,
+          "longestSeconds": 0,
+          "totalSeconds": 0
+        }
+      }
+    },
+    {
+      "day": {
+        "day": 12,
+        "month": 1,
+        "year": 2025
+      },
+      "dayIndex": 11,
+      "metrics": {
+        "diapers": {
+          "bloodReportedCount": 0,
+          "dirtyOnlyCount": 0,
+          "mixedCount": 4,
+          "mucusReportedCount": 4,
+          "stoolColors": {
+            "brown": 4
+          },
+          "stoolConsistencies": {
+            "soft": 4
+          },
+          "wetOnlyCount": 20
+        },
+        "feeding": {
+          "breastCount": 20,
+          "breastLeftSeconds": 7200,
+          "breastRightSeconds": 5600,
+          "expressedCount": 0,
+          "expressedML": 0,
+          "formulaCount": 4,
+          "formulaML": 320
+        },
+        "growth": {
+          "headCircumference": {
+            "count": 0
+          },
+          "height": {
+            "count": 0
+          },
+          "weight": {
+            "count": 0
+          }
+        },
+        "sleep": {
+          "count": 5,
+          "longestSeconds": 21600,
+          "totalSeconds": 47140
+        }
+      }
+    },
+    {
+      "day": {
+        "day": 13,
+        "month": 1,
+        "year": 2025
+      },
+      "dayIndex": 12,
+      "metrics": {
+        "diapers": {
+          "bloodReportedCount": 0,
+          "dirtyOnlyCount": 4,
+          "mixedCount": 4,
+          "mucusReportedCount": 0,
+          "stoolColors": {
+            "brown": 8
+          },
+          "stoolConsistencies": {
+            "soft": 8
+          },
+          "wetOnlyCount": 24
+        },
+        "feeding": {
+          "breastCount": 24,
+          "breastLeftSeconds": 8640,
+          "breastRightSeconds": 6720,
+          "expressedCount": 0,
+          "expressedML": 0,
+          "formulaCount": 8,
+          "formulaML": 720
+        },
+        "growth": {
+          "headCircumference": {
+            "count": 0
+          },
+          "height": {
+            "count": 0
+          },
+          "weight": {
+            "count": 0
+          }
+        },
+        "sleep": {
+          "count": 5,
+          "longestSeconds": 21600,
+          "totalSeconds": 47080
+        }
+      }
+    },
+    {
+      "day": {
+        "day": 14,
+        "month": 1,
+        "year": 2025
+      },
+      "dayIndex": 13,
+      "metrics": {
+        "diapers": {
+          "bloodReportedCount": 0,
+          "dirtyOnlyCount": 0,
+          "mixedCount": 4,
+          "mucusReportedCount": 0,
+          "stoolColors": {
+            "brown": 4
+          },
+          "stoolConsistencies": {
+            "soft": 4
+          },
+          "wetOnlyCount": 16
+        },
+        "feeding": {
+          "breastCount": 16,
+          "breastLeftSeconds": 5760,
+          "breastRightSeconds": 4480,
+          "expressedCount": 4,
+          "expressedML": 260,
+          "formulaCount": 4,
+          "formulaML": 400
+        },
+        "growth": {
+          "headCircumference": {
+            "count": 0
+          },
+          "height": {
+            "count": 0
+          },
+          "weight": {
+            "count": 0
+          }
+        },
+        "sleep": {
+          "count": 5,
+          "longestSeconds": 21600,
+          "totalSeconds": 47020
+        }
+      }
+    },
+    {
+      "day": {
+        "day": 15,
+        "month": 1,
+        "year": 2025
+      },
+      "dayIndex": 14,
+      "metrics": {
+        "diapers": {
+          "bloodReportedCount": 0,
+          "dirtyOnlyCount": 4,
+          "mixedCount": 4,
+          "mucusReportedCount": 0,
+          "stoolColors": {
+            "brown": 8
+          },
+          "stoolConsistencies": {
+            "soft": 8
+          },
+          "wetOnlyCount": 20
+        },
+        "feeding": {
+          "breastCount": 20,
+          "breastLeftSeconds": 7200,
+          "breastRightSeconds": 5600,
+          "expressedCount": 0,
+          "expressedML": 0,
+          "formulaCount": 8,
+          "formulaML": 880
+        },
+        "growth": {
+          "headCircumference": {
+            "count": 0
+          },
+          "height": {
+            "count": 0
+          },
+          "weight": {
+            "count": 0
+          }
+        },
+        "sleep": {
+          "count": 5,
+          "longestSeconds": 21600,
+          "totalSeconds": 46960
+        }
+      }
+    },
+    {
+      "day": {
+        "day": 16,
+        "month": 1,
+        "year": 2025
+      },
+      "dayIndex": 15,
+      "metrics": {
+        "diapers": {
+          "bloodReportedCount": 0,
+          "dirtyOnlyCount": 0,
+          "mixedCount": 4,
+          "mucusReportedCount": 0,
+          "stoolColors": {
+            "brown": 4
+          },
+          "stoolConsistencies": {
+            "soft": 4
+          },
+          "wetOnlyCount": 24
+        },
+        "feeding": {
+          "breastCount": 24,
+          "breastLeftSeconds": 8640,
+          "breastRightSeconds": 6720,
+          "expressedCount": 0,
+          "expressedML": 0,
+          "formulaCount": 4,
+          "formulaML": 280
+        },
+        "growth": {
+          "headCircumference": {
+            "count": 1,
+            "first": {
+              "measuredAt": "2025-01-16T10:00:00Z",
+              "value": 46.6
+            },
+            "last": {
+              "measuredAt": "2025-01-16T10:00:00Z",
+              "value": 46.6
+            }
+          },
+          "height": {
+            "count": 1,
+            "first": {
+              "measuredAt": "2025-01-16T10:00:00Z",
+              "value": 75.55
+            },
+            "last": {
+              "measuredAt": "2025-01-16T10:00:00Z",
+              "value": 75.55
+            }
+          },
+          "weight": {
+            "count": 1,
+            "first": {
+              "measuredAt": "2025-01-16T10:00:00Z",
+              "value": 9950
+            },
+            "last": {
+              "measuredAt": "2025-01-16T10:00:00Z",
+              "value": 9950
+            }
+          }
+        },
+        "sleep": {
+          "count": 5,
+          "longestSeconds": 21600,
+          "totalSeconds": 46900
+        }
+      }
+    },
+    {
+      "day": {
+        "day": 17,
+        "month": 1,
+        "year": 2025
+      },
+      "dayIndex": 16,
+      "metrics": {
+        "diapers": {
+          "bloodReportedCount": 0,
+          "dirtyOnlyCount": 4,
+          "mixedCount": 4,
+          "mucusReportedCount": 0,
+          "stoolColors": {
+            "brown": 8
+          },
+          "stoolConsistencies": {
+            "soft": 8
+          },
+          "wetOnlyCount": 16
+        },
+        "feeding": {
+          "breastCount": 16,
+          "breastLeftSeconds": 5760,
+          "breastRightSeconds": 4480,
+          "expressedCount": 4,
+          "expressedML": 260,
+          "formulaCount": 8,
+          "formulaML": 640
+        },
+        "growth": {
+          "headCircumference": {
+            "count": 0
+          },
+          "height": {
+            "count": 0
+          },
+          "weight": {
+            "count": 0
+          }
+        },
+        "sleep": {
+          "count": 5,
+          "longestSeconds": 21600,
+          "totalSeconds": 46840
+        }
+      }
+    },
+    {
+      "day": {
+        "day": 18,
+        "month": 1,
+        "year": 2025
+      },
+      "dayIndex": 17,
+      "metrics": {
+        "diapers": {
+          "bloodReportedCount": 0,
+          "dirtyOnlyCount": 0,
+          "mixedCount": 4,
+          "mucusReportedCount": 0,
+          "stoolColors": {
+            "brown": 4
+          },
+          "stoolConsistencies": {
+            "soft": 4
+          },
+          "wetOnlyCount": 20
+        },
+        "feeding": {
+          "breastCount": 20,
+          "breastLeftSeconds": 7200,
+          "breastRightSeconds": 5600,
+          "expressedCount": 0,
+          "expressedML": 0,
+          "formulaCount": 4,
+          "formulaML": 360
+        },
+        "growth": {
+          "headCircumference": {
+            "count": 0
+          },
+          "height": {
+            "count": 0
+          },
+          "weight": {
+            "count": 0
+          }
+        },
+        "sleep": {
+          "count": 5,
+          "longestSeconds": 21600,
+          "totalSeconds": 46780
+        }
+      }
+    },
+    {
+      "day": {
+        "day": 19,
+        "month": 1,
+        "year": 2025
+      },
+      "dayIndex": 18,
+      "metrics": {
+        "diapers": {
+          "bloodReportedCount": 0,
+          "dirtyOnlyCount": 4,
+          "mixedCount": 4,
+          "mucusReportedCount": 0,
+          "stoolColors": {
+            "brown": 8
+          },
+          "stoolConsistencies": {
+            "soft": 8
+          },
+          "wetOnlyCount": 24
+        },
+        "feeding": {
+          "breastCount": 24,
+          "breastLeftSeconds": 8640,
+          "breastRightSeconds": 6720,
+          "expressedCount": 0,
+          "expressedML": 0,
+          "formulaCount": 8,
+          "formulaML": 800
+        },
+        "growth": {
+          "headCircumference": {
+            "count": 0
+          },
+          "height": {
+            "count": 0
+          },
+          "weight": {
+            "count": 0
+          }
+        },
+        "sleep": {
+          "count": 5,
+          "longestSeconds": 21600,
+          "totalSeconds": 46720
+        }
+      }
+    },
+    {
+      "day": {
+        "day": 20,
+        "month": 1,
+        "year": 2025
+      },
+      "dayIndex": 19,
+      "metrics": {
+        "diapers": {
+          "bloodReportedCount": 0,
+          "dirtyOnlyCount": 0,
+          "mixedCount": 4,
+          "mucusReportedCount": 0,
+          "stoolColors": {
+            "brown": 4
+          },
+          "stoolConsistencies": {
+            "soft": 4
+          },
+          "wetOnlyCount": 16
+        },
+        "feeding": {
+          "breastCount": 16,
+          "breastLeftSeconds": 5760,
+          "breastRightSeconds": 4480,
+          "expressedCount": 4,
+          "expressedML": 260,
+          "formulaCount": 4,
+          "formulaML": 440
+        },
+        "growth": {
+          "headCircumference": {
+            "count": 0
+          },
+          "height": {
+            "count": 0
+          },
+          "weight": {
+            "count": 0
+          }
+        },
+        "sleep": {
+          "count": 5,
+          "longestSeconds": 21600,
+          "totalSeconds": 46660
+        }
+      }
+    },
+    {
+      "day": {
+        "day": 21,
+        "month": 1,
+        "year": 2025
+      },
+      "dayIndex": 20,
+      "metrics": {
+        "diapers": {
+          "bloodReportedCount": 0,
+          "dirtyOnlyCount": 4,
+          "mixedCount": 4,
+          "mucusReportedCount": 0,
+          "stoolColors": {
+            "brown": 8
+          },
+          "stoolConsistencies": {
+            "soft": 8
+          },
+          "wetOnlyCount": 20
+        },
+        "feeding": {
+          "breastCount": 20,
+          "breastLeftSeconds": 7200,
+          "breastRightSeconds": 5600,
+          "expressedCount": 0,
+          "expressedML": 0,
+          "formulaCount": 8,
+          "formulaML": 560
+        },
+        "growth": {
+          "headCircumference": {
+            "count": 0
+          },
+          "height": {
+            "count": 0
+          },
+          "weight": {
+            "count": 0
+          }
+        },
+        "sleep": {
+          "count": 5,
+          "longestSeconds": 21600,
+          "totalSeconds": 46600
+        }
+      }
+    },
+    {
+      "day": {
+        "day": 22,
+        "month": 1,
+        "year": 2025
+      },
+      "dayIndex": 21,
+      "metrics": {
+        "diapers": {
+          "bloodReportedCount": 0,
+          "dirtyOnlyCount": 0,
+          "mixedCount": 4,
+          "mucusReportedCount": 0,
+          "stoolColors": {
+            "brown": 4
+          },
+          "stoolConsistencies": {
+            "soft": 4
+          },
+          "wetOnlyCount": 24
+        },
+        "feeding": {
+          "breastCount": 24,
+          "breastLeftSeconds": 8640,
+          "breastRightSeconds": 6720,
+          "expressedCount": 0,
+          "expressedML": 0,
+          "formulaCount": 4,
+          "formulaML": 320
+        },
+        "growth": {
+          "headCircumference": {
+            "count": 0
+          },
+          "height": {
+            "count": 0
+          },
+          "weight": {
+            "count": 0
+          }
+        },
+        "sleep": {
+          "count": 5,
+          "longestSeconds": 21600,
+          "totalSeconds": 46540
+        }
+      }
+    },
+    {
+      "day": {
+        "day": 23,
+        "month": 1,
+        "year": 2025
+      },
+      "dayIndex": 22,
+      "metrics": {
+        "diapers": {
+          "bloodReportedCount": 0,
+          "dirtyOnlyCount": 4,
+          "mixedCount": 4,
+          "mucusReportedCount": 0,
+          "stoolColors": {
+            "brown": 8
+          },
+          "stoolConsistencies": {
+            "soft": 8
+          },
+          "wetOnlyCount": 16
+        },
+        "feeding": {
+          "breastCount": 16,
+          "breastLeftSeconds": 5760,
+          "breastRightSeconds": 4480,
+          "expressedCount": 4,
+          "expressedML": 260,
+          "formulaCount": 8,
+          "formulaML": 720
+        },
+        "growth": {
+          "headCircumference": {
+            "count": 1,
+            "first": {
+              "measuredAt": "2025-01-23T10:00:00Z",
+              "value": 46.85
+            },
+            "last": {
+              "measuredAt": "2025-01-23T10:00:00Z",
+              "value": 46.85
+            }
+          },
+          "height": {
+            "count": 1,
+            "first": {
+              "measuredAt": "2025-01-23T10:00:00Z",
+              "value": 76.06
+            },
+            "last": {
+              "measuredAt": "2025-01-23T10:00:00Z",
+              "value": 76.06
+            }
+          },
+          "weight": {
+            "count": 1,
+            "first": {
+              "measuredAt": "2025-01-23T10:00:00Z",
+              "value": 10083
+            },
+            "last": {
+              "measuredAt": "2025-01-23T10:00:00Z",
+              "value": 10083
+            }
+          }
+        },
+        "sleep": {
+          "count": 5,
+          "longestSeconds": 21600,
+          "totalSeconds": 47500
+        }
+      }
+    },
+    {
+      "day": {
+        "day": 24,
+        "month": 1,
+        "year": 2025
+      },
+      "dayIndex": 23,
+      "metrics": {
+        "diapers": {
+          "bloodReportedCount": 0,
+          "dirtyOnlyCount": 0,
+          "mixedCount": 4,
+          "mucusReportedCount": 0,
+          "stoolColors": {
+            "brown": 4
+          },
+          "stoolConsistencies": {
+            "soft": 4
+          },
+          "wetOnlyCount": 20
+        },
+        "feeding": {
+          "breastCount": 20,
+          "breastLeftSeconds": 7200,
+          "breastRightSeconds": 5600,
+          "expressedCount": 0,
+          "expressedML": 0,
+          "formulaCount": 4,
+          "formulaML": 400
+        },
+        "growth": {
+          "headCircumference": {
+            "count": 0
+          },
+          "height": {
+            "count": 0
+          },
+          "weight": {
+            "count": 0
+          }
+        },
+        "sleep": {
+          "count": 5,
+          "longestSeconds": 21600,
+          "totalSeconds": 47440
+        }
+      }
+    },
+    {
+      "day": {
+        "day": 25,
+        "month": 1,
+        "year": 2025
+      },
+      "dayIndex": 24,
+      "metrics": {
+        "diapers": {
+          "bloodReportedCount": 0,
+          "dirtyOnlyCount": 4,
+          "mixedCount": 4,
+          "mucusReportedCount": 0,
+          "stoolColors": {
+            "brown": 8
+          },
+          "stoolConsistencies": {
+            "soft": 8
+          },
+          "wetOnlyCount": 24
+        },
+        "feeding": {
+          "breastCount": 24,
+          "breastLeftSeconds": 8640,
+          "breastRightSeconds": 6720,
+          "expressedCount": 0,
+          "expressedML": 0,
+          "formulaCount": 8,
+          "formulaML": 880
+        },
+        "growth": {
+          "headCircumference": {
+            "count": 0
+          },
+          "height": {
+            "count": 0
+          },
+          "weight": {
+            "count": 0
+          }
+        },
+        "sleep": {
+          "count": 5,
+          "longestSeconds": 21600,
+          "totalSeconds": 47380
+        }
+      }
+    },
+    {
+      "day": {
+        "day": 26,
+        "month": 1,
+        "year": 2025
+      },
+      "dayIndex": 25,
+      "metrics": {
+        "diapers": {
+          "bloodReportedCount": 0,
+          "dirtyOnlyCount": 0,
+          "mixedCount": 4,
+          "mucusReportedCount": 0,
+          "stoolColors": {
+            "brown": 4
+          },
+          "stoolConsistencies": {
+            "soft": 4
+          },
+          "wetOnlyCount": 16
+        },
+        "feeding": {
+          "breastCount": 16,
+          "breastLeftSeconds": 5760,
+          "breastRightSeconds": 4480,
+          "expressedCount": 4,
+          "expressedML": 260,
+          "formulaCount": 4,
+          "formulaML": 280
+        },
+        "growth": {
+          "headCircumference": {
+            "count": 0
+          },
+          "height": {
+            "count": 0
+          },
+          "weight": {
+            "count": 0
+          }
+        },
+        "sleep": {
+          "count": 5,
+          "longestSeconds": 21600,
+          "totalSeconds": 47320
+        }
+      }
+    },
+    {
+      "day": {
+        "day": 27,
+        "month": 1,
+        "year": 2025
+      },
+      "dayIndex": 26,
+      "metrics": {
+        "diapers": {
+          "bloodReportedCount": 0,
+          "dirtyOnlyCount": 4,
+          "mixedCount": 4,
+          "mucusReportedCount": 0,
+          "stoolColors": {
+            "brown": 8
+          },
+          "stoolConsistencies": {
+            "soft": 8
+          },
+          "wetOnlyCount": 20
+        },
+        "feeding": {
+          "breastCount": 20,
+          "breastLeftSeconds": 7200,
+          "breastRightSeconds": 5600,
+          "expressedCount": 0,
+          "expressedML": 0,
+          "formulaCount": 8,
+          "formulaML": 640
+        },
+        "growth": {
+          "headCircumference": {
+            "count": 0
+          },
+          "height": {
+            "count": 0
+          },
+          "weight": {
+            "count": 0
+          }
+        },
+        "sleep": {
+          "count": 5,
+          "longestSeconds": 21600,
+          "totalSeconds": 47260
+        }
+      }
+    },
+    {
+      "day": {
+        "day": 28,
+        "month": 1,
+        "year": 2025
+      },
+      "dayIndex": 27,
+      "metrics": {
+        "diapers": {
+          "bloodReportedCount": 0,
+          "dirtyOnlyCount": 0,
+          "mixedCount": 4,
+          "mucusReportedCount": 0,
+          "stoolColors": {
+            "brown": 4
+          },
+          "stoolConsistencies": {
+            "soft": 4
+          },
+          "wetOnlyCount": 24
+        },
+        "feeding": {
+          "breastCount": 24,
+          "breastLeftSeconds": 8640,
+          "breastRightSeconds": 6720,
+          "expressedCount": 0,
+          "expressedML": 0,
+          "formulaCount": 4,
+          "formulaML": 360
+        },
+        "growth": {
+          "headCircumference": {
+            "count": 0
+          },
+          "height": {
+            "count": 0
+          },
+          "weight": {
+            "count": 0
+          }
+        },
+        "sleep": {
+          "count": 5,
+          "longestSeconds": 21600,
+          "totalSeconds": 47200
+        }
+      }
+    },
+    {
+      "day": {
+        "day": 29,
+        "month": 1,
+        "year": 2025
+      },
+      "dayIndex": 28,
+      "metrics": {
+        "diapers": {
+          "bloodReportedCount": 0,
+          "dirtyOnlyCount": 4,
+          "mixedCount": 4,
+          "mucusReportedCount": 0,
+          "stoolColors": {
+            "brown": 8
+          },
+          "stoolConsistencies": {
+            "soft": 8
+          },
+          "wetOnlyCount": 16
+        },
+        "feeding": {
+          "breastCount": 16,
+          "breastLeftSeconds": 5760,
+          "breastRightSeconds": 4480,
+          "expressedCount": 4,
+          "expressedML": 260,
+          "formulaCount": 8,
+          "formulaML": 800
+        },
+        "growth": {
+          "headCircumference": {
+            "count": 0
+          },
+          "height": {
+            "count": 0
+          },
+          "weight": {
+            "count": 0
+          }
+        },
+        "sleep": {
+          "count": 5,
+          "longestSeconds": 21600,
+          "totalSeconds": 47140
+        }
+      }
+    },
+    {
+      "day": {
+        "day": 30,
+        "month": 1,
+        "year": 2025
+      },
+      "dayIndex": 29,
+      "metrics": {
+        "diapers": {
+          "bloodReportedCount": 0,
+          "dirtyOnlyCount": 0,
+          "mixedCount": 0,
+          "mucusReportedCount": 0,
+          "stoolColors": {},
+          "stoolConsistencies": {},
+          "wetOnlyCount": 0
+        },
+        "feeding": {
+          "breastCount": 0,
+          "breastLeftSeconds": 0,
+          "breastRightSeconds": 0,
+          "expressedCount": 0,
+          "expressedML": 0,
+          "formulaCount": 0,
+          "formulaML": 0
+        },
+        "growth": {
+          "headCircumference": {
+            "count": 0
+          },
+          "height": {
+            "count": 0
+          },
+          "weight": {
+            "count": 0
+          }
+        },
+        "sleep": {
+          "count": 0,
+          "longestSeconds": 0,
+          "totalSeconds": 0
+        }
+      }
+    },
+    {
+      "day": {
+        "day": 31,
+        "month": 1,
+        "year": 2025
+      },
+      "dayIndex": 30,
+      "metrics": {
+        "diapers": {
+          "bloodReportedCount": 0,
+          "dirtyOnlyCount": 4,
+          "mixedCount": 4,
+          "mucusReportedCount": 4,
+          "stoolColors": {
+            "brown": 8
+          },
+          "stoolConsistencies": {
+            "soft": 8
+          },
+          "wetOnlyCount": 24
+        },
+        "feeding": {
+          "breastCount": 24,
+          "breastLeftSeconds": 8640,
+          "breastRightSeconds": 6720,
+          "expressedCount": 0,
+          "expressedML": 0,
+          "formulaCount": 8,
+          "formulaML": 560
+        },
+        "growth": {
+          "headCircumference": {
+            "count": 0
+          },
+          "height": {
+            "count": 0
+          },
+          "weight": {
+            "count": 0
+          }
+        },
+        "sleep": {
+          "count": 5,
+          "longestSeconds": 21600,
+          "totalSeconds": 47020
+        }
+      }
+    }
+  ],
+  "illustrationID": "month12",
+  "livedDays": 366,
+  "months": [
+    {
+      "ageMonth": 1,
+      "metrics": {
+        "diapers": {
+          "bloodReportedCount": 0,
+          "dirtyOnlyCount": 52,
+          "mixedCount": 108,
+          "mucusReportedCount": 8,
+          "stoolColors": {
+            "yellow": 160
+          },
+          "stoolConsistencies": {
+            "soft": 160
+          },
+          "wetOnlyCount": 540
+        },
+        "feeding": {
+          "breastCount": 540,
+          "breastLeftSeconds": 194400,
+          "breastRightSeconds": 151200,
+          "expressedCount": 36,
+          "expressedML": 2340,
+          "formulaCount": 160,
+          "formulaML": 14160
+        },
+        "growth": {
+          "headCircumference": {
+            "count": 5,
+            "first": {
+              "measuredAt": "2024-02-01T10:00:00Z",
+              "value": 34.0
+            },
+            "last": {
+              "measuredAt": "2024-02-29T10:00:00Z",
+              "value": 35.01
+            }
+          },
+          "height": {
+            "count": 5,
+            "first": {
+              "measuredAt": "2024-02-01T10:00:00Z",
+              "value": 50.0
+            },
+            "last": {
+              "measuredAt": "2024-02-29T10:00:00Z",
+              "value": 52.04
+            }
+          },
+          "weight": {
+            "count": 5,
+            "first": {
+              "measuredAt": "2024-02-01T10:00:00Z",
+              "value": 3300
+            },
+            "last": {
+              "measuredAt": "2024-02-29T10:00:00Z",
+              "value": 3832
+            }
+          }
+        },
+        "sleep": {
+          "count": 135,
+          "longestSeconds": 21600,
+          "totalSeconds": 1270860
+        }
+      },
+      "period": {
+        "endDayExclusive": {
+          "day": 1,
+          "month": 3,
+          "year": 2024
+        },
+        "endExclusive": "2024-03-01T00:00:00Z",
+        "start": "2024-02-01T00:00:00Z",
+        "startDay": {
+          "day": 1,
+          "month": 2,
+          "year": 2024
+        }
+      }
+    },
+    {
+      "ageMonth": 2,
+      "metrics": {
+        "diapers": {
+          "bloodReportedCount": 0,
+          "dirtyOnlyCount": 60,
+          "mixedCount": 120,
+          "mucusReportedCount": 4,
+          "stoolColors": {
+            "yellow": 180
+          },
+          "stoolConsistencies": {
+            "soft": 180
+          },
+          "wetOnlyCount": 600
+        },
+        "feeding": {
+          "breastCount": 600,
+          "breastLeftSeconds": 216000,
+          "breastRightSeconds": 168000,
+          "expressedCount": 40,
+          "expressedML": 2600,
+          "formulaCount": 180,
+          "formulaML": 16440
+        },
+        "growth": {
+          "headCircumference": {
+            "count": 4,
+            "first": {
+              "measuredAt": "2024-03-07T10:00:00Z",
+              "value": 35.26
+            },
+            "last": {
+              "measuredAt": "2024-03-28T10:00:00Z",
+              "value": 36.02
+            }
+          },
+          "height": {
+            "count": 4,
+            "first": {
+              "measuredAt": "2024-03-07T10:00:00Z",
+              "value": 52.55
+            },
+            "last": {
+              "measuredAt": "2024-03-28T10:00:00Z",
+              "value": 54.09
+            }
+          },
+          "weight": {
+            "count": 4,
+            "first": {
+              "measuredAt": "2024-03-07T10:00:00Z",
+              "value": 3965
+            },
+            "last": {
+              "measuredAt": "2024-03-28T10:00:00Z",
+              "value": 4364
+            }
+          }
+        },
+        "sleep": {
+          "count": 150,
+          "longestSeconds": 21600,
+          "totalSeconds": 1410900
+        }
+      },
+      "period": {
+        "endDayExclusive": {
+          "day": 1,
+          "month": 4,
+          "year": 2024
+        },
+        "endExclusive": "2024-04-01T00:00:00Z",
+        "start": "2024-03-01T00:00:00Z",
+        "startDay": {
+          "day": 1,
+          "month": 3,
+          "year": 2024
+        }
+      }
+    },
+    {
+      "ageMonth": 3,
+      "metrics": {
+        "diapers": {
+          "bloodReportedCount": 0,
+          "dirtyOnlyCount": 56,
+          "mixedCount": 112,
+          "mucusReportedCount": 8,
+          "stoolColors": {
+            "yellow": 168
+          },
+          "stoolConsistencies": {
+            "soft": 168
+          },
+          "wetOnlyCount": 564
+        },
+        "feeding": {
+          "breastCount": 564,
+          "breastLeftSeconds": 203040,
+          "breastRightSeconds": 157920,
+          "expressedCount": 36,
+          "expressedML": 2340,
+          "formulaCount": 168,
+          "formulaML": 15040
+        },
+        "growth": {
+          "headCircumference": {
+            "count": 4,
+            "first": {
+              "measuredAt": "2024-04-04T10:00:00Z",
+              "value": 36.27
+            },
+            "last": {
+              "measuredAt": "2024-04-25T10:00:00Z",
+              "value": 37.02
+            }
+          },
+          "height": {
+            "count": 4,
+            "first": {
+              "measuredAt": "2024-04-04T10:00:00Z",
+              "value": 54.6
+            },
+            "last": {
+              "measuredAt": "2024-04-25T10:00:00Z",
+              "value": 56.13
+            }
+          },
+          "weight": {
+            "count": 4,
+            "first": {
+              "measuredAt": "2024-04-04T10:00:00Z",
+              "value": 4497
+            },
+            "last": {
+              "measuredAt": "2024-04-25T10:00:00Z",
+              "value": 4896
+            }
+          }
+        },
+        "sleep": {
+          "count": 140,
+          "longestSeconds": 21600,
+          "totalSeconds": 1316440
+        }
+      },
+      "period": {
+        "endDayExclusive": {
+          "day": 1,
+          "month": 5,
+          "year": 2024
+        },
+        "endExclusive": "2024-05-01T00:00:00Z",
+        "start": "2024-04-01T00:00:00Z",
+        "startDay": {
+          "day": 1,
+          "month": 4,
+          "year": 2024
+        }
+      }
+    },
+    {
+      "ageMonth": 4,
+      "metrics": {
+        "diapers": {
+          "bloodReportedCount": 0,
+          "dirtyOnlyCount": 56,
+          "mixedCount": 116,
+          "mucusReportedCount": 8,
+          "stoolColors": {
+            "brown": 4,
+            "yellow": 168
+          },
+          "stoolConsistencies": {
+            "soft": 172
+          },
+          "wetOnlyCount": 576
+        },
+        "feeding": {
+          "breastCount": 576,
+          "breastLeftSeconds": 207360,
+          "breastRightSeconds": 161280,
+          "expressedCount": 40,
+          "expressedML": 2600,
+          "formulaCount": 172,
+          "formulaML": 15360
+        },
+        "growth": {
+          "headCircumference": {
+            "count": 4,
+            "first": {
+              "measuredAt": "2024-05-02T10:00:00Z",
+              "value": 37.28
+            },
+            "last": {
+              "measuredAt": "2024-05-30T10:00:00Z",
+              "value": 38.28
+            }
+          },
+          "height": {
+            "count": 4,
+            "first": {
+              "measuredAt": "2024-05-02T10:00:00Z",
+              "value": 56.64
+            },
+            "last": {
+              "measuredAt": "2024-05-30T10:00:00Z",
+              "value": 58.69
+            }
+          },
+          "weight": {
+            "count": 4,
+            "first": {
+              "measuredAt": "2024-05-02T10:00:00Z",
+              "value": 5029
+            },
+            "last": {
+              "measuredAt": "2024-05-30T10:00:00Z",
+              "value": 5561
+            }
+          }
+        },
+        "sleep": {
+          "count": 145,
+          "longestSeconds": 21600,
+          "totalSeconds": 1363400
+        }
+      },
+      "period": {
+        "endDayExclusive": {
+          "day": 1,
+          "month": 6,
+          "year": 2024
+        },
+        "endExclusive": "2024-06-01T00:00:00Z",
+        "start": "2024-05-01T00:00:00Z",
+        "startDay": {
+          "day": 1,
+          "month": 5,
+          "year": 2024
+        }
+      }
+    },
+    {
+      "ageMonth": 5,
+      "metrics": {
+        "diapers": {
+          "bloodReportedCount": 0,
+          "dirtyOnlyCount": 60,
+          "mixedCount": 116,
+          "mucusReportedCount": 4,
+          "stoolColors": {
+            "brown": 176
+          },
+          "stoolConsistencies": {
+            "soft": 176
+          },
+          "wetOnlyCount": 580
+        },
+        "feeding": {
+          "breastCount": 580,
+          "breastLeftSeconds": 208800,
+          "breastRightSeconds": 162400,
+          "expressedCount": 40,
+          "expressedML": 2600,
+          "formulaCount": 176,
+          "formulaML": 15880
+        },
+        "growth": {
+          "headCircumference": {
+            "count": 4,
+            "first": {
+              "measuredAt": "2024-06-06T10:00:00Z",
+              "value": 38.54
+            },
+            "last": {
+              "measuredAt": "2024-06-27T10:00:00Z",
+              "value": 39.29
+            }
+          },
+          "height": {
+            "count": 4,
+            "first": {
+              "measuredAt": "2024-06-06T10:00:00Z",
+              "value": 59.2
+            },
+            "last": {
+              "measuredAt": "2024-06-27T10:00:00Z",
+              "value": 60.73
+            }
+          },
+          "weight": {
+            "count": 4,
+            "first": {
+              "measuredAt": "2024-06-06T10:00:00Z",
+              "value": 5694
+            },
+            "last": {
+              "measuredAt": "2024-06-27T10:00:00Z",
+              "value": 6093
+            }
+          }
+        },
+        "sleep": {
+          "count": 145,
+          "longestSeconds": 21600,
+          "totalSeconds": 1363100
+        }
+      },
+      "period": {
+        "endDayExclusive": {
+          "day": 1,
+          "month": 7,
+          "year": 2024
+        },
+        "endExclusive": "2024-07-01T00:00:00Z",
+        "start": "2024-06-01T00:00:00Z",
+        "startDay": {
+          "day": 1,
+          "month": 6,
+          "year": 2024
+        }
+      }
+    },
+    {
+      "ageMonth": 6,
+      "metrics": {
+        "diapers": {
+          "bloodReportedCount": 0,
+          "dirtyOnlyCount": 60,
+          "mixedCount": 116,
+          "mucusReportedCount": 8,
+          "stoolColors": {
+            "brown": 176
+          },
+          "stoolConsistencies": {
+            "soft": 176
+          },
+          "wetOnlyCount": 580
+        },
+        "feeding": {
+          "breastCount": 580,
+          "breastLeftSeconds": 208800,
+          "breastRightSeconds": 162400,
+          "expressedCount": 36,
+          "expressedML": 2340,
+          "formulaCount": 176,
+          "formulaML": 15840
+        },
+        "growth": {
+          "headCircumference": {
+            "count": 4,
+            "first": {
+              "measuredAt": "2024-07-04T10:00:00Z",
+              "value": 39.54
+            },
+            "last": {
+              "measuredAt": "2024-07-25T10:00:00Z",
+              "value": 40.3
+            }
+          },
+          "height": {
+            "count": 4,
+            "first": {
+              "measuredAt": "2024-07-04T10:00:00Z",
+              "value": 61.24
+            },
+            "last": {
+              "measuredAt": "2024-07-25T10:00:00Z",
+              "value": 62.77
+            }
+          },
+          "weight": {
+            "count": 4,
+            "first": {
+              "measuredAt": "2024-07-04T10:00:00Z",
+              "value": 6226
+            },
+            "last": {
+              "measuredAt": "2024-07-25T10:00:00Z",
+              "value": 6625
+            }
+          }
+        },
+        "sleep": {
+          "count": 145,
+          "longestSeconds": 21600,
+          "totalSeconds": 1363880
+        }
+      },
+      "period": {
+        "endDayExclusive": {
+          "day": 1,
+          "month": 8,
+          "year": 2024
+        },
+        "endExclusive": "2024-08-01T00:00:00Z",
+        "start": "2024-07-01T00:00:00Z",
+        "startDay": {
+          "day": 1,
+          "month": 7,
+          "year": 2024
+        }
+      }
+    },
+    {
+      "ageMonth": 7,
+      "metrics": {
+        "diapers": {
+          "bloodReportedCount": 0,
+          "dirtyOnlyCount": 56,
+          "mixedCount": 116,
+          "mucusReportedCount": 4,
+          "stoolColors": {
+            "brown": 172
+          },
+          "stoolConsistencies": {
+            "soft": 172
+          },
+          "wetOnlyCount": 580
+        },
+        "feeding": {
+          "breastCount": 580,
+          "breastLeftSeconds": 208800,
+          "breastRightSeconds": 162400,
+          "expressedCount": 40,
+          "expressedML": 2600,
+          "formulaCount": 172,
+          "formulaML": 15400
+        },
+        "growth": {
+          "headCircumference": {
+            "count": 5,
+            "first": {
+              "measuredAt": "2024-08-01T10:00:00Z",
+              "value": 40.55
+            },
+            "last": {
+              "measuredAt": "2024-08-29T10:00:00Z",
+              "value": 41.56
+            }
+          },
+          "height": {
+            "count": 5,
+            "first": {
+              "measuredAt": "2024-08-01T10:00:00Z",
+              "value": 63.29
+            },
+            "last": {
+              "measuredAt": "2024-08-29T10:00:00Z",
+              "value": 65.33
+            }
+          },
+          "weight": {
+            "count": 5,
+            "first": {
+              "measuredAt": "2024-08-01T10:00:00Z",
+              "value": 6758
+            },
+            "last": {
+              "measuredAt": "2024-08-29T10:00:00Z",
+              "value": 7290
+            }
+          }
+        },
+        "sleep": {
+          "count": 145,
+          "longestSeconds": 21600,
+          "totalSeconds": 1363820
+        }
+      },
+      "period": {
+        "endDayExclusive": {
+          "day": 1,
+          "month": 9,
+          "year": 2024
+        },
+        "endExclusive": "2024-09-01T00:00:00Z",
+        "start": "2024-08-01T00:00:00Z",
+        "startDay": {
+          "day": 1,
+          "month": 8,
+          "year": 2024
+        }
+      }
+    },
+    {
+      "ageMonth": 8,
+      "metrics": {
+        "diapers": {
+          "bloodReportedCount": 0,
+          "dirtyOnlyCount": 56,
+          "mixedCount": 116,
+          "mucusReportedCount": 8,
+          "stoolColors": {
+            "brown": 172
+          },
+          "stoolConsistencies": {
+            "soft": 172
+          },
+          "wetOnlyCount": 584
+        },
+        "feeding": {
+          "breastCount": 584,
+          "breastLeftSeconds": 210240,
+          "breastRightSeconds": 163520,
+          "expressedCount": 36,
+          "expressedML": 2340,
+          "formulaCount": 172,
+          "formulaML": 15560
+        },
+        "growth": {
+          "headCircumference": {
+            "count": 3,
+            "first": {
+              "measuredAt": "2024-09-05T10:00:00Z",
+              "value": 41.81
+            },
+            "last": {
+              "measuredAt": "2024-09-26T10:00:00Z",
+              "value": 42.57
+            }
+          },
+          "height": {
+            "count": 3,
+            "first": {
+              "measuredAt": "2024-09-05T10:00:00Z",
+              "value": 65.84
+            },
+            "last": {
+              "measuredAt": "2024-09-26T10:00:00Z",
+              "value": 67.37
+            }
+          },
+          "weight": {
+            "count": 3,
+            "first": {
+              "measuredAt": "2024-09-05T10:00:00Z",
+              "value": 7423
+            },
+            "last": {
+              "measuredAt": "2024-09-26T10:00:00Z",
+              "value": 7822
+            }
+          }
+        },
+        "sleep": {
+          "count": 145,
+          "longestSeconds": 21600,
+          "totalSeconds": 1363340
+        }
+      },
+      "period": {
+        "endDayExclusive": {
+          "day": 1,
+          "month": 10,
+          "year": 2024
+        },
+        "endExclusive": "2024-10-01T00:00:00Z",
+        "start": "2024-09-01T00:00:00Z",
+        "startDay": {
+          "day": 1,
+          "month": 9,
+          "year": 2024
+        }
+      }
+    },
+    {
+      "ageMonth": 9,
+      "metrics": {
+        "diapers": {
+          "bloodReportedCount": 0,
+          "dirtyOnlyCount": 60,
+          "mixedCount": 116,
+          "mucusReportedCount": 8,
+          "stoolColors": {
+            "brown": 176
+          },
+          "stoolConsistencies": {
+            "soft": 176
+          },
+          "wetOnlyCount": 572
+        },
+        "feeding": {
+          "breastCount": 572,
+          "breastLeftSeconds": 205920,
+          "breastRightSeconds": 160160,
+          "expressedCount": 44,
+          "expressedML": 2860,
+          "formulaCount": 176,
+          "formulaML": 15840
+        },
+        "growth": {
+          "headCircumference": {
+            "count": 5,
+            "first": {
+              "measuredAt": "2024-10-03T10:00:00Z",
+              "value": 42.82
+            },
+            "last": {
+              "measuredAt": "2024-10-31T10:00:00Z",
+              "value": 43.83
+            }
+          },
+          "height": {
+            "count": 5,
+            "first": {
+              "measuredAt": "2024-10-03T10:00:00Z",
+              "value": 67.88
+            },
+            "last": {
+              "measuredAt": "2024-10-31T10:00:00Z",
+              "value": 69.93
+            }
+          },
+          "weight": {
+            "count": 5,
+            "first": {
+              "measuredAt": "2024-10-03T10:00:00Z",
+              "value": 7955
+            },
+            "last": {
+              "measuredAt": "2024-10-31T10:00:00Z",
+              "value": 8487
+            }
+          }
+        },
+        "sleep": {
+          "count": 145,
+          "longestSeconds": 21600,
+          "totalSeconds": 1363280
+        }
+      },
+      "period": {
+        "endDayExclusive": {
+          "day": 1,
+          "month": 11,
+          "year": 2024
+        },
+        "endExclusive": "2024-11-01T00:00:00Z",
+        "start": "2024-10-01T00:00:00Z",
+        "startDay": {
+          "day": 1,
+          "month": 10,
+          "year": 2024
+        }
+      }
+    },
+    {
+      "ageMonth": 10,
+      "metrics": {
+        "diapers": {
+          "bloodReportedCount": 0,
+          "dirtyOnlyCount": 60,
+          "mixedCount": 116,
+          "mucusReportedCount": 4,
+          "stoolColors": {
+            "brown": 176
+          },
+          "stoolConsistencies": {
+            "soft": 176
+          },
+          "wetOnlyCount": 584
+        },
+        "feeding": {
+          "breastCount": 584,
+          "breastLeftSeconds": 210240,
+          "breastRightSeconds": 163520,
+          "expressedCount": 36,
+          "expressedML": 2340,
+          "formulaCount": 176,
+          "formulaML": 15800
+        },
+        "growth": {
+          "headCircumference": {
+            "count": 4,
+            "first": {
+              "measuredAt": "2024-11-07T10:00:00Z",
+              "value": 44.08
+            },
+            "last": {
+              "measuredAt": "2024-11-28T10:00:00Z",
+              "value": 44.84
+            }
+          },
+          "height": {
+            "count": 4,
+            "first": {
+              "measuredAt": "2024-11-07T10:00:00Z",
+              "value": 70.44
+            },
+            "last": {
+              "measuredAt": "2024-11-28T10:00:00Z",
+              "value": 71.97
+            }
+          },
+          "weight": {
+            "count": 4,
+            "first": {
+              "measuredAt": "2024-11-07T10:00:00Z",
+              "value": 8620
+            },
+            "last": {
+              "measuredAt": "2024-11-28T10:00:00Z",
+              "value": 9019
+            }
+          }
+        },
+        "sleep": {
+          "count": 145,
+          "longestSeconds": 21600,
+          "totalSeconds": 1364060
+        }
+      },
+      "period": {
+        "endDayExclusive": {
+          "day": 1,
+          "month": 12,
+          "year": 2024
+        },
+        "endExclusive": "2024-12-01T00:00:00Z",
+        "start": "2024-11-01T00:00:00Z",
+        "startDay": {
+          "day": 1,
+          "month": 11,
+          "year": 2024
+        }
+      }
+    },
+    {
+      "ageMonth": 11,
+      "metrics": {
+        "diapers": {
+          "bloodReportedCount": 0,
+          "dirtyOnlyCount": 56,
+          "mixedCount": 116,
+          "mucusReportedCount": 8,
+          "stoolColors": {
+            "brown": 172
+          },
+          "stoolConsistencies": {
+            "soft": 172
+          },
+          "wetOnlyCount": 576
+        },
+        "feeding": {
+          "breastCount": 576,
+          "breastLeftSeconds": 207360,
+          "breastRightSeconds": 161280,
+          "expressedCount": 40,
+          "expressedML": 2600,
+          "formulaCount": 172,
+          "formulaML": 15600
+        },
+        "growth": {
+          "headCircumference": {
+            "count": 4,
+            "first": {
+              "measuredAt": "2024-12-05T10:00:00Z",
+              "value": 45.09
+            },
+            "last": {
+              "measuredAt": "2024-12-26T10:00:00Z",
+              "value": 45.84
+            }
+          },
+          "height": {
+            "count": 4,
+            "first": {
+              "measuredAt": "2024-12-05T10:00:00Z",
+              "value": 72.48
+            },
+            "last": {
+              "measuredAt": "2024-12-26T10:00:00Z",
+              "value": 74.02
+            }
+          },
+          "weight": {
+            "count": 4,
+            "first": {
+              "measuredAt": "2024-12-05T10:00:00Z",
+              "value": 9152
+            },
+            "last": {
+              "measuredAt": "2024-12-26T10:00:00Z",
+              "value": 9551
+            }
+          }
+        },
+        "sleep": {
+          "count": 145,
+          "longestSeconds": 21600,
+          "totalSeconds": 1363760
+        }
+      },
+      "period": {
+        "endDayExclusive": {
+          "day": 1,
+          "month": 1,
+          "year": 2025
+        },
+        "endExclusive": "2025-01-01T00:00:00Z",
+        "start": "2024-12-01T00:00:00Z",
+        "startDay": {
+          "day": 1,
+          "month": 12,
+          "year": 2024
+        }
+      }
+    },
+    {
+      "ageMonth": 12,
+      "metrics": {
+        "diapers": {
+          "bloodReportedCount": 0,
+          "dirtyOnlyCount": 60,
+          "mixedCount": 116,
+          "mucusReportedCount": 8,
+          "stoolColors": {
+            "brown": 176
+          },
+          "stoolConsistencies": {
+            "soft": 176
+          },
+          "wetOnlyCount": 588
+        },
+        "feeding": {
+          "breastCount": 588,
+          "breastLeftSeconds": 211680,
+          "breastRightSeconds": 164640,
+          "expressedCount": 36,
+          "expressedML": 2340,
+          "formulaCount": 176,
+          "formulaML": 15760
+        },
+        "growth": {
+          "headCircumference": {
+            "count": 4,
+            "first": {
+              "measuredAt": "2025-01-02T10:00:00Z",
+              "value": 46.1
+            },
+            "last": {
+              "measuredAt": "2025-01-23T10:00:00Z",
+              "value": 46.85
+            }
+          },
+          "height": {
+            "count": 4,
+            "first": {
+              "measuredAt": "2025-01-02T10:00:00Z",
+              "value": 74.53
+            },
+            "last": {
+              "measuredAt": "2025-01-23T10:00:00Z",
+              "value": 76.06
+            }
+          },
+          "weight": {
+            "count": 4,
+            "first": {
+              "measuredAt": "2025-01-02T10:00:00Z",
+              "value": 9684
+            },
+            "last": {
+              "measuredAt": "2025-01-23T10:00:00Z",
+              "value": 10083
+            }
+          }
+        },
+        "sleep": {
+          "count": 145,
+          "longestSeconds": 21600,
+          "totalSeconds": 1363700
+        }
+      },
+      "period": {
+        "endDayExclusive": {
+          "day": 1,
+          "month": 2,
+          "year": 2025
+        },
+        "endExclusive": "2025-02-01T00:00:00Z",
+        "start": "2025-01-01T00:00:00Z",
+        "startDay": {
+          "day": 1,
+          "month": 1,
+          "year": 2025
+        }
+      }
+    }
+  ],
+  "schemaVersion": 1,
+  "status": "complete",
+  "totalDays": 31,
+  "totals": {
+    "diapers": {
+      "bloodReportedCount": 0,
+      "dirtyOnlyCount": 60,
+      "mixedCount": 116,
+      "mucusReportedCount": 8,
+      "stoolColors": {
+        "brown": 176
+      },
+      "stoolConsistencies": {
+        "soft": 176
+      },
+      "wetOnlyCount": 588
+    },
+    "feeding": {
+      "breastCount": 588,
+      "breastLeftSeconds": 211680,
+      "breastRightSeconds": 164640,
+      "expressedCount": 36,
+      "expressedML": 2340,
+      "formulaCount": 176,
+      "formulaML": 15760
+    },
+    "growth": {
+      "headCircumference": {
+        "count": 4,
+        "first": {
+          "measuredAt": "2025-01-02T10:00:00Z",
+          "value": 46.1
+        },
+        "last": {
+          "measuredAt": "2025-01-23T10:00:00Z",
+          "value": 46.85
+        }
+      },
+      "height": {
+        "count": 4,
+        "first": {
+          "measuredAt": "2025-01-02T10:00:00Z",
+          "value": 74.53
+        },
+        "last": {
+          "measuredAt": "2025-01-23T10:00:00Z",
+          "value": 76.06
+        }
+      },
+      "weight": {
+        "count": 4,
+        "first": {
+          "measuredAt": "2025-01-02T10:00:00Z",
+          "value": 9684
+        },
+        "last": {
+          "measuredAt": "2025-01-23T10:00:00Z",
+          "value": 10083
+        }
+      }
+    },
+    "sleep": {
+      "count": 145,
+      "longestSeconds": 21600,
+      "totalSeconds": 1363700
+    }
+  },
+  "window": {
+    "birthDay": {
+      "day": 1,
+      "month": 2,
+      "year": 2024
+    },
+    "id": {
+      "babyID": "E3260F53-3FB6-594D-BD51-A3C46DE2EF5A",
+      "kind": "month12"
+    },
+    "monthPeriods": [
+      {
+        "endDayExclusive": {
+          "day": 1,
+          "month": 3,
+          "year": 2024
+        },
+        "endExclusive": "2024-03-01T00:00:00Z",
+        "start": "2024-02-01T00:00:00Z",
+        "startDay": {
+          "day": 1,
+          "month": 2,
+          "year": 2024
+        }
+      },
+      {
+        "endDayExclusive": {
+          "day": 1,
+          "month": 4,
+          "year": 2024
+        },
+        "endExclusive": "2024-04-01T00:00:00Z",
+        "start": "2024-03-01T00:00:00Z",
+        "startDay": {
+          "day": 1,
+          "month": 3,
+          "year": 2024
+        }
+      },
+      {
+        "endDayExclusive": {
+          "day": 1,
+          "month": 5,
+          "year": 2024
+        },
+        "endExclusive": "2024-05-01T00:00:00Z",
+        "start": "2024-04-01T00:00:00Z",
+        "startDay": {
+          "day": 1,
+          "month": 4,
+          "year": 2024
+        }
+      },
+      {
+        "endDayExclusive": {
+          "day": 1,
+          "month": 6,
+          "year": 2024
+        },
+        "endExclusive": "2024-06-01T00:00:00Z",
+        "start": "2024-05-01T00:00:00Z",
+        "startDay": {
+          "day": 1,
+          "month": 5,
+          "year": 2024
+        }
+      },
+      {
+        "endDayExclusive": {
+          "day": 1,
+          "month": 7,
+          "year": 2024
+        },
+        "endExclusive": "2024-07-01T00:00:00Z",
+        "start": "2024-06-01T00:00:00Z",
+        "startDay": {
+          "day": 1,
+          "month": 6,
+          "year": 2024
+        }
+      },
+      {
+        "endDayExclusive": {
+          "day": 1,
+          "month": 8,
+          "year": 2024
+        },
+        "endExclusive": "2024-08-01T00:00:00Z",
+        "start": "2024-07-01T00:00:00Z",
+        "startDay": {
+          "day": 1,
+          "month": 7,
+          "year": 2024
+        }
+      },
+      {
+        "endDayExclusive": {
+          "day": 1,
+          "month": 9,
+          "year": 2024
+        },
+        "endExclusive": "2024-09-01T00:00:00Z",
+        "start": "2024-08-01T00:00:00Z",
+        "startDay": {
+          "day": 1,
+          "month": 8,
+          "year": 2024
+        }
+      },
+      {
+        "endDayExclusive": {
+          "day": 1,
+          "month": 10,
+          "year": 2024
+        },
+        "endExclusive": "2024-10-01T00:00:00Z",
+        "start": "2024-09-01T00:00:00Z",
+        "startDay": {
+          "day": 1,
+          "month": 9,
+          "year": 2024
+        }
+      },
+      {
+        "endDayExclusive": {
+          "day": 1,
+          "month": 11,
+          "year": 2024
+        },
+        "endExclusive": "2024-11-01T00:00:00Z",
+        "start": "2024-10-01T00:00:00Z",
+        "startDay": {
+          "day": 1,
+          "month": 10,
+          "year": 2024
+        }
+      },
+      {
+        "endDayExclusive": {
+          "day": 1,
+          "month": 12,
+          "year": 2024
+        },
+        "endExclusive": "2024-12-01T00:00:00Z",
+        "start": "2024-11-01T00:00:00Z",
+        "startDay": {
+          "day": 1,
+          "month": 11,
+          "year": 2024
+        }
+      },
+      {
+        "endDayExclusive": {
+          "day": 1,
+          "month": 1,
+          "year": 2025
+        },
+        "endExclusive": "2025-01-01T00:00:00Z",
+        "start": "2024-12-01T00:00:00Z",
+        "startDay": {
+          "day": 1,
+          "month": 12,
+          "year": 2024
+        }
+      },
+      {
+        "endDayExclusive": {
+          "day": 1,
+          "month": 2,
+          "year": 2025
+        },
+        "endExclusive": "2025-02-01T00:00:00Z",
+        "start": "2025-01-01T00:00:00Z",
+        "startDay": {
+          "day": 1,
+          "month": 1,
+          "year": 2025
+        }
+      }
+    ],
+    "period": {
+      "endDayExclusive": {
+        "day": 1,
+        "month": 2,
+        "year": 2025
+      },
+      "endExclusive": "2025-02-01T00:00:00Z",
+      "start": "2025-01-01T00:00:00Z",
+      "startDay": {
+        "day": 1,
+        "month": 1,
+        "year": 2025
+      }
+    },
+    "timeZoneIdentifier": "UTC"
+  },
+  "yearlyStatistics": {
+    "diapers": {
+      "bloodReportedCount": 0,
+      "dirtyOnlyCount": 692,
+      "mixedCount": 1384,
+      "mucusReportedCount": 80,
+      "stoolColors": {
+        "brown": 1400,
+        "yellow": 676
+      },
+      "stoolConsistencies": {
+        "soft": 2076
+      },
+      "wetOnlyCount": 6924
+    },
+    "feeding": {
+      "breastCount": 6924,
+      "breastLeftSeconds": 2492640,
+      "breastRightSeconds": 1938720,
+      "expressedCount": 460,
+      "expressedML": 29900,
+      "formulaCount": 2076,
+      "formulaML": 186680
+    },
+    "growth": {
+      "headCircumference": {
+        "count": 50,
+        "first": {
+          "measuredAt": "2024-02-01T10:00:00Z",
+          "value": 34.0
+        },
+        "last": {
+          "measuredAt": "2025-01-23T10:00:00Z",
+          "value": 46.85
+        }
+      },
+      "height": {
+        "count": 50,
+        "first": {
+          "measuredAt": "2024-02-01T10:00:00Z",
+          "value": 50.0
+        },
+        "last": {
+          "measuredAt": "2025-01-23T10:00:00Z",
+          "value": 76.06
+        }
+      },
+      "weight": {
+        "count": 50,
+        "first": {
+          "measuredAt": "2024-02-01T10:00:00Z",
+          "value": 3300
+        },
+        "last": {
+          "measuredAt": "2025-01-23T10:00:00Z",
+          "value": 10083
+        }
+      }
+    },
+    "sleep": {
+      "count": 1730,
+      "longestSeconds": 21600,
+      "totalSeconds": 16270540
+    }
+  }
+}

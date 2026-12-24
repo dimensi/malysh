@@ -46,12 +46,26 @@ actor PartnerPushAcknowledgements {
         currentScope()?.generation
     }
 
-    func record(_ acks: [PartnerPushAck], fallbackGeneration: UUID? = nil) {
-        guard !acks.isEmpty, let scope = currentScope(),
-              fallbackGeneration.map({ $0 == scope.generation }) ?? true else { return }
+    func record(_ acks: [PartnerPushAck], fallbackGeneration: UUID? = nil, accountScope: String? = nil) {
+        guard !acks.isEmpty else { return }
+        // One installation snapshot feeds both the scope binding and the
+        // account gate; the constraint is never written to disk — a scope's
+        // key and generation already pin it to one installation, and the
+        // flush of another scope skips the entry by generation.
+        guard !requiresAccountCheck, let identity = installation() else { return }
+        let scope = queue.bind(key: key(for: identity))
+        guard let scope, fallbackGeneration.map({ $0 == scope.generation }) ?? true,
+              Self.accepts(accountScope: accountScope, installationAccount: identity.account)
+        else { return }
         for ack in acks {
             queue.enqueue(ack, in: scope)
         }
+    }
+
+    /// An observation scoped to another installation's account never lands in
+    /// the current scope; a missing scope accepts it.
+    static func accepts(accountScope: String?, installationAccount: String?) -> Bool {
+        accountScope == nil || accountScope == installationAccount
     }
 
     func scanDeliveredFallbacks() async {
@@ -122,27 +136,65 @@ actor PartnerPushAcknowledgements {
     ) async {
         let diaries = Dictionary(grouping: entries) { $0.1.ack.diaryID }
         for entries in diaries.values {
-            for offset in stride(from: 0, to: entries.count, by: 16) {
+            offsets: for offset in stride(from: 0, to: entries.count, by: 16) {
                 guard !Task.isCancelled else { return }
                 let batch = Array(entries.dropFirst(offset).prefix(16)).filter {
                     PartnerPushAckQueue.isCurrent($0.1.ack, at: Date())
                 }
                 guard !batch.isEmpty else { continue }
-                do {
-                    try await send(batch.map(\.1.ack))
-                    queue.markSent(batch)
-                } catch PartnerPushError.rejected(404) {
-                    // A legacy relay has no route. Don't keep replaying this backlog.
-                    queue.markSent(diaries.values.flatMap(\.self))
+                switch await sendBatch(batch, all: diaries.values.flatMap(\.self), queue: queue, send: send) {
+                case .sent:
+                    continue
+                case .skippedDiary:
+                    break offsets
+                case .stopped:
                     return
-                } catch let PartnerPushError.rejected(status) where [400, 401, 403, 410, 413, 422].contains(status) {
-                    queue.markSent(batch)
-                } catch is CancellationError {
-                    return
-                } catch {
-                    // Keep the first observation on disk; another diary can still flush.
-                    break
                 }
+            }
+        }
+    }
+
+    private enum BatchOutcome {
+        case sent
+        case skippedDiary
+        case stopped
+    }
+
+    /// Sends one batch, retrying it once without reasons when a legacy relay
+    /// rejects the whole batch over the unknown reason field.
+    private static func sendBatch(
+        _ batch: [(URL, PartnerPushAckQueue.Entry)], all: [(URL, PartnerPushAckQueue.Entry)],
+        queue: PartnerPushAckQueue,
+        isolation _: isolated (any Actor)? = #isolation,
+        send: ([PartnerPushAck]) async throws -> Void
+    ) async -> BatchOutcome {
+        var acks = batch.map(\.1.ack)
+        var retried = false
+        while true {
+            do {
+                try await send(acks)
+                queue.markSent(batch)
+                return .sent
+            } catch PartnerPushError.rejected(400)
+                where !retried && acks.contains(where: { $0.reason != nil })
+            {
+                // One retry without reasons keeps the receipts, only the causes drop.
+                retried = true
+                for index in acks.indices {
+                    acks[index].reason = nil
+                }
+            } catch PartnerPushError.rejected(404) {
+                // A legacy relay has no route. Don't keep replaying this backlog.
+                queue.markSent(all)
+                return .stopped
+            } catch let PartnerPushError.rejected(status) where [400, 401, 403, 410, 413, 422].contains(status) {
+                queue.markSent(batch)
+                return .sent
+            } catch is CancellationError {
+                return .stopped
+            } catch {
+                // Keep the first observation on disk; another diary can still flush.
+                return .skippedDiary
             }
         }
     }
@@ -150,7 +202,9 @@ actor PartnerPushAcknowledgements {
     /// UIKit grants a best-effort window without holding notification completions
     /// or waiting for the relay's separate registration/event worker.
     @MainActor
-    static func submit(_ acks: [PartnerPushAck] = [], fallbackGeneration: UUID? = nil, scanFallbacks: Bool = false) {
+    static func submit(_ acks: [PartnerPushAck] = [], fallbackGeneration: UUID? = nil, scanFallbacks: Bool = false,
+                       accountScope: String? = nil)
+    {
         guard let shared else { return }
         var task: Task<Void, Never>?
         var lease = UIBackgroundTaskIdentifier.invalid
@@ -167,7 +221,7 @@ actor PartnerPushAcknowledgements {
                     UIApplication.shared.endBackgroundTask(lease)
                 }
             }
-            await shared.record(acks, fallbackGeneration: fallbackGeneration)
+            await shared.record(acks, fallbackGeneration: fallbackGeneration, accountScope: accountScope)
             if scanFallbacks, !Task.isCancelled {
                 await shared.scanDeliveredFallbacks()
             }

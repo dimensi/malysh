@@ -24,21 +24,24 @@ final class DiaryPDFRendererTests: XCTestCase {
         XCTAssertEqual(page.bounds(for: .mediaBox).width, 595.28, accuracy: 0.1)
         XCTAssertEqual(page.bounds(for: .mediaBox).height, 841.89, accuracy: 0.1)
         let summary = try XCTUnwrap(page.string)
+        let normalizedSummary = summary.replacingOccurrences(of: "\u{00A0}", with: " ")
+            .replacingOccurrences(of: "\u{202F}", with: " ")
+            .replacingOccurrences(of: "\u{2009}", with: " ")
         XCTAssertTrue(summary.split(whereSeparator: \.isWhitespace).joined(separator: " ").contains(name))
         XCTAssertTrue(summary.contains("Последние измерения"))
         XCTAssertFalse(summary.contains("продолжается"))
         XCTAssertEqual(detailed.page(at: 0)?.string, summary)
         XCTAssertEqual(annotated.page(at: 0)?.string, summary)
-        for phrase in ["Андрей", "1–7 ноября 2026", "сегодня", "до 13:20", "UTC+3",
+        for phrase in ["Андрей", "1—7 ноября 2026", "сегодня", "до 13:20", "UTC+3",
                        "Записи за 1 из 6 дней", "Нет записей за день", "Нет данных для сводки",
-                       "31 декабря 2025 · до периода"]
+                       "31 декабря 2025 г. · до периода"]
         {
-            XCTAssertTrue(summary.contains(phrase), "Missing summary phrase: \(phrase)")
+            XCTAssertTrue(normalizedSummary.contains(phrase), "Missing summary phrase: \(phrase)")
         }
         let text = try XCTUnwrap(detailed.string)
         XCTAssertTrue(text.contains("Нет подробных записей за день"))
         XCTAssertGreaterThan(detailed.pageCount, brief.pageCount)
-        for phrase in ["Подробные записи", "Смесь, 60 мл", "01.11.2026 23:50", "02.11.2026 02:10",
+        for phrase in ["Подробные записи", "Смесь, 60 мл", "01.11.2026, 23:50", "02.11.2026, 02:10",
                        "Левая 1 мин 5 с", "продолжается", "49,25 см"]
         {
             XCTAssertTrue(text.contains(phrase), "Missing detailed phrase: \(phrase)")
@@ -72,10 +75,13 @@ final class DiaryPDFRendererTests: XCTestCase {
         let brief = try render(report, detailed: false, notes: false)
         let detailed = try render(report, detailed: true, notes: true)
         let summary = try XCTUnwrap(brief.string)
+        let normalizedSummary = summary.replacingOccurrences(of: "\u{00A0}", with: " ")
+            .replacingOccurrences(of: "\u{202F}", with: " ")
+            .replacingOccurrences(of: "\u{2009}", with: " ")
         XCTAssertGreaterThan(brief.pageCount, 1)
-        XCTAssertTrue(summary.contains("Записи по дням · продолжение"))
-        XCTAssertTrue(summary.contains("12 октября — 7 ноября 2026"))
-        XCTAssertTrue(summary.contains("Записи за 1 из 26 дней"))
+        XCTAssertTrue(normalizedSummary.contains("Записи по дням · продолжение"))
+        XCTAssertTrue(normalizedSummary.contains("12 октября — 7 ноября 2026"))
+        XCTAssertTrue(normalizedSummary.contains("Записи за 1 из 26 дней"))
         XCTAssertFalse(summary.contains("Нет записей за день"))
         XCTAssertFalse(summary.contains("Нет данных для сводки"))
         XCTAssertEqual(detailed.page(at: brief.pageCount - 1)?.string, brief.page(at: brief.pageCount - 1)?.string)

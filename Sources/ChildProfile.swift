@@ -15,8 +15,12 @@ public extension Baby {
             let minutes = Int(end.timeIntervalSince(start) / 60)
             days = minutes / 1440
             if days == 0 {
-                let hours = minutes / 60
-                return hours == 0 ? "\(minutes) мин." : "\(hours) ч. \(minutes % 60) мин."
+                return Duration.seconds(end.timeIntervalSince(start)).formatted(
+                    .units(
+                        allowed: [.hours, .minutes], width: .narrow,
+                        fractionalPart: .hide(rounded: .towardZero)
+                    )
+                )
             }
         } else {
             guard let birthday = day.date(calendar: gregorian) else { return nil }
@@ -25,18 +29,18 @@ public extension Baby {
             days = gregorian.dateComponents([.day], from: start, to: end).day ?? 0
         }
         if days < 7 {
-            return "\(days) дн."
+            return String(localized: "\(days) дн.")
         }
         let parts = gregorian.dateComponents([.year, .month], from: start, to: end)
         let years = parts.year ?? 0
         let months = parts.month ?? 0
         if years == 0, months == 0 {
-            return "\(days / 7) нед. \(days % 7) дн."
+            return String(localized: "\(days / 7) нед. \(days % 7) дн.")
         }
         if years == 0 {
-            return "\(months) мес."
+            return String(localized: "\(months) мес.")
         }
-        return months == 0 ? "\(years) г." : "\(years) г. \(months) мес."
+        return months == 0 ? String(localized: "\(years) г.") : String(localized: "\(years) г. \(months) мес.")
     }
 
     func displayedBirthDate(calendar: Calendar = .current) -> Date {
@@ -50,14 +54,14 @@ public enum MeasurementType: String, Codable, CaseIterable, Sendable {
     case weight, height, headCircumference
     public var label: String {
         switch self {
-        case .weight: "Вес"
-        case .height: "Рост"
-        case .headCircumference: "Окружность головы"
+        case .weight: String(localized: "Вес")
+        case .height: String(localized: "Рост")
+        case .headCircumference: String(localized: "Окружность головы")
         }
     }
 
     public var unit: String {
-        self == .weight ? "г" : "см"
+        self == .weight ? String(localized: "г") : String(localized: "см")
     }
 }
 
@@ -66,13 +70,17 @@ public enum ChildProfileError: Error, LocalizedError {
          conflict
     public var errorDescription: String? {
         switch self {
-        case .conflict: "Запись изменилась или удалена на другом устройстве. Откройте её снова."
-        case .emptyName: "Введите имя ребёнка."
-        case .futureBirthday: "Дата и время рождения не могут быть в будущем."
-        case .invalidBirthTime: "Это время недоступно для выбранной даты. Проверьте дату и время рождения."
-        case .invalidMeasurement: "Введите положительное конечное значение."
-        case .futureMeasurement: "Дата измерения не может быть в будущем."
-        case .missingConfirmedBirthday: "Укажите дату рождения, чтобы сохранить измерения при рождении."
+        case .conflict: String(localized: "Запись изменилась или удалена на другом устройстве. Откройте её снова.")
+        case .emptyName: String(localized: "Введите имя ребёнка.")
+        case .futureBirthday: String(localized: "Дата и время рождения не могут быть в будущем.")
+        case .invalidBirthTime: String(
+                localized: "Это время недоступно для выбранной даты. Проверьте дату и время рождения."
+            )
+        case .invalidMeasurement: String(localized: "Введите положительное конечное значение.")
+        case .futureMeasurement: String(localized: "Дата измерения не может быть в будущем.")
+        case .missingConfirmedBirthday: String(
+                localized: "Укажите дату рождения, чтобы сохранить измерения при рождении."
+            )
         }
     }
 }
@@ -106,13 +114,65 @@ public struct ChildMeasurement: Identifiable, Codable, Sendable, Equatable {
         guard measuredAt <= now else { throw ChildProfileError.futureMeasurement }
     }
 
-    public static func editorText(value: Double) -> String {
-        String(value)
+    public static func editorText(value: Double, locale: Locale = .current) -> String {
+        value.formatted(.number.locale(locale).grouping(.never).precision(.significantDigits(1 ... 17)))
     }
 
-    public static func convertedWeightText(_ text: String, toKilograms: Bool) -> String? {
-        guard let number = Double(text.replacingOccurrences(of: ",", with: ".")) else { return nil }
-        return editorText(value: number * (toKilograms ? 0.001 : 1000))
+    public static func editorValue(_ text: String, locale: Locale = .current) -> Double? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let decimalSeparator = locale.decimalSeparator ?? "."
+        let normalized = if decimalSeparator != ".", trimmed.filter({ $0 == "." }).count == 1,
+                            !trimmed.contains(decimalSeparator)
+        {
+            trimmed.replacingOccurrences(of: ".", with: decimalSeparator)
+        } else if decimalSeparator == ".", trimmed.filter({ $0 == "," }).count == 1,
+                  !trimmed.contains(".")
+        {
+            trimmed.replacingOccurrences(of: ",", with: ".")
+        } else {
+            trimmed
+        }
+        guard hasFullNumberSyntax(normalized, decimalSeparator: decimalSeparator) else { return nil }
+        return try? FloatingPointFormatStyle<Double>.number.locale(locale).parseStrategy.parse(normalized)
+    }
+
+    private static func hasFullNumberSyntax(_ text: String, decimalSeparator: String) -> Bool {
+        guard !decimalSeparator.isEmpty else { return false }
+        var mantissa = text[...]
+        var exponent: Substring?
+        if let index = mantissa.firstIndex(where: { $0 == "e" || $0 == "E" }) {
+            exponent = mantissa[mantissa.index(after: index)...]
+            mantissa = mantissa[..<index]
+        }
+        if let exponent {
+            var digits = exponent
+            if digits.first == "+" || digits.first == "-" {
+                digits = digits.dropFirst()
+            }
+            guard !digits.isEmpty, digits.allSatisfy(isDecimalDigit) else { return false }
+        }
+        if mantissa.first == "+" || mantissa.first == "-" {
+            mantissa = mantissa.dropFirst()
+        }
+        let components = String(mantissa).components(separatedBy: decimalSeparator)
+        guard components.count <= 2,
+              components.allSatisfy({ $0.allSatisfy(isDecimalDigit) })
+        else { return false }
+        return components.contains { !$0.isEmpty }
+    }
+
+    /// Unicode decimal digits only; `isWholeNumber` also accepts superscripts that ICU truncates.
+    private static func isDecimalDigit(_ character: Character) -> Bool {
+        character.unicodeScalars.count == 1
+            && character.unicodeScalars.allSatisfy(CharacterSet.decimalDigits.contains)
+    }
+
+    public static func convertedWeightText(
+        _ text: String, toKilograms: Bool, locale: Locale = .current
+    ) -> String? {
+        guard let number = editorValue(text, locale: locale) else { return nil }
+        return editorText(value: number * (toKilograms ? 0.001 : 1000), locale: locale)
     }
 
     public static func newestFirst(_ lhs: Self, _ rhs: Self) -> Bool {

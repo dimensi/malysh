@@ -129,6 +129,7 @@ final class DomainTests: XCTestCase {
         check(start: 48, end: fortyMinutes + 3, elapsed: fortyMinutes - 45, detail: "≈40 мин")
         check(start: 3, end: fortyMinutes + 48, elapsed: fortyMinutes + 45, detail: "40 мин")
         check(start: 0, end: fortyMinutes, elapsed: fortyMinutes, detail: "40 мин")
+        check(start: 0, end: 3600, elapsed: 3600, detail: "1 ч 0 мин")
     }
 
     func testDaylightSavingDaysUseCalendarBoundaries() throws {
@@ -151,6 +152,46 @@ final class DomainTests: XCTestCase {
             )
             XCTAssertEqual(stats.sleepSeconds, Double(hours * 3600))
         }
+        let dstNow = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 3, day: 8, hour: 5)))
+        let dstStart = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 3, day: 8, hour: 3)))
+        let dstNewStart = try XCTUnwrap(
+            calendar.date(from: DateComponents(year: 2026, month: 3, day: 8, hour: 1, minute: 30))
+        )
+        let dstSleep = CareEvent(babyID: babyID, kind: .sleep, start: dstStart)
+        let dstAdjusted = try dstSleep.adjustingActiveStart(to: dstNewStart, now: dstNow)
+        XCTAssertEqual(dstAdjusted.start, dstNewStart)
+        XCTAssertEqual(dstAdjusted.elapsed(now: dstNow), 2.5 * 3600)
+    }
+
+    // AT: without a switch the running side itself moves its start in either
+    // direction; a finished timer cannot be adjusted through this operation.
+    func testActiveStartAdjustmentWithoutSwitchMovesTheRunningSide() throws {
+        let now = origin.addingTimeInterval(3600)
+        let start = origin.addingTimeInterval(600)
+        let event = CareEvent(babyID: babyID, kind: .breast, start: start, side: .right)
+
+        let earlier = try event.adjustingActiveStart(to: start.addingTimeInterval(-300), now: now)
+        XCTAssertEqual(earlier.start, start.addingTimeInterval(-300))
+        XCTAssertEqual(earlier.sideStartedAt, earlier.start)
+        XCTAssertNil(earlier.breastSwitchTimes)
+        let earlierSides = earlier.breastDurations(now: now)
+        XCTAssertEqual(earlierSides.left, 0)
+        XCTAssertEqual(earlierSides.right, now.timeIntervalSince(earlier.start))
+
+        let later = try event.adjustingActiveStart(to: start.addingTimeInterval(600), now: now)
+        XCTAssertEqual(later.sideStartedAt, later.start)
+        let laterSides = later.breastDurations(now: now)
+        XCTAssertEqual(laterSides.left, 0)
+        XCTAssertEqual(laterSides.right, now.timeIntervalSince(later.start))
+        XCTAssertThrowsError(try event.adjustingActiveStart(to: now.addingTimeInterval(1), now: now)) {
+            XCTAssertEqual($0 as? ActiveTimerStartAdjustmentError, .futureStart)
+        }
+
+        var finished = event
+        finished.finish(at: now)
+        XCTAssertThrowsError(try finished.adjustingActiveStart(to: start, now: now)) {
+            XCTAssertEqual($0 as? ActiveTimerStartAdjustmentError, .notActiveTimer)
+        }
     }
 
     func testValidationRejectsInvalidInputs() {
@@ -167,5 +208,10 @@ final class DomainTests: XCTestCase {
         event.leftSeconds = 0
         event.sideStartedAt = origin.addingTimeInterval(-1)
         XCTAssertThrowsError(try event.validate(now: origin))
+
+        var invalidHistory = CareEvent(babyID: babyID, kind: .breast, start: origin, side: .left,
+                                       sideStartedAt: origin.addingTimeInterval(60), leftSeconds: 60)
+        invalidHistory.breastSwitchTimes = [origin.addingTimeInterval(120)]
+        XCTAssertThrowsError(try invalidHistory.validate(now: origin.addingTimeInterval(3600)))
     }
 }

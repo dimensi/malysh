@@ -5,10 +5,15 @@ import Synchronization
 @MainActor
 protocol PhotoLibraryWriting {
     func saveOriginal(_ data: Data, capturedAt: Date, requestPermission: Bool) async throws -> String
+    func saveVideo(_ fileURL: URL, requestPermission: Bool) async throws -> String
     func authorizeAdding() async -> Bool
 }
 
 extension PhotoLibraryWriting {
+    func saveVideo(_: URL, requestPermission _: Bool) async throws -> String {
+        throw PhotoFailure.invalidImage
+    }
+
     func authorizeAdding() async -> Bool {
         false
     }
@@ -18,14 +23,24 @@ enum PhotoFailure: LocalizedError, Equatable {
     case permission, invalidImage, unknownWrite, diaryReadOnly, sharedDiaryUnavailable, storageFull, missingDate
     var errorDescription: String? {
         switch self {
-        case .permission: "Разрешите добавление фотографий в настройках iPhone."
-        case .invalidImage: "Не удалось прочитать фотографию."
-        case .unknownWrite: "Сохранение в Фото было прервано. Проверьте медиатеку: повторное сохранение остановлено, чтобы избежать дубликата."
-        case .missingDate: "У фотографии нет доступной даты съёмки. Выберите дату перед добавлением."
-        case .storageFull: "Недостаточно места для новых снимков. Завершите сохранение ожидающих фотографий и повторите."
-        case .diaryReadOnly: "Для добавления фото попросите владельца дневника дать вам право на изменения."
+        case .permission:
+            String(localized: "Разрешите добавление фотографий в настройках iPhone.")
+        case .invalidImage:
+            String(localized: "Не удалось прочитать фотографию.")
+        case .unknownWrite:
+            String(
+                localized: "Сохранение в Фото было прервано. Проверьте медиатеку: повторное сохранение остановлено, чтобы избежать дубликата."
+            )
+        case .missingDate:
+            String(localized: "У фотографии нет доступной даты съёмки. Выберите дату перед добавлением.")
+        case .storageFull:
+            String(
+                localized: "Недостаточно места для новых снимков. Завершите сохранение ожидающих фотографий и повторите."
+            )
+        case .diaryReadOnly:
+            String(localized: "Для добавления фото попросите владельца дневника дать вам право на изменения.")
         case .sharedDiaryUnavailable:
-            "Синхронизация iCloud недоступна. Проверьте её состояние в настройках приложения."
+            String(localized: "Синхронизация iCloud недоступна. Проверьте её состояние в настройках приложения.")
         }
     }
 }
@@ -54,6 +69,18 @@ final class PhotoLibraryService: PhotoLibraryWriting {
         return value
     }
 
+    func saveVideo(_ fileURL: URL, requestPermission: Bool) async throws -> String {
+        var status = PHPhotoLibrary.authorizationStatus(for: .addOnly)
+        if status == .notDetermined, requestPermission {
+            status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
+        }
+        guard status == .authorized || status == .limited else { throw PhotoFailure.permission }
+        let identifier = PhotoAssetIdentifier()
+        try await PHPhotoLibrary.shared().performChanges(Self.videoChanges(url: fileURL, identifier: identifier))
+        guard let value = identifier.value else { throw PhotoFailure.unknownWrite }
+        return value
+    }
+
     /// PhotoKit executes changes on its transaction queue. Build this closure outside
     /// MainActor isolation so the runtime never expects the main executor here.
     private nonisolated static func creationChanges(
@@ -65,6 +92,16 @@ final class PhotoLibraryService: PhotoLibraryWriting {
             let request = PHAssetCreationRequest.forAsset()
             request.creationDate = capturedAt
             request.addResource(with: .photo, data: data, options: nil)
+            identifier.set(request.placeholderForCreatedAsset?.localIdentifier)
+        }
+    }
+
+    private nonisolated static func videoChanges(
+        url: URL, identifier: PhotoAssetIdentifier
+    ) -> @Sendable () -> Void {
+        {
+            let request = PHAssetCreationRequest.forAsset()
+            request.addResource(with: .video, fileURL: url, options: nil)
             identifier.set(request.placeholderForCreatedAsset?.localIdentifier)
         }
     }

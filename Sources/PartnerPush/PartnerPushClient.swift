@@ -21,7 +21,20 @@ final class PartnerPushClient {
     private var startObservers: [Task<Void, Never>] = []
     private var reportedTokens: [String: ReportedToken] = [:]
     private var allowedDiaries: Set<UUID>?
+    weak var pendingFallbackNotifier: PartnerEventNotifier?
     private var relayUpdate: Task<Void, Never>?
+    /// Cards asked to dismiss whose actual ActivityKit state has not landed yet.
+    private var dismissing: Set<String> = []
+    /// Pending account-change decision: armed by the raw signal, resolved only
+    /// by a verified account check.
+    private var pendingAccountChange: PartnerAccountChangeExpectation?
+    /// Armed card → the installation account its observations belong to. The
+    /// ack actor records them only while this scope still matches, and the
+    /// flush re-checks it, so a replaced installation cannot adopt them.
+    private var armedAckAccounts: [String: String] = [:]
+    /// Armed cards whose original scope cannot be proven: their observations
+    /// are never recorded.
+    private var unconfirmableAckActivityIDs: Set<String> = []
 
     private struct ReportedToken: Equatable {
         let account: String
@@ -122,20 +135,75 @@ final class PartnerPushClient {
         await submit { [worker] in await worker.revokeAllPartnerRosters() }.value
     }
 
-    func accountDidChange() {
+    /// The raw signal drops account-bound state immediately but does not close
+    /// cards: the decision waits for a verified comparison in
+    /// `accountCheckResolved`. Bindings are captured per card before the
+    /// memberships drop; a repeated signal keeps the original binding.
+    func accountDidChange(previousVerifiedAccount: String?) {
         Task {
             await PartnerPushAcknowledgements.shared?.accountDidChange()
             PartnerPushAcknowledgements.submit()
         }
+        let fresh = PartnerAccountChangeExpectation(
+            activityIDs: Set(Activity<CareActivityAttributes>.activities
+                .filter { $0.attributes.partnerPush == true }.map(\.id)),
+            activityAccounts: armedAccountBindings(previousVerifiedAccount: previousVerifiedAccount)
+        )
+        let merged = pendingAccountChange?.merging(fresh) ?? fresh
+        pendingAccountChange = merged
+        // The ack scope of an armed card is fixed once: a repeated signal
+        // keeps the original binding, and an unprovable scope stays
+        // unprovable.
+        for id in merged.activityIDs where armedAckAccounts[id] == nil {
+            if let account = merged.activityAccounts[id] {
+                armedAckAccounts[id] = account
+            } else {
+                unconfirmableAckActivityIDs.insert(id)
+            }
+        }
         cachedMemberships.removeAll()
         snapshot?.memberships.removeAll()
         removePendingFallbacks(excluding: [])
-        for activity in Activity<CareActivityAttributes>.activities where activity.attributes.partnerPush == true {
-            stopObserving(activity)
-            dismissActivity?(activity.id)
-        }
         publish()
         accessDidChange()
+    }
+
+    /// A completed verified check resolves the decision. A card provably bound
+    /// to another account closes through `dismiss` (cause `account_changed`,
+    /// observation kept for the lifecycle ack); its acks still carry the
+    /// original scope, so they flush only under the installation they belong
+    /// to. An unknown binding and a matching account close nothing; a
+    /// temporary failure notifies nothing and keeps the decision for the next
+    /// check.
+    func accountCheckResolved(outcome: PartnerAccountCheckOutcome) {
+        guard let pending = pendingAccountChange else { return }
+        pendingAccountChange = nil
+        let closing = pending.cardsToClose(after: outcome)
+        guard !closing.isEmpty else { return }
+        let armedCards = Activity<CareActivityAttributes>.activities.filter {
+            $0.attributes.partnerPush == true && closing.contains($0.id)
+        }
+        for activity in armedCards {
+            dismiss(activity, reason: .accountChanged)
+        }
+    }
+
+    /// Per-card bindings captured before the memberships drop: the card's
+    /// reported token, its diary membership, then the last verified identity
+    /// or installation registration.
+    private func armedAccountBindings(previousVerifiedAccount: String?) -> [String: String] {
+        let installationAccount = (try? PartnerPushIdentity.load())?.account
+        var bindings: [String: String] = [:]
+        for activity in Activity<CareActivityAttributes>.activities where activity.attributes.partnerPush == true {
+            let diaryID = activity.attributes.babyID
+            if let account = reportedTokens[activity.id]?.account
+                ?? snapshot?.memberships[diaryID]?.account ?? cachedMemberships[diaryID]?.account
+                ?? previousVerifiedAccount ?? installationAccount
+            {
+                bindings[activity.id] = account
+            }
+        }
+        return bindings
     }
 
     func accessDidChange() {
@@ -197,28 +265,51 @@ final class PartnerPushClient {
             removePendingFallbacks(excluding: currentDiaries)
         }
         for activity in Activity<CareActivityAttributes>.activities where activity.attributes.partnerPush == true {
-            if allows(activity, snapshot: snapshot) {
+            if let reason = disallowReason(for: activity, snapshot: snapshot) {
+                dismiss(activity, reason: reason)
+            } else {
                 observe(activity)
                 if let token = activity.pushToken {
                     report(activity, token: Self.hex(token))
                 }
-            } else {
-                dismiss(activity)
             }
         }
     }
 
     private func allows(_ activity: Activity<CareActivityAttributes>, snapshot: PartnerPushWorker.Snapshot) -> Bool {
+        disallowReason(for: activity, snapshot: snapshot) == nil
+    }
+
+    /// The first unmet condition for keeping a card, or `nil`. The concrete
+    /// reason feeds the lifecycle ack once ActivityKit reports the dismissal.
+    private func disallowReason(for activity: Activity<CareActivityAttributes>,
+                                snapshot: PartnerPushWorker.Snapshot) -> PartnerPushAckReason?
+    {
         let diaryID = activity.attributes.babyID
-        guard snapshot.cloudEnabled, snapshot.visibleDiaries.contains(diaryID),
-              ActivityAuthorizationInfo().areActivitiesEnabled,
-              snapshot.preferences.kinds.contains(activity.content.state.kind)
-        else { return false }
-        guard let account = snapshot.memberships[diaryID]?.account else { return true }
-        return reportedTokens[activity.id].map { $0.account == account } ?? true
+        if !snapshot.cloudEnabled {
+            return .cloudDisabled
+        }
+        if !snapshot.visibleDiaries.contains(diaryID) {
+            return .diaryHidden
+        }
+        if !ActivityAuthorizationInfo().areActivitiesEnabled {
+            return .activitiesDisabled
+        }
+        if !snapshot.preferences.kinds.contains(activity.content.state.kind) {
+            return .kindDisabled
+        }
+        guard let account = snapshot.memberships[diaryID]?.account else { return nil }
+        if let reported = reportedTokens[activity.id], reported.account != account {
+            return .accountMismatch
+        }
+        return nil
     }
 
     private func removePendingFallbacks(excluding diaries: Set<UUID>) {
+        if let pendingFallbackNotifier {
+            pendingFallbackNotifier.removePendingFallbacks(excluding: diaries)
+            return
+        }
         Task {
             let center = UNUserNotificationCenter.current()
             let pending = await center.pendingNotificationRequests()
@@ -248,7 +339,16 @@ final class PartnerPushClient {
         let state = activity.activityState
         guard stateObservations[activity.id] == nil else { return }
         recordAcknowledgements(for: activity, content: activity.content.state, state: state)
-        guard state != .dismissed else { return }
+        guard state != .dismissed else {
+            // The card is already gone; drop stale dismissal bookkeeping and
+            // any relay token it may still hold.
+            report(activity, token: "")
+            dismissing.remove(activity.id)
+            PartnerActivityCloseCauses.remove(activity.id)
+            armedAckAccounts.removeValue(forKey: activity.id)
+            unconfirmableAckActivityIDs.remove(activity.id)
+            return
+        }
         observedActivities[activity.id] = activity
 
         if state != .ended {
@@ -322,6 +422,10 @@ final class PartnerPushClient {
     private func recordAcknowledgements(for activity: Activity<CareActivityAttributes>,
                                         content: CareActivityAttributes.ContentState, state: ActivityState? = nil)
     {
+        // An armed card without a provable scope records nothing: the relay
+        // keeps causes only with the installation of its own account.
+        guard !unconfirmableAckActivityIDs.contains(activity.id) else { return }
+        let accountScope = armedAckAccounts[activity.id]
         let attributes = activity.attributes
         let date = Date()
         var acks: [PartnerPushAck] = []
@@ -341,18 +445,56 @@ final class PartnerPushClient {
         }
         if let (stage, transition) = terminal,
            let ack = PartnerPushAck(eventID: attributes.eventID, diaryID: attributes.babyID,
-                                    stage: stage, transition: transition, observedAt: date, activityID: activity.id)
+                                    stage: stage, transition: transition, observedAt: date, activityID: activity.id,
+                                    reason: terminalReason(stage, for: activity, content: content))
         {
             acks.append(ack)
         }
         if !acks.isEmpty {
-            PartnerPushAcknowledgements.submit(acks)
+            PartnerPushAcknowledgements.submit(acks, accountScope: accountScope)
         }
     }
 
-    private func dismiss(_ activity: Activity<CareActivityAttributes>) {
-        recordAcknowledgements(for: activity, content: activity.content.state, state: activity.activityState)
-        stopObserving(activity)
+    /// ActivityKit reports only the resulting state, not the cause. A reason the
+    /// app recorded before closing the card wins; otherwise the card's own end
+    /// content or a removal mark names a regular finish, and anything else is an
+    /// external dismissal by the user or the system. `stale` carries no reason.
+    private func terminalReason(_ stage: PartnerPushAck.Stage,
+                                for activity: Activity<CareActivityAttributes>,
+                                content: CareActivityAttributes.ContentState) -> PartnerPushAckReason?
+    {
+        guard stage != .activityStale else { return nil }
+        if let reason = PartnerActivityCloseCauses.reason(for: activity.id) {
+            return reason
+        }
+        if content.end != nil {
+            return .finished
+        }
+        if content.removed == true || content.deleted == true {
+            return .removed
+        }
+        return .external
+    }
+
+    /// Publish-side refusal: form the ack for the current state first, then
+    /// record the concrete cause and ask for the dismissal, keeping the
+    /// observation alive so the actual ActivityKit state lands in a lifecycle
+    /// ack with that cause.
+    private func dismiss(_ activity: Activity<CareActivityAttributes>, reason: PartnerPushAckReason) {
+        guard dismissing.insert(activity.id).inserted else { return }
+        let state = activity.activityState
+        recordAcknowledgements(for: activity, content: activity.content.state, state: state)
+        guard state != .dismissed else {
+            // The card is already gone: the formed ack is final, nothing to dismiss.
+            report(activity, token: "")
+            dismissing.remove(activity.id)
+            PartnerActivityCloseCauses.remove(activity.id)
+            armedAckAccounts.removeValue(forKey: activity.id)
+            unconfirmableAckActivityIDs.remove(activity.id)
+            return
+        }
+        PartnerActivityCloseCauses.record(reason, for: activity.id)
+        report(activity, token: "")
         dismissActivity?(activity.id)
     }
 
@@ -362,19 +504,40 @@ final class PartnerPushClient {
         contentObservations.removeValue(forKey: activity.id)?.cancel()
         observedActivities.removeValue(forKey: activity.id)
         report(activity, token: "")
+        // The final state's ack was already formed; drop the dismissal
+        // bookkeeping together with the observation.
+        dismissing.remove(activity.id)
+        PartnerActivityCloseCauses.remove(activity.id)
+        armedAckAccounts.removeValue(forKey: activity.id)
+        unconfirmableAckActivityIDs.remove(activity.id)
     }
 
     private func report(_ activity: Activity<CareActivityAttributes>, token: String) {
         if !token.isEmpty {
+            // A dismissing card is already closing under its own binding: a
+            // republish must never re-report its token under another account.
             guard !Task.isCancelled, activity.activityState != .ended, activity.activityState != .dismissed,
+                  !dismissing.contains(activity.id),
                   let snapshot, allows(activity, snapshot: snapshot) else { return }
         } else if reportedTokens[activity.id] == nil {
             return
         }
         let diaryID = activity.attributes.babyID
-        guard let account = reportedTokens[activity.id]?.account ?? snapshot?.memberships[diaryID]?
+        var account = reportedTokens[activity.id]?.account ?? snapshot?.memberships[diaryID]?
             .account ?? cachedMemberships[diaryID]?.account
-        else { return }
+        if unconfirmableAckActivityIDs.contains(activity.id) {
+            // Without a provable original scope the card never adopts a fresh
+            // roster account; only its known binding may still be
+            // unregistered. A repeated signal does not lift this.
+            guard token.isEmpty, let account else { return }
+        } else if let scoped = armedAckAccounts[activity.id] {
+            // Before the decision resolves, an armed card reports only under
+            // its original binding; a fresh roster under another account must
+            // not adopt its token.
+            guard account == nil || account == scoped else { return }
+            account = account ?? scoped
+        }
+        guard let account else { return }
         let report = ReportedToken(account: account, token: token)
         guard reportedTokens[activity.id] != report else { return }
         if !token.isEmpty, reportedTokens[activity.id] == nil {

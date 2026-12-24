@@ -36,6 +36,18 @@ public struct HealthSchedule: Decodable, Sendable {
     public let sources: [Source]
     private let items: [Item]
 
+    /// Canonical Russian schedule rows used as the reference for localizing saved snapshots.
+    var referenceItems: [HealthPlanItem] {
+        items.map { item in
+            HealthPlanItem(
+                key: item.key, title: item.title, kind: item.kind, infections: item.infections ?? [],
+                dose: item.dose, source: item.source, age: item.age, condition: item.condition,
+                approximate: item.approximate, yearWindow: item.yearWindow, annual: item.annual,
+                guidance: item.guidance
+            )
+        }
+    }
+
     public static let russian: HealthSchedule? = {
         guard let url = Bundle.main.url(forResource: "health-ru", withExtension: "json"),
               let data = try? Data(contentsOf: url)

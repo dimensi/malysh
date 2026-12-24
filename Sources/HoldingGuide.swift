@@ -63,14 +63,18 @@ struct HoldingGuideSource: Decodable, Equatable, Identifiable, Sendable {
 }
 
 enum HoldingGuideDateFormat {
-    static func label(from isoDate: String) -> String {
-        guard let date = try? Date(isoDate, strategy: .iso8601.year().month().day()) else {
+    static func label(from isoDate: String, locale: Locale = .current,
+                      calendar: Calendar = .current) -> String
+    {
+        let isoStyle = Date.ISO8601FormatStyle(timeZone: calendar.timeZone).year().month().day()
+        guard let date = try? isoStyle.parse(isoDate), isoStyle.format(date) == isoDate else {
             return isoDate
         }
-        return date.formatted(
-            Date.FormatStyle(locale: Locale(identifier: "ru_RU"))
-                .day().month(.wide).year()
-        )
+        var gregorian = Calendar(identifier: .gregorian)
+        gregorian.timeZone = calendar.timeZone
+        let style = Date.FormatStyle(locale: locale, calendar: gregorian, timeZone: gregorian.timeZone)
+            .day().month(.wide).year()
+        return date.formatted(style)
     }
 }
 
@@ -153,15 +157,15 @@ enum HoldingGuideCatalogError: Error, Equatable, Sendable {
     var message: String {
         switch self {
         case .missingResource:
-            "Файл справочника не найден в приложении."
+            String(localized: "Файл справочника не найден в приложении.")
         case .unreadable:
-            "Не удалось прочитать данные справочника."
+            String(localized: "Не удалось прочитать данные справочника.")
         case let .unsupportedSchemaVersion(version):
-            "Версия справочника \(version) не поддерживается."
+            String(localized: "Версия справочника \(version) не поддерживается.")
         case .invalidReferences:
-            "В справочнике есть некорректные ссылки."
+            String(localized: "В справочнике есть некорректные ссылки.")
         case let .missingImages(names):
-            "Не хватает иллюстраций: \(names.joined(separator: ", "))."
+            String(localized: "Не хватает иллюстраций: \(names.joined(separator: ", ")).")
         }
     }
 }
@@ -256,20 +260,22 @@ enum HoldingGuideSectionKind: String, CaseIterable, Sendable {
 
     var title: String {
         switch self {
-        case .fromBirth: "С рождения"
-        case .byAge: "По возрастному ориентиру"
-        case .upcoming: "На будущее"
-        case .bySkills: "По навыкам"
-        case .noAgeGuide: "Без возрастного ориентира"
+        case .fromBirth: String(localized: "С рождения")
+        case .byAge: String(localized: "По возрастному ориентиру")
+        case .upcoming: String(localized: "На будущее")
+        case .bySkills: String(localized: "По навыкам")
+        case .noAgeGuide: String(localized: "Без возрастного ориентира")
         }
     }
 
     var explanation: String? {
         switch self {
         case .bySkills:
-            "Без подтверждённой даты рождения ориентируйтесь на навыки ребёнка. Возраст на карточке — ориентир, а не допуск."
+            String(
+                localized: "Без подтверждённой даты рождения ориентируйтесь на навыки ребёнка. Возраст на карточке — ориентир, а не допуск."
+            )
         case .noAgeGuide:
-            "Возрастной ориентир для этой позы ещё не установлен."
+            String(localized: "Возрастной ориентир для этой позы ещё не установлен.")
         case .fromBirth, .byAge, .upcoming:
             nil
         }

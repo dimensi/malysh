@@ -37,7 +37,7 @@ struct DiaryPDFReportView: View {
         case loading
         case empty
         case failed
-        case ready(DiaryPDFFile, PDFDocument)
+        case ready(DiaryPDFFile, PDFDocument, Request)
     }
 
     private var hasAccess: Bool {
@@ -71,7 +71,7 @@ struct DiaryPDFReportView: View {
             ToolbarItem(placement: .topBarTrailing) {
                 if hasAccess, !invalidated, case .ready = phase {
                     Button {
-                        guard refreshDay(), hasAccess, !invalidated, case let .ready(file, _) = phase else { return }
+                        guard refreshDay(), hasAccess, !invalidated, case let .ready(file, _, _) = phase else { return }
                         sharedFile = file
                     } label: {
                         Label("Поделиться PDF", systemImage: "square.and.arrow.up")
@@ -142,8 +142,10 @@ struct DiaryPDFReportView: View {
                     attempt += 1
                 }
             }
-        case let .ready(file, document):
-            DiaryPDFPreview(file: file, document: document)
+        case let .ready(file, document, request):
+            let identifier = "diary.pdf.ready.\(request.settings.period.rawValue)."
+                + (request.settings.detailed ? "detailed" : "brief") + ".\(file.id.uuidString)"
+            DiaryPDFPreview(file: file, document: document, accessibilityIdentifier: identifier)
                 .id(file.id)
         }
     }
@@ -194,7 +196,7 @@ struct DiaryPDFReportView: View {
                 guard let document = PDFDocument(url: file.url), document.pageCount > 0 else {
                     throw CocoaError(.fileReadCorruptFile)
                 }
-                phase = .ready(file, document)
+                phase = .ready(file, document, job)
             } else {
                 phase = .empty
             }
@@ -229,10 +231,10 @@ private struct PDFReportSettings: Equatable, Sendable {
 
         var label: String {
             switch self {
-            case .three: "3 дня"
-            case .seven: "7 дней"
-            case .thirty: "30 дней"
-            case .custom: "Выбрать даты"
+            case .three: String(localized: "3 дня")
+            case .seven: String(localized: "7 дней")
+            case .thirty: String(localized: "30 дней")
+            case .custom: String(localized: "Выбрать даты")
             }
         }
     }
@@ -355,6 +357,7 @@ private struct PDFReportSettingsView: View {
 private struct DiaryPDFPreview: UIViewRepresentable {
     let file: DiaryPDFFile
     let document: PDFDocument
+    let accessibilityIdentifier: String
 
     /// Keep the URL backing PDFKit alive until UIKit dismantles the preview.
     func makeCoordinator() -> DiaryPDFFile {
@@ -367,11 +370,13 @@ private struct DiaryPDFPreview: UIViewRepresentable {
         view.backgroundColor = .systemGroupedBackground
         view.document = document
         view.autoScales = true
-        view.accessibilityIdentifier = "diary.pdf.preview"
+        view.accessibilityIdentifier = accessibilityIdentifier
         return view
     }
 
-    func updateUIView(_: PDFView, context _: Context) {}
+    func updateUIView(_ uiView: PDFView, context _: Context) {
+        uiView.accessibilityIdentifier = accessibilityIdentifier
+    }
 }
 
 private struct DiaryPDFShareSheet: UIViewControllerRepresentable {
@@ -405,7 +410,7 @@ final class DiaryPDFFile: Identifiable, Sendable {
 
     init() throws {
         directory = Self.sessionDirectory.appendingPathComponent(id.uuidString, isDirectory: true)
-        url = directory.appendingPathComponent("Отчёт для педиатра.pdf")
+        url = directory.appendingPathComponent(String(localized: "Отчёт для педиатра.pdf"))
         try FileManager.default.createDirectory(
             at: directory, withIntermediateDirectories: true,
             attributes: [.protectionKey: FileProtectionType.complete]

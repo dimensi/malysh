@@ -1,0 +1,56 @@
+name: MilestoneDemo
+options:
+  xcodeVersion: "27.0"
+  deploymentTarget:
+    iOS: "27.0"
+packages:
+  MilestoneCelebration:
+    path: ../../Packages/MilestoneCelebration
+targets:
+  MilestoneDemo:
+    type: application
+    platform: iOS
+    sources:
+      - Sources
+      - path: Milestones
+        type: folder
+        buildPhase: resources
+      - path: ../../Resources/MilestoneAnimation
+        type: folder
+        buildPhase: resources
+      - path: MilestoneAudio
+        type: folder
+        buildPhase: resources
+    dependencies:
+      - package: MilestoneCelebration
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.dimensi.malysh.milestonedemo
+        SWIFT_VERSION: "6.0"
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_CFBundleDisplayName: Вехи
+  MilestoneDemoUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: UITests
+    dependencies:
+      - target: MilestoneDemo
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.dimensi.malysh.milestonedemo.uitests
+        SWIFT_VERSION: "6.0"
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: MilestoneDemo
+schemes:
+  MilestoneDemo:
+    build:
+      targets:
+        MilestoneDemo: all
+    run:
+      config: Debug
+    test:
+      config: Debug
+      targets:
+        - name: MilestoneDemoUITests
+          parallelizable: false

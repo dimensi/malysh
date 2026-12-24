@@ -32,6 +32,17 @@ final class CareActivityRuntime {
 
     var activeTimersDidChange: ((Set<UUID>) -> Void)?
 
+    /// Wiring lives outside `init` so the initializer stays under the lint's
+    /// complexity budget.
+    private static func observePendingMirrors(_ coordinator: any CareActivityCoordinating, store: AppStore) {
+        coordinator.pendingMirrorsDidChange = { [weak store] in
+            Task { @MainActor [weak store] in
+                guard let store, store.ready else { return }
+                await store.refreshPendingPartnerEvents()
+            }
+        }
+    }
+
     init(persistence: Persistence? = nil,
          coordinator: any CareActivityCoordinating = CareActivityCoordinator(),
          widgetSnapshotStore: WidgetSnapshotStore? = nil,
@@ -50,6 +61,12 @@ final class CareActivityRuntime {
         store.activePartnerTimer = { [weak self] babyID, kind in
             self?.hasActivePartnerTimer(babyID: babyID, kind: kind) ?? false
         }
+        // A relay card transition is mirrored into the pending cache by the
+        // coordinator run of a publication whose overlay read already happened.
+        // One coalesced refresh keeps the projection and the widget snapshot in
+        // the same cycle; the snapshot's semantic comparison suppresses no-op
+        // writes and WidgetKit reloads.
+        Self.observePendingMirrors(coordinator, store: store)
         NotificationCenter.default.publisher(for: .NSPersistentStoreRemoteChange)
             .merge(with: NotificationCenter.default.publisher(for: .malyshSharingChanged))
             .map { @Sendable in (name: $0.name, sender: NotificationSender($0)) }
@@ -61,7 +78,9 @@ final class CareActivityRuntime {
                         Task { await DiaryAutoExportRuntime.shared.invalidateRevokedDeliveries(in: store) }
                     }
                     guard store.cloudMirroringEnabled else { return }
-                    store.syncStatus = "Доступ к дневнику изменён · ожидаем обновление iCloud"
+                    store.syncStatus = String(
+                        localized: "Доступ к дневнику изменён · ожидаем обновление iCloud"
+                    )
                     store.perform { try store.refreshAccess() }
                     store.publishOutputsNow()
                     PartnerPushClient.shared?.accessDidChange()
@@ -70,8 +89,11 @@ final class CareActivityRuntime {
                 }
             }
             .store(in: &subscriptions)
-        store.persistence.cloudAccountDidChange = { [weak store] in
-            PartnerPushClient.shared?.accountDidChange()
+        store.persistence.cloudAccountDidChange = { [weak store] previousAccount in
+            // The raw signal arms the per-card decision; the cards close only
+            // after the verified check confirms a different account or a
+            // sign-out.
+            PartnerPushClient.shared?.accountDidChange(previousVerifiedAccount: previousAccount)
             store?.handleCloudAccountChange()
         }
         NotificationCenter.default.publisher(for: NSPersistentCloudKitContainer.eventChangedNotification)
@@ -200,7 +222,9 @@ final class CareActivityRuntime {
         // read; `ensureReady` re-reads it so the route resolves against the
         // fresh pending event.
         await ensureReady(checkCloudAccount: false)
-        let unavailable = "Дневник недоступен. Проверьте доступ к нему и попробуйте ещё раз."
+        let unavailable = String(
+            localized: "Дневник недоступен. Проверьте доступ к нему и попробуйте ещё раз."
+        )
         guard store.ready, let babyID = route.babyID,
               store.visibleBabies.contains(where: { $0.id == babyID })
         else {

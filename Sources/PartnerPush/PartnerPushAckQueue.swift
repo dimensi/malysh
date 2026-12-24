@@ -1,6 +1,33 @@
 import CryptoKit
 import Foundation
 
+/// Close cause reported with a lifecycle ack. ActivityKit does not say who
+/// ended a card, so the app records its own close reasons and otherwise infers
+/// from the card content. The raw values mirror the relay's allowlist; codes
+/// carry no user data.
+enum PartnerPushAckReason: String, Codable, Sendable {
+    case finished
+    case removed
+    case external
+    case summaryExpired = "summary_expired"
+    case diaryHidden = "diary_hidden"
+    case remoteDismissed = "remote_dismissed"
+    case dismissedBefore = "dismissed_before"
+    case tombstone
+    case remoteEnded = "remote_ended"
+    case eventMissing = "event_missing"
+    case endedWithoutEvent = "ended_without_event"
+    case mismatch
+    case duplicate
+    case systemEnded = "system_ended"
+    case cloudDisabled = "cloud_disabled"
+    case activitiesDisabled = "activities_disabled"
+    case kindDisabled = "kind_disabled"
+    case accountMismatch = "account_mismatch"
+    case accountChanged = "account_changed"
+    case unspecified
+}
+
 struct PartnerPushAck: Codable, Equatable, Sendable {
     enum Stage: String, Codable, Sendable {
         case nse
@@ -22,16 +49,20 @@ struct PartnerPushAck: Codable, Equatable, Sendable {
     let observedAt: Int64
     let deliveryID: String?
     let activityID: String?
+    /// Mutable so a batch a legacy relay rejects for the unknown field can be
+    /// retried once as an identical batch without reasons.
+    var reason: PartnerPushAckReason?
     private static let zeroID = UUID(uuid: (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0))
 
     init?(eventID: UUID, diaryID: UUID, stage: Stage, transition: Transition, observedAt: Date = Date(),
-          deliveryID: UUID? = nil, activityID: String? = nil)
+          deliveryID: UUID? = nil, activityID: String? = nil, reason: PartnerPushAckReason? = nil)
     {
         guard eventID != Self.zeroID, diaryID != Self.zeroID, deliveryID != Self.zeroID, Self.valid(
             stage,
             transition: transition,
             hasDelivery: deliveryID != nil,
-            hasActivity: activityID != nil
+            hasActivity: activityID != nil,
+            reason: reason
         )
         else { return nil }
         self.eventID = eventID.uuidString.lowercased()
@@ -41,20 +72,27 @@ struct PartnerPushAck: Codable, Equatable, Sendable {
         self.observedAt = Self.milliseconds(observedAt)
         self.deliveryID = deliveryID?.uuidString.lowercased()
         self.activityID = activityID
+        self.reason = reason
     }
 
-    private static func valid(_ stage: Stage, transition: Transition, hasDelivery: Bool, hasActivity: Bool) -> Bool {
+    private static func valid(_ stage: Stage, transition: Transition, hasDelivery: Bool, hasActivity: Bool,
+                              reason: PartnerPushAckReason?) -> Bool
+    {
+        // A reason is a close cause: it names why a lifecycle ack ends a card.
+        if reason != nil, transition != .ended || (stage != .activityEnded && stage != .activityDismissed) {
+            return false
+        }
         switch stage {
         case .nse, .appBackground, .appForeground:
-            hasDelivery && !hasActivity && transition != .updated
+            return hasDelivery && !hasActivity && transition != .updated
         case .activityContent:
-            hasDelivery && hasActivity
+            return hasDelivery && hasActivity
         case .activityEnded, .activityDismissed:
-            !hasDelivery && hasActivity && transition == .ended
+            return !hasDelivery && hasActivity && transition == .ended
         case .activityStale:
-            !hasDelivery && hasActivity && transition == .updated
+            return !hasDelivery && hasActivity && transition == .updated
         case .fallbackDelivered:
-            !hasDelivery && !hasActivity && transition != .updated
+            return !hasDelivery && !hasActivity && transition != .updated
         }
     }
 

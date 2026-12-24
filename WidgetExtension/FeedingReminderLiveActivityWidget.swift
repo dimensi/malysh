@@ -4,7 +4,7 @@ import SwiftUI
 import WidgetKit
 
 struct FeedingReminderLiveActivityWidget: Widget {
-    private let title = "Пора кормить"
+    private let title = String(localized: "Пора кормить")
     private let appearance = CareActivityAppearance.feeding
 
     var body: some WidgetConfiguration {
@@ -159,19 +159,11 @@ private struct FeedingReminderElapsed: View {
         Text(compactElapsedLabel)
             .monospacedDigit()
             .accessibilityLabel("С последнего кормления прошло")
-            .accessibilityValue(state.elapsedLabel)
+            .accessibilityValue(state.localizedElapsedLabel)
     }
 
     private var compactElapsedLabel: String {
-        // The persisted label uses Russian plural forms and also serves as the spoken value.
-        state.elapsedLabel.split(separator: " ").map { component in
-            switch component {
-            case "час", "часа", "часов": "ч"
-            case "минута", "минуты", "минут": "мин"
-            default: String(component)
-            }
-        }
-        .joined(separator: " ")
+        state.localizedCompactElapsedLabel
     }
 }
 
@@ -182,7 +174,7 @@ private struct FeedingReminderCompactElapsed: View {
     var body: some View {
         if !isLimitedInWidth {
             ViewThatFits(in: .horizontal) {
-                Text(state.elapsedLabel).fixedSize()
+                Text(state.localizedElapsedLabel).fixedSize()
                 Text("Пора")
             }
             .font(.caption2.weight(.medium))
@@ -190,7 +182,7 @@ private struct FeedingReminderCompactElapsed: View {
             .frame(width: 64, alignment: .trailing)
             .foregroundStyle(.white)
             .accessibilityLabel("С последнего кормления прошло")
-            .accessibilityValue(state.elapsedLabel)
+            .accessibilityValue(state.localizedElapsedLabel)
         }
     }
 }

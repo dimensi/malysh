@@ -1,0 +1,116 @@
+{
+  "sourceLanguage": "ru",
+  "strings": {
+    "CFBundleDisplayName": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Malysh"
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Malysh"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Малыш"
+          }
+        }
+      }
+    },
+    "CFBundleDisplayNameDev": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Малыш Dev"
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Malysh Dev"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Malysh Dev"
+          }
+        }
+      }
+    },
+    "NSCalendarsFullAccessUsageDescription": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Choose an existing calendar event to link to a visit in the Health section."
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Денсаулық бөліміндегі қабылдауға күнтізбедегі бар оқиғаны байланыстыру үшін."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Выбрать существующее событие календаря для связи с визитом в разделе «Здоровье»."
+          }
+        }
+      }
+    },
+    "NSCameraUsageDescription": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Scan medical documents and take photos of your baby for the family diary."
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Медициналық құжаттарды сканерлеу және отбасылық күнделік үшін сәбиді суретке түсіру үшін."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Сканировать медицинские документы и фотографировать малыша для дневника."
+          }
+        }
+      }
+    },
+    "NSPhotoLibraryAddUsageDescription": {
+      "localizations": {
+        "en-US": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Save photos and videos to Photos on this iPhone."
+          }
+        },
+        "kk-Cyrl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Фотосуреттер мен бейнелерді осы iPhone-дағы «Фото» қолданбасына сақтау үшін."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Сохранять фото и видео в «Фото» на этом iPhone."
+          }
+        }
+      }
+    }
+  },
+  "version": "1.0"
+}

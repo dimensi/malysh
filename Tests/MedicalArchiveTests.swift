@@ -1,8 +1,8 @@
 import CryptoKit
 import Foundation
+@testable import Malysh
 import UIKit
 import XCTest
-@testable import Malysh
 
 @MainActor
 final class MedicalArchiveTests: XCTestCase {
@@ -15,7 +15,10 @@ final class MedicalArchiveTests: XCTestCase {
         let bounds = CGRect(x: 0, y: 0, width: 240, height: 300)
         let data = UIGraphicsPDFRenderer(bounds: bounds).pdfData { context in
             context.beginPage()
-            ("Synthetic report" as NSString).draw(at: CGPoint(x: 20, y: 20), withAttributes: [.font: UIFont.systemFont(ofSize: 14)])
+            ("Synthetic report" as NSString).draw(
+                at: CGPoint(x: 20, y: 20),
+                withAttributes: [.font: UIFont.systemFont(ofSize: 14)]
+            )
         }
         try data.write(to: fixture)
         let baby = UUID()
@@ -35,7 +38,30 @@ final class MedicalArchiveTests: XCTestCase {
         XCTAssertEqual(original, data)
         let suggestion = try await archive.suggestTitle(item, access: access)
         XCTAssertEqual(suggestion, "Synthetic report")
-        try await archive.review(item, title: "Checked", category: .exams, access: access)
+        let unreviewed = root.appendingPathComponent("unreviewed")
+        try FileManager.default.createDirectory(at: unreviewed, withIntermediateDirectories: false)
+        _ = try MedicalArchivePortable.stage([item], at: unreviewed) { _ in data }
+        let unreviewedManifest = try String(contentsOf: unreviewed.appendingPathComponent("manifest.json"),
+                                            encoding: .utf8)
+        XCTAssertFalse(unreviewedManifest.contains("Synthetic report"))
+        XCTAssertTrue(unreviewedManifest.contains("\"reviewed\" : false"))
+        let scope = SHA256.hash(data: Data(access.scope.utf8)).map { String(format: "%02x", $0) }.joined()
+        let parent = folder.appendingPathComponent(scope).appendingPathComponent(baby.uuidString)
+        let itemFolder = parent.appendingPathComponent(item.id.uuidString)
+        let interrupted = parent.appendingPathComponent("." + item.id.uuidString)
+        try FileManager.default.moveItem(at: itemFolder, to: interrupted)
+        let recovered = try await MedicalArchive(root: folder).items(access)
+        XCTAssertEqual(recovered.map(\.id), [item.id])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: itemFolder.path))
+        try Data("invalid metadata".utf8).write(to: itemFolder.appendingPathComponent("metadata.json"))
+        let missingMetadata = try await archive.inspection(access)
+        XCTAssertEqual(missingMetadata.items.count, 1)
+        XCTAssertEqual(missingMetadata.unavailableOriginals, 0)
+        XCTAssertFalse(try XCTUnwrap(missingMetadata.items.first).reviewed)
+        let recoveredOriginal = try await archive.original(XCTUnwrap(missingMetadata.items.first), access: access)
+        XCTAssertEqual(recoveredOriginal, data)
+        try await archive.review(XCTUnwrap(missingMetadata.items.first), title: "Checked",
+                                 category: .exams, access: access)
         let reopened = try await MedicalArchive(root: folder).items(access)
         XCTAssertEqual(reopened.first?.title, "Checked")
         XCTAssertEqual(reopened.first?.category, .exams)
@@ -46,10 +72,12 @@ final class MedicalArchiveTests: XCTestCase {
         unsafeTitle.title = "=../../Synthetic report"
         let paths = try MedicalArchivePortable.stage([unsafeTitle], at: staged) { _ in data }
         XCTAssertEqual(paths.count, 3)
+        let readme = try String(contentsOf: staged.appendingPathComponent("README.txt"), encoding: .utf8)
+        XCTAssertTrue(readme.contains("shasum -a 256"))
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         let manifest = try decoder.decode(MedicalArchivePortable.Manifest.self,
-            from: Data(contentsOf: staged.appendingPathComponent("manifest.json")))
+                                          from: Data(contentsOf: staged.appendingPathComponent("manifest.json")))
         let exported = try XCTUnwrap(manifest.documents.first)
         XCTAssertEqual(manifest.schemaVersion, 1)
         XCTAssertEqual(exported.title, unsafeTitle.title)
@@ -62,6 +90,35 @@ final class MedicalArchiveTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: staged.appendingPathComponent(exported.original.path)), data)
         XCTAssertTrue(try String(contentsOf: staged.appendingPathComponent("index.csv"), encoding: .utf8)
             .contains("'=../../Synthetic report"))
+        let destination = root.appendingPathComponent("snapshots")
+        try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: false)
+        try await archive.copySnapshot(paths, from: staged, to: destination, access: access)
+        let prior = try XCTUnwrap(FileManager.default.contentsOfDirectory(
+            at: destination, includingPropertiesForKeys: nil
+        ).first)
+        let priorManifest = try Data(contentsOf: prior.appendingPathComponent("manifest.json"))
+        do {
+            try await archive.copySnapshot(paths + ["missing-original"], from: staged, to: destination, access: access)
+            XCTFail("A failed copy must not be published")
+        } catch {}
+        let snapshots = try FileManager.default.contentsOfDirectory(at: destination, includingPropertiesForKeys: nil)
+        XCTAssertEqual(snapshots, [prior])
+        XCTAssertEqual(try Data(contentsOf: prior.appendingPathComponent("manifest.json")), priorManifest)
+        try Data("damaged".utf8).write(to: itemFolder.appendingPathComponent("original"))
+        let damaged = try await archive.inspection(access)
+        XCTAssertTrue(damaged.items.isEmpty)
+        XCTAssertEqual(damaged.unavailableOriginals, 1)
+        do {
+            try await archive.export(to: root, access: access)
+            XCTFail("A partial archive must not be reported as a complete export")
+        } catch MedicalArchive.Failure.damagedArchive {}
+        try data.write(to: itemFolder.appendingPathComponent("original"))
+        let incompletePNG = Data(UIGraphicsImageRenderer(size: CGSize(width: 4, height: 4))
+            .pngData { _ in }.prefix(33))
+        do {
+            _ = try await archive.importPhoto(incompletePNG, access: access)
+            XCTFail("A truncated image cannot be accepted as a readable original")
+        } catch MedicalArchive.Failure.invalid {}
         let isolated = try await archive.items(other)
         XCTAssertTrue(isolated.isEmpty)
         try await archive.importFile(fixture, access: other)
@@ -84,6 +141,11 @@ final class MedicalArchiveTests: XCTestCase {
         ))
         XCTAssertNil(mixed.category)
         XCTAssertNil(mixed.documentDate)
+        let kazakh = try XCTUnwrap(LocalMedicalDocumentRecognition.filingSuggestion(
+            from: "Қан талдауы\nҚұжат күні: 2028-02-29"
+        ))
+        XCTAssertEqual(kazakh.category, .labs)
+        XCTAssertEqual(kazakh.documentDate, "2028-02-29")
         XCTAssertNil(LocalMedicalDocumentRecognition.filingSuggestion(from: "  "))
     }
 
@@ -112,5 +174,16 @@ final class MedicalArchiveTests: XCTestCase {
         let secondAfterPurge = try await archive.items(second)
         XCTAssertTrue(firstAfterPurge.isEmpty)
         XCTAssertEqual(secondAfterPurge.count, 1)
+
+        // HE-ARCH: switching Health modes must not reveal the other mode's archive.
+        let online = HealthAccess(babyID: second.babyID, scope: "account:fixture")
+        let offline = HealthAccess(babyID: second.babyID, scope: online.scope, localMode: true)
+        try await archive.importFile(fixture, access: online)
+        let offlineItems = try await archive.items(offline)
+        XCTAssertTrue(offlineItems.isEmpty)
+        try await archive.importFile(fixture, access: offline)
+        try await archive.purge([second.babyID], scopes: ["offline:account:fixture"])
+        let onlineAfterPurge = try await archive.items(online)
+        XCTAssertEqual(onlineAfterPurge.count, 1)
     }
 }

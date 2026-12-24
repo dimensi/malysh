@@ -1,0 +1,90 @@
+{
+  "review": "source",
+  "copy": {
+    "slides/01-together": {
+      "title": "Один дневник\nдля двух родителей",
+      "description": "Кормления, сон и подгузники — вместе"
+    },
+    "slides/02-partner": {
+      "title": "Кто покормил\nи когда?",
+      "description": "Общая история и таймеры на обоих iPhone"
+    },
+    "slides/03-widgets": {
+      "title": "Виджеты днём\nи ночью",
+      "description": "Кормления и сон прямо на экране «Домой»"
+    },
+    "slides/04-live-activities": {
+      "title": "Важное всегда\nна виду",
+      "description": "Кормление, сон и напоминания",
+      "caption": "Примеры состояний Live Activities"
+    },
+    "slides/05-statistics": {
+      "title": "День\nв цифрах",
+      "description": "Итоги кормлений, сна и подгузников"
+    },
+    "slides/06-watch": {
+      "title": "Таймер кормления\nна запястье",
+      "description": "Сторона и время кормления на Apple Watch"
+    },
+    "slides/07-siri": {
+      "title": "Дневник и уход\nчерез Siri",
+      "description": "Запускайте действия голосом"
+    },
+    "slides/08-growth": {
+      "title": "Как растёт\nмалыш",
+      "description": "Вес, рост и окружность головы"
+    },
+    "slides/09-photos": {
+      "title": "Фото первых\nмесяцев",
+      "description": "Сохраните маленькие большие моменты"
+    },
+    "slides/10-report": {
+      "title": "Отчёт\nдля педиатра",
+      "description": "Измерения и записи в одном PDF"
+    },
+    "watchSlides/01-diary": {
+      "title": "Дневник\nна запястье"
+    },
+    "watchSlides/02-feeding": {
+      "title": "Кормление\nс часов"
+    },
+    "watchSlides/03-sleep": {
+      "title": "Время\nдля сна"
+    },
+    "watchSlides/04-today": {
+      "title": "День\nв цифрах"
+    },
+    "duoSlides/01-diary": {
+      "title": "Всё важное\nо малыше",
+      "description": "Дневник на iPhone Duo"
+    },
+    "duoSlides/02-history": {
+      "title": "День\nза днём",
+      "description": "История и подробности рядом"
+    },
+    "duoOuter/02-history": {
+      "title": "Виджеты днём\nи ночью",
+      "description": "Размер XL на внешнем экране iPhone Duo"
+    },
+    "duoSlides/03-statistics": {
+      "title": "День\nв цифрах",
+      "description": "Итоги и ритм рядом"
+    },
+    "duoSlides/04-profile": {
+      "title": "Малыш\nрастёт",
+      "description": "Профиль и замеры рядом"
+    },
+    "duoSlides/05-gallery": {
+      "title": "Фото первых\nмесяцев",
+      "description": "Альбом и превью рядом"
+    },
+    "creative/02-search-results": {
+      "title": "Дневник младенца\nдля двоих",
+      "description": "Кормления, сон и подгузники"
+    },
+    "social/cover": {
+      "title": "Один дневник\nдля двух родителей",
+      "description": "Малыш · дневник младенца"
+    }
+  }
+}

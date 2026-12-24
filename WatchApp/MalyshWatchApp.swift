@@ -24,6 +24,7 @@ private struct WatchDiaryView: View {
     private enum Page: Hashable {
         case bottle(diaryID: UUID, type: BottleType)
         case timer(diaryID: UUID, eventID: UUID)
+        case timerStart(diaryID: UUID, eventID: UUID)
         case today(UUID)
         case stoolDetails(WatchStoolTarget)
     }
@@ -158,7 +159,8 @@ private struct WatchDiaryView: View {
             guard !Task.isCancelled, pendingRoute == route else { return }
             pendingRoute = nil
             routeMessage = route.destination == .activity
-                ? "Таймер завершён или недоступен." : "Этот дневник недоступен."
+                ? String(localized: "Таймер завершён или недоступен.")
+                : String(localized: "Этот дневник недоступен.")
         }
         .task(id: stoolOffer?.target.eventID) {
             guard let offer = stoolOffer else { return }
@@ -335,7 +337,7 @@ private struct WatchDiaryView: View {
 
     private func feedingTile(_ diary: WatchDiary, tileSide: CGFloat?, compact: Bool) -> some View {
         WatchCareTile(
-            title: "Кормление", artwork: "WidgetFeedingArt", tint: AppDesign.Palette.feeding,
+            title: String(localized: "Кормление"), artwork: "WidgetFeedingArt", tint: AppDesign.Palette.feeding,
             tileSide: tileSide, compact: compact
         ) {
             feedingChoice = diary.id
@@ -349,7 +351,7 @@ private struct WatchDiaryView: View {
             presenting: feedingChoice
         ) { diaryID in
             ForEach(BreastSide.allCases, id: \.self) { side in
-                Button("\(side.label) грудь") { startBreast(side, diaryID: diaryID) }
+                Button(side.breastTitle) { startBreast(side, diaryID: diaryID) }
             }
             ForEach(BottleType.allCases, id: \.self) { type in
                 Button(type.watchLabel) {
@@ -363,7 +365,7 @@ private struct WatchDiaryView: View {
 
     private func diaperTile(_ diary: WatchDiary, tileSide: CGFloat?, compact: Bool) -> some View {
         WatchCareTile(
-            title: "Подгузник", artwork: "WidgetDiaperArt", tint: AppDesign.Palette.diaper,
+            title: String(localized: "Подгузник"), artwork: "WidgetDiaperArt", tint: AppDesign.Palette.diaper,
             tileSide: tileSide, compact: compact
         ) {
             diaperChoice = DiaperChoice(diaryID: diary.id)
@@ -385,7 +387,7 @@ private struct WatchDiaryView: View {
 
     private func sleepTile(_ diary: WatchDiary, tileSide: CGFloat?, compact: Bool) -> some View {
         WatchCareTile(
-            title: "Сон", artwork: "WidgetSleepArt", tint: AppDesign.Palette.sleep,
+            title: String(localized: "Сон"), artwork: "WidgetSleepArt", tint: AppDesign.Palette.sleep,
             tileSide: tileSide, compact: compact
         ) {
             openSleep(diaryID: diary.id)
@@ -480,7 +482,7 @@ private struct WatchDiaryView: View {
 
     private var emptyDiary: some View {
         VStack(alignment: .leading, spacing: AppDesign.Spacing.group) {
-            Text("Малыш").font(.headline).accessibilityAddTraits(.isHeader)
+            Text(verbatim: String(localized: "app.name")).font(.headline).accessibilityAddTraits(.isHeader)
             if store.isCompanionInstalled == false {
                 Text("Установите «Малыш» на iPhone.")
             } else if !store.hasSnapshot {
@@ -506,7 +508,7 @@ private struct WatchDiaryView: View {
             if let diary = store.selectedDiary, diary.id == diaryID, diary.canWrite {
                 WatchBottleView(type: type, store: store, diaryID: diaryID)
             } else {
-                unavailable("Запись в дневник недоступна")
+                unavailable(String(localized: "Запись в дневник недоступна"))
             }
         case let .timer(diaryID, eventID):
             if let diary = store.selectedDiary, diary.id == diaryID,
@@ -515,24 +517,37 @@ private struct WatchDiaryView: View {
                })
             {
                 WatchTimerView(store: store, event: event, canWrite: diary.canWrite,
-                               pendingSync: diary.isPendingPartnerEvent(event.id))
-                {
+                               pendingSync: diary.isPendingPartnerEvent(event.id),
+                               onAdjustStart: {
+                                   path.append(.timerStart(diaryID: diaryID, eventID: eventID))
+                               }) {
                     path = []
                 }
             } else {
-                unavailable("Таймер больше не активен")
+                unavailable(String(localized: "Таймер больше не активен"))
+            }
+        case let .timerStart(diaryID, eventID):
+            if let diary = store.selectedDiary, diary.id == diaryID,
+               let event = diary.events.first(where: {
+                   $0.id == eventID && $0.end == nil && ($0.kind == .breast || $0.kind == .sleep)
+               })
+            {
+                WatchTimerStartView(store: store, event: event, diaryID: diaryID, canWrite: diary.canWrite,
+                                    pendingSync: diary.isPendingPartnerEvent(event.id))
+            } else {
+                unavailable(String(localized: "Таймер больше не активен"))
             }
         case let .today(diaryID):
             if let diary = store.selectedDiary, diary.id == diaryID {
                 WatchTodayView(diary: diary)
             } else {
-                unavailable("Дневник недоступен")
+                unavailable(String(localized: "Дневник недоступен"))
             }
         case let .stoolDetails(target):
             if target.canEdit(in: store.selectedDiary) {
                 WatchStoolDetails(store: store, target: target)
             } else {
-                unavailable("Запись подробностей недоступна")
+                unavailable(String(localized: "Запись подробностей недоступна"))
             }
         }
     }
@@ -601,7 +616,7 @@ private struct WatchDiaryView: View {
             return
         }
         guard diary.active(.breast)?.id == eventID || diary.active(.sleep)?.id == eventID else {
-            routeMessage = "Ищем таймер на iPhone…"
+            routeMessage = String(localized: "Ищем таймер на iPhone…")
             return
         }
         guard activateDiary(diaryID) else { return }
@@ -697,7 +712,7 @@ private struct WatchRunningTimer: View {
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
                     let elapsed = event.elapsed(now: .now)
-                    Text(sleeping ? "Спит уже" : "Кормление")
+                    Text(sleeping ? String(localized: "Спит уже") : String(localized: "Кормление"))
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                     ViewThatFits(in: .horizontal) {
@@ -712,7 +727,7 @@ private struct WatchRunningTimer: View {
                             Text("с \(event.start.formatted(date: .omitted, time: .shortened))")
                         } else {
                             Text(event.side.label)
-                                .accessibilityLabel("\(event.side.label) грудь")
+                                .accessibilityLabel(event.side.breastTitle)
                         }
                     }
                     .font(.caption2)
@@ -798,14 +813,16 @@ private struct WatchFeedingContext: View {
         if let active = diary.active(.breast) {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Кормление идёт: \(watchMinutes(active.elapsed(now: now)))")
-                Text("\(active.side.label) грудь")
+                Text(active.side.breastTitle)
                     .privacySensitive()
                     .redacted(reason: isLuminanceReduced ? .privacy : [])
             }
         } else if let next = diary.nextFeedingAt {
             let remaining = feedingTimeRemaining(to: next, at: now)
             VStack(alignment: .leading, spacing: 2) {
-                Text(remaining == nil ? "Время кормления" : "До кормления")
+                Text(remaining == nil
+                    ? String(localized: "Время кормления")
+                    : String(localized: "До кормления"))
                 HStack(spacing: AppDesign.Spacing.related) {
                     if let remaining {
                         Text(remaining)
@@ -845,20 +862,22 @@ private struct WatchTodayView: View {
                     if let stats {
                         VStack(spacing: AppDesign.Spacing.group) {
                             totalRow(
-                                "Кормления", "\(stats.feeds)",
+                                String(localized: "Кормления"), stats.feeds.formatted(),
                                 icon: Image(systemName: "fork.knife").foregroundStyle(AppDesign.Palette.feeding)
                             )
                             totalRow(
-                                "Сон", watchMinutes(stats.sleepSeconds, compact: true),
+                                String(localized: "Сон"), watchMinutes(stats.sleepSeconds, compact: true),
                                 spokenValue: watchMinutes(stats.sleepSeconds),
                                 icon: Image(systemName: "moon.zzz.fill").foregroundStyle(AppDesign.Palette.sleep)
                             )
                             totalRow(
-                                "Мокрые", "\(stats.wetDiapers)", spokenLabel: "Мокрые подгузники",
+                                String(localized: "Мокрые"), stats.wetDiapers.formatted(),
+                                spokenLabel: String(localized: "Мокрые подгузники"),
                                 icon: Image(systemName: "drop.fill").foregroundStyle(AppDesign.Palette.diaper)
                             )
                             totalRow(
-                                "Грязные", "\(stats.dirtyDiapers)", spokenLabel: "Грязные подгузники",
+                                String(localized: "Грязные"), stats.dirtyDiapers.formatted(),
+                                spokenLabel: String(localized: "Грязные подгузники"),
                                 icon: Image("WidgetDiaperArt")
                                     .resizable()
                                     .scaledToFit()
@@ -880,12 +899,14 @@ private struct WatchTodayView: View {
                                         Text("Из бутылочки")
                                             .font(AppDesign.Typography.note)
                                             .accessibilityHidden(true)
-                                        bottleRow("Последний раз", latestBottleML)
-                                        bottleRow("Всего за день", stats.bottleML)
+                                        bottleRow(String(localized: "Последний раз"), latestBottleML)
+                                        bottleRow(String(localized: "Всего за день"), stats.bottleML)
                                     }
                                 }
                                 if let latestSleep {
-                                    Text(activeSleep == nil ? "Проснулся в \(latestSleep)" : "Спит с \(latestSleep)")
+                                    Text(activeSleep == nil
+                                        ? String(localized: "Проснулся в \(latestSleep)")
+                                        : String(localized: "Спит с \(latestSleep)"))
                                 }
                                 if let latestDiaper {
                                     Text("Последний подгузник в \(latestDiaper)")
@@ -978,20 +999,32 @@ private func feedingTimeRemaining(to next: Date, at date: Date) -> String? {
     return watchMinutes(ceil(remaining / 60) * 60, compact: true)
 }
 
-private func watchEventTime(_ date: Date) -> String {
-    if Calendar.current.isDateInToday(date) {
+private func watchEventTime(_ date: Date, now: Date = Date()) -> String {
+    let calendar = Calendar.current
+    if calendar.isDate(date, inSameDayAs: now) {
         return date.formatted(date: .omitted, time: .shortened)
     }
-    if Calendar.current.isDateInYesterday(date) {
-        return "вчера, \(date.formatted(date: .omitted, time: .shortened))"
+    if let yesterday = calendar.date(byAdding: .day, value: -1, to: now),
+       calendar.isDate(date, inSameDayAs: yesterday)
+    {
+        return String(localized: "вчера, \(date.formatted(date: .omitted, time: .shortened))")
     }
     return date.formatted(.dateTime.day().month(.abbreviated).hour().minute())
+}
+
+private extension BreastSide {
+    var breastTitle: String {
+        switch self {
+        case .left: String(localized: "Левая грудь")
+        case .right: String(localized: "Правая грудь")
+        }
+    }
 }
 
 private extension BottleType {
     /// Short visible label on the Watch; VoiceOver still speaks `label`.
     var watchLabel: String {
-        self == .formula ? "Смесь" : "Молоко"
+        self == .formula ? String(localized: "Смесь") : String(localized: "Молоко")
     }
 }
 
@@ -1119,7 +1152,9 @@ private struct WatchBottleView: View {
         }
         .buttonStyle(.plain)
         .disabled(isLuminanceReduced || (increment ? volumeML >= 2000 : volumeML <= 5))
-        .accessibilityLabel(increment ? "Прибавить 10 миллилитров" : "Убавить 10 миллилитров")
+        .accessibilityLabel(increment
+            ? String(localized: "Прибавить 10 миллилитров")
+            : String(localized: "Убавить 10 миллилитров"))
         .accessibilityIdentifier(increment ? "watch.bottle.volume.plus" : "watch.bottle.volume.minus")
     }
 
@@ -1155,13 +1190,14 @@ private struct WatchTimerView: View {
     /// A partner timer that waits for its CloudKit import: the phone cannot
     /// finish or switch it yet, so the Watch keeps it read-only.
     let pendingSync: Bool
+    let onAdjustStart: () -> Void
     let onFinish: () -> Void
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: AppDesign.Spacing.group) {
                 Label(
-                    event.kind == .sleep ? "Малыш спит" : "\(event.side.label) грудь",
+                    event.kind == .sleep ? String(localized: "Малыш спит") : event.side.breastTitle,
                     systemImage: event.kind == .sleep ? "moon.zzz.fill" : "heart.fill"
                 )
                 .font(AppDesign.Typography.itemTitle)
@@ -1216,15 +1252,29 @@ private struct WatchTimerView: View {
                     .buttonStyle(.bordered)
                     .disabled(!canWrite || isLuminanceReduced || pendingSync)
                     .accessibilityIdentifier("watch.timer.switch")
-                    .accessibilityHint(pendingSync ? "Таймер запущен партнёром и ждёт синхронизации" : "")
+                    .accessibilityHint(
+                        pendingSync ? String(localized: "Таймер запущен партнёром и ждёт синхронизации") : ""
+                    )
                 }
+
+                Button {
+                    onAdjustStart()
+                } label: {
+                    Label("Изменить начало", systemImage: "pencil")
+                        .frame(maxWidth: .infinity, minHeight: AppDesign.Metrics.minimumTouch)
+                }
+                .buttonStyle(.bordered)
+                .disabled(!canWrite || isLuminanceReduced || pendingSync)
+                .accessibilityIdentifier("watch.timer.start.edit")
 
                 Button {
                     if store.record(.finish(expected: WatchTimerVersion(event)), eventID: event.id) {
                         onFinish()
                     }
                 } label: {
-                    Text(event.kind == .sleep ? "Завершить сон" : "Завершить кормление")
+                    Text(event.kind == .sleep
+                        ? String(localized: "Завершить сон")
+                        : String(localized: "Завершить кормление"))
                         .frame(maxWidth: .infinity, minHeight: AppDesign.Metrics.minimumTouch)
                 }
                 .buttonStyle(.borderedProminent)
@@ -1232,13 +1282,270 @@ private struct WatchTimerView: View {
                 .foregroundStyle(AppDesign.Palette.onAccent)
                 .disabled(!canWrite || isLuminanceReduced || pendingSync)
                 .accessibilityIdentifier("watch.timer.finish")
-                .accessibilityHint(pendingSync ? "Таймер запущен партнёром и ждёт синхронизации" : "")
+                .accessibilityHint(
+                    pendingSync ? String(localized: "Таймер запущен партнёром и ждёт синхронизации") : ""
+                )
 
                 WatchSyncStatus(store: store)
             }
             .padding(.horizontal, AppDesign.Spacing.group)
         }
-        .navigationTitle(event.kind == .sleep ? "Сон" : "Кормление")
+        .navigationTitle(event.kind == .sleep ? String(localized: "Сон") : String(localized: "Кормление"))
+    }
+}
+
+private struct WatchStartPreview {
+    let candidate: CareEvent?
+    let error: String?
+    let overlaps: [CareEvent]
+}
+
+private struct WatchTimerStartView: View {
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.isLuminanceReduced) private var isLuminanceReduced
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    let store: WatchStore
+    let diaryID: UUID
+    let canWrite: Bool
+    let pendingSync: Bool
+    @State private var original: CareEvent
+    @State private var start: Date
+    @State private var showsOverlap = false
+    @State private var overlapMessage = ""
+    @State private var saveError: String?
+    @State private var confirmedOverlapIDs: Set<UUID> = []
+
+    init(store: WatchStore, event: CareEvent, diaryID: UUID, canWrite: Bool, pendingSync: Bool) {
+        self.store = store
+        self.diaryID = diaryID
+        self.canWrite = canWrite
+        self.pendingSync = pendingSync
+        _original = State(initialValue: event)
+        _start = State(initialValue: event.start)
+    }
+
+    var body: some View {
+        TimelineView(.everyMinute) { _ in
+            let now = Date()
+            let result = preview(now: now)
+            ScrollView {
+                VStack(alignment: .leading, spacing: AppDesign.Spacing.group) {
+                    quickAdjustments
+
+                    VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
+                        Text("Новое начало")
+                            .font(AppDesign.Typography.note)
+                            .foregroundStyle(.secondary)
+                        Text(watchEventTime(start, now: now))
+                            .font(AppDesign.Typography.itemTitle)
+                            .monospacedDigit()
+                            .accessibilityIdentifier("watch.timer.start.new")
+                        Text("Поворачивайте Digital Crown · шаг 1 мин")
+                            .font(AppDesign.Typography.note)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        if let candidate = result.candidate {
+                            Text("Продолжительность — \(watchMinutes(candidate.elapsed(now: now)))")
+                                .font(AppDesign.Typography.detail)
+                                .monospacedDigit()
+                                .accessibilityIdentifier("watch.timer.start.preview")
+                            if candidate.kind == .breast {
+                                let sides = candidate.breastDurations(now: now)
+                                Text("Л — \(watchMinutes(sides.left)) · П — \(watchMinutes(sides.right))")
+                                    .font(AppDesign.Typography.note)
+                                    .foregroundStyle(.secondary)
+                                    .accessibilityIdentifier("watch.timer.start.preview.sides")
+                            }
+                        } else if let error = result.error {
+                            Text(error)
+                                .font(AppDesign.Typography.note)
+                                .foregroundStyle(AppDesign.Palette.error)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .accessibilityIdentifier("watch.timer.start.validation")
+                        }
+                        if !result.overlaps.isEmpty {
+                            Label("Пересекается с другим сном", systemImage: "exclamationmark.triangle")
+                                .font(AppDesign.Typography.note)
+                                .foregroundStyle(.secondary)
+                                .accessibilityIdentifier("watch.timer.start.overlap")
+                        }
+                    }
+                    .padding(AppDesign.Spacing.group)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .watchCard(.white.opacity(0.10))
+                    .focusable()
+                    .digitalCrownRotation(crownMinutes, from: crownRange.lowerBound,
+                                          through: crownRange.upperBound, by: 1, sensitivity: .medium,
+                                          isContinuous: false, isHapticFeedbackEnabled: true)
+                    .accessibilityHint("Поворачивайте Digital Crown для изменения времени начала")
+
+                    Button {
+                        requestSave()
+                    } label: {
+                        Text("Сохранить")
+                            .frame(maxWidth: .infinity, minHeight: AppDesign.Metrics.minimumTouch)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(AppDesign.Palette.accent)
+                    .foregroundStyle(AppDesign.Palette.onAccent)
+                    .disabled(!canWrite || pendingSync || isLuminanceReduced || result.error != nil)
+                    .accessibilityIdentifier("watch.timer.start.save")
+
+                    Button {
+                        dismiss()
+                    } label: {
+                        Text("Отмена")
+                            .frame(maxWidth: .infinity, minHeight: AppDesign.Metrics.minimumTouch)
+                    }
+                    .buttonStyle(.bordered)
+                    .accessibilityIdentifier("watch.timer.start.cancel")
+
+                    WatchSyncStatus(store: store)
+                }
+                .padding(.horizontal, AppDesign.Spacing.group)
+            }
+        }
+        .navigationTitle("Изменить время начала")
+        .alert("Пересечение сна", isPresented: $showsOverlap) {
+            Button("Сохранить") { confirmOverlap() }
+            Button("Изменить время", role: .cancel) {}
+        } message: {
+            Text(
+                "\(overlapMessage)\nСон в статистике учитывается без двойного счёта. Можно сохранить новое время начала."
+            )
+        }
+        .alert(
+            "Не удалось сохранить",
+            isPresented: Binding(
+                get: { saveError != nil },
+                set: {
+                    if !$0 {
+                        saveError = nil
+                    }
+                }
+            )
+        ) {
+            Button("Понятно", role: .cancel) { saveError = nil }
+        } message: {
+            Text(saveError ?? "")
+        }
+    }
+
+    private var quickAdjustments: some View {
+        LazyVGrid(columns: quickColumns, spacing: 6) {
+            ForEach([5, 10, 15, 30], id: \.self) { minutes in
+                Button {
+                    start = start.addingTimeInterval(-Double(minutes * 60))
+                } label: {
+                    Text("−\(minutes) мин")
+                        .frame(maxWidth: .infinity, minHeight: AppDesign.Metrics.minimumTouch)
+                }
+                .buttonStyle(.bordered)
+                .disabled(isLuminanceReduced || !canWrite || pendingSync)
+                .accessibilityLabel("Уменьшить время начала на \(minutes) минут")
+                .accessibilityIdentifier("watch.timer.start.quick.\(minutes)")
+            }
+        }
+    }
+
+    private var quickColumns: [GridItem] {
+        if dynamicTypeSize.isAccessibilitySize {
+            return [GridItem(.flexible())]
+        }
+        return [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)]
+    }
+
+    private var crownMinutes: Binding<Double> {
+        Binding(
+            get: { start.timeIntervalSince(original.start) / 60 },
+            set: { minutes in
+                start = original.start.addingTimeInterval(minutes * 60)
+            }
+        )
+    }
+
+    private var crownRange: ClosedRange<Double> {
+        let lower = Date.distantPast.timeIntervalSince(original.start) / 60
+        let upper = Date.distantFuture.timeIntervalSince(original.start) / 60
+        return lower ... upper
+    }
+
+    private func preview(now: Date) -> WatchStartPreview {
+        do {
+            let candidate = try original.adjustingActiveStart(to: start, now: now)
+            let overlaps = original.kind == .sleep
+                ? overlappingSleeps(now: now) : []
+            return WatchStartPreview(candidate: candidate, error: nil, overlaps: overlaps)
+        } catch {
+            return WatchStartPreview(candidate: nil, error: error.localizedDescription, overlaps: [])
+        }
+    }
+
+    private func overlappingSleeps(now: Date) -> [CareEvent] {
+        guard let diary = store.selectedDiary, diary.id == diaryID, diary.canWrite else { return [] }
+        var events = diary.events
+        if let window = diary.statisticsWindow {
+            let present = Set(events.map(\.id))
+            events += window.entries.filter { !present.contains($0.id) }
+                .map { $0.event(babyID: diary.id) }
+        }
+        return original.overlappingSleeps(startingAt: start, among: events, now: now)
+    }
+
+    private func requestSave() {
+        let now = Date()
+        let result = preview(now: now)
+        if let error = result.error {
+            saveError = error
+            return
+        }
+        if !result.overlaps.isEmpty {
+            confirmedOverlapIDs = Set(result.overlaps.map(\.id))
+            overlapMessage = String(
+                localized: "Новое начало пересекается с другим сном этого ребёнка."
+            )
+            showsOverlap = true
+            return
+        }
+        commit()
+    }
+
+    private func confirmOverlap() {
+        let now = Date()
+        let result = preview(now: now)
+        if let error = result.error {
+            saveError = error
+            return
+        }
+        let currentIDs = Set(result.overlaps.map(\.id))
+        if !currentIDs.subtracting(confirmedOverlapIDs).isEmpty {
+            confirmedOverlapIDs = currentIDs
+            overlapMessage = String(
+                localized: "Новое начало пересекается с другим сном этого ребёнка."
+            )
+            showsOverlap = false
+            Task { @MainActor in
+                await Task.yield()
+                showsOverlap = true
+            }
+            return
+        }
+        commit()
+    }
+
+    private func commit() {
+        guard original.kind == .sleep || original.kind == .breast else { return }
+        let saved = store.record(
+            .adjustStart(start, expected: WatchTimerVersion(original)),
+            eventID: original.id
+        )
+        if saved {
+            dismiss()
+        } else if store.statusMessage == nil {
+            saveError = String(
+                localized: "Не удалось сохранить запись с такими данными."
+            )
+        }
     }
 }
 
@@ -1263,16 +1570,18 @@ private func timerDuration(_ elapsed: TimeInterval, precise: Bool) -> String {
 }
 
 private func spokenTimerDuration(_ elapsed: TimeInterval, precise: Bool) -> String {
-    let minutes = watchMinutes(elapsed)
-    return precise ? "\(minutes) \(Int(elapsed) % 60) сек" : minutes
+    guard precise else { return watchMinutes(elapsed) }
+    let seconds = max(0, Int(elapsed))
+    return Duration.seconds(seconds).formatted(
+        .units(allowed: [.hours, .minutes, .seconds], width: .wide)
+    )
 }
 
 private func watchMinutes(_ elapsed: TimeInterval, compact: Bool = false) -> String {
     let minutes = max(0, Int(elapsed / 60))
-    if compact {
-        return minutes >= 60 ? "\(minutes / 60)ч \(minutes % 60)м" : "\(minutes)м"
-    }
-    return minutes >= 60 ? "\(minutes / 60) ч \(minutes % 60) мин" : "\(minutes) мин"
+    return Duration.seconds(minutes * 60).formatted(
+        .units(allowed: [.hours, .minutes], width: compact ? .narrow : .abbreviated)
+    )
 }
 
 private struct WatchSyncStatus: View {

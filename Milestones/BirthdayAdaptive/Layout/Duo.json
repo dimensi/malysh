@@ -1,0 +1,98 @@
+{
+  "canvas": [
+    2130,
+    1500
+  ],
+  "state": "waiting",
+  "wall": [
+    0,
+    -579,
+    2130,
+    2130
+  ],
+  "tableTop": 972,
+  "tableTile": [
+    612,
+    972,
+    1813,
+    528
+  ],
+  "centerTransform": [
+    0.723,
+    674.58,
+    38.28899999999999
+  ],
+  "freeFromY": 1180,
+  "decor": [
+    {
+      "file": "Art/birthday_balloon_purple.png",
+      "center": [
+        168.27,
+        481.5
+      ],
+      "width": 251.33999999999997,
+      "degrees": -10,
+      "blur": 3.2674199999999995
+    },
+    {
+      "file": "Art/birthday_balloon_gold.png",
+      "center": [
+        494.16,
+        436.49999999999994
+      ],
+      "width": 191.7,
+      "degrees": 11,
+      "blur": 2.4920999999999998
+    },
+    {
+      "file": "Art/birthday_balloon_pink.png",
+      "center": [
+        319.5,
+        622.5
+      ],
+      "width": 304.5,
+      "degrees": -5,
+      "blur": 3.9585
+    },
+    {
+      "file": "Art/birthday_balloon_pink.png",
+      "center": [
+        1948.95,
+        465
+      ],
+      "width": 234.3,
+      "degrees": 9,
+      "blur": 3.0459
+    },
+    {
+      "file": "Art/birthday_balloon_purple.png",
+      "center": [
+        1655.01,
+        558
+      ],
+      "width": 251.33999999999997,
+      "degrees": -9,
+      "blur": 3.2674199999999995
+    },
+    {
+      "file": "Art/birthday_balloon_gold.png",
+      "center": [
+        1865.88,
+        637.5
+      ],
+      "width": 283.29,
+      "degrees": 10,
+      "blur": 3.68277
+    },
+    {
+      "file": "Art/birthday_garland_wide.png",
+      "center": [
+        1065,
+        114.03509060955518
+      ],
+      "width": 2155.56,
+      "degrees": 0,
+      "blur": 0.9037499999999999
+    }
+  ]
+}

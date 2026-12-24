@@ -19,21 +19,9 @@ on:
         required: false
         default: false
         type: boolean
-  pull_request:
-    paths:
-      - 'Scripts/cloudkit*'
-      - 'Scripts/tests/**'
-      - 'Resources/Malysh.xcdatamodeld/**'
-      - 'CloudKit/**'
-      - '.github/workflows/cloudkit-schema.yml'
-  push:
-    branches: [main]
-    paths:
-      - 'Scripts/cloudkit*'
-      - 'Scripts/tests/**'
-      - 'Resources/Malysh.xcdatamodeld/**'
-      - 'CloudKit/**'
-      - '.github/workflows/cloudkit-schema.yml'
+  # Manual Fast CI runs check-model and the schema tooling tests
+  # (Scripts/ci-checks.sh). This workflow keeps the live drift check on its
+  # weekly schedule and the explicit schema-management operations.
   schedule:
     - cron: '0 6 * * 1'
 

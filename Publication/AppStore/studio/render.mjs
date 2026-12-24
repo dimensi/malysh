@@ -9,6 +9,9 @@ import { renderHTML } from "./template.mjs";
 import { headerReference, renderHeaderPreview } from "./header-preview.mjs";
 import { galleryHTML } from "./gallery-template.mjs";
 import { renderContactSheets } from "./contact-sheets.mjs";
+import { defaultLocale, jobKey, locales, selectLocales } from "./locales.mjs";
+import { entryPath, normalizeManifest, prepareRenderJob, verifyCapture, verifyManifestSource } from "./provenance.mjs";
+import { missingGlyphs } from "./font-coverage.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const output = path.join(root, "output");
@@ -23,15 +26,14 @@ const exists = async (filename) =>
   );
 const readJSON = async (filename) =>
   JSON.parse(await fs.readFile(filename, "utf8"));
-const jobKey = (job) => `${job.device}/${job.id}`;
 
 function options() {
   const result = {};
   for (let index = 2; index < process.argv.length; index += 2) {
     const option = process.argv[index];
-    if (!["--slide", "--device"].includes(option) || !process.argv[index + 1]) {
+    if (!["--slide", "--device", "--locale"].includes(option) || !process.argv[index + 1]) {
       throw new Error(
-        "Используйте --slide <id> и/или --device <iphone-medium|iphone-large|watch|duo-outer|duo-inner|site|creative|social>.",
+        "Используйте --locale <ru-RU|en-US|kk-KZ|all>, --slide <id> и/или --device <iphone-medium|iphone-large|watch|duo-outer|duo-inner|site|creative|social>.",
       );
     }
     result[option.slice(2)] = process.argv[index + 1];
@@ -57,21 +59,7 @@ async function validateInput(job, frames, sourceHashes, provenance) {
     const statistics = await sharp(bytes).stats();
     if (statistics.channels.slice(0, 3).every((channel) => channel.max < 8))
       return `Чёрный кадр ${filename}. Повторите съёмку экрана.`;
-    const capture = provenance.sources?.[filename];
-    if (
-      capture?.dimensions &&
-      (capture.dimensions[0] !== metadata.width ||
-        capture.dimensions[1] !== metadata.height)
-    ) {
-      throw new Error(
-        `${filename}: ${metadata.width}×${metadata.height} не соответствует размерам из capture/provenance.json.`,
-      );
-    }
-    if (capture?.sha256 && capture.sha256 !== hash(bytes)) {
-      throw new Error(
-        `${filename}: снимок изменён после записи provenance. Обновите capture/provenance.json.`,
-      );
-    }
+    verifyCapture(job.locale, filename, provenance.sources?.[filename], metadata, sourceHashes.get(filename), provenance.sources);
     const isDocument =
       job.layout === "document" ||
       (job.layout === "report" && sourceIndex === 1);
@@ -124,16 +112,19 @@ async function renderOne(
 ) {
   // A document's white margins are part of the page, not padding to trim.
   // Render it at the source size so future page formats stay intact too.
+  let documentSize;
   if (job.layout === "document") {
     const { width, height } = await sharp(
       path.join(root, job.sources[0]),
     ).metadata();
-    job = { ...job, width, height, transparent: false };
+    documentSize = { width, height };
   }
+  const { renderJob, fingerprint } = prepareRenderJob(job, documentSize);
+  job = renderJob;
   const page = await browser.newPage({
     viewport: { width: job.width, height: job.height },
     deviceScaleFactor: 1,
-    locale: catalog.locale,
+    locale: job.locale,
     colorScheme: "light",
     reducedMotion: "reduce",
   });
@@ -158,8 +149,13 @@ async function renderOne(
   });
   try {
     await page.goto("https://malysh-studio.invalid/");
-    const audit = await page.evaluate(async () => {
-      await document.fonts.load("700 40px Manrope", "Малыш");
+    const audit = await page.evaluate(async ({ locale }) => {
+      const fontSample = locale === "kk-KZ" ? "әғқңөұүһіӘҒҚҢӨҰҮҺІ" : locale === "en-US" ? "Baby diary" : "Малыш";
+      await document.fonts.load("700 40px Manrope", fontSample);
+      if (locale === "kk-KZ") {
+        await document.fonts.load('400 40px "Malysh Kazakh"', "ӘҒҚҢҰәғқңұ");
+        await document.fonts.load('700 40px "Malysh Kazakh"', "ӘҒҚҢҰәғқңұ");
+      }
       await document.fonts.ready;
       await Promise.all([...document.images].map((image) => image.decode()));
       const title = document.querySelector("h1");
@@ -169,7 +165,8 @@ async function renderOne(
         ...document.querySelectorAll(".device,.report-page,.widget-preview"),
       ].map((element) => element.getBoundingClientRect());
       return {
-        font: document.fonts.check("700 40px Manrope", "Малыш"),
+        cyrillicCopy: locale === "en-US" && /\p{Script=Cyrillic}/u.test(copy?.textContent ?? ""),
+        font: document.fonts.check("700 40px Manrope", fontSample),
         overflowing: [...document.querySelectorAll(".copy h1,.copy p")].filter(
           (element) => element.scrollWidth > element.clientWidth + 1,
         ).length,
@@ -202,9 +199,10 @@ async function renderOne(
         }).length,
         title: title?.textContent || "",
       };
-    });
+    }, { locale: job.locale });
     if (
       !audit.font ||
+      audit.cyrillicCopy ||
       audit.overflowing ||
       audit.clippedDevices ||
       audit.overlappingDevices ||
@@ -221,7 +219,7 @@ async function renderOne(
       type: "png",
     });
     const format = job.extension || "png";
-    const relative = `${job.device}/${job.id}.${format}`;
+    const relative = entryPath(job);
     const absolute = path.join(staging, relative);
     await fs.mkdir(path.dirname(absolute), { recursive: true });
     let pipeline = sharp(screenshot).toColourspace("srgb");
@@ -241,7 +239,7 @@ async function renderOne(
         metadata.hasAlpha)
     )
       throw new Error(`${relative}: неверные размеры или прозрачность.`);
-    if (job.kind === "header") {
+    if (job.kind === "header" && job.locale === defaultLocale) {
       const preview = path.join(staging, "header-preview.png");
       if (await exists(headerReference)) {
         await renderHeaderPreview(absolute, preview);
@@ -249,7 +247,7 @@ async function renderOne(
         await fs.rm(preview, { force: true });
       }
     }
-    const thumbnail = `thumbnails/${job.device}-${job.id}.webp`;
+    const thumbnail = `thumbnails/${job.locale === defaultLocale ? "" : job.locale + "-"}${job.device}-${job.id}.webp`;
     await sharp(image)
       .resize({
         width: 440,
@@ -262,6 +260,8 @@ async function renderOne(
     return {
       id: job.id,
       device: job.device,
+      locale: job.locale,
+      transparent: Boolean(job.transparent),
       title: job.title || job.id,
       status: "ready",
       path: relative,
@@ -271,6 +271,7 @@ async function renderOne(
       format,
       bytes: image.length,
       sha256: hash(image),
+      jobFingerprint: fingerprint,
       release: catalog.release,
       commit: catalog.commit,
       ...(job.artwork
@@ -278,10 +279,7 @@ async function renderOne(
         : {
             sources: job.sources.map((filename) => ({
               path: filename,
-              ...(provenance.sources?.[filename] || {
-                release: "unknown",
-                verification: "provenance missing",
-              }),
+              ...provenance.sources[filename],
               sha256: sourceHashes.get(filename),
             })),
             mockups: jobFrames(job).map((key) => ({
@@ -316,9 +314,11 @@ async function main() {
   const mockupSources = await readJSON(
     path.join(root, "assets/mockup-sources.json"),
   );
-  const allJobs = buildJobs(catalog, frames);
+  const selectedLocales = selectLocales(filters.locale);
+  const allJobs = locales.flatMap((locale) => buildJobs(catalog, frames, locale));
   const jobs = allJobs.filter(
     (job) =>
+      selectedLocales.includes(job.locale) &&
       (!filters.device || job.device === filters.device) &&
       (!filters.slide || job.id === filters.slide),
   );
@@ -328,6 +328,15 @@ async function main() {
     );
   if (!(await exists(path.join(root, catalog.font))))
     throw new Error(`Шрифт ${catalog.font} отсутствует.`);
+  if (jobs.some((job) => job.locale === "kk-KZ")) {
+    const missing = missingGlyphs(await fs.readFile(path.join(root, catalog.font)), "әғқңөұүһіӘҒҚҢӨҰҮҺІ");
+    for (const weight of ["regular", "bold"]) {
+      const filename = path.join(root, `assets/fonts/malysh-kazakh-${weight}.ttf`);
+      const uncovered = missingGlyphs(await fs.readFile(filename), missing);
+      if (uncovered.length)
+        throw new Error(`Manrope и Malysh Kazakh (${weight}) не содержат: ${uncovered.join(", ")}.`);
+    }
+  }
   if (jobs.some((job) => !job.artwork)) {
     for (const frame of Object.values(frames)) {
       frame.frameSHA256 = hash(await fs.readFile(path.join(root, frame.file)));
@@ -355,7 +364,7 @@ async function main() {
   try {
     await lockHandle.writeFile(String(process.pid));
     const oldManifest = (await exists(path.join(output, "manifest.json")))
-      ? await readJSON(path.join(output, "manifest.json"))
+      ? normalizeManifest(await readJSON(path.join(output, "manifest.json")))
       : { entries: [] };
     if (await exists(output)) await fs.cp(output, staging, { recursive: true });
     else await fs.mkdir(staging, { recursive: true });
@@ -370,7 +379,12 @@ async function main() {
         await fs.rm(filename, { force: true });
       }
     }
-    browser = await chromium.launch({ headless: true });
+    browser = await chromium.launch({
+      headless: true,
+      ...(process.env.MALYSH_CHROMIUM_EXECUTABLE
+        ? { executablePath: process.env.MALYSH_CHROMIUM_EXECUTABLE }
+        : {}),
+    });
     const records = new Map(
       oldManifest.entries.map((entry) => [jobKey(entry), entry]),
     );
@@ -381,6 +395,7 @@ async function main() {
         records.set(jobKey(job), {
           id: job.id,
           device: job.device,
+          locale: job.locale,
           title: job.title,
           status: "incomplete",
           width: job.width,
@@ -407,23 +422,27 @@ async function main() {
         console.log(`Готово · ${jobKey(job)}`);
       }
     }
+    const currentProvenance = await readJSON(path.join(root, "capture/provenance.json"));
     for (const [filename, checksum] of sourceHashes) {
       if (hash(await fs.readFile(path.join(root, filename))) !== checksum)
         throw new Error(
           `Исходник ${filename} изменился во время рендера. Повторите команду.`,
         );
+      verifyManifestSource(filename, { path: filename, ...provenance.sources[filename] },
+        currentProvenance.sources?.[filename]);
     }
     const manifest = {
-      schemaVersion: 1,
+      schemaVersion: 2,
       release: catalog.release,
       commit: catalog.commit,
-      locale: catalog.locale,
+      locales,
       browser: browser.version(),
       entries: allJobs.map(
         (job) =>
           records.get(jobKey(job)) || {
             id: job.id,
             device: job.device,
+            locale: job.locale,
             title: job.title || job.id,
             status: "pending",
             width: job.width,
@@ -455,7 +474,7 @@ async function main() {
     );
     await renderContactSheets(
       browser,
-      manifest,
+      { ...manifest, entries: manifest.entries.filter((entry) => entry.locale === defaultLocale) },
       staging,
       path.join(root, catalog.font),
     );

@@ -11,6 +11,7 @@ final class CareActivityCoordinatorTests: XCTestCase {
         var requests = 0
         var endings: [String] = []
         var finishes: [(id: String, dismissalDate: Date)] = []
+        var closeReasons: [PartnerPushAckReason] = []
         var requestGate: (() async -> Void)?
         var finishGate: (() async -> Void)?
         var delayFinalContent = false
@@ -19,6 +20,7 @@ final class CareActivityCoordinatorTests: XCTestCase {
         var seenRemoteEvents = Set<UUID>()
         var seenRemoteEnds = Set<UUID>()
         var pendingDirectory: URL?
+        var pendingMirrorGenerations = 0
 
         func hasSeenRemoteEvent(_ eventID: UUID) -> Bool {
             seenRemoteEvents.contains(eventID)
@@ -71,6 +73,11 @@ final class CareActivityCoordinatorTests: XCTestCase {
         func end(id: String) async {
             endings.append(id)
             activities.removeAll { $0.id == id }
+        }
+
+        func end(id: String, reason: PartnerPushAckReason) async {
+            closeReasons.append(reason)
+            await end(id: id)
         }
 
         func finish(id: String, content: CareActivityAttributes.ContentState, dismissalDate: Date) async {
@@ -359,7 +366,52 @@ final class CareActivityCoordinatorTests: XCTestCase {
         unimportedCoordinator.setPendingPartnerEvents([])
         unimportedCoordinator.reconcile(events: [], babies: [baby], allowStart: true)
         await unimportedCoordinator.flush()
+        // stale-date marks freshness, not removal: without an overlay the
+        // preliminary stale card stays until an explicit tombstone closes it.
+        XCTAssertEqual(unimported.endings, ["running"])
+        XCTAssertEqual(unimported.closeReasons, [.tombstone])
+        XCTAssertEqual(unimported.activities.map(\.id), ["stale"])
+        PartnerPendingEventStore.confirmDeleted(eventID: event.id, directory: unimported.pendingDirectory)
+        unimportedCoordinator.reconcile(events: [], babies: [baby], allowStart: true)
+        await unimportedCoordinator.flush()
         XCTAssertEqual(unimported.endings, ["running", "stale"])
+        XCTAssertEqual(unimported.closeReasons, [.tombstone, .tombstone])
+    }
+
+    // L/PR: a card transition mirrored into the pending cache notifies the owner
+    // once per transition so the same publication cycle refreshes the overlay;
+    // an unchanged card never re-notifies. The first enumeration of a card this
+    // process has not mirrored yet counts as a transition too.
+    func testPendingMirrorChangeNotifiesOncePerTransition() async {
+        let backend = Backend()
+        let baby = Baby(name: "Общий дневник")
+        let event = CareEvent(babyID: baby.id, kind: .sleep, start: Date().addingTimeInterval(-600))
+        backend.activities = [.init(id: "remote",
+                                    attributes: .init(eventID: event.id, babyID: baby.id, partnerPush: true),
+                                    content: .init(kind: .sleep, start: event.start, babyName: "Общий дневник"),
+                                    status: .active)]
+        let coordinator = CareActivityCoordinator(backend: backend)
+
+        var notifications = 0
+        coordinator.pendingMirrorsDidChange = { notifications += 1 }
+
+        // The backend mirrored a card it observed for the first time (a launch
+        // with an existing relay card, or a card started while suspended).
+        backend.pendingMirrorGenerations += 1
+        coordinator.reconcile(events: [], babies: [baby], allowStart: false)
+        await coordinator.flush()
+        XCTAssertEqual(notifications, 1)
+
+        // An unchanged card must not re-notify on later reconciliations.
+        coordinator.reconcile(events: [], babies: [baby], allowStart: false)
+        await coordinator.flush()
+        XCTAssertEqual(notifications, 1)
+
+        // The next mirrored state change (an end) notifies exactly once again.
+        backend.pendingMirrorGenerations += 1
+        coordinator.reconcile(events: [], babies: [baby], allowStart: false)
+        await coordinator.flush()
+        XCTAssertEqual(notifications, 2)
     }
 
     func testRestoresRunningEventsAcrossAllDiariesAndIgnoresPointEvents() async {
@@ -374,6 +426,37 @@ final class CareActivityCoordinatorTests: XCTestCase {
         await coordinator.flush()
         XCTAssertEqual(backend.requests, 2)
         XCTAssertEqual(Set(backend.activities.map(\.attributes.babyID)), Set(babies.map(\.id)))
+    }
+
+    // L/AT: a corrected start updates the existing Live Activity in place with the
+    // same event identity, side totals and switch time instead of creating a duplicate.
+    func testAdjustingStartUpdatesExistingLiveActivityInPlace() async throws {
+        let backend = Backend()
+        let coordinator = CareActivityCoordinator(backend: backend)
+        let baby = Baby(name: "Малыш")
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        var event = CareEvent(babyID: baby.id, kind: .breast, start: now.addingTimeInterval(-1200))
+        event.switchSide(at: now.addingTimeInterval(-600))
+        var adjusted = try event.adjustingActiveStart(to: now.addingTimeInterval(-1500), now: now)
+        adjusted.modifiedAt = event.modifiedAt.addingTimeInterval(1)
+
+        coordinator.reconcile(events: [event], babies: [baby], allowStart: true)
+        await coordinator.flush()
+        let originalID = try XCTUnwrap(backend.activities.first?.id)
+        XCTAssertEqual(backend.requests, 1)
+        XCTAssertEqual(backend.activities.first?.content.start, event.start)
+
+        coordinator.reconcile(events: [adjusted], babies: [baby], allowStart: true)
+        await coordinator.flush()
+        XCTAssertEqual(backend.requests, 1)
+        XCTAssertEqual(backend.activities.count, 1)
+        XCTAssertEqual(backend.activities.first?.id, originalID)
+        let content = try XCTUnwrap(backend.activities.first?.content)
+        XCTAssertEqual(content.start, adjusted.start)
+        XCTAssertEqual(content.leftSeconds, 900)
+        XCTAssertEqual(content.rightSeconds, 0)
+        XCTAssertEqual(content.sideStartedAt, adjusted.sideStartedAt)
+        XCTAssertEqual(content.side, .right)
     }
 
     func testRestorationKeepsOneExistingInstanceAndEndsDuplicates() async throws {

@@ -1,0 +1,200 @@
+{
+  "schemaVersion": 1,
+  "country": "RU",
+  "products": [
+    {
+      "id": "rota-v-aid",
+      "title": "Рота-V-Эйд",
+      "direction": "rotavirus",
+      "source": "https://pharmaid.com/media/instructions/%D0%9F%D0%BE%D0%BB%D0%BD%D0%B0%D1%8F_%D0%B8%D0%BD%D1%81%D1%82%D1%80%D1%83%D0%BA%D1%86%D0%B8%D1%8F_%D0%9B%D0%9F_%D0%A0%D0%BE%D1%82%D0%B0-V-%D0%AD%D0%B9%D0%B4.pdf",
+      "checked": "2026-12-17",
+      "automatic": true,
+      "historical": false,
+      "schemes": [
+        {
+          "id": "primary",
+          "firstMin": {
+            "days": 42
+          },
+          "doses": [
+            {
+              "atMostAge": {
+                "months": 24
+              }
+            },
+            {
+              "atMostAge": {
+                "months": 24
+              },
+              "minInterval": {
+                "days": 28
+              }
+            },
+            {
+              "atMostAge": {
+                "months": 24
+              },
+              "minInterval": {
+                "days": 28
+              }
+            }
+          ]
+        }
+      ],
+      "sourceRevision": "ОХЛП, § 4.2, копия производителя"
+    },
+    {
+      "id": "rotateq",
+      "title": "РотаТек",
+      "direction": "rotavirus",
+      "source": "https://www.msdmed.ru/instruction/instrukcziya-po-mediczinskomu-primeneniyu-lekarstvennogo-preparata-rotatek/",
+      "checked": "2026-12-17",
+      "automatic": false,
+      "historical": true,
+      "schemes": [],
+      "sourceRevision": "Архивная инструкция, не для расчёта"
+    },
+    {
+      "id": "menquadfi",
+      "title": "МенКвадфи",
+      "direction": "acwy",
+      "source": "https://nanolek.ru/ru/portfolio/menquadfi/",
+      "checked": "2026-12-17",
+      "automatic": true,
+      "historical": false,
+      "schemes": [
+        {
+          "id": "under6",
+          "firstMin": {
+            "days": 42
+          },
+          "firstMaxExclusive": {
+            "months": 6
+          },
+          "doses": [
+            {},
+            {
+              "minInterval": {
+                "months": 2
+              }
+            },
+            {
+              "minInterval": {
+                "months": 2
+              }
+            },
+            {
+              "fromBirth": {
+                "months": 12
+              },
+              "beforeAge": {
+                "months": 24
+              },
+              "minInterval": {
+                "months": 2
+              },
+              "booster": true
+            }
+          ]
+        },
+        {
+          "id": "under12",
+          "firstMin": {
+            "months": 6
+          },
+          "firstMaxExclusive": {
+            "months": 12
+          },
+          "doses": [
+            {},
+            {
+              "fromBirth": {
+                "months": 12
+              },
+              "beforeAge": {
+                "months": 24
+              },
+              "minInterval": {
+                "months": 2
+              },
+              "booster": true
+            }
+          ]
+        },
+        {
+          "id": "from12",
+          "firstMin": {
+            "months": 12
+          },
+          "doses": [
+            {}
+          ]
+        }
+      ],
+      "sourceRevision": "ОХЛП, ссылка Нанолек от 17.07.2025"
+    },
+    {
+      "id": "menactra",
+      "title": "Менактра",
+      "direction": "acwy",
+      "source": "https://nanolek.ru/ru/portfolio/menactra/",
+      "checked": "2026-12-17",
+      "automatic": true,
+      "historical": false,
+      "schemes": [
+        {
+          "id": "under24",
+          "firstMin": {
+            "months": 9
+          },
+          "firstMaxExclusive": {
+            "months": 24
+          },
+          "doses": [
+            {},
+            {
+              "minInterval": {
+                "months": 3
+              }
+            }
+          ]
+        },
+        {
+          "id": "from24",
+          "firstMin": {
+            "months": 24
+          },
+          "firstMaxExclusive": {
+            "months": 672
+          },
+          "doses": [
+            {}
+          ]
+        }
+      ],
+      "sourceRevision": "Инструкция, ссылка Нанолек от 08.07.2025"
+    },
+    {
+      "id": "bexsero",
+      "title": "Бексеро",
+      "direction": "menB",
+      "source": "https://files.dev.lsgeotar.ru/public/1TTTtRHic8hz9gIE7ihcYQ.pdf",
+      "checked": "2026-12-17",
+      "automatic": false,
+      "historical": false,
+      "schemes": [],
+      "sourceRevision": "Актуальная редакция не подтверждена"
+    },
+    {
+      "id": "nimenrix",
+      "title": "Нименрикс",
+      "direction": "acwy",
+      "source": "https://lk.regmed.ru/Register/EAEU_SmPC",
+      "checked": "2026-12-17",
+      "automatic": false,
+      "historical": false,
+      "schemes": [],
+      "sourceRevision": "Актуальная редакция не подтверждена"
+    }
+  ]
+}

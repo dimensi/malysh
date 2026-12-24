@@ -5,11 +5,13 @@ enum HealthSyncMerge {
         case record(UUID)
         case plan(String)
         case calendar
+        case vaccinationCourse(HealthVaccineDirection)
 
         init(_ record: HealthRecord) {
             switch record.body {
             case let .plan(item): self = .plan(item.key)
             case .calendar: self = .calendar
+            case let .vaccinationCourse(course): self = .vaccinationCourse(course.direction)
             default: self = .record(record.id)
             }
         }

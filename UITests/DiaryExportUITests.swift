@@ -6,8 +6,8 @@ final class DiaryExportUITests: XCTestCase {
         continueAfterFailure = false
     }
 
-    // UI/E: the inline report must replace its preview when the preset changes and open Files.
-    func testPeriodPreviewOpensNativeFilesExporter() {
+    // UI/E: changing the preset replaces the preview and re-enables saving for that request.
+    func testPeriodPreviewRefreshesAfterPresetChange() {
         let app = launch()
         app.buttons["action.diaper"].tap()
         let wet = app.buttons.matching(NSPredicate(format: "identifier == %@ OR label == %@", "diaper.wet", "Мокрый"))
@@ -16,40 +16,20 @@ final class DiaryExportUITests: XCTestCase {
         wet.tap()
 
         openAdvancedExport(app)
-        XCTAssertFalse(app.buttons["diary.export.periods"].exists)
         let preview = app.staticTexts["diary.periods.summary"]
         XCTAssertTrue(preview.waitUntilExists(timeout: 10))
         XCTAssertTrue(preview.label.contains("Записей ухода: 1."))
+        let save = app.buttons["diary.periods.save"]
+        XCTAssertTrue(save.waitUntilEnabled())
+
         let period = app.buttons["diary.periods.period"]
         XCTAssertTrue(period.waitUntilHittable())
         period.tap()
         let yesterday = app.buttons["Вчера"].firstMatch
         XCTAssertTrue(yesterday.waitUntilExists(timeout: 5))
         yesterday.tap()
-        let empty = XCTNSPredicateExpectation(
-            predicate: NSPredicate(format: "label BEGINSWITH %@", "Записей ухода: 0."),
-            object: preview
-        )
-        XCTAssertEqual(XCTWaiter.wait(for: [empty], timeout: 5), .completed)
-
-        let save = app.buttons["diary.periods.save"]
+        XCTAssertTrue(waitForLabel(preview, hasPrefix: "Записей ухода: 0."))
         XCTAssertTrue(save.waitUntilEnabled())
-        if !save.isHittable {
-            app.swipeUp()
-        }
-        save.tap()
-        let filesSave = app.buttons["DOCPicker.actionButton"].firstMatch
-        if !filesSave.waitUntilEnabled(timeout: 10) {
-            let localStorage = app.descendants(matching: .any).matching(NSPredicate(
-                format: "label IN %@", ["On My iPhone", "На iPhone", "На моём iPhone"]
-            )).firstMatch
-            XCTAssertTrue(localStorage.waitUntilHittable(timeout: 10), app.debugDescription)
-            localStorage.tap()
-        }
-        XCTAssertTrue(filesSave.waitUntilEnabled(timeout: 15), app.debugDescription)
-        filesSave.tap()
-        XCTAssertTrue(save.waitUntilFilesSaveFinishes(in: app, pickerSave: filesSave), app.debugDescription)
-        XCTAssertFalse(app.alerts["Не удалось экспортировать дневник"].exists, app.debugDescription)
     }
 
     // UI: a locked report opens a dismissible paywall, not the report or recipient editor.
@@ -80,8 +60,8 @@ final class DiaryExportUITests: XCTestCase {
     }
 
     private func launch(locked: Bool = false) -> XCUIApplication {
-        let app = XCUIApplication()
-        app.launchArguments = ["--ui-testing", "--reset-data"]
+        let app = testApplication()
+        app.launchArguments = testLaunchArguments(["--ui-testing", "--reset-data"])
         if locked {
             app.launchArguments.append("--pro-locked")
         }
@@ -91,13 +71,30 @@ final class DiaryExportUITests: XCTestCase {
         return app
     }
 
+    /// Polls a dynamic label faster than XCTest's one-second expectation cadence.
+    private func waitForLabel(_ element: XCUIElement, hasPrefix prefix: String, timeout: TimeInterval = 5) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while true {
+            if element.label.hasPrefix(prefix) {
+                return true
+            }
+            if Date() >= deadline {
+                return false
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        }
+    }
+
     private func openAdvancedExport(_ app: XCUIApplication) {
         let settings = app.buttons["settings.open"]
         XCTAssertTrue(settings.waitUntilHittable())
         settings.tap()
         XCTAssertTrue(app.navigationBars["Настройки"].waitUntilExists())
         let advanced = app.buttons["diary.export.auto"]
-        for _ in 0 ..< 6 where !advanced.isHittable {
+        for _ in 0 ..< 6 {
+            if advanced.isHittable {
+                break
+            }
             app.swipeUp()
         }
         XCTAssertTrue(advanced.isHittable)

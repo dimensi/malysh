@@ -12,6 +12,7 @@ struct HealthHomeView: View {
     @State private var editor: HealthHomeEditor?
     @State private var createdVisitID: UUID?
     @State private var showsAllUpcoming = false
+    @State private var showsBirthDateEditor = false
 
     var body: some View {
         HealthTodayProjectionView(store: store, baby: baby) { projection in
@@ -22,39 +23,46 @@ struct HealthHomeView: View {
 
     private func home(_ projection: HealthProjection?) -> some View {
         DiaryAdaptiveLayout(paneInset: AppDesign.Spacing.contentInset) { isExpanded in
-            let layout = isExpanded
-                ? AnyLayout(HStackLayout(alignment: .top, spacing: AppDesign.Spacing.section))
-                : AnyLayout(VStackLayout(alignment: .leading, spacing: AppDesign.Spacing.section))
-            DiaryRootScroll {
-                if store.babyID == baby.id {
-                    profile
-                    if let error = store.error {
-                        errorCard(error)
-                    }
-                    attention(projection)
-                    if let projection {
-                        if store.documentArchiveAccess(epoch: store.epoch) != nil {
-                            NavigationLink {
-                                MedicalArchiveRoute(store: store, babyID: baby.id, epoch: store.epoch)
-                            } label: {
-                                Label("Медицинский архив", systemImage: "folder")
-                                    .frame(maxWidth: .infinity, alignment: .leading)
+            // Без готовой проекции правая панель осталась бы пустой половиной экрана.
+            let panesExpanded = isExpanded && projection != nil
+            DiaryPanes(isExpanded: panesExpanded) {
+                DiaryRootScroll {
+                    if store.babyID == baby.id {
+                        profile
+                        if let error = store.error {
+                            errorCard(error)
+                        }
+                        attention(projection)
+                        if let projection {
+                            if store.documentArchiveAccess(epoch: store.epoch) != nil {
+                                NavigationLink {
+                                    MedicalArchiveRoute(store: store, babyID: baby.id, epoch: store.epoch)
+                                } label: {
+                                    Label("Медицинский архив", systemImage: "folder")
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                }
+                                .buttonStyle(.bordered)
+                                .accessibilityIdentifier("health.home.archive")
                             }
-                            .buttonStyle(.bordered)
-                            .accessibilityIdentifier("health.home.archive")
-                        }
-                        layout {
                             categoryGrid
-                                .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-                            upcoming(projection)
-                                .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+                            if !panesExpanded {
+                                upcoming(projection)
+                            }
+                        } else if store.isReady || store.error == nil {
+                            ProgressView("Загрузка записей")
                         }
-                    } else if store.isReady || store.error == nil {
-                        ProgressView("Загрузка записей")
+                    } else {
+                        Text("Записи здоровья недоступны для этого дневника.")
+                            .foregroundStyle(.secondary)
                     }
-                } else {
-                    Text("Записи здоровья недоступны для этого дневника.")
-                        .foregroundStyle(.secondary)
+                }
+            } detail: {
+                if let projection {
+                    ScrollView {
+                        upcoming(projection)
+                            .padding(AppDesign.Spacing.contentInset)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                 }
             }
         }
@@ -92,6 +100,11 @@ struct HealthHomeView: View {
         .sheet(item: $editor, onDismiss: openCreatedVisit) { editor in
             HealthHomeEditorSheet(store: store, baby: baby, editor: editor) { id in
                 createdVisitID = id
+            }
+        }
+        .sheet(isPresented: $showsBirthDateEditor) {
+            HealthFormStack {
+                HealthBirthDateEditor(appStore: appStore, baby: baby)
             }
         }
     }
@@ -153,7 +166,8 @@ struct HealthHomeView: View {
                     rowDivider(if: outcome.id != outcomes.first?.id)
                     NavigationLink(value: HealthRoute.visit(outcome.id)) {
                         rowLabel(HealthHomeRow(
-                            title: outcome.visit.title, detail: "Записать итог · \(healthHomeVisitDate(outcome.visit))",
+                            title: outcome.visit.displayTitle,
+                            detail: String(localized: "Записать результат · \(healthHomeVisitDate(outcome.visit))"),
                             icon: .visit
                         ))
                     }
@@ -162,8 +176,8 @@ struct HealthHomeView: View {
                     rowDivider(if: !outcomes.isEmpty)
                     NavigationLink(value: HealthHomeRoute.page(.visits)) {
                         rowLabel(HealthHomeRow(
-                            title: "Проверить конфликты",
-                            detail: "Визиты: совпадение времени или разные версии записи",
+                            title: String(localized: "Проверить конфликты"),
+                            detail: String(localized: "Визиты: совпадение времени или разные версии записи"),
                             icon: .conflict
                         ))
                     }
@@ -172,21 +186,23 @@ struct HealthHomeView: View {
                     rowDivider(if: !outcomes.isEmpty || hasVisitConflict)
                     NavigationLink(value: HealthHomeRoute.page(.history)) {
                         rowLabel(HealthHomeRow(
-                            title: "Проверить конфликты", detail: "История: конфликтующие записи о выполненном",
+                            title: String(localized: "Проверить конфликты"),
+                            detail: String(localized: "История: конфликтующие записи о выполненном"),
                             icon: .conflict
                         ))
                     }
                 }
                 if hasRecordConflict, !hasVisitConflict, !hasFactConflict {
                     rowDivider(if: !outcomes.isEmpty)
-                    rowLabel(HealthHomeRow(title: "У некоторых записей есть разные версии.", detail: nil,
-                                           icon: .conflict), showsChevron: false)
+                    rowLabel(HealthHomeRow(title: String(localized: "У некоторых записей есть разные версии."),
+                                           detail: nil, icon: .conflict), showsChevron: false)
                 }
                 if sync.hasConflict {
                     rowDivider(if: !outcomes.isEmpty || hasRecordConflict || hasVisitConflict || hasFactConflict)
                     Button(action: openSettings) {
                         rowLabel(HealthHomeRow(
-                            title: "Конфликт синхронизации", detail: "Семейная синхронизация",
+                            title: String(localized: "Конфликт синхронизации"),
+                            detail: String(localized: "Семейная синхронизация"),
                             icon: .conflict
                         ), showsChevron: false)
                     }
@@ -219,8 +235,6 @@ struct HealthHomeView: View {
                 }
             }
             upcomingFooter(projection)
-                .font(AppDesign.Typography.note)
-                .foregroundStyle(.secondary)
                 .padding(.horizontal, AppDesign.Spacing.contentInset)
         }
     }
@@ -282,8 +296,19 @@ struct HealthHomeView: View {
     private func upcomingFooter(_ projection: HealthProjection) -> some View {
         if projection.calendarMode == .off {
             Text("Возрастной календарь выключен.")
+                .font(AppDesign.Typography.note)
+                .foregroundStyle(.secondary)
         } else if !baby.healthHomeHasBirthDay {
-            Text("Подтвердите дату рождения в профиле малыша для рекомендаций по возрасту.")
+            VStack(alignment: .leading, spacing: AppDesign.Spacing.group) {
+                Text("Укажите дату рождения, чтобы видеть рекомендации по возрасту.")
+                    .font(AppDesign.Typography.note)
+                    .foregroundStyle(.secondary)
+                PrimaryCardButton(String(localized: "Указать дату рождения"), symbol: "calendar") {
+                    showsBirthDateEditor = true
+                }
+                .accessibilityLabel(Text("Указать дату рождения"))
+                .accessibilityIdentifier("health.birthdate.set")
+            }
         }
     }
 
@@ -337,24 +362,28 @@ struct HealthHomeView: View {
             NavigationLink(value: HealthRoute.visit(id)) {
                 let detail = [healthHomeVisitDate(visit), visit.facility?.facility.name]
                     .compactMap(\.self).joined(separator: " · ")
-                rowLabel(HealthHomeRow(title: visit.title, detail: detail, icon: .visit))
+                rowLabel(HealthHomeRow(title: visit.displayTitle, detail: detail, icon: .visit))
             }
         case let .plan(item):
             NavigationLink(value: HealthRoute.plan(item.key)) {
                 let name = item.kind == .vaccine && !item.healthIsManualPlan && !item.infections.isEmpty
-                    ? item.infections.joined(separator: ", ") : item.title
-                let dose = item.kind == .vaccine ? item.dose : nil
+                    ? HealthLocalization.joinedInfections(item.displayInfections) : item.displayTitle
+                let dose = item.kind == .vaccine ? item.displayDose : nil
                 let title = [name, dose?.healthUnbreakableDose].compactMap(\.self).joined(separator: " · ")
                 let date = item.recommended?.healthDate
                 let detail = date.map { healthHomeDateRange($0, item.recommendedUntil?.healthDate) }
-                    ?? item.age ?? "Дата не указана"
+                    ?? item.displayAge ?? String(localized: "Дата не указана")
                 rowLabel(HealthHomeRow(title: title, detail: detail, icon: .kind(item.kind),
                                        spokenTitle: [name, dose].compactMap(\.self).joined(separator: " · ")))
             }
         case let .stage(age, date, end):
             NavigationLink(value: HealthHomeRoute.page(.stage(age))) {
-                rowLabel(HealthHomeRow(title: "Осмотры и обследования в \(age)", detail: healthHomeDateRange(date, end),
-                                       icon: .kind(.doctor)))
+                let displayedAge = HealthLocalization.localized(age)
+                rowLabel(HealthHomeRow(
+                    title: String(localized: "Осмотры и обследования в \(displayedAge)"),
+                    detail: healthHomeDateRange(date, end),
+                    icon: .kind(.doctor)
+                ))
             }
         }
     }
@@ -481,7 +510,7 @@ struct HealthHomeEditorSheet: View {
     var onCreated: (UUID) -> Void = { _ in }
 
     var body: some View {
-        NavigationStack {
+        HealthFormStack {
             switch editor {
             case .visit:
                 HealthVisitEditor(store: store, baby: baby, items: [], onCreated: onCreated)

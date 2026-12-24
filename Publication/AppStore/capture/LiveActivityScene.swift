@@ -10,7 +10,8 @@ enum StorefrontActivityScene {
 
     static func install(store: AppStore) async {
         let arguments = ProcessInfo.processInfo.arguments
-        guard arguments.contains("--ui-testing"), arguments.contains("--storefront-live-states"),
+        let cleanup = arguments.contains("--storefront-clear-activities")
+        guard arguments.contains("--ui-testing"), (cleanup || arguments.contains("--storefront-live-states")),
               !installed, store.ready, let baby = store.baby else { return }
         precondition(!store.persistence.cloudEnabled)
         installed = true
@@ -23,7 +24,9 @@ enum StorefrontActivityScene {
         for activity in Activity<FeedingReminderActivityAttributes>.activities {
             await activity.end(nil, dismissalPolicy: .immediate)
         }
+        if cleanup { return }
         let now = Date()
+        let reminderElapsed = StorefrontLocale.label("3 часа", "3 hours", "3 сағат")
         var outcomes: [[String: String]] = []
         for (kind, seconds, side) in [(EventKind.breast, 12 * 60, BreastSide.left),
                                       (EventKind.sleep, 43 * 60, BreastSide.left)] {
@@ -44,7 +47,7 @@ enum StorefrontActivityScene {
         do {
             let activity = try Activity<FeedingReminderActivityAttributes>.request(
                 attributes: .init(token: UUID().uuidString, babyID: baby.id),
-                content: ActivityContent(state: .init(babyName: baby.name, elapsedLabel: "3 часа"), staleDate: nil),
+                content: ActivityContent(state: .init(babyName: baby.name, elapsedLabel: reminderElapsed), staleDate: nil),
                 pushType: nil
             )
             outcomes.append(["kind": "reminder", "status": "requested", "activityID": activity.id])
@@ -57,7 +60,7 @@ enum StorefrontActivityScene {
             "mode": "native ActivityKit presentation demonstration",
             "productionCaveat": "Regular app cancels the reminder when breastfeeding starts. This DEBUG-only scene directly requests all presentations and bypasses normal reconciliation.",
             "babyName": baby.name,
-            "feedingMinutes": 12, "sleepMinutes": 43, "reminderElapsed": "3 часа",
+            "feedingMinutes": 12, "sleepMinutes": 43, "reminderElapsed": reminderElapsed,
             "outcomes": outcomes,
             "careActivities": Activity<CareActivityAttributes>.activities.count,
             "reminderActivities": Activity<FeedingReminderActivityAttributes>.activities.count,

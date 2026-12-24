@@ -1,0 +1,152 @@
+{
+  "size": [
+    1080,
+    1920
+  ],
+  "ink": "#421D40",
+  "layers": [
+    {
+      "role": "background",
+      "rect": [
+        0,
+        0,
+        1,
+        1
+      ],
+      "file": "Cards/photo/story/background.png"
+    },
+    {
+      "role": "frame",
+      "rect": [
+        0,
+        0,
+        1,
+        1
+      ],
+      "file": "Cards/photo/story/frame.png"
+    },
+    {
+      "role": "header",
+      "rect": [
+        0,
+        0,
+        1,
+        1
+      ],
+      "file": "Cards/photo/story/header.png"
+    },
+    {
+      "role": "photo",
+      "rect": [
+        0.073611,
+        0.05625,
+        0.852778,
+        0.588542
+      ],
+      "month": null,
+      "mask": "Cards/photo/story/photo-mask.png",
+      "frame": "Cards/photo/story/photo-frame.png",
+      "rotation": 0,
+      "fallback": "enlargeScene",
+      "inner": [
+        0.030402,
+        0.024779,
+        0.939197,
+        0.950442
+      ]
+    },
+    {
+      "role": "scene",
+      "rect": [
+        0.469444,
+        0.467361,
+        0.47037,
+        0.220486
+      ],
+      "when": "photo",
+      "source": "Cards/themes.json"
+    },
+    {
+      "role": "scene",
+      "rect": [
+        0.037037,
+        0.175174,
+        0.925926,
+        0.434028
+      ],
+      "when": "noPhoto",
+      "source": "Cards/themes.json"
+    },
+    {
+      "role": "name",
+      "rect": [
+        0.087037,
+        0.682813,
+        0.825926,
+        0.076563
+      ],
+      "font": "Georgia-Italic",
+      "size": 129,
+      "align": "center"
+    },
+    {
+      "role": "greeting",
+      "rect": [
+        0.087963,
+        0.7625,
+        0.824074,
+        0.05
+      ],
+      "font": "Georgia",
+      "size": 71,
+      "align": "center",
+      "when": "always",
+      "lines": 1
+    },
+    {
+      "role": "date",
+      "rect": [
+        0.157407,
+        0.819271,
+        0.685185,
+        0.033333
+      ],
+      "font": "Georgia",
+      "size": 48,
+      "align": "center",
+      "when": "always"
+    },
+    {
+      "role": "foreground",
+      "rect": [
+        0,
+        0,
+        1,
+        1
+      ],
+      "file": "Cards/photo/story/foreground.png"
+    },
+    {
+      "role": "footer",
+      "rect": [
+        0,
+        0,
+        1,
+        1
+      ],
+      "file": "Cards/photo/story/footer.png"
+    },
+    {
+      "role": "brand",
+      "rect": [
+        0.396296,
+        0.916146,
+        0.207407,
+        0.027083
+      ],
+      "font": "Georgia-Italic",
+      "size": 42,
+      "align": "center"
+    }
+  ]
+}

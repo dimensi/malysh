@@ -61,32 +61,34 @@ enum DiaryAutoExportError: String, Error, Codable, LocalizedError, Sendable, Equ
 
     var errorDescription: String? {
         switch self {
-        case .notEntitled: "Для отправки нужен Малыш Pro."
-        case .diaryUnavailable: "Дневник недоступен."
-        case .protectedDataUnavailable: "Разблокируйте устройство и попробуйте снова."
-        case .cancelled: "Отправка отменена."
-        case .invalidURL: "Укажите адрес HTTPS без логина, пароля и фрагмента."
-        case .invalidToken: "Проверьте токен получателя."
-        case .invalidHeaders: "Проверьте заголовки запроса и настройки авторизации."
-        case .invalidPeriod: "Выберите готовый период выгрузки."
-        case .profileChanged: "Выберите дневник заново: настройки автоэкспорта изменились или были удалены."
-        case .notEnabled: "Включите автоэкспорт для этого дневника в настройках."
-        case .testRequired: "Сначала успешно проверьте подключение к получателю."
-        case .alreadySending: "Выгрузка для этого дневника уже выполняется."
-        case .retryUnavailable: "Эту выгрузку нельзя повторить."
-        case .storageUnavailable: "Не удалось получить доступ к настройкам выгрузки."
-        case .network: "Не удалось связаться с получателем."
-        case .offline: "Нет подключения к интернету."
-        case .tls: "Не удалось установить защищённое соединение с получателем."
-        case .timedOut: "Получатель не ответил вовремя."
-        case .redirect: "Получатель перенаправил запрос. Перенаправления запрещены."
-        case .http: "Получатель не принял запрос."
-        case .badRequest: "Получатель отклонил формат запроса."
-        case .unauthorized: "Получатель отказал в доступе. Проверьте токен."
-        case .receiverNotFound: "Адрес приёма выгрузки не найден."
-        case .payloadTooLarge: "Выгрузка слишком большая для получателя."
-        case .rateLimited: "Получатель ограничил частоту запросов. Попробуйте позже."
-        case .serverError: "На стороне получателя произошла ошибка."
+        case .notEntitled: String(localized: "Для отправки нужен Малыш Pro.")
+        case .diaryUnavailable: String(localized: "Дневник недоступен.")
+        case .protectedDataUnavailable: String(localized: "Разблокируйте устройство и попробуйте снова.")
+        case .cancelled: String(localized: "Отправка отменена.")
+        case .invalidURL: String(localized: "Укажите адрес HTTPS без логина, пароля и фрагмента.")
+        case .invalidToken: String(localized: "Проверьте токен получателя.")
+        case .invalidHeaders: String(localized: "Проверьте заголовки запроса и настройки авторизации.")
+        case .invalidPeriod: String(localized: "Выберите готовый период выгрузки.")
+        case .profileChanged: String(
+                localized: "Выберите дневник заново: настройки автоэкспорта изменились или были удалены."
+            )
+        case .notEnabled: String(localized: "Включите автоэкспорт для этого дневника в настройках.")
+        case .testRequired: String(localized: "Сначала успешно проверьте подключение к получателю.")
+        case .alreadySending: String(localized: "Выгрузка для этого дневника уже выполняется.")
+        case .retryUnavailable: String(localized: "Эту выгрузку нельзя повторить.")
+        case .storageUnavailable: String(localized: "Не удалось получить доступ к настройкам выгрузки.")
+        case .network: String(localized: "Не удалось связаться с получателем.")
+        case .offline: String(localized: "Нет подключения к интернету.")
+        case .tls: String(localized: "Не удалось установить защищённое соединение с получателем.")
+        case .timedOut: String(localized: "Получатель не ответил вовремя.")
+        case .redirect: String(localized: "Получатель перенаправил запрос. Перенаправления запрещены.")
+        case .http: String(localized: "Получатель не принял запрос.")
+        case .badRequest: String(localized: "Получатель отклонил формат запроса.")
+        case .unauthorized: String(localized: "Получатель отказал в доступе. Проверьте токен.")
+        case .receiverNotFound: String(localized: "Адрес приёма выгрузки не найден.")
+        case .payloadTooLarge: String(localized: "Выгрузка слишком большая для получателя.")
+        case .rateLimited: String(localized: "Получатель ограничил частоту запросов. Попробуйте позже.")
+        case .serverError: String(localized: "На стороне получателя произошла ошибка.")
         }
     }
 }

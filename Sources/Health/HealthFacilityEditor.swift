@@ -12,27 +12,41 @@ struct HealthFacilityEditor: View {
     @State private var epoch: UUID
     @State private var previousDraftPresented: Bool?
     @State private var facility: MedicalFacility
-    @State private var showsLocation = false
-    @State private var showsContacts = false
+    @State private var showsMap: Bool
     @State private var camera: MapCameraPosition
     @State private var visibleCenter: CLLocationCoordinate2D?
     @State private var isPlacingPin = false
     @State private var pinClearedAfterAddressEdit = false
-    @State private var query = ""
-    @State private var results: [MKMapItem] = []
-    @State private var search: MKLocalSearch?
-    @State private var searchTask: Task<Void, Never>?
-    @State private var searchMessage: String?
+    @State private var lookupTask: Task<Void, Never>?
+    @State private var lookupFailed = false
+    @State private var needsAddress = false
+    @State private var duplicateRecord: HealthRecord?
     @State private var saveTask: Task<Void, Never>?
     @State private var saveFailed = false
     @State private var invalidWebsite = false
+    @State private var initialFacility: MedicalFacility
+    @State private var confirmsClose = false
 
     private var isSaving: Bool {
         saveTask != nil
     }
 
+    private var isDirty: Bool {
+        facility != initialFacility
+    }
+
+    private var showsDuplicateAlert: Binding<Bool> {
+        Binding {
+            duplicateRecord != nil
+        } set: { shown in
+            if !shown {
+                duplicateRecord = nil
+            }
+        }
+    }
+
     init(
-        store: HealthStore, babyID: UUID, record: HealthRecord? = nil,
+        store: HealthStore, babyID: UUID, record: HealthRecord? = nil, draft: MedicalFacility? = nil,
         onSave: @escaping (HealthRecord) -> Void = { _ in }
     ) {
         self.store = store
@@ -43,41 +57,51 @@ struct HealthFacilityEditor: View {
 
         let initial: MedicalFacility = if let record, case let .facility(saved) = record.body {
             saved
+        } else if let draft {
+            draft
         } else {
             MedicalFacility(name: "")
         }
         _facility = State(initialValue: initial)
+        _initialFacility = State(initialValue: initial)
+        _showsMap = State(initialValue: initial.mapCoordinate != nil)
         _camera = State(initialValue: initial.mapCoordinate.map(Self.cameraPosition) ?? .automatic)
     }
 
     var body: some View {
         Form {
-            Section("Клиника") {
-                TextField("Название", text: $facility.name)
-                    .accessibilityIdentifier("health.facility.name")
+            Section {
+                HealthInputField(
+                    label: "Название",
+                    text: $facility.name,
+                    prompt: "Название клиники",
+                    accessibilityIdentifier: "health.facility.name"
+                )
+                HealthInputField(label: "Адрес", text: manualAddress, prompt: "Улица, дом", axis: .vertical)
+            }
+
+            mapSection
+
+            Section {
+                HealthInputField(
+                    label: "Телефон",
+                    text: optionalText($facility.phone),
+                    prompt: "+7 900 000-00-00",
+                    keyboard: .phonePad,
+                    autocapitalization: nil
+                )
+                HealthInputField(
+                    label: "Сайт",
+                    text: optionalText($facility.website),
+                    prompt: "example.ru",
+                    keyboard: .URL,
+                    autocapitalization: .never,
+                    autocorrectionDisabled: true
+                )
             }
 
             Section {
-                DisclosureGroup("Адрес и карта", isExpanded: $showsLocation) {
-                    TextField("Адрес", text: manualAddress, axis: .vertical)
-                    locationFields
-                }
-                .onChange(of: showsLocation) { _, expanded in
-                    if !expanded {
-                        cancelSearch()
-                        isPlacingPin = false
-                    }
-                }
-
-                DisclosureGroup("Контакты и заметка", isExpanded: $showsContacts) {
-                    TextField("Телефон", text: optionalText($facility.phone))
-                        .keyboardType(.phonePad)
-                    TextField("Сайт", text: optionalText($facility.website))
-                        .keyboardType(.URL)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                    TextField("Заметка", text: optionalText($facility.note), axis: .vertical)
-                }
+                HealthNotesField(text: $facility.note)
             }
 
             if let record, case let .facility(saved) = record.body {
@@ -105,14 +129,29 @@ struct HealthFacilityEditor: View {
             }
         }
         .disabled(isSaving || store.epoch != epoch)
-        .navigationTitle(record == nil ? "Новая клиника" : "Клиника")
-        .navigationBarBackButtonHidden(isSaving)
-        .interactiveDismissDisabled(isSaving)
+        .navigationTitle("Клиника")
+        .navigationBarTitleDisplayMode(.inline)
+        .navigationBarBackButtonHidden(isDirty || isSaving)
+        .interactiveDismissDisabled(isDirty || isSaving)
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
-                if record == nil {
-                    Button("Отмена") { dismiss() }
-                        .disabled(isSaving)
+                if isDirty {
+                    Button {
+                        confirmsClose = true
+                    } label: {
+                        Image(systemName: "xmark")
+                    }
+                    .accessibilityLabel("Отмена")
+                    .confirmationDialog(
+                        "Закрыть без сохранения?",
+                        isPresented: $confirmsClose,
+                        titleVisibility: .visible
+                    ) {
+                        Button("Закрыть без сохранения", role: .destructive) {
+                            dismiss()
+                        }
+                        Button("Остаться", role: .cancel) {}
+                    }
                 }
             }
 
@@ -130,12 +169,34 @@ struct HealthFacilityEditor: View {
         } message: {
             Text("Введите адрес сайта HTTP или HTTPS, например clinic:8443, или оставьте поле пустым.")
         }
+        .alert("Укажите адрес", isPresented: $needsAddress) {
+            Button("ОК", role: .cancel) {}
+        } message: {
+            Text("Введите адрес или город, чтобы открыть карту.")
+        }
+        .alert("Не удалось найти адрес на карте", isPresented: $lookupFailed) {
+            Button("ОК", role: .cancel) {}
+        } message: {
+            Text("Проверьте адрес. Клинику можно сохранить и без точки на карте.")
+        }
+        .alert("Клиника уже есть", isPresented: showsDuplicateAlert) {
+            Button("Выбрать существующую") {
+                if let existing = duplicateRecord {
+                    duplicateRecord = nil
+                    onSave(existing)
+                    dismiss()
+                }
+            }
+            Button("Отмена", role: .cancel) {}
+        } message: {
+            Text("Клиника с таким названием и адресом уже сохранена.")
+        }
         .onAppear {
             previousDraftPresented = draftPresented.wrappedValue
             draftPresented.wrappedValue = true
         }
         .onDisappear {
-            cancelSearch()
+            lookupTask?.cancel()
             saveTask?.cancel()
             if let previousDraftPresented {
                 draftPresented.wrappedValue = previousDraftPresented && store.epoch == epoch
@@ -143,71 +204,49 @@ struct HealthFacilityEditor: View {
             previousDraftPresented = nil
         }
         .onChange(of: store.epoch) { _, _ in
-            cancelSearch()
+            lookupTask?.cancel()
+            saveTask?.cancel()
             dismiss()
         }
     }
 
-    @ViewBuilder
-    private var locationFields: some View {
-        TextField("Название или адрес", text: $query)
-            .onSubmit(startSearch)
-            .submitLabel(.search)
+    private var mapSection: some View {
+        Section {
+            if facility.mapCoordinate != nil || showsMap {
+                map
+            }
 
-        if search != nil {
-            ProgressView("Поиск…")
-            Button("Отменить поиск", action: cancelSearch)
-        } else {
-            Button("Найти на карте", action: startSearch)
-                .disabled(query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-        }
-
-        if let searchMessage {
-            Text(searchMessage)
-                .foregroundStyle(.secondary)
-        }
-
-        ForEach(results.indices, id: \.self) { index in
-            let item = results[index]
-            Button {
-                selectResult(item)
-            } label: {
-                VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
-                    Text(item.name ?? "Клиника")
-                    if let address = item.address?.fullAddress {
-                        Text(address)
-                            .font(AppDesign.Typography.detail)
-                            .foregroundStyle(.secondary)
-                    }
+            if isPlacingPin {
+                Text("Коснитесь карты, чтобы поставить точку.")
+                    .font(AppDesign.Typography.detail)
+                    .foregroundStyle(.secondary)
+                Button("Отменить выбор точки") {
+                    isPlacingPin = false
+                }
+            } else if facility.mapCoordinate != nil {
+                Button("Изменить точку на карте") {
+                    isPlacingPin = true
+                }
+            } else {
+                Button {
+                    openMap()
+                } label: {
+                    Label("Указать на карте", systemImage: "mappin.and.ellipse")
                 }
             }
-        }
-        map
 
-        if pinClearedAfterAddressEdit {
-            Text("Адрес изменён, поэтому прежняя точка снята. Можно указать новую точку вручную.")
-                .foregroundStyle(.secondary)
-        }
-
-        Button(isPlacingPin ? "Отменить выбор точки" : "Указать точку вручную") {
-            isPlacingPin.toggle()
-        }
-
-        if isPlacingPin {
-            Text("Коснитесь нужного места на карте или поставьте точку в её центре.")
-                .foregroundStyle(.secondary)
-            Button("Поставить точку в центре карты") {
-                if let coordinate = visibleCenter ?? camera.region?.center {
-                    setPin(coordinate)
+            if facility.mapCoordinate != nil {
+                Button("Убрать точку", role: .destructive) {
+                    facility.latitude = nil
+                    facility.longitude = nil
+                    isPlacingPin = false
                 }
             }
-            .disabled(visibleCenter == nil && camera.region == nil)
-        }
 
-        if facility.mapCoordinate != nil {
-            Button("Убрать точку", role: .destructive) {
-                facility.latitude = nil
-                facility.longitude = nil
+            if pinClearedAfterAddressEdit {
+                Text("Адрес изменён, поэтому прежняя точка снята. Можно указать новую точку вручную.")
+                    .font(AppDesign.Typography.detail)
+                    .foregroundStyle(.secondary)
             }
         }
     }
@@ -216,7 +255,10 @@ struct HealthFacilityEditor: View {
         MapReader { proxy in
             Map(position: $camera) {
                 if let coordinate = facility.mapCoordinate {
-                    Marker(facility.name.isEmpty ? "Клиника" : facility.name, coordinate: coordinate)
+                    Marker(
+                        facility.name.isEmpty ? String(localized: "Клиника") : facility.name,
+                        coordinate: coordinate
+                    )
                 }
             }
             .onMapCameraChange { context in
@@ -227,7 +269,7 @@ struct HealthFacilityEditor: View {
                 setPin(coordinate)
             }
         }
-        .frame(height: 210)
+        .frame(height: 180)
     }
 
     private func optionalText(_ value: Binding<String?>) -> Binding<String> {
@@ -268,52 +310,31 @@ struct HealthFacilityEditor: View {
         isPlacingPin = false
     }
 
-    private func selectResult(_ item: MKMapItem) {
-        facility.name = item.name ?? facility.name
-        facility.address = item.address?.fullAddress
-        facility.phone = item.phoneNumber ?? facility.phone
-        facility.website = item.url?.absoluteString ?? facility.website
-        let coordinate = item.location.coordinate
-        setPin(coordinate)
-        camera = Self.cameraPosition(coordinate)
-        results = []
-    }
-
-    private func startSearch() {
-        let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard search == nil, !text.isEmpty else { return }
-
-        results = []
-        searchMessage = nil
+    /// Centers the map on the entered address without rewriting the user's own fields.
+    private func openMap() {
+        let query = [facility.address, facility.name].compactMap { $0?.healthFieldValue }.joined(separator: ", ")
+        guard !query.isEmpty else {
+            needsAddress = true
+            return
+        }
 
         let request = MKLocalSearch.Request()
-        request.naturalLanguageQuery = text
-
+        request.naturalLanguageQuery = query
         let lookup = MKLocalSearch(request: request)
-        search = lookup
-        searchTask = Task {
-            do {
-                let response = try await lookup.start()
-                guard !Task.isCancelled else { return }
-                results = response.mapItems
-                if results.isEmpty {
-                    searchMessage = "Ничего не найдено. Уточните запрос или введите данные вручную."
-                }
-            } catch {
-                guard !Task.isCancelled else { return }
-                searchMessage = "Поиск недоступен. Данные клиники можно ввести вручную."
+        lookupTask?.cancel()
+        lookupTask = Task {
+            defer { lookupTask = nil }
+            let response = try? await lookup.start()
+            guard !Task.isCancelled else { return }
+            guard let item = response?.mapItems.first else {
+                lookupFailed = true
+                return
             }
 
-            search = nil
-            searchTask = nil
+            camera = Self.cameraPosition(item.location.coordinate)
+            showsMap = true
+            isPlacingPin = true
         }
-    }
-
-    private func cancelSearch() {
-        searchTask?.cancel()
-        search?.cancel()
-        searchTask = nil
-        search = nil
     }
 
     private func save() {
@@ -337,6 +358,14 @@ struct HealthFacilityEditor: View {
             }
             savedFacility.website = entered
         }
+
+        if record == nil, let duplicate = HealthFacilityMatching.duplicate(
+            ofName: savedFacility.name, address: savedFacility.address, in: store.records, babyID: babyID
+        ) {
+            duplicateRecord = duplicate
+            return
+        }
+
         var updated = record ?? HealthRecord(babyID: babyID, body: .facility(savedFacility))
         updated.body = .facility(savedFacility)
 

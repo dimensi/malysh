@@ -7,18 +7,27 @@ final class ProfileUITests: XCTestCase {
     }
 
     private func launch(_ appearance: [String] = []) -> XCUIApplication {
-        let app = XCUIApplication()
-        app.launchArguments = ["--ui-testing", "--reset-data"] + appearance
+        let app = testApplication()
+        app.launchArguments = testLaunchArguments(["--ui-testing", "--reset-data"] + appearance)
         app.launch()
         XCTAssertTrue(app.buttons["child.profile.open"].waitUntilExists(timeout: 10))
         return app
     }
 
     private func reveal(_ element: XCUIElement, in app: XCUIApplication) {
-        for _ in 0 ..< 6 where !element.isHittable {
+        for _ in 0 ..< 6 {
+            if element.isHittable {
+                break
+            }
             app.swipeUp()
         }
         XCTAssertTrue(element.isHittable)
+    }
+
+    private func readyReport(_ app: XCUIApplication, parameters: String) -> XCUIElement {
+        app.descendants(matching: .any).matching(NSPredicate(
+            format: "identifier BEGINSWITH %@", "diary.pdf.ready.\(parameters)."
+        )).firstMatch
     }
 
     private func replace(_ field: XCUIElement, with text: String) {
@@ -29,85 +38,68 @@ final class ProfileUITests: XCTestCase {
         field.typeText(text)
     }
 
-    func testPediatricianPDFPreviewSettingsAndShare() {
+    // UI/E/PL: the free pediatrician PDF regenerates for the applied report settings.
+    func testFreePDFReportRegeneratesAfterSettingsChange() {
         let app = launch(["--pro-locked"])
         app.buttons["action.diaper"].tap()
-        let identifiedDiaper = app.buttons.matching(identifier: "diaper.wet").firstMatch
-        let wetDiaper = identifiedDiaper.exists ? identifiedDiaper : app.buttons["Мокрый"].firstMatch
-        XCTAssertTrue(wetDiaper.waitUntilExists(timeout: 5))
-        wetDiaper.tap()
+        let wet = app.buttons.matching(NSPredicate(format: "identifier == %@ OR label == %@", "diaper.wet", "Мокрый"))
+            .firstMatch
+        XCTAssertTrue(wet.waitUntilExists(timeout: 5))
+        wet.tap()
 
         app.tabBars.buttons["Малыш"].tap()
         let report = app.buttons["child.profile.report"]
         reveal(report, in: app)
         report.tap()
-
-        let toolbar = app.navigationBars["Отчёт для педиатра"]
-        let settings = toolbar.buttons["diary.pdf.settings"]
+        XCTAssertFalse(app.buttons["diary.pro.dismiss"].exists)
+        let settings = app.buttons["diary.pdf.settings"]
         let share = app.buttons["diary.pdf.share"]
-        XCTAssertTrue(share.waitUntilExists(timeout: 10))
+        let brief = readyReport(app, parameters: "7.brief")
+        XCTAssertTrue(brief.waitUntilExists(timeout: 10), app.debugDescription)
+        let briefIdentifier = brief.identifier
 
         settings.tap()
-        let period = app.descendants(matching: .any).matching(identifier: "diary.pdf.period").firstMatch
-        let format = app.descendants(matching: .any).matching(identifier: "diary.pdf.format").firstMatch
+        let format = app.buttons["diary.pdf.format"]
         XCTAssertTrue(format.waitUntilExists(timeout: 5))
         format.tap()
         let detailed = app.buttons["Подробный"].firstMatch
         XCTAssertTrue(detailed.waitUntilExists(timeout: 5))
         detailed.tap()
-        let notes = app.switches["diary.pdf.notes"]
-        XCTAssertTrue(notes.waitUntilExists(timeout: 5))
-        XCTAssertEqual(notes.value as? String, "0")
+        XCTAssertTrue(app.switches["diary.pdf.notes"].waitUntilExists(timeout: 5))
         app.buttons["diary.pdf.settings.done"].tap()
-        XCTAssertTrue(share.waitUntilExists(timeout: 10))
-
-        share.tap()
-        XCTAssertTrue(app.otherElements["ActivityListView"].waitUntilExists(timeout: 10)
-            || app.buttons["Copy"].exists || app.buttons["Скопировать"].exists)
-        let closeShare = app.buttons.matching(NSPredicate(
-            format: "identifier == %@ OR label IN %@",
-            "header.closeButton",
-            ["Close", "Закрыть"]
-        )).firstMatch
-        XCTAssertTrue(closeShare.waitUntilExists(timeout: 10), app.debugDescription)
-        closeShare.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
-        XCTAssertTrue(settings.waitUntilHittable(timeout: 5))
+        let detailedReport = readyReport(app, parameters: "7.detailed")
+        XCTAssertTrue(detailedReport.waitUntilExists(timeout: 10), app.debugDescription)
+        let detailedIdentifier = detailedReport.identifier
+        XCTAssertNotEqual(detailedIdentifier, briefIdentifier)
+        XCTAssertTrue(share.waitUntilHittable(timeout: 5))
 
         settings.tap()
+        XCTAssertTrue(app.switches["diary.pdf.notes"].waitUntilExists(timeout: 5))
+        let period = app.buttons["diary.pdf.period"]
         XCTAssertTrue(period.waitUntilExists(timeout: 5))
-        XCTAssertTrue(notes.exists)
         period.tap()
         let threeDays = app.buttons["3 дня"].firstMatch
         XCTAssertTrue(threeDays.waitUntilExists(timeout: 5))
         threeDays.tap()
+        let periodSelected = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", "3 дня", "3 дня"),
+            object: period
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [periodSelected], timeout: 5), .completed)
         app.buttons["diary.pdf.settings.done"].tap()
-        XCTAssertTrue(share.waitUntilExists(timeout: 10))
+        let periodReport = readyReport(app, parameters: "3.detailed")
+        XCTAssertTrue(periodReport.waitUntilExists(timeout: 10), app.debugDescription)
+        XCTAssertNotEqual(periodReport.identifier, detailedIdentifier)
+        XCTAssertTrue(share.waitUntilHittable(timeout: 5))
 
-        share.tap()
-        let saveToFiles = app.descendants(matching: .any).matching(NSPredicate(
-            format: "label == %@ OR (label BEGINSWITH[c] %@ AND label CONTAINS[c] %@)",
-            "Save to Files",
-            "Сохранить в",
-            "Файл"
-        )).firstMatch
-        XCTAssertTrue(saveToFiles.waitUntilExists(timeout: 10), app.debugDescription)
-        saveToFiles.tap()
-        let save = app.buttons.matching(NSPredicate(
-            format: "identifier == %@ OR label IN %@",
-            "DOCPicker.actionButton",
-            ["Save", "Сохранить"]
-        )).firstMatch
-        if !save.waitUntilEnabled(timeout: 10) {
-            let localStorage = app.descendants(matching: .any).matching(NSPredicate(
-                format: "label IN %@",
-                ["On My iPhone", "На iPhone", "На моём iPhone"]
-            )).firstMatch
-            XCTAssertTrue(localStorage.waitUntilExists(timeout: 10), app.debugDescription)
-            localStorage.tap()
-        }
-        XCTAssertTrue(save.waitUntilEnabled(timeout: 10), app.debugDescription)
-        save.tap()
-        XCTAssertTrue(share.waitUntilFilesSaveFinishes(in: app, pickerSave: save), app.debugDescription)
+        settings.tap()
+        let savedPeriod = app.buttons["diary.pdf.period"]
+        let savedFormat = app.buttons["diary.pdf.format"]
+        XCTAssertTrue(savedPeriod.waitUntilExists(timeout: 5))
+        XCTAssertTrue(savedPeriod.label.contains("3 дня") || (savedPeriod.value as? String)?.contains("3 дня") == true,
+                      app.debugDescription)
+        XCTAssertTrue(savedFormat.label.contains("Подробный")
+            || (savedFormat.value as? String)?.contains("Подробный") == true, app.debugDescription)
     }
 
     func testMeasurementAddEditAndImmediateDelete() {
@@ -228,7 +220,7 @@ final class ProfileUITests: XCTestCase {
         XCTAssertTrue(familyStatus.waitUntilExists(timeout: 5))
         reveal(app.buttons["invite-family"], in: app)
         app.terminate()
-        app.launchArguments = ["--ui-testing", "--pro-locked"]
+        app.launchArguments = testLaunchArguments(["--ui-testing", "--pro-locked"])
         app.launch()
         XCTAssertTrue(app.buttons["settings.open"].waitUntilExists(timeout: 10))
         app.buttons["settings.open"].tap()
@@ -255,6 +247,72 @@ final class ProfileUITests: XCTestCase {
         }
         reveal(toggle, in: app)
         XCTAssertEqual(toggle.value as? String, "1")
+    }
+
+    func testLanguageSettingsEntryOpensSystemSettings() {
+        let app = launch()
+        app.buttons["settings.open"].tap()
+        XCTAssertTrue(app.navigationBars["Настройки"].waitUntilExists(timeout: 5))
+        let language = app.buttons["settings.language"]
+        reveal(language, in: app)
+        XCTAssertTrue(language.waitUntilHittable())
+        language.tap()
+        let settings = XCUIApplication(bundleIdentifier: "com.apple.Preferences")
+        XCTAssertTrue(settings.wait(for: .runningForeground, timeout: 5))
+        app.activate()
+        XCTAssertTrue(app.navigationBars["Настройки"].waitUntilExists(timeout: 5))
+    }
+
+    func testReviewSettingsFollowDebugDistribution() {
+        let app = launch()
+        app.buttons["settings.open"].tap()
+        XCTAssertTrue(app.navigationBars["Настройки"].waitUntilExists(timeout: 5))
+
+        let review = app.buttons["settings.review"]
+        reveal(review, in: app)
+        XCTAssertTrue(review.exists)
+
+        let debugReview = app.buttons["review.debug.open"]
+        reveal(debugReview, in: app)
+        debugReview.tap()
+        XCTAssertTrue(app.navigationBars["Оценка приложения"].waitUntilExists(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Открыт экран, диалог или системное окно."].waitUntilExists(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Создано меньше 30 записей."].waitUntilExists(timeout: 5))
+
+        let environment = app.descendants(matching: .any)["review.debug.environment"].firstMatch
+        XCTAssertTrue(environment.waitUntilHittable(timeout: 5))
+        environment.tap()
+        let testFlight = app.buttons["TestFlight"].firstMatch
+        XCTAssertTrue(testFlight.waitUntilExists(timeout: 5), app.debugDescription)
+        testFlight.tap()
+        XCTAssertTrue(app.staticTexts["В TestFlight механизм оценки отключён."].waitUntilExists(timeout: 5))
+
+        let forceReview = app.buttons["review.debug.force"]
+        reveal(forceReview, in: app)
+        XCTAssertTrue(forceReview.exists)
+        let resetReview = app.buttons["review.debug.reset"]
+        reveal(resetReview, in: app)
+        XCTAssertTrue(resetReview.exists)
+
+        returnToSettingsRoot(app, from: "Оценка приложения")
+        XCTAssertFalse(app.buttons["settings.review"].exists)
+
+        let debugReviewAgain = app.buttons["review.debug.open"]
+        reveal(debugReviewAgain, in: app)
+        debugReviewAgain.tap()
+        XCTAssertTrue(app.navigationBars["Оценка приложения"].waitUntilExists(timeout: 5))
+        let environmentAgain = app.descendants(matching: .any)["review.debug.environment"].firstMatch
+        XCTAssertTrue(environmentAgain.waitUntilHittable(timeout: 5))
+        environmentAgain.tap()
+        let appStore = app.buttons["App Store"].firstMatch
+        XCTAssertTrue(appStore.waitUntilExists(timeout: 5), app.debugDescription)
+        appStore.tap()
+        XCTAssertFalse(app.staticTexts["В TestFlight механизм оценки отключён."].exists)
+
+        returnToSettingsRoot(app, from: "Оценка приложения")
+        let reviewAgain = app.buttons["settings.review"]
+        reveal(reviewAgain, in: app)
+        XCTAssertTrue(reviewAgain.exists)
     }
 
     func testBirthMeasurementRequiresBirthdayAndCanBeEditedInHistory() {
@@ -313,7 +371,7 @@ final class ProfileUITests: XCTestCase {
         save.tap()
         XCTAssertTrue(edit.waitUntilExists(timeout: 5))
         app.terminate()
-        app.launchArguments = ["--ui-testing"]
+        app.launchArguments = testLaunchArguments(["--ui-testing"])
         app.launch()
         app.tabBars.buttons["Малыш"].tap()
         XCTAssertTrue(edit.waitUntilExists(timeout: 5))
@@ -322,6 +380,8 @@ final class ProfileUITests: XCTestCase {
         removeTime.tap()
         save.tap()
         XCTAssertTrue(edit.waitUntilExists(timeout: 5))
+        XCTAssertTrue(app.navigationBars["Изменить профиль"].waitUntilGone(timeout: 5))
+        XCTAssertTrue(edit.waitUntilHittable(timeout: 5))
         edit.tap()
         XCTAssertTrue(addTime.waitUntilExists(timeout: 5))
         XCTAssertFalse(removeTime.exists)

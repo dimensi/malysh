@@ -1,13 +1,17 @@
 import CoreText
 import UIKit
 
+private enum DiaryPDFDateForm {
+    case dayMonth, dayMonthAbbreviated, dayMonthYear, longDay
+}
+
 enum DiaryPDFRenderer {
     static func write(_ report: DiaryPDFReport, detailed: Bool, includesNotes: Bool, to url: URL) throws {
         try Task.checkCancellation()
         let format = UIGraphicsPDFRendererFormat()
         format.documentInfo = [
-            kCGPDFContextTitle as String: "Дневник для педиатра",
-            kCGPDFContextCreator as String: "Малыш",
+            kCGPDFContextTitle as String: String(localized: "Дневник для педиатра"),
+            kCGPDFContextCreator as String: String(localized: "app.name"),
         ]
         let renderer = UIGraphicsPDFRenderer(bounds: Layout.page, format: format)
         do {
@@ -78,9 +82,7 @@ enum DiaryPDFRenderer {
 
         private let report: DiaryPDFReport
         private let context: UIGraphicsPDFRendererContext
-        private let locale = Locale(identifier: "ru_RU")
-        private let dateFormatter = DateFormatter()
-        private let numberFormatter = NumberFormatter()
+        private let locale = Locale.current
         private var y: CGFloat = 0
         private var pageNumber = 0
 
@@ -99,11 +101,6 @@ enum DiaryPDFRenderer {
         init(report: DiaryPDFReport, context: UIGraphicsPDFRendererContext) {
             self.report = report
             self.context = context
-            dateFormatter.locale = locale
-            dateFormatter.calendar = report.calendar
-            dateFormatter.timeZone = report.calendar.timeZone
-            numberFormatter.locale = locale
-            numberFormatter.numberStyle = .decimal
         }
 
         func drawSummary() throws {
@@ -130,7 +127,7 @@ enum DiaryPDFRenderer {
             drawMeasurements()
             let summaryDays = report.summaryDays
             if !summaryDays.isEmpty {
-                label("Записи по дням", at: margin, y: y, size: 25, face: .serif)
+                label(String(localized: "Записи по дням"), at: margin, y: y, size: 25, face: .serif)
                 y += 39
                 drawDailyHeaders()
             }
@@ -146,7 +143,7 @@ enum DiaryPDFRenderer {
             for day in summaryDays.dropFirst(firstPageRows) {
                 if y + 29 > bodyEnd || pageNumber == summaryPage {
                     try beginPage()
-                    label("Записи по дням · продолжение", at: margin, y: 64, size: 25, face: .serif)
+                    label(String(localized: "Записи по дням · продолжение"), at: margin, y: 64, size: 25, face: .serif)
                     label(period, at: margin, y: 98, size: 13, color: muted)
                     y = 127
                     drawDailyHeaders()
@@ -185,7 +182,7 @@ enum DiaryPDFRenderer {
             let dateRows = dates.map(\.count).max() ?? 0
             let height = max(110, 94 + CGFloat(max(0, dateRows - 1)) * 13)
             panel(CGRect(x: margin, y: y, width: width, height: height), color: neutral, radius: 9)
-            label("Последние измерения", at: margin + 14, y: y + 9, size: 17, face: .strong)
+            label(String(localized: "Последние измерения"), at: margin + 14, y: y + 9, size: 17, face: .strong)
 
             for (index, item) in report.measurementSummaries.enumerated() {
                 let measurement = item.latest
@@ -205,19 +202,24 @@ enum DiaryPDFRenderer {
         private func measurementDates(_ item: DiaryPDFReport.MeasurementSummary) -> String {
             let measurement = item.latest
             let latest = measurementDate(measurement.measuredAt)
-            let dateLabel = measurement.measuredAt < report.startDate ? "\(latest) · до периода" : latest
+            let dateLabel = measurement.measuredAt < report.startDate
+                ? String(localized: "\(latest) · до периода") : latest
             guard let delta = item.change, let first = item.firstInPeriod else { return dateLabel }
-            let sign = delta > 0 ? "+" : ""
-            return "\(dateLabel)\n\(sign)\(number(delta)) \(measurement.type.unit) с \(measurementDate(first.measuredAt))"
+            let change = measurementText(value: delta, type: measurement.type, digits: 10, signed: true)
+            return "\(dateLabel)\n" + String(localized: "\(change) с \(measurementDate(first.measuredAt))")
         }
 
         private func measurementDate(_ value: Date) -> String {
             let sameYear = report.calendar.isDate(value, equalTo: report.endDate, toGranularity: .year)
-            return date(value, sameYear ? "d MMMM" : "d MMMM yyyy")
+            return format(value, sameYear ? .dayMonth : .dayMonthYear)
         }
 
         private func drawDailyHeaders() {
-            let groups = [("Кормления", 1 ..< 4, feeding), ("Сон", 4 ..< 5, sleep), ("Подгузники", 5 ..< 7, diaper)]
+            let groups = [
+                (String(localized: "Кормления"), 1 ..< 4, feeding),
+                (String(localized: "Сон"), 4 ..< 5, sleep),
+                (String(localized: "Подгузники"), 5 ..< 7, diaper),
+            ]
             for (title, range, color) in groups {
                 let x = columnStart(range.lowerBound)
                 let available = columns[range].reduce(0, +)
@@ -225,8 +227,12 @@ enum DiaryPDFRenderer {
                 label(title, at: x, y: y + 4, width: available, size: 13, face: .strong, align: .center)
             }
             let captions = [
-                ("День", ""), ("Грудью", "раз"), ("Из бутылочки", "раз"), ("Объём", "мл из бутылочки"),
-                ("Всего сна", "ч и мин"), ("С мочой", "шт."), ("Со стулом", "шт."),
+                (String(localized: "День"), ""), (String(localized: "Грудью"), String(localized: "раз")),
+                (String(localized: "Из бутылочки"), String(localized: "раз")),
+                (String(localized: "Объём"), String(localized: "мл из бутылочки")),
+                (String(localized: "Всего сна"), String(localized: "ч и мин")),
+                (String(localized: "С мочой"), String(localized: "шт.")),
+                (String(localized: "Со стулом"), String(localized: "шт.")),
             ]
             for (index, caption) in captions.enumerated() {
                 let x = columnStart(index) + (index == 0 ? 10 : 0)
@@ -243,12 +249,12 @@ enum DiaryPDFRenderer {
             if today {
                 panel(CGRect(x: margin, y: y, width: width, height: 29), color: neutral, radius: 3)
             }
-            let dayText = date(day.date, "d MMM")
+            let dayText = format(day.date, .dayMonthAbbreviated)
             label(dayText, at: margin + 10, y: y + (today ? 2 : 7),
                   width: columns[0] - 13, size: 12, face: today ? .strong : .regular)
             if today {
-                label("сегодня до \(date(report.generatedAt, "HH:mm"))", at: margin + 10, y: y + 16,
-                      width: columns[0] - 13, size: 10, color: muted)
+                label(String(localized: "сегодня до \(shortTime(report.generatedAt))"), at: margin + 10, y: y + 16,
+                      width: columns[0] - 10, size: 10, color: muted)
             }
             let values: [String?] = [
                 day.breastFeeds.map(String.init), day.bottleFeeds.map(String.init),
@@ -262,7 +268,8 @@ enum DiaryPDFRenderer {
                           face: today ? .strong : .regular, color: value == nil ? muted : ink, align: .center)
                 }
             } else {
-                let empty = day.entries.isEmpty ? "Нет записей за день" : "Нет данных для сводки"
+                let empty = day.entries.isEmpty
+                    ? String(localized: "Нет записей за день") : String(localized: "Нет данных для сводки")
                 label(empty, at: columnStart(1), y: y + 7, width: width - columns[0], size: 11,
                       color: muted, align: .center)
             }
@@ -272,12 +279,12 @@ enum DiaryPDFRenderer {
 
         private func drawStatistics() {
             y += 15
-            label("В среднем за прошедшие дни", at: margin, y: y, size: 16, face: .strong)
+            label(String(localized: "В среднем за прошедшие дни"), at: margin, y: y, size: 16, face: .strong)
             y += 26
             let statistics = [
-                (report.feedAverage, "Кормления"),
-                (report.sleepAverage, "Сон"),
-                (report.wetAverage, "Подгузники с мочой"),
+                (report.feedAverage, String(localized: "Кормления")),
+                (report.sleepAverage, String(localized: "Сон")),
+                (report.wetAverage, String(localized: "Подгузники с мочой")),
             ]
             let available = width / 3
             for (index, statistic) in statistics.enumerated() {
@@ -286,20 +293,22 @@ enum DiaryPDFRenderer {
                 let value = average.value.map { index == 1 ? duration($0) : number($0, digits: 1) } ?? "—"
                 label(title, at: x, y: y, width: available - 5, size: 11, color: muted)
                 label(value, at: x, y: y + 13, width: available - 5, size: 17, face: .strong)
-                label("Записи за \(average.recordedDays) из \(report.pastDayCount) дней", at: x, y: y + 33,
-                      width: available - 5, size: 10, color: muted)
+                label(String(localized: "Записи за \(average.recordedDays) из \(report.pastDayCount) дней"),
+                      at: x, y: y + 33, width: available - 5, size: 10, color: muted)
             }
             y += 56
             horizontalRule(at: y)
-            let formula = report.formulaML.map { "\(number(Double($0))) мл" } ?? "—"
-            let expressed = report.expressedML.map { "\(number(Double($0))) мл" } ?? "—"
+            let formula = report.formulaML.map { String(localized: "\(number(Double($0))) мл") } ?? "—"
+            let expressed = report.expressedML.map { String(localized: "\(number(Double($0))) мл") } ?? "—"
             let breast = report.breastMedianSeconds.map {
-                "\(duration($0)) · медиана по записям с длительностью (\(report.breastDurationCount))"
+                String(
+                    localized: "\(duration($0)) · медиана по записям с длительностью (\(report.breastDurationCount))"
+                )
             } ?? "—"
-            label("Из бутылочки", at: margin, y: y + 9, size: 12, face: .strong)
-            label("Смесь \(formula) · Сцеженное молоко \(expressed)", at: margin + 140, y: y + 9,
+            label(String(localized: "Из бутылочки"), at: margin, y: y + 9, size: 12, face: .strong)
+            label(String(localized: "Смесь \(formula) · Сцеженное молоко \(expressed)"), at: margin + 140, y: y + 9,
                   width: width - 140, size: 12)
-            label("Грудь", at: margin, y: y + 29, size: 12, face: .strong)
+            label(String(localized: "Грудь"), at: margin, y: y + 29, size: 12, face: .strong)
             label(breast, at: margin + 140, y: y + 29, width: width - 140, size: 12)
         }
 
@@ -311,18 +320,25 @@ enum DiaryPDFRenderer {
                 }
                 drawDayHeading(day.date, continued: false)
                 if day.entries.isEmpty {
-                    label("Нет подробных записей за день", at: margin + 10, y: y + 5, size: 11, color: muted)
+                    label(
+                        String(localized: "Нет подробных записей за день"),
+                        at: margin + 10,
+                        y: y + 5,
+                        size: 11,
+                        color: muted
+                    )
                     y += 26
                 }
                 for entry in day.entries {
                     try Task.checkCancellation()
                     let row = rowContent(entry)
                     let details = lines(row.detail, width: width - 241, size: 11, face: .regular, color: ink)
+                    let titles = lines(row.title, width: 109, size: 11, face: .strong, color: ink)
                     let times = [row.time, row.endTime].compactMap(\.self).flatMap {
                         lines($0, width: 108, size: 10, face: .regular, color: muted)
                     }
                     let timeHeight = 10 + CGFloat(times.count) * 12
-                    let height = max(timeHeight, 8 + CGFloat(details.count) * 13)
+                    let height = max(timeHeight, 8 + CGFloat(max(details.count, titles.count)) * 13)
                     if y + height > bodyEnd {
                         try beginAppendixPage()
                         drawDayHeading(day.date, continued: true)
@@ -330,7 +346,9 @@ enum DiaryPDFRenderer {
                     for (index, line) in times.enumerated() {
                         draw(line, x: margin + 10, baseline: y + 14 + CGFloat(index) * 12)
                     }
-                    label(row.title, at: margin + 120, y: y + 4, width: 109, size: 11, face: .strong)
+                    for (index, line) in titles.enumerated() {
+                        draw(line, x: margin + 120, baseline: y + 15 + CGFloat(index) * 13)
+                    }
                     for (index, line) in details.enumerated() {
                         draw(line, x: margin + 234, baseline: y + 15 + CGFloat(index) * 13)
                     }
@@ -348,20 +366,22 @@ enum DiaryPDFRenderer {
         private func rowContent(_ entry: DiaryPDFReport.Entry) -> EntryRow {
             switch entry {
             case let .measurement(measurement):
-                return EntryRow(time: date(measurement.measuredAt, "HH:mm"), title: "Измерение",
-                                detail: "\(measurement.type.label) · \(measurementText(measurement))",
+                return EntryRow(time: shortTime(measurement.measuredAt), title: String(localized: "Измерение"),
+                                detail: String(
+                                    localized: "\(measurement.type.label) · \(measurementText(measurement))"
+                                ),
                                 note: measurement.note)
             case let .event(event):
-                let start = date(event.start, "HH:mm")
+                let start = shortTime(event.start)
                 var row = EntryRow(time: start, title: event.kind.label, detail: "", note: event.note)
                 switch event.kind {
                 case .bottle:
-                    row.detail = "\(event.bottleType.label), \(event.volumeML) мл"
+                    row.detail = String(localized: "\(event.bottleType.label), \(event.volumeML) мл")
                 case .diaper:
                     switch event.diaperType {
-                    case .wet: row.detail = "С мочой"
-                    case .dirty: row.detail = "Со стулом"
-                    case .mixed: row.detail = "С мочой и стулом"
+                    case .wet: row.detail = String(localized: "С мочой")
+                    case .dirty: row.detail = String(localized: "Со стулом")
+                    case .mixed: row.detail = String(localized: "С мочой и стулом")
                     }
                     if let labels = event.stoolDetails?.recordedLabels, !labels.isEmpty {
                         row.detail += "\n" + labels.joined(separator: "\n")
@@ -378,7 +398,7 @@ enum DiaryPDFRenderer {
             let active = event.end == nil || end != event.end
             if active {
                 if !report.calendar.isDate(event.start, inSameDayAs: report.generatedAt) {
-                    row.time = date(event.start, "dd.MM.yyyy HH:mm")
+                    row.time = numericDateTime(event.start)
                 }
             } else {
                 let range = completedRange(start: event.start, end: end)
@@ -386,22 +406,25 @@ enum DiaryPDFRenderer {
                 row.endTime = range.end
             }
             if event.kind == .breast {
-                row.title = "Кормление грудью"
+                row.title = String(localized: "Кормление грудью")
                 let sides = event.breastDurations(now: report.generatedAt)
-                row.detail = "Левая \(duration(sides.left, seconds: true)) · правая \(duration(sides.right, seconds: true))"
+                row.detail = String(
+                    localized: "Левая \(duration(sides.left, seconds: true)) · правая \(duration(sides.right, seconds: true))"
+                )
             } else {
                 row.detail = active ? "" : duration(event.elapsed(now: report.generatedAt), seconds: true)
             }
             if active {
-                row.detail += row.detail.isEmpty ? "Сон продолжается" : " · продолжается"
+                row.detail = row.detail.isEmpty
+                    ? String(localized: "Сон продолжается")
+                    : String(localized: "\(row.detail) · продолжается")
             }
         }
 
         private func completedRange(start: Date, end: Date) -> (start: String, end: String?) {
             let sameDay = report.calendar.isDate(start, inSameDayAs: end)
-            let format = sameDay ? "HH:mm" : "dd.MM.yyyy HH:mm"
-            let startTime = date(start, format)
-            let endTime = date(end, format)
+            let startTime = sameDay ? shortTime(start) : numericDateTime(start)
+            let endTime = sameDay ? shortTime(end) : numericDateTime(end)
             let startZone = utcOffset(at: start)
             let endZone = utcOffset(at: end)
             if startZone != endZone {
@@ -412,22 +435,22 @@ enum DiaryPDFRenderer {
 
         private func beginAppendixPage() throws {
             try beginPage()
-            label("Подробные записи", at: margin, y: 62, size: 27, face: .serif)
+            label(String(localized: "Подробные записи"), at: margin, y: 62, size: 27, face: .serif)
             label("\(report.name) · \(period)", at: margin, y: 97, width: width, size: 13, color: muted)
             panel(CGRect(x: margin, y: 123, width: width, height: 24), color: neutral, radius: 4)
-            label("Время", at: margin + 10, y: 128, size: 11, face: .strong)
-            label("Событие", at: margin + 120, y: 128, size: 11, face: .strong)
-            label("Подробности", at: margin + 234, y: 128, size: 11, face: .strong)
+            label(String(localized: "Время"), at: margin + 10, y: 128, size: 11, face: .strong)
+            label(String(localized: "Событие"), at: margin + 120, y: 128, size: 11, face: .strong)
+            label(String(localized: "Подробности"), at: margin + 234, y: 128, size: 11, face: .strong)
             y = 151
         }
 
         private func drawDayHeading(_ day: Date, continued: Bool) {
-            var title = date(day, "d MMMM yyyy")
+            var title = format(day, .longDay)
             if isToday(day) {
-                title += " · сегодня до \(date(report.generatedAt, "HH:mm"))"
+                title = String(localized: "\(title) · сегодня до \(shortTime(report.generatedAt))")
             }
             if continued {
-                title += " · продолжение"
+                title = String(localized: "\(title) · продолжение")
             }
             y += 7
             label(title, at: margin + 10, y: y, width: width - 20, size: 13, face: .strong)
@@ -437,7 +460,7 @@ enum DiaryPDFRenderer {
         private func drawNote(_ note: String, on day: Date) throws {
             let x = margin + 234
             let available = width - 244
-            let attributed = attributed("Заметка. \(note)", size: 10, face: .regular, color: muted)
+            let attributed = attributed(String(localized: "Заметка. \(note)"), size: 10, face: .regular, color: muted)
             let typesetter = CTTypesetterCreateWithAttributedString(attributed)
             var offset = 0
             while offset < attributed.length {
@@ -445,7 +468,7 @@ enum DiaryPDFRenderer {
                 if y + 16 > bodyEnd {
                     try beginAppendixPage()
                     drawDayHeading(day, continued: true)
-                    label("Заметка · продолжение", at: x, y: y, size: 10, face: .strong)
+                    label(String(localized: "Заметка · продолжение"), at: x, y: y, size: 10, face: .strong)
                     y += 15
                 }
                 let length = lineLength(typesetter, attributed: attributed, offset: offset, width: available)
@@ -463,34 +486,43 @@ enum DiaryPDFRenderer {
             pageNumber += 1
             canvas.setFillColor(paper)
             canvas.fill(Self.page)
-            label("Дневник для педиатра", at: margin, y: 36, size: 15, face: .strong, color: gold)
+            label(String(localized: "Дневник для педиатра"), at: margin, y: 36, size: 15, face: .strong, color: gold)
             horizontalRule(at: 761)
-            label("— Нет записей в категории. Смешанный подгузник учтён в обеих колонках.",
-                  at: margin, y: 771, width: width, size: 10, color: muted)
-            let generated = date(report.generatedAt, "d MMMM yyyy, HH:mm")
+            label(
+                String(localized: "— Нет записей в категории. Смешанный подгузник учтён в обеих колонках."),
+                at: margin, y: 771, width: width, size: 10, color: muted
+            )
+            let generated = report.generatedAt.formatted(
+                dateStyle.day().month(.wide).year().hour().minute()
+            )
             let zone = utcOffset(at: report.generatedAt)
             label(
-                "«Малыш» · записи на этом iPhone · сформировано \(generated) (\(zone))",
+                String(localized: "«Малыш» · записи на этом iPhone · сформировано \(generated) (\(zone))"),
                 at: margin,
                 y: 788,
                 width: width - 28,
                 size: 10,
                 color: muted
             )
-            label("Стр. \(pageNumber)", at: right - 40, y: 788, width: 40, size: 10, color: muted, align: .right)
+            label(String(localized: "Стр. \(pageNumber)"), at: right - 40, y: 788, width: 40, size: 10, color: muted,
+                  align: .right)
+        }
+
+        private var dateStyle: Date.FormatStyle {
+            Date.FormatStyle(locale: locale, calendar: report.calendar, timeZone: report.calendar.timeZone)
         }
 
         private var period: String {
             let first = report.startDate
             let last = report.endDate
             if report.calendar.isDate(first, inSameDayAs: last) {
-                return date(first, "d MMMM yyyy")
+                return format(first, .longDay)
             }
-            if report.calendar.isDate(first, equalTo: last, toGranularity: .month) {
-                return "\(date(first, "d"))–\(date(last, "d MMMM yyyy"))"
-            }
-            let firstFormat = report.calendar.isDate(first, equalTo: last, toGranularity: .year) ? "d MMMM" : "d MMMM yyyy"
-            return "\(date(first, firstFormat)) — \(date(last, "d MMMM yyyy"))"
+            let style = Date.IntervalFormatStyle(
+                locale: locale, calendar: report.calendar, timeZone: report.calendar.timeZone
+            )
+            .year().month(.wide).day()
+            return style.format(first ..< last.addingTimeInterval(1))
         }
 
         private func utcOffset(at date: Date) -> String {
@@ -501,9 +533,21 @@ enum DiaryPDFRenderer {
             return "UTC\(offset < 0 ? "−" : "+")\(minutes / 60)\(fraction)"
         }
 
-        private func date(_ value: Date, _ format: String) -> String {
-            dateFormatter.dateFormat = format
-            return dateFormatter.string(from: value)
+        private func format(_ value: Date, _ form: DiaryPDFDateForm) -> String {
+            let style: Date.FormatStyle = switch form {
+            case .dayMonth: dateStyle.day().month(.wide)
+            case .dayMonthAbbreviated: dateStyle.day().month(.abbreviated)
+            case .dayMonthYear, .longDay: dateStyle.day().month(.wide).year()
+            }
+            return value.formatted(style)
+        }
+
+        private func shortTime(_ value: Date) -> String {
+            value.formatted(dateStyle.hour().minute())
+        }
+
+        private func numericDateTime(_ value: Date) -> String {
+            value.formatted(dateStyle.day(.twoDigits).month(.twoDigits).year().hour().minute())
         }
 
         private func isToday(_ day: Date) -> Bool {
@@ -511,32 +555,37 @@ enum DiaryPDFRenderer {
         }
 
         private func number(_ value: Double, digits: Int = 10) -> String {
-            numberFormatter.maximumFractionDigits = digits
-            return numberFormatter.string(from: NSNumber(value: value)) ?? String(value)
+            value.formatted(.number.precision(.fractionLength(0 ... digits)).locale(locale))
         }
 
         private func measurementText(_ measurement: ChildMeasurement) -> String {
-            "\(number(measurement.value, digits: 340)) \(measurement.type.unit)"
+            measurementText(value: measurement.value, type: measurement.type, digits: 340)
+        }
+
+        private func measurementText(
+            value: Double, type: MeasurementType, digits: Int = 10, signed: Bool = false
+        ) -> String {
+            var number = FloatingPointFormatStyle<Double>.number.precision(.fractionLength(0 ... digits))
+            if signed {
+                number = number.sign(strategy: .always(includingZero: false))
+            }
+            return switch type {
+            case .weight:
+                Measurement(value: value, unit: UnitMass.grams)
+                    .formatted(.measurement(width: .abbreviated, usage: .asProvided, numberFormatStyle: number))
+            case .height, .headCircumference:
+                Measurement(value: value, unit: UnitLength.centimeters)
+                    .formatted(.measurement(width: .abbreviated, usage: .asProvided, numberFormatStyle: number))
+            }
         }
 
         private func duration(_ value: TimeInterval, seconds: Bool = false) -> String {
             let rounded = (seconds ? value : value / 60).rounded()
             guard rounded.isFinite, rounded >= 0, let count = Int(exactly: rounded) else { return "—" }
-            let wholeMinutes = seconds ? count / 60 : count
-            let remainder = seconds ? count % 60 : 0
-            let hours = wholeMinutes / 60
-            let minutes = wholeMinutes % 60
-            var parts: [String] = []
-            if hours > 0 {
-                parts.append("\(hours) ч")
-            }
-            if minutes > 0 {
-                parts.append("\(minutes) мин")
-            }
-            if seconds, remainder > 0 || parts.isEmpty {
-                parts.append("\(remainder) с")
-            }
-            return parts.isEmpty ? "0 мин" : parts.joined(separator: " ")
+            let duration = seconds ? Duration.seconds(count) : Duration.seconds(count * 60)
+            let allowed: Set<Duration.UnitsFormatStyle.Unit> = seconds
+                ? [.hours, .minutes, .seconds] : [.hours, .minutes]
+            return duration.formatted(.units(allowed: allowed, width: .abbreviated).locale(locale))
         }
 
         private func columnStart(_ column: Int) -> CGFloat {

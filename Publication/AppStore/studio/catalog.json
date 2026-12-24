@@ -1,7 +1,6 @@
 {
   "release": "1.25.2",
   "commit": "28f0fc8",
-  "locale": "ru-RU",
   "font": "assets/fonts/manrope.ttf",
   "mockups": ".cache/mockups/manifest.json",
   "sources": {
@@ -36,8 +35,6 @@
   "slides": [
     {
       "id": "01-together",
-      "title": "Один дневник\nдля двух родителей",
-      "description": "Кормления, сон и подгузники — вместе",
       "layout": "family",
       "tone": "lilac",
       "screens": [
@@ -47,8 +44,6 @@
     },
     {
       "id": "02-partner",
-      "title": "Кто покормил\nи когда?",
-      "description": "Общая история и таймеры на обоих iPhone",
       "layout": "pair",
       "tone": "blue",
       "screens": [
@@ -58,8 +53,6 @@
     },
     {
       "id": "03-widgets",
-      "title": "Виджеты днём\nи ночью",
-      "description": "Кормления и сон прямо на экране «Домой»",
       "layout": "widgets",
       "tone": "lilac",
       "screens": [
@@ -71,19 +64,14 @@
     },
     {
       "id": "04-live-activities",
-      "title": "Важное всегда\nна виду",
-      "description": "Кормление, сон и напоминания",
       "layout": "single",
       "tone": "night",
       "screens": [
         "liveActivities"
-      ],
-      "caption": "Примеры состояний Live Activities"
+      ]
     },
     {
       "id": "05-statistics",
-      "title": "День\nв цифрах",
-      "description": "Итоги кормлений, сна и подгузников",
       "layout": "single",
       "tone": "blue",
       "screens": [
@@ -92,8 +80,6 @@
     },
     {
       "id": "06-watch",
-      "title": "Таймер кормления\nна запястье",
-      "description": "Сторона и время кормления на Apple Watch",
       "layout": "watch",
       "tone": "night",
       "screens": [
@@ -102,8 +88,6 @@
     },
     {
       "id": "07-siri",
-      "title": "Дневник и уход\nчерез Siri",
-      "description": "Запускайте действия голосом",
       "layout": "single",
       "tone": "lilac",
       "screens": [
@@ -112,8 +96,6 @@
     },
     {
       "id": "08-growth",
-      "title": "Как растёт\nмалыш",
-      "description": "Вес, рост и окружность головы",
       "layout": "single",
       "tone": "cream",
       "screens": [
@@ -122,8 +104,6 @@
     },
     {
       "id": "09-photos",
-      "title": "Фото первых\nмесяцев",
-      "description": "Сохраните маленькие большие моменты",
       "layout": "single",
       "tone": "peach",
       "screens": [
@@ -132,8 +112,6 @@
     },
     {
       "id": "10-report",
-      "title": "Отчёт\nдля педиатра",
-      "description": "Измерения и записи в одном PDF",
       "layout": "report",
       "tone": "blue",
       "screens": [
@@ -145,7 +123,6 @@
   "watchSlides": [
     {
       "id": "01-diary",
-      "title": "Дневник\nна запястье",
       "tone": "lilac",
       "screens": [
         "watchDiary"
@@ -153,7 +130,6 @@
     },
     {
       "id": "02-feeding",
-      "title": "Кормление\nс часов",
       "tone": "cream",
       "screens": [
         "watchFeeding"
@@ -161,7 +137,6 @@
     },
     {
       "id": "03-sleep",
-      "title": "Время\nдля сна",
       "tone": "night",
       "screens": [
         "watchSleep"
@@ -169,7 +144,6 @@
     },
     {
       "id": "04-today",
-      "title": "День\nв цифрах",
       "tone": "blue",
       "screens": [
         "watchToday"
@@ -179,21 +153,15 @@
   "duoSlides": [
     {
       "id": "01-diary",
-      "title": "Всё важное\nо малыше",
-      "description": "Дневник на iPhone Duo",
       "tone": "lilac",
       "filename": "01-today.png"
     },
     {
       "id": "02-history",
-      "title": "День\nза днём",
-      "description": "История и подробности рядом",
       "tone": "cream",
       "filename": "04-history.png",
       "outer": {
         "id": "02-widgets",
-        "title": "Виджеты днём\nи ночью",
-        "description": "Размер XL на внешнем экране iPhone Duo",
         "layout": "widgets",
         "screens": [
           "widgetLight",
@@ -203,22 +171,16 @@
     },
     {
       "id": "03-statistics",
-      "title": "День\nв цифрах",
-      "description": "Итоги и ритм рядом",
       "tone": "blue",
       "filename": "05-statistics.png"
     },
     {
       "id": "04-profile",
-      "title": "Малыш\nрастёт",
-      "description": "Профиль и замеры рядом",
       "tone": "cream",
       "filename": "06-profile.png"
     },
     {
       "id": "05-gallery",
-      "title": "Фото первых\nмесяцев",
-      "description": "Альбом и превью рядом",
       "tone": "peach",
       "filename": "08-gallery.png"
     }

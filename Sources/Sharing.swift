@@ -36,28 +36,94 @@ struct PendingFamilyInvitation {
     }
 }
 
+/// Typed invitation state; presentation text never participates in logic.
+enum FamilyMemberAcceptance: String, Codable, Sendable, Equatable {
+    case accepted, pending, removed, unknown
+
+    init(acceptanceStatus: CKShare.ParticipantAcceptanceStatus) {
+        switch acceptanceStatus {
+        case .accepted: self = .accepted
+        case .pending: self = .pending
+        case .removed: self = .removed
+        case .unknown: self = .unknown
+        @unknown default: self = .unknown
+        }
+    }
+
+    /// Reads pre-localization roster cache rows that stored the Russian display text.
+    init?(legacyStatus: String) {
+        switch legacyStatus {
+        case "В семье": self = .accepted
+        case "Приглашение отправлено": self = .pending
+        case "Доступ прекращён": self = .removed
+        case "Статус пока неизвестен": self = .unknown
+        default: return nil
+        }
+    }
+
+    var label: String {
+        switch self {
+        case .accepted: String(localized: "В семье")
+        case .pending: String(localized: "Приглашение отправлено")
+        case .removed: String(localized: "Доступ прекращён")
+        case .unknown: String(localized: "Статус пока неизвестен")
+        }
+    }
+
+    /// Stable legacy text for downgrade compatibility of the local presentation cache.
+    var legacyStatus: String {
+        switch self {
+        case .accepted: "В семье"
+        case .pending: "Приглашение отправлено"
+        case .removed: "Доступ прекращён"
+        case .unknown: "Статус пока неизвестен"
+        }
+    }
+}
+
 /// Presentation-only identities; never persist this snapshot or display its internal IDs.
 struct FamilyMember: Identifiable, Equatable {
-    static let acceptedStatus = "В семье"
-
     let id: String
     let name: String
     let role: String
-    let status: String
+    /// Typed role for live presentation members so caches never infer it from translated text.
+    let parentRole: ParentRole?
+    let acceptance: FamilyMemberAcceptance?
     let isCurrentUser: Bool
     let isOwner: Bool
     let canEdit: Bool
+    /// Whether the name is user/contact content rather than an empty or legacy placeholder value.
+    let hasCustomName: Bool
 
-    init(id: String, name: String, role: String, status: String, isCurrentUser: Bool,
-         isOwner: Bool = false, canEdit: Bool = true)
+    var status: String {
+        acceptance?.label ?? ""
+    }
+
+    /// Placeholder labels written by older builds in every supported language. They are
+    /// presentation fallbacks, never user names; comparing only the current language would
+    /// leak Russian placeholders after switching language.
+    private static let legacyPlaceholderNames: Set<String> = [
+        "Вы", "Другой родитель",
+    ]
+
+    static func inferredHasCustomName(_ name: String) -> Bool {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        return !trimmed.isEmpty && !legacyPlaceholderNames.contains(trimmed)
+    }
+
+    init(id: String, name: String, role: String, parentRole: ParentRole? = nil,
+         acceptance: FamilyMemberAcceptance? = .accepted, isCurrentUser: Bool, isOwner: Bool = false,
+         canEdit: Bool = true, hasCustomName: Bool? = nil)
     {
         self.id = id
         self.name = name
         self.role = role
-        self.status = status
+        self.parentRole = parentRole
+        self.acceptance = acceptance
         self.isCurrentUser = isCurrentUser
         self.isOwner = isOwner
         self.canEdit = canEdit
+        self.hasCustomName = hasCustomName ?? Self.inferredHasCustomName(name)
     }
 
     static func make(
@@ -70,21 +136,18 @@ struct FamilyMember: Identifiable, Equatable {
         canEdit: Bool = true
     ) -> FamilyMember {
         let formattedName = displayName(nameComponents) ?? ""
-        let status = switch acceptanceStatus {
-        case .accepted: acceptedStatus
-        case .pending: "Приглашение отправлено"
-        case .removed: "Доступ прекращён"
-        case .unknown: "Статус пока неизвестен"
-        @unknown default: "Статус пока неизвестен"
-        }
+        let profileName = profile.flatMap { $0.name.isEmpty ? nil : $0.name }
+        let parentRole = profile?.role ?? .parent
         return FamilyMember(
             id: id,
-            name: profile.flatMap { $0.name.isEmpty ? nil : $0.name } ?? formattedName,
-            role: profile?.role.label ?? ParentRole.parent.label,
-            status: status,
+            name: profileName ?? formattedName,
+            role: parentRole.label,
+            parentRole: parentRole,
+            acceptance: FamilyMemberAcceptance(acceptanceStatus: acceptanceStatus),
             isCurrentUser: isCurrentUser,
             isOwner: isOwner,
-            canEdit: canEdit
+            canEdit: canEdit,
+            hasCustomName: profileName != nil || !formattedName.isEmpty
         )
     }
 
@@ -554,7 +617,7 @@ extension Persistence {
                             continuation.resume(throwing: error)
                         } else if let share {
                             share.publicPermission = .none
-                            share[CKShare.SystemFieldKey.title] = "Малыш" as CKRecordValue
+                            share[CKShare.SystemFieldKey.title] = String(localized: "app.name") as CKRecordValue
                             if let thumbnail {
                                 share[thumbnailKey] = thumbnail as CKRecordValue
                             }
@@ -648,7 +711,7 @@ struct ShareSheet: UIViewControllerRepresentable {
         }
 
         func itemTitle(for _: UICloudSharingController) -> String? {
-            "Дневник малыша"
+            String(localized: "Дневник малыша")
         }
 
         func itemThumbnailData(for _: UICloudSharingController) -> Data? {

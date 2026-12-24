@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct HealthPlanChoices: View {
-    let title: String
+    let title: LocalizedStringKey
     let choices: [HealthPlanItem]
     let selected: [HealthPlanItem]
     let identity: KeyPath<HealthPlanItem, String>
@@ -112,7 +112,7 @@ struct HealthPlanChoices: View {
                 rows(items, showDates: false)
             } label: {
                 VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
-                    Text(stage.age)
+                    Text(stage.items.compactMap(\.displayAge).first ?? stage.age)
                     if let date = stage.dateLabel {
                         Text(date)
                             .font(AppDesign.Typography.detail)
@@ -146,7 +146,7 @@ struct HealthPlanChoices: View {
         }
     }
 
-    private func categoryTitle(_ kind: HealthKind) -> String {
+    private func categoryTitle(_ kind: HealthKind) -> LocalizedStringKey {
         switch kind {
         case .doctor: "Врачи"
         case .exam: "Обследования"
@@ -157,16 +157,16 @@ struct HealthPlanChoices: View {
     private func toggle(_ item: HealthPlanItem, selected: Bool, showDate: Bool) -> some View {
         let date = item.hasOnlyNewbornAge ? nil : item.recommended?.healthDayLabel
         let timing = if selected {
-            item.age ?? date
+            item.displayAge ?? date
         } else {
             showDate && !item.isReferenceOnly ? date : nil
         }
-        let details = [timing, item.kind == .vaccine ? item.dose : nil, item.condition]
+        let details = [timing, item.kind == .vaccine ? item.displayDose : nil, item.displayCondition]
             .compactMap(\.self).joined(separator: " · ")
 
         return Toggle(isOn: Binding(get: { selected }, set: { select(item, $0) })) {
             VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
-                Text(item.title)
+                Text(item.displayTitle)
                 if !details.isEmpty {
                     Text(details)
                         .font(AppDesign.Typography.detail)
@@ -218,6 +218,7 @@ extension CivilDay {
     var healthDayLabel: String {
         guard let healthDate else { return "\(day).\(month).\(year)" }
         var format = Date.FormatStyle(date: .abbreviated, time: .omitted)
+        format.locale = .current
         format.calendar = Self.healthCalendar
         format.timeZone = Self.healthCalendar.timeZone
         return healthDate.formatted(format)
@@ -252,11 +253,34 @@ extension Binding where Value == Bool {
 extension HealthDisposition {
     var healthDispositionLabel: String {
         switch self {
-        case .normal: "По плану"
-        case .deferred: "Перенесено"
-        case .exempt: "Медотвод"
-        case .notApplicable: "Не применимо"
+        case .normal: String(localized: "По плану")
+        case .deferred: String(localized: "Перенесено")
+        case .exempt: String(localized: "Медотвод")
+        case .notApplicable: String(localized: "Неприменимо")
         }
+    }
+}
+
+/// Read-only interpretation of an exemption end date. Expiry is only a prompt to review the
+/// status with a doctor; it never closes the item or implies permission to vaccinate.
+enum HealthExemptionPolicy {
+    static func isExpired(_ until: CivilDay?, today: CivilDay = CivilDay(date: Date(), timeZone: .current)) -> Bool {
+        guard let until, let end = until.healthDate, let current = today.healthDate else { return false }
+        return end < current
+    }
+
+    static func defaultEnd(from today: CivilDay = CivilDay(date: Date(), timeZone: .current)) -> CivilDay {
+        let calendar = CivilDay.healthCalendar
+        let base = today.healthDate ?? Date()
+        let date = calendar.date(byAdding: .month, value: 1, to: base) ?? base
+        return CivilDay(date: date, timeZone: calendar.timeZone)
+    }
+
+    static func summary(until: CivilDay?, today: CivilDay = CivilDay(date: Date(), timeZone: .current)) -> String? {
+        guard let until else { return nil }
+        return isExpired(until, today: today)
+            ? String(localized: "Срок истёк \(HealthDateFormatting.day(until))")
+            : String(localized: "до \(HealthDateFormatting.day(until))")
     }
 }
 

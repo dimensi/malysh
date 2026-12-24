@@ -35,7 +35,11 @@ struct MalyshApp: App {
     var body: some Scene {
         WindowGroup {
             configuredContent
+                .modifier(AppReviewPromptHost(store: store))
                 .task {
+                    await Task.detached(priority: .utility) {
+                        MilestoneVideoFileStore.cleanupOrphans()
+                    }.value
                     await CareActivityRuntime.shared.ensureReady(checkCloudAccount: false)
                     await store.resumeInvitation()
                     // The Live Activity card writer may populate the pending cache
@@ -62,6 +66,13 @@ struct MalyshApp: App {
                         delegate.registerForCloudNotifications()
                     }
                 }
+                .onChange(of: store.launchState == .welcome && WidgetRouteInbox.shared.pendingMilestone != nil,
+                          initial: true)
+                { _, unavailable in
+                    if unavailable {
+                        _ = WidgetRouteInbox.shared.takeMilestone()
+                    }
+                }
                 .onChange(of: healthReminderInput, initial: true) { _, input in
                     if let input {
                         healthOutputs.scheduleHealthReminders(input)
@@ -81,12 +92,20 @@ struct MalyshApp: App {
                     .merge(with: NotificationCenter.default
                         .publisher(for: UIApplication.significantTimeChangeNotification))
                     .merge(with: NotificationCenter.default
+                        .publisher(for: NSLocale.currentLocaleDidChangeNotification))
+                    .merge(with: NotificationCenter.default
                         .publisher(for: HealthReminderNotification.authorizationChanged)))
                 { _ in
                     refreshHealthReminders()
                 }
                 .onChange(of: scenePhase) { _, phase in
                     if phase == .active {
+                        Task {
+                            // A background load may still be in flight when the scene
+                            // becomes active; wait for it, then retry a failed load.
+                            await store.health.waitForLoad()
+                            store.health.retry()
+                        }
                         refreshHealthReminders()
                         delegate.clearWatchFallbackHints()
                         PartnerPushClient.shared?.refreshActivityAcknowledgements()
@@ -98,9 +117,11 @@ struct MalyshApp: App {
                             await store.refreshPendingPartnerEvents()
                             guard store.ready else { return }
                             Task { await store.partnerEventNotifier.refreshAuthorization() }
+                            store.partnerEventNotifier.refreshPendingFallback()
                             store.scheduleRefresh()
                             store.perform { try store.refreshAccess() }
                             store.resolveCurrentUserIdentityIfNeeded()
+                            store.scheduleMilestoneRefresh(.foreground)
                             store.publishOutputsNow(forceReminder: true)
                         }
                     }
@@ -151,6 +172,48 @@ struct MalyshApp: App {
     }
 
     @ViewBuilder private var configuredContent: some View {
+        #if DEBUG
+            if ProcessInfo.processInfo.arguments.contains("--card-design-today") {
+                CardDesignTodaySandbox()
+                    .preferredColorScheme(testColorScheme)
+            } else if ProcessInfo.processInfo.arguments.contains("--card-design-state-matrix") {
+                CardDesignStateMatrix(initialAnchor: ProcessInfo.processInfo.arguments.contains(
+                    "--card-design-state-matrix-bottom"
+                ) ? .bottom : ProcessInfo.processInfo.arguments.contains(
+                    "--card-design-state-matrix-middle"
+                ) ? .center : ProcessInfo.processInfo.arguments.contains(
+                    "--card-design-state-matrix-upper"
+                ) ? .init(x: 0.5, y: 0.30) : cardDesignAnchor("card-design-state-matrix-anchor"))
+                    .preferredColorScheme(testColorScheme)
+            } else if ProcessInfo.processInfo.arguments.contains("--card-design-actions") {
+                CardDesignActionSandbox(initialAnchor: cardDesignAnchor("card-design-actions-anchor"))
+                    .preferredColorScheme(testColorScheme)
+            } else if ProcessInfo.processInfo.arguments.contains("--card-design-gallery") {
+                CardDesignGallery(initialAnchor: ProcessInfo.processInfo.arguments.contains(
+                    "--card-design-gallery-bottom"
+                ) ? .bottom : ProcessInfo.processInfo.arguments.contains(
+                    "--card-design-gallery-middle"
+                ) ? .center : ProcessInfo.processInfo.arguments.contains(
+                    "--card-design-gallery-combo"
+                ) ? .init(x: 0.5, y: 0.35) : cardDesignAnchor("card-design-gallery-anchor"))
+                    .preferredColorScheme(testColorScheme)
+            } else {
+                diaryRootContent
+            }
+        #else
+            diaryRootContent
+        #endif
+    }
+
+    private func cardDesignAnchor(_ argumentName: String) -> UnitPoint? {
+        let prefix = "--\(argumentName)="
+        guard let argument = ProcessInfo.processInfo.arguments.first(where: { $0.hasPrefix(prefix) }),
+              let y = Double(argument.dropFirst(prefix.count))
+        else { return nil }
+        return UnitPoint(x: 0.5, y: y)
+    }
+
+    @ViewBuilder private var diaryRootContent: some View {
         if ProcessInfo.processInfo.arguments.contains("--large-text") {
             DiaryRootView(store: store)
                 .dynamicTypeSize(.accessibility3)
@@ -174,6 +237,9 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         DiaryPDFFile.removeAbandonedFiles()
         let center = UNUserNotificationCenter.current()
         center.delegate = self
+        if !MilestoneFeature.isEnabled {
+            Task { await DiaryOutputCoordinator.removeMilestoneNotifications() }
+        }
         SystemFeedingReminderScheduler.registerCategories()
         let arguments = ProcessInfo.processInfo.arguments
         if arguments.contains("--ui-testing") {
@@ -320,6 +386,17 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
             }
             return
         }
+        if let route = MilestoneNotification.route(from: request) {
+            guard MilestoneFeature.isEnabled else {
+                completionHandler([])
+                return
+            }
+            Task { @MainActor in
+                let show = CareActivityRuntime.shared.store.shouldPresentMilestoneNotification(for: route.id)
+                completionHandler(show ? [.banner] : [])
+            }
+            return
+        }
         if PartnerEventNotification.route(from: request) != nil {
             let duplicate = PartnerPushConfiguration.current != nil && PartnerPushDelivery.received(request.identifier)
             completionHandler(duplicate ? [] : [.banner, .list, .sound])
@@ -343,6 +420,8 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         withCompletionHandler completionHandler: @escaping @Sendable () -> Void
     ) {
         let healthRoute = HealthReminderNotification.route(from: response.notification.request)
+        let milestoneRoute = MilestoneFeature.isEnabled
+            ? MilestoneNotification.route(from: response.notification.request) : nil
         let payload = Self.reminderPayload(response.notification.request)
         let partnerRoute = PartnerEventNotification.route(from: response.notification.request)
         let action = response.actionIdentifier
@@ -353,6 +432,10 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         Task { @MainActor in
             // iOS can update scene restoration as part of this completion.
             defer { completionHandler() }
+            if let milestoneRoute, action == UNNotificationDefaultActionIdentifier {
+                WidgetRouteInbox.shared.receive(milestoneRoute)
+                return
+            }
             if let healthRoute, action == UNNotificationDefaultActionIdentifier {
                 WidgetRouteInbox.shared.receive(healthRoute)
                 return

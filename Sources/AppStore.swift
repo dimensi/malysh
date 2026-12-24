@@ -5,7 +5,19 @@ import Observation
 import OSLog
 import SwiftUI
 import UIKit
+import UserNotifications
 import WidgetKit
+
+private extension DiaryOutputCoordinator {
+    func removeMilestoneNotifications(for babyID: UUID) {
+        let ids = MilestoneKind.allCases.map {
+            MilestoneNotification.identifier(for: MilestoneID(babyID: babyID, kind: $0))
+        }
+        let center = UNUserNotificationCenter.current()
+        center.removePendingNotificationRequests(withIdentifiers: ids)
+        center.removeDeliveredNotifications(withIdentifiers: ids)
+    }
+}
 
 @MainActor @Observable
 final class AppStore {
@@ -38,7 +50,7 @@ final class AppStore {
     private(set) var healthSyncRevision = UUID()
     @ObservationIgnored private var healthSyncMembership: PartnerPushMembership?
     @ObservationIgnored private var healthAccountBlocked = false
-    @ObservationIgnored private var verifiedHealthAccount: String?
+    private var verifiedHealthAccount: String?
     @ObservationIgnored private var hadHealthAccount = false
     private static let hadHealthAccountKey = "health.hadAppleAccount"
     private var healthAccountResolutionFinished = false
@@ -64,6 +76,7 @@ final class AppStore {
 
     let feedingReminders: FeedingReminderService
     let partnerEventNotifier: PartnerEventNotifier
+    let appReview: AppReview
     private let activityCoordinator: (any CareActivityCoordinating)?
     private var activityProjectionReady = false
     private let widgetSnapshotWriter: WidgetSnapshotWriter
@@ -82,6 +95,10 @@ final class AppStore {
     private var widgetRefreshObservers: Set<AnyCancellable> = []
     @ObservationIgnored private var widgetSnapshotBatchDepth = 0
     @ObservationIgnored private var widgetSnapshotRefreshPending = false
+    /// Last throttled stale-widget housekeeping pass (see `widgetHousekeepingDue`).
+    /// Internal for the recovery regression test.
+    @ObservationIgnored var lastWidgetHousekeepingAt: Date?
+    private static let widgetHousekeepingInterval: TimeInterval = 600
     @ObservationIgnored var watchSnapshotDidChange: (() -> Void)?
     @ObservationIgnored var activeTimersDidChange: ((Set<UUID>) -> Void)?
     /// Blocks starting a timer kind that a partner runs before its CloudKit import.
@@ -138,8 +155,15 @@ final class AppStore {
     private(set) var pendingPartnerEventIDs: Set<UUID> = []
     @ObservationIgnored private var measurementsByID: [UUID: ChildMeasurement] = [:]
     @ObservationIgnored private var photosByID: [UUID: BabyPhoto] = [:]
+    private struct MilestoneRevocationCleanup {
+        let accountHint: String?
+        var cleanedViewers: Set<MilestoneViewerID> = []
+    }
+
     @ObservationIgnored private var sharedDiaryIDs: Set<UUID> = []
     @ObservationIgnored private var revokedDiaryIDs: Set<UUID> = []
+    @ObservationIgnored private var milestoneRevocationCleanups: [UUID: MilestoneRevocationCleanup] = [:]
+    @ObservationIgnored private var milestoneDeletedSharedCleanupHints: [UUID: MilestoneViewerID] = [:]
     @ObservationIgnored private var refreshTask: Task<Void, Error>?
     @ObservationIgnored private var scheduledRefresh: Task<Void, Never>?
     @ObservationIgnored private var eventScalarBackfillTask: Task<Void, Never>?
@@ -148,7 +172,14 @@ final class AppStore {
     @ObservationIgnored private var dirtyStores: Set<String> = []
     @ObservationIgnored private var allStoresDirty = false
     @ObservationIgnored private var importAccessDirty = false
+    @ObservationIgnored private var milestoneInitialImportDirty = false
+    @ObservationIgnored private var milestoneImportedStores: Set<String> = []
     @ObservationIgnored private var outputCoordinator = DiaryOutputCoordinator()
+    let milestonesEnabled: Bool
+    @ObservationIgnored private let milestoneLifecycle: MilestoneLifecycle?
+    @ObservationIgnored private var lastMilestoneNotificationInput: MilestoneNotificationInput?
+    @ObservationIgnored private var milestoneCloudAccountDenied = false
+    private(set) var milestoneNotificationsEnabled: Bool
     @ObservationIgnored private var pendingPartnerNotifications: [PartnerEventChange] = []
     @ObservationIgnored private var localWriteKeys: Set<DiaryRecord.Key> = []
     @ObservationIgnored private var pendingWidgetInput = false
@@ -157,6 +188,7 @@ final class AppStore {
     @ObservationIgnored private var widgetAvatarRevision = 0
     @ObservationIgnored private var widgetAvatarCache: (key: WidgetAvatarKey, jpeg: Data?)?
     @ObservationIgnored private var widgetAvatarRequest: (key: WidgetAvatarKey, task: Task<Void, Never>)?
+    @ObservationIgnored private var pendingForceWidgetReload = false
     @ObservationIgnored private var partnerDiaryNameTask: Task<Void, Never>?
     @ObservationIgnored private var verifiedPartnerAccount: String?
     @ObservationIgnored private var partnerCatalogue = PartnerDiaryCatalogue()
@@ -182,7 +214,7 @@ final class AppStore {
     var ready = false
     var loadFailed = false
     var errorMessage: String?
-    private var cloudStatus = "Записи сохраняются на этом iPhone"
+    private var cloudStatus = String(localized: "Записи сохраняются на этом iPhone")
     var syncStatus: String {
         get { readFailure ?? cloudStatus }
         set { cloudStatus = newValue }
@@ -239,9 +271,11 @@ final class AppStore {
     var localParent: FamilyMember? {
         guard family == nil, let baby, !sharedDiaryIDs.contains(baby.id) else { return nil }
         let profile = baby.parentProfiles["owner"]
+        let role = profile?.role ?? .parent
         return FamilyMember(id: "owner", name: profile?.name ?? "",
-                            role: (profile?.role ?? .parent).label, status: "",
-                            isCurrentUser: true, isOwner: true)
+                            role: role.label, parentRole: role, acceptance: nil,
+                            isCurrentUser: true, isOwner: true,
+                            hasCustomName: !(profile?.name.isEmpty ?? true))
     }
 
     var active: [CareEvent] {
@@ -372,17 +406,17 @@ final class AppStore {
         } else if let error = persistence.cloudStartupError {
             syncStatus = CloudFailure.message(for: error)
         } else if !persistence.cloudEnabled {
-            syncStatus = "Записи сохраняются на этом iPhone"
+            syncStatus = String(localized: "Записи сохраняются на этом iPhone")
         } else if let failure = cloudSetup.failure(expected: expectedCloudStores) {
             syncStatus = failure
         } else if let cloudAccountFailure {
             syncStatus = cloudAccountFailure
         } else if !cloudAccountAvailable {
-            syncStatus = "Проверяем доступ к iCloud · записи доступны локально"
+            syncStatus = String(localized: "Проверяем доступ к iCloud · записи доступны локально")
         } else if !cloudSharingReady {
-            syncStatus = "Подготавливаем iCloud · записи доступны локально"
+            syncStatus = String(localized: "Подготавливаем iCloud · записи доступны локально")
         } else {
-            syncStatus = "iCloud готов · доставка изменений может занять время"
+            syncStatus = String(localized: "iCloud готов · доставка изменений может занять время")
         }
     }
 
@@ -393,12 +427,7 @@ final class AppStore {
             return
         }
         if event.type == .import {
-            cloudImport.record(event)
-            if event.succeeded, event.endDate != nil,
-               familyRosterImportCutover.map({ event.startDate >= $0 }) ?? true
-            {
-                familyRosterImportedStores.insert(event.storeIdentifier)
-            }
+            recordCloudImport(event)
         }
         if let error = event.error, cloudSwitchFailure == nil {
             syncStatus = CloudFailure.message(for: error)
@@ -409,7 +438,10 @@ final class AppStore {
             }
         } else if event.endDate != nil, event.succeeded {
             if cloudSharingReady, cloudSwitchFailure == nil {
-                syncStatus = "Последняя синхронизация: \((event.endDate ?? Date()).formatted(date: .omitted, time: .shortened))"
+                syncStatus =
+                    String(
+                        localized: "Последняя синхронизация: \((event.endDate ?? Date()).formatted(date: .omitted, time: .shortened))"
+                    )
             }
             if event.type == .export {
                 // Export may have assigned CloudKit record IDs to rows previously
@@ -419,6 +451,17 @@ final class AppStore {
             if ready, event.type == .import {
                 scheduleRefresh(storeID: event.storeIdentifier, refreshImportAccess: true)
             }
+        }
+    }
+
+    private func recordCloudImport(_ event: NSPersistentCloudKitContainer.Event) {
+        cloudImport.record(event)
+        guard event.succeeded, event.endDate != nil else { return }
+        if familyRosterImportCutover.map({ event.startDate >= $0 }) ?? true {
+            familyRosterImportedStores.insert(event.storeIdentifier)
+        }
+        if milestonesEnabled, milestoneImportedStores.insert(event.storeIdentifier).inserted {
+            milestoneInitialImportDirty = true
         }
     }
 
@@ -447,9 +490,13 @@ final class AppStore {
          feedingReminders: FeedingReminderService? = nil,
          careObservationDefaults: UserDefaults? = nil,
          lastBottleVolumeDefaults: UserDefaults? = nil,
-         photoGallery: PhotoGalleryStore? = nil)
+         photoGallery: PhotoGalleryStore? = nil,
+         milestonesEnabled: Bool = MilestoneFeature.isEnabled,
+         milestoneRepository: (any MilestoneRepository)? = nil,
+         milestonePersonalStore: (any MilestonePersonalStoring)? = nil)
     {
         self.activityCoordinator = activityCoordinator
+        self.milestonesEnabled = milestonesEnabled
         let arguments = ProcessInfo.processInfo.arguments
         var testing = arguments.contains("--ui-testing")
         var widgetTesting = false
@@ -484,6 +531,8 @@ final class AppStore {
             lastBottleVolume = try? JSONDecoder().decode(LastBottleVolume.self, from: data)
         }
         storesPreferences = injectedPersistence == nil && !testing
+        milestoneNotificationsEnabled = milestonesEnabled
+            && (UserDefaults.standard.object(forKey: MilestoneNotification.preferenceKey) as? Bool ?? true)
         partnerEventNotifier = PartnerEventNotifier(defaults: storesPreferences ? .standard : nil,
                                                     useSystemNotifications: storesPreferences)
         self.feedingReminders = feedingReminders ?? Self.makeFeedingReminders(
@@ -499,7 +548,12 @@ final class AppStore {
         ))
         if let injectedPersistence {
             persistence = injectedPersistence
+            milestoneLifecycle = milestonesEnabled
+                ? MilestoneLifecycle(repository: milestoneRepository, personal: milestonePersonalStore) : nil
             hadHealthAccount = persistence.currentUserRecordName != nil
+            appReview = AppReview(defaults: nil,
+                                  firstLaunchEvidence: injectedPersistence.earliestStoreCreationDate)
+            appReview.hasActiveTimers = { [weak self] in self?.activeEvents.isEmpty == false }
             cloudRequested = injectedPersistence.cloudEnabled
             storedPhotoGallery = photoGallery ?? PhotoGalleryStore(
                 persistence: injectedPersistence,
@@ -523,16 +577,24 @@ final class AppStore {
         let cachedFamilyFixture = testing && arguments.contains("--cached-family-fixture")
         let requested = cachedFamilyFixture || (!testing &&
             (UserDefaults.standard.bool(forKey: "cloudEnabled") || (try? savedInvitation?.get()) != nil))
-        persistence = Persistence(
+        let productionPersistence = Persistence(
             directory: directory,
             cloudEnabled: requested,
             configureStoreDescription: testing ? { $0.cloudKitContainerOptions = nil } : nil
         )
+        persistence = productionPersistence
+        milestoneLifecycle = milestonesEnabled ? MilestoneLifecycle.production(
+            persistence: productionPersistence, repository: milestoneRepository, personal: milestonePersonalStore,
+            testing: testing, reset: arguments.contains("--reset-data")
+        ) : nil
         hadHealthAccount = persistence.currentUserRecordName != nil
             || (storesPreferences && UserDefaults.standard.bool(forKey: Self.hadHealthAccountKey))
         if storesPreferences, hadHealthAccount {
             UserDefaults.standard.set(true, forKey: Self.hadHealthAccountKey)
         }
+        appReview = AppReview(defaults: Self.appReviewDefaults(testing: testing, arguments: arguments),
+                              firstLaunchEvidence: persistence.earliestStoreCreationDate)
+        appReview.hasActiveTimers = { [weak self] in self?.activeEvents.isEmpty == false }
         cloudRequested = requested
         configureFamilyRosterCache(testDirectory: cachedFamilyFixture ? directory : nil)
         if storesPreferences, let data = UserDefaults.standard.data(forKey: Self.partnerCatalogueKey),
@@ -550,6 +612,7 @@ final class AppStore {
         observeCalendarChanges()
         observeFeedingIntervalChanges()
         partnerEventNotifier.registrationChanged = { [weak self] in self?.publishPartnerPushRegistration() }
+        PartnerPushClient.shared?.pendingFallbackNotifier = partnerEventNotifier
     }
 
     private static func resetCareObservationTestingPreferences(_ defaults: UserDefaults?, key: String, reset: Bool) {
@@ -558,6 +621,16 @@ final class AppStore {
         UserDefaults.standard.set(false, forKey: "health.separateTab")
         UserDefaults.standard.set(true, forKey: "health.showToday")
         UserDefaults.standard.removeObject(forKey: healthOnboardingCompletedKey)
+    }
+
+    private static func appReviewDefaults(testing: Bool, arguments: [String]) -> UserDefaults {
+        guard testing else { return .standard }
+        let suite = "dev.dimensi.malysh.app-review.ui-testing"
+        let defaults = UserDefaults(suiteName: suite)!
+        if arguments.contains("--reset-data") {
+            defaults.removePersistentDomain(forName: suite)
+        }
+        return defaults
     }
 
     private func configureFamilyRosterCache(testDirectory: URL?) {
@@ -634,6 +707,7 @@ final class AppStore {
         NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)
             .merge(with: NotificationCenter.default.publisher(for: .NSSystemTimeZoneDidChange))
             .merge(with: NotificationCenter.default.publisher(for: .NSCalendarDayChanged))
+            .merge(with: NotificationCenter.default.publisher(for: NSLocale.currentLocaleDidChangeNotification))
             // Foundation can post midnight/time-zone notifications off the main
             // thread. Hop before entering this MainActor-inferred sink closure.
             .receive(on: DispatchQueue.main)
@@ -641,7 +715,9 @@ final class AppStore {
                 Task { @MainActor [weak self] in
                     guard let self, ready else { return }
                     rebuildDaySections()
-                    publishOutputsNow(forceReminder: true)
+                    scheduleMilestoneRefresh(.calendar)
+                    publishOutputsNow(forceReminder: true, forceWidgetReload: true)
+                    partnerEventNotifier.refreshPendingFallback()
                     if !diaryRemovalInProgress {
                         refreshCareObservations()
                     }
@@ -677,8 +753,9 @@ final class AppStore {
         }
     }
 
-    private func refreshWidgetSnapshot() {
+    private func refreshWidgetSnapshot(forceTimelineReload: Bool = false) {
         guard projectsWidgetSnapshot else { return }
+        pendingForceWidgetReload = pendingForceWidgetReload || forceTimelineReload
         guard widgetSnapshotBatchDepth == 0 else {
             widgetSnapshotRefreshPending = true
             return
@@ -705,18 +782,41 @@ final class AppStore {
                 }
                 let feeding = (dueAt: widgetFeedingDeadline(babyID: baby?.id),
                                includesBreastfeeding: feedingReminders.includesBreastfeeding)
-                guard await widgetSnapshotWriter.publish(baby: baby, events: events, feeding: feeding,
-                                                         avatar: avatar, pendingPartnerEventIDs: pendingPartnerEventIDs)
-                else { continue }
-                #if DEBUG
-                    WidgetCommandTiming.current?.mark("snapshotPublished")
-                #endif
-                if reloadsWidgetTimelines {
-                    WidgetCenter.shared.reloadAllTimelines()
-                    ControlCenter.shared.reloadAllControls()
+                let housekeepingDue = widgetHousekeepingDue
+                let forceReload = pendingForceWidgetReload
+                pendingForceWidgetReload = false
+                let outcome = await widgetSnapshotWriter.publish(
+                    baby: baby, events: events, feeding: feeding, avatar: avatar,
+                    pendingPartnerEventIDs: pendingPartnerEventIDs,
+                    verifyCachedFile: housekeepingDue, forceTimelineReload: forceReload
+                )
+                if outcome == .published {
+                    #if DEBUG
+                        WidgetCommandTiming.current?.mark("snapshotPublished")
+                    #endif
+                }
+                // Timeline contract: a verified file or a real write re-requests the
+                // timeline and consumes the throttle window; a failed write must do
+                // neither, so the next foreground retries it.
+                if outcome.needsTimelineReload {
+                    lastWidgetHousekeepingAt = Date()
+                    if reloadsWidgetTimelines {
+                        WidgetCenter.shared.reloadAllTimelines()
+                        ControlCenter.shared.reloadAllControls()
+                    }
                 }
             }
         }
+    }
+
+    /// While a timer runs on the selected diary, a foreground publication that
+    /// changed nothing still verifies the shared snapshot and re-requests the
+    /// widget timeline — at most once per interval, so repeated openings do not
+    /// spam WidgetKit.
+    private var widgetHousekeepingDue: Bool {
+        guard ready, persistence.isLoaded, !active.isEmpty else { return false }
+        guard let last = lastWidgetHousekeepingAt else { return true }
+        return Date().timeIntervalSince(last) >= Self.widgetHousekeepingInterval
     }
 
     private func widgetFeedingDeadline(babyID: UUID?) -> Date? {
@@ -805,6 +905,7 @@ final class AppStore {
                 }
             }
         #endif
+        prepareLaunchPreferences()
         do {
             try await photoGallery.withExclusiveAccess {
                 try await persistence.load()
@@ -819,6 +920,7 @@ final class AppStore {
             try apply(snapshot)
             await waitForHealthCandidateCheck()
             ready = true
+            scheduleMilestoneRefresh(.bootstrap)
             bindHealth()
             #if DEBUG
                 prepareFamilyRosterFixture()
@@ -830,6 +932,9 @@ final class AppStore {
                 Task { await partnerEventNotifier.refreshAuthorization() }
             }
             await refreshPendingPartnerEvents()
+            // A language switch can relaunch the app into an in-flight bootstrap; apply the
+            // stored localization identifier once pending requests become available here too.
+            partnerEventNotifier.refreshPendingFallback()
             activityProjectionReady = true
             publishOutputsNow()
             scheduleEventScalarBackfill()
@@ -842,9 +947,15 @@ final class AppStore {
             }
         } catch {
             loadFailed = true
-            errorMessage =
-                "Не удалось открыть дневник: \(error.localizedDescription). Данные не удалены. Попробуйте снова."
+            errorMessage = String(
+                localized: "Не удалось открыть дневник: \(error.localizedDescription). Данные не удалены. Попробуйте снова."
+            )
         }
+    }
+
+    private func prepareLaunchPreferences() {
+        guard storesPreferences else { return }
+        MilestonePostcardDraft.sweepOrphanedLibraryPhotos()
     }
 
     #if DEBUG
@@ -861,30 +972,213 @@ final class AppStore {
 
         private func prepareLaunchFixtures() async throws {
             let arguments = ProcessInfo.processInfo.arguments
+            if arguments.contains("--milestone-year-demo-data") {
+                guard !persistence.cloudEnabled else {
+                    print("MILESTONE_YEAR_DEMO_SKIPPED: CloudKit-enabled store")
+                    return
+                }
+                var calendar = Calendar(identifier: .gregorian)
+                calendar.timeZone = .current
+                try prepareMilestoneYearDemoData(calendar: calendar, now: Date())
+                return
+            }
             guard arguments.contains("--ui-testing") else { return }
+            if arguments.contains("--reset-data"), arguments.contains("--milestone-fixture") {
+                try prepareMilestoneLaunchFixture()
+                return
+            }
             if arguments.contains("--reset-data"), arguments.contains("--health-navigation-fixture") {
                 try await prepareHealthNavigationFixture()
+                return
+            }
+            if arguments.contains("--reset-data"), arguments.contains("--health-no-birthday-fixture") {
+                try await prepareHealthNoBirthdayFixture()
                 return
             }
             guard !arguments.contains("--test-onboarding") else { return }
             if arguments.contains("--reset-data"), try persistence.babies().isEmpty {
                 try persistence.saveBaby(Baby(name: "Малыш"))
             }
+            try prepareOptionalLaunchFixtures(arguments: arguments)
+        }
+
+        private func prepareOptionalLaunchFixtures(arguments: [String]) throws {
             if arguments.contains("--family-fixture") {
                 try prepareFamilyFixture()
             }
             if arguments.contains("--observations-fixture") {
                 try prepareCareObservationFixture(arguments: arguments)
             }
+            if arguments.contains("--localization-fixture") {
+                try prepareLocalizationFixture()
+            }
+        }
+
+        private func prepareLocalizationFixture() throws {
+            guard let baby = try persistence.babies().first else { return }
+            var calendar = Calendar(identifier: .gregorian)
+            calendar.timeZone = .current
+            guard let yesterday = calendar.date(byAdding: .day, value: -1, to: calendar.startOfDay(for: Date())),
+                  let afternoon = calendar.date(bySettingHour: 14, minute: 5, second: 0, of: yesterday)
+            else { return }
+            try persistence.saveEvent(CareEvent(
+                babyID: baby.id, kind: .diaper, start: afternoon, end: afternoon, diaperType: .wet
+            ))
+        }
+
+        private func prepareMilestoneLaunchFixture() throws {
+            let date = Date()
+            var calendar = Calendar(identifier: .gregorian)
+            calendar.timeZone = .current
+            if ProcessInfo.processInfo.arguments.contains("--milestone-year-demo-data") {
+                try prepareMilestoneYearDemoData(calendar: calendar, now: date)
+                return
+            }
+            if ProcessInfo.processInfo.arguments.contains("--milestone-demo-data") {
+                try prepareMilestoneDemoData(calendar: calendar, now: date)
+                return
+            }
+            let birthday = if ProcessInfo.processInfo.arguments.contains("--milestone-year-fixture") {
+                calendar.date(byAdding: .year, value: -1, to: calendar.startOfDay(for: date))!
+            } else {
+                calendar.date(byAdding: .day, value: -7, to: calendar.startOfDay(for: date))!
+            }
+            var child = Baby(name: "Малыш", birthDate: birthday, birthDateConfirmed: true)
+            child.birthDay = CivilDay(date: birthday, timeZone: calendar.timeZone)
+            child.birthTimeZoneIdentifier = calendar.timeZone.identifier
+            try persistence.saveBaby(child)
+            UserDefaults.standard.set(child.id.uuidString, forKey: selectionPreferenceKey)
+        }
+
+        /// DEBUG-only local QA fixture: one year-old diary with a full year of daily sample events.
+        private func prepareMilestoneYearDemoData(calendar: Calendar, now: Date) throws {
+            let today = calendar.startOfDay(for: now)
+            let birthday = calendar.date(byAdding: .year, value: -1, to: today)!
+            let birthDay = CivilDay(date: birthday, timeZone: calendar.timeZone)
+            if let existing = try persistence.babies().first(where: {
+                $0.birthDateConfirmed && $0.birthDay == birthDay
+            }) {
+                UserDefaults.standard.set(existing.id.uuidString, forKey: selectionPreferenceKey)
+                UserDefaults.standard.set(existing.id.uuidString, forKey: "selectedBaby")
+                return
+            }
+            var child = Baby(name: "Малыш", birthDate: birthday, birthDateConfirmed: true)
+            child.birthDay = CivilDay(date: birthday, timeZone: calendar.timeZone)
+            child.birthTimeZoneIdentifier = calendar.timeZone.identifier
+            try persistence.saveBaby(child)
+            UserDefaults.standard.set(child.id.uuidString, forKey: selectionPreferenceKey)
+            UserDefaults.standard.set(child.id.uuidString, forKey: "selectedBaby")
+            for offset in 1 ... 365 {
+                guard let day = calendar.date(byAdding: .day, value: -offset, to: today) else { continue }
+                let variation = offset % 5
+                let events = [
+                    CareEvent(
+                        babyID: child.id, kind: .bottle,
+                        start: calendar.date(bySettingHour: 8, minute: 30, second: 0, of: day)!,
+                        end: calendar.date(bySettingHour: 8, minute: 45, second: 0, of: day)!,
+                        volumeML: 120 + variation * 15
+                    ),
+                    CareEvent(
+                        babyID: child.id, kind: .diaper,
+                        start: calendar.date(bySettingHour: 11, minute: 0, second: 0, of: day)!,
+                        end: calendar.date(bySettingHour: 11, minute: 0, second: 0, of: day)!
+                    ),
+                    CareEvent(
+                        babyID: child.id, kind: .sleep,
+                        start: calendar.date(bySettingHour: 13, minute: 0, second: 0, of: day)!,
+                        end: calendar.date(bySettingHour: 15, minute: variation * 10, second: 0, of: day)!
+                    ),
+                ]
+                for event in events {
+                    try persistence.saveEvent(event)
+                }
+            }
+            for month in 0 ..< 12 {
+                guard let measuredAt = calendar.date(byAdding: .month, value: month, to: birthday) else { continue }
+                for measurement in [
+                    ChildMeasurement(
+                        babyID: child.id, type: .weight, measuredAt: measuredAt,
+                        value: 3200 + Double(month) * 620
+                    ),
+                    ChildMeasurement(
+                        babyID: child.id, type: .height, measuredAt: measuredAt,
+                        value: 50 + Double(month) * 2.1
+                    ),
+                ] {
+                    try persistence.saveMeasurement(measurement)
+                }
+            }
+        }
+
+        /// DEBUG-only local audio QA fixture: three isolated diaries with daily sample events.
+        private func prepareMilestoneDemoData(calendar: Calendar, now: Date) throws {
+            let today = calendar.startOfDay(for: now)
+            let fixtures: [(name: String, birthday: Date)] = [
+                ("Неделя", calendar.date(byAdding: .day, value: -7, to: today)!),
+                ("Месяц", calendar.date(byAdding: .month, value: -1, to: today)!),
+                ("Год", calendar.date(byAdding: .year, value: -1, to: today)!),
+            ]
+            var selectedID: UUID?
+            for fixture in fixtures {
+                var child = Baby(name: fixture.name, birthDate: fixture.birthday, birthDateConfirmed: true)
+                child.birthDay = CivilDay(date: fixture.birthday, timeZone: calendar.timeZone)
+                child.birthTimeZoneIdentifier = calendar.timeZone.identifier
+                try persistence.saveBaby(child)
+                if fixture.name == "Месяц" {
+                    selectedID = child.id
+                }
+                let firstDay = calendar.startOfDay(for: fixture.birthday)
+                let availableDays = calendar.dateComponents([.day], from: firstDay, to: today).day ?? 0
+                let seededDays = min(31, max(1, availableDays))
+                for offset in 1 ... seededDays {
+                    guard let day = calendar.date(byAdding: .day, value: -offset, to: today) else { continue }
+                    let events = [
+                        CareEvent(babyID: child.id, kind: .bottle,
+                                  start: calendar.date(bySettingHour: 8, minute: 30, second: 0, of: day)!,
+                                  end: calendar.date(bySettingHour: 8, minute: 45, second: 0, of: day)!,
+                                  volumeML: 120),
+                        CareEvent(babyID: child.id, kind: .diaper,
+                                  start: calendar.date(bySettingHour: 11, minute: 0, second: 0, of: day)!,
+                                  end: calendar.date(bySettingHour: 11, minute: 0, second: 0, of: day)!),
+                        CareEvent(babyID: child.id, kind: .sleep,
+                                  start: calendar.date(bySettingHour: 13, minute: 0, second: 0, of: day)!,
+                                  end: calendar.date(bySettingHour: 15, minute: 0, second: 0, of: day)!),
+                        CareEvent(babyID: child.id, kind: .bottle,
+                                  start: calendar.date(bySettingHour: 17, minute: 0, second: 0, of: day)!,
+                                  end: calendar.date(bySettingHour: 17, minute: 15, second: 0, of: day)!,
+                                  volumeML: 120),
+                    ]
+                    for event in events {
+                        try persistence.saveEvent(event)
+                    }
+                }
+            }
+            if let selectedID {
+                UserDefaults.standard.set(selectedID.uuidString, forKey: selectionPreferenceKey)
+            }
         }
 
         private func prepareHealthNavigationFixture() async throws {
+            UserDefaults.standard.set(true, forKey: healthOnboardingCompletedKey)
             let id = UUID(uuidString: "22222222-2222-4222-8222-222222222222")!
+            if ProcessInfo.processInfo.arguments.contains("--medical-archive-fixture") {
+                try await health.archive.purge([id], scopes: ["local"])
+                let page = CGRect(x: 0, y: 0, width: 240, height: 300)
+                let pdf = UIGraphicsPDFRenderer(bounds: page).pdfData { context in
+                    context.beginPage()
+                    ("Synthetic report" as NSString).draw(
+                        at: CGPoint(x: 20, y: 20), withAttributes: [.font: UIFont.systemFont(ofSize: 14)]
+                    )
+                }
+                _ = try await health.archive.importScan(pdf, access: HealthAccess(babyID: id, scope: "local"))
+            }
             let calendar = Calendar.current
             let today = calendar.startOfDay(for: Date())
             let birthday = calendar.date(byAdding: .month, value: -1, to: today)!
             let tomorrow = calendar.date(byAdding: .day, value: 1, to: today)!
             let appointment = calendar.date(bySettingHour: 10, minute: 0, second: 0, of: tomorrow)!
+            let yesterday = calendar.date(byAdding: .day, value: -1, to: today)!
+            let pastAppointment = calendar.date(bySettingHour: 10, minute: 0, second: 0, of: yesterday)!
             if try persistence.baby(id: id) == nil {
                 try persistence.saveBaby(Baby(id: id, name: "Малыш", birthDate: birthday, birthDateConfirmed: true))
             }
@@ -893,14 +1187,43 @@ final class AppStore {
             let clinic = MedicalFacility(name: "Северный сад")
             let place = HealthFacilitySnapshot(id: facilityID, facility: clinic)
             let visit = MedicalVisit(title: "Контрольный визит", start: appointment, facility: place)
-            let fact = HealthFact(title: "Демонстрационная прививка", kind: .vaccine, day: CivilDay(date: today),
-                                  facility: place)
+            let pastVisit = MedicalVisit(
+                title: "Прививочный приём", start: pastAppointment, durationMinutes: 60,
+                doctor: "Петрова", facility: place, items: [
+                    HealthPlanItem(key: "doctor-pediatrician-1m", title: "Педиатр", kind: .doctor,
+                                   source: "ru-checkups", age: "1 месяц"),
+                    HealthPlanItem(key: "doctor-neurologist-3m", title: "Невролог", kind: .doctor,
+                                   source: "ru-checkups", age: "3 месяца"),
+                    HealthPlanItem(key: "fixture-vaccine-hb-d2", title: "Вакцинация против вирусного гепатита B",
+                                   kind: .vaccine, infections: ["Вирусный гепатит B"], dose: "2-я доза",
+                                   source: "ru-vaccines", age: "1 месяц"),
+                ]
+            )
+            let twelveDaysAgo = calendar.date(byAdding: .day, value: -12, to: today)!
+            let fact = HealthFact(title: "Демонстрационная прививка", kind: .vaccine,
+                                  day: CivilDay(date: twelveDaysAgo), facility: place)
             try await health.seedNavigationFixture([
                 HealthRecord(id: UUID(uuidString: "11111111-1111-4111-8111-111111111111")!,
                              babyID: id, createdAt: today, body: .visit(visit)),
+                HealthRecord(id: UUID(uuidString: "66666666-6666-4666-8666-666666666666")!,
+                             babyID: id, createdAt: today, body: .visit(pastVisit)),
                 HealthRecord(id: facilityID, babyID: id, createdAt: today, body: .facility(clinic)),
                 HealthRecord(id: UUID(uuidString: "55555555-5555-4555-8555-555555555555")!,
                              babyID: id, createdAt: today, body: .fact(fact)),
+            ], babyID: id)
+        }
+
+        private func prepareHealthNoBirthdayFixture() async throws {
+            UserDefaults.standard.set(true, forKey: healthOnboardingCompletedKey)
+            let id = UUID(uuidString: "22222222-2222-4222-8222-222222222222")!
+            if try persistence.baby(id: id) == nil {
+                try persistence.saveBaby(Baby(id: id, name: "Малыш"))
+            }
+            UserDefaults.standard.set(id.uuidString, forKey: selectionPreferenceKey)
+            let facilityID = UUID(uuidString: "44444444-4444-4444-8444-444444444444")!
+            try await health.seedNavigationFixture([
+                HealthRecord(id: facilityID, babyID: id, createdAt: Date(),
+                             body: .facility(MedicalFacility(name: "Северный сад"))),
             ], babyID: id)
         }
     #endif
@@ -920,6 +1243,8 @@ final class AppStore {
             while allStoresDirty || !dirtyStores.isEmpty {
                 guard ready, !diaryRemovalInProgress, !cloudSwitchInProgress else { return }
                 let stores = allStoresDirty ? nil : dirtyStores
+                let finishesMilestoneImport = milestoneInitialImportDirty
+                milestoneInitialImportDirty = false
                 allStoresDirty = false
                 dirtyStores.removeAll()
                 defer {
@@ -933,7 +1258,13 @@ final class AppStore {
                 }
                 do {
                     try await refresh(changedStores: stores)
+                    if finishesMilestoneImport {
+                        // A drain can have no event delta when an initial import completes.
+                        // Revisit preliminary snapshots even in that case.
+                        scheduleMilestoneRefresh(.diary)
+                    }
                 } catch {
+                    milestoneInitialImportDirty = milestoneInitialImportDirty || finishesMilestoneImport
                     let signalledDuringDrain = allStoresDirty || !dirtyStores.isEmpty
                     allStoresDirty = true
                     guard signalledDuringDrain else { return }
@@ -996,11 +1327,12 @@ final class AppStore {
                                     upserts: Array(upserts.values), removals: removals,
                                     importedEventIDs: importedEventIDs,
                                     scalarRepairIDs: result.scalarRepairIDs))
+                scheduleMilestoneRefresh(.remote)
                 await waitForHealthCandidateCheck()
                 readFailure = nil
                 needsProjectionReplacement = false
             } catch {
-                readFailure = "Не удалось обновить дневник: \(error.localizedDescription)"
+                readFailure = String(localized: "Не удалось обновить дневник: \(error.localizedDescription)")
                 #if DEBUG
                     didReadDiary?(false)
                 #endif
@@ -1026,7 +1358,16 @@ final class AppStore {
 
     func refreshAccess(reproject: Bool = false) throws {
         guard persistence.isLoaded else { throw Persistence.Failure.missingStore }
-        defer { bindHealth() }
+        defer {
+            bindHealth()
+            if let milestoneLifecycle {
+                if milestoneLifecycle.scope != milestoneScope {
+                    scheduleMilestoneRefresh(.selection)
+                } else {
+                    reconcileMilestoneNotifications()
+                }
+            }
+        }
         let previousSelection = selectedID
         let previousFamily = family
         updateResolvedRevocations()
@@ -1045,10 +1386,13 @@ final class AppStore {
             if let testingFamily {
                 family = FamilySnapshot(isOwner: testingFamily.isOwner, members: testingFamily.members.map { member in
                     let profile = baby?.parentProfiles[member.id]
+                    let hasCustomName = profile.map { !$0.name.isEmpty } ?? member.hasCustomName
                     return FamilyMember(id: member.id, name: profile?.name ?? member.name,
-                                        role: profile?.role.label ?? member.role, status: member.status,
+                                        role: profile?.role.label ?? member.role,
+                                        parentRole: profile?.role ?? member.parentRole,
+                                        acceptance: member.acceptance,
                                         isCurrentUser: member.isCurrentUser, isOwner: member.isOwner,
-                                        canEdit: member.canEdit)
+                                        canEdit: member.canEdit, hasCustomName: hasCustomName)
                 })
                 familyRead = .success(family)
             }
@@ -1073,17 +1417,49 @@ final class AppStore {
     }
 
     private func updateResolvedRevocations() {
-        for (id, revoked) in persistence.resolvedRevocations(sharedDiaryIDs) {
+        let resolved = persistence.resolvedRevocations(sharedDiaryIDs)
+        for (id, revoked) in resolved {
             if revoked {
                 if revokedDiaryIDs.insert(id).inserted {
+                    if milestonesEnabled, storesPreferences {
+                        outputCoordinator.removeMilestoneNotifications(for: id)
+                    }
                     invalidateAutoExport(for: id)
                     queueHealthDeletion(id, shared: true)
                 }
+                if milestoneRevocationCleanups[id] == nil {
+                    milestoneRevocationCleanups[id] = MilestoneRevocationCleanup(
+                        accountHint: persistence.currentUserRecordName
+                    )
+                }
             } else {
                 revokedDiaryIDs.remove(id)
+                milestoneRevocationCleanups.removeValue(forKey: id)
             }
         }
+        cleanUpRevokedMilestoneMedia(resolved: resolved)
         scheduleHealthRevocationCleanup()
+    }
+
+    private func cleanUpRevokedMilestoneMedia(resolved: [UUID: Bool]) {
+        guard storesPreferences, let viewer = verifiedCloudMilestoneViewer else { return }
+        let deletedIDs = milestoneDeletedSharedCleanupHints.compactMap { $0.value == viewer ? $0.key : nil }
+        for id in deletedIDs {
+            MilestonePostcardDraft.removeDrafts(for: id, viewer: viewer)
+            MilestonePhotoOverrideStore.removeOverrides(for: id, viewer: viewer)
+            milestoneDeletedSharedCleanupHints.removeValue(forKey: id)
+        }
+        for id in revokedDiaryIDs {
+            guard var cleanup = milestoneRevocationCleanups[id],
+                  !cleanup.cleanedViewers.contains(viewer)
+            else { continue }
+            let matchesHint = cleanup.accountHint.map { viewer.rawValue == "icloud:\($0)" } ?? false
+            guard matchesHint || resolved[id] == true else { continue }
+            MilestonePostcardDraft.removeDrafts(for: id, viewer: viewer)
+            MilestonePhotoOverrideStore.removeOverrides(for: id, viewer: viewer)
+            cleanup.cleanedViewers.insert(viewer)
+            milestoneRevocationCleanups[id] = cleanup
+        }
     }
 
     private func reconcileSettingsFamily(_ read: Result<FamilySnapshot?, Error>) {
@@ -1103,14 +1479,17 @@ final class AppStore {
                                      read: read, imported: imported)
     }
 
-    func publishOutputsNow(forceReminder: Bool = false) {
-        outputCoordinator.immediately { publishOutputs(forceReminder: forceReminder) }
+    func publishOutputsNow(forceReminder: Bool = false, forceWidgetReload: Bool = false) {
+        outputCoordinator.immediately {
+            publishOutputs(forceReminder: forceReminder, forceWidgetReload: forceWidgetReload)
+        }
     }
 
     private static let diaryLog = Logger(subsystem: "dev.dimensi.malysh", category: "DiaryProjection")
 
     private func apply(_ result: DiaryRead, reconcileProfiles: Bool = true) throws {
         guard result.generation == persistence.generation else { return }
+        let milestoneReason: MilestoneRefreshReason? = selectedMilestoneInputsChanged(in: result) ? .diary : nil
         // Mixed-version rows detected by the reader wait for the repair pass;
         // collected before the ready gate so the initial bootstrap is included.
         pendingEventScalarRepairs.formUnion(result.scalarRepairIDs)
@@ -1122,6 +1501,7 @@ final class AppStore {
         let partnerCandidates = partnerEventCandidates(in: result)
         if result.replacesProjection {
             invalidateAutoExportForDroppedRoots(replacingWith: upserts)
+            cleanUpMilestoneMediaForDroppedRoots(replacingWith: upserts)
             widgetAvatarRevision += 1
             pendingPartnerNotifications.removeAll()
             babies = []
@@ -1165,6 +1545,7 @@ final class AppStore {
             .filter(partnerEventNotifier.isAfterBaseline)
         widgetProjectionGeneration = result.generation
         finishApplying(changedEntities, replacing: result.replacesProjection, bulk: bulk)
+        milestoneReason.map(scheduleMilestoneRefresh)
         Self.diaryLog.debug("Applied diary revision \(result.revision), rows \(upserts.count + result.removals.count)")
         scheduleEventScalarBackfillAfterApply(result)
     }
@@ -1174,6 +1555,14 @@ final class AppStore {
         let replacementKeys = Set(upserts.map(\.key))
         for baby in babies where !replacementKeys.contains(DiaryRecord.Key(entity: "BabyRecord", id: baby.id)) {
             invalidateAutoExport(for: baby.id)
+        }
+    }
+
+    private func cleanUpMilestoneMediaForDroppedRoots(replacingWith upserts: [DiaryRecord]) {
+        guard storesPreferences else { return }
+        let replacementKeys = Set(upserts.map(\.key))
+        for baby in babies where !replacementKeys.contains(DiaryRecord.Key(entity: "BabyRecord", id: baby.id)) {
+            cleanUpMilestoneMediaForRemovedRoot(baby.id, wasShared: sharedDiaryIDs.contains(baby.id))
         }
     }
 
@@ -1325,8 +1714,10 @@ final class AppStore {
 
     private func removeBabyRecord(_ id: UUID, replacing: Bool) -> Bool {
         guard babies.contains(where: { $0.id == id }) else { return false }
+        let wasShared = sharedDiaryIDs.contains(id)
         if !replacing, replacingDiaryID != id {
-            queueHealthDeletion(id, shared: sharedDiaryIDs.contains(id))
+            queueHealthDeletion(id, shared: wasShared)
+            cleanUpMilestoneMediaForRemovedRoot(id, wasShared: wasShared)
         }
         babies.removeAll { $0.id == id }
         sharedDiaryIDs.remove(id)
@@ -1334,6 +1725,22 @@ final class AppStore {
             invalidateAutoExport(for: id)
         }
         return true
+    }
+
+    private func cleanUpMilestoneMediaForRemovedRoot(_ id: UUID, wasShared: Bool) {
+        if wasShared {
+            if let viewer = verifiedCloudMilestoneViewer {
+                MilestonePostcardDraft.removeDrafts(for: id, viewer: viewer)
+                MilestonePhotoOverrideStore.removeOverrides(for: id, viewer: viewer)
+            } else if let account = persistence.currentUserRecordName {
+                milestoneDeletedSharedCleanupHints[id] = MilestoneViewerID(rawValue: "icloud:\(account)")
+            }
+            return
+        }
+        removeMilestonePostcardDrafts(for: [id])
+        revokedDiaryIDs.remove(id)
+        milestoneRevocationCleanups.removeValue(forKey: id)
+        milestoneDeletedSharedCleanupHints.removeValue(forKey: id)
     }
 
     private func upsertRecord(_ record: DiaryRecord, bulk: Bool) -> Bool {
@@ -1405,6 +1812,217 @@ final class AppStore {
         outputCoordinator.schedule { [weak self] in self?.publishOutputs() }
     }
 
+    private func selectedMilestoneInputsChanged(in result: DiaryRead) -> Bool {
+        guard let milestoneLifecycle, let id = selectedID else { return false }
+        let now = Date()
+        let ranges: [Range<Date>]? = if milestoneLifecycle.loaded, milestoneLifecycle.scope == milestoneScope {
+            milestoneLifecycle.snapshots.compactMap {
+                guard $0.payload.status == .preliminary else { return nil }
+                let window = $0.payload.window
+                return (window.monthPeriods.first?.start ?? window.period.start) ..< window.period.endExclusive
+            }
+        } else {
+            nil
+        }
+        return milestoneWindowReached(since: milestoneLifecycle.generatedDay, at: now)
+            || milestoneDeltaChangesInputs(result, babyID: id, profile: milestoneLifecycle.scope?.profile,
+                                           ranges: ranges, now: now)
+    }
+
+    private func milestoneWindowReached(since generatedDay: CivilDay?, at now: Date) -> Bool {
+        let day = CivilDay(date: now)
+        guard day != generatedDay, let baby else { return false }
+        let today = (day.year, day.month, day.day)
+        return MilestoneCalendar.windows(for: baby).contains {
+            let end = $0.period.endDayExclusive
+            let boundary = (end.year, end.month, end.day)
+            guard boundary <= today else { return false }
+            return generatedDay.map { boundary > ($0.year, $0.month, $0.day) } ?? true
+        }
+    }
+
+    private func milestoneDeltaChangesInputs(_ result: DiaryRead, babyID id: UUID, profile: MilestoneLifecycle.Profile?,
+                                             ranges: [Range<Date>]?, now: Date) -> Bool
+    {
+        func affectsEvent(_ event: CareEvent?) -> Bool {
+            guard let event, event.babyID == id else { return false }
+            guard let ranges else { return true }
+            return ranges.contains { range in
+                switch event.kind {
+                case .sleep:
+                    event.start < range.upperBound && (event.end ?? now) > range.lowerBound
+                case .breast where event.end == nil:
+                    // An open feeding can keep the snapshot preliminary even if it began before the range.
+                    event.start < range.upperBound && event.start < now
+                default:
+                    range.contains(event.start)
+                }
+            }
+        }
+
+        func affectsMeasurement(_ measurement: ChildMeasurement?) -> Bool {
+            guard let measurement, measurement.babyID == id else { return false }
+            return ranges?.contains { $0.contains(measurement.measuredAt) } ?? true
+        }
+
+        return result.replacesProjection || result.upserts.contains {
+            switch $0 {
+            case let .baby(baby, _):
+                baby.id == id && profile != MilestoneLifecycle.Profile(baby)
+            case let .event(event, _):
+                affectsEvent(event) || affectsEvent(canonicalEventsByID[event.id])
+            case let .measurement(measurement):
+                affectsMeasurement(measurement) || affectsMeasurement(measurementsByID[measurement.id])
+            default:
+                false
+            }
+        } || result.removals.contains {
+            switch $0.entity {
+            case "BabyRecord": $0.id == id
+            case "EventRecord": affectsEvent(canonicalEventsByID[$0.id])
+            case "MeasurementRecord": affectsMeasurement(measurementsByID[$0.id])
+            default: false
+            }
+        }
+    }
+
+    var milestoneViewer: MilestoneViewerID? {
+        guard milestonesEnabled, !cloudSwitchInProgress else { return nil }
+        if !persistence.cloudEnabled, !persistence.milestoneCloudFallback {
+            return MilestoneViewerID(rawValue: "local")
+        }
+        return verifiedCloudMilestoneViewer
+    }
+
+    private var verifiedCloudMilestoneViewer: MilestoneViewerID? {
+        guard !healthAccountBlocked, let account = verifiedHealthAccount,
+              !storesPreferences || account == persistence.currentUserRecordName else { return nil }
+        return MilestoneViewerID(rawValue: "icloud:\(account)")
+    }
+
+    var milestoneRouteAccessPending: Bool {
+        milestonesEnabled && (persistence.cloudEnabled || persistence.milestoneCloudFallback)
+            && milestoneViewer == nil && !healthAccountResolutionFinished
+    }
+
+    func canOpenMilestones(for id: UUID) -> Bool {
+        milestoneViewer != nil && !persistence.milestoneCloudFallback && milestoneDiaryAccess(id)
+            && canExportDiary(id, generation: persistence.generation)
+    }
+
+    func shouldPresentMilestoneNotification(for id: MilestoneID) -> Bool {
+        guard let milestoneLifecycle, canOpenMilestones(for: id.babyID), let viewer = milestoneViewer else {
+            return false
+        }
+        return todayMilestone?.id != id && !milestoneLifecycle.isViewed(id, viewer: viewer)
+    }
+
+    private func milestoneDiaryAccess(_ id: UUID) -> Bool {
+        replacingDiaryID != id && !revokedDiaryIDs.contains(id)
+            && (!sharedDiaryIDs.contains(id) || !partnerCatalogue.restrictedIDs.contains(id))
+    }
+
+    var milestoneScope: MilestoneLifecycle.Scope? {
+        guard let baby, canOpenMilestones(for: baby.id) else { return nil }
+        return .init(babyID: baby.id, generation: persistence.generation, viewer: milestoneViewer,
+                     profile: .init(baby))
+    }
+
+    var milestones: [MilestoneSnapshot] {
+        guard let milestoneLifecycle, milestoneScope == milestoneLifecycle.scope else { return [] }
+        return milestoneLifecycle.snapshots
+    }
+
+    var todayMilestone: MilestoneSnapshot? {
+        guard let milestoneLifecycle, milestoneScope == milestoneLifecycle.scope else { return nil }
+        return milestoneLifecycle.today
+    }
+
+    var milestonesLoaded: Bool {
+        guard let milestoneLifecycle, let scope = milestoneScope else { return false }
+        return scope == milestoneLifecycle.scope && milestoneLifecycle.loaded
+    }
+
+    func milestonesGenerated(on day: CivilDay) -> Bool {
+        milestonesLoaded && milestoneLifecycle?.generatedDay == day
+    }
+
+    func milestoneSnapshot(for id: MilestoneID) -> MilestoneSnapshot? {
+        guard id.babyID == selectedID else { return nil }
+        return milestones.first { $0.id == id }
+    }
+
+    func markMilestoneViewed(_ id: MilestoneID) {
+        guard milestoneSnapshot(for: id) != nil else { return }
+        milestoneLifecycle?.viewed(id, at: Date())
+        reconcileMilestoneNotifications()
+    }
+
+    func dismissTodayMilestone(_ id: MilestoneID) {
+        milestoneLifecycle?.dismiss(id)
+    }
+
+    func refreshMilestone(_ id: MilestoneID) async throws {
+        guard let milestoneLifecycle else { throw MilestoneLifecycleError.unavailable }
+        try await milestoneLifecycle.refresh(id, store: self)
+    }
+
+    func scheduleMilestoneRefresh(_ reason: MilestoneRefreshReason) {
+        guard let milestoneLifecycle else { return }
+        milestoneLifecycle.schedule(reason, store: self)
+        if reason != .diary, reason != .remote {
+            reconcileMilestoneNotifications(force: reason == .bootstrap || reason == .foreground || reason == .calendar)
+        }
+    }
+
+    func setMilestoneNotificationsEnabled(_ enabled: Bool) {
+        guard milestonesEnabled else { return }
+        milestoneNotificationsEnabled = enabled
+        if storesPreferences {
+            UserDefaults.standard.set(enabled, forKey: MilestoneNotification.preferenceKey)
+        }
+        reconcileMilestoneNotifications()
+    }
+
+    private func reconcileMilestoneNotifications(force: Bool = false) {
+        guard let milestoneLifecycle, storesPreferences, ready else { return }
+        let usesCloud = persistence.cloudEnabled || persistence.milestoneCloudFallback
+        let turningOffCloud = cloudSwitchInProgress && !cloudRequested && usesCloud
+        let accountDenied = usesCloud && milestoneCloudAccountDenied
+        let viewer = accountDenied ? nil : milestoneViewer
+        let previous = milestoneLifecycle.notificationViewer
+        let waitingForAccess = cloudSwitchInProgress || persistence
+            .milestoneCloudFallback || (usesCloud && viewer == nil)
+        if waitingForAccess, milestoneNotificationsEnabled, !turningOffCloud, !accountDenied {
+            return
+        }
+        let windows: [MilestoneWindow] = if milestoneNotificationsEnabled, !cloudSwitchInProgress,
+                                            !persistence.milestoneCloudFallback,
+                                            persistence.isLoaded, let viewer
+        {
+            visibleBabies.filter { milestoneDiaryAccess($0.id) }
+                .flatMap { MilestoneCalendar.windows(for: $0) }
+                .filter { !milestoneLifecycle.isViewed($0.id, viewer: viewer) }
+        } else {
+            []
+        }
+        let input = MilestoneNotificationInput(viewer: viewer, windows: windows, timeZone: .current)
+        guard force || input != lastMilestoneNotificationInput else { return }
+        lastMilestoneNotificationInput = input
+        milestoneLifecycle.notificationViewer = viewer
+        if viewer != previous {
+            UserDefaults.standard.set(viewer?.rawValue, forKey: MilestoneNotification.ownerKey)
+        }
+        let reset = previous != nil && viewer != previous
+        outputCoordinator.scheduleMilestoneReminders(input, reset: reset) { [weak self] id, viewer in
+            if let self, revokedDiaryIDs.contains(id.babyID) {
+                outputCoordinator.removeMilestoneNotifications(for: id.babyID)
+                return
+            }
+            self?.milestoneLifecycle?.offered(id, viewer: viewer)
+        }
+    }
+
     private func commitProjection(_ records: [DiaryRecord] = [], removing: Set<DiaryRecord.Key> = []) {
         if refreshTask != nil {
             localWriteKeys.formUnion(records.map(\.key))
@@ -1415,7 +2033,8 @@ final class AppStore {
                                 upserts: records, removals: removing), reconcileProfiles: false)
             publishOutputsNow()
         } catch {
-            readFailure = "Запись сохранена, но не удалось обновить дневник: \(error.localizedDescription)"
+            readFailure =
+                String(localized: "Запись сохранена, но не удалось обновить дневник: \(error.localizedDescription)")
             scheduleRefresh()
         }
     }
@@ -1683,7 +2302,7 @@ final class AppStore {
             .sorted(by: ChildMeasurement.newestFirst)
     }
 
-    private func publishOutputs(forceReminder: Bool = false) {
+    private func publishOutputs(forceReminder: Bool = false, forceWidgetReload: Bool = false) {
         guard !diaryRemovalInProgress else { return }
         Self.diaryLog.debug("Publishing diary outputs")
         let partnerChanges = pendingPartnerNotifications.filter {
@@ -1704,7 +2323,7 @@ final class AppStore {
         }
         refreshPartnerDiaryNames()
         refreshFeedingReminder(force: forceReminder)
-        refreshWidgetSnapshot()
+        refreshWidgetSnapshot(forceTimelineReload: forceWidgetReload)
         watchSnapshotDidChange?()
     }
 
@@ -1770,7 +2389,10 @@ final class AppStore {
         healthAccountBlocked = persistence.cloudEnabled
         verifiedHealthAccount = nil
         healthAccountResolutionFinished = false
+        milestoneCloudAccountDenied = false
         health.bind(babyID: nil, scope: nil)
+        clearPartnerDiaryNames()
+        scheduleMilestoneRefresh(.access)
         if storesPreferences {
             autoExportAccessRevision = UUID()
             if !persistence.cloudEnabled {
@@ -1781,10 +2403,11 @@ final class AppStore {
         familyRosterAccount = nil
         familyRosterImportCutover = Date()
         familyRosterImportedStores.removeAll()
+        milestoneImportedStores.removeAll()
+        milestoneInitialImportDirty = false
         cloudAccountCheckID = nil
         cloudAccountAvailable = false
         updateCloudStatus()
-        clearPartnerDiaryNames()
         bindHealth()
         publishPartnerPushRegistration()
         Task { [weak self] in await self?.checkAccount() }
@@ -1831,7 +2454,7 @@ final class AppStore {
             throw ChildProfileError.futureBirthday
         }
         var diary = Baby(
-            name: name.isEmpty ? "Малыш" : name,
+            name: name.isEmpty ? String(localized: "app.name") : name,
             birthDate: birthDate.map { Calendar.current.startOfDay(for: $0) } ?? now,
             birthDateConfirmed: birthDate != nil
         )
@@ -1855,11 +2478,14 @@ final class AppStore {
         case containsHealthRecords
 
         var errorDescription: String? {
-            "В этом дневнике есть записи „Здоровья“. Импортируйте архив как новый дневник, чтобы сохранить их."
+            String(
+                localized: "В этом дневнике есть записи „Здоровья“. Импортируйте архив как новый дневник, чтобы сохранить их."
+            )
         }
     }
 
     func importDiary(_ snapshot: DiarySnapshot, replacing target: UUID? = nil) async throws {
+        appReview.cancelScheduledRequest()
         guard canChangeCloudMode, persistence.isLoaded else { throw ActivityActionFailure.unavailable }
         if let target, target != selectedID || !canReplaceSelectedDiary {
             throw Persistence.Failure.diaryChanged
@@ -1869,6 +2495,8 @@ final class AppStore {
         replacingDiaryID = target
         if target != nil {
             bindHealth()
+            reconcileMilestoneNotifications()
+            await milestoneLifecycle?.suspend()
         }
         defer { finishDiaryImport() }
 
@@ -1891,6 +2519,7 @@ final class AppStore {
                       try persistence.replaceableDiaryObjectID(target) == targetObjectID
                 else { throw Persistence.Failure.diaryChanged }
                 let imported = try await persistence.importDiary(snapshot, replacing: target)
+                removeMilestonePostcardDrafts(for: Set([target]).subtracting([imported.0.id]))
                 photoGallery.moveImportKeys(from: target, to: imported.0.id, preserving: Set(imported.1.map(\.id)))
                 return imported
             }
@@ -1936,6 +2565,7 @@ final class AppStore {
         if wasReplacing {
             bindHealth()
         }
+        scheduleMilestoneRefresh(.selection)
 
         let shouldSwitchCloud = cloudSwitchDeferredByImport && cloudRequested != persistence.cloudEnabled
         cloudSwitchDeferredByImport = false
@@ -1967,6 +2597,7 @@ final class AppStore {
         failedCloudTarget = nil
         cloudSwitchInProgress = true
         bindHealth()
+        scheduleMilestoneRefresh(.access)
         if storesPreferences {
             autoExportAccessRevision = UUID()
             DiaryAutoExportRuntime.invalidateLocalBindings()
@@ -1983,6 +2614,7 @@ final class AppStore {
             }
             cloudSwitchInProgress = false
             bindHealth()
+            scheduleMilestoneRefresh(.bootstrap)
             cloudSwitchTask = nil
             publishPartnerPushRegistration()
             if ready {
@@ -2002,16 +2634,20 @@ final class AppStore {
         if let refreshTask {
             _ = try? await refreshTask.value
         }
+        await milestoneLifecycle?.suspend()
         do {
             try await persistence.switchCloud(to: enabled, reopen: reopen)
             saveCloudPreference()
         } catch {
             failedCloudTarget = enabled
             cloudRequested = persistence.cloudEnabled
-            let action = enabled ? "включить" : "отключить"
-            cloudSwitchFailure = persistence.isLoaded
-                ? "Не удалось \(action) iCloud. Повторите попытку."
-                : error.localizedDescription
+            if persistence.isLoaded {
+                cloudSwitchFailure = enabled
+                    ? String(localized: "Не удалось включить iCloud. Повторите попытку.")
+                    : String(localized: "Не удалось отключить iCloud. Повторите попытку.")
+            } else {
+                cloudSwitchFailure = error.localizedDescription
+            }
         }
         if persistence.generation != previousGeneration || !persistence.isLoaded {
             healthAccessUpdates?.setAccount(nil)
@@ -2020,6 +2656,7 @@ final class AppStore {
                 healthAccountBlocked = false
             }
             healthAccountResolutionFinished = false
+            milestoneCloudAccountDenied = false
             cloudSetup = CloudSetupState()
             cloudImport = CloudSetupState()
             cloudAccountCheckID = nil
@@ -2029,6 +2666,8 @@ final class AppStore {
                 ? previousHealthAccount : nil
             familyRosterAccount = nil
             familyRosterImportedStores.removeAll()
+            milestoneImportedStores.removeAll()
+            milestoneInitialImportDirty = false
             cloudAccountAvailable = false
             cloudAccountFailure = nil
             didRecoverAuthors = false
@@ -2072,6 +2711,7 @@ final class AppStore {
         birthMeasurements: [MeasurementType: Double] = [:],
         skipBirthMeasurements: Bool = false
     ) throws {
+        appReview.cancelScheduledRequest()
         try requireWritableProjection(babyID: babyID)
         guard var latest = try persistence.baby(id: babyID)
         else { throw Persistence.Failure.missingBaby }
@@ -2127,6 +2767,7 @@ final class AppStore {
     }
 
     func saveMeasurement(_ measurement: ChildMeasurement, replacing original: ChildMeasurement? = nil) throws {
+        appReview.cancelScheduledRequest()
         try requireWritableProjection(babyID: measurement.babyID)
         var value = measurement
         let existing = try persistence.measurement(id: value.id)
@@ -2138,12 +2779,14 @@ final class AppStore {
     }
 
     func deleteMeasurement(id: UUID) throws {
+        appReview.cancelScheduledRequest()
         try requireWritableProjection()
         try persistence.deleteMeasurement(id: id)
         commitProjection(removing: [.init(entity: "MeasurementRecord", id: id)])
     }
 
     func saveFamilyProfile(babyID: UUID, memberID: String, name: String, role: ParentRole) throws {
+        appReview.cancelScheduledRequest()
         try requireWritableProjection(babyID: babyID)
         let canEditMember = family?.members.first { $0.id == memberID }?.canEdit == true
         guard selectedID == babyID, canEditMember || localParent?.id == memberID,
@@ -2195,7 +2838,7 @@ final class AppStore {
                 try context.save()
             }
             if ProcessInfo.processInfo.arguments.contains("--redundant-fixture"),
-               let starter = try persistence.babies().first(where: { $0.name == "Малыш" }),
+               let starter = try persistence.babies().first(where: { $0.name == Baby.legacyStarterName }),
                try persistence.events(babyID: starter.id).isEmpty
             {
                 let date = Date().addingTimeInterval(-3600)
@@ -2212,9 +2855,10 @@ final class AppStore {
                                                     end: date, note: "Семейная запись"))
             }
             testingFamily = FamilySnapshot(isOwner: false, members: [
-                FamilyMember(id: "owner", name: "Алексей", role: "Папа",
-                             status: "В семье", isCurrentUser: false, isOwner: true),
-                FamilyMember(id: "participant-1", name: "Анна", role: "Мама", status: "В семье", isCurrentUser: true),
+                FamilyMember(id: "owner", name: "Алексей", role: ParentRole.father.label,
+                             parentRole: .father, acceptance: .accepted, isCurrentUser: false, isOwner: true),
+                FamilyMember(id: "participant-1", name: "Анна", role: ParentRole.mother.label,
+                             parentRole: .mother, acceptance: .accepted, isCurrentUser: true),
             ])
         }
     #endif
@@ -2287,42 +2931,50 @@ final class AppStore {
 
     var healthSyncUnavailableReason: String? {
         #if targetEnvironment(simulator)
-            return "Семейная синхронизация здоровья недоступна в симуляторе. Откройте приложение на iPhone."
+            return String(
+                localized: "Семейная синхронизация здоровья недоступна в симуляторе. Откройте приложение на iPhone."
+            )
         #else
             guard storesPreferences, Self.healthSyncConfiguration != nil else {
-                return "Семейная синхронизация здоровья недоступна в этой версии приложения."
+                return String(localized: "Семейная синхронизация здоровья недоступна в этой версии приложения.")
             }
             guard ready, persistence.isLoaded, !cloudSwitchInProgress, !diaryRemovalInProgress else {
-                return "Дождитесь завершения загрузки или изменения дневника."
+                return String(localized: "Дождитесь завершения загрузки или изменения дневника.")
             }
             guard persistence.cloudEnabled else {
-                return "Включите «Синхронизация через iCloud» в настройках «Малыша»."
+                return String(localized: "Включите «Синхронизация через iCloud» в настройках «Малыша».")
             }
             guard cloudAccountAvailable else {
-                return "Проверьте вход в iCloud в настройках iPhone и подключение к интернету, затем вернитесь в приложение."
+                return String(
+                    localized: "Проверьте вход в iCloud в настройках iPhone и подключение к интернету, затем вернитесь в приложение."
+                )
             }
             guard let account = healthSyncAccount, account == confirmedHealthAccount else {
-                return "Аккаунт iCloud ещё не подтверждён. Проверьте подключение к интернету и заново откройте приложение."
+                return String(
+                    localized: "Аккаунт iCloud ещё не подтверждён. Проверьте подключение к интернету и заново откройте приложение."
+                )
             }
             guard let selectedID else {
-                return "Выберите дневник малыша, который хотите синхронизировать."
+                return String(localized: "Выберите дневник малыша, который хотите синхронизировать.")
             }
             guard !revokedDiaryIDs.contains(selectedID),
                   !pendingHealthRevocations.contains(where: { $0.babyID == selectedID }),
                   visibleBabies.contains(where: { $0.id == selectedID })
             else {
-                return "Выберите дневник, к которому у вас есть доступ."
+                return String(localized: "Выберите дневник, к которому у вас есть доступ.")
             }
             guard health.isReady, health.babyID == selectedID else {
-                return "Дождитесь загрузки данных здоровья для выбранного дневника."
+                return String(localized: "Дождитесь загрузки данных здоровья для выбранного дневника.")
             }
             guard healthSync.available else {
-                return """
-                Не удалось подтвердить доступ к общему дневнику. Если вы владелец и ещё не открывали общий доступ, \
-                выберите «Настройки» → «Семья и доступ» → «Пригласить второго родителя». Для включения синхронизации \
-                не нужно ждать принятия приглашения. Если доступ уже открыт, проверьте его в разделе «Семья и доступ». \
-                Если вас пригласили, примите приглашение и выберите общий дневник.
-                """
+                return String(
+                    localized: """
+                    Не удалось подтвердить доступ к общему дневнику. Если вы владелец и ещё не открывали общий доступ, \
+                    выберите «Настройки» → «Семья и доступ» → «Пригласить второго родителя». Для включения синхронизации \
+                    не нужно ждать принятия приглашения. Если доступ уже открыт, проверьте его в разделе «Семья и \
+                    доступ». Если вас пригласили, примите приглашение и выберите общий дневник.
+                    """
+                )
             }
             return nil
         #endif
@@ -2415,7 +3067,7 @@ final class AppStore {
             guard let self else { return }
             let groups = Dictionary(grouping: pending, by: \.scopes)
             for (scopes, entries) in groups {
-                let result = await cleanupHealth(Set(entries.map(\.babyID)), scopes: scopes)
+                let result = await cleanupHealth(Set(entries.map(\.babyID)), scopes: scopes, purgeArchive: false)
                 switch result {
                 case .success:
                     pendingHealthRevocations.subtract(entries)
@@ -2478,7 +3130,8 @@ final class AppStore {
             let hasMeasurements = measurementsByID.values.contains { $0.babyID == baby.id }
             let hasPhotos = photosByID.values.contains { $0.babyID == baby.id }
             let isDefaultCandidate = !sharedIDs.isEmpty && !sharedIDs.contains(baby.id) && baby
-                .name == "Малыш" && !hasMeasurements && !hasPhotos
+                .name == Baby.legacyStarterName && baby.explicitlyCreated != true
+                && !hasMeasurements && !hasPhotos
             let family: FamilySnapshot?
             do {
                 family = isDefaultCandidate ? try persistence.familySnapshot(babyID: baby.id) : nil
@@ -2516,6 +3169,7 @@ final class AppStore {
     }
 
     func removeRedundantDiaries() async throws {
+        appReview.cancelScheduledRequest()
         // Re-read profiles, sharing metadata and records after the confirmation.
         // If the shared diary vanished or another parent accepted, nothing is removed.
         try await refresh()
@@ -2527,19 +3181,31 @@ final class AppStore {
         guard !ids.isEmpty else { return }
         diaryRemovalInProgress = true
         bindHealth()
+        scheduleMilestoneRefresh(.access)
         defer {
             diaryRemovalInProgress = false
             bindHealth()
+            scheduleMilestoneRefresh(.access)
             scheduleRefresh()
         }
+        await milestoneLifecycle?.suspend()
         let occupied = try await health.occupiedDiaries(ids)
         try refreshAccess()
         let removable = Set(redundantBabies.map(\.id)).intersection(ids).subtracting(occupied)
         guard !removable.isEmpty else { return }
         try persistence.deleteBabyAndEvents(ids: removable)
+        removeMilestonePostcardDrafts(for: removable)
         diaryRemovalInProgress = false
         commitRemovedDiaries(removable)
         await cleanUpAutoExportProfiles(for: removable)
+    }
+
+    private func removeMilestonePostcardDrafts(for ids: Set<UUID>) {
+        guard storesPreferences else { return }
+        for id in ids {
+            MilestonePostcardDraft.removeDrafts(for: id)
+            MilestonePhotoOverrideStore.removeOverrides(for: id)
+        }
     }
 
     private func cleanUpAutoExportProfiles(for ids: Set<UUID>? = nil) async {
@@ -2562,6 +3228,8 @@ final class AppStore {
         }
         for id in ids {
             careObservationPreferencesByBaby.removeValue(forKey: id)
+            milestoneRevocationCleanups.removeValue(forKey: id)
+            milestoneDeletedSharedCleanupHints.removeValue(forKey: id)
         }
         // Pending overlays of removed diaries must not re-enter the projection.
         pendingPartnerEventsByID = pendingPartnerEventsByID.filter { !ids.contains($0.value.babyID) }
@@ -2588,25 +3256,39 @@ final class AppStore {
     enum DiaryRemoval {
         case one(UUID, invited: Bool)
         case all
+
+        var isInvitedOne: Bool {
+            if case let .one(_, invited) = self {
+                invited
+            } else {
+                false
+            }
+        }
     }
 
     func removeDiaries(_ removal: DiaryRemoval) async throws {
+        appReview.cancelScheduledRequest()
         guard canChangeCloudMode,
-              persistence.cloudStartupError == nil, !persistence.cloudEnabled || cloudSharingReady
+              persistence.cloudStartupError == nil, !persistence.cloudEnabled || cloudSharingReady,
+              !removal.isInvitedOne || verifiedCloudMilestoneViewer != nil
         else {
             throw Persistence.Failure.diaryChanged
         }
+        let invitedDraftViewer = verifiedCloudMilestoneViewer
         diaryRemovalInProgress = true
         bindHealth()
+        scheduleMilestoneRefresh(.access)
         defer {
             diaryRemovalInProgress = false
             bindHealth()
+            scheduleMilestoneRefresh(.access)
             refreshWidgetSnapshot()
             scheduleRefresh()
             if cloudRequested != persistence.cloudEnabled {
                 scheduleCloudSwitch()
             }
         }
+        await milestoneLifecycle?.suspend()
         try await stopAutoExportForRemoval(removal)
         switch removal {
         case let .one(id, invited):
@@ -2625,6 +3307,14 @@ final class AppStore {
             let healthRevocations = !invited && accountToken == persistence.authorBackfillAccountToken
                 ? healthAccessContexts(for: [id]) : []
             try await persistence.removeDiary(id: id, invited: invited)
+            if invited {
+                if storesPreferences, let viewer = invitedDraftViewer {
+                    MilestonePostcardDraft.removeDrafts(for: id, viewer: viewer)
+                    MilestonePhotoOverrideStore.removeOverrides(for: id, viewer: viewer)
+                }
+            } else {
+                removeMilestonePostcardDrafts(for: [id])
+            }
             healthAccessUpdates?.enqueue(healthRevocations, revoke: true)
             let unboundLocalDiaries: Set<UUID> = invited ? [] : [id]
             let cleanup = await cleanupHealth([id], scopes: scopes, unboundLocalDiaries: unboundLocalDiaries)
@@ -2686,14 +3376,26 @@ final class AppStore {
     }
 
     private func cleanupHealth(
-        _ ids: Set<UUID>?, scopes: Set<String>, unboundLocalDiaries: Set<UUID> = []
+        _ ids: Set<UUID>?, scopes: Set<String>, unboundLocalDiaries: Set<UUID> = [],
+        purgeArchive: Bool = true
     ) async -> Result<Void, Error> {
         do {
-            let removed = try await health.purge(ids, scopes: scopes, unboundLocalDiaries: unboundLocalDiaries)
+            let removed = try await health.purge(
+                ids, scopes: scopes, unboundLocalDiaries: unboundLocalDiaries, purgeArchive: purgeArchive
+            )
             if storesPreferences {
                 try await cleanupHealthCalendarVisits(removed)
             }
             return .success(())
+        } catch let failure as HealthArchivePurgeFailure {
+            if storesPreferences {
+                do {
+                    try await cleanupHealthCalendarVisits(failure.removedVisits)
+                } catch {
+                    return .failure(error)
+                }
+            }
+            return .failure(failure.underlying)
         } catch {
             return .failure(error)
         }
@@ -2713,12 +3415,17 @@ final class AppStore {
     }
 
     private func resetDiariesWithAutoExportCleanup() async throws {
+        appReview.cancelScheduledRequest()
         let candidateIDs = storesPreferences ? Set(babies.map(\.id)) : []
         let generation = persistence.generation
         let accountToken = persistence.authorBackfillAccountToken
         let accessRevision = autoExportAccessRevision
         do {
             try await persistence.resetDiaries()
+            if storesPreferences {
+                MilestonePostcardDraft.removeAllDrafts()
+                MilestonePhotoOverrideStore.removeAllOverrides()
+            }
         } catch {
             if persistence.generation == generation, persistence.authorBackfillAccountToken == accountToken,
                autoExportAccessRevision == accessRevision
@@ -2730,6 +3437,7 @@ final class AppStore {
                     return false
                 }
                 if !removed.isEmpty {
+                    removeMilestonePostcardDrafts(for: removed)
                     await cleanUpAutoExportProfiles(for: removed)
                 }
             }
@@ -2740,11 +3448,11 @@ final class AppStore {
     static func isPreSharedDefault(_ baby: Baby, isShared: Bool, hasSharedDiary: Bool,
                                    family: FamilySnapshot?) -> Bool
     {
-        guard hasSharedDiary, !isShared, baby.name == "Малыш", !baby.birthDateConfirmed,
+        guard hasSharedDiary, !isShared, baby.name == Baby.legacyStarterName, !baby.birthDateConfirmed,
               !baby.birthMeasurementsCompleted, baby.explicitlyCreated != true,
               baby.parentProfiles.isEmpty else { return false }
         let hasAcceptedOtherParent = family?.members.contains {
-            !$0.isOwner && !$0.isCurrentUser && $0.status == "В семье"
+            !$0.isOwner && !$0.isCurrentUser && $0.acceptance == .accepted
         } ?? false
         return !hasAcceptedOtherParent
     }
@@ -2770,10 +3478,12 @@ final class AppStore {
     }
 
     func selectAndReload(_ id: UUID) throws {
+        appReview.cancelScheduledRequest()
         guard !diaryRemovalInProgress, !cloudSwitchInProgress,
               replacingDiaryID == nil || selectedID == id,
               visibleBabies.contains(where: { $0.id == id }) else { throw ActivityActionFailure.unavailable }
         selectedID = id
+        scheduleMilestoneRefresh(.selection)
         try refreshAccess(reproject: true)
         publishOutputsNow()
     }
@@ -2783,6 +3493,7 @@ final class AppStore {
     func save(_ event: CareEvent, transactionAuthor: String? = nil, replacing original: CareEvent? = nil,
               chosenAt: Date? = nil) throws
     {
+        appReview.cancelScheduledRequest()
         try requireWritableProjection(babyID: event.babyID)
         var normalized = event
         if normalized.kind == .bottle || normalized.kind == .diaper {
@@ -2823,6 +3534,10 @@ final class AppStore {
             rememberBottleVolume(normalized.volumeML, chosenAt: chosenAt)
         }
         commitProjection([.event(normalized, origin: eventOrigins[normalized.id])])
+        if existing == nil {
+            appReview.recordCreatedEntry()
+        }
+        appReview.noteSuccessfulUserAction()
     }
 
     var lastBottleVolumeML: Int? {
@@ -2846,8 +3561,8 @@ final class AppStore {
     }
 
     func authorLabel(for author: EventAuthor?, babyID: UUID) -> String {
-        guard let author else { return "Автор не указан" }
-        return resolvedAuthorLabel(for: author, babyID: babyID) ?? "Родитель"
+        guard let author else { return String(localized: "Автор не указан") }
+        return resolvedAuthorLabel(for: author, babyID: babyID) ?? String(localized: "Родитель")
     }
 
     private func resolvedAuthorLabel(for author: EventAuthor, babyID: UUID) -> String? {
@@ -2855,7 +3570,7 @@ final class AppStore {
         let name = (profile?.name ?? author.nameSnapshot ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let role = profile?.role ?? author.role
         if !name.isEmpty, let role {
-            return "\(name) · \(role.label)"
+            return String(localized: "\(name) · \(role.label)")
         }
         if !name.isEmpty {
             return name
@@ -2868,6 +3583,7 @@ final class AppStore {
     }
 
     func delete(_ event: CareEvent) throws {
+        appReview.cancelScheduledRequest()
         try requireWritableProjection(babyID: event.babyID)
         if isPendingPartnerEvent(event.id) {
             throw ActivityActionFailure.pendingPartnerEvent
@@ -2936,6 +3652,7 @@ final class AppStore {
     }
 
     func start(_ kind: EventKind, side: BreastSide = .left) async {
+        appReview.cancelScheduledRequest()
         await refreshPendingPartnerEvents()
         guard let baby else { return }
         let refreshed = await (try? refresh()) != nil
@@ -2954,7 +3671,7 @@ final class AppStore {
             guard !projectedActive, try !persistence.hasActiveEvent(babyID: baby.id, kind: kind),
                   activePartnerTimer?(baby.id, kind) != true
             else {
-                errorMessage = "Этот таймер уже запущен. Завершите его на карточке выше."
+                errorMessage = String(localized: "Этот таймер уже запущен. Завершите его на карточке выше.")
                 return
             }
             try save(CareEvent(babyID: baby.id, kind: kind, side: side))
@@ -2988,9 +3705,12 @@ final class AppStore {
 
         var errorDescription: String? {
             switch self {
-            case .unavailable: "Запись больше недоступна. Откройте дневник и проверьте синхронизацию."
-            case .wrongKind: "Это действие недоступно для выбранной записи."
-            case .pendingPartnerEvent: "Запись ещё синхронизируется с iCloud. Действие станет доступно после обновления."
+            case .unavailable: String(
+                    localized: "Запись больше недоступна. Откройте дневник и проверьте синхронизацию."
+                )
+            case .wrongKind: String(localized: "Это действие недоступно для выбранной записи.")
+            case .pendingPartnerEvent:
+                String(localized: "Запись ещё синхронизируется с iCloud. Действие станет доступно после обновления.")
             }
         }
     }
@@ -3022,6 +3742,7 @@ final class AppStore {
     func recordWidgetAction(_ action: WidgetCareAction, babyID: UUID, commandID: UUID,
                             at date: Date = Date(), reminderToken: String? = nil) throws
     {
+        appReview.cancelScheduledRequest()
         widgetSnapshotBatchDepth += 1
         defer { finishWidgetSnapshotBatch() }
         guard ready, !diaryRemovalInProgress,
@@ -3090,6 +3811,7 @@ final class AppStore {
     /// committed final state for the card; the regular import stays the
     /// fallback for the persisted diary.
     func finishRemote(eventID: UUID, babyID: UUID, at date: Date = Date()) async throws -> CareEvent {
+        appReview.cancelScheduledRequest()
         guard ready, !diaryRemovalInProgress else { throw ActivityActionFailure.unavailable }
         try requireWritableProjection(babyID: babyID)
         guard try persistence.babyObject(id: babyID) != nil else {
@@ -3162,6 +3884,71 @@ final class AppStore {
         try save(event)
     }
 
+    /// Recomputes the corrected start against the latest persisted timer and
+    /// commits it through the normal save path. The editor's snapshot must
+    /// still match: a partner finish, deletion or edit rejects the stale draft
+    /// instead of recreating or overwriting it.
+    @discardableResult
+    func adjustActiveStart(eventID: UUID, babyID: UUID, to newStart: Date, expected: CareEvent,
+                           now: Date = Date()) throws -> CareEvent
+    {
+        widgetSnapshotBatchDepth += 1
+        defer { finishWidgetSnapshotBatch() }
+        let current: CareEvent
+        do {
+            current = try latestActivityEvent(eventID: eventID, babyID: babyID)
+        } catch let error as ActivityActionFailure {
+            if case .wrongKind = error {
+                throw error
+            }
+            throw ChildProfileError.conflict
+        }
+        guard current.end == nil else { throw ChildProfileError.conflict }
+        if current.start == newStart, current.kind == expected.kind {
+            // A replayed or duplicate Save already reached this start; do not
+            // turn a successful idempotent write into a conflict warning, but
+            // still reject a different same-start edit from another device.
+            var comparable = expected
+            comparable.createdBy = current.createdBy
+            comparable.modifiedAt = current.modifiedAt
+            comparable.lastEditedBy = current.lastEditedBy
+            let produced = try comparable.adjustingActiveStart(to: newStart, now: now)
+            guard Self.sameActiveTimerContent(current, produced) else {
+                throw ChildProfileError.conflict
+            }
+            return eventsByID[eventID] ?? current
+        }
+        var comparable = expected
+        // A displayed event can carry the creator recovered from CloudKit metadata.
+        comparable.createdBy = current.createdBy
+        comparable.modifiedAt = current.modifiedAt
+        comparable.lastEditedBy = current.lastEditedBy
+        guard Self.sameActiveTimerContent(current, comparable) else { throw ChildProfileError.conflict }
+        let adjusted = try current.adjustingActiveStart(to: newStart, now: now)
+        try save(adjusted, replacing: comparable)
+        return eventsByID[eventID] ?? adjusted
+    }
+
+    /// Metadata timestamps can be refreshed by a no-op backfill while the
+    /// editor is open; every content field still has to match the opened draft.
+    private static func sameActiveTimerContent(_ lhs: CareEvent, _ rhs: CareEvent) -> Bool {
+        var left = lhs
+        var right = rhs
+        left.modifiedAt = .distantPast
+        left.lastEditedBy = nil
+        right.modifiedAt = .distantPast
+        right.lastEditedBy = nil
+        return left == right
+    }
+
+    /// Previous sleeps of the same child that intersect the proposed start.
+    /// The caller shows a confirmation; the domain permits sleep overlap.
+    func overlappingSleeps(forEventID eventID: UUID, newStart: Date, now: Date = Date()) -> [CareEvent] {
+        guard let event = eventsByID[eventID] ?? selectedEvent(id: eventID) else { return [] }
+        return event.overlappingSleeps(startingAt: newStart, among: projectedEvents(babyID: event.babyID),
+                                       now: now)
+    }
+
     func checkAccount() async {
         #if DEBUG
             if ProcessInfo.processInfo.arguments.contains("--cached-family-fixture"), familyRosterCache != nil {
@@ -3195,6 +3982,10 @@ final class AppStore {
         }
         await applyCloudAccountStatus(result)
         guard cloudAccountCheckID == id else { return }
+        // A confirmed sign-out resolves the pending partner-card decision
+        // without an identity lookup; a temporary failure or an undetermined
+        // status notifies nothing and keeps the decision for the next check.
+        resolvePartnerAccountSignOut(result)
         await resumeInvitation()
         guard cloudAccountCheckID == id, cloudAccountAvailable else { return }
         // Verify even a cached identity: the Apple ID may have changed while the app was closed.
@@ -3204,6 +3995,9 @@ final class AppStore {
         let account = await persistence.resolveCurrentUserRecordName(force: true)
         guard cloudAccountCheckID == id else { return }
         if let account {
+            // Resolve before republishing: the verified close must carry
+            // account_changed, not the roster mismatch that may follow.
+            PartnerPushClient.shared?.accountCheckResolved(outcome: .verified(account: account))
             applyVerifiedPartnerAccount(account, previous: previous)
         } else {
             healthSyncAccount = nil
@@ -3211,6 +4005,15 @@ final class AppStore {
         }
         healthAccountResolutionFinished = true
         await recoverLegacyEventAuthors()
+    }
+
+    private func resolvePartnerAccountSignOut(_ result: Result<CKAccountStatus, Error>) {
+        switch result {
+        case .success(.noAccount), .success(.restricted):
+            PartnerPushClient.shared?.accountCheckResolved(outcome: .signedOut)
+        default:
+            break
+        }
     }
 
     private func resolveLocalHealthAccount(_ result: Result<CKAccountStatus, Error>, checkID: UUID) async {
@@ -3221,10 +4024,15 @@ final class AppStore {
             verifiedHealthAccount = account
             rememberHealthAccount()
             healthAccountBlocked = false
+            milestoneCloudAccountDenied = false
             bindHealth()
         case .success(.noAccount), .success(.restricted):
             verifiedHealthAccount = nil
             bindHealth()
+            if persistence.milestoneCloudFallback {
+                milestoneCloudAccountDenied = true
+                reconcileMilestoneNotifications()
+            }
             if case .success(.noAccount) = result {
                 await clearHealthCalendarLinksAfterSignOut()
             }
@@ -3259,13 +4067,16 @@ final class AppStore {
         switch result {
         case let .success(status):
             cloudAccountAvailable = status == .available
-            cloudAccountFailure = cloudAccountAvailable ? nil : "Войдите в iCloud в настройках iPhone."
+            cloudAccountFailure = cloudAccountAvailable ? nil :
+                String(localized: "Войдите в iCloud в настройках iPhone.")
             if status == .noAccount || status == .restricted {
                 healthAccessUpdates?.setAccount(nil)
                 healthAccountBlocked = true
+                milestoneCloudAccountDenied = true
                 verifiedHealthAccount = nil
                 bindHealth()
                 clearPartnerDiaryNames()
+                scheduleMilestoneRefresh(.access)
                 familyRosterAccount = nil
                 familyRosterCache?.replace(with: nil)
                 familyRosterImportCutover = Date()
@@ -3288,6 +4099,7 @@ final class AppStore {
     func applyVerifiedPartnerAccount(_ account: String, previous: String?) {
         healthSyncAccount = account
         healthAccountBlocked = false
+        milestoneCloudAccountDenied = false
         verifiedHealthAccount = account
         healthAccessUpdates?.setAccount(persistence.cloudEnabled ? account : nil)
         rememberHealthAccount()
@@ -3518,14 +4330,15 @@ final class AppStore {
         }
     }
 
-    private static let invalidInvitationMessage = "Не удалось открыть приглашение. Попросите другого родителя отправить его ещё раз."
+    private static let invalidInvitationMessage =
+        String(localized: "Не удалось открыть приглашение. Попросите другого родителя отправить его ещё раз.")
 
     func receiveInvitation(_ metadata: CKShare.Metadata) {
         if acceptingInvitation, invitation?.metadata.share.recordID == metadata.share.recordID {
             return
         }
         guard !diaryRemovalInProgress, !acceptingInvitation else {
-            errorMessage = "Дождитесь завершения операции и откройте приглашение ещё раз."
+            errorMessage = String(localized: "Дождитесь завершения операции и откройте приглашение ещё раз.")
             return
         }
         guard metadata.containerIdentifier == Persistence.containerIdentifier else {
@@ -3604,6 +4417,7 @@ extension AppStore {
     }
 
     func setCareObservationsEnabled(_ enabled: Bool) {
+        appReview.cancelScheduledRequest()
         updateCareObservationPreferences { preferences in
             preferences.isEnabled = enabled
             if enabled, preferences.timeZoneIdentifier == nil {
@@ -3613,6 +4427,7 @@ extension AppStore {
     }
 
     func setCareObservationCoverage(_ coverage: CareObservationCoverage, for category: CareObservationCategory) {
+        appReview.cancelScheduledRequest()
         updateCareObservationPreferences { preferences in
             var settings = preferences.categories[category, default: .init()]
             if settings.coverage == .some, coverage == .all {
@@ -3639,12 +4454,14 @@ extension AppStore {
     }
 
     func restartCareObservationComparison(for category: CareObservationCategory) {
+        appReview.cancelScheduledRequest()
         updateCareObservationPreferences { preferences in
             preferences.categories[category, default: .init()].baselineReset = Date()
         }
     }
 
     func hideCareObservation(_ observation: CareObservation) {
+        appReview.cancelScheduledRequest()
         guard observation.babyID == selectedID else { return }
         updateCareObservationPreferences { preferences in
             preferences.categories[observation.category, default: .init()].hiddenEpisodes
