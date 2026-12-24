@@ -351,6 +351,9 @@ func (r *relay) register(ctx context.Context, req devicesRequest, auth credentia
 		if req.LocalizedAlertsV1 {
 			fingerprint = digest(fingerprint, "localizedAlertsV1")
 		}
+		if req.AlertLanguage != "" {
+			fingerprint = digest(fingerprint, req.AlertLanguage)
+		}
 		if req.RetainDeviceToken {
 			deviceToken = previous.DeviceToken
 		}
@@ -358,7 +361,7 @@ func (r *relay) register(ctx context.Context, req devicesRequest, auth credentia
 			Revision: req.Revision, Fingerprint: fingerprint, Participant: access.Current,
 			DiaryID: req.Diary.ID, Kinds: kinds,
 			DeviceToken: deviceToken, PushToStartToken: startToken, SuppressActivities: req.SuppressActivities,
-			LocalizedAlertsV1: req.LocalizedAlertsV1,
+			LocalizedAlertsV1: req.LocalizedAlertsV1, AlertLanguage: req.AlertLanguage,
 		}
 		if exists && req.Revision == previous.Revision {
 			if fingerprint != previous.Fingerprint {

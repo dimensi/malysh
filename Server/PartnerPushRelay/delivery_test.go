@@ -2,6 +2,8 @@ package main
 
 import (
 	"encoding/json"
+	"os"
+	"strings"
 	"testing"
 	"time"
 )
@@ -456,5 +458,100 @@ func TestLocalizedAlertCapabilityUsesKeysAndKeepsOldFingerprint(t *testing.T) {
 	oldAlert := f.push.messages[len(f.push.messages)-1].payload["aps"].(map[string]any)["alert"].(map[string]string)
 	if oldAlert["title"] != "Малыш" || oldAlert["body"] != "Добавлена запись о смене подгузника" {
 		t.Fatalf("rolled back client alert = %v", oldAlert)
+	}
+}
+
+// LOC: the server renders the recipient's app language for both APNs alert types.
+func TestRegisteredAppLanguageOverridesDeviceLocalization(t *testing.T) {
+	for _, example := range []struct{ language, title, bottle, sleep string }{
+		{"ru", "Малыш", "Мама записала бутылочку", "Папа начал сон"},
+		{"kk-Cyrl", "Malysh", "Ана бөтелке жазбасын қосты", "Әке ұйқыны бастады"},
+		{"en-US", "Malysh", "Mom logged a bottle", "Dad started sleep"},
+	} {
+		t.Run(example.language, func(t *testing.T) {
+			f := newFixture(t, false)
+			register := f.guest
+			register.Revision++
+			register.Kinds = []string{"sleep", "bottle"}
+			register.LocalizedAlertsV1 = true
+			register.AlertLanguage = example.language
+			post(t, f.server, "/v1/devices", register, 2, 204)
+			post(t, f.server, "/v1/devices", register, 2, 204)
+			invalid := register
+			invalid.AlertLanguage = "unsupported"
+			post(t, f.server, "/v1/devices", invalid, 2, 400)
+			changed := register
+			changed.AlertLanguage = "ru"
+			if register.AlertLanguage == "ru" {
+				changed.AlertLanguage = "en-US"
+			}
+			post(t, f.server, "/v1/devices", changed, 2, 400)
+			bottle := f.event("bottle", "created", createID, 0)
+			bottle.ActorRole, bottle.VolumeML = "mother", 120
+			post(t, f.server, "/v1/events", bottle, 1, 204)
+			if len(f.push.messages) != 1 {
+				t.Fatalf("expected bottle alert, got %d", len(f.push.messages))
+			}
+			alert := f.push.messages[0].payload["aps"].(map[string]any)["alert"].(map[string]string)
+			if alert["title"] != example.title || alert["body"] != example.bottle {
+				t.Fatalf("bottle alert: %v", alert)
+			}
+			sleep := f.event("sleep", "created", updateID, 0)
+			sleep.ActorRole = "father"
+			sleep.EventID = "30000000-0000-4000-8000-000000000047"
+			post(t, f.server, "/v1/events", sleep, 1, 204)
+			if len(f.push.messages) != 2 || f.push.messages[1].pushType != "liveactivity" {
+				t.Fatal("expected Live Activity start alert")
+			}
+			alert = f.push.messages[1].payload["aps"].(map[string]any)["alert"].(map[string]string)
+			if alert["title"] != example.title || alert["body"] != example.sleep {
+				t.Fatalf("activity alert: %v", alert)
+			}
+			changed.Revision++
+			post(t, f.server, "/v1/devices", changed, 2, 204)
+			bottle.EventID = "30000000-0000-4000-8000-000000000048"
+			bottle.MutationID = "30000000-0000-4000-8000-000000000049"
+			post(t, f.server, "/v1/events", bottle, 1, 204)
+			if len(f.push.messages) != 3 {
+				t.Fatal("expected another alert after language change")
+			}
+			alert = f.push.messages[2].payload["aps"].(map[string]any)["alert"].(map[string]string)
+			if alert["body"] != partnerAlertStrings[changed.AlertLanguage][localizedBodyKey(bottle.eventInput)] {
+				t.Fatalf("alert after language change: %v", alert)
+			}
+		})
+	}
+}
+
+// LOC: keep the deployable server translations identical to the app catalog.
+func TestPartnerAlertTranslationsMatchStringCatalog(t *testing.T) {
+	data, err := os.ReadFile("../../Resources/Localizable.xcstrings")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var catalog struct {
+		Strings map[string]struct {
+			Localizations map[string]struct{ StringUnit struct{ Value string } }
+		}
+	}
+	if err := json.Unmarshal(data, &catalog); err != nil {
+		t.Fatal(err)
+	}
+	for _, language := range []string{"ru", "kk-Cyrl", "en-US"} {
+		count := 0
+		for key, entry := range catalog.Strings {
+			parts := strings.Split(key, ".")
+			if key != "notification.partner.title" && !(len(parts) == 5 && parts[0] == "notification" && parts[1] == "partner" &&
+				(parts[2] == "mother" || parts[2] == "father" || parts[2] == "parent" || parts[2] == "generic")) {
+				continue
+			}
+			count++
+			if got, want := partnerAlertStrings[language][key], entry.Localizations[language].StringUnit.Value; got != want || got == "" {
+				t.Errorf("%s %s missing or stale", language, key)
+			}
+		}
+		if count != len(partnerAlertStrings[language]) {
+			t.Errorf("%s alert count mismatch", language)
+		}
 	}
 }

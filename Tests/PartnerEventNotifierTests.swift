@@ -41,6 +41,11 @@ final class PartnerEventNotifierTests: XCTestCase {
     }
 
     func testRemotePartnerTransitionsAndRoutes() throws {
+        let russianPath = try XCTUnwrap(Bundle.main.path(forResource: "ru", ofType: "lproj"))
+        let russian = try XCTUnwrap(Bundle(path: russianPath))
+        XCTAssertEqual(PartnerEventNotification.localizedText(
+            forKey: "notification.partner.father.sleep.started", arguments: nil, bundle: russian
+        ), "Папа начал сон")
         for kind in EventKind.allCases {
             var event = CareEvent(babyID: babyID, kind: kind, start: start)
             let creation = try XCTUnwrap(change(event))
@@ -49,7 +54,7 @@ final class PartnerEventNotifierTests: XCTestCase {
             if kind == .bottle {
                 XCTAssertEqual(creation.notificationText.key,
                                "notification.partner.local.father.bottle.recordedWithVolume")
-                XCTAssertEqual(creation.notificationText.arguments as? [String], ["60"])
+                XCTAssertEqual(creation.notificationText.arguments, ["60"])
             } else if kind == .sleep {
                 XCTAssertEqual(creation.notificationText.key, "notification.partner.father.sleep.started")
             } else if kind == .breast {
@@ -67,7 +72,7 @@ final class PartnerEventNotifierTests: XCTestCase {
                     ended.notificationText.key,
                     "notification.partner.local.father.\(kind == .sleep ? "sleep" : "breast").endedWithHoursMinutes"
                 )
-                XCTAssertEqual(ended.notificationText.arguments as? [String], ["1", "20"])
+                XCTAssertEqual(ended.notificationText.arguments, ["1", "20"])
                 XCTAssertEqual(
                     ended.text,
                     "Папа завершил \(kind == .sleep ? "сон" : "кормление грудью") · 1 ч 20 мин"

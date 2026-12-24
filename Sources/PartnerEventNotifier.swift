@@ -85,9 +85,8 @@ struct PartnerEventChange {
         }
     }
 
-    /// Local notification uses stable keys resolved by the system at delivery, with the same
-    /// wording as the relay keys plus the local volume/duration detail.
-    var notificationText: (key: String, arguments: [Any]?) {
+    /// Stable keys match the relay wording and preserve local volume/duration detail.
+    var notificationText: (key: String, arguments: [String]?) {
         if event.kind == .bottle {
             return (
                 "notification.partner.local.\(roleKey).bottle.recordedWithVolume",
@@ -106,7 +105,7 @@ struct PartnerEventChange {
 
     var text: String {
         let localized = notificationText
-        return NSString.localizedUserNotificationString(forKey: localized.key, arguments: localized.arguments)
+        return PartnerEventNotification.localizedText(forKey: localized.key, arguments: localized.arguments)
     }
 }
 
@@ -124,10 +123,18 @@ enum PartnerEventNotification {
         AppLocalizationIdentity.current
     }
 
-    /// Complete delivery-time templates keep duration units in the notification language.
+    /// Resolve text inside the app before handing it to iOS, whose notification
+    /// localization can otherwise follow the device rather than the app language.
+    static func localizedText(forKey key: String, arguments: [String]?, bundle: Bundle = .main) -> String {
+        let format = bundle.localizedString(forKey: key, value: nil, table: nil)
+        guard let arguments else { return format }
+        return String(format: format, locale: Locale.current, arguments: arguments.map { $0 as CVarArg })
+    }
+
+    /// Complete templates keep duration units in the notification language.
     static func timerDurationBody(
         prefix: String, from start: Date, to end: Date
-    ) -> (key: String, arguments: [Any]) {
+    ) -> (key: String, arguments: [String]) {
         let duration = sleepDurationParts(from: start, to: end)
         let hours = duration.minutes / 60
         let remainder = duration.minutes % 60
@@ -474,10 +481,10 @@ final class PartnerEventNotifier {
         _ content: UNMutableNotificationContent, remaining: [String: String]
     ) {
         if remaining.count == 1 {
-            content.title = NSString.localizedUserNotificationString(
+            content.title = PartnerEventNotification.localizedText(
                 forKey: "notification.partner.shared.title", arguments: nil
             )
-            content.body = NSString.localizedUserNotificationString(
+            content.body = PartnerEventNotification.localizedText(
                 forKey: "notification.partner.shared.body", arguments: nil
             )
         } else {
@@ -488,12 +495,12 @@ final class PartnerEventNotifier {
     private func updateSingleFallbackContent(
         _ content: UNMutableNotificationContent, remaining: [String: String]
     ) -> Bool {
-        content.title = NSString.localizedUserNotificationString(
+        content.title = PartnerEventNotification.localizedText(
             forKey: "notification.partner.event.title", arguments: nil
         )
         if let bodyKey = content.userInfo[PartnerEventNotification.fallbackBodyKey] as? String {
             if let volume = content.userInfo[PartnerEventNotification.fallbackVolumeKey] as? Int {
-                content.body = NSString.localizedUserNotificationString(
+                content.body = PartnerEventNotification.localizedText(
                     forKey: bodyKey, arguments: [String(volume)]
                 )
             } else if let start = content.userInfo[PartnerEventNotification.fallbackStartKey] as? Double,
@@ -506,11 +513,11 @@ final class PartnerEventNotifier {
                     from: Date(timeIntervalSince1970: start),
                     to: Date(timeIntervalSince1970: end)
                 )
-                content.body = NSString.localizedUserNotificationString(
+                content.body = PartnerEventNotification.localizedText(
                     forKey: duration.key, arguments: duration.arguments
                 )
             } else {
-                content.body = NSString.localizedUserNotificationString(forKey: bodyKey, arguments: nil)
+                content.body = PartnerEventNotification.localizedText(forKey: bodyKey, arguments: nil)
             }
             return true
         }
@@ -519,7 +526,7 @@ final class PartnerEventNotifier {
         guard remaining.count == 1, let (identifier, kind) = remaining.first,
               let bodyKey = Self.legacyBodyKey(identifier: identifier, kind: kind)
         else { return false }
-        content.body = NSString.localizedUserNotificationString(forKey: bodyKey, arguments: nil)
+        content.body = PartnerEventNotification.localizedText(forKey: bodyKey, arguments: nil)
         return true
     }
 
@@ -631,11 +638,11 @@ final class PartnerEventNotifier {
         guard enabled, let first = changes.first else { return }
         let content = UNMutableNotificationContent()
         if changes.count == 1 {
-            content.title = NSString.localizedUserNotificationString(
+            content.title = PartnerEventNotification.localizedText(
                 forKey: "notification.partner.event.title", arguments: nil
             )
             let localized = first.notificationText
-            content.body = NSString.localizedUserNotificationString(
+            content.body = PartnerEventNotification.localizedText(
                 forKey: localized.key, arguments: localized.arguments
             )
         } else {
@@ -690,10 +697,10 @@ final class PartnerEventNotifier {
     }
 
     private func setSummaryText(_ content: UNMutableNotificationContent, count: Int) {
-        content.title = NSString.localizedUserNotificationString(
+        content.title = PartnerEventNotification.localizedText(
             forKey: "notification.partner.summary.title", arguments: [String(count)]
         )
-        content.body = NSString.localizedUserNotificationString(
+        content.body = PartnerEventNotification.localizedText(
             forKey: "notification.partner.summary.body", arguments: [String(count)]
         )
     }
