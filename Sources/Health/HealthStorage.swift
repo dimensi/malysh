@@ -34,10 +34,6 @@ enum HealthStorageError: LocalizedError, Equatable {
     }
 }
 
-enum HealthArchiveAccessError: Error {
-    case needsAccount, unavailable
-}
-
 /// The UI can revoke an outstanding operation without waiting for Core Data's queue.
 final class HealthAccess: Sendable {
     let babyID: UUID
@@ -46,8 +42,6 @@ final class HealthAccess: Sendable {
     let localMode: Bool
     private let valid = NSLock()
     private nonisolated(unsafe) var active = true
-    private nonisolated(unsafe) var archiveLocation: String?
-    private nonisolated(unsafe) var archiveBlocked: HealthArchiveAccessError?
 
     init(babyID: UUID, scope: String, promoteLocal: Bool = false, localMode: Bool = false) {
         self.babyID = babyID
@@ -65,52 +59,10 @@ final class HealthAccess: Sendable {
             guard active else { throw HealthStorageError.contextChanged }
         }
     }
-
-    func setArchiveScope(_ scope: String) throws {
-        try valid.withLock {
-            guard active else { throw HealthStorageError.contextChanged }
-            archiveLocation = scope
-            archiveBlocked = nil
-        }
-    }
-
-    func blockArchive(_ reason: HealthArchiveAccessError) throws {
-        try valid.withLock {
-            guard active else { throw HealthStorageError.contextChanged }
-            archiveBlocked = reason
-        }
-    }
-
-    func archiveScope() throws -> String {
-        try valid.withLock {
-            guard active else { throw HealthStorageError.contextChanged }
-            if let archiveBlocked {
-                throw archiveBlocked
-            }
-            return archiveLocation ?? (localMode && scope != "local" ? "offline:" + scope : scope)
-        }
-    }
-
-    func withValidAccess<T>(_ operation: () throws -> T) throws -> T {
-        try valid.withLock {
-            guard active else { throw HealthStorageError.contextChanged }
-            return try operation()
-        }
-    }
 }
 
 actor HealthStorage {
     private nonisolated static let firstBindingLock = NSLock()
-    // A private local metadata row, never addressed by a Health Sync channel.
-    private static let archiveBindingScope = "__medical_archive_binding__"
-    private static let archiveBindingChannel = "pending"
-    private static let archiveEraseScope = "__medical_archive_erasure__:"
-
-    private struct PendingArchiveBinding: Codable {
-        let owner: String
-        let adopted: Bool
-    }
-
     private enum Change {
         case create, update, restore, delete
     }
@@ -159,15 +111,13 @@ actor HealthStorage {
     #endif
 
     func read(
-        _ access: HealthAccess, beforeFirstBinding: (@Sendable (Bool) throws -> Void)? = nil,
-        archiveFirstBinding: (@Sendable (Bool) throws -> Bool)? = nil
+        _ access: HealthAccess, beforeFirstBinding: (@Sendable (Bool) throws -> Void)? = nil
     ) throws -> Snapshot {
         try Task.checkCancellation()
         try access.check()
         let load = {
             try self.transaction { context in
-                let scope = try Self.resolveScope(access, in: context, beforeFirstBinding: beforeFirstBinding,
-                                                  archiveFirstBinding: archiveFirstBinding)
+                let scope = try Self.resolveScope(access, in: context, beforeFirstBinding: beforeFirstBinding)
                 let rows = try Self.fetchRows(babyID: access.babyID, scope: scope, in: context)
                 let records = rows.compactMap { try? Self.decode($0) }
                 let bound = try Self.isAccountBound(access.babyID, in: context)
@@ -176,25 +126,17 @@ actor HealthStorage {
                 return Snapshot(records: records, hasDamage: rows.count != records.count, scope: scope, isBound: bound)
             }
         }
-        if access.promoteLocal, !access.localMode, beforeFirstBinding != nil || archiveFirstBinding != nil {
+        if access.promoteLocal, !access.localMode, beforeFirstBinding != nil {
             return try Self.firstBindingLock.withLock { try load() }
         }
         return try load()
     }
 
-    func readWithDraftBinding(_ access: HealthAccess, archiveRoot: URL) throws -> Snapshot {
+    func readWithDraftBinding(_ access: HealthAccess) throws -> Snapshot {
         let directory = draftDisk.directory
-        return try read(access, beforeFirstBinding: { adopted in
+        return try read(access) { adopted in
             try HealthDraftDisk.prepareFirstBinding(directory: directory, access: access, adopted: adopted)
-        }, archiveFirstBinding: { adopted in
-            do {
-                return try MedicalArchive.prepareFirstBinding(root: archiveRoot, access: access, adopted: adopted)
-            } catch {
-                try Task.checkCancellation()
-                try access.check()
-                return false
-            }
-        })
+        }
     }
 
     func withDraft<T: Sendable>(_ operation: @Sendable (HealthDraftDisk) throws -> T) rethrows -> T {
@@ -412,8 +354,7 @@ actor HealthStorage {
 
     private static func resolveScope(
         _ access: HealthAccess, in context: NSManagedObjectContext,
-        beforeFirstBinding: (@Sendable (Bool) throws -> Void)? = nil,
-        archiveFirstBinding: (@Sendable (Bool) throws -> Bool)? = nil
+        beforeFirstBinding: (@Sendable (Bool) throws -> Void)? = nil
     ) throws -> String {
         guard access.localMode || access.promoteLocal else { return access.scope }
         let bound = try isAccountBound(access.babyID, in: context)
@@ -431,138 +372,8 @@ actor HealthStorage {
         } else {
             let adopted = try adoptUnboundRows(access, in: context)
             try beforeFirstBinding?(adopted)
-            if let archiveFirstBinding, try !archiveFirstBinding(adopted) {
-                let row = try fetchBase(channel: archiveBindingChannel, babyID: access.babyID,
-                                        scope: archiveBindingScope, in: context)
-                    ?? insertBase(channel: archiveBindingChannel, babyID: access.babyID,
-                                  scope: archiveBindingScope, in: context)
-                let pending = PendingArchiveBinding(owner: access.scope, adopted: adopted)
-                try row.setValue(JSONEncoder().encode(pending), forKey: "payload")
-            }
         }
         return access.scope
-    }
-
-    func finishPendingArchiveBinding(_ access: HealthAccess, archiveRoot: URL) throws {
-        try Self.firstBindingLock.withLock {
-            try transaction { context in
-                guard let row = try Self.fetchBase(channel: Self.archiveBindingChannel, babyID: access.babyID,
-                                                   scope: Self.archiveBindingScope, in: context)
-                else { return }
-                guard let data = row.value(forKey: "payload") as? Data,
-                      let pending = try? JSONDecoder().decode(PendingArchiveBinding.self, from: data)
-                else { throw HealthArchiveAccessError.unavailable }
-                guard pending.owner == access.scope else { throw HealthArchiveAccessError.needsAccount }
-                guard try MedicalArchive.prepareFirstBinding(
-                    root: archiveRoot,
-                    access: access,
-                    adopted: pending.adopted,
-                    requireExisting: true
-                )
-                else { throw HealthArchiveAccessError.unavailable }
-                context.delete(row)
-                try Self.save(context, access: access)
-            }
-        }
-    }
-
-    func hasPendingArchiveBinding(_ ids: Set<UUID>) throws -> Bool {
-        guard !ids.isEmpty else { return false }
-        return try transaction { context in
-            let request = Self.bases()
-            request.fetchLimit = 1
-            request.predicate = NSPredicate(format: "scope == %@ AND channel == %@ AND babyID IN %@",
-                                            Self.archiveBindingScope, Self.archiveBindingChannel,
-                                            ids.map { $0 as NSUUID })
-            return try !context.fetch(request).isEmpty
-        }
-    }
-
-    func saveArchiveEraseJobs(_ jobs: [MedicalArchiveEraseJob], access: HealthAccess) throws {
-        guard !jobs.isEmpty else { return }
-        try transaction { context in
-            let request = Self.bases()
-            let scopes = Set(jobs.map { Self.archiveEraseScope + $0.ownerHash })
-            request.predicate = NSPredicate(format: "scope IN %@", Array(scopes))
-            var existing = try context.fetch(request).map { row in
-                guard let data = row.value(forKey: "payload") as? Data,
-                      let job = try? JSONDecoder().decode(MedicalArchiveEraseJob.self, from: data),
-                      row.value(forKey: "scope") as? String == Self.archiveEraseScope + job.ownerHash
-                else { throw HealthStorageError.damagedRecords }
-                return job
-            }
-            for job in jobs {
-                if existing.contains(where: {
-                    $0.babyID == job.babyID && $0.ownerHash == job.ownerHash && $0.scopeHash == job.scopeHash
-                        && $0.entries == job.entries
-                }) {
-                    continue
-                }
-                let scope = Self.archiveEraseScope + job.ownerHash
-                guard try Self.fetchBase(channel: job.id.uuidString, babyID: job.babyID,
-                                         scope: scope, in: context) == nil
-                else { throw HealthStorageError.conflict }
-                let row = Self.insertBase(channel: job.id.uuidString, babyID: job.babyID,
-                                          scope: scope, in: context)
-                try row.setValue(JSONEncoder().encode(job), forKey: "payload")
-                existing.append(job)
-            }
-            try Self.save(context, access: access)
-        }
-    }
-
-    func archiveEraseJobs(access: HealthAccess) throws -> [MedicalArchiveEraseJob] {
-        try access.check()
-        return try transaction { context in
-            let request = Self.bases()
-            let allowed = MedicalArchive.eraseOwnerHashes(scope: access.scope)
-            request.predicate = NSPredicate(format: "scope IN %@", allowed.map { Self.archiveEraseScope + $0 })
-            let jobs = try context.fetch(request).map { row in
-                guard let data = row.value(forKey: "payload") as? Data,
-                      let job = try? JSONDecoder().decode(MedicalArchiveEraseJob.self, from: data),
-                      job.id.uuidString == row.value(forKey: "channel") as? String,
-                      job.babyID == row.value(forKey: "babyID") as? UUID,
-                      row.value(forKey: "scope") as? String == Self.archiveEraseScope + job.ownerHash
-                else { throw HealthStorageError.damagedRecords }
-                return job
-            }
-            try access.check()
-            return jobs.filter { allowed.contains($0.ownerHash) }
-        }
-    }
-
-    func completeArchiveEraseJob(_ job: MedicalArchiveEraseJob, access: HealthAccess) throws {
-        try transaction { context in
-            guard let row = try Self.fetchBase(channel: job.id.uuidString, babyID: job.babyID,
-                                               scope: Self.archiveEraseScope + job.ownerHash, in: context)
-            else { return }
-            try Self.validateArchiveEraseJob(job, row: row, access: access)
-            context.delete(row)
-            try Self.save(context, access: access)
-        }
-    }
-
-    func validateArchiveEraseJob(_ job: MedicalArchiveEraseJob, access: HealthAccess) throws -> Bool {
-        try transaction { context in
-            try access.check()
-            guard let row = try Self.fetchBase(channel: job.id.uuidString, babyID: job.babyID,
-                                               scope: Self.archiveEraseScope + job.ownerHash, in: context)
-            else { return false }
-            try Self.validateArchiveEraseJob(job, row: row, access: access)
-            return true
-        }
-    }
-
-    private static func validateArchiveEraseJob(
-        _ job: MedicalArchiveEraseJob, row: NSManagedObject, access: HealthAccess
-    ) throws {
-        try access.check()
-        guard let data = row.value(forKey: "payload") as? Data,
-              let saved = try? JSONDecoder().decode(MedicalArchiveEraseJob.self, from: data)
-        else { throw HealthStorageError.conflict }
-        guard MedicalArchive.eraseOwnerHashes(scope: access.scope).contains(saved.ownerHash)
-        else { throw HealthArchiveAccessError.needsAccount }
-        guard saved == job else { throw HealthStorageError.conflict }
     }
 
     private static func isAccountBound(_ babyID: UUID, in context: NSManagedObjectContext) throws -> Bool {

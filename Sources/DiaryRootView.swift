@@ -7,9 +7,10 @@ struct DiaryRootView: View {
     @State private var name = ""
     @State private var born = false
     @State private var birthday = Date()
-    @State private var archiveJobsIdentity: String?
-    @State private var hasArchiveJobs = false
-    @State private var showsArchiveJobs = false
+    @State private var showsMedicalArchive = false
+    @State private var archiveHasPendingScan = false
+    @State private var archiveDismissalGeneration = UUID()
+    @State private var archivePresentationActive = false
     @FocusState private var nameFocused: Bool
 
     private enum Step {
@@ -17,64 +18,79 @@ struct DiaryRootView: View {
     }
 
     var body: some View {
-        if store.launchState == .diary {
-            ContentView(store: store)
-                .onAppear {
-                    step = .welcome
-                    name = ""
-                    born = false
-                    birthday = Date()
-                }
-        } else {
-            ScrollView {
-                VStack(alignment: .leading, spacing: AppDesign.Spacing.section) {
-                    if store.cloudSwitchInProgress {
-                        cloudSwitchProgress
-                    } else {
-                        screen
+        Group {
+            if store.launchState == .diary {
+                ContentView(store: store, medicalArchivePresented: archivePresentation,
+                            archivePresentationActive: $archivePresentationActive,
+                            archiveDismissalGeneration: $archiveDismissalGeneration)
+                    .onAppear {
+                        step = .welcome
+                        name = ""
+                        born = false
+                        birthday = Date()
                     }
-                }
-                .frame(maxWidth: 480, alignment: .leading)
-                .padding(AppDesign.Spacing.contentInset)
-                .padding(.vertical, AppDesign.Spacing.row)
-                .frame(maxWidth: .infinity)
-            }
-            .id(step)
-            .scrollDismissesKeyboard(.interactively)
-            .background(AppDesign.Palette.groupedBackground.ignoresSafeArea())
-            .tint(AppDesign.Palette.accent)
-            .task(id: store.archiveEraseIdentity) { await refreshArchiveJobs() }
-            .sheet(isPresented: $showsArchiveJobs, onDismiss: { Task { await refreshArchiveJobs() } }) {
-                NavigationStack {
-                    DiaryManagementView(store: store)
-                        .toolbar {
-                            ToolbarItem(placement: .confirmationAction) {
-                                Button("Готово") { showsArchiveJobs = false }
-                            }
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: AppDesign.Spacing.section) {
+                        if store.cloudSwitchInProgress {
+                            cloudSwitchProgress
+                        } else {
+                            screen
                         }
-                }
-            }
-            .alert("Не удалось выполнить действие", isPresented: Binding(
-                get: { store.ready && store.errorMessage != nil },
-                set: {
-                    if !$0 {
-                        store.errorMessage = nil
+                        Button("Медицинский архив") { archivePresentation.wrappedValue = true }
+                            .frame(minHeight: AppDesign.Metrics.minimumTouch)
+                            .accessibilityIdentifier("onboarding.medical.archive")
                     }
+                    .frame(maxWidth: 480, alignment: .leading)
+                    .padding(AppDesign.Spacing.contentInset)
+                    .padding(.vertical, AppDesign.Spacing.row)
+                    .frame(maxWidth: .infinity)
                 }
-            )) {
-                Button("Понятно", role: .cancel) { store.errorMessage = nil }
-            } message: {
-                Text(store.errorMessage ?? "")
+                .id(step)
+                .scrollDismissesKeyboard(.interactively)
+                .background(AppDesign.Palette.groupedBackground.ignoresSafeArea())
+                .tint(AppDesign.Palette.accent)
+                .alert("Не удалось выполнить действие", isPresented: Binding(
+                    get: { store.ready && store.errorMessage != nil },
+                    set: {
+                        if !$0 {
+                            store.errorMessage = nil
+                        }
+                    }
+                )) {
+                    Button("Понятно", role: .cancel) { store.errorMessage = nil }
+                } message: {
+                    Text(store.errorMessage ?? "")
+                }
             }
+        }
+        .sheet(isPresented: archivePresentation, onDismiss: {
+            archivePresentationActive = false
+            archiveDismissalGeneration = UUID()
+        }) {
+            NavigationStack {
+                MedicalArchiveRoute(hasPendingScan: $archiveHasPendingScan)
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("Готово") { showsMedicalArchive = false }
+                                .disabled(archiveHasPendingScan)
+                        }
+                    }
+            }
+            .interactiveDismissDisabled(archiveHasPendingScan)
         }
     }
 
-    private func refreshArchiveJobs() async {
-        let identity = store.archiveEraseIdentity
-        let jobs = try? await store.pendingArchiveEraseJobs()
-        guard identity == store.archiveEraseIdentity else { return }
-        archiveJobsIdentity = identity
-        hasArchiveJobs = jobs?.isEmpty != true
+    private var archivePresentation: Binding<Bool> {
+        Binding(
+            get: { showsMedicalArchive },
+            set: {
+                if $0 {
+                    archivePresentationActive = true
+                }
+                showsMedicalArchive = $0
+            }
+        )
     }
 
     @ViewBuilder private var screen: some View {
@@ -144,11 +160,6 @@ struct DiaryRootView: View {
                 Button("Восстановить из iCloud") { store.requestCloud(true) }
                     .frame(minHeight: AppDesign.Metrics.minimumTouch)
                     .accessibilityIdentifier("onboarding.restore")
-            }
-            if let identity = store.archiveEraseIdentity, identity == archiveJobsIdentity, hasArchiveJobs {
-                Button("Оставшиеся медицинские файлы") { showsArchiveJobs = true }
-                    .frame(minHeight: AppDesign.Metrics.minimumTouch)
-                    .accessibilityIdentifier("onboarding.archive.erase")
             }
         }
         .padding(.top, AppDesign.Spacing.section)

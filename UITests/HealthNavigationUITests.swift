@@ -6,123 +6,74 @@ final class HealthNavigationUITests: XCTestCase {
         continueAfterFailure = false
     }
 
-    // HE-ARCH: archive remains reachable and offers alternatives without a simulator camera.
-    func testMedicalArchiveShowsInboxAndCameraFallback() {
-        let app = launch(["--health-navigation-fixture"])
-        openHealthHome(app)
-        let archive = app.descendants(matching: .any).matching(identifier: "health.home.archive").firstMatch
-        scrollToAndTap(archive, in: app)
+    // HE-ARCH: a failed scan stays in the archive until the user explicitly discards it.
+    func testMedicalArchiveRequiresConfirmationToDiscardUnsavedScan() {
+        let app = launch(["--medical-archive-fixture", "--medical-archive-pending-scan-fixture"])
+        app.buttons["settings.open"].tap()
+        scrollToAndTap(app.buttons["medical.archive.open"], in: app)
+        let discard = app.buttons["Отбросить скан"]
+        scrollToVisible(discard, in: app)
+        XCTAssertTrue(discard.waitUntilHittable(timeout: 10))
+        let done = app.navigationBars["Медицинский архив"].buttons["Готово"]
+        XCTAssertFalse(done.isEnabled)
+        scrollToAndTap(app.buttons["medical.archive.test.widget"], in: app)
+        scrollToVisible(discard, in: app)
+        XCTAssertTrue(discard.waitUntilExists())
+        XCTAssertFalse(done.isEnabled)
+        discard.tap()
+        let alert = app.alerts["Отбросить несохранённый скан?"]
+        XCTAssertTrue(alert.waitUntilExists())
+        alert.buttons["Отмена"].tap()
+        XCTAssertTrue(alert.waitUntilGone())
+        scrollToVisible(discard, in: app)
+        XCTAssertTrue(discard.waitUntilHittable())
+        XCTAssertFalse(done.isEnabled)
+        discard.tap()
+        XCTAssertTrue(alert.waitUntilExists())
+        alert.buttons["Отбросить"].tap()
+        XCTAssertTrue(done.waitUntilEnabled())
+        done.tap()
+        XCTAssertTrue(app.sheets["Подгузник"].buttons["Мокрый"].waitUntilExists(timeout: 10))
+    }
+
+    /// HE-ARCH / DR: the same local document stays openable without any diary.
+    func testMedicalArchiveRemainsAccessibleAfterDiaryResetAndRelaunch() {
+        let app = launch(["--medical-archive-fixture"])
+        app.buttons["settings.open"].tap()
+        scrollToAndTap(app.buttons["medical.archive.open"], in: app)
         XCTAssertTrue(app.navigationBars["Медицинский архив"].waitUntilExists())
-        XCTAssertTrue(app.staticTexts["В архиве пока нет документов."].waitUntilExists())
-        let screenshot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
-        screenshot.name = "medical-archive-empty"
+        let screenshot = XCTAttachment(screenshot: app.screenshot())
+        screenshot.name = "Medical archive"
         screenshot.lifetime = .keepAlways
         add(screenshot)
-        app.buttons["health.archive.add"].tap()
-        let scan = app.buttons["health.archive.scan"]
-        XCTAssertTrue(scan.waitUntilHittable())
-        scan.tap()
-        XCTAssertTrue(app.alerts["Камера недоступна"].waitUntilExists())
-        XCTAssertTrue(app.staticTexts["Можно выбрать документ из Фото или Файлов."].exists)
-    }
-
-    // HE-ARCH: a synthetic original remains in the inbox until explicit review and survives relaunch.
-    func testMedicalArchiveReviewsSyntheticDocumentAndReopens() {
-        let app = launch(["--health-navigation-fixture", "--medical-archive-fixture"])
-        openHealthHome(app)
-        scrollToAndTap(app.descendants(matching: .any).matching(identifier: "health.home.archive").firstMatch, in: app)
-        XCTAssertTrue(app.staticTexts["Входящие · На проверке"].waitUntilExists())
-        let inbox = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
-        inbox.name = "medical-archive-synthetic-inbox"
-        inbox.lifetime = .keepAlways
-        add(inbox)
-        scrollToAndTap(app.staticTexts["Скан документа"], in: app)
+        let document = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Скан документа")).firstMatch
+        scrollToVisible(document, in: app)
+        XCTAssertTrue(document.waitUntilHittable(timeout: 10))
+        document.tap()
         XCTAssertTrue(app.navigationBars["Документ"].waitUntilExists())
-        let save = app.buttons["Подтвердить и сохранить"]
-        XCTAssertTrue(save.waitUntilHittable(timeout: 20))
-        let detail = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
-        detail.name = "medical-archive-synthetic-review"
-        detail.lifetime = .keepAlways
-        add(detail)
-        save.tap()
-        XCTAssertTrue(app.navigationBars["Медицинский архив"].waitUntilExists())
-        XCTAssertFalse(app.staticTexts["Входящие · На проверке"].exists)
-        app.terminate()
-        app.launchArguments = testLaunchArguments(["--ui-testing"])
-        app.launch()
-        XCTAssertTrue(app.buttons["child.profile.open"].waitUntilExists(timeout: 10))
-        openHealthHome(app)
-        scrollToAndTap(app.descendants(matching: .any).matching(identifier: "health.home.archive").firstMatch, in: app)
-        scrollToAndTap(app.staticTexts["Другое"], in: app)
-        XCTAssertTrue(app.staticTexts["Скан документа"].waitUntilExists())
-        let filed = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
-        filed.name = "medical-archive-synthetic-filed"
-        filed.lifetime = .keepAlways
-        add(filed)
-    }
-
-    // HE-ARCH: a failed import can be discarded only after confirmation, without deleting healthy originals.
-    func testMedicalArchiveUnavailableEntryRequiresConfirmation() {
-        let app = launch(["--health-navigation-fixture", "--medical-archive-fixture",
-                          "--medical-archive-damaged-fixture"])
-        openHealthHome(app)
-        scrollToAndTap(app.descendants(matching: .any).matching(identifier: "health.home.archive").firstMatch, in: app)
-        let unavailable = app.buttons.containing(.staticText, identifier: "Недоступный документ").firstMatch
-        XCTAssertTrue(unavailable.waitUntilHittable())
-        unavailable.tap()
-        let alert = app.alerts["Удалить недоступный документ?"]
-        XCTAssertTrue(alert.waitUntilExists())
-        alert.buttons["Отмена"].tap()
-        XCTAssertTrue(unavailable.exists)
-        unavailable.tap()
-        XCTAssertTrue(alert.waitUntilExists())
-        alert.buttons["Удалить"].tap()
-        XCTAssertTrue(app.staticTexts["Скан документа"].waitUntilExists())
-        expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: unavailable)
-        waitForExpectations(timeout: 10)
-    }
-
-    /// HE-ARCH / DR: an ambiguous removal stays available after relaunch without the old diary.
-    func testMedicalArchiveDeferredEraseRequiresConfirmationAfterRelaunch() {
-        let app = launch(["--health-navigation-fixture", "--medical-archive-fixture",
-                          "--medical-archive-deletion-fixture"])
-        openDiaryManagement(app)
-        let button = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "diary.archive.erase."))
-            .firstMatch
-        XCTAssertTrue(button.waitUntilHittable(timeout: 10))
-        button.tap()
-        let alert = app.alerts["Удалить отмеченные файлы?"]
-        XCTAssertTrue(alert.waitUntilExists())
-        alert.buttons["Отмена"].tap()
-        XCTAssertTrue(button.exists)
-        app.buttons["diary.reset"].tap()
+        app.navigationBars["Документ"].buttons.firstMatch.tap()
+        app.navigationBars["Медицинский архив"].buttons["Готово"].tap()
+        app.buttons["settings.open"].tap()
+        scrollToAndTap(app.buttons["diary.manage"], in: app)
+        scrollToAndTap(app.buttons["diary.reset"], in: app)
         let reset = app.alerts["Начать заново?"]
         XCTAssertTrue(reset.waitUntilExists())
         reset.buttons["diary.reset.confirm"].firstMatch.tap()
-        let welcomeCleanup = app.buttons["onboarding.archive.erase"]
-        XCTAssertTrue(welcomeCleanup.waitUntilHittable(timeout: 15))
+        let archiveEntry = app.buttons["onboarding.medical.archive"]
+        scrollToVisible(archiveEntry, in: app)
+        XCTAssertTrue(archiveEntry.waitUntilHittable(timeout: 15))
         app.terminate()
         app.launchArguments = testLaunchArguments(["--ui-testing"])
         app.launch()
-        XCTAssertTrue(welcomeCleanup.waitUntilHittable(timeout: 15))
-        welcomeCleanup.tap()
-        XCTAssertTrue(button.waitUntilHittable(timeout: 10))
-        XCTAssertTrue(app.staticTexts["Скан документа"].waitUntilExists())
-        let screenshot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
-        screenshot.name = "medical-archive-deferred-erase"
-        screenshot.lifetime = .keepAlways
-        add(screenshot)
-        button.tap()
-        XCTAssertTrue(alert.waitUntilExists())
-        alert.buttons["Удалить"].tap()
-        XCTAssertTrue(button.waitUntilGone(timeout: 10))
-    }
-
-    private func openDiaryManagement(_ app: XCUIApplication) {
-        app.buttons["settings.open"].tap()
-        let manage = app.buttons["diary.manage"]
-        scrollToAndTap(manage, in: app)
-        XCTAssertTrue(app.navigationBars["Дневники"].waitUntilExists())
+        scrollToVisible(archiveEntry, in: app)
+        XCTAssertTrue(archiveEntry.waitUntilHittable(timeout: 15))
+        archiveEntry.tap()
+        XCTAssertTrue(app.navigationBars["Медицинский архив"].waitUntilExists())
+        scrollToVisible(document, in: app)
+        XCTAssertTrue(document.waitUntilHittable(timeout: 10))
+        document.tap()
+        XCTAssertTrue(app.navigationBars["Документ"].waitUntilExists())
+        XCTAssertTrue(app.buttons["Распознать первую страницу"].waitUntilEnabled(timeout: 15))
     }
 
     // HE-N: placement changes only after settings dismiss; general settings keeps the current tab.

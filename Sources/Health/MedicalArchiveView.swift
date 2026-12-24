@@ -18,26 +18,18 @@ private struct MedicalArchivePhoto: Transferable {
 }
 
 struct MedicalArchiveRoute: View {
-    let store: HealthStore
-    let babyID: UUID
-    let epoch: UUID
+    @Binding var hasPendingScan: Bool
+    @State private var access = MedicalArchiveAccess()
 
     var body: some View {
-        if store.babyID == babyID, let access = store.documentArchiveAccess(epoch: epoch) {
-            MedicalArchiveView(access: access, archive: store.archive, retryArchive: {
-                try await store.retryDocumentArchive(epoch: epoch)
-            }) { store.didWrite?() }
-        } else {
-            ContentUnavailableView("Архив недоступен", systemImage: "lock")
-        }
+        MedicalArchiveView(access: access, archive: .shared, hasPendingScan: $hasPendingScan)
     }
 }
 
 private struct MedicalArchiveView: View {
-    let access: HealthAccess
+    let access: MedicalArchiveAccess
     let archive: MedicalArchive
-    let retryArchive: () async throws -> Void
-    let archiveChanged: () -> Void
+    @Binding var hasPendingScan: Bool
     @Environment(\.openURL) private var openURL
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var items: [MedicalArchiveItem] = []
@@ -47,6 +39,8 @@ private struct MedicalArchiveView: View {
     @State private var picking = false
     @State private var choosingExportFolder = false
     @State private var exportTask: Task<Void, Never>?
+    @State private var importTask: Task<Void, Never>?
+    @State private var importing = false
     @State private var confirmExport = false
     @State private var exported = false
     @State private var working = false
@@ -57,6 +51,7 @@ private struct MedicalArchiveView: View {
     @State private var cameraHelp: CameraHelp?
     @State private var scanned: Result<Data, Error>?
     @State private var pendingScan: Data?
+    @State private var confirmDiscardScan = false
     @State private var scanReview: MedicalArchiveItem?
     @State private var showingPhotos = false
     @State private var photo: PhotosPickerItem?
@@ -77,6 +72,16 @@ private struct MedicalArchiveView: View {
 
     var body: some View {
         List {
+            #if DEBUG
+                if ProcessInfo.processInfo.arguments.contains("--ui-testing"),
+                   ProcessInfo.processInfo.arguments.contains("--medical-archive-pending-scan-fixture")
+                {
+                    Button("Тестовый маршрут виджета") {
+                        UIApplication.shared.open(WidgetRoute(.diaper).url)
+                    }
+                    .accessibilityIdentifier("medical.archive.test.widget")
+                }
+            #endif
             if dynamicTypeSize.isAccessibilitySize {
                 Text("Медицинский архив")
                     .font(.largeTitle.bold())
@@ -86,7 +91,7 @@ private struct MedicalArchiveView: View {
             Section {
                 Text("Файлы хранятся только на этом устройстве и не входят в резервную копию. Не удаляйте исходники.")
                     .font(.footnote).foregroundStyle(.secondary)
-                Text("При смене аккаунта или режима архив не переносится автоматически. Сначала сохраните копию.")
+                Text("Документы не связаны с дневником и не отправляются семье.")
                     .font(.footnote).foregroundStyle(.secondary)
                 Menu {
                     Button("Сканировать документ", systemImage: "doc.viewfinder") {
@@ -121,16 +126,27 @@ private struct MedicalArchiveView: View {
                     В копии будут оригиналы и названия документов. Малыш не шифрует копию в выбранной папке. \
                     Не выбирайте общую папку, если не хотите раскрывать эти данные.
                     """)
+                    Text(
+                        "При отмене проверьте папку: незавершённая копия с пометкой INCOMPLETE может остаться, если Файлы не позволят её удалить."
+                    )
                 }
             }
-            if working, items.isEmpty {
+            if working {
                 ProgressView()
+                if importing {
+                    Button("Отменить импорт") {
+                        importTask?.cancel()
+                        importing = false
+                    }
+                    Text("Если сохранение уже началось, документ может появиться в архиве.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
             }
             if let failure {
                 VStack(alignment: .leading) {
                     Text(failure).foregroundStyle(.secondary)
                     if !loaded {
-                        Button("Повторить") { Task { await perform { try await retryArchive() } } }
+                        Button("Повторить") { Task { await perform {} } }
                             .disabled(working)
                     }
                 }
@@ -140,6 +156,10 @@ private struct MedicalArchiveView: View {
                     Text("Скан не сохранён. Не закрывайте экран, пока не повторите сохранение.")
                         .foregroundStyle(.secondary)
                     Button("Повторить сохранение скана", action: savePendingScan)
+                        .buttonStyle(.borderless)
+                        .disabled(working)
+                    Button("Отбросить скан", role: .destructive) { confirmDiscardScan = true }
+                        .buttonStyle(.borderless)
                         .disabled(working)
                 }
             }
@@ -147,7 +167,7 @@ private struct MedicalArchiveView: View {
                 Section("Недоступные документы") {
                     Text("Некоторые оригиналы недоступны или повреждены. Остальные документы сохранены.")
                         .foregroundStyle(.secondary)
-                    Button("Обновить") { Task { await perform { try await retryArchive() } } }
+                    Button("Обновить") { Task { await perform {} } }
                         .disabled(working)
                     ForEach(unavailableEntries, id: \.self) { entry in
                         Button {
@@ -187,6 +207,7 @@ private struct MedicalArchiveView: View {
                         } label: {
                             LabeledContent(category.label, value: "\(filed.count)")
                         }
+                        .disabled(working)
                     }
                 }
             } else {
@@ -194,11 +215,31 @@ private struct MedicalArchiveView: View {
             }
         }
         .navigationTitle("Медицинский архив")
+        .navigationBarBackButtonHidden(pendingScan != nil || importing)
+        .interactiveDismissDisabled(pendingScan != nil || importing)
         .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $search, prompt: "Название или категория")
         .privacySensitive()
         .accessibilityIdentifier("health.archive")
-        .task { await perform {} }
+        .task {
+            await perform {
+                #if DEBUG
+                    if ProcessInfo.processInfo.arguments.contains("--medical-archive-fixture") {
+                        let data = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 240, height: 300))
+                            .pdfData { context in
+                                context.beginPage()
+                                ("Synthetic report" as NSString).draw(at: CGPoint(x: 20, y: 20))
+                            }
+                        try await archive.prepareFixtureForTesting(data, access: access)
+                        if ProcessInfo.processInfo.arguments.contains("--ui-testing"),
+                           ProcessInfo.processInfo.arguments.contains("--medical-archive-pending-scan-fixture")
+                        {
+                            pendingScan = data
+                        }
+                    }
+                #endif
+            }
+        }
         .sheet(isPresented: $showingCamera, onDismiss: finishScan) {
             MedicalArchiveCamera { result in
                 scanned = result
@@ -209,7 +250,6 @@ private struct MedicalArchiveView: View {
         .sheet(item: $scanReview) { item in
             NavigationStack {
                 MedicalArchiveDetail(item: item, access: access, archive: archive) {
-                    archiveChanged()
                     await perform {}
                 }
                 .toolbar {
@@ -223,16 +263,22 @@ private struct MedicalArchiveView: View {
                       preferredItemEncoding: .current)
         .onChange(of: photo) { _, selected in
             guard let selected else { return }
-            Task {
-                defer { photo = nil }
+            importing = true
+            importTask = Task {
+                defer {
+                    photo = nil
+                    importing = false
+                }
                 var imported: MedicalArchiveItem?
                 await perform {
                     guard let photo = try await selected.loadTransferable(type: MedicalArchivePhoto.self)
                     else { throw MedicalArchive.Failure.invalid }
+                    try Task.checkCancellation()
                     imported = try await archive.importPhoto(photo.data, access: access)
-                    archiveChanged()
                 }
-                scanReview = imported
+                if !Task.isCancelled {
+                    scanReview = imported
+                }
             }
         }
         .fileImporter(isPresented: $picking, allowedContentTypes: choosingExportFolder ? [.folder] : [
@@ -246,22 +292,46 @@ private struct MedicalArchiveView: View {
                     return
                 }
             }
+            if !exporting {
+                importing = true
+            }
             let operation = Task {
+                defer {
+                    if !exporting {
+                        importing = false
+                    }
+                }
                 await perform(exporting: exporting) {
                     if exporting {
                         try await archive.export(to: result.get(), access: access)
                         exported = true
                     } else {
                         try await archive.importFile(result.get(), access: access)
-                        archiveChanged()
                     }
                 }
             }
             if exporting {
                 exportTask = operation
+            } else {
+                importTask = operation
             }
         }
-        .onDisappear { exportTask?.cancel() }
+        .onDisappear {
+            exportTask?.cancel()
+            importTask?.cancel()
+        }
+        .onAppear {
+            if loaded, !working {
+                Task { await perform {} }
+            }
+        }
+        .onChange(of: pendingScan != nil || importing) { _, blocked in hasPendingScan = blocked }
+        .alert("Отбросить несохранённый скан?", isPresented: $confirmDiscardScan) {
+            Button("Отмена", role: .cancel) {}
+            Button("Отбросить", role: .destructive) { pendingScan = nil }
+        } message: {
+            Text("Несохранённый скан будет потерян.")
+        }
         .alert("Удалить недоступный документ?", isPresented: $confirmUnavailableRemoval,
                presenting: selectedUnavailable)
         { entry in
@@ -270,7 +340,6 @@ private struct MedicalArchiveView: View {
                 Task {
                     await perform {
                         try await archive.removeUnavailable(entry, access: access)
-                        archiveChanged()
                     }
                 }
             }
@@ -349,7 +418,6 @@ private struct MedicalArchiveView: View {
                 } catch MedicalArchive.Failure.duplicate {
                     pendingScan = nil
                 }
-                archiveChanged()
             }
             if imported != nil {
                 pendingScan = nil
@@ -364,7 +432,6 @@ private struct MedicalArchiveView: View {
                 ForEach(rows) { item in
                     NavigationLink {
                         MedicalArchiveDetail(item: item, access: access, archive: archive) {
-                            archiveChanged()
                             await perform {}
                         }
                     } label: {
@@ -374,6 +441,7 @@ private struct MedicalArchiveView: View {
                                 .font(.footnote).foregroundStyle(.secondary)
                         }
                     }
+                    .disabled(working)
                 }
             }
         }
@@ -382,7 +450,7 @@ private struct MedicalArchiveView: View {
     @MainActor private func perform(exporting: Bool = false, _ operation: () async throws -> Void) async {
         guard !working else { return }
         working = true
-        defer { working = false }
+        defer { finishWorking() }
         failure = nil
         do {
             try await operation()
@@ -408,11 +476,13 @@ private struct MedicalArchiveView: View {
             failure = choosingExportFolder
                 ? String(localized: "Не удалось создать копию в выбранной папке.")
                 : String(localized: "Не удалось прочитать файл. Выберите изображение или PDF без пароля.")
-        } catch HealthArchiveAccessError.needsAccount {
-            failure = String(localized: "Архив закрыт. Войдите в прежний Apple ID и откройте архив снова.")
         } catch {
             failure = String(localized: "Не удалось открыть архив или сохранить документ.")
         }
+    }
+
+    private func finishWorking() {
+        working = false
     }
 
     @MainActor private func refreshArchive() async throws {
@@ -425,7 +495,7 @@ private struct MedicalArchiveView: View {
 
 private struct MedicalArchiveDetail: View {
     let item: MedicalArchiveItem
-    let access: HealthAccess
+    let access: MedicalArchiveAccess
     let archive: MedicalArchive
     let changed: () async -> Void
     @Environment(\.dismiss) private var dismiss
@@ -572,7 +642,7 @@ private struct MedicalArchiveDetail: View {
     }
 }
 
-private struct MedicalArchivePDF: UIViewRepresentable {
+struct MedicalArchivePDF: UIViewRepresentable {
     let data: Data
     func makeUIView(context _: Context) -> PDFView {
         let view = PDFView()

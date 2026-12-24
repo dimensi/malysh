@@ -28,6 +28,7 @@ struct SettingsView: View {
     }
 
     var inviteOnOpen = false
+    var openMedicalArchive: () -> Void
     private let pro = MalyshPro.shared
     @State private var showsSettingsUpgrade = false
     @State private var opensHealthAfterUpgrade = false
@@ -198,6 +199,13 @@ struct SettingsView: View {
                     .tint(.primary)
                     .disabled(store.healthProAccess == .checking)
                     .accessibilityIdentifier("health.settings")
+                    Button {
+                        openMedicalArchive()
+                    } label: {
+                        settingsLabel("Медицинский архив", symbol: "folder.fill", color: .teal)
+                    }
+                    .tint(.primary)
+                    .accessibilityIdentifier("medical.archive.open")
                 }
                 Section {
                     if pro.monetizationEnabled {
@@ -1567,13 +1575,6 @@ private struct FeedingReminderIntervalWheels: UIViewRepresentable {
     }
 }
 
-private func archiveEraseNotice() -> String {
-    String(localized: """
-    Локальные медицинские файлы останутся на устройстве. \
-    Их удаление можно отдельно подтвердить в настройках дневников.
-    """)
-}
-
 private func diaryResetMessage(cloudEnabled: Bool, warnsOnReset: Bool) -> String {
     if cloudEnabled {
         if warnsOnReset {
@@ -1626,7 +1627,7 @@ private func diaryRemovalMessage(name: String, invited: Bool, warnsOnRemoval: Bo
 }
 
 @MainActor
-struct DiaryManagementView: View {
+private struct DiaryManagementView: View {
     let store: AppStore
     private var cloudEnabled: Bool {
         store.cloudRequested
@@ -1634,19 +1635,6 @@ struct DiaryManagementView: View {
 
     @State private var confirmsReset = false
     @State private var errorMessage: String?
-    @State private var archiveJobs: [MedicalArchiveEraseJob] = []
-    @State private var archiveJobsFailed = false
-    @State private var archiveJobsIdentity: String?
-
-    private var visibleArchiveJobs: [MedicalArchiveEraseJob] {
-        guard let identity = store.archiveEraseIdentity, identity == archiveJobsIdentity else { return [] }
-        return archiveJobs
-    }
-
-    private var visibleArchiveJobsFailure: Bool {
-        guard let identity = store.archiveEraseIdentity, identity == archiveJobsIdentity else { return false }
-        return archiveJobsFailed
-    }
 
     private var canRemove: Bool {
         store.canChangeCloudMode && cloudEnabled == store.persistence.cloudEnabled
@@ -1687,47 +1675,25 @@ struct DiaryManagementView: View {
                 }
             }
             .disabled(!canRemove || store.diaryRemovalInProgress)
-            if !visibleArchiveJobs.isEmpty || visibleArchiveJobsFailure {
-                Section {
-                    if visibleArchiveJobsFailure {
-                        Text("Не удалось проверить отложенную очистку.").foregroundStyle(.secondary)
-                        Button("Повторить") { Task { await refreshArchiveJobs() } }
+            Section {
+                Button("Начать заново", role: .destructive) { confirmsReset = true }
+                    .accessibilityIdentifier("diary.reset")
+                    // A full reset keeps a visible Cancel button.
+                    .alert("Начать заново?", isPresented: $confirmsReset) {
+                        Button("Удалить и начать заново", role: .destructive) { remove(.all) }
+                            .accessibilityIdentifier("diary.reset.confirm")
+                        Button("Отмена", role: .cancel) {}
+                    } message: {
+                        Text(diaryResetMessage(cloudEnabled: cloudEnabled, warnsOnReset: warnsOnReset))
                     }
-                    ForEach(visibleArchiveJobs) { job in
-                        ArchiveEraseRow(job: job, load: store.archiveEraseLabels, erase: eraseArchiveJob)
-                    }
-                } header: {
-                    Text("Оставшиеся медицинские файлы")
-                } footer: {
-                    Text("Файлы сохранены на этом устройстве. Удаление дневника само по себе их не удаляет.")
+            } footer: {
+                if !canRemove {
+                    Text(store.syncStatus)
+                } else if !cloudEnabled {
+                    Text("Чтобы сбросить дневники в iCloud, включите синхронизацию и дождитесь её готовности.")
                 }
-                .disabled(store.diaryRemovalInProgress)
             }
-            if !store.babies.isEmpty {
-                Section {
-                    Button("Начать заново", role: .destructive) { confirmsReset = true }
-                        .accessibilityIdentifier("diary.reset")
-                        // A full reset keeps a visible Cancel button.
-                        .alert("Начать заново?", isPresented: $confirmsReset) {
-                            Button("Удалить и начать заново", role: .destructive) { remove(.all) }
-                                .accessibilityIdentifier("diary.reset.confirm")
-                            Button("Отмена", role: .cancel) {}
-                        } message: {
-                            Text(diaryResetMessage(cloudEnabled: cloudEnabled, warnsOnReset: warnsOnReset)
-                                + "\n\n" + archiveEraseNotice())
-                        }
-                } footer: {
-                    VStack(alignment: .leading) {
-                        if !canRemove {
-                            Text(store.syncStatus)
-                        } else if !cloudEnabled {
-                            Text("Чтобы сбросить дневники в iCloud, включите синхронизацию и дождитесь её готовности.")
-                        }
-                        Text("Если файлы связаны с аккаунтом, для отложенной очистки войдите в прежний Apple ID.")
-                    }
-                }
-                .disabled(!canRemove || store.diaryRemovalInProgress)
-            }
+            .disabled(!canRemove || store.diaryRemovalInProgress)
         }
         .listStyle(.insetGrouped)
         .overlay {
@@ -1741,7 +1707,6 @@ struct DiaryManagementView: View {
         .navigationBarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden(store.diaryRemovalInProgress)
         .interactiveDismissDisabled(store.diaryRemovalInProgress)
-        .task(id: store.archiveEraseIdentity) { await refreshArchiveJobs() }
         .alert("Не удалось завершить действие", isPresented: Binding(
             get: { errorMessage != nil },
             set: {
@@ -1759,7 +1724,7 @@ struct DiaryManagementView: View {
             do {
                 try await store.removeDiaries(removal)
             } catch {
-                let detail = error is Persistence.Failure || error is MedicalArchiveEraseError
+                let detail = error is Persistence.Failure
                     ? error.localizedDescription
                     : String(localized: "Проверьте подключение к iCloud и повторите действие.")
                 if case .all = removal {
@@ -1768,86 +1733,6 @@ struct DiaryManagementView: View {
                     errorMessage = detail
                 }
             }
-            await refreshArchiveJobs()
-        }
-    }
-
-    private func refreshArchiveJobs() async {
-        let identity = store.archiveEraseIdentity
-        do {
-            let jobs = try await store.pendingArchiveEraseJobs()
-            guard identity == store.archiveEraseIdentity else { return }
-            archiveJobs = jobs
-            archiveJobsIdentity = identity
-            archiveJobsFailed = false
-        } catch {
-            guard identity == store.archiveEraseIdentity else { return }
-            archiveJobs = []
-            archiveJobsIdentity = identity
-            archiveJobsFailed = true
-        }
-    }
-
-    private func eraseArchiveJob(_ job: MedicalArchiveEraseJob) {
-        Task {
-            do {
-                try await store.erasePendingArchiveJob(job)
-            } catch {
-                errorMessage = error is MedicalArchiveEraseError ? error.localizedDescription
-                    : String(localized: "Не удалось удалить локальные медицинские файлы. Повторите попытку.")
-            }
-            await refreshArchiveJobs()
-        }
-    }
-}
-
-@MainActor
-private struct ArchiveEraseRow: View {
-    let job: MedicalArchiveEraseJob
-    let load: (MedicalArchiveEraseJob) async throws -> [String]
-    let erase: (MedicalArchiveEraseJob) -> Void
-    @State private var confirmsErase = false
-    @State private var labels: [String]?
-    @State private var failed = false
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: AppDesign.Spacing.related) {
-            LabeledContent("Локальных записей", value: "\(job.entries.count)")
-            if let labels {
-                ForEach(Array(labels.enumerated()), id: \.offset) { entry in
-                    Text(verbatim: entry.element).foregroundStyle(.secondary)
-                }
-            } else if failed {
-                Text("Не удалось проверить отмеченные файлы.").foregroundStyle(.secondary)
-                Button("Повторить") { Task { await refresh() } }
-            } else {
-                ProgressView()
-            }
-            Button("Удалить отмеченные файлы", role: .destructive) { confirmsErase = true }
-                .disabled(labels == nil)
-                .accessibilityIdentifier("diary.archive.erase.\(job.id.uuidString)")
-                .alert("Удалить отмеченные файлы?", isPresented: $confirmsErase) {
-                    Button("Отмена", role: .cancel) {}
-                    Button("Удалить", role: .destructive) { erase(job) }
-                } message: {
-                    Text("""
-                    Будут удалены только локальные файлы, отмеченные во время попытки удаления дневника. \
-                    Сам дневник мог сохраниться. \
-                    Новые документы и внешние копии не затрагиваются. Действие нельзя отменить.
-                    """)
-                }
-        }
-        .privacySensitive()
-        .task(id: job.id) { await refresh() }
-    }
-
-    private func refresh() async {
-        do {
-            labels = try await load(job)
-            failed = false
-        } catch {
-            labels = nil
-            failed = true
         }
     }
 }
@@ -1895,7 +1780,7 @@ private struct DiaryRemovalRow: View {
         } message: {
             Text(diaryRemovalMessage(
                 name: baby.name, invited: invited, warnsOnRemoval: showsHealthSyncSettings
-            ) + "\n\n" + archiveEraseNotice())
+            ))
         }
     }
 }

@@ -2,11 +2,6 @@ import CryptoKit
 import Foundation
 import Observation
 
-struct HealthArchivePurgeFailure: Error {
-    let removedVisits: [UUID: Set<UUID>]
-    let underlying: Error
-}
-
 @MainActor @Observable
 final class HealthStore {
     private(set) var records: [HealthRecord] = []
@@ -16,7 +11,6 @@ final class HealthStore {
     private(set) var epoch = UUID()
 
     @ObservationIgnored private let storage: HealthStorage
-    @ObservationIgnored let archive: MedicalArchive
     @ObservationIgnored private var access: HealthAccess?
     @ObservationIgnored private var loadTask: Task<Void, Never>?
     @ObservationIgnored private var writeTail: Task<Void, Never>?
@@ -34,18 +28,6 @@ final class HealthStore {
          directory: URL? = nil)
     {
         storage = HealthStorage(inMemory: inMemory, testing: testing, directory: directory)
-        if let directory {
-            archive = MedicalArchive(root: directory.appendingPathComponent("MedicalArchive", isDirectory: true))
-        } else if inMemory {
-            archive = MedicalArchive(root: FileManager.default.temporaryDirectory
-                .appendingPathComponent("MalyshTests-\(UUID().uuidString)", isDirectory: true))
-        } else if testing {
-            let root = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-                .appendingPathComponent("UITesting/MedicalArchive", isDirectory: true)
-            archive = MedicalArchive(root: root)
-        } else {
-            archive = .shared
-        }
     }
 
     func bind(babyID: UUID?, scope: String?, promoteLocal: Bool = false, localMode: Bool = false) {
@@ -88,18 +70,8 @@ final class HealthStore {
             }
             do {
                 await self?.draftTail?.value
-                guard let self else { return }
-                let archiveRoot = try await archive.bindingRoot()
-                let snapshot = try await storage.readWithDraftBinding(access, archiveRoot: archiveRoot)
-                do {
-                    try await storage.finishPendingArchiveBinding(access, archiveRoot: archiveRoot)
-                    try await archive.configureScope(access, bound: snapshot.isBound)
-                } catch let reason as HealthArchiveAccessError {
-                    try access.blockArchive(reason)
-                } catch {
-                    try access.blockArchive(.unavailable)
-                }
-                guard !Task.isCancelled, self.access === access else { return }
+                let snapshot = try await storage.readWithDraftBinding(access)
+                guard !Task.isCancelled, let self, self.access === access else { return }
                 let scope = access.localMode && snapshot.isBound ? access.scope : snapshot.scope
                 try? await storage.withDraft {
                     try $0.finishFirstBinding(scope: scope, bound: snapshot.isBound, access: access)
@@ -228,42 +200,12 @@ final class HealthStore {
     }
 
     func occupiedDiaries(_ ids: Set<UUID>) async throws -> Set<UUID> {
-        let records = try await storage.occupiedDiaries(ids)
-        let documents = try await archive.occupiedDiaries(ids)
-        return records.union(documents)
-    }
-
-    func prepareArchiveEraseJobs(_ ids: Set<UUID>, access: HealthAccess) async throws {
-        guard !ids.isEmpty else { return }
-        await loadTask?.value
-        await writeTail?.value
-        try access.check()
-        let pending = try await storage.hasPendingArchiveBinding(ids)
-        guard !pending else { throw HealthArchiveAccessError.unavailable }
-        let bound = try await storage.boundDiaries(ids)
-        let jobs = try await archive.prepareEraseJobs(ids, bound: bound, access: access)
-        try await storage.saveArchiveEraseJobs(jobs, access: access)
-    }
-
-    func archiveEraseJobs(access: HealthAccess) async throws -> [MedicalArchiveEraseJob] {
-        try await storage.archiveEraseJobs(access: access)
-    }
-
-    func archiveEraseLabels(_ job: MedicalArchiveEraseJob, access: HealthAccess) async throws -> [String] {
-        guard try await storage.validateArchiveEraseJob(job, access: access) else { throw HealthStorageError.conflict }
-        return try await archive.eraseLabels(job, access: access)
-    }
-
-    func eraseArchiveJob(_ job: MedicalArchiveEraseJob, access: HealthAccess) async throws {
-        guard try await storage.validateArchiveEraseJob(job, access: access) else { return }
-        try await archive.erase(job, access: access)
-        try await storage.completeArchiveEraseJob(job, access: access)
+        try await storage.occupiedDiaries(ids)
     }
 
     @discardableResult
     func purge(
-        _ ids: Set<UUID>? = nil, scopes: Set<String>, unboundLocalDiaries: Set<UUID> = [],
-        purgeArchive: Bool = true
+        _ ids: Set<UUID>? = nil, scopes: Set<String>, unboundLocalDiaries: Set<UUID> = []
     ) async throws -> [UUID: Set<UUID>] {
         pendingPurges += 1
         defer {
@@ -283,18 +225,7 @@ final class HealthStore {
             let unbound = try await storage.unboundLocalDiaries(unboundLocalDiaries, ids: ids)
             let bound = try await storage.boundDiaries(ids)
             try await storage.withDraft { try $0.purge(ids, scopes: scopes, unbound: unbound, bound: bound) }
-            let removed = try await storage.purge(ids, scopes: scopes, unboundLocalDiaries: unboundLocalDiaries)
-            if purgeArchive {
-                do {
-                    try await self.archive.purge(ids, scopes: scopes)
-                    if !unbound.isEmpty, !scopes.contains("local") {
-                        try await self.archive.purge(unbound, scopes: ["local"])
-                    }
-                } catch {
-                    throw HealthArchivePurgeFailure(removedVisits: removed, underlying: error)
-                }
-            }
-            return removed
+            return try await storage.purge(ids, scopes: scopes, unboundLocalDiaries: unboundLocalDiaries)
         }
         return try await operation.value
     }
@@ -436,18 +367,6 @@ final class HealthStore {
         case .fact, .visit: return record
         default: return nil
         }
-    }
-
-    func documentArchiveAccess(epoch: UUID) -> HealthAccess? {
-        try? readyAccess(epoch: epoch)
-    }
-
-    func retryDocumentArchive(epoch: UUID) async throws {
-        let access = try readyAccess(epoch: epoch)
-        let root = try await archive.bindingRoot()
-        try await storage.finishPendingArchiveBinding(access, archiveRoot: root)
-        try await archive.configureScope(access, bound: draftBound)
-        guard self.access === access else { throw HealthStorageError.contextChanged }
     }
 
     private func readyAccess(epoch: UUID) throws -> HealthAccess {

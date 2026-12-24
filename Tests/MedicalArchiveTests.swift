@@ -1,3 +1,4 @@
+import CoreData
 import CryptoKit
 import Foundation
 @testable import Malysh
@@ -6,7 +7,7 @@ import XCTest
 
 @MainActor
 final class MedicalArchiveTests: XCTestCase {
-    func testImportPreservesOriginalAndScopesReviewAndPurge() async throws {
+    func testImportPreservesOriginalReviewAndExport() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let folder = root.appendingPathComponent("archive")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -21,9 +22,7 @@ final class MedicalArchiveTests: XCTestCase {
             )
         }
         try data.write(to: fixture)
-        let baby = UUID()
-        let access = HealthAccess(babyID: baby, scope: "fixture-owner")
-        let other = HealthAccess(babyID: baby, scope: "fixture-other")
+        let access = MedicalArchiveAccess()
         let archive = MedicalArchive(root: folder)
         try await archive.importFile(fixture, access: access)
         do {
@@ -45,8 +44,7 @@ final class MedicalArchiveTests: XCTestCase {
                                             encoding: .utf8)
         XCTAssertFalse(unreviewedManifest.contains("Synthetic report"))
         XCTAssertTrue(unreviewedManifest.contains("\"reviewed\" : false"))
-        let scope = SHA256.hash(data: Data(access.scope.utf8)).map { String(format: "%02x", $0) }.joined()
-        let parent = folder.appendingPathComponent(scope).appendingPathComponent(baby.uuidString)
+        let parent = folder
         let itemFolder = parent.appendingPathComponent(item.id.uuidString)
         let interrupted = parent.appendingPathComponent("." + item.id.uuidString)
         try FileManager.default.moveItem(at: itemFolder, to: interrupted)
@@ -54,12 +52,42 @@ final class MedicalArchiveTests: XCTestCase {
         XCTAssertEqual(recovered.map(\.id), [item.id])
         XCTAssertTrue(FileManager.default.fileExists(atPath: itemFolder.path))
         try Data("invalid metadata".utf8).write(to: itemFolder.appendingPathComponent("metadata.json"))
+        try FileManager.default.moveItem(at: itemFolder, to: interrupted)
         let missingMetadata = try await archive.inspection(access)
         XCTAssertEqual(missingMetadata.items.count, 1)
         XCTAssertEqual(missingMetadata.unavailableOriginals, 0)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: itemFolder.path))
         XCTAssertFalse(try XCTUnwrap(missingMetadata.items.first).reviewed)
         let recoveredOriginal = try await archive.original(XCTUnwrap(missingMetadata.items.first), access: access)
         XCTAssertEqual(recoveredOriginal, data)
+        try FileManager.default.removeItem(at: itemFolder.appendingPathComponent("metadata.json"))
+        try FileManager.default.createDirectory(at: itemFolder.appendingPathComponent("metadata.json"),
+                                                withIntermediateDirectories: false)
+        let unreadableMetadata = try await archive.inspection(access)
+        XCTAssertEqual(unreadableMetadata.items.map(\.id), [item.id])
+        XCTAssertEqual(unreadableMetadata.unavailableOriginals, 0)
+        try FileManager.default.removeItem(at: itemFolder.appendingPathComponent("metadata.json"))
+        let metadataURL = itemFolder.appendingPathComponent("metadata.json")
+        let json = try JSONEncoder().encode(item)
+        var object = try XCTUnwrap(JSONSerialization.jsonObject(with: json) as? [String: Any])
+        object["kind"] = "image"
+        try JSONSerialization.data(withJSONObject: object).write(to: metadataURL)
+        let mismatchedKind = try await archive.inspection(access)
+        XCTAssertEqual(mismatchedKind.items.map(\.id), [item.id])
+        XCTAssertFalse(try XCTUnwrap(mismatchedKind.items.first).reviewed)
+        object["kind"] = "unknown"
+        object["fingerprint"] = String(repeating: "0", count: 64)
+        try JSONSerialization.data(withJSONObject: object).write(to: metadataURL)
+        let mismatchedFingerprint = try await archive.inspection(access)
+        XCTAssertTrue(mismatchedFingerprint.items.isEmpty)
+        XCTAssertEqual(mismatchedFingerprint.unavailableOriginals, 1)
+        object["fingerprint"] = "invalid"
+        try JSONSerialization.data(withJSONObject: object).write(to: metadataURL)
+        let malformedFingerprint = try await archive.inspection(access)
+        XCTAssertEqual(malformedFingerprint.items.map(\.id), [item.id])
+        XCTAssertFalse(try XCTUnwrap(malformedFingerprint.items.first).reviewed)
+        object["fingerprint"] = item.fingerprint
+        try JSONSerialization.data(withJSONObject: object).write(to: metadataURL)
         try await archive.review(XCTUnwrap(missingMetadata.items.first), title: "Checked",
                                  category: .exams, access: access)
         let reopened = try await MedicalArchive(root: folder).items(access)
@@ -92,13 +120,13 @@ final class MedicalArchiveTests: XCTestCase {
             .contains("'=../../Synthetic report"))
         let destination = root.appendingPathComponent("snapshots")
         try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: false)
-        try await archive.copySnapshot(paths, from: staged, to: destination, access: access)
+        try archive.copySnapshot(paths, from: staged, to: destination, access: access)
         let prior = try XCTUnwrap(FileManager.default.contentsOfDirectory(
             at: destination, includingPropertiesForKeys: nil
         ).first)
         let priorManifest = try Data(contentsOf: prior.appendingPathComponent("manifest.json"))
         do {
-            try await archive.copySnapshot(paths + ["missing-original"], from: staged, to: destination, access: access)
+            try archive.copySnapshot(paths + ["missing-original"], from: staged, to: destination, access: access)
             XCTFail("A failed copy must not be published")
         } catch {}
         let snapshots = try FileManager.default.contentsOfDirectory(at: destination, includingPropertiesForKeys: nil)
@@ -134,14 +162,9 @@ final class MedicalArchiveTests: XCTestCase {
             _ = try await archive.importPhoto(incompletePNG, access: access)
             XCTFail("A truncated image cannot be accepted as a readable original")
         } catch MedicalArchive.Failure.invalid {}
-        let isolated = try await archive.items(other)
-        XCTAssertTrue(isolated.isEmpty)
-        try await archive.importFile(fixture, access: other)
-        try await archive.purge([baby], scopes: ["fixture-owner"])
-        let removed = try await archive.items(access)
-        let retained = try await archive.items(other)
-        XCTAssertTrue(removed.isEmpty)
-        XCTAssertEqual(retained.count, 1)
+        let freshAccess = MedicalArchiveAccess()
+        let retained = try await MedicalArchive(root: folder).items(freshAccess)
+        XCTAssertEqual(retained.map(\.id), [item.id])
     }
 
     func testFilingSuggestionIsConservativeAndCanSuggestOnlyExplicitValidDates() throws {
@@ -164,71 +187,70 @@ final class MedicalArchiveTests: XCTestCase {
         XCTAssertNil(LocalMedicalDocumentRecognition.filingSuggestion(from: "  "))
     }
 
-    func testLocalArchiveIsPerDiaryAndEmptyExportDoesNotSucceed() async throws {
+    func testStandaloneArchiveSurvivesNewAccessAndEmptyExportFails() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
+        let legacy = root.appendingPathComponent("legacy-scoped-folder")
+        try FileManager.default.createDirectory(at: legacy, withIntermediateDirectories: true)
+        let untouched = legacy.appendingPathComponent("original")
+        let legacyData = Data("synthetic legacy original".utf8)
+        try legacyData.write(to: untouched)
         let archive = MedicalArchive(root: root.appendingPathComponent("archive"))
-        let first = HealthAccess(babyID: UUID(), scope: "local", localMode: true)
-        let second = HealthAccess(babyID: UUID(), scope: "local", localMode: true)
+        let first = MedicalArchiveAccess()
+        let second = MedicalArchiveAccess()
         let fixture = root.appendingPathComponent("Fixture.pdf")
         try UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 100, height: 100))
             .pdfData { context in context.beginPage() }.write(to: fixture)
-        try await archive.importFile(fixture, access: first)
-        let firstItems = try await archive.items(first)
-        let secondItems = try await archive.items(second)
-        XCTAssertEqual(firstItems.count, 1)
-        XCTAssertTrue(secondItems.isEmpty)
         do {
             try await archive.export(to: root, access: second)
             XCTFail("Empty copies cannot announce success")
         } catch MedicalArchive.Failure.emptyExport {}
-        try await archive.importFile(fixture, access: second)
-        try await archive.purge([first.babyID], scopes: ["local"])
-        let firstAfterPurge = try await archive.items(first)
-        let secondAfterPurge = try await archive.items(second)
-        XCTAssertTrue(firstAfterPurge.isEmpty)
-        XCTAssertEqual(secondAfterPurge.count, 1)
-
-        // HE-ARCH: switching Health modes must not reveal the other mode's archive.
-        let online = HealthAccess(babyID: second.babyID, scope: "account:fixture")
-        let offline = HealthAccess(babyID: second.babyID, scope: online.scope, localMode: true)
-        try await archive.importFile(fixture, access: online)
-        let offlineItems = try await archive.items(offline)
-        XCTAssertTrue(offlineItems.isEmpty)
-        try await archive.importFile(fixture, access: offline)
-        try await archive.purge([second.babyID], scopes: ["offline:account:fixture"])
-        let onlineAfterPurge = try await archive.items(online)
-        XCTAssertEqual(onlineAfterPurge.count, 1)
-
-        // HE-ARCH: confirming an account before the first scan must not lose it
-        // if the archive is opened before the account is confirmed on relaunch.
-        let freshID = UUID()
-        let firstOwner = HealthAccess(babyID: freshID, scope: "account:first", localMode: true)
-        try await archive.configureScope(firstOwner, bound: false)
-        try await archive.importFile(fixture, access: firstOwner)
-        let unknown = HealthAccess(babyID: freshID, scope: "local", localMode: true)
-        try await archive.configureScope(unknown, bound: false)
+        try await archive.importFile(fixture, access: first)
+        let firstItems = try await archive.items(first)
+        let secondItems = try await archive.items(second)
+        XCTAssertEqual(firstItems.map(\.id), secondItems.map(\.id))
+        let persistence = Persistence(inMemory: true)
+        try await persistence.load()
+        let baby = Baby(name: "Первый синтетический")
+        let sibling = Baby(name: "Второй синтетический")
+        try persistence.saveBaby(baby)
+        try persistence.saveBaby(sibling)
+        let store = AppStore(persistence: persistence)
+        await store.load(checkCloudAccount: false)
+        store.applyVerifiedPartnerAccount("_synthetic_first", previous: nil)
+        store.applyVerifiedPartnerAccount("_synthetic_other", previous: "_synthetic_first")
+        let shared = Baby(name: "Общий синтетический")
+        let sharedObject = NSEntityDescription.insertNewObject(forEntityName: "BabyRecord",
+                                                               into: persistence.container.viewContext)
+        try persistence.container.viewContext.assign(sharedObject, to: XCTUnwrap(persistence.sharedStore))
+        sharedObject.setValue(shared.id, forKey: "id")
+        sharedObject.setValue(shared.name, forKey: "name")
+        sharedObject.setValue(shared.birthDate, forKey: "birthDate")
+        try sharedObject.setValue(JSONEncoder().encode(shared), forKey: "payload")
+        try persistence.container.viewContext.save()
+        try await store.refresh()
+        persistence.container.viewContext.delete(sharedObject)
+        try persistence.container.viewContext.save()
+        try await store.refresh()
         do {
-            _ = try await archive.items(unknown)
-            XCTFail("Unverified access must not create an empty competing archive")
-        } catch HealthArchiveAccessError.needsAccount {}
-        let again = HealthAccess(babyID: freshID, scope: firstOwner.scope, localMode: true)
-        try await archive.configureScope(again, bound: false)
-        let retainedAfterRelaunch = try await archive.items(again)
-        XCTAssertEqual(retainedAfterRelaunch.count, 1)
-        let localHash = SHA256.hash(data: Data("local".utf8)).map { String(format: "%02x", $0) }.joined()
-        let foreignHash = SHA256.hash(data: Data("account:second".utf8)).map { String(format: "%02x", $0) }.joined()
-        let localFolder = root.appendingPathComponent("archive").appendingPathComponent(localHash)
-            .appendingPathComponent(freshID.uuidString)
-        try Data().write(to: localFolder.appendingPathComponent(".first-owner-" + foreignHash))
-        for scope in ["account:first", "account:second"] {
-            let conflicting = HealthAccess(babyID: freshID, scope: scope, localMode: true)
-            try await archive.configureScope(conflicting, bound: false)
-            do {
-                _ = try await archive.items(conflicting)
-                XCTFail("Conflicting first-owner markers must not expose the archive")
-            } catch HealthArchiveAccessError.unavailable {}
-        }
+            try await persistence.removeDiary(id: baby.id, invited: true)
+            XCTFail("A private diary cannot be deleted as an invitation")
+        } catch Persistence.Failure.diaryChanged {}
+        let archiveFolder = root.appendingPathComponent("archive")
+        let unavailable = root.appendingPathComponent("archive-unavailable")
+        try FileManager.default.moveItem(at: archiveFolder, to: unavailable)
+        try Data("not a directory".utf8).write(to: archiveFolder)
+        try await store.removeDiaries(.one(baby.id, invited: false))
+        try await store.removeDiaries(.all)
+        XCTAssertTrue(try persistence.babies().isEmpty)
+        try FileManager.default.removeItem(at: archiveFolder)
+        try FileManager.default.moveItem(at: unavailable, to: archiveFolder)
+        first.invalidate()
+        let reopened = try await MedicalArchive(root: root.appendingPathComponent("archive")).items(second)
+        XCTAssertEqual(reopened.map(\.id), secondItems.map(\.id))
+        let retained = try await archive.original(XCTUnwrap(reopened.first), access: second)
+        XCTAssertEqual(retained, try Data(contentsOf: fixture))
+        XCTAssertEqual(try Data(contentsOf: untouched), legacyData)
     }
 }
