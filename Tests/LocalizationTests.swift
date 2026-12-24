@@ -67,7 +67,7 @@ final class LocalizationTests: XCTestCase {
         XCTAssertEqual(en.localizedString(forKey: "CFBundleDisplayName", value: nil, table: "InfoPlist"), "Malysh")
         XCTAssertEqual(kk.localizedString(forKey: "CFBundleDisplayName", value: nil, table: "InfoPlist"), "Malysh")
         XCTAssertEqual(en.localizedString(forKey: "NSCameraUsageDescription", value: nil, table: "InfoPlist"),
-                       "Take a photo of your baby and add it to the shared family diary.")
+                       "Scan medical documents and take photos of your baby for the family diary.")
         XCTAssertEqual(
             en.localizedString(forKey: "NSCalendarsFullAccessUsageDescription", value: nil, table: "InfoPlist"),
             "Choose an existing calendar event to link to a visit in the Health section."
@@ -75,7 +75,7 @@ final class LocalizationTests: XCTestCase {
         XCTAssertEqual(en.localizedString(forKey: "NSPhotoLibraryAddUsageDescription", value: nil, table: "InfoPlist"),
                        "Save photos and videos to Photos on this iPhone.")
         XCTAssertEqual(kk.localizedString(forKey: "NSCameraUsageDescription", value: nil, table: "InfoPlist"),
-                       "Сәбиді суретке түсіріп, отбасылық күнделікке қосу үшін.")
+                       "Медициналық құжаттарды сканерлеу және отбасылық күнделік үшін сәбиді суретке түсіру үшін.")
         XCTAssertEqual(localized("Дневник Малыша.json", in: en), "Malysh Diary.json")
         XCTAssertEqual(localized("Отчёт для педиатра.pdf", in: en), "Pediatrician Report.pdf")
         let draftKeys = [
@@ -100,6 +100,18 @@ final class LocalizationTests: XCTestCase {
             "Можно остаться или закрыть форму. Несохранённые данные могут остаться в черновике.",
         ]
         for key in draftKeys {
+            XCTAssertNotEqual(localized(key, in: en), key)
+            XCTAssertNotEqual(localized(key, in: kk), key)
+        }
+        // LOC / HE-ARCH: archive entry points and failure recovery must not fall back to Russian.
+        for key in [
+            "Медицинский архив", "Входящие · На проверке", "Сканировать документ",
+            "Камера недоступна", "Можно выбрать документ из Фото или Файлов.",
+            "Подтвердить и сохранить", "Не удалось создать копию в выбранной папке.",
+            "Отбросить несохранённый скан?", "Отменить импорт",
+            "Если сохранение уже началось, документ может появиться в архиве.",
+            "При отмене проверьте папку: незавершённая копия с пометкой INCOMPLETE может остаться, если Файлы не позволят её удалить.",
+        ] {
             XCTAssertNotEqual(localized(key, in: en), key)
             XCTAssertNotEqual(localized(key, in: kk), key)
         }

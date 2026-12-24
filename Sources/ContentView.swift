@@ -99,6 +99,9 @@ struct ContentView: View {
     }
 
     @Bindable var store: AppStore
+    @Binding var medicalArchivePresented: Bool
+    @Binding var archivePresentationActive: Bool
+    @Binding var archiveDismissalGeneration: UUID
     private let pro = MalyshPro.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var hasRevealedToday = !AppDesign.Motion.animationsEnabled
@@ -112,6 +115,8 @@ struct ContentView: View {
     @State private var showDiaper = false
     @State private var showWidgetSleep = false
     @State private var showSettings = false
+    @State private var opensMedicalArchiveAfterSettings = false
+    @State private var awaitsMedicalArchiveDismissal = false
     @State private var showHealthSettings = false
     @State private var showsProPaywall = false
     @State private var proPaywallSource: ProPaywallSource?
@@ -138,6 +143,7 @@ struct ContentView: View {
     @State private var adjustingStart: CareEvent?
     @State private var pendingWidgetRoute: WidgetRoute?
     @State private var activityRouteTask: Task<Void, Never>?
+    @State private var activeActivityRoute: WidgetRoute?
     @State private var widgetRouteInbox = WidgetRouteInbox.shared
     @State private var milestonePrompt: MilestonePrompt?
     @State private var milestoneInitialSound = false
@@ -163,8 +169,12 @@ struct ContentView: View {
         showFeed || showReminderFeed || showDiaper || showWidgetSleep || store.errorMessage != nil
     }
 
+    private var archiveBlocksPresentation: Bool {
+        opensMedicalArchiveAfterSettings || awaitsMedicalArchiveDismissal || archivePresentationActive
+    }
+
     private var hasReviewBlockingPresentation: Bool {
-        hasCareDialog || pendingBottle != nil
+        archiveBlocksPresentation || hasCareDialog || pendingBottle != nil
             || showSettings || showHealthSettings || showsProPaywall || showsHealthOnboarding
             || showPhotos || editing != nil || editingMeasurement != nil
             || adjustingStart != nil
@@ -334,10 +344,38 @@ struct ContentView: View {
         .sheet(isPresented: $showSettings, onDismiss: {
             activeRouteBlockingSheets.remove(.settings)
             inviteOnOpen = false
-            didDismissHealthPlacementSheet()
+            if opensMedicalArchiveAfterSettings {
+                opensMedicalArchiveAfterSettings = false
+                awaitsMedicalArchiveDismissal = true
+                DispatchQueue.main.async { medicalArchivePresented = true }
+            } else {
+                didDismissHealthPlacementSheet()
+            }
         }) {
-            SettingsView(store: store, inviteOnOpen: inviteOnOpen)
-                .onAppear { activeRouteBlockingSheets.insert(.settings) }
+            SettingsView(store: store, inviteOnOpen: inviteOnOpen, openMedicalArchive: {
+                opensMedicalArchiveAfterSettings = true
+                showSettings = false
+            })
+            .onAppear { activeRouteBlockingSheets.insert(.settings) }
+        }
+        .onChange(of: archiveDismissalGeneration) { _, _ in
+            awaitsMedicalArchiveDismissal = false
+            if widgetRouteInbox.pendingHealth != nil || widgetRouteInbox.pendingMilestone != nil {
+                pendingWidgetRoute = nil
+            } else if widgetRouteInbox.pending != nil {
+                receiveWidgetRoute()
+            }
+            didDismissHealthPlacementSheet()
+        }
+        .onChange(of: archiveBlocksPresentation) { _, blocked in
+            if blocked, let route = activeActivityRoute {
+                activityRouteTask?.cancel()
+                activityRouteTask = nil
+                activeActivityRoute = nil
+                if pendingWidgetRoute == nil {
+                    pendingWidgetRoute = route
+                }
+            }
         }
         .sheet(isPresented: $showHealthSettings, onDismiss: {
             activeRouteBlockingSheets.remove(.healthSettings)
@@ -450,6 +488,7 @@ struct ContentView: View {
         .onDisappear {
             activityRouteTask?.cancel()
             activityRouteTask = nil
+            activeActivityRoute = nil
         }
         .onChange(of: widgetRouteInbox.pending) { receiveWidgetRoute() }
         .onChange(of: widgetRouteInbox.pendingMilestone, initial: true) { _, route in
@@ -459,6 +498,7 @@ struct ContentView: View {
             milestonePrompt = nil
             activityRouteTask?.cancel()
             activityRouteTask = nil
+            activeActivityRoute = nil
             pendingWidgetRoute = nil
         }
         .onChange(of: milestoneRouteAction, initial: true) { _, action in
@@ -508,6 +548,7 @@ struct ContentView: View {
                 pendingWidgetRoute = nil
                 activityRouteTask?.cancel()
                 activityRouteTask = nil
+                activeActivityRoute = nil
             }
             openPendingHealthLink()
         }
@@ -1304,7 +1345,8 @@ struct ContentView: View {
         HealthLinkContext(
             access: store.healthProAccess,
             storeReady: store.ready,
-            hasBlockingPresentation: healthDraftPresented || todayHealthEditor != nil || editing != nil
+            hasBlockingPresentation: archiveBlocksPresentation || healthDraftPresented || todayHealthEditor != nil ||
+                editing != nil
                 || editingMeasurement != nil || showSettings || showHealthSettings || showPhotos
                 || photoPresentationBusy || profilePhotoAddBusy || albumPresentationBusy || hasCareDialog
                 || widgetRouteAwaitsSheetDismissal || proPaywallSource != nil || milestonePrompt != nil
@@ -1342,7 +1384,7 @@ struct ContentView: View {
     }
 
     private var canPromptMilestone: Bool {
-        store.milestonesEnabled && store.ready && !store.cloudSwitchInProgress
+        store.milestonesEnabled && store.ready && !store.cloudSwitchInProgress && !archiveBlocksPresentation
             && !store.diaryRemovalInProgress && store.replacingDiaryID == nil && !store.milestoneRouteAccessPending
             && activeRouteBlockingSheets.isEmpty && !milestonePresented && !hasCareDialog && pendingBottle == nil
             && adjustingStart == nil && !healthDraftPresented && todayHealthEditor == nil && editing == nil
@@ -1471,12 +1513,15 @@ struct ContentView: View {
         activityScrollRequest += 1
         activityRouteTask?.cancel()
         activityRouteTask = nil
+        activeActivityRoute = nil
         pendingWidgetRoute = route
         openPendingWidgetRoute()
     }
 
     private func openPendingWidgetRoute() {
-        guard store.ready, todayHealthEditor == nil, !showHealthSettings, milestonePrompt == nil, !milestonePresented,
+        guard store.ready, !archiveBlocksPresentation,
+              widgetRouteInbox.pendingHealth == nil, widgetRouteInbox.pendingMilestone == nil,
+              todayHealthEditor == nil, !showHealthSettings, milestonePrompt == nil, !milestonePresented,
               !widgetRouteAwaitsSheetDismissal, proPaywallSource == nil,
               let route = pendingWidgetRoute else { return }
         guard route.destination == .activity || route.babyID == nil || route.babyID == store.baby?.id else {
@@ -1500,7 +1545,7 @@ struct ContentView: View {
         }
         if route.destination == .activity {
             pendingWidgetRoute = nil
-            activityRouteTask = Task { await openActivityRoute(route) }
+            startActivityRoute(route)
             return
         }
         if route.destination != .history, !todayObservationPath.isEmpty {
@@ -1546,7 +1591,7 @@ struct ContentView: View {
         do {
             guard !store.diaryRemovalInProgress else { throw AppStore.ActivityActionFailure.unavailable }
             try? await store.refresh()
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, !deferActivityForArchive(route) else { return }
             guard !store.diaryRemovalInProgress, !store.cloudSwitchInProgress else {
                 throw AppStore.ActivityActionFailure.unavailable
             }
@@ -1574,17 +1619,35 @@ struct ContentView: View {
                 showActivity(event)
                 return
             }
-            try await waitForPartnerRecord(eventID: eventID, babyID: babyID)
+            try await waitForPartnerRecord(eventID: eventID, babyID: babyID, route: route)
         } catch {
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, !deferActivityForArchive(route) else { return }
             store.errorMessage = error.localizedDescription
             return
         }
     }
 
+    private func startActivityRoute(_ route: WidgetRoute) {
+        activeActivityRoute = route
+        activityRouteTask = Task {
+            await openActivityRoute(route)
+            if !Task.isCancelled {
+                activeActivityRoute = nil
+            }
+        }
+    }
+
+    private func deferActivityForArchive(_ route: WidgetRoute) -> Bool {
+        guard archiveBlocksPresentation else { return false }
+        if pendingWidgetRoute == nil {
+            pendingWidgetRoute = route
+        }
+        return true
+    }
+
     /// A remote alert can arrive before its CloudKit record. Use the normal
     /// background import pipeline while the user is in the target diary.
-    private func waitForPartnerRecord(eventID: UUID, babyID: UUID) async throws {
+    private func waitForPartnerRecord(eventID: UUID, babyID: UUID, route: WidgetRoute) async throws {
         guard PartnerPushConfiguration.current != nil else {
             store.errorMessage = String(
                 localized: "Запись недоступна. Возможно, она была удалена или доступ к дневнику изменился."
@@ -1594,7 +1657,9 @@ struct ContentView: View {
         tab = 0
         for _ in 0 ..< 12 {
             try await Task.sleep(for: .seconds(1))
-            guard store.selectedID == babyID, store.visibleBabies.contains(where: { $0.id == babyID }) else { return }
+            try Task.checkCancellation()
+            guard !deferActivityForArchive(route), store.selectedID == babyID,
+                  store.visibleBabies.contains(where: { $0.id == babyID }) else { return }
             if let event = store.selectedEvent(id: eventID) {
                 showActivity(event)
                 return
@@ -1677,7 +1742,8 @@ struct ContentView: View {
             pro.showsShortcutPaywall = false
             return
         }
-        guard milestonePrompt == nil, !milestonePresented, !hasCareDialog, editing == nil, editingMeasurement == nil,
+        guard !archiveBlocksPresentation, milestonePrompt == nil, !milestonePresented, !hasCareDialog,
+              editing == nil, editingMeasurement == nil,
               !showSettings,
               !showHealthSettings, !showPhotos, !photoPresentationBusy, !profilePhotoAddBusy, !albumPresentationBusy,
               !healthDraftPresented, todayHealthEditor == nil, !widgetRouteAwaitsSheetDismissal else { return }

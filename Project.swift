@@ -96,7 +96,7 @@ let project = Project(
         .target(name: "Malysh", destinations: [.iPhone], product: .app,
                 bundleId: "dev.dimensi.malysh", deploymentTargets: .iOS(minimumIOS),
                 infoPlist: .extendingDefault(with: [
-                    "NSCameraUsageDescription": "Сфотографировать малыша и добавить снимок в семейный дневник.",
+                    "NSCameraUsageDescription": "Сканировать медицинские документы и фотографировать малыша для дневника.",
                     "NSCalendarsFullAccessUsageDescription": "Выбрать существующее событие календаря для связи с визитом в разделе «Здоровье».",
                     "NSPhotoLibraryAddUsageDescription": "Сохранять фото и видео в «Фото» на этом iPhone.",
                     "CFBundleDisplayName": "$(INFOPLIST_KEY_CFBundleDisplayName)", "CFBundleDevelopmentRegion": "ru",

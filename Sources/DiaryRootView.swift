@@ -7,6 +7,10 @@ struct DiaryRootView: View {
     @State private var name = ""
     @State private var born = false
     @State private var birthday = Date()
+    @State private var showsMedicalArchive = false
+    @State private var archiveHasPendingScan = false
+    @State private var archiveDismissalGeneration = UUID()
+    @State private var archivePresentationActive = false
     @FocusState private var nameFocused: Bool
 
     private enum Step {
@@ -14,45 +18,79 @@ struct DiaryRootView: View {
     }
 
     var body: some View {
-        if store.launchState == .diary {
-            ContentView(store: store)
-                .onAppear {
-                    step = .welcome
-                    name = ""
-                    born = false
-                    birthday = Date()
-                }
-        } else {
-            ScrollView {
-                VStack(alignment: .leading, spacing: AppDesign.Spacing.section) {
-                    if store.cloudSwitchInProgress {
-                        cloudSwitchProgress
-                    } else {
-                        screen
+        Group {
+            if store.launchState == .diary {
+                ContentView(store: store, medicalArchivePresented: archivePresentation,
+                            archivePresentationActive: $archivePresentationActive,
+                            archiveDismissalGeneration: $archiveDismissalGeneration)
+                    .onAppear {
+                        step = .welcome
+                        name = ""
+                        born = false
+                        birthday = Date()
                     }
-                }
-                .frame(maxWidth: 480, alignment: .leading)
-                .padding(AppDesign.Spacing.contentInset)
-                .padding(.vertical, AppDesign.Spacing.row)
-                .frame(maxWidth: .infinity)
-            }
-            .id(step)
-            .scrollDismissesKeyboard(.interactively)
-            .background(AppDesign.Palette.groupedBackground.ignoresSafeArea())
-            .tint(AppDesign.Palette.accent)
-            .alert("Не удалось выполнить действие", isPresented: Binding(
-                get: { store.ready && store.errorMessage != nil },
-                set: {
-                    if !$0 {
-                        store.errorMessage = nil
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: AppDesign.Spacing.section) {
+                        if store.cloudSwitchInProgress {
+                            cloudSwitchProgress
+                        } else {
+                            screen
+                        }
+                        Button("Медицинский архив") { archivePresentation.wrappedValue = true }
+                            .frame(minHeight: AppDesign.Metrics.minimumTouch)
+                            .accessibilityIdentifier("onboarding.medical.archive")
                     }
+                    .frame(maxWidth: 480, alignment: .leading)
+                    .padding(AppDesign.Spacing.contentInset)
+                    .padding(.vertical, AppDesign.Spacing.row)
+                    .frame(maxWidth: .infinity)
                 }
-            )) {
-                Button("Понятно", role: .cancel) { store.errorMessage = nil }
-            } message: {
-                Text(store.errorMessage ?? "")
+                .id(step)
+                .scrollDismissesKeyboard(.interactively)
+                .background(AppDesign.Palette.groupedBackground.ignoresSafeArea())
+                .tint(AppDesign.Palette.accent)
+                .alert("Не удалось выполнить действие", isPresented: Binding(
+                    get: { store.ready && store.errorMessage != nil },
+                    set: {
+                        if !$0 {
+                            store.errorMessage = nil
+                        }
+                    }
+                )) {
+                    Button("Понятно", role: .cancel) { store.errorMessage = nil }
+                } message: {
+                    Text(store.errorMessage ?? "")
+                }
             }
         }
+        .sheet(isPresented: archivePresentation, onDismiss: {
+            archivePresentationActive = false
+            archiveDismissalGeneration = UUID()
+        }) {
+            NavigationStack {
+                MedicalArchiveRoute(hasPendingScan: $archiveHasPendingScan)
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("Готово") { showsMedicalArchive = false }
+                                .disabled(archiveHasPendingScan)
+                        }
+                    }
+            }
+            .interactiveDismissDisabled(archiveHasPendingScan)
+        }
+    }
+
+    private var archivePresentation: Binding<Bool> {
+        Binding(
+            get: { showsMedicalArchive },
+            set: {
+                if $0 {
+                    archivePresentationActive = true
+                }
+                showsMedicalArchive = $0
+            }
+        )
     }
 
     @ViewBuilder private var screen: some View {

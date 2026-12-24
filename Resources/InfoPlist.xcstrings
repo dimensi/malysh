@@ -72,19 +72,19 @@
         "en-US": {
           "stringUnit": {
             "state": "needs_review",
-            "value": "Take a photo of your baby and add it to the shared family diary."
+            "value": "Scan medical documents and take photos of your baby for the family diary."
           }
         },
         "kk-Cyrl": {
           "stringUnit": {
             "state": "needs_review",
-            "value": "Сәбиді суретке түсіріп, отбасылық күнделікке қосу үшін."
+            "value": "Медициналық құжаттарды сканерлеу және отбасылық күнделік үшін сәбиді суретке түсіру үшін."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Сфотографировать малыша и добавить снимок в семейный дневник."
+            "value": "Сканировать медицинские документы и фотографировать малыша для дневника."
           }
         }
       }

@@ -28,6 +28,7 @@ struct SettingsView: View {
     }
 
     var inviteOnOpen = false
+    var openMedicalArchive: () -> Void
     private let pro = MalyshPro.shared
     @State private var showsSettingsUpgrade = false
     @State private var opensHealthAfterUpgrade = false
@@ -198,6 +199,13 @@ struct SettingsView: View {
                     .tint(.primary)
                     .disabled(store.healthProAccess == .checking)
                     .accessibilityIdentifier("health.settings")
+                    Button {
+                        openMedicalArchive()
+                    } label: {
+                        settingsLabel("Медицинский архив", symbol: "folder.fill", color: .teal)
+                    }
+                    .tint(.primary)
+                    .accessibilityIdentifier("medical.archive.open")
                 }
                 Section {
                     if pro.monetizationEnabled {
