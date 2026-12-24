@@ -291,6 +291,8 @@ final class PartnerPushTests: XCTestCase {
         XCTAssertFalse(json.contains("localizedAlertsV1"), "default registration must omit the new flag")
         XCTAssertFalse(json.contains("alertLanguage"), "legacy registration must not send an app language")
 
+        XCTAssertEqual(AppLocalizationIdentity.partnerAlertLanguage(for: nil), "ru")
+        XCTAssertEqual(AppLocalizationIdentity.partnerAlertLanguage(for: "fr"), "ru")
         for (localization, language) in [("ru", "ru"), ("kk", "kk-Cyrl"), ("en-US", "en-US")] {
             let appLanguage = AppLocalizationIdentity.partnerAlertLanguage(for: localization)
             XCTAssertEqual(appLanguage, language)

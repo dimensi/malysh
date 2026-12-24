@@ -10,9 +10,9 @@ enum AppLocalizationIdentity {
 
     static func partnerAlertLanguage(for localization: String?) -> String {
         switch localization.flatMap({ Locale.Language(identifier: $0).languageCode?.identifier }) {
-        case "ru": "ru"
+        case "en": "en-US"
         case "kk": "kk-Cyrl"
-        default: "en-US"
+        default: "ru"
         }
     }
 
