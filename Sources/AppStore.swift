@@ -40,8 +40,7 @@ final class AppStore {
     let health: HealthStore
     let healthSync = HealthSyncController()
     @ObservationIgnored private lazy var healthAccessUpdates: HealthAccessUpdates? = {
-        guard storesPreferences, let configuration = Self.healthSyncConfiguration,
-              configuration.environment == "sandbox" else { return nil }
+        guard storesPreferences, let configuration = Self.healthSyncConfiguration else { return nil }
         return HealthAccessUpdates(configuration: configuration)
     }()
 
@@ -2992,7 +2991,7 @@ final class AppStore {
 
     private func healthAccessContext(_ membership: PartnerPushMembership) -> HealthSyncContext? {
         guard storesPreferences, persistence.cloudEnabled, let configuration = Self.healthSyncConfiguration,
-              configuration.environment == "sandbox", membership.diary.isOwner,
+              membership.diary.isOwner,
               membership.diary.ownerRecordName == membership.account
         else { return nil }
         return HealthSyncContext(

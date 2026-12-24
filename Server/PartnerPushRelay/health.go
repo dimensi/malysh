@@ -92,7 +92,7 @@ func healthInvocation(ctx context.Context, call invocation, env string) response
 	token := os.Getenv("CLOUDKIT_" + strings.ToUpper(env) + "_API_TOKEN")
 	ck := cloudKit{client: healthCloudClient, apiTokens: map[string]string{env: token}}
 	handler := healthHandler{
-		environment: env, apiToken: token, authorize: healthCloudAuthorization(env, ck),
+		environment: env, apiToken: token, authorize: healthCloudAuthorization(env, path, ck),
 		open: openHealthRepository,
 	}
 	w := httptest.NewRecorder()
@@ -105,7 +105,7 @@ func healthInvocation(ctx context.Context, call invocation, env string) response
 }
 
 func knownHealthRoute(path string) bool {
-	return path == "/health" || path == "/v1/config" || path == "/v1/health"
+	return path == "/health" || path == "/v1/config" || path == "/v1/health" || path == "/v2/health"
 }
 
 func (h healthHandler) ServeHTTP(w http.ResponseWriter, req *http.Request) {
@@ -116,7 +116,7 @@ func (h healthHandler) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	method := http.MethodGet
-	if path == "/v1/health" {
+	if path == "/v1/health" || path == "/v2/health" {
 		method = http.MethodPost
 	}
 	if req.Method != method {
@@ -124,9 +124,9 @@ func (h healthHandler) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	if h.apiToken == "" {
-		if path == "/v1/health" {
+		if path == "/v1/health" || path == "/v2/health" {
 			code := "share_unavailable"
-			if h.environment == "sandbox" {
+			if healthUsesRoster(h.environment, path) {
 				code = "identity_unavailable"
 			}
 			writeHealthError(w, http.StatusServiceUnavailable, code)
@@ -154,7 +154,7 @@ func (h healthHandler) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 			return
 		}
 		w.WriteHeader(http.StatusOK)
-	case "/v1/health":
+	case "/v1/health", "/v2/health":
 		h.sync(w, req)
 	}
 }
@@ -199,7 +199,7 @@ func (h healthHandler) sync(w http.ResponseWriter, req *http.Request) {
 			return
 		}
 	case "roster", "revoke":
-		if h.environment != "sandbox" || *input.Version != 0 || input.Blob != nil || input.NewCapability != nil {
+		if !healthUsesRoster(h.environment, req.URL.Path) || *input.Version != 0 || input.Blob != nil || input.NewCapability != nil {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}

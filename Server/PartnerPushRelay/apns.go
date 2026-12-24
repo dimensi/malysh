@@ -176,7 +176,7 @@ func collapseKey(eventID, transition string) string {
 func alertNotification(d registration, e eventInput) notification {
 	var alert any
 	if d.LocalizedAlertsV1 {
-		alert = localizedAlert(e, false)
+		alert = localizedAlert(e, false, d.AlertLanguage)
 	} else {
 		body := detailedBody(e, e.ActorRole)
 		alert = map[string]string{"title": "Малыш", "body": body}
@@ -258,8 +258,13 @@ func partnerEventPayload(d registration, e eventInput) map[string]any {
 // localizedAlert builds the standard Localizable.strings lookup payload.
 // Regular alerts use title-loc-key/loc-key at the alert dictionary level;
 // ActivityKit uses its own alert.title/alert.body objects with loc-key.
-func localizedAlert(e eventInput, activityKit bool) any {
+func localizedAlert(e eventInput, activityKit bool, language string) any {
 	key := localizedBodyKey(e)
+	if localized := partnerAlertStrings[language]; localized != nil {
+		if title, body := localized["notification.partner.title"], localized[key]; title != "" && body != "" {
+			return map[string]string{"title": title, "body": body}
+		}
+	}
 	if activityKit {
 		body := map[string]any{"loc-key": key}
 		return map[string]any{
@@ -437,7 +442,7 @@ func activityNotification(d registration, state eventState, token, action string
 			// a later update by the other parent.
 			alertEvent := e
 			alertEvent.ActorRole = actorRole
-			aps["alert"] = localizedAlert(alertEvent, true)
+			aps["alert"] = localizedAlert(alertEvent, true, d.AlertLanguage)
 		} else {
 			aps["alert"] = map[string]string{"title": "Малыш", "body": detailedBody(e, actorRole)}
 		}

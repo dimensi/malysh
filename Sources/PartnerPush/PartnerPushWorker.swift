@@ -9,6 +9,7 @@ actor PartnerPushWorker {
         var pushToStartToken: String?
         var kinds: [EventKind]
         var suppressActivities = false
+        var alertLanguage: String?
     }
 
     struct ActivityToken: Equatable, Sendable {
@@ -49,6 +50,7 @@ actor PartnerPushWorker {
         let suppressActivities: Bool
         /// Optional capability flag; omitted for old-server/default compatibility.
         let localizedAlertsV1: Bool?
+        let alertLanguage: String?
         let revision: UInt64
         let roster: PartnerPushRoster?
 
@@ -61,6 +63,7 @@ actor PartnerPushWorker {
             kinds = preferences.kinds
             suppressActivities = preferences.suppressActivities
             self.localizedAlertsV1 = localizedAlertsV1 ? true : nil
+            alertLanguage = localizedAlertsV1 ? preferences.alertLanguage : nil
             self.revision = revision
             self.roster = roster
         }
