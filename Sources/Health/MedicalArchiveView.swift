@@ -11,7 +11,7 @@ private struct MedicalArchivePhoto: Transferable {
     let data: Data
 
     static var transferRepresentation: some TransferRepresentation {
-        FileRepresentation(importedContentType: .image, shouldAttemptToOpenInPlace: true) { received in
+        FileRepresentation(importedContentType: .image, shouldAttemptToOpenInPlace: false) { received in
             try MedicalArchivePhoto(data: MedicalArchive.boundedData(from: received.file))
         }
     }
@@ -124,11 +124,10 @@ private struct MedicalArchiveView: View {
                 } message: {
                     Text("""
                     В копии будут оригиналы и названия документов. Малыш не шифрует копию в выбранной папке. \
-                    Не выбирайте общую папку, если не хотите раскрывать эти данные.
+                    Не выбирайте общую папку, если не хотите раскрывать эти данные. \
+                    При отмене проверьте папку: незавершённая копия с пометкой INCOMPLETE может остаться, \
+                    если Файлы не позволят её удалить.
                     """)
-                    Text(
-                        "При отмене проверьте папку: незавершённая копия с пометкой INCOMPLETE может остаться, если Файлы не позволят её удалить."
-                    )
                 }
             }
             if working {

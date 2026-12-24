@@ -6,6 +6,20 @@ final class HealthNavigationUITests: XCTestCase {
         continueAfterFailure = false
     }
 
+    // HE-ARCH: SwiftUI must not omit either warning before exporting sensitive originals.
+    func testMedicalArchiveExportWarnsAboutOpenAndIncompleteCopies() {
+        let app = launch(["--medical-archive-fixture"])
+        app.buttons["settings.open"].tap()
+        scrollToAndTap(app.buttons["medical.archive.open"], in: app)
+        let export = app.buttons["Экспортировать копию"]
+        XCTAssertTrue(export.waitUntilEnabled())
+        scrollToAndTap(export, in: app)
+        XCTAssertTrue(app.buttons["Выбрать папку"].waitUntilHittable())
+        let warning = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "не шифрует")).firstMatch
+        XCTAssertTrue(warning.exists)
+        XCTAssertTrue(warning.label.contains("INCOMPLETE"))
+    }
+
     // HE-ARCH: a failed scan stays in the archive until the user explicitly discards it.
     func testMedicalArchiveRequiresConfirmationToDiscardUnsavedScan() {
         let app = launch(["--medical-archive-fixture", "--medical-archive-pending-scan-fixture"])
