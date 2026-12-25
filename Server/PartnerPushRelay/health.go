@@ -48,7 +48,7 @@ type healthRepository interface {
 	DeletionStatus(ctx context.Context, family string, intent healthDeletionIntent) (string, healthSnapshot, error)
 }
 
-type healthAuthorize func(http.ResponseWriter, context.Context, healthRequest, signedRequest) (string, bool, healthAuthorization)
+type healthAuthorize func(http.ResponseWriter, context.Context, healthRequest) (string, bool, healthAuthorization)
 
 type healthHandler struct {
 	environment string
@@ -132,11 +132,7 @@ func (h healthHandler) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	}
 	if h.apiToken == "" {
 		if path == "/v1/health" || path == "/v2/health" {
-			code := "share_unavailable"
-			if healthUsesRoster(h.environment, path) {
-				code = "identity_unavailable"
-			}
-			writeHealthError(w, http.StatusServiceUnavailable, code)
+			writeHealthError(w, http.StatusServiceUnavailable, "identity_unavailable")
 		} else {
 			w.WriteHeader(http.StatusServiceUnavailable)
 		}
@@ -213,7 +209,7 @@ func (h healthHandler) sync(w http.ResponseWriter, req *http.Request) {
 			return
 		}
 	case "roster", "revoke", "inspect":
-		if !healthUsesRoster(h.environment, req.URL.Path) || *input.Version != 0 || input.Blob != nil || input.NewCapability != nil {
+		if *input.Version != 0 || input.Blob != nil || input.NewCapability != nil {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
@@ -237,7 +233,7 @@ func (h healthHandler) sync(w http.ResponseWriter, req *http.Request) {
 	}
 
 	ctx := req.Context()
-	family, owner, auth := h.authorize(w, ctx, input, signed)
+	family, owner, auth := h.authorize(w, ctx, input)
 	if family == "" {
 		return
 	}

@@ -22,10 +22,9 @@ const (
 )
 
 type healthAuthorization struct {
-	guest         string
-	write         bool
-	verifiedShare bool
-	roster        *storedRoster
+	guest  string
+	write  bool
+	roster *storedRoster
 }
 
 func (a healthAuthorization) usesRoster() bool { return a.guest != "" || a.roster != nil }
@@ -41,11 +40,6 @@ type healthRosterState struct {
 	DeletionReceipts map[string]healthDeletionReceipt `json:"-"`
 }
 
-// All routes use the public identity and owner-published roster protocol.
-func healthUsesRoster(_, _ string) bool {
-	return true
-}
-
 func healthCloudAuthorization(environment, path string, ck cloudKit) healthAuthorize {
 	legacyOwner := environment == "production" && path == "/v1/health"
 	return healthIdentityAuthorization(ck.publicIdentity, legacyOwner)
@@ -55,13 +49,7 @@ func (a healthAuthorization) checkGuest(r healthRosterState, now time.Time) erro
 	if r.Revoked {
 		return healthRevoked
 	}
-	// A v1 client already proved current membership through CloudKit. An
-	// unpublished roster grants it the legacy access, but once a roster is
-	// published its participant and revocation fences apply to both routes.
-	if a.verifiedShare && r.IssuedAt == 0 {
-		return nil
-	}
-	if !a.verifiedShare && now.UnixMilli() >= r.ExpiresAt {
+	if now.UnixMilli() >= r.ExpiresAt {
 		return healthRosterExpired
 	}
 	switch r.Participants[a.guest] {
@@ -100,7 +88,7 @@ func (r healthRosterState) confirm(incoming *storedRoster, now time.Time, erase 
 }
 
 func healthIdentityAuthorization(resolve func(context.Context, string, string) (string, error), legacyOwner bool) healthAuthorize {
-	return func(w http.ResponseWriter, ctx context.Context, input healthRequest, _ signedRequest) (string, bool, healthAuthorization) {
+	return func(w http.ResponseWriter, ctx context.Context, input healthRequest) (string, bool, healthAuthorization) {
 		var auth healthAuthorization
 		caller, err := resolve(ctx, input.Environment, input.WebAuthToken)
 		owner := caller == input.Diary.OwnerRecordName
@@ -151,40 +139,6 @@ func healthIdentityAuthorization(resolve func(context.Context, string, string) (
 		d := input.Diary
 		// The local diary UUID is not part of the CloudKit share identity.
 		return digest(input.Environment, d.OwnerRecordName, d.ZoneName, d.ShareRecordName), owner, auth
-	}
-}
-
-func healthShareAuthorization(ck shareVerifier) healthAuthorize {
-	return func(w http.ResponseWriter, ctx context.Context, input healthRequest, signed signedRequest) (string, bool, healthAuthorization) {
-		var auth healthAuthorization
-		if input.Roster != nil || input.Action == "roster" || input.Action == "revoke" {
-			w.WriteHeader(http.StatusBadRequest)
-			return "", false, auth
-		}
-		access, err := ck.verify(ctx, signed)
-		if err != nil {
-			if errors.Is(err, errForbidden) {
-				writeHealthError(w, http.StatusForbidden, "share_denied")
-			} else {
-				writeHealthError(w, http.StatusServiceUnavailable, "share_unavailable")
-			}
-			return "", false, auth
-		}
-		if access.Family == "" || access.Current != digest(input.Environment, input.Account) || !access.Accepted[access.Current] {
-			writeHealthError(w, http.StatusForbidden, "membership")
-			return "", false, auth
-		}
-		owner := *input.Diary.IsOwner && access.Current == digest(input.Environment, input.Diary.OwnerRecordName)
-		if input.Action == "push" && !owner && !access.CanWrite {
-			writeHealthError(w, http.StatusForbidden, "permission")
-			return "", false, auth
-		}
-		if !owner {
-			auth.guest = access.Current
-			auth.write = input.Action == "push"
-			auth.verifiedShare = true
-		}
-		return access.Family, owner, auth
 	}
 }
 

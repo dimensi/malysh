@@ -192,32 +192,23 @@ func (r *healthMemoryRepository) confirm(family string, roster *storedRoster, er
 	return nil
 }
 
-type healthVerifierFunc func(context.Context, signedRequest) (shareAccess, error)
-
-func (f healthVerifierFunc) verify(ctx context.Context, req signedRequest) (shareAccess, error) {
-	return f(ctx, req)
-}
-
-func verifyHealthStub(_ context.Context, req signedRequest) (shareAccess, error) {
-	if req.Environment != "sandbox" || req.Diary.ID != stubHealthDiaryID ||
-		req.Diary.ShareRecordName != stubHealthShare || req.Diary.ZoneName != stubHealthZone ||
-		req.Diary.OwnerRecordName != stubHealthOwner {
-		return shareAccess{}, errForbidden
-	}
+func stubHealthIdentity(_ context.Context, environment, token string) (string, error) {
 	account, ok := map[string]string{
 		"health-stub-owner-token":  stubHealthOwner,
 		"health-stub-writer-token": stubHealthWriter,
 		"health-stub-reader-token": stubHealthReader,
-	}[req.WebAuthToken]
-	if !ok || *req.Diary.IsOwner != (account == stubHealthOwner) {
-		return shareAccess{}, errForbidden
+	}[token]
+	if !ok || environment != "sandbox" {
+		return "", errForbidden
 	}
-	return shareAccess{
-		Family:   digest(req.Environment, stubHealthOwner, stubHealthZone, stubHealthShare),
-		Current:  digest(req.Environment, account),
-		Accepted: map[string]bool{digest(req.Environment, account): true},
-		CanWrite: account == stubHealthWriter,
-	}, nil
+	return account, nil
+}
+
+func stubHealthRoster() *partnerRoster {
+	return &partnerRoster{
+		Version: 1, DiaryID: stubHealthDiaryID, OwnerRecordName: stubHealthOwner, IssuedAt: 1000,
+		Participants: []rosterParticipant{{stubHealthOwner, "owner"}, {stubHealthWriter, "readWrite"}, {stubHealthReader, "readOnly"}},
+	}
 }
 
 func newStubHealthHandler() (healthHandler, *healthMemoryRepository) {
@@ -227,7 +218,7 @@ func newStubHealthHandler() (healthHandler, *healthMemoryRepository) {
 	}
 	return healthHandler{
 		environment: "sandbox", apiToken: "health-stub-api-token",
-		authorize: healthShareAuthorization(healthVerifierFunc(verifyHealthStub)),
+		authorize: healthIdentityAuthorization(stubHealthIdentity, false),
 		open: func(context.Context) (healthRepository, func(), error) {
 			return repo, func() {}, nil
 		},
@@ -412,11 +403,8 @@ func testHealthRosterLifecycle(t *testing.T, environment, path string) {
 	version := int64(0)
 	capability, wrongCode := strings.Repeat("a", 64), strings.Repeat("b", 64)
 	blob := "AAEC"
-	roster := &partnerRoster{
-		Version: 1, DiaryID: stubHealthDiaryID, OwnerRecordName: stubHealthOwner,
-		IssuedAt:     repo.now.UnixMilli(),
-		Participants: []rosterParticipant{{stubHealthOwner, "owner"}, {stubHealthWriter, "readWrite"}, {stubHealthReader, "readOnly"}},
-	}
+	roster := stubHealthRoster()
+	roster.IssuedAt = repo.now.UnixMilli()
 	ownerReq := healthRequest{
 		Environment: environment, Account: stubHealthOwner, WebAuthToken: stubHealthOwner,
 		Diary:  diaryRef{stubHealthDiaryID, stubHealthShare, stubHealthZone, stubHealthOwner, &owner},
@@ -534,13 +522,13 @@ func testHealthRosterLifecycle(t *testing.T, environment, path string) {
 func TestHealthSnapshotLifecycle(t *testing.T) {
 	handler, repo := newStubHealthHandler()
 	verifications, opens, closes := 0, 0, 0
-	handler.authorize = healthShareAuthorization(healthVerifierFunc(func(ctx context.Context, req signedRequest) (shareAccess, error) {
+	handler.authorize = healthIdentityAuthorization(func(ctx context.Context, environment, token string) (string, error) {
 		verifications++
-		if req.WebAuthToken == "unavailable" {
-			return shareAccess{}, errUnavailable
+		if token == "unavailable" {
+			return "", errUnavailable
 		}
-		return verifyHealthStub(ctx, req)
-	}))
+		return stubHealthIdentity(ctx, environment, token)
+	}, false)
 	handler.open = func(context.Context) (healthRepository, func(), error) {
 		if repo.fail == "open" {
 			return nil, nil, errUnavailable
@@ -558,6 +546,9 @@ func TestHealthSnapshotLifecycle(t *testing.T) {
 			Diary:  diaryRef{stubHealthDiaryID, stubHealthShare, stubHealthZone, stubHealthOwner, &owner},
 			Action: action, Version: &version, Capability: capability, Blob: content, NewCapability: rotation,
 		}
+		if owner {
+			input.Roster = stubHealthRoster()
+		}
 		if role == "offline" {
 			input.WebAuthToken = "unavailable"
 		}
@@ -574,9 +565,11 @@ func TestHealthSnapshotLifecycle(t *testing.T) {
 				action, account, version, w.Code, w.Body.String(), got, code, verifications-before, opens, closes)
 		}
 	}
+	// HE-SYNC: the loopback Swift fixture must enforce the same roster gate as the deployed handler.
+	check("pull", stubHealthReader, "reader", capA, 0, nil, nil, 403, "", "roster_expired")
 	check("pull", stubHealthOwner, "owner", capA, 0, nil, nil, 404, `{"version":0}`, "")
 	check("compact", stubHealthOwner, "owner", capA, 0, &blob, nil, 404, `{"version":0}`, "")
-	check("push", stubHealthWriter, "writer", capA, 0, &blob, nil, 403, "", "permission")
+	check("push", stubHealthWriter, "writer", capA, 0, &blob, nil, 403, "", "roster_expired")
 	check("push", stubHealthOwner, "owner", capA, 0, &blob, nil, 200, `{"version":1}`, "")
 	check("pull", stubHealthReader, "reader", capA, 0, nil, nil, 200, `{"version":1,"changes":[{"version":1,"blob":"AAEC","reset":true}],"more":false}`, "")
 	check("pull", stubHealthReader, "reader", capA, 1, nil, nil, 200, `{"version":1,"changes":[],"more":false}`, "")
@@ -599,7 +592,8 @@ func TestHealthSnapshotLifecycle(t *testing.T) {
 	check("compact", stubHealthOwner, "owner", capB, 3, &blob, nil, 200, `{"version":4}`, "")
 	check("pull", stubHealthReader, "reader", capB, 0, nil, nil, 200, `{"version":4,"changes":[{"version":4,"blob":"AAEC","reset":true}],"more":false}`, "")
 	check("erase", stubHealthOwner, "owner", capB, 4, nil, nil, 200, `{"version":5}`, "")
-	check("pull", stubHealthWriter, "writer", capB, 4, nil, nil, 404, `{"version":5}`, "")
+	check("pull", stubHealthWriter, "writer", capB, 4, nil, nil, 403, "", "roster_expired")
+	check("pull", stubHealthOwner, "owner", capB, 4, nil, nil, 404, `{"version":5}`, "")
 	check("push", stubHealthOwner, "owner", capA, 0, &blob, nil, 409, "", "")
 	check("push", stubHealthOwner, "owner", capA, 5, &blob, nil, 409, "", "")
 	check("compact", stubHealthWriter, "writer", capA, 5, &blob, nil, 403, "", "permission")
@@ -607,9 +601,9 @@ func TestHealthSnapshotLifecycle(t *testing.T) {
 	check("compact", stubHealthOwner, "owner", capA, 5, &blob, nil, 200, `{"version":6}`, "")
 	check("pull", stubHealthReader, "reader", capA, 5, nil, nil, 200, `{"version":6,"changes":[{"version":6,"blob":"AAEC","reset":true}],"more":false}`, "")
 	before := opens
-	check("pull", stubHealthOwner, "writer", capA, 5, nil, nil, 403, "", "membership")
-	check("pull", stubHealthReader, "revoked", capA, 5, nil, nil, 403, "", "share_denied")
-	check("pull", stubHealthReader, "offline", capA, 5, nil, nil, 503, "", "share_unavailable")
+	check("pull", stubHealthOwner, "writer", capA, 5, nil, nil, 403, "", "identity_denied")
+	check("pull", stubHealthReader, "revoked", capA, 5, nil, nil, 403, "", "identity_denied")
+	check("pull", stubHealthReader, "offline", capA, 5, nil, nil, 503, "", "identity_unavailable")
 	if opens != before {
 		t.Fatal("repository opened without a verified identity")
 	}
@@ -631,7 +625,7 @@ func TestHealthConcurrentEditsAndPagination(t *testing.T) {
 		data, _ := json.Marshal(healthRequest{
 			Environment: "sandbox", Account: stubHealthOwner, WebAuthToken: "health-stub-owner-token",
 			Diary:  diaryRef{stubHealthDiaryID, stubHealthShare, stubHealthZone, stubHealthOwner, &owner},
-			Action: action, Version: &version, Capability: capability, Blob: blob,
+			Action: action, Version: &version, Capability: capability, Blob: blob, Roster: stubHealthRoster(),
 		})
 		w := httptest.NewRecorder()
 		handler.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/v1/health", bytes.NewReader(data)))
@@ -708,7 +702,7 @@ func TestHealthRejectsCrossEnvironmentRequestsBeforeAccess(t *testing.T) {
 		t.Run(tc.request+"_to_"+tc.service, func(t *testing.T) {
 			handler := healthHandler{
 				environment: tc.service, apiToken: "health-stub-api-token",
-				authorize: func(http.ResponseWriter, context.Context, healthRequest, signedRequest) (string, bool, healthAuthorization) {
+				authorize: func(http.ResponseWriter, context.Context, healthRequest) (string, bool, healthAuthorization) {
 					t.Fatal("mismatched request reached CloudKit verification")
 					return "", false, healthAuthorization{}
 				},

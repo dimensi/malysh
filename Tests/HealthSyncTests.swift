@@ -379,6 +379,9 @@ import XCTest
                 "owner", diary: diaryID, endpoint: endpoint, session: session, shareMissing: true
             )
             let base = records(diary: diaryID, count: 3)
+            await assertError(.rosterExpired) {
+                _ = try await reader.exchange(action: "pull", version: 0, key: self.key)
+            }
             let empty = try await owner.exchange(action: "pull", version: 0, key: key)
             XCTAssertTrue(empty.missing)
             XCTAssertEqual(empty.version, 0, "Start a fresh local Go stub for each run")
@@ -465,7 +468,10 @@ import XCTest
 
             let erased = try await owner.exchange(action: "erase", version: 3, key: key)
             XCTAssertEqual(erased.version, 4)
-            let afterErase = try await reader.exchange(action: "pull", version: 3, key: key, base: merged)
+            await assertError(.rosterExpired) {
+                _ = try await reader.exchange(action: "pull", version: 3, key: self.key, base: merged)
+            }
+            let afterErase = try await owner.exchange(action: "pull", version: 3, key: key, base: merged)
             XCTAssertTrue(afterErase.missing)
             XCTAssertNil(afterErase.records)
             XCTAssertEqual(afterErase.version, erased.version)
@@ -527,7 +533,15 @@ import XCTest
                                  if shareMissing {
                                      throw HealthSyncError.shareMissing
                                  }
-                                 return HealthSyncMembership(canWrite: true, roster: nil)
+                                 let roster = reference.isOwner ? PartnerPushRoster(
+                                     version: 1, diaryID: reference.id, ownerRecordName: reference.ownerRecordName,
+                                     issuedAt: 1000, participants: [
+                                         .init(recordName: reference.ownerRecordName, permission: "owner"),
+                                         .init(recordName: "_health_stub_writer", permission: "readWrite"),
+                                         .init(recordName: "_health_stub_reader", permission: "readOnly"),
+                                     ], revoked: nil
+                                 ) : nil
+                                 return HealthSyncMembership(canWrite: true, roster: roster)
                              }, verifyAccount: {})
         }
 
