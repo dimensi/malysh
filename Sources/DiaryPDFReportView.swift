@@ -4,8 +4,13 @@ import SwiftUI
 
 struct DiaryPDFReportView: View {
     let store: AppStore
-    let diaryID: UUID
-    let generation: UUID
+    @State private var target: DiaryExportTarget?
+
+    init(store: AppStore, diaryID: UUID, generation: UUID) {
+        self.store = store
+        _target = State(initialValue: generation == store.persistence.generation
+            ? store.exportTarget(for: diaryID) : nil)
+    }
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
@@ -41,9 +46,8 @@ struct DiaryPDFReportView: View {
     }
 
     private var hasAccess: Bool {
-        store.ready && !store.cloudSwitchInProgress && !store.diaryRemovalInProgress
-            && store.selectedID == diaryID && store.visibleBabies.contains(where: { $0.id == diaryID })
-            && store.persistence.isLoaded && store.persistence.generation == generation
+        guard let target else { return false }
+        return store.selectedID == target.id && store.exportTarget(for: target.id) == target
     }
 
     private var request: Request {
@@ -151,6 +155,7 @@ struct DiaryPDFReportView: View {
     }
 
     private func generate(_ job: Request) async {
+        guard let target else { return }
         do {
             try checkAccess(for: job)
             guard refreshDay() else { return }
@@ -158,7 +163,7 @@ struct DiaryPDFReportView: View {
 
             let snapshot = try await store.photoGallery.withExclusiveAccess {
                 try checkAccess(for: job)
-                return try await store.persistence.readDiarySnapshot(id: diaryID)
+                return try await store.persistence.readDiarySnapshot(id: target.id)
             }
             try checkAccess(for: job)
             let now = Date()

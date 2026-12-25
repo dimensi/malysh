@@ -3,11 +3,24 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
+/// Captured once when opening an export. A new readable root with the same
+/// UUID must not inherit the old preview, file or replacement confirmation.
+struct DiaryExportTarget: Equatable {
+    let id: UUID
+    let generation: UUID
+    let rootURI: URL
+}
+
 extension AppStore {
     func canExportDiary(_ id: UUID, generation: UUID) -> Bool {
-        ready && !cloudSwitchInProgress && !diaryRemovalInProgress && persistence.isLoaded
-            && persistence.generation == generation && visibleBabies.contains { $0.id == id }
-            && ((try? persistence.diaryAccess(babyID: id).canRead) == true)
+        exportTarget(for: id)?.generation == generation
+    }
+
+    func exportTarget(for id: UUID) -> DiaryExportTarget? {
+        guard ready, !cloudSwitchInProgress, !diaryRemovalInProgress,
+              visibleBabies.contains(where: { $0.id == id }),
+              let rootURI = try? persistence.exportRootURI(id) else { return nil }
+        return DiaryExportTarget(id: id, generation: persistence.generation, rootURI: rootURI)
     }
 
     func diaryExportDisplayName(for id: UUID) -> String {
@@ -60,8 +73,7 @@ struct DiaryExportPeriodSelection: Equatable {
 @Observable
 final class DiaryPeriodExportModel {
     let store: AppStore
-    let diaryID: UUID
-    let generation: UUID
+    let target: DiaryExportTarget
 
     var selection: DiaryExportPeriodSelection
     @ObservationIgnored private let proAccess: @MainActor () -> MalyshPro.Access
@@ -111,20 +123,19 @@ final class DiaryPeriodExportModel {
     }
 
     init(
-        store: AppStore, diaryID: UUID, generation: UUID, selection: DiaryExportPeriodSelection,
+        store: AppStore, target: DiaryExportTarget, selection: DiaryExportPeriodSelection,
         proAccess: @escaping @MainActor () -> MalyshPro.Access = { MalyshPro.shared.access },
         sessionAccess: @escaping @MainActor () async -> MalyshPro.Access = { await MalyshPro.shared.sessionAccess() }
     ) {
         self.store = store
-        self.diaryID = diaryID
-        self.generation = generation
+        self.target = target
         self.selection = selection
         self.proAccess = proAccess
         self.sessionAccess = sessionAccess
     }
 
     var hasAccess: Bool {
-        store.canExportDiary(diaryID, generation: generation)
+        store.exportTarget(for: target.id) == target
     }
 
     var hasProAccess: Bool {
@@ -135,7 +146,7 @@ final class DiaryPeriodExportModel {
         guard hasProAccess, hasAccess, let range = selection.range(at: now) else { return nil }
 
         return Request(
-            diaryID: diaryID, generation: generation, range: range, retry: retry,
+            diaryID: target.id, generation: target.generation, range: range, retry: retry,
             accessRevision: store.autoExportAccessRevision
         )
     }
@@ -196,7 +207,7 @@ final class DiaryPeriodExportModel {
             let result = try await store.photoGallery.withExclusiveAccess {
                 try check(job.request, job: job)
                 return try await store.persistence.exportCompactDiary(
-                    id: job.request.diaryID, range: job.range, asOf: job.asOf
+                    id: job.request.diaryID, range: job.range, asOf: job.asOf, expectedRecordURI: target.rootURI
                 )
             }
             try check(job.request, job: job)
@@ -233,9 +244,6 @@ final class DiaryPeriodExportModel {
 
 @MainActor
 struct DiaryPeriodExportView: View {
-    let store: AppStore
-    let diaryID: UUID
-    let generation: UUID
     @Binding var selection: DiaryExportPeriodSelection
 
     typealias Request = DiaryPeriodExportModel.Request
@@ -245,13 +253,10 @@ struct DiaryPeriodExportView: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var model: DiaryPeriodExportModel
 
-    init(store: AppStore, diaryID: UUID, generation: UUID, selection: Binding<DiaryExportPeriodSelection>) {
-        self.store = store
-        self.diaryID = diaryID
-        self.generation = generation
+    init(store: AppStore, target: DiaryExportTarget, selection: Binding<DiaryExportPeriodSelection>) {
         _selection = selection
         _model = State(initialValue: DiaryPeriodExportModel(
-            store: store, diaryID: diaryID, generation: generation, selection: selection.wrappedValue
+            store: store, target: target, selection: selection.wrappedValue
         ))
     }
 

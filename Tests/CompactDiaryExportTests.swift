@@ -231,6 +231,17 @@ final class CompactDiaryExportTests: XCTestCase {
         try persistence.saveBaby(baby)
         let original = try XCTUnwrap(persistence.babyObject(id: baby.id))
         let expectedURI = original.objectID.uriRepresentation()
+        let store = AppStore(persistence: persistence)
+        await store.load(checkCloudAccount: false)
+        // E: a manual preview remains open while a shared root replaces the
+        // selected one. Neither old consent nor the preview belongs to it.
+        let model = try DiaryPeriodExportModel(
+            store: store, target: XCTUnwrap(store.exportTarget(for: baby.id)), selection: .init(),
+            proAccess: { .purchased }, sessionAccess: { .purchased }
+        )
+        let request = try XCTUnwrap(model.request)
+        await model.loadPreview(request)
+        XCTAssertTrue(model.canDeliver(model.request))
         let range = try utcRange()
         _ = try await persistence.exportCompactDiary(
             id: baby.id, range: range, asOf: range.endExclusive, expectedRecordURI: expectedURI
@@ -243,6 +254,10 @@ final class CompactDiaryExportTests: XCTestCase {
         replacement.setValue(baby.id, forKey: "id")
         try replacement.setValue(JSONEncoder().encode(baby), forKey: "payload")
         try context.save()
+
+        XCTAssertNil(model.request)
+        model.beginExport(.save)
+        XCTAssertNil(model.exportJob)
 
         do {
             _ = try await persistence.exportCompactDiary(

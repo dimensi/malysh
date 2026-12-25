@@ -324,12 +324,9 @@ final class DiaryAutoExportRuntime {
     private func root(for id: UUID, store: AppStore) throws -> Root {
         guard store.replacingDiaryID != id else { throw DiaryAutoExportError.diaryUnavailable }
         let persistence = store.persistence
-        try Self.requireReadableDiary(id, in: persistence)
+        let objectID = try Self.requireReadableDiary(id, in: persistence)
         let container = persistence.container
-        let matches = try rootIDs(for: id, in: persistence)
-        guard matches.count == 1, let objectID = matches.first,
-              let physicalStore = objectID.persistentStore
-        else { throw DiaryAutoExportError.diaryUnavailable }
+        guard let physicalStore = objectID.persistentStore else { throw DiaryAutoExportError.diaryUnavailable }
 
         let uri = objectID.uriRepresentation()
         if !persistence.cloudEnabled {
@@ -348,8 +345,10 @@ final class DiaryAutoExportRuntime {
         return Root(uri: uri, location: .shared(record: record, share: share.recordID))
     }
 
-    static func requireReadableDiary(_ id: UUID, in persistence: Persistence) throws {
-        guard try persistence.diaryAccess(babyID: id).canRead else {
+    static func requireReadableDiary(_ id: UUID, in persistence: Persistence) throws -> NSManagedObjectID {
+        do {
+            return try persistence.readableDiaryRoot(id)
+        } catch is Persistence.Failure {
             throw DiaryAutoExportError.diaryUnavailable
         }
     }

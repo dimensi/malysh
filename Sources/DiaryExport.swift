@@ -374,13 +374,15 @@ extension DiarySnapshot {
 }
 
 private extension DiarySnapshot {
-    init(id: UUID, context: NSManagedObjectContext) throws {
+    init(id: UUID, expectedRecordURI: URL, context: NSManagedObjectContext) throws {
         let roots = NSFetchRequest<NSManagedObject>(entityName: "BabyRecord")
         roots.predicate = NSPredicate(format: "id == %@", id as NSUUID)
         roots.fetchLimit = 2
         let matches = try context.fetch(roots)
         guard !matches.isEmpty else { throw Persistence.Failure.missingBaby }
-        guard matches.count == 1, let root = matches.first, let store = root.objectID.persistentStore else {
+        guard matches.count == 1, let root = matches.first, root.objectID.uriRepresentation() == expectedRecordURI,
+              let store = root.objectID.persistentStore
+        else {
             throw Persistence.Failure.diaryChanged
         }
 
@@ -417,6 +419,14 @@ private extension DiarySnapshot {
 }
 
 extension Persistence {
+    func exportRootURI(_ id: UUID, expected: URL? = nil) throws -> URL {
+        let uri = try readableDiaryRoot(id).uriRepresentation()
+        if let expected, expected != uri {
+            throw Failure.diaryChanged
+        }
+        return uri
+    }
+
     func readDiarySnapshot(id: UUID) async throws -> DiarySnapshot {
         try await withDiarySnapshot(id: id) { $0 }
     }
@@ -440,15 +450,15 @@ extension Persistence {
         id: UUID, transform: @escaping @Sendable (DiarySnapshot) throws -> Result
     ) async throws -> Result {
         guard isLoaded else { throw Failure.notLoaded }
-        guard try diaryAccess(babyID: id).canRead else { throw Failure.accountUnavailable }
+        let uri = try exportRootURI(id)
         let expectedGeneration = generation
         let context = container.newBackgroundContext()
         let result = try await context.perform {
             // Pin all three fetches to the same committed SQLite snapshot.
             try context.setQueryGenerationFrom(.current)
-            return try transform(DiarySnapshot(id: id, context: context))
+            return try transform(DiarySnapshot(id: id, expectedRecordURI: uri, context: context))
         }
-        guard isLoaded, generation == expectedGeneration, try diaryAccess(babyID: id).canRead
+        guard isLoaded, generation == expectedGeneration, try exportRootURI(id) == uri
         else { throw Failure.accountUnavailable }
         return result
     }

@@ -16,7 +16,7 @@ struct DiaryAutoExportView: View {
     let store: AppStore
     @Environment(\.scenePhase) private var scenePhase
     @State private var diaryID: UUID
-    @State private var generation: UUID
+    @State private var target: DiaryExportTarget?
     @State private var binding: DiaryAutoExportBinding?
     @State private var profile: DiaryAutoExportProfile?
     @State private var history: [DiaryAutoExportAttempt] = []
@@ -177,7 +177,8 @@ struct DiaryAutoExportView: View {
     }
 
     private var hasAccess: Bool {
-        store.canExportDiary(diaryID, generation: generation)
+        guard let target else { return false }
+        return store.exportTarget(for: diaryID) == target
     }
 
     private var canEdit: Bool {
@@ -235,21 +236,18 @@ struct DiaryAutoExportView: View {
         })
     }
 
-    init(store: AppStore, diaryID: UUID, generation: UUID) {
+    init(store: AppStore, diaryID: UUID) {
         self.store = store
         _diaryID = State(initialValue: diaryID)
-        _generation = State(initialValue: generation)
+        _target = State(initialValue: store.exportTarget(for: diaryID))
     }
 
     var body: some View {
         let load = loadRequest
         Form {
-            if load.allowsAutomation {
-                DiaryPeriodExportView(
-                    store: store, diaryID: diaryID, generation: generation, selection: $periodSelection
-                )
-                .id("\(diaryID.uuidString):\(generation.uuidString)")
-            } else {
+            if load.allowsAutomation, let target {
+                DiaryPeriodExportView(store: store, target: target, selection: $periodSelection)
+            } else if !load.allowsAutomation {
                 Section {
                     lockedRow("Отчёт за период", id: "diary.export.periods")
                 }

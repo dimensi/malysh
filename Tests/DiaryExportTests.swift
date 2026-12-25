@@ -816,7 +816,8 @@ final class DiaryExportTests: XCTestCase {
         let accessRevision = store.autoExportAccessRevision
         let today = try DiaryExportPeriod.today.resolve(now: now, calendar: .current)
         let yesterday = try DiaryExportPeriod.yesterday.resolve(now: now, calendar: .current)
-        XCTAssertTrue(store.canExportDiary(baby.id, generation: generation))
+        let target = try XCTUnwrap(store.exportTarget(for: baby.id))
+        XCTAssertEqual(target.generation, generation)
 
         let request = DiaryPeriodExportView.Request(
             diaryID: baby.id, generation: generation, range: today, retry: 0, accessRevision: accessRevision
@@ -856,7 +857,7 @@ final class DiaryExportTests: XCTestCase {
 
         try await store.removeDiaries(.all)
         XCTAssertNil(store.baby)
-        XCTAssertFalse(store.canExportDiary(baby.id, generation: generation))
+        XCTAssertNil(store.exportTarget(for: baby.id))
     }
 
     // E/UI: revoking Pro while an export is being prepared invalidates the captured request
@@ -870,7 +871,7 @@ final class DiaryExportTests: XCTestCase {
         try persistence.saveEvent(CareEvent(babyID: baby.id, kind: .diaper, start: now, diaperType: .wet))
         let store = AppStore(persistence: persistence)
         await store.load(checkCloudAccount: false)
-        let generation = persistence.generation
+        let target = try XCTUnwrap(store.exportTarget(for: baby.id))
         var selection = DiaryExportPeriodSelection()
         selection.period = .today
 
@@ -881,7 +882,7 @@ final class DiaryExportTests: XCTestCase {
                 description: "Export waits for the final Pro access check (\(delivery))"
             )
             let model = DiaryPeriodExportModel(
-                store: store, diaryID: baby.id, generation: generation, selection: selection,
+                store: store, target: target, selection: selection,
                 proAccess: { access },
                 sessionAccess: {
                     await withCheckedContinuation {

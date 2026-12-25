@@ -63,9 +63,12 @@ struct SettingsView: View {
     }
 
     private struct ArchiveTarget: Equatable {
-        let id: UUID
-        let generation: UUID
+        let diary: DiaryExportTarget
         let accessRevision: UUID
+
+        var id: UUID {
+            diary.id
+        }
     }
 
     private enum Destination: Hashable {
@@ -87,7 +90,7 @@ struct SettingsView: View {
     private var canContinueArchive: Bool {
         guard let target = archiveTarget else { return false }
         return store.selectedID == target.id && target.accessRevision == store.autoExportAccessRevision
-            && store.canExportDiary(target.id, generation: target.generation)
+            && store.exportTarget(for: target.id) == target.diary
     }
 
     var body: some View {
@@ -226,12 +229,12 @@ struct SettingsView: View {
                 }
                 Section {
                     Button {
-                        guard let diaryID = store.baby?.id else { return }
+                        guard let id = store.baby?.id, let diary = store.exportTarget(for: id) else {
+                            exportError = String(localized: "Дневник недоступен.")
+                            return
+                        }
                         preparingExport = true
-                        archiveTarget = ArchiveTarget(
-                            id: diaryID, generation: store.persistence.generation,
-                            accessRevision: store.autoExportAccessRevision
-                        )
+                        archiveTarget = ArchiveTarget(diary: diary, accessRevision: store.autoExportAccessRevision)
                     } label: {
                         HStack {
                             settingsLabel("Экспорт", symbol: "square.and.arrow.up", color: .blue)
@@ -247,13 +250,10 @@ struct SettingsView: View {
                     .accessibilityIdentifier("diary.export")
                     Button {
                         importedDiaryID = nil
-                        importTarget = store.baby.map { baby in
+                        importTarget = store.baby.flatMap { store.exportTarget(for: $0.id) }.map { diary in
                             ImportTarget(
-                                archive: ArchiveTarget(
-                                    id: baby.id, generation: store.persistence.generation,
-                                    accessRevision: store.autoExportAccessRevision
-                                ),
-                                name: store.diaryExportDisplayName(for: baby.id)
+                                archive: ArchiveTarget(diary: diary, accessRevision: store.autoExportAccessRevision),
+                                name: store.diaryExportDisplayName(for: diary.id)
                             )
                         }
                         presentsImport = true
@@ -281,12 +281,8 @@ struct SettingsView: View {
                     .accessibilityIdentifier("pairedRecovery.open")
                     NavigationLink {
                         if let diaryID = store.selectedID {
-                            DiaryAutoExportView(
-                                store: store,
-                                diaryID: diaryID,
-                                generation: store.persistence.generation
-                            )
-                            .toolbar { closeSettingsButton }
+                            DiaryAutoExportView(store: store, diaryID: diaryID)
+                                .toolbar { closeSettingsButton }
                         }
                     } label: {
                         settingsLabel(
@@ -997,7 +993,7 @@ struct SettingsView: View {
 
     private func canReplace(_ target: ImportTarget) -> Bool {
         store.canReplaceSelectedDiary && store.selectedID == target.archive.id
-            && store.persistence.generation == target.archive.generation
+            && store.exportTarget(for: target.archive.id) == target.archive.diary
             && store.autoExportAccessRevision == target.archive.accessRevision
             && store.diaryExportDisplayName(for: target.archive.id) == target.name
     }

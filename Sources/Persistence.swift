@@ -599,13 +599,25 @@ final class Persistence {
         guard isLoaded else { return .unavailable }
         let roots = try diaryRoots(id: babyID)
         guard roots.count <= 1 else { return .resolving }
-        guard let record = roots.first,
-              let store = record.objectID.persistentStore else { return .unavailable }
+        guard let root = roots.first else { return .unavailable }
+        return diaryAccess(to: root.objectID)
+    }
+
+    /// Check permission on the very object that will be read, not a second UUID lookup.
+    func readableDiaryRoot(_ id: UUID) throws -> NSManagedObjectID {
+        guard let root = try babyObject(id: id)?.objectID, diaryAccess(to: root).canRead else {
+            throw Failure.accountUnavailable
+        }
+        return root
+    }
+
+    private func diaryAccess(to root: NSManagedObjectID) -> DiaryAccessDecision {
+        guard let store = root.persistentStore else { return .unavailable }
         if store == privateStore {
             return .readWrite
         }
         guard store == sharedStore else { return .unavailable }
-        return sharedDiaryAccess(record.objectID)
+        return sharedDiaryAccess(root)
     }
 
     func sharedDiaryAccess(_ objectID: NSManagedObjectID) -> DiaryAccessDecision {
