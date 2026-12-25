@@ -21,7 +21,7 @@ enum HealthDeletionBarrierResult: Equatable {
 
 enum HealthDeletionStatusResult: Equatable {
     case missingKey, keyReadFailed, changed
-    case status(HealthDiaryDeletionStatus)
+    case status(HealthDeletionRemoteStatus)
 }
 
 enum HealthDeletionCommand: Sendable {
@@ -35,11 +35,6 @@ struct HealthDeletionStatusIntent: Sendable {
     let version: Int64
     let revision: UInt64
     let keyFingerprint: String
-}
-
-struct HealthAccessOnlyDeletionStatus: Equatable, Sendable {
-    let status: HealthDiaryDeletionStatus
-    let revision: UInt64
 }
 
 enum HealthSyncPhase: Equatable, Sendable {
@@ -81,11 +76,11 @@ final class HealthSyncController {
     typealias DeletionExchange = @Sendable (HealthSyncContext, HealthDeletionCommand, Data) async throws -> UInt64
     typealias DeletionStatusExchange = @Sendable (
         HealthSyncContext, UUID, HealthDiaryDeletionMode, Int64, UInt64, Data
-    ) async throws -> HealthDiaryDeletionStatus
+    ) async throws -> HealthDeletionRemoteStatus
     typealias AccessOnlyExchange = @Sendable (HealthSyncContext, HealthDeletionCommand) async throws -> UInt64
     typealias AccessOnlyStatusExchange = @Sendable (
         HealthSyncContext, UUID, UInt64
-    ) async throws -> HealthAccessOnlyDeletionStatus
+    ) async throws -> HealthDeletionRemoteStatus
 
     @MainActor struct Keys {
         let load: (String) throws -> Data?
@@ -229,7 +224,9 @@ final class HealthSyncController {
                     key: key, operationID: operationID, mode: mode, version: version, revision: revision
                 )
             case let .resolve(operationID, commit):
-                return try await transport.resolveDiaryDeletion(key: key, operationID: operationID, commit: commit)
+                return try await transport.resolveDiaryDeletion(
+                    key: key, operationID: operationID, commit: commit
+                )
             }
         },
         deletionStatusExchange: @escaping DeletionStatusExchange = { context, id, mode, version, revision, key in
@@ -244,13 +241,14 @@ final class HealthSyncController {
                 guard mode == .accessOnly, version == 0 else { throw HealthSyncError.permission }
                 return try await transport.prepareAccessOnlyDeletion(operationID: id, revision: revision)
             case let .resolve(id, commit):
-                return try await transport.resolveAccessOnlyDeletion(operationID: id, commit: commit)
+                return try await transport.resolveAccessOnlyDeletion(
+                    operationID: id, commit: commit
+                )
             }
         },
         accessOnlyStatusExchange: @escaping AccessOnlyStatusExchange = { context, id, revision in
-            let result = try await HealthSyncTransport(context: context)
+            try await HealthSyncTransport(context: context)
                 .accessOnlyDeletionStatus(operationID: id, revision: revision)
-            return HealthAccessOnlyDeletionStatus(status: result.status, revision: result.revision)
         }
     ) {
         self.exchange = exchange
@@ -428,7 +426,7 @@ final class HealthSyncController {
     func accessOnlyDeletionStatus(
         _ context: HealthSyncContext, operationID: UUID, revision: UInt64, riskAccepted: Bool,
         validate: @MainActor () throws -> Void
-    ) async throws -> HealthAccessOnlyDeletionStatus {
+    ) async throws -> HealthDeletionRemoteStatus {
         guard riskAccepted, context.membership.diary.isOwner,
               context.membership.diary.ownerRecordName == context.membership.account
         else { throw HealthSyncError.permission }

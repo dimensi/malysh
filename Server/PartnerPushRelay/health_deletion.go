@@ -145,6 +145,10 @@ func resolveHealthDeletion(state healthRosterState, head healthSnapshot, operati
 	}
 	head.Version = fence.OriginalVersion
 	head.Capability = fence.OriginalCapability
+	// CKShare can change between the last native check and this transaction.
+	// Restore ciphertext, never the previous guest grant. Only a native
+	// roster published against the post-cancellation revision may renew it.
+	state.ExpiresAt = 0
 	state.Deletion = nil
 	state.DeletionReceipts = maps.Clone(state.DeletionReceipts)
 	if state.DeletionReceipts == nil {

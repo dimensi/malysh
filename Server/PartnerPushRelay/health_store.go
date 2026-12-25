@@ -103,7 +103,7 @@ func (r ydbHealthRepository) CAS(ctx context.Context, family string, expected in
 		reset := next.Reset || head.Capability != next.Capability
 		erase := next.Capability == ""
 		if auth.roster != nil {
-			if err := confirmHealthRoster(ctx, tx, family, auth.roster, erase, false); err != nil {
+			if err := confirmHealthRoster(ctx, tx, family, auth.roster, auth.rosterRevision, erase, false); err != nil {
 				return err
 			}
 		}
@@ -177,7 +177,7 @@ func (r ydbHealthRepository) Changes(ctx context.Context, family string, after, 
 			}
 		}
 		if auth.roster != nil {
-			return confirmHealthRoster(ctx, tx, family, auth.roster, false, false)
+			return confirmHealthRoster(ctx, tx, family, auth.roster, auth.rosterRevision, false, false)
 		}
 		return nil
 	})
@@ -223,7 +223,7 @@ func readHealthPage(ctx context.Context, tx table.TransactionActor, family strin
 	return patches, result.Err()
 }
 
-func (r ydbHealthRepository) UpdateRoster(ctx context.Context, family, capability string, roster *storedRoster) (int64, bool, error) {
+func (r ydbHealthRepository) UpdateRoster(ctx context.Context, family, capability string, roster *storedRoster, revision *uint64) (int64, bool, error) {
 	var head healthSnapshot
 	err := r.transact(ctx, func(ctx context.Context, tx table.TransactionActor) error {
 		if _, err := checkHealthAccess(ctx, tx, family, healthAuthorization{}); err != nil {
@@ -237,7 +237,7 @@ func (r ydbHealthRepository) UpdateRoster(ctx context.Context, family, capabilit
 		if !matchesHealthCapability(capability, head.Capability) {
 			return healthWrongCode
 		}
-		return confirmHealthRoster(ctx, tx, family, roster, false, true)
+		return confirmHealthRoster(ctx, tx, family, roster, revision, false, true)
 	})
 	return head.Version, head.Capability != "", err
 }
@@ -440,21 +440,15 @@ func checkHealthAccess(ctx context.Context, tx table.TransactionActor, family st
 	return state, nil
 }
 
-func confirmHealthRoster(ctx context.Context, tx table.TransactionActor, family string, incoming *storedRoster, erase, explicit bool) error {
+func confirmHealthRoster(ctx context.Context, tx table.TransactionActor, family string, incoming *storedRoster, revision *uint64, erase, explicit bool) error {
 	current, err := readHealthRoster(ctx, tx, family)
 	if err != nil {
 		return err
 	}
-	// A tombstone blocks publication, not the owner's access to the backup.
-	if current.Revoked && !explicit {
-		return nil
-	}
-	next, err := current.confirm(incoming, time.Now(), erase)
+	next, err := current.confirm(incoming, revision, time.Now(), erase, explicit)
 	if err != nil {
 		return err
 	}
-	next.DeletionRevision = current.DeletionRevision
-	next.DeletionReceipts = current.DeletionReceipts
 	if current.IssuedAt == next.IssuedAt && current.ExpiresAt == next.ExpiresAt &&
 		sameParticipants(current.storedRoster, next.storedRoster) {
 		return nil

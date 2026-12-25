@@ -9,6 +9,13 @@ import XCTest
         // DR: preflight must not mistake a missing or unreadable key for an
         // absent remote copy, or mutate any target while the user can cancel.
         func testDiaryRemovalPreflightDistinguishesKeyAndRemoteCopyStates() async throws {
+            XCTAssertTrue(HealthSyncTransport.supportsDeletionProtocol(
+                data: Data(#"{"healthDeletionProtocol":"3"}"#.utf8), status: 200
+            ))
+            XCTAssertFalse(HealthSyncTransport.supportsDeletionProtocol(data: Data(#"{}"#.utf8), status: 200))
+            XCTAssertFalse(HealthSyncTransport.supportsDeletionProtocol(
+                data: Data(#"{"healthDeletionProtocol":"3"}"#.utf8), status: 503
+            ))
             let diary = PartnerPushDiary(id: UUID().uuidString.lowercased(), shareRecordName: "share",
                                          zoneName: "zone", ownerRecordName: "owner", isOwner: true)
             let context = try HealthSyncContext(
@@ -157,7 +164,7 @@ import XCTest
             let statusAfterShareLoss = try await controller.diaryDeletionStatus(
                 context, intent: statusIntent
             ) {}
-            XCTAssertEqual(statusAfterShareLoss, .status(.pending))
+            XCTAssertEqual(statusAfterShareLoss, .status(.init(status: .pending, revision: 1)))
             let afterRotation = try await controller.changeDiaryDeletionBarrier(
                 context, command: prepare, keySuffix: ".rotation", keyFingerprint: fingerprint
             ) {}
@@ -198,7 +205,7 @@ import XCTest
             let finalStatus = try await controller.diaryDeletionStatus(
                 context, intent: statusIntent
             ) {}
-            XCTAssertEqual(finalStatus, .status(.committed))
+            XCTAssertEqual(finalStatus, .status(.init(status: .committed, revision: 2)))
             try controller.removeDiaryDeletionKey(context, operationID: operation)
             XCTAssertNil(keysByChannel[pinnedChannel])
             actions = await server.actions
@@ -266,7 +273,7 @@ import XCTest
             let status = try await controller.accessOnlyDeletionStatus(
                 context, operationID: id, revision: 0, riskAccepted: true
             ) {}
-            XCTAssertEqual(status, HealthAccessOnlyDeletionStatus(status: .pending, revision: 1))
+            XCTAssertEqual(status, HealthDeletionRemoteStatus(status: .pending, revision: 1))
             let replay = try await controller.changeAccessOnlyDeletionBarrier(
                 context, command: prepare, riskAccepted: true
             ) {}
@@ -615,9 +622,9 @@ import XCTest
             }
         }
 
-        func status(_ operationID: UUID) -> HealthDiaryDeletionStatus {
-            guard pending == operationID else { return .notApplied }
-            return finished ? .committed : .pending
+        func status(_ operationID: UUID) -> HealthDeletionRemoteStatus {
+            guard pending == operationID else { return .init(status: .notApplied, revision: 0) }
+            return .init(status: finished ? .committed : .pending, revision: finished ? 2 : 1)
         }
     }
 
@@ -647,7 +654,7 @@ import XCTest
             }
         }
 
-        func status(_ id: UUID) -> HealthAccessOnlyDeletionStatus {
+        func status(_ id: UUID) -> HealthDeletionRemoteStatus {
             guard pending == id else { return .init(status: .notApplied, revision: 0) }
             return .init(status: committed ? .committed : .pending, revision: committed ? 2 : 1)
         }

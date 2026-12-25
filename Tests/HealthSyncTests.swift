@@ -296,11 +296,16 @@ import XCTest
             await assertError(.shareMissing) {
                 try await stoppedSharing.updateAccess(key: self.key, revoke: false)
             }
-            XCTAssertEqual(HealthRelayProtocol.postCount(diary), posts + 2)
-            try await stoppedSharing.updateAccess(key: key, revoke: true)
-            XCTAssertEqual(ownerChecks.withLock { $0 }, 1)
+            // The read-only owner inspection gets the revision before the
+            // fresh native share check; no roster publication was sent.
             XCTAssertEqual(HealthRelayProtocol.postCount(diary), posts + 3)
+            try await stoppedSharing.updateAccess(key: key, revoke: true)
+            XCTAssertEqual(ownerChecks.withLock { $0 }, 2)
+            XCTAssertEqual(HealthRelayProtocol.postCount(diary), posts + 4)
             XCTAssertNil(HealthRelayProtocol.lastRoster(diary))
+            let ownerCopy = try await stoppedSharing.exchange(action: "pull", version: 0, key: key)
+            XCTAssertEqual(ownerCopy.version, 2)
+            XCTAssertFalse(ownerCopy.missing)
         }
 
         // HE-SYNC: a lost push acknowledgement must not hide a subsequent edit/delete conflict.
@@ -410,6 +415,17 @@ import XCTest
                 operationID: accessOnlyID, commit: false
             )
             XCTAssertEqual(accessOnlyCancelled, 2)
+            // A keyless fence cannot attest to the old roster. Cancellation
+            // preserves the ciphertext, not an unverified guest grant.
+            await assertError(.rosterExpired) {
+                _ = try await reader.exchange(action: "pull", version: 0, key: self.key)
+            }
+            // The owner republishes before the lost ACK is recovered.
+            try await assertPull(owner, since: 0, reaches: 3, records: merged)
+            let receipt = try await ownerWithoutShare.accessOnlyDeletionStatus(operationID: accessOnlyID, revision: 0)
+            XCTAssertEqual(receipt.status, .cancelled)
+            let replay = try await ownerWithoutShare.resolveAccessOnlyDeletion(operationID: accessOnlyID, commit: false)
+            XCTAssertEqual(replay, accessOnlyCancelled)
             try await assertPull(reader, since: 0, reaches: 3, records: merged)
             let inspection = try await owner.exchange(action: "inspect", version: 0, key: key)
             XCTAssertFalse(inspection.missing)
@@ -432,7 +448,7 @@ import XCTest
                 key: key, operationID: operation, mode: .present, version: inspection.version,
                 revision: capturedRevision
             )
-            XCTAssertEqual(notApplied, .notApplied)
+            XCTAssertEqual(notApplied.status, .notApplied)
             let fenced = try await owner.prepareDiaryDeletion(
                 key: key, operationID: operation, mode: .present, version: inspection.version,
                 revision: capturedRevision
@@ -447,7 +463,7 @@ import XCTest
                 key: key, operationID: operation, mode: .present, version: inspection.version,
                 revision: capturedRevision
             )
-            XCTAssertEqual(pendingStatus, .pending)
+            XCTAssertEqual(pendingStatus.status, .pending)
             await assertError(.shareMissing) {
                 _ = try await ownerWithoutShare.prepareDiaryDeletion(
                     key: self.key, operationID: operation, mode: .present, version: inspection.version,
@@ -459,11 +475,19 @@ import XCTest
             }
             let cancelledFence = try await owner.resolveDiaryDeletion(key: key, operationID: operation, commit: false)
             XCTAssertEqual(cancelledFence, fenced + 1)
+            await assertError(.rosterExpired) {
+                _ = try await reader.exchange(action: "pull", version: 0, key: self.key)
+            }
+            try await assertPull(owner, since: 0, reaches: 3, records: merged)
             let cancelledStatus = try await owner.diaryDeletionStatus(
                 key: key, operationID: operation, mode: .present, version: inspection.version,
                 revision: capturedRevision
             )
-            XCTAssertEqual(cancelledStatus, .cancelled)
+            XCTAssertEqual(cancelledStatus.status, .cancelled)
+            let replayed = try await ownerWithoutShare.resolveDiaryDeletion(
+                key: key, operationID: operation, commit: false
+            )
+            XCTAssertEqual(replayed, cancelledFence)
             try await assertPull(reader, since: 0, reaches: 3, records: merged)
 
             let erased = try await owner.exchange(action: "erase", version: 3, key: key)
@@ -498,7 +522,7 @@ import XCTest
                 key: key, operationID: finalOperation, mode: .absent, version: emptyInspection.version,
                 revision: emptyRevision
             )
-            XCTAssertEqual(finalStatus, .committed)
+            XCTAssertEqual(finalStatus.status, .committed)
             await assertError(.storage) {
                 _ = try await reader.exchange(action: "pull", version: 0, key: self.key)
             }

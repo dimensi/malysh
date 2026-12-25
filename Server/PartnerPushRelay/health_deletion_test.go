@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 // DR/HE-SYNC: the exact Health family can be fenced, retried, rolled back or
@@ -111,6 +112,27 @@ func TestHealthDeletionFenceTransitions(t *testing.T) {
 	if err != nil || !revokedAfterCancel.Revoked || !reflect.DeepEqual(unchangedHead, original) {
 		t.Fatalf("cancellation restored previously revoked rights: %v", err)
 	}
+
+	// DR: a changed or unprovable roster is expired atomically with
+	// cancellation, without discarding ciphertext, revoking the family or
+	// resetting the fencing revision. A late retry cannot expire a newer roster.
+	active := initial
+	active.ExpiresAt = 900
+	pending, pendingHead, err := beginHealthDeletion(active, original, intent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unchanged, unchangedHead, err := resolveHealthDeletion(pending, pendingHead, intent.OperationID, key, false)
+	if err != nil || unchanged.ExpiresAt != 0 || !reflect.DeepEqual(unchangedHead, original) {
+		t.Fatalf("cancellation re-enabled the pre-fence roster: %+v, %v", unchanged, err)
+	}
+	newRoster := unchanged
+	newRoster.IssuedAt++
+	newRoster.ExpiresAt = 1200
+	replayed, _, err := resolveHealthDeletion(newRoster, unchangedHead, intent.OperationID, key, false)
+	if err != nil || replayed.ExpiresAt != 1200 {
+		t.Fatalf("old cancellation expired a newer roster: %+v, %v", replayed, err)
+	}
 }
 
 // A legacy write and the deletion barrier contend on one transactional
@@ -147,5 +169,53 @@ func TestHealthDeletionFenceRacesLegacyWrite(t *testing.T) {
 		if !errors.Is(failure, errHealthConflict) && !errors.Is(failure, errUnavailable) {
 			t.Fatalf("unexpected failure: %v", failure)
 		}
+	}
+}
+
+// DR: a pre-fence roster on an ordinary read or write must not refresh or
+// expand access, while the owner's encrypted data path remains usable.
+func TestHealthRosterRevisionFencesIncidentalPublication(t *testing.T) {
+	ctx := context.Background()
+	key := strings.Repeat("a", 64)
+	zero, currentRevision := uint64(0), uint64(2)
+	oldRoster := storedRoster{IssuedAt: 10, Participants: map[string]string{"owner": "owner", "old": "readWrite"}}
+	liveRoster := storedRoster{IssuedAt: 11, Participants: map[string]string{"owner": "owner", "new": "readOnly"}}
+	repo := &healthMemoryRepository{
+		rows:    map[string]healthSnapshot{"family": {Version: 1, Capability: key}},
+		history: map[string][]healthSnapshot{"family": {{Version: 1, Capability: key, Blob: []byte("one")}}},
+		rosters: map[string]healthRosterState{"family": {
+			storedRoster: liveRoster, ExpiresAt: 0, DeletionRevision: currentRevision,
+		}},
+		now: time.Unix(100, 0),
+	}
+	stale := healthAuthorization{roster: &oldRoster, rosterRevision: &zero}
+	if _, err := repo.Load(ctx, "family", healthAuthorization{}); err != nil {
+		t.Fatalf("owner read without a roster: %v", err)
+	}
+	if _, err := repo.Changes(ctx, "family", 0, 1, stale); err != nil {
+		t.Fatalf("stale incidental read: %v", err)
+	}
+	if err := repo.CAS(ctx, "family", 1,
+		healthSnapshot{Version: 2, Capability: key, Blob: []byte("two")}, stale); err != nil {
+		t.Fatalf("stale incidental write: %v", err)
+	}
+	if state := repo.rosters["family"]; state.ExpiresAt != 0 || !sameParticipants(state.storedRoster, liveRoster) {
+		t.Fatalf("stale read/write refreshed the old roster: %+v", state)
+	}
+	if _, _, err := repo.UpdateRoster(ctx, "family", key, &oldRoster, nil); !errors.Is(err, errHealthRosterStale) {
+		t.Fatalf("legacy explicit publication must not extend access: %v", err)
+	}
+	if _, _, err := repo.UpdateRoster(ctx, "family", key, &liveRoster, &currentRevision); err != nil {
+		t.Fatalf("fresh verified roster: %v", err)
+	}
+	refreshed := repo.rosters["family"]
+	if refreshed.ExpiresAt == 0 || refreshed.DeletionRevision != currentRevision {
+		t.Fatalf("fresh roster was not published: %+v", refreshed)
+	}
+	if _, _, err := repo.UpdateRoster(ctx, "family", key, nil, nil); err != nil {
+		t.Fatalf("revocation must not require a roster revision: %v", err)
+	}
+	if _, _, err := repo.UpdateRoster(ctx, "family", key, &liveRoster, &currentRevision); !errors.Is(err, healthRevoked) {
+		t.Fatalf("a final revoke must not be undone: %v", err)
 	}
 }

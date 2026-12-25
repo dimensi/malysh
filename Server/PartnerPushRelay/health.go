@@ -42,7 +42,7 @@ type healthRepository interface {
 	// 1,900,000 decoded bytes, with at least the first change if present.
 	Changes(ctx context.Context, family string, after int64, head int64, auth healthAuthorization) ([]healthSnapshot, error)
 	CAS(ctx context.Context, family string, expected int64, next healthSnapshot, auth healthAuthorization) error
-	UpdateRoster(ctx context.Context, family, capability string, roster *storedRoster) (version int64, found bool, err error)
+	UpdateRoster(ctx context.Context, family, capability string, roster *storedRoster, revision *uint64) (version int64, found bool, err error)
 	PrepareDeletion(ctx context.Context, family string, intent healthDeletionIntent) (healthSnapshot, error)
 	ResolveDeletion(ctx context.Context, family, operationID, capability string, commit bool) (healthSnapshot, error)
 	DeletionStatus(ctx context.Context, family string, intent healthDeletionIntent) (string, healthSnapshot, error)
@@ -71,6 +71,8 @@ type healthRequest struct {
 	OperationID      string         `json:"operationID,omitempty"`
 	DeletionMode     string         `json:"deletionMode,omitempty"`
 	DeletionRevision *uint64        `json:"deletionRevision,omitempty"`
+
+	RosterRevision *uint64 `json:"rosterRevision,omitempty"`
 }
 
 func healthInvocation(ctx context.Context, call invocation, env string) response {
@@ -141,7 +143,7 @@ func (h healthHandler) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	ctx := req.Context()
 	switch path {
 	case "/v1/config":
-		writeHealthJSON(w, http.StatusOK, map[string]string{h.environment: h.apiToken})
+		writeHealthJSON(w, http.StatusOK, map[string]string{h.environment: h.apiToken, "healthDeletionProtocol": "3"})
 	case "/health":
 		ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 		defer cancel()
@@ -282,7 +284,7 @@ func (h healthHandler) sync(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	if input.Action == "roster" || input.Action == "revoke" {
-		version, found, err := repo.UpdateRoster(ctx, family, input.Capability, auth.roster)
+		version, found, err := repo.UpdateRoster(ctx, family, input.Capability, auth.roster, auth.rosterRevision)
 		if err != nil {
 			writeHealthRepositoryError(w, err)
 			return

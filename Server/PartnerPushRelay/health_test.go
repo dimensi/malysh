@@ -73,7 +73,7 @@ func (r *healthMemoryRepository) Changes(_ context.Context, family string, after
 		return nil, errHealthConflict
 	}
 	if auth.roster != nil && r.rows[family].Capability != "" {
-		if err := r.confirm(family, auth.roster, false, false); err != nil {
+		if err := r.confirm(family, auth.roster, auth.rosterRevision, false, false); err != nil {
 			return nil, err
 		}
 	}
@@ -110,7 +110,7 @@ func (r *healthMemoryRepository) CAS(_ context.Context, family string, expected 
 		return errHealthConflict
 	}
 	if auth.roster != nil {
-		if err := r.confirm(family, auth.roster, next.Capability == "", false); err != nil {
+		if err := r.confirm(family, auth.roster, auth.rosterRevision, next.Capability == "", false); err != nil {
 			return err
 		}
 	}
@@ -124,7 +124,7 @@ func (r *healthMemoryRepository) CAS(_ context.Context, family string, expected 
 	return nil
 }
 
-func (r *healthMemoryRepository) UpdateRoster(_ context.Context, family, capability string, roster *storedRoster) (int64, bool, error) {
+func (r *healthMemoryRepository) UpdateRoster(_ context.Context, family, capability string, roster *storedRoster, revision *uint64) (int64, bool, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.rosters[family].Deletion != nil {
@@ -137,7 +137,7 @@ func (r *healthMemoryRepository) UpdateRoster(_ context.Context, family, capabil
 	if head.Capability != capability {
 		return 0, false, healthWrongCode
 	}
-	return head.Version, true, r.confirm(family, roster, false, true)
+	return head.Version, true, r.confirm(family, roster, revision, false, true)
 }
 
 func (r *healthMemoryRepository) PrepareDeletion(_ context.Context, family string, intent healthDeletionIntent) (healthSnapshot, error) {
@@ -177,17 +177,11 @@ func (r *healthMemoryRepository) DeletionStatus(_ context.Context, family string
 	return status, head, err
 }
 
-func (r *healthMemoryRepository) confirm(family string, roster *storedRoster, erase, explicit bool) error {
-	current := r.rosters[family]
-	if current.Revoked && !explicit {
-		return nil
-	}
-	next, err := current.confirm(roster, r.now, erase)
+func (r *healthMemoryRepository) confirm(family string, roster *storedRoster, revision *uint64, erase, explicit bool) error {
+	next, err := r.rosters[family].confirm(roster, revision, r.now, erase, explicit)
 	if err != nil {
 		return err
 	}
-	next.DeletionRevision = current.DeletionRevision
-	next.DeletionReceipts = current.DeletionReceipts
 	r.rosters[family] = next
 	return nil
 }
@@ -428,7 +422,7 @@ func testHealthRosterLifecycle(t *testing.T, environment, path string) {
 
 	input := ownerReq
 	input.Roster = nil
-	send(input, 400, "")
+	send(input, 404, "") // the owner's missing copy is readable without publishing a roster
 	input = ownerReq
 	input.Diary.IsOwner = &guest
 	send(input, 403, "identity_denied")
@@ -688,8 +682,12 @@ func TestHealthInvocationIsolation(t *testing.T) {
 		if err != nil || res.Status != tc.status {
 			t.Fatalf("%s %s: %+v, %v", tc.method, tc.path, res, err)
 		}
-		if tc.path == "/v1/config" && strings.TrimSpace(res.Body) != `{"sandbox":"sandbox-token"}` {
-			t.Fatalf("unexpected config: %q", res.Body)
+		if tc.path == "/v1/config" {
+			var config map[string]string
+			if err := json.Unmarshal([]byte(res.Body), &config); err != nil ||
+				config["sandbox"] != "sandbox-token" || config["healthDeletionProtocol"] != "3" {
+				t.Fatalf("unexpected config: %q, %v", res.Body, err)
+			}
 		}
 	}
 }

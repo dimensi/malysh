@@ -22,9 +22,10 @@ const (
 )
 
 type healthAuthorization struct {
-	guest  string
-	write  bool
-	roster *storedRoster
+	guest          string
+	write          bool
+	roster         *storedRoster
+	rosterRevision *uint64
 }
 
 func (a healthAuthorization) usesRoster() bool { return a.guest != "" || a.roster != nil }
@@ -65,9 +66,24 @@ func (a healthAuthorization) checkGuest(r healthRosterState, now time.Time) erro
 	}
 }
 
-func (r healthRosterState) confirm(incoming *storedRoster, now time.Time, erase bool) (healthRosterState, error) {
+// A delayed read or write may still access the owner's copy with its key,
+// but must never extend guest access across a deletion fence. An explicit
+// publication needs an unambiguous acknowledgement.
+func (r healthRosterState) confirm(incoming *storedRoster, revision *uint64, now time.Time, erase, explicit bool) (healthRosterState, error) {
+	if r.Revoked && !explicit {
+		return r, nil
+	}
+	if incoming != nil && r.DeletionRevision > 0 && (revision == nil || *revision != r.DeletionRevision) {
+		if explicit {
+			return r, errHealthRosterStale
+		}
+		return r, nil
+	}
+	next := r
+	next.ExpiresAt = 0
 	if incoming == nil {
-		return healthRosterState{storedRoster: storedRoster{IssuedAt: r.IssuedAt, Revoked: true}}, nil
+		next.storedRoster = storedRoster{IssuedAt: r.IssuedAt, Revoked: true}
+		return next, nil
 	}
 	if r.Revoked {
 		return healthRosterState{}, healthRevoked
@@ -77,7 +93,7 @@ func (r healthRosterState) confirm(incoming *storedRoster, now time.Time, erase 
 		(r.IssuedAt == incoming.IssuedAt && !same) {
 		return healthRosterState{}, errHealthRosterStale
 	}
-	next := healthRosterState{storedRoster: *incoming}
+	next.storedRoster = *incoming
 	if !erase {
 		next.ExpiresAt = now.Add(healthRosterTTL).UnixMilli()
 		if same && r.ExpiresAt > now.Add(healthRosterTTL-24*time.Hour).UnixMilli() {
@@ -107,12 +123,12 @@ func healthIdentityAuthorization(resolve func(context.Context, string, string) (
 		if owner {
 			if input.Action == "revoke" || input.Action == "cancelDeletion" || input.Action == "commitDeletion" ||
 				(input.Action == "prepareDeletion" && input.DeletionMode == "accessOnly") ||
-				input.Action == "statusDeletion" {
+				input.Action == "statusDeletion" || (input.Action == "inspect" && input.Roster == nil) {
 				if input.Roster != nil {
 					w.WriteHeader(http.StatusBadRequest)
 					return "", false, auth
 				}
-			} else if legacyOwner && input.Roster == nil {
+			} else if input.Roster == nil && (legacyOwner || input.Action == "pull") {
 				// Existing owners can access their own copy, but cannot grant
 				// a guest access without publishing an owner roster.
 			} else if input.Roster == nil || input.Roster.Revoked || !input.Roster.valid(input.Diary) {
@@ -123,6 +139,7 @@ func healthIdentityAuthorization(resolve func(context.Context, string, string) (
 					IssuedAt:     input.Roster.IssuedAt,
 					Participants: make(map[string]string, len(input.Roster.Participants)),
 				}
+				auth.rosterRevision = input.RosterRevision
 				for _, participant := range input.Roster.Participants {
 					auth.roster.Participants[digest(input.Environment, participant.RecordName)] = participant.Permission
 				}

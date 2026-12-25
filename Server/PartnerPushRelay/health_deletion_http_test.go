@@ -30,7 +30,7 @@ func TestHealthDeletionFenceHTTP(t *testing.T) {
 	ownerReq := healthRequest{
 		Environment: "sandbox", Account: stubHealthOwner, WebAuthToken: stubHealthOwner,
 		Diary:   diaryRef{stubHealthDiaryID, stubHealthShare, stubHealthZone, stubHealthOwner, &owner},
-		Version: &zero, Capability: key, Roster: roster,
+		Version: &zero, Capability: key, Roster: roster, RosterRevision: &rev0,
 	}
 	sendTo := func(path string, input healthRequest, want int) {
 		t.Helper()
@@ -45,7 +45,7 @@ func TestHealthDeletionFenceHTTP(t *testing.T) {
 		}
 	}
 	send := func(input healthRequest, want int) { sendTo("/v1/health", input, want) }
-	status := func(input healthRequest, want string) {
+	status := func(input healthRequest, want string) healthResult {
 		t.Helper()
 		input.Action, input.Roster = "statusDeletion", nil
 		data, err := json.Marshal(input)
@@ -58,10 +58,15 @@ func TestHealthDeletionFenceHTTP(t *testing.T) {
 		if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil || w.Code != 200 || result.DeletionStatus != want {
 			t.Fatalf("status: HTTP %d body %q, want %q; %v", w.Code, w.Body.String(), want, err)
 		}
+		return result
 	}
 	push := ownerReq
 	push.Action, push.Blob = "push", &blob
 	send(push, 200)
+	ownerWithoutRoster := ownerReq
+	ownerWithoutRoster.Action, ownerWithoutRoster.Roster = "pull", nil
+	send(ownerWithoutRoster, 200)
+	sendTo("/v2/health", ownerWithoutRoster, 200)
 
 	other := ownerReq
 	other.Diary.ID = "20000000-0000-0000-0000-000000000002"
@@ -121,6 +126,19 @@ func TestHealthDeletionFenceHTTP(t *testing.T) {
 	send(cancel, 200) // lost cancellation acknowledgement
 	status(prepare, "cancelled")
 	send(pull, 200)
+	// A participant may have been removed after the last native read.
+	// Cancellation alone must never grant the pre-fence rights again.
+	send(guestPull, 403)
+	sendTo("/v2/health", guestPull, 403)
+	delayed := ownerReq
+	delayed.Action = "roster"
+	send(delayed, 409) // a pre-cancellation roster must not resurrect the old guest
+	refreshed := *roster
+	publish := ownerReq
+	publish.Action, publish.Roster, publish.RosterRevision = "roster", &refreshed, &rev2
+	send(publish, 200)
+	status(prepare, "cancelled")
+	send(cancel, 200) // an old replay cannot expire the freshly published roster
 	send(guestPull, 200)
 	send(prepare, 409) // cancelled operation cannot be resurrected
 
@@ -134,6 +152,9 @@ func TestHealthDeletionFenceHTTP(t *testing.T) {
 	send(pull, 503)
 	finish := ownerReq
 	finish.Action, finish.OperationID, finish.Roster = "commitDeletion", prepare.OperationID, nil
+	invalidFinish := finish
+	invalidFinish.DeletionRevision = &rev0
+	send(invalidFinish, 400)
 	send(finish, 200)
 	status(prepare, "committed")
 	send(finish, 200) // lost final acknowledgement
@@ -227,6 +248,15 @@ func TestHealthAccessOnlyDeletionFenceHTTP(t *testing.T) {
 	if got := send("/v2/health", status, 200).DeletionStatus; got != "cancelled" {
 		t.Fatalf("cancelled status: %s", got)
 	}
+	send("/v1/health", pull, 403)
+	delayed := base
+	delayed.Action = "roster"
+	send("/v2/health", delayed, 409)
+	refreshed := base
+	refreshed.Action, refreshed.RosterRevision = "roster", &rev2
+	send("/v2/health", refreshed, 200)
+	send("/v2/health", status, 200)
+	send("/v2/health", cancel, 200)
 	send("/v1/health", pull, 200)
 	if !reflect.DeepEqual(repo.rows[family], original) || !reflect.DeepEqual(repo.history[family], originalHistory) {
 		t.Fatal("cancelling access-only fence changed the encrypted copy")

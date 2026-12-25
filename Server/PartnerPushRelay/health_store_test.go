@@ -137,6 +137,25 @@ func TestHealthRepositoryYDB(t *testing.T) {
 		if err != nil || restored.Version != 1 || restored.Capability != capability || restored.DeletionRevision != 2 {
 			t.Fatalf("rollback: %+v, %v", restored, err)
 		}
+		// A delayed publication from before the fence cannot re-enable a guest.
+		// The same cancellation receipt must not expire a subsequent publication.
+		roster := &storedRoster{IssuedAt: 42, Participants: map[string]string{"guest": "readOnly"}}
+		if _, _, err := repo.UpdateRoster(ctx, family, capability, roster, &intent.Revision); !errors.Is(err, errHealthRosterStale) {
+			t.Fatalf("stale roster after cancellation: %v", err)
+		}
+		if _, _, err := repo.UpdateRoster(ctx, family, capability, roster, &restored.DeletionRevision); err != nil {
+			t.Fatal(err)
+		}
+		status, _, err := repo.DeletionStatus(ctx, family, intent)
+		if err != nil || status != "cancelled" {
+			t.Fatalf("cancellation status: %q, %v", status, err)
+		}
+		if _, err := repo.ResolveDeletion(ctx, family, intent.OperationID, capability, false); err != nil {
+			t.Fatalf("replayed cancellation: %v", err)
+		}
+		if _, err := repo.Load(ctx, family, healthAuthorization{guest: "guest"}); err != nil {
+			t.Fatalf("replayed cancellation suspended the new guest: %v", err)
+		}
 		page, err := repo.Changes(ctx, family, 0, 1, legacy)
 		if err != nil || len(page) != 1 || string(page[0].Blob) != "encrypted" {
 			t.Fatalf("rollback lost encrypted patches: %v", err)
@@ -152,7 +171,7 @@ func TestHealthRepositoryYDB(t *testing.T) {
 		if _, err := repo.PrepareDeletion(ctx, family, intent); err != nil {
 			t.Fatal(err)
 		}
-		status, _, err := repo.DeletionStatus(ctx, family, firstIntent)
+		status, _, err = repo.DeletionStatus(ctx, family, firstIntent)
 		if err != nil || status != "cancelled" {
 			t.Fatalf("older cancellation receipt was lost: %q, %v", status, err)
 		}
@@ -231,7 +250,7 @@ func TestHealthRepositoryYDB(t *testing.T) {
 		}
 		update := func(roster *storedRoster, expected error) {
 			t.Helper()
-			version, found, err := repo.UpdateRoster(ctx, family, "cap", roster)
+			version, found, err := repo.UpdateRoster(ctx, family, "cap", roster, nil)
 			if !errors.Is(err, expected) || !found || version != head.Version {
 				t.Fatalf("update roster: version %d, found %t, %v; want %v", version, found, err, expected)
 			}

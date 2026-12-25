@@ -69,6 +69,11 @@ enum HealthDiaryDeletionStatus: String, Decodable, Sendable {
     case notApplied, pending, cancelled, committed, unknown
 }
 
+struct HealthDeletionRemoteStatus: Equatable, Sendable {
+    let status: HealthDiaryDeletionStatus
+    let revision: UInt64
+}
+
 enum HealthSyncError: Error, Equatable {
     case denied, stale, unavailable, damaged, tooLarge
     case shareDenied, shareUnavailable, membership, permission, code, storage
@@ -174,7 +179,9 @@ struct HealthSyncTransport: Sendable {
 
     /// `cancel` is valid only after the caller has freshly proved that the
     /// original CloudKit target still exists. `commit` follows confirmed removal.
-    func resolveDiaryDeletion(key: Data, operationID: UUID, commit: Bool) async throws -> UInt64 {
+    func resolveDiaryDeletion(
+        key: Data, operationID: UUID, commit: Bool
+    ) async throws -> UInt64 {
         guard context.membership.diary.isOwner else { throw HealthSyncError.permission }
         let capability = try HealthSyncCrypto.capability(for: key)
         let (reply, missing) = try await post(
@@ -189,16 +196,14 @@ struct HealthSyncTransport: Sendable {
     /// prepare, it works after the share disappears and never creates a fence.
     func diaryDeletionStatus(
         key: Data, operationID: UUID, mode: HealthDiaryDeletionMode, version: Int64, revision: UInt64
-    ) async throws -> HealthDiaryDeletionStatus {
+    ) async throws -> HealthDeletionRemoteStatus {
         guard context.membership.diary.isOwner, mode != .accessOnly else { throw HealthSyncError.permission }
         let capability = try HealthSyncCrypto.capability(for: key)
         let (reply, missing) = try await post(
             "statusDeletion", version: version, capability: capability, newCapability: nil, blob: nil,
             headOnly: true, operationID: operationID, deletionMode: mode, deletionRevision: revision
         )
-        guard !missing, reply.deletionRevision != nil, let status = reply.deletionStatus
-        else { throw HealthSyncError.damaged }
-        return status
+        return try Self.deletionStatus(reply, missing: missing)
     }
 
     /// Access-only never supplies a capability and never deletes the copy.
@@ -214,7 +219,9 @@ struct HealthSyncTransport: Sendable {
         return expected
     }
 
-    func resolveAccessOnlyDeletion(operationID: UUID, commit: Bool) async throws -> UInt64 {
+    func resolveAccessOnlyDeletion(
+        operationID: UUID, commit: Bool
+    ) async throws -> UInt64 {
         guard context.membership.diary.isOwner else { throw HealthSyncError.permission }
         let (reply, missing) = try await post(
             commit ? "commitDeletion" : "cancelDeletion", version: 0, capability: "",
@@ -224,17 +231,35 @@ struct HealthSyncTransport: Sendable {
         return revision
     }
 
+    /// A fenced deletion cannot be started against an older relay that would
+    /// accept a stale owner roster after cancellation.
+    func verifyDeletionProtocol() async throws {
+        let (data, response) = try await session.data(from: context.configuration.url(for: "/v1/config"))
+        guard Self.supportsDeletionProtocol(data: data, status: (response as? HTTPURLResponse)?.statusCode)
+        else { throw HealthSyncError.configuration }
+    }
+
+    static func supportsDeletionProtocol(data: Data, status: Int?) -> Bool {
+        guard status == 200, let config = try? JSONDecoder().decode([String: String].self, from: data)
+        else { return false }
+        return config["healthDeletionProtocol"] == "3"
+    }
+
     func accessOnlyDeletionStatus(
         operationID: UUID, revision: UInt64
-    ) async throws -> (status: HealthDiaryDeletionStatus, revision: UInt64) {
+    ) async throws -> HealthDeletionRemoteStatus {
         guard context.membership.diary.isOwner else { throw HealthSyncError.permission }
         let (reply, missing) = try await post(
             "statusDeletion", version: 0, capability: "", newCapability: nil, blob: nil,
             headOnly: true, operationID: operationID, deletionMode: .accessOnly, deletionRevision: revision
         )
+        return try Self.deletionStatus(reply, missing: missing)
+    }
+
+    private static func deletionStatus(_ reply: Response, missing: Bool) throws -> HealthDeletionRemoteStatus {
         guard !missing, let revision = reply.deletionRevision, let status = reply.deletionStatus
         else { throw HealthSyncError.damaged }
-        return (status, revision)
+        return HealthDeletionRemoteStatus(status: status, revision: revision)
     }
 
     func exchange(
@@ -340,20 +365,44 @@ struct HealthSyncTransport: Sendable {
     private func post(
         _ action: String, version: Int64, capability: String, newCapability: String?, blob: Data?,
         headOnly: Bool = false, operationID: UUID? = nil, deletionMode: HealthDiaryDeletionMode? = nil,
-        deletionRevision: UInt64? = nil
+        deletionRevision: UInt64? = nil,
+        accountOnly: Bool = false
     ) async throws -> (Response, Bool) {
         try Task.checkCancellation()
+        let canPublishRoster = context.membership.diary.isOwner && !accountOnly && deletionMode != .accessOnly &&
+            !["inspect", "prepareDeletion", "revoke", "cancelDeletion", "commitDeletion", "statusDeletion"]
+            .contains(action)
+        var rosterRevision: UInt64?
+        if canPublishRoster {
+            // Obtain the relay fence first. Never attach a newer revision to a
+            // roster captured before this request.
+            let inspection = try? await post(
+                "inspect", version: 0, capability: capability, newCapability: nil, blob: nil,
+                headOnly: true, accountOnly: true
+            )
+            rosterRevision = inspection?.0.deletionRevision
+            try Task.checkCancellation()
+        }
         let access: HealthSyncMembership?
-        if ["revoke", "cancelDeletion", "commitDeletion", "statusDeletion"].contains(action) {
+        if accountOnly || ["revoke", "cancelDeletion", "commitDeletion", "statusDeletion"].contains(action) {
             try await verifyAccount()
             access = nil
         } else {
-            access = try await freshMembership()
+            do {
+                access = try await freshMembership()
+            } catch {
+                try Task.checkCancellation()
+                guard context.membership.diary.isOwner, action == "pull" else { throw error }
+                try await verifyAccount()
+                access = nil
+            }
         }
         try Task.checkCancellation()
         if let access, !access.canWrite, action != "pull" {
             throw HealthSyncError.permission
         }
+        // Prepare also authenticates native membership, but does not publish
+        // it. The deletion revision is already part of that command.
         let roster = context.membership.diary.isOwner && deletionMode != .accessOnly ? access?.roster : nil
         if action == "roster", roster == nil {
             throw HealthSyncError.shareDenied
@@ -376,7 +425,8 @@ struct HealthSyncTransport: Sendable {
                 diary: context.membership.diary, webAuthToken: token, action: action, version: version,
                 capability: capability, newCapability: newCapability, blob: blob, roster: roster,
                 operationID: operationID?.uuidString.lowercased(), deletionMode: deletionMode?.rawValue,
-                deletionRevision: deletionRevision
+                deletionRevision: deletionRevision,
+                rosterRevision: rosterRevision
             ))
             (data, response) = try await session.data(for: request)
         } catch let error as URLError {
@@ -488,6 +538,8 @@ struct HealthSyncTransport: Sendable {
         let operationID: String?
         let deletionMode: String?
         let deletionRevision: UInt64?
+
+        let rosterRevision: UInt64?
     }
 
     private struct Response: Decodable {
