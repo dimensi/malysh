@@ -803,6 +803,16 @@ final class WatchSyncTests: XCTestCase {
         persistence.sharedAccessOverride = { _ in access }
         let shared = try await insertCachedSharedDiary(in: store)
         try store.selectAndReload(shared.id)
+        // RE/AW: auto-export and Watch use the same current access decision.
+        // Resolving must stop delivery without treating the diary as revoked.
+        XCTAssertNoThrow(try DiaryAutoExportRuntime.requireReadableDiary(shared.id, in: persistence))
+        access = .readOnly
+        XCTAssertNoThrow(try DiaryAutoExportRuntime.requireReadableDiary(shared.id, in: persistence))
+        access = .resolving
+        XCTAssertThrowsError(try DiaryAutoExportRuntime.requireReadableDiary(shared.id, in: persistence))
+        access = .unavailable
+        XCTAssertThrowsError(try DiaryAutoExportRuntime.requireReadableDiary(shared.id, in: persistence))
+        access = .readWrite
         let receipts = directory.appending(path: "receipts")
         let sync = WatchPhoneSync(store: store, directory: receipts)
         var state = WatchLocalState()
