@@ -164,7 +164,7 @@ func configuredRelay(ctx context.Context) (*relay, error) {
 
 func knownRoute(path string) bool {
 	switch path {
-	case "/health", "/v1/config", "/v1/devices", "/v1/devices/unregister", "/v1/events", "/v1/activities", "/v1/acks":
+	case "/health", "/v1/config", "/v1/devices", "/v1/devices/unregister", "/v1/events", "/v1/activities", "/v1/acks", "/v2/rosters/revoke", "/v2/devices", "/v2/devices/unregister", "/v2/devices/fence", "/v2/devices/retire":
 		return true
 	default:
 		return false
@@ -231,6 +231,8 @@ func (r *relay) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		w.WriteHeader(http.StatusUnauthorized)
 	case errors.Is(err, errForbidden):
 		w.WriteHeader(http.StatusForbidden)
+	case errors.Is(err, errConflict):
+		w.WriteHeader(http.StatusConflict)
 	case errors.Is(err, errThrottled):
 		w.Header().Set("Retry-After", "60")
 		w.WriteHeader(http.StatusTooManyRequests)
@@ -244,9 +246,47 @@ func (r *relay) process(req *http.Request, path string, auth credentials) error 
 	decoder := json.NewDecoder(req.Body)
 	decoder.DisallowUnknownFields()
 	switch path {
+	case "/v2/devices/fence":
+		var input exactUnregisterRequest
+		if !singleJSON(decoder, &input) || !input.installationRequest.valid() || !validDiaryRef(input.Diary) ||
+			input.Revision == 0 || !validUUID(input.RegistrationID) || !validUUID(input.OperationID) {
+			return errInvalid
+		}
+		return r.fenceUnconfirmedRegistration(ctx, input, auth)
+	case "/v2/devices/retire":
+		var input retireInstallationRequest
+		if !singleJSON(decoder, &input) || !input.installationRequest.valid() || !validUUID(input.OperationID) {
+			return errInvalid
+		}
+		return r.retireInstallation(ctx, input, auth)
+	case "/v2/devices/unregister":
+		var input exactUnregisterRequest
+		if !singleJSON(decoder, &input) || !input.installationRequest.valid() || !validDiaryRef(input.Diary) ||
+			input.Revision == 0 || !validUUID(input.RegistrationID) || !validUUID(input.OperationID) {
+			return errInvalid
+		}
+		if r.deliveryLog != nil {
+			b := &deliveryBatch{base: deliveryRow{senderVersion: auth.appVersion}}
+			err := r.unregisterExact(context.WithValue(ctx, deliveryBatchKey{}, b), input, auth)
+			r.flushDelivery(ctx, b)
+			return err
+		}
+		return r.unregisterExact(ctx, input, auth)
+	case "/v2/devices":
+		var input devicesRequest
+		if !singleJSON(decoder, &input) || !input.valid() || !validUUID(input.RegistrationID) {
+			return errInvalid
+		}
+		return r.register(ctx, input, auth)
+	case "/v2/rosters/revoke":
+		var input rosterRevocationRequest
+		if !singleJSON(decoder, &input) || !input.devicesRequest.valid() {
+			return errInvalid
+		}
+		return r.confirmRosterRevocation(ctx, input, auth)
 	case "/v1/devices":
 		var input devicesRequest
-		if !singleJSON(decoder, &input) || !input.valid() {
+		if !singleJSON(decoder, &input) || !input.valid() || input.RegistrationID != "" {
 			return errInvalid
 		}
 		return r.observeRequest(ctx, path, auth, input.signedRequest, "", "", "", "", "", func(ctx context.Context) error {
@@ -258,13 +298,11 @@ func (r *relay) process(req *http.Request, path string, auth credentials) error 
 			(input.DiaryID != "" && !validUUID(input.DiaryID)) {
 			return errInvalid
 		}
-		if r.deliveryLog != nil {
-			b := &deliveryBatch{base: deliveryRow{senderVersion: auth.appVersion}}
-			err := r.unregister(context.WithValue(ctx, deliveryBatchKey{}, b), input, auth)
-			r.flushDelivery(ctx, b)
+		// The legacy request lacks both family and registration generation.
+		if err := r.authorize(ctx, input.installationRequest, auth, false); err != nil {
 			return err
 		}
-		return r.unregister(ctx, input, auth)
+		return errConflict
 	case "/v1/events":
 		var input eventRequest
 		if !singleJSON(decoder, &input) || !input.signedRequest.valid() || !input.eventInput.valid(auth.started) {

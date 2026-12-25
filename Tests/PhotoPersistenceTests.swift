@@ -53,6 +53,8 @@ final class PhotoPersistenceTests: XCTestCase {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let persistence = Persistence(directory: directory, cloudEnabled: true) { $0.cloudKitContainerOptions = nil }
+        persistence.storeAccountProvider = { "test-account" }
+        persistence.sharedAccessOverride = { _ in .readWrite }
         try await persistence.load()
         let baby = Baby(name: "Общий")
         let context = persistence.container.viewContext
@@ -114,7 +116,11 @@ final class PhotoPersistenceTests: XCTestCase {
             {
                 try old.persistentStoreCoordinator.remove(store)
             }
+            try createEmptyCompanionStore(in: directory, existingStore: storeName)
+            try DiaryStoreOwnership.cloud(account: "test-account").write(in: directory)
             let migrated = Persistence(directory: directory, cloudEnabled: true) { $0.cloudKitContainerOptions = nil }
+            migrated.storeAccountProvider = { "test-account" }
+            migrated.sharedAccessOverride = { _ in .readWrite }
             try await migrated.load()
             XCTAssertEqual(try migrated.babies(), [baby])
             XCTAssertEqual(try migrated.events(babyID: baby.id), [event])

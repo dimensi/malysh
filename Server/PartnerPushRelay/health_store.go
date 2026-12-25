@@ -68,11 +68,12 @@ func readHealthHead(ctx context.Context, tx table.TransactionActor, family strin
 func (r ydbHealthRepository) Load(ctx context.Context, family string, auth healthAuthorization) (healthSnapshot, error) {
 	var head healthSnapshot
 	err := r.transact(ctx, func(ctx context.Context, tx table.TransactionActor) error {
-		if err := checkHealthGuest(ctx, tx, family, auth); err != nil {
+		state, err := checkHealthAccess(ctx, tx, family, auth)
+		if err != nil {
 			return err
 		}
-		var err error
 		head, err = readHealthHead(ctx, tx, family)
+		head.DeletionRevision = state.DeletionRevision
 		return err
 	})
 	if err != nil {
@@ -88,7 +89,7 @@ func (r ydbHealthRepository) CAS(ctx context.Context, family string, expected in
 	}
 
 	return r.transact(ctx, func(ctx context.Context, tx table.TransactionActor) error {
-		if err := checkHealthGuest(ctx, tx, family, auth); err != nil {
+		if _, err := checkHealthAccess(ctx, tx, family, auth); err != nil {
 			return err
 		}
 		head, err := readHealthHead(ctx, tx, family)
@@ -156,7 +157,7 @@ func (r ydbHealthRepository) Changes(ctx context.Context, family string, after, 
 	var patches []healthSnapshot
 	err := r.transact(ctx, func(ctx context.Context, tx table.TransactionActor) error {
 		patches = nil
-		if err := checkHealthGuest(ctx, tx, family, auth); err != nil {
+		if _, err := checkHealthAccess(ctx, tx, family, auth); err != nil {
 			return err
 		}
 		current, err := readHealthHead(ctx, tx, family)
@@ -225,6 +226,9 @@ func readHealthPage(ctx context.Context, tx table.TransactionActor, family strin
 func (r ydbHealthRepository) UpdateRoster(ctx context.Context, family, capability string, roster *storedRoster) (int64, bool, error) {
 	var head healthSnapshot
 	err := r.transact(ctx, func(ctx context.Context, tx table.TransactionActor) error {
+		if _, err := checkHealthAccess(ctx, tx, family, healthAuthorization{}); err != nil {
+			return err
+		}
 		var err error
 		head, err = readHealthHead(ctx, tx, family)
 		if err != nil || head.Capability == "" {
@@ -236,6 +240,165 @@ func (r ydbHealthRepository) UpdateRoster(ctx context.Context, family, capabilit
 		return confirmHealthRoster(ctx, tx, family, roster, false, true)
 	})
 	return head.Version, head.Capability != "", err
+}
+
+func writeHealthHead(ctx context.Context, tx table.TransactionActor, family string, head healthSnapshot) error {
+	return executeHealthWrite(ctx, tx, `
+		DECLARE $family AS Utf8;
+		DECLARE $version AS Int64;
+		DECLARE $capability AS Utf8;
+		UPSERT INTO health_heads (family, version, capability) VALUES ($family, $version, $capability);
+	`, table.NewQueryParameters(
+		table.ValueParam("$family", types.UTF8Value(family)),
+		table.ValueParam("$version", types.Int64Value(head.Version)),
+		table.ValueParam("$capability", types.UTF8Value(head.Capability)),
+	))
+}
+
+func (r ydbHealthRepository) PrepareDeletion(ctx context.Context, family string, intent healthDeletionIntent) (healthSnapshot, error) {
+	var result healthSnapshot
+	err := r.transact(ctx, func(ctx context.Context, tx table.TransactionActor) error {
+		state, err := readHealthRoster(ctx, tx, family)
+		if err != nil {
+			return err
+		}
+		head, err := readHealthHead(ctx, tx, family)
+		if err != nil {
+			return err
+		}
+		if err := loadHealthDeletionReceipt(ctx, tx, family, intent.OperationID, &state); err != nil {
+			return err
+		}
+		next, resultHead, err := beginHealthDeletion(state, head, intent)
+		if err != nil {
+			return err
+		}
+		if resultHead.Version != head.Version || resultHead.Capability != head.Capability {
+			if err := writeHealthHead(ctx, tx, family, resultHead); err != nil {
+				return err
+			}
+		}
+		if err := writeHealthRoster(ctx, tx, family, next); err != nil {
+			return err
+		}
+		result = resultHead
+		result.DeletionRevision = next.DeletionRevision
+		return nil
+	})
+	return result, err
+}
+
+func (r ydbHealthRepository) ResolveDeletion(ctx context.Context, family, operationID, capability string, commit bool) (healthSnapshot, error) {
+	var result healthSnapshot
+	err := r.transact(ctx, func(ctx context.Context, tx table.TransactionActor) error {
+		state, err := readHealthRoster(ctx, tx, family)
+		if err != nil {
+			return err
+		}
+		head, err := readHealthHead(ctx, tx, family)
+		if err != nil {
+			return err
+		}
+		if err := loadHealthDeletionReceipt(ctx, tx, family, operationID, &state); err != nil {
+			return err
+		}
+		next, resultHead, err := resolveHealthDeletion(state, head, operationID, capability, commit)
+		if err != nil {
+			return err
+		}
+		if commit && state.Deletion != nil && state.Deletion.Mode == "present" {
+			if err := executeHealthWrite(ctx, tx, `
+				DECLARE $family AS Utf8;
+				DELETE FROM health_patches WHERE family = $family;
+			`, table.NewQueryParameters(table.ValueParam("$family", types.UTF8Value(family)))); err != nil {
+				return err
+			}
+		}
+		if resultHead.Version != head.Version || resultHead.Capability != head.Capability {
+			if err := writeHealthHead(ctx, tx, family, resultHead); err != nil {
+				return err
+			}
+		}
+		if receipt, exists := next.DeletionReceipts[operationID]; exists {
+			if err := writeHealthDeletionReceipt(ctx, tx, family, receipt); err != nil {
+				return err
+			}
+		}
+		if err := writeHealthRoster(ctx, tx, family, next); err != nil {
+			return err
+		}
+		result = resultHead
+		result.DeletionRevision = next.DeletionRevision
+		return nil
+	})
+	return result, err
+}
+
+func (r ydbHealthRepository) DeletionStatus(ctx context.Context, family string, intent healthDeletionIntent) (string, healthSnapshot, error) {
+	var status string
+	var result healthSnapshot
+	err := r.transact(ctx, func(ctx context.Context, tx table.TransactionActor) error {
+		state, err := readHealthRoster(ctx, tx, family)
+		if err != nil {
+			return err
+		}
+		head, err := readHealthHead(ctx, tx, family)
+		if err != nil {
+			return err
+		}
+		if err := loadHealthDeletionReceipt(ctx, tx, family, intent.OperationID, &state); err != nil {
+			return err
+		}
+		status, err = healthDeletionStatus(state, head, intent)
+		result = head
+		result.DeletionRevision = state.DeletionRevision
+		return err
+	})
+	return status, result, err
+}
+
+func healthDeletionReceiptKey(family, operationID string) string {
+	return "deletion-receipt/" + digest(family, operationID)
+}
+
+func loadHealthDeletionReceipt(ctx context.Context, tx table.TransactionActor, family, operationID string, state *healthRosterState) error {
+	result, err := tx.Execute(ctx, `
+		DECLARE $family AS Utf8;
+		SELECT roster FROM health_rosters WHERE family = $family;
+	`, table.NewQueryParameters(table.ValueParam("$family", types.UTF8Value(healthDeletionReceiptKey(family, operationID)))))
+	if err != nil {
+		return err
+	}
+	defer result.Close()
+	if result.NextResultSet(ctx) && result.NextRow() {
+		var body []byte
+		var receipt healthDeletionReceipt
+		if err := result.ScanWithDefaults(&body); err != nil {
+			return err
+		}
+		if err := json.Unmarshal(body, &receipt); err != nil || receipt.OperationID != operationID {
+			return errUnavailable
+		}
+		state.DeletionReceipts = map[string]healthDeletionReceipt{operationID: receipt}
+	}
+	return result.Err()
+}
+
+func writeHealthDeletionReceipt(ctx context.Context, tx table.TransactionActor, family string, receipt healthDeletionReceipt) error {
+	body, err := json.Marshal(receipt)
+	if err != nil {
+		return err
+	}
+	return executeHealthWrite(ctx, tx, `
+		DECLARE $family AS Utf8;
+		DECLARE $expires AS Int64;
+		DECLARE $roster AS String;
+		UPSERT INTO health_rosters (family, expires_at, roster) VALUES ($family, $expires, $roster);
+	`, table.NewQueryParameters(
+		table.ValueParam("$family", types.UTF8Value(healthDeletionReceiptKey(family, receipt.OperationID))),
+		table.ValueParam("$expires", types.Int64Value(0)),
+		table.ValueParam("$roster", types.BytesValue(body)),
+	))
 }
 
 func readHealthRoster(ctx context.Context, tx table.TransactionActor, family string) (healthRosterState, error) {
@@ -254,22 +417,27 @@ func readHealthRoster(ctx context.Context, tx table.TransactionActor, family str
 		if err := result.ScanWithDefaults(&state.ExpiresAt, &body); err != nil {
 			return healthRosterState{}, err
 		}
-		if err := json.Unmarshal(body, &state.storedRoster); err != nil {
+		if err := json.Unmarshal(body, &state); err != nil {
 			return healthRosterState{}, err
 		}
 	}
 	return state, result.Err()
 }
 
-func checkHealthGuest(ctx context.Context, tx table.TransactionActor, family string, auth healthAuthorization) error {
-	if auth.guest == "" {
-		return nil
-	}
+func checkHealthAccess(ctx context.Context, tx table.TransactionActor, family string, auth healthAuthorization) (healthRosterState, error) {
 	state, err := readHealthRoster(ctx, tx, family)
 	if err != nil {
-		return err
+		return state, err
 	}
-	return auth.checkGuest(state, time.Now())
+	// Pending deletion must look like a temporary failure to every existing
+	// client. A missing-copy reply would make clients discard their keys.
+	if state.Deletion != nil {
+		return state, errUnavailable
+	}
+	if auth.guest != "" {
+		return state, auth.checkGuest(state, time.Now())
+	}
+	return state, nil
 }
 
 func confirmHealthRoster(ctx context.Context, tx table.TransactionActor, family string, incoming *storedRoster, erase, explicit bool) error {
@@ -285,11 +453,17 @@ func confirmHealthRoster(ctx context.Context, tx table.TransactionActor, family 
 	if err != nil {
 		return err
 	}
+	next.DeletionRevision = current.DeletionRevision
+	next.DeletionReceipts = current.DeletionReceipts
 	if current.IssuedAt == next.IssuedAt && current.ExpiresAt == next.ExpiresAt &&
 		sameParticipants(current.storedRoster, next.storedRoster) {
 		return nil
 	}
-	body, err := json.Marshal(next.storedRoster)
+	return writeHealthRoster(ctx, tx, family, next)
+}
+
+func writeHealthRoster(ctx context.Context, tx table.TransactionActor, family string, state healthRosterState) error {
+	body, err := json.Marshal(state)
 	if err != nil {
 		return err
 	}
@@ -300,7 +474,7 @@ func confirmHealthRoster(ctx context.Context, tx table.TransactionActor, family 
 		UPSERT INTO health_rosters (family, expires_at, roster) VALUES ($family, $expires, $roster);
 	`, table.NewQueryParameters(
 		table.ValueParam("$family", types.UTF8Value(family)),
-		table.ValueParam("$expires", types.Int64Value(next.ExpiresAt)),
+		table.ValueParam("$expires", types.Int64Value(state.ExpiresAt)),
 		table.ValueParam("$roster", types.BytesValue(body)),
 	))
 }

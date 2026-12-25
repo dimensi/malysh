@@ -59,6 +59,48 @@ final class DiaryExportUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Отправка по расписанию"].waitUntilExists())
     }
 
+    // DP: the user can cancel confirmation, then restore the same two
+    // synthetic files as a personal copy through the real settings UI.
+    func testPairedRecoveryConfirmsAndRestoresPersonalCopy() {
+        let app = testApplication()
+        app.launchArguments = testLaunchArguments(["--ui-testing", "--reset-data", "--paired-recovery-fixture"])
+        app.launch()
+        XCTAssertTrue(app.buttons["settings.open"].waitUntilHittable())
+        app.buttons["settings.open"].tap()
+        XCTAssertTrue(app.navigationBars["Настройки"].waitUntilExists())
+        let entry = app.buttons["pairedRecovery.open"]
+        for _ in 0 ..< 6 where !entry.isHittable {
+            app.swipeUp()
+        }
+        XCTAssertTrue(entry.waitUntilHittable())
+        entry.tap()
+        XCTAssertTrue(app.navigationBars["Восстановление"].waitUntilExists())
+        let check = app.buttons["pairedRecovery.check"]
+        XCTAssertTrue(check.waitUntilEnabled())
+        check.tap()
+        let restore = app.buttons["pairedRecovery.restore"]
+        XCTAssertTrue(restore.waitUntilHittable(timeout: 10))
+        attachFrame("paired-recovery-preview")
+        restore.tap()
+        let confirmation = app.alerts["Восстановить личную копию?"]
+        XCTAssertTrue(confirmation.waitUntilExists())
+        confirmation.buttons["Отмена"].tap()
+        XCTAssertTrue(restore.waitUntilHittable())
+        restore.tap()
+        XCTAssertTrue(confirmation.waitUntilExists())
+        confirmation.buttons["Восстановить"].tap()
+        XCTAssertTrue(app.staticTexts["Личная копия дневника и здоровья восстановлена."].waitUntilExists(timeout: 15))
+        attachFrame("paired-recovery-success")
+        app.buttons["settings.done"].tap()
+    }
+
+    private func attachFrame(_ name: String) {
+        let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
     private func launch(locked: Bool = false) -> XCUIApplication {
         let app = testApplication()
         app.launchArguments = testLaunchArguments(["--ui-testing", "--reset-data"])

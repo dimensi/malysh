@@ -29,6 +29,7 @@ var (
 	errInvalid      = errors.New("invalid input")
 	errUnauthorized = errors.New("invalid installation")
 	errForbidden    = errors.New("access denied")
+	errConflict     = errors.New("stale or ambiguous request")
 	errThrottled    = errors.New("request limit")
 	errUnavailable  = errors.New("relay unavailable")
 	uuidPattern     = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
@@ -77,11 +78,13 @@ func (s signedRequest) valid() bool {
 }
 
 func (s signedRequest) validCloudKitCredentials() bool {
-	d := s.Diary
+	return validDiaryRef(s.Diary) && validString(s.WebAuthToken, 4096)
+}
+
+func validDiaryRef(d diaryRef) bool {
 	return validUUID(d.ID) && d.IsOwner != nil &&
 		validString(d.ShareRecordName, 255) && validString(d.ZoneName, 255) &&
-		validString(d.OwnerRecordName, 255) && d.OwnerRecordName != "__defaultOwner__" &&
-		validString(s.WebAuthToken, 4096)
+		validString(d.OwnerRecordName, 255) && d.OwnerRecordName != "__defaultOwner__"
 }
 
 type rosterParticipant struct {
@@ -137,6 +140,7 @@ func validPermission(permission string) bool {
 type devicesRequest struct {
 	signedRequest
 	Revision           uint64         `json:"revision"`
+	RegistrationID     string         `json:"registrationID,omitempty"`
 	DeviceToken        string         `json:"deviceToken"`
 	RetainDeviceToken  bool           `json:"retainDeviceToken"`
 	PushToStartToken   string         `json:"pushToStartToken"`
@@ -147,8 +151,16 @@ type devicesRequest struct {
 	Roster             *partnerRoster `json:"roster,omitempty"`
 }
 
+type rosterRevocationRequest struct {
+	devicesRequest
+	FinalDeletion bool `json:"finalDeletion"`
+}
+
 func (d devicesRequest) valid() bool {
 	if !d.signedRequest.valid() || d.Revision == 0 || !validToken(d.DeviceToken) || !validToken(d.PushToStartToken) || len(d.Kinds) > 4 {
+		return false
+	}
+	if d.RegistrationID != "" && !validUUID(d.RegistrationID) {
 		return false
 	}
 	if d.AlertLanguage != "" && (!d.LocalizedAlertsV1 || partnerAlertStrings[d.AlertLanguage] == nil) {
@@ -171,6 +183,19 @@ func (d devicesRequest) valid() bool {
 type unregisterRequest struct {
 	installationRequest
 	DiaryID string `json:"diaryID"`
+}
+
+type exactUnregisterRequest struct {
+	installationRequest
+	Diary          diaryRef `json:"diary"`
+	Revision       uint64   `json:"revision"`
+	RegistrationID string   `json:"registrationID"`
+	OperationID    string   `json:"operationID"`
+}
+
+type retireInstallationRequest struct {
+	installationRequest
+	OperationID string `json:"operationID"`
 }
 
 type eventRequest struct {
@@ -354,11 +379,14 @@ func secretHash(header string) string {
 }
 
 type installation struct {
-	SecretHash  string
-	Participant string
-	Families    map[string]string // verified family -> local diary UUID
-	Cleanup     map[string]string // revoked family -> local diary UUID, until dismissal is attempted
-	Revoked     bool
+	SecretHash        string
+	Participant       string
+	Families          map[string]string // verified family -> local diary UUID
+	Cleanup           map[string]string // revoked family -> local diary UUID, until dismissal is attempted
+	FencedFamilies    map[string]bool
+	PendingUnregister map[string]string // family -> operation ID while old activities are dismissed
+	RetireOperationID string
+	Revoked           bool
 }
 
 func (i installation) matches(hash string) bool {
@@ -367,6 +395,7 @@ func (i installation) matches(hash string) bool {
 
 type registration struct {
 	Revision           uint64
+	RegistrationID     string
 	Fingerprint        string
 	Participant        string
 	DiaryID            string

@@ -5,10 +5,40 @@ import XCTest
 
 @MainActor
 final class DiaryExportTests: XCTestCase {
+    func testSharedExportRechecksAccessAfterBackgroundRead() async throws {
+        let persistence = Persistence(inMemory: true)
+        try await persistence.load()
+        let baby = Baby(name: "Общий дневник")
+        let context = persistence.container.viewContext
+        let root = NSEntityDescription.insertNewObject(forEntityName: "BabyRecord", into: context)
+        try context.assign(root, to: XCTUnwrap(persistence.sharedStore))
+        root.setValue(baby.id, forKey: "id")
+        root.setValue(baby.name, forKey: "name")
+        root.setValue(baby.birthDate, forKey: "birthDate")
+        try root.setValue(JSONEncoder().encode(baby), forKey: "payload")
+        try context.save()
+
+        var checks = 0
+        persistence.sharedAccessOverride = { _ in
+            checks += 1
+            return checks == 1 ? .readOnly : .unavailable
+        }
+        do {
+            _ = try await persistence.exportDiary(id: baby.id)
+            XCTFail("A revoked diary must not be delivered after the background read")
+        } catch {
+            XCTAssertGreaterThanOrEqual(checks, 2)
+        }
+    }
+
     func testSelectedDiaryExportContainsOfflineDataWithoutCloudIdentityOrPhotos() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         addTeardownBlock { try FileManager.default.removeItem(at: directory) }
         let persistence = Persistence(directory: directory, cloudEnabled: true) { $0.cloudKitContainerOptions = nil }
+        // Ownership and the shared permission are verified for this session; no
+        // CloudKit author identity or network is needed to serialize the data.
+        persistence.storeAccountProvider = { "test-account" }
+        persistence.sharedAccessOverride = { _ in .readWrite }
         try await persistence.load()
 
         let date = Date(timeIntervalSince1970: 1_704_067_200.125)
@@ -122,6 +152,177 @@ final class DiaryExportTests: XCTestCase {
     }
 
     // E: importing the same archive twice must not overwrite or mix records with another diary.
+    // DP: the interruption journal preserves the exact copy and map without
+    // persisting the Health payload or its backup key.
+    func testPairedRecoveryJournalKeepsIntentAcrossRelaunch() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let source = UUID()
+        var baby = Baby(name: "Копия")
+        baby.birthMeasurementsCompleted = true
+        let event = CareEvent(babyID: baby.id, kind: .diaper)
+        let sourceHealthID = UUID()
+        let copiedHealthID = UUID()
+        let health = HealthRecord(id: copiedHealthID, babyID: baby.id,
+                                  body: .facility(MedicalFacility(name: "Частная клиника")))
+        let pair = HealthBackup.PairedSources(sourceID: source, diary: DiarySnapshot(
+            baby: baby, events: [event], measurements: []
+        ), health: [health], healthIdentifiers: [sourceHealthID: copiedHealthID])
+        let diaryData = Data("diary-fixture".utf8)
+        let healthData = Data("encrypted-health-fixture".utf8)
+        let initial = try PairedRecoveryJournal(pair: pair, ownership: .local,
+                                                diaryData: diaryData, healthData: healthData)
+        let store = PairedRecoveryJournalStore(directory: directory)
+        let otherStore = PairedRecoveryJournalStore(directory: directory)
+        let attempts = await withTaskGroup(of: Bool.self, returning: [Bool].self) { group in
+            for candidate in [store, otherStore] {
+                group.addTask {
+                    do {
+                        try await candidate.create(initial)
+                        return true
+                    } catch {
+                        return false
+                    }
+                }
+            }
+            var outcomes: [Bool] = []
+            for await outcome in group {
+                outcomes.append(outcome)
+            }
+            return outcomes
+        }
+        XCTAssertEqual(attempts.filter(\.self).count, 1)
+        do {
+            try await store.create(initial)
+            XCTFail("An unfinished recovery cannot be replaced")
+        } catch {}
+        let bytes = try Data(contentsOf: directory.appendingPathComponent("pending.json"))
+        let serialized = try XCTUnwrap(String(data: bytes, encoding: .utf8))
+        let fields = try XCTUnwrap(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
+        XCTAssertNil(fields["health"])
+        XCTAssertNil(fields["key"])
+        XCTAssertFalse(serialized.contains("Частная клиника"))
+        XCTAssertFalse(serialized.contains("encrypted-health-fixture"))
+        let firstLoad = try await store.load()
+        var journal = try XCTUnwrap(firstLoad)
+        XCTAssertTrue(journal.matches(diaryData: diaryData, healthData: healthData))
+        XCTAssertFalse(journal.matches(diaryData: diaryData, healthData: Data()))
+        XCTAssertTrue(journal.belongs(to: .local))
+        XCTAssertFalse(journal.belongs(to: .cloud(account: "another-account")))
+        XCTAssertThrowsError(try journal.markHealthCommitted())
+        try journal.markDiaryCommitted()
+        try await store.save(journal)
+        let reloaded = try await PairedRecoveryJournalStore(directory: directory).load()
+        journal = try XCTUnwrap(reloaded)
+        XCTAssertEqual(journal.diary, pair.diary)
+        XCTAssertEqual(journal.healthIdentifiers, pair.healthIdentifiers)
+        do {
+            try await store.save(initial)
+            XCTFail("A restart must not rewind the saved phase")
+        } catch {}
+        do {
+            try await store.removeCompleted(journal)
+            XCTFail("An incomplete recovery must not be removed")
+        } catch {}
+        try journal.markHealthCommitted()
+        try await store.save(journal)
+        try await store.removeCompleted(journal)
+        let completed = try await store.load()
+        XCTAssertNil(completed)
+    }
+
+    // DP: failures on either side of the two commits resume the same private
+    // copy without duplicating its diary or Health records.
+    func testPairedRecoveryResumesAfterEachStoreCommit() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let diaryDirectory = directory.appendingPathComponent("Diary")
+        let healthDirectory = directory.appendingPathComponent("Health")
+        let persistence = Persistence(directory: diaryDirectory)
+        let health = HealthStore(testing: false, directory: healthDirectory)
+        let app = AppStore(persistence: persistence, healthStore: health, milestonesEnabled: false)
+        await app.load(checkCloudAccount: false)
+        try app.createFirstDiary(name: "Исходный", birthDate: nil)
+        let original = try XCTUnwrap(app.baby)
+        let event = CareEvent(babyID: original.id, kind: .diaper, note: "Исходная запись")
+        try app.save(event)
+        let originalEvents = try persistence.events(babyID: original.id)
+        let diaryData = try await persistence.exportDiary(id: original.id).data
+        let visit = HealthRecord(babyID: original.id, body: .visit(MedicalVisit(title: "Приём", start: .now)))
+        let backup = HealthBackup()
+        let healthExport = try await backup.makeExport(babyID: original.id, records: [visit])
+        let proposal = try await app.preparePairedRecovery(
+            diaryData: diaryData, healthData: healthExport.data, key: healthExport.key
+        )
+        XCTAssertFalse(persistence.hasPendingPairedRecovery)
+        app.afterPairedDiaryWrite = { throw CocoaError(.userCancelled) }
+        do {
+            try await app.startPairedRecovery(proposal, diaryData: diaryData,
+                                              healthData: healthExport.data, key: healthExport.key)
+            XCTFail("Simulated interruption after diary commit must stop the operation")
+        } catch let error as CocoaError {
+            XCTAssertEqual(error.code, .userCancelled)
+        }
+        let journalStore = PairedRecoveryJournalStore(directory: persistence.pairedRecoveryDirectory)
+        let first = try await journalStore.load()
+        XCTAssertEqual(first?.phase, .prepared)
+        XCTAssertEqual(try Set(persistence.babies().map(\.id)), [original.id, proposal.diary.baby.id])
+        try await persistence.closeStoresForTesting()
+        try await health.closeForTesting()
+
+        let secondPersistence = Persistence(directory: diaryDirectory)
+        let secondHealth = HealthStore(testing: false, directory: healthDirectory)
+        let second = AppStore(persistence: secondPersistence, healthStore: secondHealth, milestonesEnabled: false)
+        await second.load(checkCloudAccount: false)
+        let checked = try await second.preparePendingPairedRecovery(
+            diaryData: diaryData, healthData: healthExport.data, key: healthExport.key
+        )
+        XCTAssertEqual(checked.id, proposal.id)
+        do {
+            _ = try await second.preparePendingPairedRecovery(
+                diaryData: diaryData, healthData: Data(), key: healthExport.key
+            )
+            XCTFail("Different files must not resume an existing recovery")
+        } catch PairedRecoveryError.differentFiles {}
+        second.setHealthProAccess(.revoked)
+        do {
+            try await second.resumePairedRecovery(diaryData: diaryData, healthData: healthExport.data,
+                                                  key: healthExport.key)
+            XCTFail("Health entitlement revocation must stop recovery")
+        } catch AppStore.ActivityActionFailure.unavailable {}
+        let afterDenied = try await journalStore.load()
+        XCTAssertEqual(afterDenied?.phase, .prepared)
+        second.setHealthProAccess(.free)
+        second.afterPairedHealthWrite = { throw CocoaError(.userCancelled) }
+        do {
+            try await second.resumePairedRecovery(diaryData: diaryData, healthData: healthExport.data,
+                                                  key: healthExport.key)
+            XCTFail("Simulated interruption after Health commit must leave the journal")
+        } catch let error as CocoaError {
+            XCTAssertEqual(error.code, .userCancelled)
+        }
+        let afterHealth = try await journalStore.load()
+        XCTAssertEqual(afterHealth?.phase, .diaryCommitted)
+        let restoredHealth = secondHealth.records
+        XCTAssertEqual(restoredHealth.count, 1)
+        XCTAssertNotEqual(restoredHealth.first?.id, visit.id)
+        try await secondPersistence.closeStoresForTesting()
+        try await secondHealth.closeForTesting()
+
+        let thirdPersistence = Persistence(directory: diaryDirectory)
+        let thirdHealth = HealthStore(testing: false, directory: healthDirectory)
+        let third = AppStore(persistence: thirdPersistence, healthStore: thirdHealth, milestonesEnabled: false)
+        await third.load(checkCloudAccount: false)
+        try await third.resumePairedRecovery(diaryData: diaryData, healthData: healthExport.data, key: healthExport.key)
+        let completed = try await journalStore.load()
+        XCTAssertNil(completed)
+        XCTAssertEqual(try Set(thirdPersistence.babies().map(\.id)), [original.id, proposal.diary.baby.id])
+        XCTAssertEqual(try thirdPersistence.events(babyID: original.id), originalEvents)
+        XCTAssertEqual(thirdHealth.records, restoredHealth)
+        try await thirdPersistence.closeStoresForTesting()
+        try await thirdHealth.closeForTesting()
+    }
+
     func testImportOfExportedDiaryCreatesIndependentVisibleCopies() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         addTeardownBlock { try FileManager.default.removeItem(at: directory) }
@@ -160,7 +361,51 @@ final class DiaryExportTests: XCTestCase {
                 "An unknown schema version must prevent import."
             )
 
-            first = try DiarySnapshot.importedCopy(from: document.data)
+            let pairedPreview = try DiarySnapshot.importedCopyWithSource(from: document.data)
+            XCTAssertEqual(pairedPreview.sourceID, baby.id)
+            XCTAssertNotEqual(pairedPreview.snapshot.baby.id, pairedPreview.sourceID)
+            let health = HealthBackup()
+            let healthRecord = HealthRecord(babyID: baby.id, body: .facility(MedicalFacility(name: "Клиника")))
+            let healthExport = try await health.makeExport(babyID: baby.id, records: [healthRecord])
+            let healthURL = directory.appendingPathComponent("health-fixture")
+            try healthExport.data.write(to: healthURL)
+            let selectedHealth = try await health.readEncryptedFile(healthURL)
+            let pair = try await health.pairedSources(diaryData: document.data, healthData: selectedHealth,
+                                                      key: healthExport.key)
+            XCTAssertEqual(pair.sourceID, baby.id)
+            XCTAssertEqual(pair.health.count, 1)
+            XCTAssertEqual(pair.health[0].babyID, pair.diary.baby.id)
+            XCTAssertNotEqual(pair.health[0].id, healthRecord.id)
+            XCTAssertEqual(pair.health[0].body, healthRecord.body)
+            XCTAssertNotEqual(pair.diary.baby.id, baby.id)
+            var alteredBaby = pair.diary.baby
+            alteredBaby.name = "Другой дневник"
+            let alteredPair = HealthBackup.PairedSources(
+                sourceID: pair.sourceID,
+                diary: DiarySnapshot(
+                    baby: alteredBaby,
+                    events: pair.diary.events,
+                    measurements: pair.diary.measurements
+                ),
+                health: pair.health, healthIdentifiers: pair.healthIdentifiers
+            )
+            let alteredJournal = try PairedRecoveryJournal(
+                pair: alteredPair, ownership: .local, diaryData: document.data, healthData: selectedHealth
+            )
+            do {
+                _ = try await health.recoveryRecords(journal: alteredJournal, diaryData: document.data,
+                                                     healthData: selectedHealth, key: healthExport.key)
+                XCTFail("A journal must not redirect the copy to different diary content")
+            } catch PairedRecoveryError.invalidJournal {}
+            let wrongExport = try await health.makeExport(babyID: UUID(), records: [])
+            try wrongExport.data.write(to: healthURL)
+            do {
+                _ = try await health.pairedSources(diaryData: document.data, healthURL: healthURL,
+                                                   key: wrongExport.key)
+                XCTFail("Files for different children must not start a paired recovery")
+            } catch {}
+            XCTAssertEqual(try persistence.babies().map(\.id), [baby.id])
+            first = pair.diary
             try await store.importDiary(first)
             XCTAssertEqual(store.selectedID, first.baby.id)
             second = try DiarySnapshot.importedCopy(from: document.data)

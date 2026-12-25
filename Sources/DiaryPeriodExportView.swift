@@ -7,6 +7,7 @@ extension AppStore {
     func canExportDiary(_ id: UUID, generation: UUID) -> Bool {
         ready && !cloudSwitchInProgress && !diaryRemovalInProgress && persistence.isLoaded
             && persistence.generation == generation && visibleBabies.contains { $0.id == id }
+            && ((try? persistence.diaryAccess(babyID: id).canRead) == true)
     }
 
     func diaryExportDisplayName(for id: UUID) -> String {

@@ -76,7 +76,8 @@ func TestDeliveryObservationPrivacyAndFailOpen(t *testing.T) {
 	}
 	if err := f.server.store.transact(context.Background(), func(tx rows) error {
 		var device registration
-		found, err := tx.load(deviceKey("sandbox/family", guestID), f.now, &device)
+		family := digest("sandbox", f.guest.Diary.OwnerRecordName, f.guest.Diary.ZoneName, f.guest.Diary.ShareRecordName)
+		found, err := tx.load(deviceKey(family, guestID), f.now, &device)
 		if !found || device.AppVersion != "" {
 			t.Fatal("flag off did not preserve an unversioned registration")
 		}
@@ -309,7 +310,7 @@ func TestAckLifecycleReason(t *testing.T) {
 }
 
 func TestAckAuthorizationAndRetry(t *testing.T) {
-	f := newFixture(t, true)
+	f := newExactFixture(t)
 	log := &recordedDelivery{}
 	f.server.deliveryLog = log
 	// No CloudKit and no stored APNs attempt: the observation can arrive first.
@@ -421,7 +422,6 @@ func TestAckAuthorizationAndRetry(t *testing.T) {
 		t.Fatalf("quota did not reset next minute: %d rows", len(log.acks))
 	}
 
-	post(t, f.server, "/v1/devices/unregister", unregisterRequest{installationRequest: req.installationRequest, DiaryID: guestDiary},
-		2, http.StatusNoContent)
+	post(t, f.server, "/v2/devices/unregister", f.exactUnregister(), 2, http.StatusNoContent)
 	post(t, f.server, "/v1/acks", req, 2, http.StatusForbidden)
 }

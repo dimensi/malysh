@@ -111,6 +111,45 @@ func TestStoredRosterAccess(t *testing.T) {
 	}
 }
 
+func TestMissingRosterNeverUsesPrivateCloudKit(t *testing.T) {
+	now := time.Unix(1800000000, 0).UTC()
+	verifier := &countingVerifier{inner: &stubVerifier{}}
+	server := &relay{
+		store: &memoryStore{rows: make(memoryRows)}, ck: verifier, now: func() time.Time { return now },
+	}
+	post(t, server, "/v1/devices", devicesRequest{signedRequest: requestFor(false), Revision: 1}, 2, 403)
+	if verifier.calls != 0 {
+		t.Fatal("missing roster must not trigger a private/shared CloudKit lookup")
+	}
+}
+
+// PR: membership resolved before an identity request must not survive a roster
+// change while that request is suspended.
+func TestRegistrationRechecksRosterAfterIdentityResolution(t *testing.T) {
+	f := newExactFixture(t)
+	entered, resume := make(chan struct{}), make(chan struct{})
+	f.server.identity = func(_ context.Context, _, token string) (string, error) {
+		if token == "delayed-guest" {
+			close(entered)
+			<-resume
+			return "_guest", nil
+		}
+		return map[string]string{"owner": "_owner", "guest": "_guest"}[token], nil
+	}
+	request := f.guest
+	request.WebAuthToken = "delayed-guest"
+	request.Revision++
+	auth := credentials{hash: secretHash(authorization(2)), started: f.now}
+	result := make(chan error, 1)
+	go func() { result <- f.server.register(context.Background(), request, auth) }()
+	<-entered
+	f.setGuestAccess(t, false)
+	close(resume)
+	if err := <-result; !errors.Is(err, errForbidden) {
+		t.Fatalf("registration after roster revocation: got %v, want access denied", err)
+	}
+}
+
 type countingVerifier struct {
 	inner *stubVerifier
 	calls int
@@ -238,7 +277,9 @@ func TestOwnerOnlyRosterRevokesFamilyAccess(t *testing.T) {
 		IssuedAt: rosterFixture(owner.Diary).IssuedAt + 1, Revoked: true,
 		Participants: []rosterParticipant{{RecordName: owner.Diary.OwnerRecordName, Permission: "owner"}},
 	}
-	post(t, server, "/v1/devices", devicesRequest{signedRequest: owner, Revision: 2, Roster: &tombstone}, 1, 204)
+	post(t, server, "/v2/rosters/revoke", rosterRevocationRequest{
+		devicesRequest: devicesRequest{signedRequest: owner, Revision: 2, Roster: &tombstone},
+	}, 1, 204)
 
 	post(t, server, "/v1/devices", guest, 2, 403)
 	event := eventRequest{
@@ -265,6 +306,10 @@ func TestOwnerOnlyRosterRevokesFamilyAccess(t *testing.T) {
 	post(t, server, "/v1/devices", devicesRequest{signedRequest: owner, Revision: 5, Roster: fresh}, 1, 204)
 	post(t, server, "/v1/devices", guest, 2, 204)
 
+	// Legacy revocation cannot distinguish an attempted deletion from a confirmed one.
+	post(t, server, "/v1/devices", devicesRequest{signedRequest: owner, Revision: 6, Roster: &tombstone}, 1, 409)
+	post(t, server, "/v1/devices", guest, 2, 204)
+
 	// An equal-timestamp roster with different participants cannot replace
 	// the stored one: the added participant stays rejected.
 	conflicting := rosterFixture(owner.Diary)
@@ -284,6 +329,246 @@ func TestOwnerOnlyRosterRevokesFamilyAccess(t *testing.T) {
 	if verifier.calls != 0 {
 		t.Fatal("roster revocation used the private CloudKit lookup")
 	}
+}
+
+// DR / PR: a deletion acknowledgement must name its exact family and report
+// an ignored old roster rather than unregistering the same diary in another zone.
+func TestConfirmedDeletionFencesExactRosterAndLegacyRequests(t *testing.T) {
+	now := time.Unix(1800000000, 0).UTC()
+	store := &memoryStore{rows: make(memoryRows)}
+	server := &relay{
+		store: store, ck: &countingVerifier{inner: &stubVerifier{}}, apns: &stubPush{},
+		config: map[string]string{"sandbox": "public-token"},
+		identity: func(_ context.Context, _, token string) (string, error) {
+			return map[string]string{"owner": "_owner", "guest": "_guest"}[token], nil
+		},
+		now: func() time.Time { return now },
+	}
+	owner := requestFor(true)
+	first := rosterFixture(owner.Diary)
+	post(t, server, "/v1/devices", devicesRequest{signedRequest: owner, Revision: 1, Roster: first}, 1, 204)
+	otherOwner := owner
+	otherOwner.Diary.ZoneName = "another-zone"
+	otherOwner.Diary.ShareRecordName = "another-share"
+	other := rosterFixture(otherOwner.Diary)
+	post(t, server, "/v1/devices", devicesRequest{signedRequest: otherOwner, Revision: 2, Roster: other}, 1, 204)
+	guest := devicesRequest{signedRequest: requestFor(false), Revision: 1}
+	otherGuest := guest
+	otherGuest.Diary = otherOwner.Diary
+	otherGuest.Diary.IsOwner = guest.Diary.IsOwner
+	post(t, server, "/v1/devices", guest, 2, 204)
+	post(t, server, "/v1/devices", otherGuest, 2, 204)
+	tombstone := partnerRoster{
+		Version: 1, DiaryID: owner.Diary.ID, OwnerRecordName: owner.Diary.OwnerRecordName,
+		IssuedAt: first.IssuedAt - 1, Revoked: true,
+		Participants: []rosterParticipant{{RecordName: owner.Diary.OwnerRecordName, Permission: "owner"}},
+	}
+	post(t, server, "/v1/devices", devicesRequest{signedRequest: owner, Revision: 3, Roster: &tombstone}, 1, 409)
+	request := struct {
+		devicesRequest
+		FinalDeletion bool `json:"finalDeletion"`
+	}{devicesRequest{signedRequest: owner, Revision: 1, Roster: &tombstone}, true}
+	post(t, server, "/v2/rosters/revoke", request, 1, 409)
+	post(t, server, "/v1/devices", guest, 2, 204)
+	tombstone.IssuedAt = first.IssuedAt + 1
+	post(t, server, "/v2/rosters/revoke", request, 1, 204)
+	post(t, server, "/v2/rosters/revoke", request, 1, 204)
+	post(t, server, "/v1/devices", guest, 2, 403)
+	post(t, server, "/v1/devices", otherGuest, 2, 204)
+	later := rosterFixture(owner.Diary)
+	later.IssuedAt = tombstone.IssuedAt + 1
+	post(t, server, "/v1/devices", devicesRequest{signedRequest: owner, Revision: 4, Roster: later}, 1, 409)
+	post(t, server, "/v1/devices", guest, 2, 403)
+	now = now.Add(31 * 24 * time.Hour)
+	post(t, server, "/v1/devices", devicesRequest{signedRequest: owner, Revision: 5, Roster: later}, 1, 409)
+}
+
+// PR / DR: a delayed legacy UUID-only unregister cannot remove a new family
+// registration, while an exact operation can be retried without doing so.
+func TestExactUnregisterDoesNotRemoveNewRegistration(t *testing.T) {
+	now := time.Unix(1800000000, 0).UTC()
+	store := &memoryStore{rows: make(memoryRows)}
+	server := &relay{
+		store: store, ck: &countingVerifier{inner: &stubVerifier{}}, apns: &stubPush{},
+		config: map[string]string{"sandbox": "public-token"},
+		identity: func(_ context.Context, _, token string) (string, error) {
+			return map[string]string{"owner": "_owner", "guest": "_guest"}[token], nil
+		},
+		now: func() time.Time { return now },
+	}
+	owner := requestFor(true)
+	post(t, server, "/v1/devices", devicesRequest{
+		signedRequest: owner, Revision: 1, Roster: rosterFixture(owner.Diary),
+	}, 1, 204)
+	guest := devicesRequest{signedRequest: requestFor(false), Revision: 1}
+	guest.Diary.ID = owner.Diary.ID
+	guest.RegistrationID = "30000000-0000-4000-8000-000000000097"
+	post(t, server, "/v2/devices", guest, 2, 204)
+	post(t, server, "/v1/devices/unregister", unregisterRequest{
+		installationRequest: guest.installationRequest, DiaryID: guest.Diary.ID,
+	}, 2, 409)
+	target := struct {
+		installationRequest
+		Diary          diaryRef `json:"diary"`
+		Revision       uint64   `json:"revision"`
+		RegistrationID string   `json:"registrationID"`
+		OperationID    string   `json:"operationID"`
+	}{guest.installationRequest, guest.Diary, 1, guest.RegistrationID, "30000000-0000-4000-8000-000000000099"}
+	post(t, server, "/v2/devices/unregister", target, 2, 204)
+	// The client may recreate its local revision counter; the fresh generation
+	// still makes the new registration distinct from the old one.
+	guest.Revision = 1
+	guest.RegistrationID = "30000000-0000-4000-8000-000000000096"
+	post(t, server, "/v2/devices", guest, 2, 204)
+	post(t, server, "/v2/devices/unregister", target, 2, 204)
+	post(t, server, "/v2/devices", guest, 2, 204)
+	target.OperationID = "30000000-0000-4000-8000-000000000098"
+	post(t, server, "/v2/devices/unregister", target, 2, 409)
+	post(t, server, "/v2/devices", guest, 2, 204)
+}
+
+// PR/DR: an old generation cannot become valid again merely because the
+// normal device TTL passed while the replacement stayed active.
+func TestExactUnregisterFencesDelayedRegistrationPastDeviceTTL(t *testing.T) {
+	now := time.Unix(1800000000, 0).UTC()
+	store := &memoryStore{rows: make(memoryRows)}
+	server := &relay{
+		store: store, ck: &countingVerifier{inner: &stubVerifier{}}, apns: &stubPush{},
+		config: map[string]string{"sandbox": "public-token"},
+		identity: func(_ context.Context, _, token string) (string, error) {
+			return map[string]string{"owner": "_owner", "guest": "_guest"}[token], nil
+		},
+		now: func() time.Time { return now },
+	}
+	owner := requestFor(true)
+	ownerRegistration := devicesRequest{signedRequest: owner, Revision: 1, Roster: rosterFixture(owner.Diary)}
+	post(t, server, "/v1/devices", ownerRegistration, 1, 204)
+	old := devicesRequest{signedRequest: requestFor(false), Revision: 100,
+		RegistrationID: "30000000-0000-4000-8000-000000000097"}
+	old.Diary.ID = owner.Diary.ID
+	post(t, server, "/v2/devices", old, 2, 204)
+	target := exactUnregisterRequest{installationRequest: old.installationRequest, Diary: old.Diary,
+		Revision: old.Revision, RegistrationID: old.RegistrationID,
+		OperationID: "30000000-0000-4000-8000-000000000099"}
+	post(t, server, "/v2/devices/unregister", target, 2, 204)
+	newer := old
+	newer.Revision, newer.RegistrationID = 1, "30000000-0000-4000-8000-000000000096"
+	post(t, server, "/v2/devices", newer, 2, 204)
+	now = now.Add(29 * 24 * time.Hour)
+	post(t, server, "/v1/devices", ownerRegistration, 1, 204)
+	post(t, server, "/v2/devices", newer, 2, 204)
+	now = now.Add(2 * 24 * time.Hour)
+	post(t, server, "/v2/devices", old, 2, 409)
+	post(t, server, "/v2/devices", newer, 2, 204)
+}
+
+// PR/DR: a registration whose ACK was lost can be fenced even if it never
+// reached the relay; doing so must not remove the active newer generation.
+func TestFenceUnconfirmedRegistrationPreservesCurrentGeneration(t *testing.T) {
+	f := newExactFixture(t)
+	pending := f.guest
+	pending.Revision = 2
+	pending.RegistrationID = "30000000-0000-4000-8000-000000000098"
+	target := exactUnregisterRequest{
+		installationRequest: pending.installationRequest, Diary: pending.Diary, Revision: pending.Revision,
+		RegistrationID: pending.RegistrationID, OperationID: "30000000-0000-4000-8000-000000000099",
+	}
+	post(t, f.server, "/v2/devices/fence", target, 2, 204)
+	post(t, f.server, "/v2/devices/fence", target, 2, 204)
+	post(t, f.server, "/v2/devices", pending, 2, 409)
+	post(t, f.server, "/v2/devices", f.guest, 2, 204)
+
+	ownerTarget := exactUnregisterRequest{
+		installationRequest: f.owner.installationRequest, Diary: f.owner.Diary, Revision: 2,
+		RegistrationID: "40000000-0000-4000-8000-000000000098",
+		OperationID:    "40000000-0000-4000-8000-000000000099",
+	}
+	post(t, f.server, "/v2/devices/fence", ownerTarget, 1, 204)
+	newRoster := rosterFixture(f.owner.Diary)
+	newRoster.IssuedAt++
+	newRoster.Participants = []rosterParticipant{{RecordName: "_owner", Permission: "owner"}}
+	post(t, f.server, "/v2/devices", devicesRequest{
+		signedRequest: f.owner, Revision: 2, RegistrationID: ownerTarget.RegistrationID, Roster: newRoster,
+	}, 1, 409)
+	post(t, f.server, "/v2/devices", f.guest, 2, 204) // cancelled owner attempt did not change roster
+
+	active := f.exactUnregister()
+	post(t, f.server, "/v2/devices/fence", active, 2, 409)
+	post(t, f.server, "/v2/devices/unregister", active, 2, 204)
+	post(t, f.server, "/v2/devices/fence", active, 2, 204)
+	post(t, f.server, "/v2/devices", f.guest, 2, 409)
+}
+
+// PR/DR: a request that never reached the relay must still be fenced without
+// letting another secret claim or block this installation.
+func TestFenceUnconfirmedFirstRegistration(t *testing.T) {
+	f := newExactFixture(t)
+	pending := f.guest
+	pending.InstallationID = "30000000-0000-4000-8000-000000000095"
+	pending.RegistrationID = "30000000-0000-4000-8000-000000000096"
+	target := exactUnregisterRequest{
+		installationRequest: pending.installationRequest, Diary: pending.Diary, Revision: pending.Revision,
+		RegistrationID: pending.RegistrationID, OperationID: "30000000-0000-4000-8000-000000000099",
+	}
+	post(t, f.server, "/v2/devices/fence", target, 2, 204)
+	post(t, f.server, "/v2/devices/fence", target, 2, 204)
+	post(t, f.server, "/v2/devices", pending, 2, 409)
+	retire := retireInstallationRequest{
+		installationRequest: pending.installationRequest, OperationID: "30000000-0000-4000-8000-000000000094",
+	}
+	post(t, f.server, "/v2/devices/retire", retire, 2, 204)
+	post(t, f.server, "/v2/devices/retire", retire, 2, 204)
+	late := pending
+	late.RegistrationID = "30000000-0000-4000-8000-000000000093"
+	post(t, f.server, "/v2/devices", late, 2, 401)
+	// An unrelated secret cannot inherit the first secret's fence.
+	post(t, f.server, "/v2/devices", pending, 3, 204)
+}
+
+// PR/DR: a rejected owner registration must not publish its roster first.
+func TestRejectedRegistrationCannotChangeRoster(t *testing.T) {
+	f := newExactFixture(t)
+	owner := devicesRequest{
+		signedRequest: f.owner, Revision: 3, RegistrationID: "40000000-0000-4000-8000-000000000097",
+		Roster: rosterFixture(f.owner.Diary),
+	}
+	post(t, f.server, "/v2/devices", owner, 1, 204)
+	rejected := owner
+	rejected.Revision = 2
+	rejected.RegistrationID = "40000000-0000-4000-8000-000000000098"
+	changed := rosterFixture(f.owner.Diary)
+	changed.IssuedAt++
+	changed.Participants = []rosterParticipant{{RecordName: "_owner", Permission: "owner"}}
+	rejected.Roster = changed
+	post(t, f.server, "/v2/devices", rejected, 1, 409)
+	post(t, f.server, "/v2/devices", f.guest, 2, 204)
+
+	entered, resume := make(chan struct{}), make(chan struct{})
+	f.server.identity = func(_ context.Context, _, token string) (string, error) {
+		if token == "delayed-owner" {
+			close(entered)
+			<-resume
+			return "_owner", nil
+		}
+		return map[string]string{"owner": "_owner", "guest": "_guest"}[token], nil
+	}
+	pending := rejected
+	pending.Revision = 4
+	pending.WebAuthToken = "delayed-owner"
+	auth := credentials{hash: secretHash(authorization(1)), started: f.now}
+	result := make(chan error, 1)
+	go func() { result <- f.server.register(context.Background(), pending, auth) }()
+	<-entered
+	target := exactUnregisterRequest{
+		installationRequest: pending.installationRequest, Diary: pending.Diary, Revision: pending.Revision,
+		RegistrationID: pending.RegistrationID, OperationID: "40000000-0000-4000-8000-000000000099",
+	}
+	post(t, f.server, "/v2/devices/fence", target, 1, 204)
+	close(resume)
+	if err := <-result; !errors.Is(err, errConflict) {
+		t.Fatalf("fenced registration: got %v, want conflict", err)
+	}
+	post(t, f.server, "/v2/devices", f.guest, 2, 204)
 }
 
 // retryingStore simulates a retryable transaction commit: the callback runs

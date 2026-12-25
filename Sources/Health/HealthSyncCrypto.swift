@@ -26,6 +26,13 @@ enum HealthSyncCrypto {
         return digest(Data("malysh.health.capability.v1\0".utf8) + key)
     }
 
+    /// A journal may bind an operation to a random Health key without storing
+    /// the key or the relay capability itself.
+    static func deletionKeyFingerprint(_ key: Data) throws -> String {
+        guard key.count == 32 else { throw HealthSyncError.damaged }
+        return digest(Data("malysh.health.deletion-key.v1\0".utf8) + key)
+    }
+
     static func seal(
         _ patch: HealthSyncPatch, key: Data, context: HealthSyncContext, version: Int64, reset: Bool
     ) throws -> Data {

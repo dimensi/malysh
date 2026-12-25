@@ -302,10 +302,15 @@ final class PhotoGalleryStore {
             journal.pending[index].writing = true
             try persist()
             do {
+                let generation = persistence.generation
                 let asset = try await library.saveOriginal(
                     original,
                     capturedAt: pending.photo.capturedAt,
-                    requestPermission: true
+                    requestPermission: true,
+                    validateAccess: {
+                        try self.persistence.requireStoreGeneration(generation)
+                        try self.persistence.requirePhotoWriteAccess(babyID: pending.photo.babyID)
+                    }
                 )
                 journal.pending[index].assetID = asset
                 journal.pending[index].writing = false
@@ -357,12 +362,18 @@ final class PhotoGalleryStore {
         guard journal.assets[key] == nil else { errorMessage = PhotoFailure.unknownWrite.localizedDescription; return }
         do {
             guard let bytes = try persistence.photoData(id: photo.id) else { throw PhotoFailure.invalidImage }
+            let generation = persistence.generation
             journal.assets[key] = "pending"; try persist()
             do {
                 let asset = try await library.saveOriginal(
                     bytes,
                     capturedAt: photo.capturedAt,
-                    requestPermission: requestPermission
+                    requestPermission: requestPermission,
+                    validateAccess: {
+                        try self.persistence.requireStoreGeneration(generation)
+                        guard try self.persistence.photoData(id: photo.id) == bytes
+                        else { throw PhotoFailure.sharedDiaryUnavailable }
+                    }
                 )
                 journal.assets[photo.id.uuidString] = asset
                 journal.assets.removeValue(forKey: key)
@@ -460,8 +471,11 @@ final class PhotoGalleryStore {
             true
         }
 
-        func saveOriginal(_: Data, capturedAt _: Date, requestPermission _: Bool) async throws -> String {
-            "fixture-" + UUID().uuidString
+        func saveOriginal(_: Data, capturedAt _: Date, requestPermission _: Bool,
+                          validateAccess: @MainActor () throws -> Void) async throws -> String
+        {
+            try validateAccess()
+            return "fixture-" + UUID().uuidString
         }
     }
 #endif

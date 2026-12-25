@@ -8,131 +8,225 @@ final class HealthCalendarIntegrationTests: XCTestCase {
     private let babyID = UUID()
     private let visitID = UUID()
 
-    // HE-I: a sibling occurrence (even with the same series ID) must never replace the selected one.
+    // HE-I: a sibling occurrence cannot replace the selected occurrence.
     func testRecurringLinkResolvesMovedOccurrenceButNotItsSibling() async throws {
         let selected = event(occurrence: start)
         let sibling = event(occurrence: start.addingTimeInterval(3600), offset: 3600)
         let directory = try temporaryDirectory()
-        let initial = store(directory, events: [sibling, selected])
-        try await initial.link(selected, visit: visit, babyID: babyID, visitID: visitID)
-
+        let access = HealthAccess(babyID: babyID, scope: "account:A")
+        let storage = HealthStorage(inMemory: false, testing: false, directory: directory,
+                                    validateCalendarEvent: { _ in })
+        let visitRecord = HealthRecord(
+            id: visitID, babyID: babyID, body: .visit(MedicalVisit(title: "Visit", start: start))
+        )
+        let records = try await storage.write(.restore([visitRecord]), access: access)
+        let saved = try XCTUnwrap(records.first)
+        let identity = try await storage.calendarVisitIdentity(saved, access: access)
+        try await storage.writeCalendar(.select(selected, visit), identity: identity, expectedRevision: nil)
+        try await storage.closeForTesting()
+        let reopenedStorage = HealthStorage(inMemory: false, testing: false, directory: directory)
+        let persisted = try await reopenedStorage.calendarRecord(identity)
+        let link = try XCTUnwrap(persisted.link)
         let moved = event(occurrence: start, offset: 2 * 86400)
-        let reopened = store(directory, events: [sibling, moved])
-        let record = try await reopened.record(babyID: babyID, visitID: visitID)
-        let link = try XCTUnwrap(record.link)
+        let reopened = store(events: [sibling, moved])
         guard case let .event(resolved) = await reopened.resolve(link.id, near: link.calendarStart) else {
             return XCTFail("Expected the selected occurrence after its move")
         }
         XCTAssertEqual(resolved, moved)
-
-        let withoutSelected = store(directory, events: [sibling])
-        guard case .unavailable = await withoutSelected.resolve(link.id, near: link.calendarStart) else {
+        guard case .unavailable = await store(events: [sibling]).resolve(link.id, near: link.calendarStart) else {
             return XCTFail("A sibling cannot stand in for a deleted occurrence")
         }
+        try await reopenedStorage.closeForTesting()
     }
 
-    // HE-I: revoked rights, deletion and an ambiguous fallback must block changes without discarding the user's link.
+    // HE-I: revoked rights, deletion and an ambiguous fallback cannot validate a selection.
     func testUnavailableSelectionCannotOverwriteExistingLink() async throws {
         let selected = event()
-        let directory = try temporaryDirectory()
-        try await store(directory, events: [selected]).link(selected, visit: visit, babyID: babyID, visitID: visitID)
         let candidates = [event(item: "replacement-1"), event(item: "replacement-2")]
-        let revoked = HealthCalendarIntegrationStore(directory: directory, lookup: .init(
+        let revoked = HealthCalendarIntegrationStore(lookup: .init(
             authorization: { .writeOnly },
             candidates: { _, _ in XCTFail("Calendar queried without full access"); return [selected] }
         ))
-        let deleted = store(directory, events: [])
-        let ambiguous = store(directory, events: candidates)
-        let revokedStatus = await revoked.resolve(selected.id, near: selected.start)
-        let deletedStatus = await deleted.resolve(selected.id, near: selected.start)
-        let ambiguousStatus = await ambiguous.resolve(selected.id, near: selected.start)
-        guard case .revoked = revokedStatus, case .unavailable = deletedStatus, case .ambiguous = ambiguousStatus else {
+        let deleted = store(events: [])
+        let ambiguous = store(events: candidates)
+        guard case .revoked = await revoked.resolve(selected.id, near: selected.start),
+              case .unavailable = await deleted.resolve(selected.id, near: selected.start),
+              case .ambiguous = await ambiguous.resolve(selected.id, near: selected.start)
+        else {
             return XCTFail("Permission loss, deletion and ambiguous identity need distinct outcomes")
         }
         for source in [revoked, deleted, ambiguous] {
             do {
-                try await source.link(selected, visit: visit, babyID: babyID, visitID: visitID)
+                try await source.check(selected)
                 XCTFail("An unavailable selection reached confirmation")
-            } catch is HealthCalendarSelectionChanged {
-                let record = try await source.record(babyID: babyID, visitID: visitID)
-                XCTAssertEqual(record.link?.id, selected.id)
-            }
+            } catch is HealthCalendarSelectionChanged {}
         }
     }
 
-    // HE-I: refresh reports a changed event without accepting the new time/title or validating a stale confirmation.
+    // HE-I: refresh reports a changed event without accepting an old confirmation.
     func testCalendarChangesStayUnappliedUntilFreshConfirmation() async throws {
         let selected = event()
-        let directory = try temporaryDirectory()
-        try await store(directory, events: [selected]).link(selected, visit: visit, babyID: babyID, visitID: visitID)
+        let link = HealthCalendarIntegrationStore.Link(event: selected, visit: visit)
         let changed = event(title: "Изменённое событие", offset: 3600, minutes: 45)
-        let reopened = store(directory, events: [changed])
-        guard case let .event(proposal) = await reopened.resolve(selected.id, near: selected.start) else {
+        let reopened = store(events: [changed])
+        guard case let .event(proposal) = await reopened.resolve(link.id, near: link.calendarStart) else {
             return XCTFail("Expected a changed event to remain linked")
         }
         do {
             try await reopened.check(selected)
             XCTFail("The old event snapshot must not be accepted")
         } catch is HealthCalendarSelectionChanged {}
-        let afterRefresh = try await reopened.record(babyID: babyID, visitID: visitID)
-        let link = try XCTUnwrap(afterRefresh.link)
         XCTAssertTrue(link.titleChanged(proposal))
         XCTAssertEqual(link.visitStart, visit.start)
         XCTAssertEqual(link.visitMinutes, visit.minutes)
-
         try await reopened.check(proposal)
-        try await reopened.recordAppliedTime(proposal, link: link, babyID: babyID, visitID: visitID)
-        let applied = try await reopened.record(babyID: babyID, visitID: visitID)
-        XCTAssertEqual(applied.link?.visitStart, changed.start)
-        XCTAssertEqual(applied.link?.visitMinutes, 45)
-        XCTAssertTrue(try XCTUnwrap(applied.link).titleChanged(proposal))
     }
 
-    // HE-S: scoped cleanup preserves sibling visits and the same visit ID in another file.
+    /// HE-I / HE-S: stale cleanup, picker, unlink and account scope cannot mutate
+    /// a replacement or a reimported visit with the same domain UUID.
     func testCleanupRemovesOnlyTheIntendedLocalLinks() async throws {
         let directory = try temporaryDirectory()
-        let selected = event()
-        let original = store(directory, events: [selected])
-        let otherBaby = UUID()
-        let otherVisit = UUID()
-        try await original.link(selected, visit: visit, babyID: babyID, visitID: visitID)
-        try await original.link(selected, visit: visit, babyID: babyID, visitID: otherVisit)
-        try await original.link(selected, visit: visit, babyID: otherBaby, visitID: visitID)
-        let record = try await original.record(babyID: babyID, visitID: visitID)
-        let link = try XCTUnwrap(record.link)
+        let storage = HealthStorage(inMemory: false, testing: false, directory: directory,
+                                    validateCalendarEvent: { _ in })
+        let access = HealthAccess(babyID: babyID, scope: "account:A")
+        let otherAccess = HealthAccess(babyID: babyID, scope: "account:B")
+        let visitRecord = HealthRecord(
+            id: visitID, babyID: babyID, body: .visit(MedicalVisit(title: "Visit", start: start))
+        )
+        let sibling = HealthRecord(babyID: babyID, body: .visit(MedicalVisit(title: "Sibling", start: start)))
+        let originalRecords = try await storage.write(.restore([visitRecord]), access: access)
+        let originalRecord = try XCTUnwrap(originalRecords.first)
+        let siblings = try await storage.write(.restore([sibling]), access: access)
+        let otherRecords = try await storage.write(.restore([visitRecord]), access: otherAccess)
+        let old = try await storage.calendarVisitIdentity(originalRecord, access: access)
+        let other = try await storage.calendarVisitIdentity(XCTUnwrap(otherRecords.first), access: otherAccess)
+        let siblingIdentity = try await storage.calendarVisitIdentity(XCTUnwrap(siblings.first), access: access)
+        let first = HealthCalendarIntegrationStore.Link(event: event(), visit: visit)
+        try await storage.writeCalendar(.select(event(), visit), identity: other, expectedRevision: nil)
+        try await storage.writeCalendar(.select(event(), visit), identity: siblingIdentity, expectedRevision: nil)
+        try await storage.writeCalendar(.select(event(), visit), identity: old, expectedRevision: nil)
+        let saved = try await storage.calendarRecord(old)
+        try await storage.writeCalendar(.copied, identity: old, expectedRevision: saved.revision)
+        let copied = try await storage.calendarRecord(old)
+        XCTAssertTrue(copied.copied)
+        let replacementEvent = event(item: "replacement")
+        try await storage.writeCalendar(
+            .select(replacementEvent, visit),
+            identity: old,
+            expectedRevision: copied.revision
+        )
+        for delayed in [
+            HealthStorage.CalendarWrite.unlink,
+            .select(event(), visit),
+            .copied,
+        ] {
+            do {
+                try await storage.writeCalendar(delayed, identity: old, expectedRevision: copied.revision)
+                XCTFail("A stale operation changed the replacement")
+            } catch is HealthCalendarSelectionChanged {}
+        }
+        let afterDelay = try await storage.calendarRecord(old)
+        XCTAssertEqual(afterDelay.link?.id, replacementEvent.id)
+        let replacement = try XCTUnwrap(afterDelay.link)
+        let unavailable = HealthStorage(inMemory: false, testing: false, directory: directory,
+                                        validateCalendarEvent: { _ in throw HealthCalendarSelectionChanged() })
+        do {
+            try await unavailable.writeCalendar(.select(event(), visit), identity: old,
+                                                expectedRevision: afterDelay.revision)
+            XCTFail("An unavailable calendar selection must not overwrite the link")
+        } catch is HealthCalendarSelectionChanged {}
+        try await unavailable.closeForTesting()
+        let retainedAfterUnavailable = try await storage.calendarRecord(old)
+        XCTAssertEqual(retainedAfterUnavailable.link?.id, replacementEvent.id)
+        let started = DispatchSemaphore(value: 0)
+        let resume = DispatchSemaphore(value: 0)
+        let delayedStorage = HealthStorage(inMemory: false, testing: false, directory: directory,
+                                           validateCalendarEvent: { _ in started.signal(); resume.wait() })
+        let delayedEvent = event()
+        let delayedVisit = visit
+        let pending = Task.detached {
+            try await delayedStorage.writeCalendar(.select(delayedEvent, delayedVisit), identity: old,
+                                                   expectedRevision: afterDelay.revision)
+        }
+        XCTAssertEqual(started.wait(timeout: .now() + 5), .success)
+        pending.cancel()
+        resume.signal()
+        do {
+            try await pending.value
+            XCTFail("A cancelled selection must not be saved")
+        } catch is CancellationError {}
+        try await delayedStorage.closeForTesting()
+        let retainedAfterCancellation = try await storage.calendarRecord(old)
+        XCTAssertEqual(retainedAfterCancellation.link?.id, replacementEvent.id)
+        let otherRecord = try await storage.calendarRecord(other)
+        XCTAssertEqual(otherRecord.link?.id, first.id)
+        let moved = event(item: "replacement", offset: 3600, minutes: 45)
+        var replacementVisit = originalRecord
+        if case var .visit(value) = replacementVisit.body {
+            value.start = moved.start
+            value.durationMinutes = moved.minutes
+            replacementVisit.body = .visit(value)
+        }
+        do {
+            _ = try await storage.applyCalendarTime(
+                replacementVisit, request: .init(event: moved, link: replacement, identity: old,
+                                                 expectedRevision: copied.revision)
+            )
+            XCTFail("A stale calendar confirmation must not update the visit")
+        } catch is HealthCalendarSelectionChanged {}
+        let beforeApply = try await storage.read(access)
+        XCTAssertEqual(beforeApply.records.first(where: { $0.id == visitID }), originalRecord)
+        let committed = try await storage.applyCalendarTime(
+            replacementVisit, request: .init(event: moved, link: replacement, identity: old,
+                                             expectedRevision: afterDelay.revision)
+        )
+        XCTAssertTrue(committed.savedLink)
+        let applied = try await storage.calendarRecord(old)
+        XCTAssertEqual(applied.link?.visitStart, moved.start)
+        XCTAssertEqual(applied.link?.visitMinutes, 45)
 
-        try await original.setLink(nil, babyID: babyID, visitID: visitID)
-        let reopened = store(directory, events: [selected])
-        let unlinked = try await reopened.record(babyID: babyID, visitID: visitID)
-        let retained = try await reopened.record(babyID: babyID, visitID: otherVisit)
-        XCTAssertNil(unlinked.link)
-        XCTAssertNotNil(retained.link)
-
-        try await reopened.link(selected, visit: visit, babyID: babyID, visitID: visitID)
-        let targetedLink = try await reopened.record(babyID: babyID, visitID: visitID).link
-        try await reopened.removeVisits([babyID: [visitID]])
-        let sibling = try await original.record(babyID: babyID, visitID: otherVisit)
-        XCTAssertNotNil(sibling.link)
-        try await reopened.recordAppliedTime(selected, link: XCTUnwrap(targetedLink), babyID: babyID, visitID: visitID)
-        try await reopened.recordAppliedTime(selected, link: link, babyID: babyID, visitID: visitID)
-        try await reopened.removeVisits([babyID: [otherVisit]])
-        try await reopened.removeVisits([babyID: [otherVisit]])
-        let diaryFile = directory.appendingPathComponent(babyID.uuidString).appendingPathExtension("json")
-        XCTAssertFalse(FileManager.default.fileExists(atPath: diaryFile.path))
-        let removed = try await original.record(babyID: babyID, visitID: otherVisit)
-        let notResurrected = try await original.record(babyID: babyID, visitID: visitID)
-        let otherDiary = try await original.record(babyID: otherBaby, visitID: visitID)
-        XCTAssertNil(removed.link)
-        XCTAssertNil(notResurrected.link)
-        XCTAssertNotNil(otherDiary.link)
-
-        try await original.removeAll()
-        try await original.removeAll()
-        let signedOut = try await reopened.record(babyID: otherBaby, visitID: visitID)
-        XCTAssertNil(signedOut.link)
+        let root = directory.appendingPathComponent("HealthCalendarIntegration", isDirectory: true)
+        let folder = root.appendingPathComponent("v2", isDirectory: true)
+        let held = root.appendingPathComponent("held", isDirectory: true)
+        let oldFile = folder.appendingPathComponent(old.incarnation.uuidString)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: oldFile.path))
+        try FileManager.default.moveItem(at: folder, to: held)
+        _ = try await storage.write(.delete(committed.record), access: access)
+        try FileManager.default.moveItem(at: held, to: folder)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: oldFile.path))
+        _ = try await storage.read(access)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: oldFile.path))
+        let restored = try await storage.write(.restore([visitRecord]), access: access)
+        let fresh = try await storage.calendarVisitIdentity(XCTUnwrap(restored.first), access: access)
+        XCTAssertNotEqual(old.incarnation, fresh.incarnation)
+        do {
+            _ = try await storage.calendarVisitIdentity(originalRecord, access: access)
+            XCTFail("An old screen must not acquire the recreated visit")
+        } catch is HealthStorageError {}
+        do {
+            try await storage.writeCalendar(.unlink, identity: old, expectedRevision: applied.revision)
+            XCTFail("A deleted visit must not authorize a late operation")
+        } catch is HealthStorageError {}
+        let freshRecord = try await storage.calendarRecord(fresh)
+        XCTAssertNil(freshRecord.link)
+        let siblingRecord = try await storage.calendarRecord(siblingIdentity)
+        XCTAssertEqual(siblingRecord.link?.id, first.id)
+        try await storage.closeForTesting()
+        let reopened = HealthStorage(inMemory: false, testing: false, directory: directory)
+        let afterReopen = try await reopened.calendarRecord(fresh)
+        XCTAssertNil(afterReopen.link)
+        let siblingFile = folder.appendingPathComponent(siblingIdentity.incarnation.uuidString)
+        let otherFile = folder.appendingPathComponent(other.incarnation.uuidString)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: siblingFile.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: otherFile.path))
+        _ = try await reopened.purge([babyID], scopes: [access.scope])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: siblingFile.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: otherFile.path))
+        let retainedOther = try await reopened.calendarRecord(other)
+        XCTAssertEqual(retainedOther.link?.id, first.id)
+        try await reopened.closeForTesting()
     }
 
-    // HE-I: a visit shortly after local midnight searches its own day, independent of device zone.
     func testDaySearchUsesVisitTimeZoneAcrossDaylightSavingChange() throws {
         let parser = ISO8601DateFormatter()
         let start = try XCTUnwrap(parser.date(from: "2026-03-08T08:30:00Z"))
@@ -144,18 +238,13 @@ final class HealthCalendarIntegrationTests: XCTestCase {
         XCTAssertEqual(interval.end, parser.date(from: "2026-03-09T07:00:00Z"))
     }
 
-    func testCalendarLinkFingerprintsCanonicalTitleWhileCopyUsesLocalizedDisplayTitle() async throws {
-        let directory = try temporaryDirectory()
+    func testCalendarLinkFingerprintsCanonicalTitleWhileCopyUsesLocalizedDisplayTitle() {
         let localizedVisit = HealthCalendarIntegrationStore.Visit(
             title: "Педиатр", displayTitle: "Pediatrician", doctor: "", facility: "",
             start: start, minutes: 20, timeZoneID: "UTC"
         )
         XCTAssertEqual(localizedVisit.displayTitle, "Pediatrician")
-        let selected = event(title: "Pediatrician")
-        let store = store(directory, events: [selected])
-        try await store.link(selected, visit: localizedVisit, babyID: babyID, visitID: visitID)
-        let record = try await store.record(babyID: babyID, visitID: visitID)
-        let link = try XCTUnwrap(record.link)
+        let link = HealthCalendarIntegrationStore.Link(event: event(title: "Pediatrician"), visit: localizedVisit)
         XCTAssertFalse(link.visitTitleChanged("Педиатр"))
         XCTAssertTrue(link.visitTitleChanged("Pediatrician"))
     }
@@ -169,7 +258,6 @@ final class HealthCalendarIntegrationTests: XCTestCase {
         title: String = "Встреча", offset: TimeInterval = 0, minutes: Int = 30
     ) -> HealthCalendarIntegrationStore.Event {
         let eventStart = start.addingTimeInterval(offset)
-
         return .init(
             id: .init(calendar: "calendar", source: "account", item: item, external: "series", occurrence: occurrence),
             title: title, calendar: "Calendar", location: "", start: eventStart,
@@ -177,14 +265,11 @@ final class HealthCalendarIntegrationTests: XCTestCase {
         )
     }
 
-    private func store(_ directory: URL,
-                       events: [HealthCalendarIntegrationStore.Event]) -> HealthCalendarIntegrationStore
-    {
-        .init(directory: directory, lookup: .init(
+    private func store(events: [HealthCalendarIntegrationStore.Event]) -> HealthCalendarIntegrationStore {
+        .init(lookup: .init(
             authorization: { .fullAccess },
             candidates: { _, interval in
                 guard let interval else { return events }
-
                 return events.filter { interval.contains($0.start) }
             }
         ))
@@ -194,7 +279,6 @@ final class HealthCalendarIntegrationTests: XCTestCase {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         addTeardownBlock { try FileManager.default.removeItem(at: folder) }
-
-        return folder.appendingPathComponent("CalendarLinks", isDirectory: true)
+        return folder
     }
 }

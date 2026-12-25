@@ -22,6 +22,7 @@ extension Persistence {
         transform: @escaping @Sendable (CompactDiaryRead) throws -> Result
     ) async throws -> Result {
         guard isLoaded else { throw Failure.notLoaded }
+        guard try diaryAccess(babyID: id).canRead else { throw Failure.accountUnavailable }
         try Task.checkCancellation()
         let generation = generation
         let context = container.newBackgroundContext()
@@ -40,7 +41,8 @@ extension Persistence {
             cancelled.withLock { $0 = true }
         }
         try Task.checkCancellation()
-        guard isLoaded, self.generation == generation else { throw Failure.diaryChanged }
+        guard isLoaded, self.generation == generation, try diaryAccess(babyID: id).canRead
+        else { throw Failure.diaryChanged }
 
         return result
     }

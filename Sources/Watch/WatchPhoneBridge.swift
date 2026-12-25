@@ -59,7 +59,13 @@ final class WatchPhoneBridge: NSObject, WCSessionDelegate {
     }
 
     private func schedulePublish() {
-        guard activeSession != nil, publishing == nil else { return }
+        guard activeSession != nil else { return }
+        // A pending refresh may be suspended on I/O when access is revoked.
+        // Do not let its coalescing guard delay removal of the previous snapshot.
+        if !runtime.store.ready, let snapshot = try? sync.redactedSnapshot() {
+            publish(snapshot)
+        }
+        guard publishing == nil else { return }
         publishing = Task { @MainActor [weak self] in
             guard let self else { return }
             await runtime.ensureReady(checkCloudAccount: false)
@@ -68,6 +74,8 @@ final class WatchPhoneBridge: NSObject, WCSessionDelegate {
             await runtime.store.refreshPendingPartnerEvents()
             publishing = nil
             if let snapshot = try? sync.snapshot() {
+                publish(snapshot)
+            } else if let snapshot = try? sync.redactedSnapshot() {
                 publish(snapshot)
             }
         }
@@ -84,6 +92,9 @@ final class WatchPhoneBridge: NSObject, WCSessionDelegate {
     }
 
     func handle(operation data: Data?, refresh: Bool) async -> [String: Any] {
+        if !runtime.store.ready, let snapshot = try? sync.redactedSnapshot() {
+            publish(snapshot)
+        }
         await runtime.ensureReady(checkCloudAccount: false)
         // The runtime coalesces overlay reads per store generation; a push that
         // arrived after the last read must still reach this Watch command.

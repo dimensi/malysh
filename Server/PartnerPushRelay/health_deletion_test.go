@@ -1,0 +1,151 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"reflect"
+	"strings"
+	"testing"
+)
+
+// DR/HE-SYNC: the exact Health family can be fenced, retried, rolled back or
+// finalized without letting an older operation undo a later one.
+func TestHealthDeletionFenceTransitions(t *testing.T) {
+	key := strings.Repeat("a", 64)
+	intent := healthDeletionIntent{OperationID: "first", Mode: "present", Version: 7, Capability: key}
+	original := healthSnapshot{Version: 7, Capability: key}
+	initial := healthRosterState{storedRoster: storedRoster{IssuedAt: 42, Participants: map[string]string{"owner": "owner"}}}
+	state, head, err := beginHealthDeletion(initial, original, intent)
+	if err != nil || state.DeletionRevision != 1 || state.Deletion == nil || head.Version != 8 || head.Capability != "" {
+		t.Fatalf("prepare: state=%+v head=%+v err=%v", state, head, err)
+	}
+	retry, retriedHead, err := beginHealthDeletion(state, head, intent)
+	if err != nil || retry.DeletionRevision != 1 || !reflect.DeepEqual(retriedHead, head) {
+		t.Fatalf("lost prepare acknowledgement: state=%+v head=%+v err=%v", retry, retriedHead, err)
+	}
+	encoded, err := json.Marshal(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reopened healthRosterState
+	if err := json.Unmarshal(encoded, &reopened); err != nil || !reflect.DeepEqual(reopened, state) {
+		t.Fatalf("roster persistence lost the fence: state=%+v reopened=%+v err=%v", state, reopened, err)
+	}
+	other := intent
+	other.OperationID = "other"
+	if _, _, err = beginHealthDeletion(state, head, other); !errors.Is(err, errHealthConflict) {
+		t.Fatalf("another operation must not replace the fence: %v", err)
+	}
+	if _, _, err = resolveHealthDeletion(state, head, "other", key, false); !errors.Is(err, errHealthConflict) {
+		t.Fatalf("another operation must not cancel the fence: %v", err)
+	}
+	if _, _, err = resolveHealthDeletion(state, head, intent.OperationID, strings.Repeat("b", 64), false); !errors.Is(err, errHealthConflict) {
+		t.Fatalf("wrong capability must not cancel the fence: %v", err)
+	}
+	cancelled, restored, err := resolveHealthDeletion(state, head, intent.OperationID, key, false)
+	if err != nil || cancelled.Deletion != nil || cancelled.DeletionRevision != 2 || !reflect.DeepEqual(restored, original) {
+		t.Fatalf("cancel: state=%+v head=%+v err=%v", cancelled, restored, err)
+	}
+	if _, _, err = resolveHealthDeletion(cancelled, restored, intent.OperationID, key, false); err != nil {
+		t.Fatalf("lost cancel acknowledgement: %v", err)
+	}
+	if _, _, err = beginHealthDeletion(cancelled, restored, intent); !errors.Is(err, errHealthConflict) {
+		t.Fatalf("old prepare must not recreate a cancelled fence: %v", err)
+	}
+	second := healthDeletionIntent{OperationID: "second", Mode: "present", Version: 7, Revision: 2, Capability: key}
+	state, head, err = beginHealthDeletion(cancelled, restored, second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replayedCancel, replayedHead, err := resolveHealthDeletion(state, head, intent.OperationID, key, false)
+	if err != nil || replayedCancel.Deletion.OperationID != second.OperationID || !reflect.DeepEqual(replayedHead, head) {
+		t.Fatalf("old cancellation receipt must not remove a newer fence: %v", err)
+	}
+	state, head, err = resolveHealthDeletion(state, head, second.OperationID, key, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	third := healthDeletionIntent{OperationID: "third", Mode: "present", Version: 7, Revision: 4, Capability: key}
+	state, head, err = beginHealthDeletion(state, head, third)
+	if err != nil {
+		t.Fatal(err)
+	}
+	status, err := healthDeletionStatus(state, head, intent)
+	if err != nil || status != "cancelled" {
+		t.Fatalf("older receipt after another cancelled operation: %q, %v", status, err)
+	}
+	replayedCancel, replayedHead, err = resolveHealthDeletion(state, head, intent.OperationID, key, false)
+	if err != nil || replayedCancel.Deletion.OperationID != third.OperationID || !reflect.DeepEqual(replayedHead, head) {
+		t.Fatalf("older cancellation must not remove the third fence: %v", err)
+	}
+	final, finalHead, err := resolveHealthDeletion(state, head, third.OperationID, key, true)
+	if err != nil || !final.Deletion.Final || final.Deletion.OriginalCapability != "" || !final.Revoked {
+		t.Fatalf("finalize: state=%+v head=%+v err=%v", final, finalHead, err)
+	}
+	if _, _, err = resolveHealthDeletion(final, finalHead, third.OperationID, key, true); err != nil {
+		t.Fatalf("lost final acknowledgement: %v", err)
+	}
+	if _, _, err = resolveHealthDeletion(final, finalHead, third.OperationID, key, false); !errors.Is(err, errHealthConflict) {
+		t.Fatalf("final deletion must not be cancelled: %v", err)
+	}
+
+	absent := healthDeletionIntent{OperationID: "absent", Mode: "absent", Version: 0, Capability: key}
+	if _, _, err = beginHealthDeletion(initial, original, absent); !errors.Is(err, errHealthConflict) {
+		t.Fatalf("a copy created after absent inspection must not be erased: %v", err)
+	}
+	absentState, absentHead, err := beginHealthDeletion(initial, healthSnapshot{}, absent)
+	if err != nil || absentState.Deletion == nil || absentHead.Version != 0 {
+		t.Fatalf("prepare absent: state=%+v head=%+v err=%v", absentState, absentHead, err)
+	}
+	alreadyRevoked := initial
+	alreadyRevoked.Revoked = true
+	accessOnly := healthDeletionIntent{OperationID: "access-only", Mode: "accessOnly"}
+	revokedFence, unchangedHead, err := beginHealthDeletion(alreadyRevoked, original, accessOnly)
+	if err != nil || !reflect.DeepEqual(unchangedHead, original) {
+		t.Fatalf("access-only changed head: %v", err)
+	}
+	revokedAfterCancel, unchangedHead, err := resolveHealthDeletion(
+		revokedFence, unchangedHead, accessOnly.OperationID, "", false,
+	)
+	if err != nil || !revokedAfterCancel.Revoked || !reflect.DeepEqual(unchangedHead, original) {
+		t.Fatalf("cancellation restored previously revoked rights: %v", err)
+	}
+}
+
+// A legacy write and the deletion barrier contend on one transactional
+// family state: whichever commits first forces the other to stop.
+func TestHealthDeletionFenceRacesLegacyWrite(t *testing.T) {
+	key := strings.Repeat("a", 64)
+	for attempt := 0; attempt < 100; attempt++ {
+		repo := &healthMemoryRepository{
+			rows:    map[string]healthSnapshot{"family": {Version: 1, Capability: key}},
+			history: make(map[string][]healthSnapshot), rosters: make(map[string]healthRosterState),
+		}
+		start := make(chan struct{})
+		results := make(chan error, 2)
+		go func() {
+			<-start
+			_, err := repo.PrepareDeletion(context.Background(), "family",
+				healthDeletionIntent{OperationID: "operation", Mode: "present", Version: 1, Capability: key})
+			results <- err
+		}()
+		go func() {
+			<-start
+			results <- repo.CAS(context.Background(), "family", 1,
+				healthSnapshot{Version: 2, Capability: key, Blob: []byte("new")}, healthAuthorization{})
+		}()
+		close(start)
+		first, second := <-results, <-results
+		if (first == nil) == (second == nil) {
+			t.Fatalf("exactly one operation must succeed: %v, %v", first, second)
+		}
+		failure := first
+		if failure == nil {
+			failure = second
+		}
+		if !errors.Is(failure, errHealthConflict) && !errors.Is(failure, errUnavailable) {
+			t.Fatalf("unexpected failure: %v", failure)
+		}
+	}
+}

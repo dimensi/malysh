@@ -40,14 +40,16 @@ final class HealthAccess: Sendable {
     let scope: String
     let promoteLocal: Bool
     let localMode: Bool
+    let writable: Bool
     private let valid = NSLock()
     private nonisolated(unsafe) var active = true
 
-    init(babyID: UUID, scope: String, promoteLocal: Bool = false, localMode: Bool = false) {
+    init(babyID: UUID, scope: String, promoteLocal: Bool = false, localMode: Bool = false, writable: Bool = true) {
         self.babyID = babyID
         self.scope = scope
         self.promoteLocal = promoteLocal
         self.localMode = localMode
+        self.writable = writable
     }
 
     func invalidate() {
@@ -59,10 +61,24 @@ final class HealthAccess: Sendable {
             guard active else { throw HealthStorageError.contextChanged }
         }
     }
+
+    func checkWritable() throws {
+        try valid.withLock {
+            guard active, writable else { throw HealthStorageError.contextChanged }
+        }
+    }
+}
+
+struct HealthCalendarVisitIdentity: Sendable {
+    let access: HealthAccess
+    let scope: String
+    let visitID: UUID
+    let incarnation: UUID
 }
 
 actor HealthStorage {
     private nonisolated static let firstBindingLock = NSLock()
+    private nonisolated static let transactionLock = NSLock()
     private enum Change {
         case create, update, restore, delete
     }
@@ -79,20 +95,49 @@ actor HealthStorage {
         let isBound: Bool
     }
 
+    enum CalendarWrite: Sendable {
+        case copied
+        case unlink
+        case select(HealthCalendarIntegrationStore.Event, HealthCalendarIntegrationStore.Visit)
+    }
+
+    struct CalendarTimeCommit: Sendable {
+        let record: HealthRecord
+        let savedLink: Bool
+    }
+
+    struct CalendarTimeRequest: Sendable {
+        let event: HealthCalendarIntegrationStore.Event
+        let link: HealthCalendarIntegrationStore.Link
+        let identity: HealthCalendarVisitIdentity
+        let expectedRevision: UUID?
+    }
+
     private let inMemory: Bool
     private let testing: Bool
     private let directory: URL?
+    private let calendarDirectory: URL
+    private let validateCalendarEvent: @Sendable (HealthCalendarIntegrationStore.Event) throws -> Void
     let draftDisk: HealthDraftDisk
     private var container: NSPersistentContainer?
     private var context: NSManagedObjectContext?
 
-    init(inMemory: Bool, testing: Bool, directory: URL? = nil) {
+    init(
+        inMemory: Bool, testing: Bool, directory: URL? = nil,
+        validateCalendarEvent: @escaping @Sendable (HealthCalendarIntegrationStore.Event) throws
+            -> Void = HealthCalendarIntegrationStore.validateCurrent
+    ) {
         self.inMemory = inMemory
         self.testing = testing
         self.directory = directory
-        let root = directory ?? FileManager.default.urls(
-            for: .applicationSupportDirectory, in: .userDomainMask
-        ).first?.appendingPathComponent(testing ? "UITesting" : "", isDirectory: true)
+        self.validateCalendarEvent = validateCalendarEvent
+        let root = directory ?? (inMemory
+            ? FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            : FileManager.default.urls(
+                for: .applicationSupportDirectory, in: .userDomainMask
+            ).first?.appendingPathComponent(testing ? "UITesting" : "", isDirectory: true))
+        calendarDirectory = (root ?? FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+            .appendingPathComponent("HealthCalendarIntegration", isDirectory: true)
         draftDisk = HealthDraftDisk(directory: inMemory ? nil : root?
             .appendingPathComponent("HealthDrafts", isDirectory: true))
     }
@@ -115,6 +160,7 @@ actor HealthStorage {
     ) throws -> Snapshot {
         try Task.checkCancellation()
         try access.check()
+        let calendarDirectory = calendarDirectory
         let load = {
             try self.transaction { context in
                 let scope = try Self.resolveScope(access, in: context, beforeFirstBinding: beforeFirstBinding)
@@ -122,6 +168,7 @@ actor HealthStorage {
                 let records = rows.compactMap { try? Self.decode($0) }
                 let bound = try Self.isAccountBound(access.babyID, in: context)
                 try Self.save(context, access: access)
+                Self.reconcileCalendarFiles(in: context, directory: calendarDirectory)
 
                 return Snapshot(records: records, hasDamage: rows.count != records.count, scope: scope, isBound: bound)
             }
@@ -137,6 +184,142 @@ actor HealthStorage {
         return try read(access) { adopted in
             try HealthDraftDisk.prepareFirstBinding(directory: directory, access: access, adopted: adopted)
         }
+    }
+
+    func calendarVisitIdentity(_ expected: HealthRecord, access: HealthAccess) throws -> HealthCalendarVisitIdentity {
+        try Task.checkCancellation()
+        try access.check()
+        return try transaction { context in
+            let scope = try Self.resolveScope(access, in: context)
+            let rows = try Self.fetchRows(babyID: access.babyID, scope: scope, in: context)
+            guard expected.babyID == access.babyID,
+                  let row = rows.first(where: { $0.value(forKey: "id") as? UUID == expected.id }),
+                  let record = try? Self.decode(row), record == expected,
+                  case .visit = record.body
+            else { throw HealthStorageError.conflict }
+            let incarnation: UUID
+            if let stored = row.value(forKey: "calendarIncarnation") as? UUID {
+                incarnation = stored
+            } else {
+                incarnation = UUID()
+                row.setValue(incarnation, forKey: "calendarIncarnation")
+            }
+            try Self.save(context, access: access)
+            return HealthCalendarVisitIdentity(access: access, scope: scope, visitID: expected.id,
+                                               incarnation: incarnation)
+        }
+    }
+
+    func calendarRecord(_ identity: HealthCalendarVisitIdentity) throws -> HealthCalendarIntegrationStore.Record {
+        try identity.access.check()
+        let directory = calendarDirectory
+        return try transaction { context in
+            _ = try Self.calendarVisitRow(identity, in: context)
+            let record = try Self.readCalendarRecord(identity.incarnation, directory: directory)
+            try identity.access.check()
+            return record
+        }
+    }
+
+    func writeCalendar(
+        _ write: CalendarWrite, identity: HealthCalendarVisitIdentity, expectedRevision: UUID?
+    ) throws {
+        try identity.access.checkWritable()
+        let directory = calendarDirectory
+        let validateCalendarEvent = validateCalendarEvent
+        try transaction { context in
+            _ = try Self.calendarVisitRow(identity, in: context)
+            try Self.save(context, access: identity.access)
+            var record = try Self.readCalendarRecord(identity.incarnation, directory: directory)
+            guard record.revision == expectedRevision else { throw HealthCalendarSelectionChanged() }
+            switch write {
+            case .copied:
+                record.copied = true
+            case .unlink:
+                record.link = nil
+            case let .select(event, visit):
+                try validateCalendarEvent(event)
+                record.link = .init(event: event, visit: visit)
+            }
+            record.revision = UUID()
+            try Task.checkCancellation()
+            try identity.access.check()
+            try Self.writeCalendarRecord(record, incarnation: identity.incarnation, directory: directory)
+        }
+    }
+
+    func applyCalendarTime(_ replacement: HealthRecord, request: CalendarTimeRequest) throws -> CalendarTimeCommit {
+        let identity = request.identity
+        try identity.access.checkWritable()
+        guard replacement.id == identity.visitID, replacement.babyID == identity.access.babyID,
+              case let .visit(visit) = replacement.body,
+              visit.start == request.event.start, visit.durationMinutes == request.event.minutes
+        else {
+            throw HealthStorageError.conflict
+        }
+        let directory = calendarDirectory
+        let validateCalendarEvent = validateCalendarEvent
+        return try transaction { context in
+            _ = try Self.calendarVisitRow(identity, in: context)
+            var calendar = try Self.readCalendarRecord(identity.incarnation, directory: directory)
+            guard calendar.revision == request.expectedRevision, var current = calendar.link,
+                  current.salt == request.link.salt else { throw HealthCalendarSelectionChanged() }
+            try validateCalendarEvent(request.event)
+            guard let changed = try Self.stage(replacement, change: .update, scope: identity.scope,
+                                               context: context, encoder: JSONEncoder())
+            else { throw HealthStorageError.conflict }
+            try Self.save(context, access: identity.access)
+            current.calendarStart = request.event.start
+            current.calendarEnd = request.event.end
+            current.visitStart = request.event.start
+            current.visitMinutes = request.event.minutes
+            calendar.link = current
+            calendar.revision = UUID()
+            let savedLink = if (try? identity.access.check()) != nil {
+                (try? Self.writeCalendarRecord(calendar, incarnation: identity.incarnation, directory: directory)) !=
+                    nil
+            } else {
+                false
+            }
+            return CalendarTimeCommit(record: changed, savedLink: savedLink)
+        }
+    }
+
+    private static func calendarVisitRow(
+        _ identity: HealthCalendarVisitIdentity, in context: NSManagedObjectContext
+    ) throws -> NSManagedObject {
+        try identity.access.check()
+        let scope = try resolveScope(identity.access, in: context)
+        guard scope == identity.scope else { throw HealthStorageError.contextChanged }
+        let rows = try fetchRows(babyID: identity.access.babyID, scope: scope, in: context)
+        guard let row = rows.first(where: { $0.value(forKey: "id") as? UUID == identity.visitID }),
+              row.value(forKey: "calendarIncarnation") as? UUID == identity.incarnation,
+              case .visit = try decode(row).body
+        else { throw HealthStorageError.conflict }
+        return row
+    }
+
+    private static func readCalendarRecord(
+        _ incarnation: UUID, directory: URL
+    ) throws -> HealthCalendarIntegrationStore.Record {
+        do {
+            let file = directory.appendingPathComponent("v2").appendingPathComponent(incarnation.uuidString)
+            return try JSONDecoder().decode(HealthCalendarIntegrationStore.Record.self, from: Data(contentsOf: file))
+        } catch CocoaError.fileReadNoSuchFile {
+            return .init()
+        }
+    }
+
+    private static func writeCalendarRecord(
+        _ record: HealthCalendarIntegrationStore.Record, incarnation: UUID, directory: URL
+    ) throws {
+        var folder = directory.appendingPathComponent("v2", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try folder.setResourceValues(values)
+        let file = folder.appendingPathComponent(incarnation.uuidString)
+        try JSONEncoder().encode(record).write(to: file, options: [.atomic, .completeFileProtection])
     }
 
     func withDraft<T: Sendable>(_ operation: @Sendable (HealthDraftDisk) throws -> T) rethrows -> T {
@@ -188,6 +371,7 @@ actor HealthStorage {
     ) throws -> Bool {
         try Task.checkCancellation()
         try access.check()
+        let calendarDirectory = calendarDirectory
         return try transaction { context in
             let scope = try Self.resolveScope(access, in: context)
             let rows = try Self.fetchRows(babyID: access.babyID, scope: scope, in: context)
@@ -209,15 +393,8 @@ actor HealthStorage {
             }
 
             let encoder = JSONEncoder()
-            for (row, record) in zip(rows, local) {
-                if let replacement = next[record.id] {
-                    if replacement != record {
-                        try row.setValue(encoder.encode(replacement), forKey: "payload")
-                    }
-                } else {
-                    context.delete(row)
-                }
-            }
+            let removedCalendar = try Self.applyExistingSyncRows(rows, local: local, next: next,
+                                                                 context: context, encoder: encoder)
             for record in records where current[record.id] == nil {
                 let request = Self.rows()
                 request.predicate = NSPredicate(format: "id == %@ AND scope == %@",
@@ -245,6 +422,7 @@ actor HealthStorage {
             }
             try draftDisk.consume(local.filter { next[$0.id] == nil }, location: draftLocation, access: access)
             try Self.save(context, access: access)
+            Self.removeCalendarFiles(removedCalendar, directory: calendarDirectory)
 
             return next != current
         }
@@ -254,6 +432,50 @@ actor HealthStorage {
         guard expected.count == current.count, Set(expected.map(\.id)).count == expected.count,
               expected.allSatisfy({ current[$0.id] == $0 })
         else { throw HealthStorageError.conflict }
+    }
+
+    private static func calendarIdentityChanged(from current: HealthRecord, to next: HealthRecord) -> Bool {
+        guard case .visit = current.body else { return false }
+        guard case .visit = next.body else { return true }
+        guard let instance = current.visitInstanceID else {
+            // First edit of an unmarked visit uses its prior revision as proof
+            // of continuity without a separate backfill.
+            return next.visitInstanceID != current.revision
+        }
+        return next.visitInstanceID != instance
+    }
+
+    private static func replaceStoredRecord(
+        _ current: HealthRecord, with next: HealthRecord, in row: NSManagedObject, encoder: JSONEncoder
+    ) throws {
+        guard next != current else { return }
+        if calendarIdentityChanged(from: current, to: next) {
+            row.setValue(nil, forKey: "calendarIncarnation")
+        }
+        try row.setValue(encoder.encode(next), forKey: "payload")
+    }
+
+    private static func applyExistingSyncRows(
+        _ rows: [NSManagedObject], local: [HealthRecord], next: [UUID: HealthRecord],
+        context: NSManagedObjectContext, encoder: JSONEncoder
+    ) throws -> Set<UUID> {
+        var removed = Set<UUID>()
+        for (row, record) in zip(rows, local) {
+            let replacement = next[record.id]
+            if replacement == nil || (replacement != record &&
+                replacement.map { calendarIdentityChanged(from: record, to: $0) } == true)
+            {
+                if let incarnation = row.value(forKey: "calendarIncarnation") as? UUID {
+                    removed.insert(incarnation)
+                }
+            }
+            if let replacement {
+                try replaceStoredRecord(record, with: replacement, in: row, encoder: encoder)
+            } else {
+                context.delete(row)
+            }
+        }
+        return removed
     }
 
     private static func syncRecords(_ rows: [NSManagedObject], babyID: UUID) throws -> [HealthRecord] {
@@ -306,7 +528,8 @@ actor HealthStorage {
         _ write: Write, access: HealthAccess, draftLocation: (scope: String, bound: Bool)? = nil
     ) throws -> [HealthRecord] {
         try Task.checkCancellation()
-        try access.check()
+        try access.checkWritable()
+        let calendarDirectory = calendarDirectory
         return try transaction { context in
             let scope = try Self.resolveScope(access, in: context)
             let changes: [(HealthRecord, Change)] = switch write {
@@ -338,7 +561,10 @@ actor HealthStorage {
             if case .delete = write, let draftLocation {
                 try draftDisk.consume(staged, scope: draftLocation.scope, bound: draftLocation.bound, access: access)
             }
+            let removedCalendar = Self.deletedCalendarIncarnations(in: context)
+            try access.checkWritable()
             try Self.save(context, access: access)
+            Self.removeCalendarFiles(removedCalendar, directory: calendarDirectory)
 
             return changed
         }
@@ -480,6 +706,7 @@ actor HealthStorage {
         case .create:
             guard existing == nil else { throw HealthStorageError.conflict }
             next.modifiedAt = Date()
+            assignNewVisitInstance(to: &next)
         case .update, .delete:
             guard let existing, let current = try? decode(existing),
                   current.revision == record.revision else { throw HealthStorageError.conflict }
@@ -489,13 +716,16 @@ actor HealthStorage {
             }
             next.createdAt = current.createdAt
             next.modifiedAt = Date()
+            preserveVisitInstance(in: &next, from: current)
         case .restore:
             if let existing {
                 guard let current = try? decode(existing) else { throw HealthStorageError.conflict }
                 next.revision = current.revision
+                preserveRestoredVisitInstance(in: &next, from: current)
                 guard next == current else { throw HealthStorageError.conflict }
                 return nil
             }
+            assignNewVisitInstance(to: &next)
         }
         next.revision = UUID()
         let row = existing ?? NSEntityDescription.insertNewObject(forEntityName: "HealthRow", into: context)
@@ -505,6 +735,24 @@ actor HealthStorage {
         try row.setValue(encoder.encode(next), forKey: "payload")
 
         return next
+    }
+
+    private static func assignNewVisitInstance(to record: inout HealthRecord) {
+        if case .visit = record.body {
+            record.visitInstanceID = UUID()
+        }
+    }
+
+    private static func preserveVisitInstance(in record: inout HealthRecord, from current: HealthRecord) {
+        if case .visit = record.body {
+            record.visitInstanceID = current.visitInstanceID ?? current.revision
+        }
+    }
+
+    private static func preserveRestoredVisitInstance(in record: inout HealthRecord, from current: HealthRecord) {
+        if case .visit = record.body {
+            record.visitInstanceID = current.visitInstanceID
+        }
     }
 
     private static func checkAccess(to row: NSManagedObject?, babyID: UUID, scope: String) throws {
@@ -555,6 +803,7 @@ actor HealthStorage {
         if ids?.isEmpty == true || (scopes.isEmpty && unboundLocalDiaries.isEmpty) {
             return [:]
         }
+        let calendarDirectory = calendarDirectory
         return try transaction { context in
             let request = Self.rows()
             var scopePredicates = [NSPredicate(format: "scope IN %@", Array(scopes))]
@@ -580,20 +829,49 @@ actor HealthStorage {
             for row in try context.fetch(bases) {
                 context.delete(row)
             }
+            let removedCalendar = Self.deletedCalendarIncarnations(in: context)
             if context.hasChanges {
                 try context.save()
             }
+            Self.removeCalendarFiles(removedCalendar, directory: calendarDirectory)
             return removed
         }
+    }
+
+    private static func deletedCalendarIncarnations(in context: NSManagedObjectContext) -> Set<UUID> {
+        Set(context.deletedObjects.compactMap { row in
+            guard row.entity.name == "HealthRow" else { return nil }
+            return row.value(forKey: "calendarIncarnation") as? UUID
+        })
+    }
+
+    private static func removeCalendarFiles(_ ids: Set<UUID>, directory: URL) {
+        let folder = directory.appendingPathComponent("v2", isDirectory: true)
+        for id in ids {
+            try? FileManager.default.removeItem(at: folder.appendingPathComponent(id.uuidString))
+        }
+    }
+
+    private static func reconcileCalendarFiles(in context: NSManagedObjectContext, directory: URL) {
+        let folder = directory.appendingPathComponent("v2", isDirectory: true)
+        guard let files = try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil),
+              !files.isEmpty else { return }
+        let request = NSFetchRequest<NSManagedObject>(entityName: "HealthRow")
+        guard let rows = try? context.fetch(request) else { return }
+        let live = Set(rows.compactMap { $0.value(forKey: "calendarIncarnation") as? UUID })
+        let obsolete = Set(files.compactMap { UUID(uuidString: $0.lastPathComponent) }).subtracting(live)
+        removeCalendarFiles(obsolete, directory: directory)
     }
 
     private func transaction<T: Sendable>(
         _ operation: @Sendable (NSManagedObjectContext) throws -> T
     ) throws -> T {
-        let context = try open()
-        return try context.performAndWait {
-            defer { context.reset() }
-            return try operation(context)
+        try Self.transactionLock.withLock {
+            let context = try open()
+            return try context.performAndWait {
+                defer { context.reset() }
+                return try operation(context)
+            }
         }
     }
 
@@ -624,15 +902,8 @@ actor HealthStorage {
             values.isExcludedFromBackup = true
             try directory.setResourceValues(values)
             let url = directory.appendingPathComponent("Health.sqlite")
-            if files.fileExists(atPath: url.path),
-               let metadata = try? NSPersistentStoreCoordinator.metadataForPersistentStore(
-                   ofType: NSSQLiteStoreType, at: url, options: Self.sqliteOptions
-               ),
-               !model.isConfiguration(withName: nil, compatibleWithStoreMetadata: metadata)
-            {
-                // Health has not shipped yet, so there is no production schema
-                // history to migrate; replace an incompatible local development store.
-                try? coordinator.destroyPersistentStore(at: url, ofType: NSSQLiteStoreType, options: Self.sqliteOptions)
+            if files.fileExists(atPath: url.path) {
+                try Self.migrateKnownStore(at: url, to: model, coordinator: coordinator)
             }
             try coordinator.addPersistentStore(ofType: NSSQLiteStoreType, configurationName: nil, at: url,
                                                options: Self.sqliteOptions)
@@ -653,6 +924,94 @@ actor HealthStorage {
         ]
     }
 
+    private static func migrateKnownStore(
+        at url: URL, to model: NSManagedObjectModel, coordinator: NSPersistentStoreCoordinator
+    ) throws {
+        let metadata = try NSPersistentStoreCoordinator.metadataForPersistentStore(
+            ofType: NSSQLiteStoreType, at: url, options: sqliteOptions
+        )
+        guard !model.isConfiguration(withName: nil, compatibleWithStoreMetadata: metadata) else { return }
+        guard let source = [Self.model(includeCalendarIncarnation: false),
+                            legacyModel(hasSync: false), legacyModel(hasSync: true)].first(where: {
+            $0.isConfiguration(withName: nil, compatibleWithStoreMetadata: metadata)
+        }) else {
+            // An inferred migration from an unknown model can silently discard rows.
+            throw HealthStorageError.unavailable
+        }
+        let mapping = try NSMappingModel.inferredMappingModel(forSourceModel: source, destinationModel: model)
+        let temporary = url.deletingLastPathComponent().appendingPathComponent(UUID().uuidString + ".sqlite")
+        defer { try? coordinator.destroyPersistentStore(at: temporary, ofType: NSSQLiteStoreType, options: nil) }
+        try NSMigrationManager(sourceModel: source, destinationModel: model).migrateStore(
+            from: url, sourceType: NSSQLiteStoreType, options: sqliteOptions,
+            with: mapping, toDestinationURL: temporary, destinationType: NSSQLiteStoreType,
+            destinationOptions: sqliteOptions
+        )
+        guard try storeContents(at: url, model: source) == storeContents(at: temporary, model: model) else {
+            throw HealthStorageError.damagedRecords
+        }
+        try coordinator.replacePersistentStore(
+            at: url, destinationOptions: sqliteOptions,
+            withPersistentStoreFrom: temporary, sourceOptions: sqliteOptions, ofType: NSSQLiteStoreType
+        )
+    }
+
+    private static func storeContents(at url: URL, model: NSManagedObjectModel) throws -> [String: Set<Data>] {
+        let coordinator = NSPersistentStoreCoordinator(managedObjectModel: model)
+        let store = try coordinator.addPersistentStore(
+            ofType: NSSQLiteStoreType, configurationName: nil, at: url,
+            options: [NSReadOnlyPersistentStoreOption: true as NSNumber]
+        )
+        defer { try? coordinator.remove(store) }
+        let context = NSManagedObjectContext(concurrencyType: .privateQueueConcurrencyType)
+        context.persistentStoreCoordinator = coordinator
+        return try context.performAndWait {
+            var contents: [String: Set<Data>] = [:]
+            for entity in model.entities {
+                guard let name = entity.name else { throw HealthStorageError.damagedRecords }
+                let rows = try context.fetch(NSFetchRequest<NSManagedObject>(entityName: name))
+                var values = Set<Data>()
+                for row in rows {
+                    guard try values.insert(storeRow(row, entity: entity)).inserted else {
+                        throw HealthStorageError.damagedRecords
+                    }
+                }
+                if !values.isEmpty {
+                    contents[name] = values
+                }
+            }
+            context.reset()
+            return contents
+        }
+    }
+
+    private static func storeRow(_ row: NSManagedObject, entity: NSEntityDescription) throws -> Data {
+        var fields: [String: String] = [:]
+        for key in entity.attributesByName.keys {
+            switch row.value(forKey: key) {
+            case let value as UUID: fields[key] = value.uuidString
+            case let value as String: fields[key] = value
+            case let value as Data: fields[key] = value.base64EncodedString()
+            case let value as NSNumber: fields[key] = value.stringValue
+            case nil: break
+            default: throw HealthStorageError.damagedRecords
+            }
+        }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        return try encoder.encode(fields)
+    }
+
+    static func legacyModel(hasSync: Bool) -> NSManagedObjectModel {
+        let model = model(includeCalendarIncarnation: false)
+        guard let row = model.entitiesByName["HealthRow"] else { return model }
+        row.uniquenessConstraints = [["id"]]
+        if !hasSync {
+            model.entities = model.entities.filter { $0.name != "HealthSyncBase" }
+        }
+        model.versionIdentifiers = [hasSync ? "HealthV2" : "HealthV1"]
+        return model
+    }
+
     private static func rows() -> NSFetchRequest<NSManagedObject> {
         NSFetchRequest(entityName: "HealthRow")
     }
@@ -671,7 +1030,7 @@ actor HealthStorage {
         return record
     }
 
-    static func model() -> NSManagedObjectModel {
+    static func model(includeCalendarIncarnation: Bool = true) -> NSManagedObjectModel {
         let row = NSEntityDescription()
         row.name = "HealthRow"
         row.managedObjectClassName = NSStringFromClass(NSManagedObject.self)
@@ -680,6 +1039,13 @@ actor HealthStorage {
             ("scope", .stringAttributeType), ("payload", .binaryDataAttributeType),
         ]
         row.properties = rowFields.map(attribute)
+        if includeCalendarIncarnation {
+            let incarnation = NSAttributeDescription()
+            incarnation.name = "calendarIncarnation"
+            incarnation.attributeType = .UUIDAttributeType
+            incarnation.isOptional = true
+            row.properties.append(incarnation)
+        }
         row.uniquenessConstraints = [["id", "scope"]]
 
         let binding = NSEntityDescription()

@@ -124,6 +124,7 @@ final class CompactDiaryExportTests: XCTestCase {
 
     func testOfflineSharedExportUsesPayloadTruthAndOnlyApprovedFields() async throws {
         let persistence = try await makePersistence()
+        persistence.sharedAccessOverride = { _ in .readWrite }
         let privateDiary = Baby(name: "PRIVATE_NAME")
         let sharedDiary = Baby(name: "SHARED_NAME")
         try persistence.saveBaby(privateDiary)
@@ -225,6 +226,7 @@ final class CompactDiaryExportTests: XCTestCase {
 
     func testBoundExportRejectsReplacementRootWithSameDiaryID() async throws {
         let persistence = try await makePersistence()
+        persistence.sharedAccessOverride = { _ in .readWrite }
         let baby = Baby(name: "Original")
         try persistence.saveBaby(baby)
         let original = try XCTUnwrap(persistence.babyObject(id: baby.id))

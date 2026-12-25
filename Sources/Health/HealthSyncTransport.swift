@@ -45,10 +45,11 @@ struct HealthSyncReply: Sendable {
     let replayed: [HealthRecord]?
     let resetVersion: Int64?
     let resetRecords: [HealthRecord]
+    let deletionRevision: UInt64?
 
     init(
         version: Int64, records: [HealthRecord]?, missing: Bool, replayed: [HealthRecord]? = nil,
-        resetVersion: Int64? = nil, resetRecords: [HealthRecord] = []
+        resetVersion: Int64? = nil, resetRecords: [HealthRecord] = [], deletionRevision: UInt64? = nil
     ) {
         self.version = version
         self.records = records
@@ -56,7 +57,16 @@ struct HealthSyncReply: Sendable {
         self.replayed = replayed
         self.resetVersion = resetVersion
         self.resetRecords = resetRecords
+        self.deletionRevision = deletionRevision
     }
+}
+
+enum HealthDiaryDeletionMode: String, Codable, Sendable {
+    case present, absent, accessOnly
+}
+
+enum HealthDiaryDeletionStatus: String, Decodable, Sendable {
+    case notApplied, pending, cancelled, committed, unknown
 }
 
 enum HealthSyncError: Error, Equatable {
@@ -145,6 +155,88 @@ struct HealthSyncTransport: Sendable {
                            newCapability: nil, blob: nil, headOnly: true)
     }
 
+    /// The relay applies this to one exact family and operation. A retry uses
+    /// the same parameters; an older server is an error, never a fallback.
+    func prepareDiaryDeletion(
+        key: Data, operationID: UUID, mode: HealthDiaryDeletionMode, version: Int64, revision: UInt64
+    ) async throws -> UInt64 {
+        guard context.membership.diary.isOwner, mode != .accessOnly else { throw HealthSyncError.permission }
+        let capability = try HealthSyncCrypto.capability(for: key)
+        let (reply, missing) = try await post(
+            "prepareDeletion", version: version, capability: capability, newCapability: nil, blob: nil,
+            headOnly: true, operationID: operationID, deletionMode: mode, deletionRevision: revision
+        )
+        guard !missing, let result = reply.deletionRevision else { throw HealthSyncError.damaged }
+        let (expected, overflow) = revision.addingReportingOverflow(1)
+        guard !overflow, result == expected else { throw HealthSyncError.damaged }
+        return result
+    }
+
+    /// `cancel` is valid only after the caller has freshly proved that the
+    /// original CloudKit target still exists. `commit` follows confirmed removal.
+    func resolveDiaryDeletion(key: Data, operationID: UUID, commit: Bool) async throws -> UInt64 {
+        guard context.membership.diary.isOwner else { throw HealthSyncError.permission }
+        let capability = try HealthSyncCrypto.capability(for: key)
+        let (reply, missing) = try await post(
+            commit ? "commitDeletion" : "cancelDeletion", version: 0, capability: capability,
+            newCapability: nil, blob: nil, headOnly: true, operationID: operationID
+        )
+        guard !missing, let revision = reply.deletionRevision else { throw HealthSyncError.damaged }
+        return revision
+    }
+
+    /// This read is authenticated to the original owner and operation. Unlike
+    /// prepare, it works after the share disappears and never creates a fence.
+    func diaryDeletionStatus(
+        key: Data, operationID: UUID, mode: HealthDiaryDeletionMode, version: Int64, revision: UInt64
+    ) async throws -> HealthDiaryDeletionStatus {
+        guard context.membership.diary.isOwner, mode != .accessOnly else { throw HealthSyncError.permission }
+        let capability = try HealthSyncCrypto.capability(for: key)
+        let (reply, missing) = try await post(
+            "statusDeletion", version: version, capability: capability, newCapability: nil, blob: nil,
+            headOnly: true, operationID: operationID, deletionMode: mode, deletionRevision: revision
+        )
+        guard !missing, reply.deletionRevision != nil, let status = reply.deletionStatus
+        else { throw HealthSyncError.damaged }
+        return status
+    }
+
+    /// Access-only never supplies a capability and never deletes the copy.
+    /// The caller must prove a missing key and obtain explicit consent first.
+    func prepareAccessOnlyDeletion(operationID: UUID, revision: UInt64) async throws -> UInt64 {
+        guard context.membership.diary.isOwner else { throw HealthSyncError.permission }
+        let (reply, missing) = try await post(
+            "prepareDeletion", version: 0, capability: "", newCapability: nil, blob: nil,
+            headOnly: true, operationID: operationID, deletionMode: .accessOnly, deletionRevision: revision
+        )
+        let (expected, overflow) = revision.addingReportingOverflow(1)
+        guard !missing, !overflow, reply.deletionRevision == expected else { throw HealthSyncError.damaged }
+        return expected
+    }
+
+    func resolveAccessOnlyDeletion(operationID: UUID, commit: Bool) async throws -> UInt64 {
+        guard context.membership.diary.isOwner else { throw HealthSyncError.permission }
+        let (reply, missing) = try await post(
+            commit ? "commitDeletion" : "cancelDeletion", version: 0, capability: "",
+            newCapability: nil, blob: nil, headOnly: true, operationID: operationID, deletionMode: .accessOnly
+        )
+        guard !missing, let revision = reply.deletionRevision else { throw HealthSyncError.damaged }
+        return revision
+    }
+
+    func accessOnlyDeletionStatus(
+        operationID: UUID, revision: UInt64
+    ) async throws -> (status: HealthDiaryDeletionStatus, revision: UInt64) {
+        guard context.membership.diary.isOwner else { throw HealthSyncError.permission }
+        let (reply, missing) = try await post(
+            "statusDeletion", version: 0, capability: "", newCapability: nil, blob: nil,
+            headOnly: true, operationID: operationID, deletionMode: .accessOnly, deletionRevision: revision
+        )
+        guard !missing, let revision = reply.deletionRevision, let status = reply.deletionStatus
+        else { throw HealthSyncError.damaged }
+        return (status, revision)
+    }
+
     func exchange(
         action: String, version: Int64, key: Data, records: [HealthRecord]? = nil, newKey: Data? = nil,
         base: [HealthRecord] = [], replayVersion: Int64? = nil
@@ -155,6 +247,12 @@ struct HealthSyncTransport: Sendable {
             let (reply, missing) = try await post("pull", version: 0, capability: capability,
                                                   newCapability: nil, blob: nil, headOnly: true)
             return HealthSyncReply(version: reply.version, records: nil, missing: missing)
+        }
+        if action == "inspect" {
+            let (reply, missing) = try await post("inspect", version: 0, capability: capability,
+                                                  newCapability: nil, blob: nil, headOnly: true)
+            guard let revision = reply.deletionRevision else { throw HealthSyncError.damaged }
+            return HealthSyncReply(version: reply.version, records: nil, missing: missing, deletionRevision: revision)
         }
         if action == "pull" {
             return try await pull(version: version, key: key, capability: capability, base: base,
@@ -241,11 +339,12 @@ struct HealthSyncTransport: Sendable {
 
     private func post(
         _ action: String, version: Int64, capability: String, newCapability: String?, blob: Data?,
-        headOnly: Bool = false
+        headOnly: Bool = false, operationID: UUID? = nil, deletionMode: HealthDiaryDeletionMode? = nil,
+        deletionRevision: UInt64? = nil
     ) async throws -> (Response, Bool) {
         try Task.checkCancellation()
         let access: HealthSyncMembership?
-        if action == "revoke" {
+        if ["revoke", "cancelDeletion", "commitDeletion", "statusDeletion"].contains(action) {
             try await verifyAccount()
             access = nil
         } else {
@@ -255,7 +354,7 @@ struct HealthSyncTransport: Sendable {
         if let access, !access.canWrite, action != "pull" {
             throw HealthSyncError.permission
         }
-        let roster = context.membership.diary.isOwner ? access?.roster : nil
+        let roster = context.membership.diary.isOwner && deletionMode != .accessOnly ? access?.roster : nil
         if action == "roster", roster == nil {
             throw HealthSyncError.shareDenied
         }
@@ -275,7 +374,9 @@ struct HealthSyncTransport: Sendable {
             request.httpBody = try encoder.encode(Request(
                 environment: context.configuration.environment, account: context.membership.account,
                 diary: context.membership.diary, webAuthToken: token, action: action, version: version,
-                capability: capability, newCapability: newCapability, blob: blob, roster: roster
+                capability: capability, newCapability: newCapability, blob: blob, roster: roster,
+                operationID: operationID?.uuidString.lowercased(), deletionMode: deletionMode?.rawValue,
+                deletionRevision: deletionRevision
             ))
             (data, response) = try await session.data(for: request)
         } catch let error as URLError {
@@ -312,7 +413,8 @@ struct HealthSyncTransport: Sendable {
         let decoder = JSONDecoder()
         if headOnly {
             guard let head = try? decoder.decode(Head.self, from: data) else { throw HealthSyncError.damaged }
-            return (Response(version: head.version, changes: nil, more: nil), missing)
+            return (Response(version: head.version, changes: nil, more: nil,
+                             deletionRevision: head.deletionRevision, deletionStatus: head.deletionStatus), missing)
         }
         guard let reply = try? decoder.decode(Response.self, from: data) else { throw HealthSyncError.damaged }
 
@@ -383,16 +485,23 @@ struct HealthSyncTransport: Sendable {
         let newCapability: String?
         let blob: Data?
         let roster: PartnerPushRoster?
+        let operationID: String?
+        let deletionMode: String?
+        let deletionRevision: UInt64?
     }
 
     private struct Response: Decodable {
         let version: Int64
         let changes: [Change]?
         let more: Bool?
+        let deletionRevision: UInt64?
+        let deletionStatus: HealthDiaryDeletionStatus?
     }
 
     private struct Head: Decodable {
         let version: Int64
+        let deletionRevision: UInt64?
+        let deletionStatus: HealthDiaryDeletionStatus?
     }
 
     private struct Change: Decodable {

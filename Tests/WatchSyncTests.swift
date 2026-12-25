@@ -771,10 +771,9 @@ final class WatchSyncTests: XCTestCase {
         let privateID = try XCTUnwrap(store.baby?.id)
 
         let shared = try await insertCachedSharedDiary(in: store)
-        XCTAssertTrue(store.visibleBabies.contains { $0.id == shared.id })
+        XCTAssertFalse(store.visibleBabies.contains { $0.id == shared.id })
 
-        // SI: UI selection does not authorize shortcuts to use a cached shared diary with iCloud off.
-        try store.selectAndReload(shared.id)
+        // SI: a cached shared diary without confirmed access is neither visible nor usable by shortcuts.
         XCTAssertFalse(store.canUseCareShortcuts(for: shared.id, generation: persistence.generation, writing: true))
         XCTAssertFalse(store.canUseCareShortcuts(for: shared.id, generation: persistence.generation, writing: false))
         try store.selectAndReload(privateID)
@@ -784,7 +783,7 @@ final class WatchSyncTests: XCTestCase {
         let receipt = try sync.receive(pendingShared)
         XCTAssertEqual(receipt.rejection, .diaryUnavailable)
         XCTAssertEqual(receipt.snapshot.diaries.map(\.id), [privateID])
-        XCTAssertTrue(try persistence.events(babyID: shared.id).isEmpty)
+        XCTAssertThrowsError(try persistence.events(babyID: shared.id))
 
         let pendingPrivate = WatchOperation(babyID: privateID, action: .bottle(.expressed, 120))
         XCTAssertNil(try sync.receive(pendingPrivate).rejection)
@@ -800,11 +799,12 @@ final class WatchSyncTests: XCTestCase {
         await store.load(checkCloudAccount: false)
         try store.createFirstDiary(name: "Личный", birthDate: nil)
         let privateID = try XCTUnwrap(store.baby?.id)
+        var access: WatchPhoneSync.DiaryAccess = .readWrite
+        persistence.sharedAccessOverride = { _ in access }
         let shared = try await insertCachedSharedDiary(in: store)
         try store.selectAndReload(shared.id)
         let receipts = directory.appending(path: "receipts")
-        var access: WatchPhoneSync.DiaryAccess = .readWrite
-        let sync = WatchPhoneSync(store: store, directory: receipts, sharedAccess: { _, _ in access })
+        let sync = WatchPhoneSync(store: store, directory: receipts)
         var state = WatchLocalState()
         try state.receive(sync.snapshot())
         state.select(shared.id)
@@ -824,9 +824,11 @@ final class WatchSyncTests: XCTestCase {
         legacyState = try JSONDecoder().decode(WatchLocalState.self, from: legacyData)
 
         access = .resolving
+        try store.refreshAccess()
+        XCTAssertFalse(store.visibleBabies.contains { $0.id == shared.id })
         XCTAssertThrowsError(try sync.receive(operation))
         XCTAssertFalse(FileManager.default.fileExists(atPath: receipts.appending(path: operation.id.uuidString).path))
-        XCTAssertTrue(try persistence.events(babyID: shared.id).isEmpty)
+        XCTAssertThrowsError(try persistence.events(babyID: shared.id))
 
         let resolving = try sync.snapshot()
         let message = try JSONEncoder().encode(resolving)
@@ -848,11 +850,14 @@ final class WatchSyncTests: XCTestCase {
         try store.selectAndReload(privateID)
         try coldState.receive(sync.snapshot())
         XCTAssertEqual(coldState.selectedDiary?.id, privateID)
-        try store.selectAndReload(shared.id)
+        XCTAssertThrowsError(try store.selectAndReload(shared.id))
         legacyState.receive(resolving)
         XCTAssertEqual(legacyState.rejection, .diaryUnavailable)
 
         access = .readWrite
+        try await store.refresh()
+        try store.selectAndReload(shared.id)
+        XCTAssertTrue(try persistence.events(babyID: shared.id).isEmpty)
         let receipt = try sync.receive(operation)
         state.receive(receipt)
         legacyState.receive(receipt)
@@ -867,6 +872,32 @@ final class WatchSyncTests: XCTestCase {
         XCTAssertEqual(state.selectedDiary?.active(.sleep)?.id, operation.id)
         XCTAssertNil(try sync.receive(operation).rejection)
         XCTAssertEqual(try persistence.events(babyID: shared.id).map(\.id), [operation.id])
+    }
+
+    func testRedactedSnapshotClearsOldDiaryAndKeepsPendingOperation() async throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let persistence = Persistence(inMemory: true)
+        let store = AppStore(persistence: persistence)
+        await store.load(checkCloudAccount: false)
+        try store.createFirstDiary(name: "Частный дневник", birthDate: nil)
+        let babyID = try XCTUnwrap(store.baby?.id)
+        let sync = WatchPhoneSync(store: store, directory: directory)
+        var watch = WatchLocalState()
+        let initial = try sync.snapshot()
+        watch.receive(initial)
+        let operation = WatchOperation(babyID: babyID, action: .diaper(.wet))
+        try watch.enqueue(operation)
+
+        let redacted = try sync.redactedSnapshot()
+        XCTAssertEqual(redacted.streamID, initial.streamID)
+        XCTAssertGreaterThan(redacted.revision, initial.revision)
+        XCTAssertTrue(redacted.diaries.isEmpty)
+        XCTAssertEqual(redacted.allDiariesResolving, true)
+        watch.receive(redacted)
+        XCTAssertTrue(watch.diaries.isEmpty)
+        XCTAssertTrue(watch.isResolvingSelectedDiary)
+        XCTAssertEqual(watch.pending, [operation])
     }
 
     // H: the Watch command path reads only the target and active timers, not the whole diary.

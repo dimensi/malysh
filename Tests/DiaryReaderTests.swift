@@ -11,6 +11,7 @@ final class DiaryReaderTests: XCTestCase {
         let persistence = Persistence(directory: directory, cloudEnabled: true) {
             $0.cloudKitContainerOptions = nil
         }
+        persistence.storeAccountProvider = { "test-account" }
         try await persistence.load()
         let baby = Baby(name: "Дневник")
         try persistence.saveBaby(baby)

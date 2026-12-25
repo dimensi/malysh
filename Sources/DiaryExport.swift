@@ -152,10 +152,37 @@ private struct DiaryExport: Encodable {
     }
 }
 
-struct DiarySnapshot: Sendable {
+struct DiarySnapshot: Codable, Equatable, Sendable {
     let baby: Baby
     let events: [CareEvent]
     let measurements: [ChildMeasurement]
+
+    private enum CodingKeys: String, CodingKey {
+        case baby, birthMeasurementsCompleted, events, measurements
+    }
+
+    init(baby: Baby, events: [CareEvent], measurements: [ChildMeasurement]) {
+        self.baby = baby
+        self.events = events
+        self.measurements = measurements
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        var baby = try values.decode(Baby.self, forKey: .baby)
+        baby.birthMeasurementsCompleted = try values.decode(Bool.self, forKey: .birthMeasurementsCompleted)
+        self.baby = baby
+        events = try values.decode([CareEvent].self, forKey: .events)
+        measurements = try values.decode([ChildMeasurement].self, forKey: .measurements)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var values = encoder.container(keyedBy: CodingKeys.self)
+        try values.encode(baby, forKey: .baby)
+        try values.encode(baby.birthMeasurementsCompleted, forKey: .birthMeasurementsCompleted)
+        try values.encode(events, forKey: .events)
+        try values.encode(measurements, forKey: .measurements)
+    }
 
     var activeTimerKinds: Set<EventKind> {
         Set(events.lazy.filter { $0.kind.isDiaryTimer && $0.end == nil }.map(\.kind))
@@ -300,6 +327,12 @@ extension DiaryExport.Measurement: Decodable {
 
 extension DiarySnapshot {
     static func importedCopy(from data: Data) throws -> DiarySnapshot {
+        try importedCopyWithSource(from: data).snapshot
+    }
+
+    /// A paired Health restore needs the archive's original identity before
+    /// either copy is persisted. Ordinary JSON import still creates fresh IDs.
+    static func importedCopyWithSource(from data: Data) throws -> (sourceID: UUID, snapshot: DiarySnapshot) {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .custom { decoder in
             let value = try decoder.singleValueContainer().decode(String.self)
@@ -323,7 +356,7 @@ extension DiarySnapshot {
         let events = try export.events.map { try $0.importedCopy(babyID: baby.id, now: now) }
         let measurements = try export.measurements.map { try $0.importedCopy(babyID: baby.id, now: now) }
 
-        return DiarySnapshot(baby: baby, events: events, measurements: measurements)
+        return (export.profile.id, DiarySnapshot(baby: baby, events: events, measurements: measurements))
     }
 }
 
@@ -375,6 +408,16 @@ extension Persistence {
         try await withDiarySnapshot(id: id) { $0 }
     }
 
+    func matchesDiarySnapshot(_ expected: DiarySnapshot) async throws -> Bool {
+        try await withDiarySnapshot(id: expected.baby.id) { current in
+            current.baby == expected.baby
+                && current.events.sorted { $0.id.uuidString < $1.id.uuidString }
+                == expected.events.sorted { $0.id.uuidString < $1.id.uuidString }
+                && current.measurements.sorted { $0.id.uuidString < $1.id.uuidString }
+                == expected.measurements.sorted { $0.id.uuidString < $1.id.uuidString }
+        }
+    }
+
     func exportDiary(id: UUID) async throws -> DiaryExportDocument {
         let data = try await withDiarySnapshot(id: id) { try DiaryExport(snapshot: $0).encoded() }
         return DiaryExportDocument(data: data)
@@ -384,11 +427,16 @@ extension Persistence {
         id: UUID, transform: @escaping @Sendable (DiarySnapshot) throws -> Result
     ) async throws -> Result {
         guard isLoaded else { throw Failure.notLoaded }
+        guard try diaryAccess(babyID: id).canRead else { throw Failure.accountUnavailable }
+        let expectedGeneration = generation
         let context = container.newBackgroundContext()
-        return try await context.perform {
+        let result = try await context.perform {
             // Pin all three fetches to the same committed SQLite snapshot.
             try context.setQueryGenerationFrom(.current)
             return try transform(DiarySnapshot(id: id, context: context))
         }
+        guard isLoaded, generation == expectedGeneration, try diaryAccess(babyID: id).canRead
+        else { throw Failure.accountUnavailable }
+        return result
     }
 }

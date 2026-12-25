@@ -33,20 +33,22 @@ func (a healthAuthorization) usesRoster() bool { return a.guest != "" || a.roste
 type healthRosterState struct {
 	storedRoster
 	// Expiration removes access but does not remove the publication fence.
-	ExpiresAt int64
+	ExpiresAt        int64                `json:"-"`
+	DeletionRevision uint64               `json:"deletionRevision,omitempty"`
+	Deletion         *healthDeletionFence `json:"deletion,omitempty"`
+	// Receipts live in separate rows in the same table; this transient map holds
+	// only the operation being checked within the current transaction.
+	DeletionReceipts map[string]healthDeletionReceipt `json:"-"`
 }
 
-// Production v1 retains direct CloudKit verification for installed clients.
-// The v2 route uses the native membership and public identity protocol.
-func healthUsesRoster(environment, path string) bool {
-	return environment == "sandbox" || path == "/v2/health"
+// All routes use the public identity and owner-published roster protocol.
+func healthUsesRoster(_, _ string) bool {
+	return true
 }
 
 func healthCloudAuthorization(environment, path string, ck cloudKit) healthAuthorize {
-	if healthUsesRoster(environment, path) {
-		return healthIdentityAuthorization(ck.publicIdentity)
-	}
-	return healthShareAuthorization(ck)
+	legacyOwner := environment == "production" && path == "/v1/health"
+	return healthIdentityAuthorization(ck.publicIdentity, legacyOwner)
 }
 
 func (a healthAuthorization) checkGuest(r healthRosterState, now time.Time) error {
@@ -97,7 +99,7 @@ func (r healthRosterState) confirm(incoming *storedRoster, now time.Time, erase 
 	return next, nil
 }
 
-func healthIdentityAuthorization(resolve func(context.Context, string, string) (string, error)) healthAuthorize {
+func healthIdentityAuthorization(resolve func(context.Context, string, string) (string, error), legacyOwner bool) healthAuthorize {
 	return func(w http.ResponseWriter, ctx context.Context, input healthRequest, _ signedRequest) (string, bool, healthAuthorization) {
 		var auth healthAuthorization
 		caller, err := resolve(ctx, input.Environment, input.WebAuthToken)
@@ -115,11 +117,16 @@ func healthIdentityAuthorization(resolve func(context.Context, string, string) (
 		}
 
 		if owner {
-			if input.Action == "revoke" {
+			if input.Action == "revoke" || input.Action == "cancelDeletion" || input.Action == "commitDeletion" ||
+				(input.Action == "prepareDeletion" && input.DeletionMode == "accessOnly") ||
+				input.Action == "statusDeletion" {
 				if input.Roster != nil {
 					w.WriteHeader(http.StatusBadRequest)
 					return "", false, auth
 				}
+			} else if legacyOwner && input.Roster == nil {
+				// Existing owners can access their own copy, but cannot grant
+				// a guest access without publishing an owner roster.
 			} else if input.Roster == nil || input.Roster.Revoked || !input.Roster.valid(input.Diary) {
 				w.WriteHeader(http.StatusBadRequest)
 				return "", false, auth

@@ -5,6 +5,109 @@ import XCTest
 
 @MainActor
 final class AppStoreTests: XCTestCase {
+    func testAccountChangeHidesProjectionUntilOwnershipIsReconfirmed() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let persistence = Persistence(directory: directory) { $0.cloudKitContainerOptions = nil }
+        persistence.storeAccountProvider = { "account-A" }
+        let store = AppStore(persistence: persistence)
+        await store.load(checkCloudAccount: false)
+        let baby = Baby(name: "Записи A")
+        try persistence.saveBaby(baby)
+        try await store.refresh()
+        try await persistence.switchCloud(to: true)
+        try await store.refresh()
+        XCTAssertEqual(store.babies.map(\.id), [baby.id])
+        persistence.cloudAccountDidChange = { _ in store.handleCloudAccountChange() }
+
+        persistence.handleAccountChanged()
+        XCTAssertFalse(store.ready)
+        XCTAssertEqual(store.launchState, .loadFailed)
+        XCTAssertTrue(store.babies.isEmpty)
+        XCTAssertTrue(store.visibleBabies.isEmpty)
+        XCTAssertTrue(store.eventsByID.isEmpty)
+        await persistence.waitForAccountInvalidation()
+    }
+
+    func testAccountChangeDuringBootstrapCannotPublishOldProjection() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let persistence = Persistence(directory: directory, cloudEnabled: true) { $0.cloudKitContainerOptions = nil }
+        persistence.storeAccountProvider = { "account-A" }
+        try await persistence.load()
+        try persistence.saveBaby(Baby(name: "Дневник A"))
+        let store = AppStore(persistence: persistence)
+        persistence.cloudAccountDidChange = { _ in store.handleCloudAccountChange() }
+        store.beforeInitialHealthWait = {
+            XCTAssertFalse(persistence.rememberCurrentUserRecordName("account-B"))
+        }
+
+        await store.load(checkCloudAccount: false)
+        XCTAssertFalse(store.ready)
+        XCTAssertTrue(store.loadFailed)
+        XCTAssertTrue(store.babies.isEmpty)
+        XCTAssertTrue(store.eventsByID.isEmpty)
+        await persistence.waitForAccountInvalidation()
+    }
+
+    // DA/H: a suspended overlay read must not finish bootstrapping outputs
+    // after the account change has already redacted the old projection.
+    func testAccountChangeDuringInitialOverlayDoesNotResumeBootstrapOutputs() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let persistence = Persistence(directory: directory, cloudEnabled: true) { $0.cloudKitContainerOptions = nil }
+        persistence.storeAccountProvider = { "account-A" }
+        try await persistence.load()
+        try persistence.saveBaby(Baby(name: "Дневник A"))
+        let store = AppStore(persistence: persistence)
+        persistence.cloudAccountDidChange = { _ in store.handleCloudAccountChange() }
+        var outputCount = 0
+        var redactedCount: Int?
+        store.watchSnapshotDidChange = { outputCount += 1 }
+        store.pendingPartnerEventsLoader = {
+            persistence.handleAccountChanged()
+            redactedCount = outputCount
+            return []
+        }
+
+        await store.load(checkCloudAccount: false)
+        XCTAssertFalse(store.ready)
+        XCTAssertTrue(store.babies.isEmpty)
+        XCTAssertNotNil(redactedCount)
+        XCTAssertEqual(outputCount, redactedCount)
+        await persistence.waitForAccountInvalidation()
+    }
+
+    func testUnresolvedSharedAccessDoesNotExposeProjectionOrLoseItOnRecovery() async throws {
+        let persistence = Persistence(inMemory: true)
+        try await persistence.load()
+        let local = Baby(name: "Личный")
+        try persistence.saveBaby(local)
+        let shared = Baby(name: "Семейный")
+        try insertSharedBaby(shared, persistence: persistence)
+        var access: DiaryAccessDecision = .readWrite
+        persistence.sharedAccessOverride = { _ in access }
+        let event = CareEvent(babyID: shared.id, kind: .diaper)
+        try persistence.saveEvent(event)
+        let store = AppStore(persistence: persistence)
+        await store.load(checkCloudAccount: false)
+        XCTAssertEqual(Set(store.babies.map(\.id)), [local.id, shared.id])
+        XCTAssertNotNil(store.eventsByID[event.id])
+
+        access = .resolving
+        try store.refreshAccess()
+        XCTAssertEqual(store.babies.map(\.id), [local.id])
+        XCTAssertFalse(store.visibleBabies.contains { $0.id == shared.id })
+        XCTAssertNil(store.eventsByID[event.id])
+        XCTAssertThrowsError(try persistence.events(babyID: shared.id))
+
+        access = .readWrite
+        try await store.refresh()
+        XCTAssertEqual(Set(store.babies.map(\.id)), [local.id, shared.id])
+        XCTAssertEqual(store.eventsByID[event.id], event)
+        XCTAssertEqual(try persistence.events(babyID: shared.id), [event])
+    }
+
     #if DEBUG
         // HE-SYNC: a delayed roster ACK cannot erase a revoke queued after CloudKit succeeds.
         func testHealthAccessRevocationRetriesAfterRelaunchOnlyForOwner() async throws {
@@ -48,6 +151,16 @@ final class AppStoreTests: XCTestCase {
             await queue?.waitForIdle()
             XCTAssertEqual(attempts, [false, true])
             queue = nil
+
+            // A key can disappear after the request was durably enqueued.
+            // That is not a successful revocation and must not drop the queue.
+            let missingKey = HealthAccessUpdates(
+                configuration: configuration, directory: directory, loadKey: { _ in nil }
+            ) { _, _, _ in
+                XCTFail("A request without a key cannot reach the relay")
+            }
+            missingKey.setAccount(owner)
+            await missingKey.waitForIdle()
 
             var triedKeys: [Data] = []
             let relaunched = HealthAccessUpdates(configuration: configuration, directory: directory) { channel in
@@ -366,6 +479,7 @@ final class AppStoreTests: XCTestCase {
             XCTAssertTrue(store.measurements.isEmpty)
 
             try store.createFirstDiary(name: "Повторное нажатие", birthDate: nil)
+            persistence.sharedAccessOverride = { _ in .readWrite }
             try insertSharedBaby(Baby(name: "Другой дневник"), persistence: persistence)
             let reopened = AppStore(persistence: persistence)
             await reopened.load()
@@ -388,6 +502,7 @@ final class AppStoreTests: XCTestCase {
 
         // Simulate delayed rows in the shared Core Data store; no CloudKit call.
         let shared = Baby(name: "Семейный малыш")
+        persistence.sharedAccessOverride = { _ in .readWrite }
         try insertSharedBaby(shared, persistence: persistence)
         try await store.refresh()
         XCTAssertEqual(store.launchState, .diary)
@@ -453,6 +568,49 @@ final class AppStoreTests: XCTestCase {
         XCTAssertEqual(store.baby?.id, replacement.id)
         XCTAssertEqual(store.events, eventsBeforeFailure)
         XCTAssertEqual(UserDefaults.standard.string(forKey: "selectedBaby"), preferenceBeforeFailure)
+    }
+
+    // DR: a process interruption after the exact local root was deleted must
+    // resume Health cleanup without deleting an unrelated diary.
+    func testLocalDiaryDeletionResumesAfterInterruptedCommit() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let persistence = Persistence(inMemory: true)
+        let health = HealthStore(inMemory: true)
+        let store = AppStore(persistence: persistence, healthStore: health, diaryDeletionDirectory: directory)
+        await store.load()
+        let first = Baby(name: "Первый")
+        let second = Baby(name: "Второй")
+        try persistence.saveBaby(first)
+        try persistence.saveBaby(second)
+        try await store.refresh()
+        let firstRecord = HealthRecord(
+            babyID: first.id, body: .plan(HealthPlanItem(key: "first", title: "First", kind: .exam))
+        )
+        let secondRecord = HealthRecord(
+            babyID: second.id, body: .plan(HealthPlanItem(key: "second", title: "Second", kind: .exam))
+        )
+        try await health.seedNavigationFixture([firstRecord], babyID: first.id)
+        try await health.seedNavigationFixture([secondRecord], babyID: second.id)
+        let before = try await health.occupiedDiaries([first.id, second.id])
+        XCTAssertEqual(before, [first.id, second.id])
+        store.afterLocalDiaryDeletion = { throw Persistence.Failure.diaryChanged }
+        do {
+            try await store.removeDiaries(.one(first.id, invited: false))
+            XCTFail("Simulated interruption must stop before journal confirmation")
+        } catch Persistence.Failure.diaryChanged {}
+        let interrupted = try XCTUnwrap(DiaryDeletionJournalStore(directory: directory).load())
+        XCTAssertEqual(interrupted.targets.first?.phase, .inFlight)
+        XCTAssertNil(try persistence.babyObject(id: first.id))
+        XCTAssertNotNil(try persistence.babyObject(id: second.id))
+
+        let reopened = AppStore(persistence: persistence, healthStore: health, diaryDeletionDirectory: directory)
+        await reopened.load()
+        XCTAssertTrue(reopened.ready)
+        XCTAssertNil(try DiaryDeletionJournalStore(directory: directory).load())
+        XCTAssertEqual(try Set(persistence.babies().map(\.id)), [second.id])
+        let after = try await health.occupiedDiaries([first.id, second.id])
+        XCTAssertEqual(after, [second.id])
     }
 
     func testObservationPreferencesSurviveReloadAndStayWithTheirDiary() async throws {
@@ -536,6 +694,7 @@ final class AppStoreTests: XCTestCase {
         let invited = Baby(name: "Семейный")
         try insertSharedBaby(invited, persistence: persistence)
         let event = CareEvent(babyID: invited.id, kind: .diaper, end: Date(), diaperType: .wet)
+        persistence.sharedAccessOverride = { _ in .readWrite }
         try persistence.saveEvent(event)
         try await store.refresh()
 
@@ -566,6 +725,7 @@ final class AppStoreTests: XCTestCase {
         let namedLocal = Baby(name: "Личный малыш")
         try persistence.saveBaby(namedLocal)
         let shared = Baby(name: "Семейный малыш")
+        persistence.sharedAccessOverride = { _ in .readWrite }
         try insertSharedBaby(shared, persistence: persistence)
         try await store.refresh()
         XCTAssertEqual(Set(store.visibleBabies.map(\.id)), [namedLocal.id, shared.id])
@@ -609,6 +769,7 @@ final class AppStoreTests: XCTestCase {
         let shared = Baby(name: "Андрей")
         try insertSharedBaby(shared, persistence: persistence)
         let sharedEvent = CareEvent(babyID: shared.id, kind: .diaper)
+        persistence.sharedAccessOverride = { _ in .readWrite }
         try persistence.saveEvent(sharedEvent)
         try await store.refresh()
         XCTAssertEqual(store.redundantBabies, [redundant])

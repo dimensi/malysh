@@ -73,4 +73,36 @@ final class ParentProfileTests: XCTestCase {
             try reopened.container.persistentStoreCoordinator.remove(store)
         }
     }
+
+    @MainActor
+    func testReadOnlySharedProfileUsesCacheWithoutWritingOrBlockingOtherDiaries() async throws {
+        let persistence = Persistence(inMemory: true)
+        try await persistence.load()
+        let local = Baby(name: "Личный")
+        try persistence.saveBaby(local)
+        let shared = Baby(name: "Общий")
+        let context = persistence.container.viewContext
+        let root = NSEntityDescription.insertNewObject(forEntityName: "BabyRecord", into: context)
+        try context.assign(root, to: XCTUnwrap(persistence.sharedStore))
+        root.setValue(shared.id, forKey: "id")
+        root.setValue(shared.name, forKey: "name")
+        root.setValue(shared.birthDate, forKey: "birthDate")
+        try root.setValue(JSONEncoder().encode(shared), forKey: "payload")
+        try context.save()
+        persistence.sharedAccessOverride = { _ in .readWrite }
+        var enriched = shared
+        enriched.parentProfiles["owner"] = ParentProfile(name: "Родитель", role: .parent)
+        try persistence.saveBaby(enriched)
+        try root.setValue(JSONEncoder().encode(shared), forKey: "payload")
+        try context.save()
+        persistence.sharedAccessOverride = { _ in .readOnly }
+
+        let store = AppStore(persistence: persistence)
+        await store.load(checkCloudAccount: false)
+        XCTAssertTrue(store.ready)
+        XCTAssertEqual(Set(store.babies.map(\.id)), [local.id, shared.id])
+        XCTAssertEqual(store.babies.first(where: { $0.id == shared.id })?.parentProfiles, enriched.parentProfiles)
+        let data = try XCTUnwrap(root.value(forKey: "payload") as? Data)
+        XCTAssertEqual(try JSONDecoder().decode(Baby.self, from: data).parentProfiles, [:])
+    }
 }

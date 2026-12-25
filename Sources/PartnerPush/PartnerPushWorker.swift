@@ -3,6 +3,7 @@ import Foundation
 
 actor PartnerPushWorker {
     static let shared = PartnerPushConfiguration.current.map { PartnerPushWorker(configuration: $0) }
+    typealias ExactSender = @Sendable (String, PartnerPushIdentity, ExactUnregisterPayload) async throws -> Void
 
     struct Preferences: Codable, Equatable, Sendable {
         var deviceToken: String?
@@ -53,9 +54,10 @@ actor PartnerPushWorker {
         let alertLanguage: String?
         let revision: UInt64
         let roster: PartnerPushRoster?
+        let registrationID: String?
 
         init(preferences: Preferences, revision: UInt64, roster: PartnerPushRoster?,
-             localizedAlertsV1: Bool = false)
+             localizedAlertsV1: Bool = false, registrationID: UUID? = nil)
         {
             deviceToken = preferences.deviceToken
             retainDeviceToken = preferences.deviceToken == nil && !preferences.kinds.isEmpty
@@ -66,28 +68,211 @@ actor PartnerPushWorker {
             alertLanguage = localizedAlertsV1 ? preferences.alertLanguage : nil
             self.revision = revision
             self.roster = roster
+            self.registrationID = registrationID?.uuidString.lowercased()
         }
     }
 
-    private struct RegistrationBook: Codable {
+    struct FencedRegistration: Codable, Equatable, Sendable {
+        let diary: PartnerPushDiary
+        let registrationID: UUID
+        let revision: UInt64
+    }
+
+    struct FencedAttempt: Codable, Equatable, Sendable {
+        let registration: FencedRegistration
+        let roster: PartnerPushRoster?
+        let preferences: Preferences
+    }
+
+    struct FencedUnregister: Codable, Equatable, Sendable {
+        let registration: FencedRegistration
+        let operationID: UUID
+    }
+
+    enum PendingRegistrationFencePhase: String, Codable, Sendable {
+        case fencing, unregistering
+    }
+
+    struct PendingRegistrationFence: Codable, Equatable, Sendable {
+        let attempt: FencedAttempt
+        let operationID: UUID
+        var phase: PendingRegistrationFencePhase
+    }
+
+    struct ExactUnregisterPayload: Encodable, Sendable {
+        let diary: PartnerPushDiary
+        let revision: UInt64
+        let registrationID: String
+        let operationID: String
+
+        init(_ operation: FencedUnregister) {
+            diary = operation.registration.diary
+            revision = operation.registration.revision
+            registrationID = operation.registration.registrationID.uuidString.lowercased()
+            operationID = operation.operationID.uuidString.lowercased()
+        }
+    }
+
+    struct RetirePayload: Encodable, Sendable {
+        let operationID: String
+
+        init(_ operationID: UUID) {
+            self.operationID = operationID.uuidString.lowercased()
+        }
+    }
+
+    struct RegistrationBook: Codable {
         var diaries: [String: PartnerPushDiary] = [:]
         var confirmed: [String: PartnerPushDiary]?
         var lastRevision: UInt64 = 0
         /// Roster revocations that did not reach the relay yet; they survive
         /// restarts and are retried on every synchronization.
         var pendingRevocations: [String: PendingRevocation]?
+        var fenced: [String: FencedRegistration]?
+        var pendingFenced: [String: FencedAttempt]?
+        var pendingUnregister: [String: FencedUnregister]?
+        var pendingFence: [String: PendingRegistrationFence]?
+        var retirementOperationID: UUID?
+        var retired: Bool?
+
+        var hasNoRegistrationsOrOperations: Bool {
+            diaries.isEmpty && confirmed?.isEmpty != false && fenced?.isEmpty != false &&
+                pendingFenced?.isEmpty != false && pendingFence?.isEmpty != false &&
+                pendingUnregister?.isEmpty != false && pendingRevocations?.isEmpty != false
+        }
+
+        /// Persist the returned book before sending this request. A retry after
+        /// a lost response must use the same ID, revision and payload.
+        mutating func prepareFenced(
+            diary: PartnerPushDiary, roster: PartnerPushRoster?, preferences: Preferences,
+            now: UInt64, registrationID: UUID
+        ) throws -> FencedAttempt {
+            guard pendingFenced?[diary.id] == nil, pendingUnregister?[diary.id] == nil,
+                  pendingFence?[diary.id] == nil, retirementOperationID == nil,
+                  retired != true, lastRevision < UInt64.max
+            else {
+                throw PartnerPushError.unavailable
+            }
+            lastRevision = max(now, lastRevision + 1)
+            let registration = FencedRegistration(diary: diary, registrationID: registrationID, revision: lastRevision)
+            let attempt = FencedAttempt(registration: registration, roster: roster, preferences: preferences)
+            diaries[diary.id] = diary
+            pendingFenced = (pendingFenced ?? [:]).merging([diary.id: attempt]) { _, new in new }
+            return attempt
+        }
+
+        mutating func confirmFenced(_ attempt: FencedAttempt) throws {
+            let diary = attempt.registration.diary
+            guard pendingFence?[diary.id] == nil else { throw PartnerPushError.unavailable }
+            if pendingFenced?[diary.id] == nil, fenced?[diary.id] == attempt.registration,
+               confirmed?[diary.id] == diary
+            {
+                return
+            }
+            guard pendingFenced?[diary.id] == attempt else { throw PartnerPushError.unavailable }
+            fenced = (fenced ?? [:]).merging([diary.id: attempt.registration]) { _, new in new }
+            confirmed = (confirmed ?? [:]).merging([diary.id: diary]) { _, new in new }
+            pendingFenced?.removeValue(forKey: diary.id)
+        }
+
+        func exactRegistration(for diaryID: String) throws -> FencedRegistration? {
+            guard pendingFenced?[diaryID] == nil else { throw PartnerPushError.unavailable }
+            return fenced?[diaryID]
+        }
+
+        mutating func prepareExactUnregister(_ registration: FencedRegistration, operationID: UUID) throws
+            -> FencedUnregister
+        {
+            let id = registration.diary.id
+            guard pendingFenced?[id] == nil, fenced?[id] == registration else { throw PartnerPushError.unavailable }
+            if let existing = pendingUnregister?[id] {
+                guard existing.registration == registration else { throw PartnerPushError.unavailable }
+                return existing
+            }
+            let operation = FencedUnregister(registration: registration, operationID: operationID)
+            pendingUnregister = (pendingUnregister ?? [:]).merging([id: operation]) { _, new in new }
+            return operation
+        }
+
+        mutating func completeExactUnregister(_ operation: FencedUnregister) throws {
+            let id = operation.registration.diary.id
+            if pendingFenced?[id] == nil, pendingUnregister?[id] == nil,
+               fenced?[id] == nil, confirmed?[id] == nil, diaries[id] == nil
+            {
+                return
+            }
+            guard pendingFenced?[id] == nil, pendingUnregister?[id] == operation,
+                  fenced?[id] == operation.registration
+            else {
+                throw PartnerPushError.unavailable
+            }
+            pendingUnregister?.removeValue(forKey: id)
+            fenced?.removeValue(forKey: id)
+            confirmed?.removeValue(forKey: id)
+            diaries.removeValue(forKey: id)
+        }
+
+        mutating func preparePendingFence(diaryID: String, operationID: UUID) throws -> PendingRegistrationFence {
+            guard let attempt = pendingFenced?[diaryID] else { throw PartnerPushError.unavailable }
+            if let existing = pendingFence?[diaryID] {
+                guard existing.attempt == attempt else { throw PartnerPushError.unavailable }
+                return existing
+            }
+            let operation = PendingRegistrationFence(attempt: attempt, operationID: operationID, phase: .fencing)
+            pendingFence = (pendingFence ?? [:]).merging([diaryID: operation]) { _, new in new }
+            return operation
+        }
+
+        mutating func beginPendingUnregister(_ operation: PendingRegistrationFence) throws -> PendingRegistrationFence {
+            let id = operation.attempt.registration.diary.id
+            guard pendingFence?[id] == operation, operation.phase == .fencing else {
+                throw PartnerPushError.unavailable
+            }
+            var next = operation
+            next.phase = .unregistering
+            pendingFence?[id] = next
+            return next
+        }
+
+        mutating func completePendingFence(_ operation: PendingRegistrationFence, removedActive: Bool) throws {
+            let id = operation.attempt.registration.diary.id
+            guard pendingFence?[id] == operation, pendingFenced?[id] == operation.attempt,
+                  !removedActive || operation.phase == .unregistering
+            else {
+                throw PartnerPushError.unavailable
+            }
+            if removedActive, let prior = fenced?[id] {
+                guard prior.diary == operation.attempt.registration.diary else { throw PartnerPushError.unavailable }
+                fenced?.removeValue(forKey: id)
+                confirmed?.removeValue(forKey: id)
+            }
+            pendingFence?.removeValue(forKey: id)
+            pendingFenced?.removeValue(forKey: id)
+            if fenced?[id] == nil {
+                diaries.removeValue(forKey: id)
+            }
+        }
+
+        mutating func prepareRetirement(operationID: UUID) throws -> UUID {
+            guard hasNoRegistrationsOrOperations else { throw PartnerPushError.unavailable }
+            if let retirementOperationID {
+                return retirementOperationID
+            }
+            retirementOperationID = operationID
+            return operationID
+        }
+
+        mutating func completeRetirement(operationID: UUID) throws {
+            guard retirementOperationID == operationID, hasNoRegistrationsOrOperations else {
+                throw PartnerPushError.unavailable
+            }
+            retired = true
+        }
     }
 
-    private struct PendingRevocation: Codable {
+    struct PendingRevocation: Codable {
         let diary: PartnerPushDiary
         let roster: PartnerPushRoster
-    }
-
-    private struct RegistrationAttempt {
-        let diary: PartnerPushDiary
-        let roster: PartnerPushRoster?
-        let preferences: Preferences
-        let revision: UInt64
     }
 
     private struct PendingActivity: Equatable {
@@ -111,7 +296,6 @@ actor PartnerPushWorker {
     private static let registrationFile = PartnerPushOutbox.shared.directory?
         .deletingLastPathComponent().appendingPathComponent("PartnerPushRegistrations")
     private var registered: [String: Registration] = [:]
-    private var registrationAttempts: [String: RegistrationAttempt] = [:]
     private var apiToken: (value: String, fetchedAt: Date)?
     private var snapshot: Snapshot?
     private var activities: [String: PendingActivity] = [:]
@@ -256,46 +440,31 @@ actor PartnerPushWorker {
     }
 
     private func installation(for account: String?, hasMemberships: Bool) async throws -> PartnerPushIdentity? {
-        await PartnerPushIdentity.retryPendingRevocation(using: transport.container)
         if let existing = try PartnerPushIdentity.load() {
-            if existing.account == account {
-                if existing.endpoint == nil || existing.environment == nil {
-                    // The identity predates endpoint storage; adopt the current
-                    // destination without guessing the old one.
-                    let updated = existing.with(configuration: transport.configuration)
-                    try updated.save()
-                    refreshAcknowledgementBinding()
-                    return updated
-                }
-                if existing.endpoint != transport.configuration.endpoint ||
-                    existing.environment != transport.configuration.environment
-                {
-                    let revoked = try await existing.revoke(
-                        using: transport.container, allowingGoneEndpoint: true
-                    )
-                    registered.removeAll()
-                    registrationAttempts.removeAll()
-                    var updated = existing.with(configuration: transport.configuration)
-                    if !revoked {
-                        updated.pendingRevokeEndpoint = existing.endpoint
-                        updated.pendingRevokeEnvironment = existing.environment
-                    }
-                    try updated.save()
-                    refreshAcknowledgementBinding()
-                    return updated
-                }
+            guard existing.endpoint != nil, existing.environment != nil,
+                  existing.pendingRevokeEndpoint == nil, existing.pendingRevokeEnvironment == nil
+            else { throw PartnerPushError.unavailable }
+            if existing.account == account, existing.endpoint == transport.configuration.endpoint,
+               existing.environment == transport.configuration.environment,
+               try Self.registrationBook().retirementOperationID == nil
+            {
                 return existing
             }
-            if existing.endpoint != nil, existing.environment != nil {
-                try await existing.revoke(using: transport.container)
-            } else {
-                try await transport.send("/v1/devices/unregister", identity: existing, body: [:])
-            }
-            try saveRegistrationBook(.init())
-            try PartnerPushIdentity.remove()
+            try await retireInstallation(existing)
             registered.removeAll()
-            registrationAttempts.removeAll()
             activities = activities.filter { $0.value.account == account }
+        } else {
+            let book = try Self.registrationBook()
+            if book.retired == true {
+                guard book.retirementOperationID != nil, book.hasNoRegistrationsOrOperations
+                else { throw PartnerPushError.unavailable }
+                try saveRegistrationBook(.init())
+            } else {
+                // A missing Keychain identity cannot authorize cleanup of an
+                // outstanding registration book from some previous account.
+                guard book.hasNoRegistrationsOrOperations,
+                      book.retirementOperationID == nil else { throw PartnerPushError.unavailable }
+            }
         }
         guard let account, hasMemberships else { return nil }
         let identity = try PartnerPushIdentity.create(account: account, configuration: transport.configuration)
@@ -303,14 +472,57 @@ actor PartnerPushWorker {
         return identity
     }
 
-    private func refreshAcknowledgementBinding() {
-        Task { @MainActor in PartnerPushAcknowledgements.submit() }
+    private func retireInstallation(_ identity: PartnerPushIdentity) async throws {
+        guard let endpoint = identity.endpoint, endpoint.scheme == "https", endpoint.host != nil,
+              let environment = identity.environment, ["sandbox", "production"].contains(environment),
+              identity.pendingRevokeEndpoint == nil, identity.pendingRevokeEnvironment == nil
+        else { throw PartnerPushError.unavailable }
+        let destination = PartnerPushTransport(
+            configuration: PartnerPushConfiguration(endpoint: endpoint, environment: environment),
+            container: transport.container
+        )
+        var book = try Self.registrationBook()
+        guard book.pendingRevocations?.isEmpty != false else { throw PartnerPushError.unavailable }
+        if book.retired == true {
+            guard book.retirementOperationID != nil, book.hasNoRegistrationsOrOperations
+            else { throw PartnerPushError.unavailable }
+        } else {
+            let ids = Set(book.diaries.keys).union(book.fenced?.keys ?? [String: FencedRegistration]().keys)
+                .union(book.pendingFenced?.keys ?? [String: FencedAttempt]().keys)
+            for id in ids.sorted() {
+                try await revoke(diaryID: id, identity: identity, using: destination)
+            }
+            book = try Self.registrationBook()
+            let operation = try book.prepareRetirement(operationID: UUID())
+            try saveRegistrationBook(book)
+            try await destination.send("/v2/devices/retire", identity: identity, payload: RetirePayload(operation))
+            book = try Self.registrationBook()
+            try book.completeRetirement(operationID: operation)
+            try saveRegistrationBook(book)
+        }
+        guard let current = try PartnerPushIdentity.load(), current.id == identity.id,
+              current.account == identity.account, current.secret == identity.secret
+        else {
+            throw PartnerPushError.unavailable
+        }
+        try PartnerPushIdentity.remove()
+        try saveRegistrationBook(.init())
+        refreshAcknowledgementBinding()
     }
 
-    /// Used only by the disabled-relay cleanup path, which has no worker.
-    nonisolated static func clearRegistrationBook() {
-        guard let registrationFile else { return }
-        try? FileManager.default.removeItem(at: registrationFile)
+    nonisolated static func retireDisabled(identity: PartnerPushIdentity) async throws {
+        guard let endpoint = identity.endpoint, let environment = identity.environment else {
+            throw PartnerPushError.unavailable
+        }
+        let worker = PartnerPushWorker(configuration: PartnerPushConfiguration(
+            endpoint: endpoint,
+            environment: environment
+        ))
+        try await worker.retireInstallation(identity)
+    }
+
+    private func refreshAcknowledgementBinding() {
+        Task { @MainActor in PartnerPushAcknowledgements.submit() }
     }
 
     nonisolated static func lastKnownMemberships() -> [UUID: PartnerPushMembership] {
@@ -322,7 +534,9 @@ actor PartnerPushWorker {
         }
     }
 
-    private static func registrationBook() throws -> RegistrationBook {
+    private static func registrationBook(at registrationFile: URL? = PartnerPushWorker.registrationFile) throws
+        -> RegistrationBook
+    {
         guard let registrationFile else { throw PartnerPushError.unavailable }
         let data: Data
         do {
@@ -337,20 +551,108 @@ actor PartnerPushWorker {
     }
 
     private func saveRegistrationBook(_ book: RegistrationBook) throws {
-        guard let registrationFile = Self.registrationFile else { throw PartnerPushError.unavailable }
+        try Self.saveRegistrationBook(book, at: Self.registrationFile)
+    }
+
+    private static func saveRegistrationBook(_ book: RegistrationBook, at registrationFile: URL?) throws {
+        guard let registrationFile else { throw PartnerPushError.unavailable }
         try JSONEncoder().encode(book).write(to: registrationFile,
                                              options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
     }
 
-    private func revoke(diaryID: String, identity: PartnerPushIdentity) async throws {
-        try await transport.send("/v1/devices/unregister", identity: identity, body: ["diaryID": diaryID])
+    private func revoke(
+        diaryID: String, identity: PartnerPushIdentity, using targetTransport: PartnerPushTransport? = nil
+    ) async throws {
+        try await settlePendingRegistration(diaryID: diaryID, identity: identity, using: targetTransport)
         var book = try Self.registrationBook()
-        book.diaries.removeValue(forKey: diaryID)
-        book.confirmed?.removeValue(forKey: diaryID)
+        guard let registration = try book.exactRegistration(for: diaryID) else {
+            guard book.diaries[diaryID] == nil else { throw PartnerPushError.unavailable }
+            return
+        }
+        let operation = try book.prepareExactUnregister(registration, operationID: UUID())
+        try saveRegistrationBook(book)
+        let payload = ExactUnregisterPayload(operation)
+        do {
+            try await (targetTransport ?? transport).send(
+                "/v2/devices/unregister",
+                identity: identity,
+                payload: payload
+            )
+        } catch PartnerPushError.rejected(409) {
+            // The exact generation is not current. Fence only that generation;
+            // a newer registration is left untouched.
+            try await (targetTransport ?? transport).send("/v2/devices/fence", identity: identity, payload: payload)
+        }
+        book = try Self.registrationBook()
+        try book.completeExactUnregister(operation)
         try saveRegistrationBook(book)
         registered.removeValue(forKey: diaryID)
-        registrationAttempts.removeValue(forKey: diaryID)
     }
+
+    /// A lost registration ACK cannot be discarded or retried against an
+    /// unrelated family. Fence that generation before removing local intent.
+    private func settlePendingRegistration(
+        diaryID: String, identity: PartnerPushIdentity, file: URL? = PartnerPushWorker.registrationFile,
+        sender: ExactSender? = nil, using targetTransport: PartnerPushTransport? = nil
+    ) async throws {
+        var book = try Self.registrationBook(at: file)
+        guard book.pendingFenced?[diaryID] != nil else {
+            guard book.pendingFence?[diaryID] == nil else { throw PartnerPushError.unavailable }
+            return
+        }
+        var fence = try book.preparePendingFence(diaryID: diaryID, operationID: UUID())
+        try Self.saveRegistrationBook(book, at: file)
+        let operation = FencedUnregister(registration: fence.attempt.registration, operationID: fence.operationID)
+        let payload = ExactUnregisterPayload(operation)
+        var removedActive = false
+        if fence.phase == .fencing {
+            do {
+                try await sendExact("/v2/devices/fence", identity: identity, payload: payload, sender: sender,
+                                    using: targetTransport)
+            } catch PartnerPushError.rejected(409) {
+                book = try Self.registrationBook(at: file)
+                fence = try book.beginPendingUnregister(fence)
+                try Self.saveRegistrationBook(book, at: file)
+            }
+        }
+        if fence.phase == .unregistering {
+            do {
+                try await sendExact("/v2/devices/unregister", identity: identity, payload: payload, sender: sender,
+                                    using: targetTransport)
+                removedActive = true
+            } catch PartnerPushError.rejected(409) {
+                try await sendExact("/v2/devices/fence", identity: identity, payload: payload, sender: sender,
+                                    using: targetTransport)
+            }
+        }
+        book = try Self.registrationBook(at: file)
+        try book.completePendingFence(fence, removedActive: removedActive)
+        try Self.saveRegistrationBook(book, at: file)
+        registered.removeValue(forKey: diaryID)
+    }
+
+    private func sendExact(
+        _ route: String, identity: PartnerPushIdentity, payload: ExactUnregisterPayload, sender: ExactSender?,
+        using targetTransport: PartnerPushTransport?
+    ) async throws {
+        if let sender {
+            try await sender(route, identity, payload)
+        } else {
+            try await (targetTransport ?? transport).send(route, identity: identity, payload: payload)
+        }
+    }
+
+    #if DEBUG
+        nonisolated static func forTesting(configuration: PartnerPushConfiguration) -> PartnerPushWorker {
+            PartnerPushWorker(configuration: configuration)
+        }
+
+        func settlePendingRegistrationForTesting(
+            diaryID: String, identity: PartnerPushIdentity, file: URL, sender: @escaping ExactSender
+        ) async throws {
+            try await settlePendingRegistration(diaryID: diaryID, identity: identity, file: file, sender: sender)
+        }
+    #endif
 
     /// Best-effort roster revocation when sharing stops or the diary is
     /// deleted: a revoked owner-only roster makes the relay reject the
@@ -429,24 +731,8 @@ actor PartnerPushWorker {
         try? saveRegistrationBook(book)
     }
 
-    private func registrationPayload(diary: PartnerPushDiary, roster: PartnerPushRoster?, preferences: Preferences,
-                                     book: inout RegistrationBook) throws -> RegistrationPayload
-    {
-        if let pending = registrationAttempts[diary.id],
-           pending.diary == diary, pending.roster == roster, pending.preferences == preferences
-        {
-            return RegistrationPayload(preferences: preferences, revision: pending.revision, roster: roster,
-                                       localizedAlertsV1: true)
-        }
-        book.diaries[diary.id] = diary
-        let revision = try allocateRevision(in: &book)
-        registrationAttempts[diary.id] = RegistrationAttempt(diary: diary, roster: roster,
-                                                             preferences: preferences, revision: revision)
-        return RegistrationPayload(preferences: preferences, revision: revision, roster: roster,
-                                   localizedAlertsV1: true)
-    }
-
     private func allocateRevision(in book: inout RegistrationBook) throws -> UInt64 {
+        guard book.lastRevision < UInt64.max else { throw PartnerPushError.unavailable }
         let next = max(UInt64(Date().timeIntervalSince1970 * 1000), book.lastRevision + 1)
         book.lastRevision = next
         try saveRegistrationBook(book)
@@ -464,15 +750,31 @@ actor PartnerPushWorker {
         {
             return true
         }
-        // Record the attempt before giving the server a chance to accept it.
-        var book = try Self.registrationBook()
-        let payload = try registrationPayload(diary: diary, roster: roster, preferences: preferences, book: &book)
         do {
-            try await transport.send("/v1/devices", identity: pass.identity, diary: diary,
-                                     apiToken: pass.apiToken, payload: payload)
-            book.confirmed = (book.confirmed ?? [:]).merging([diary.id: diary]) { _, current in current }
+            var book = try Self.registrationBook()
+            if book.pendingFence?[diary.id] != nil {
+                try await settlePendingRegistration(diaryID: diary.id, identity: pass.identity)
+                guard isCurrent(pass) else { return false }
+                book = try Self.registrationBook()
+            }
+            if let pending = book.pendingFenced?[diary.id] {
+                guard pending.registration.diary == diary else { throw PartnerPushError.unavailable }
+                try await sendFencedAttempt(pending, pass: pass)
+                guard isCurrent(pass) else { return false }
+                if pending.roster == roster, pending.preferences == preferences {
+                    registered[diary.id] = Registration(diary: diary, roster: roster, preferences: preferences,
+                                                        date: Date(), accessRevision: pass.accessRevision)
+                    return true
+                }
+                book = try Self.registrationBook()
+            }
+            let attempt = try book.prepareFenced(
+                diary: diary, roster: roster, preferences: preferences,
+                now: UInt64(Date().timeIntervalSince1970 * 1000), registrationID: UUID()
+            )
             try saveRegistrationBook(book)
-            registrationAttempts.removeValue(forKey: diary.id)
+            try await sendFencedAttempt(attempt, pass: pass)
+            guard isCurrent(pass) else { return false }
             registered[diary.id] = Registration(diary: diary, roster: roster, preferences: preferences, date: Date(),
                                                 accessRevision: pass.accessRevision)
             return true
@@ -482,15 +784,28 @@ actor PartnerPushWorker {
             // the visible set and is revoked there.
             throw PartnerPushError.unavailable
         } catch PartnerPushError.rejected(401) {
-            // A previous unregister may have succeeded before this process could
-            // delete the local identity. Revoke it idempotently before rotating.
-            try await transport.send("/v1/devices/unregister", identity: pass.identity, body: [:])
-            try saveRegistrationBook(.init())
-            try PartnerPushIdentity.remove()
+            // A failed authentication is not evidence that an installation or
+            // an outstanding registration can safely be discarded.
             registered.removeAll()
-            registrationAttempts.removeAll()
             throw PartnerPushError.unavailable
         }
+    }
+
+    private func sendFencedAttempt(_ attempt: FencedAttempt, pass: Pass) async throws {
+        let registration = attempt.registration
+        let payload = RegistrationPayload(
+            preferences: attempt.preferences, revision: registration.revision, roster: attempt.roster,
+            localizedAlertsV1: true, registrationID: registration.registrationID
+        )
+        try await transport.send("/v2/devices", identity: pass.identity, diary: registration.diary,
+                                 apiToken: pass.apiToken, payload: payload)
+        var book = try Self.registrationBook()
+        try book.confirmFenced(attempt)
+        try saveRegistrationBook(book)
+    }
+
+    private func isCurrent(_ pass: Pass) -> Bool {
+        snapshot == pass.snapshot && revision == pass.revision && accessRevision == pass.accessRevision
     }
 
     private func pendingEntries(for account: String) -> [(URL, PartnerPushOutbox.Entry)] {

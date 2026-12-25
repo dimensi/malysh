@@ -30,9 +30,11 @@ final class HealthStore {
         storage = HealthStorage(inMemory: inMemory, testing: testing, directory: directory)
     }
 
-    func bind(babyID: UUID?, scope: String?, promoteLocal: Bool = false, localMode: Bool = false) {
+    func bind(babyID: UUID?, scope: String?, promoteLocal: Bool = false, localMode: Bool = false,
+              writable: Bool = true)
+    {
         if let access, access.babyID == babyID, access.scope == scope, access.promoteLocal == promoteLocal,
-           access.localMode == localMode
+           access.localMode == localMode, access.writable == writable
         {
             return
         }
@@ -53,7 +55,8 @@ final class HealthStore {
         isReady = false
         error = nil
         guard let babyID, let scope else { return }
-        let access = HealthAccess(babyID: babyID, scope: scope, promoteLocal: promoteLocal, localMode: localMode)
+        let access = HealthAccess(babyID: babyID, scope: scope, promoteLocal: promoteLocal, localMode: localMode,
+                                  writable: writable)
         self.access = access
         self.babyID = babyID
         retry()
@@ -95,7 +98,50 @@ final class HealthStore {
 
     func canAccessEditor(babyID: UUID, epoch: UUID) -> Bool {
         guard let access = try? readyAccess(epoch: epoch), access.babyID == babyID else { return false }
-        return (try? access.check()) != nil
+        return (try? access.checkWritable()) != nil
+    }
+
+    func calendarVisitIdentity(_ visit: HealthRecord, epoch: UUID) async throws -> HealthCalendarVisitIdentity {
+        let access = try readyAccess(epoch: epoch)
+        let identity = try await storage.calendarVisitIdentity(visit, access: access)
+        guard self.access === access, self.epoch == epoch else { throw HealthStorageError.contextChanged }
+        try access.check()
+        return identity
+    }
+
+    func calendarRecord(
+        _ identity: HealthCalendarVisitIdentity, epoch: UUID
+    ) async throws -> HealthCalendarIntegrationStore.Record {
+        guard try readyAccess(epoch: epoch) === identity.access else { throw HealthStorageError.contextChanged }
+        let record = try await storage.calendarRecord(identity)
+        guard access === identity.access, self.epoch == epoch else { throw HealthStorageError.contextChanged }
+        return record
+    }
+
+    func writeCalendar(
+        _ write: HealthStorage.CalendarWrite, identity: HealthCalendarVisitIdentity, expectedRevision: UUID?,
+        epoch: UUID
+    ) async throws {
+        guard try readyAccess(epoch: epoch) === identity.access else { throw HealthStorageError.contextChanged }
+        try await storage.writeCalendar(write, identity: identity, expectedRevision: expectedRevision)
+    }
+
+    func applyCalendarTime(
+        _ record: HealthRecord, request: HealthStorage.CalendarTimeRequest, epoch: UUID
+    ) async throws -> Bool {
+        let identity = request.identity
+        guard try readyAccess(epoch: epoch) === identity.access else { throw HealthStorageError.contextChanged }
+        return try await enqueueWrite {
+            guard self.access === identity.access else { throw HealthStorageError.contextChanged }
+            let committed = try await self.storage.applyCalendarTime(record, request: request)
+            guard self.access === identity.access else { return committed.savedLink }
+            self.syncStates.removeAll()
+            self.records = (self.records.filter { $0.id != committed.record.id } + [committed.record])
+                .sorted(by: Self.newestFirst)
+            self.didWrite?()
+            self.syncNow?()
+            return committed.savedLink
+        }
     }
 
     func create(_ records: [HealthRecord], epoch: UUID) async throws {
@@ -157,6 +203,7 @@ final class HealthStore {
         channel: String, epoch: UUID, expected: [HealthRecord], records: [HealthRecord], version: Int64
     ) async throws {
         let access = try readyAccess(epoch: epoch)
+        try access.checkWritable()
         let storage = storage
         try await enqueueWrite {
             try await storage.markSyncPending(
@@ -300,9 +347,11 @@ final class HealthStore {
         _ write: HealthStorage.Write, epoch: UUID, validating: (@MainActor () -> Bool)? = nil
     ) async throws {
         let access = try readyAccess(epoch: epoch)
+        try access.checkWritable()
         let storage = storage
         try await enqueueWrite { [weak self] in
             guard let self, self.access === access else { throw HealthStorageError.contextChanged }
+            try access.checkWritable()
             guard validating?() ?? true else { throw HealthStorageError.conflict }
             let deleting = Self.draftDeletion(write)
             if let deleting {

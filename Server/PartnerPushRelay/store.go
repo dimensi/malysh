@@ -96,7 +96,7 @@ func (r ydbRows) load(key string, now time.Time, into any) (bool, error) {
 	result, err := r.tx.Execute(r.ctx, `
 		DECLARE $key AS Utf8;
 		DECLARE $now AS Timestamp;
-		SELECT v FROM partner_push_relay WHERE k = $key AND expires > $now;
+		SELECT v FROM partner_push_relay WHERE k = $key AND (expires IS NULL OR expires > $now);
 	`, table.NewQueryParameters(
 		table.ValueParam("$key", types.UTF8Value(key)),
 		table.ValueParam("$now", types.TimestampValueFromTime(now)),
@@ -123,15 +123,19 @@ func (r ydbRows) save(key string, expires time.Time, value any) error {
 	if err != nil {
 		return err
 	}
+	var expiry *time.Time
+	if !expires.IsZero() {
+		expiry = &expires
+	}
 	result, err := r.tx.Execute(r.ctx, `
 		DECLARE $key AS Utf8;
 		DECLARE $value AS Utf8;
-		DECLARE $expires AS Timestamp;
+		DECLARE $expires AS Timestamp?;
 		UPSERT INTO partner_push_relay (k, v, expires) VALUES ($key, $value, $expires);
 	`, table.NewQueryParameters(
 		table.ValueParam("$key", types.UTF8Value(key)),
 		table.ValueParam("$value", types.UTF8Value(string(data))),
-		table.ValueParam("$expires", types.TimestampValueFromTime(expires)),
+		table.ValueParam("$expires", types.NullableTimestampValueFromTime(expiry)),
 	))
 	if err != nil {
 		return err

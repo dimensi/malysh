@@ -79,7 +79,7 @@ enum PartnerPushRosterBuilder {
                                 tombstone: Bool) -> PartnerPushRoster?
     {
         let source = sourceModifiedAt ?? nowMilliseconds()
-        let key = "partnerPush.roster." + diary.id
+        let key = cacheKey(for: diary)
         let cached: Cache? = UserDefaults.standard.data(forKey: key)
             .flatMap { try? JSONDecoder().decode(Cache.self, from: $0) }
         let content = rosterContent(diary: diary, participants: members)
@@ -129,6 +129,15 @@ enum PartnerPushRosterBuilder {
 
     private static func sourceFence(_ cached: Cache) -> Int64 {
         cached.sourceModifiedAt ?? cached.roster.issuedAt
+    }
+
+    /// A diary UUID alone does not identify a CloudKit family. Encode the
+    /// entire tuple without delimiter ambiguity and keep environments apart.
+    static func cacheKey(for diary: PartnerPushDiary) -> String {
+        let fields = [AppConfiguration.cloudKitEnvironment, diary.id, diary.ownerRecordName,
+                      diary.zoneName, diary.shareRecordName, String(diary.isOwner)]
+        let bytes = Data(fields.map { "\($0.utf8.count):\($0)" }.joined().utf8)
+        return "partnerPush.roster.v2." + bytes.base64EncodedString()
     }
 
     private static func saveCache(key: String, content: String, roster: PartnerPushRoster,
@@ -386,65 +395,6 @@ struct PartnerPushIdentity: Codable, Sendable {
         guard status == errSecSuccess || status == errSecItemNotFound else { throw PartnerPushError.unavailable }
     }
 
-    func with(configuration: PartnerPushConfiguration) -> Self {
-        var copy = self
-        copy.endpoint = configuration.endpoint
-        copy.environment = configuration.environment
-        return copy
-    }
-
-    func save() throws {
-        let data = try JSONEncoder().encode(self)
-        let status = SecItemUpdate(
-            Self.key as CFDictionary,
-            [kSecValueData as String: data] as CFDictionary
-        )
-        guard status == errSecSuccess else { throw PartnerPushError.unavailable }
-    }
-
-    /// Returns true when the destination confirmed the revocation, false when
-    /// a migration may treat a denied or gone destination as unreachable.
-    @discardableResult
-    func revoke(using container: CKContainer, allowingGoneEndpoint: Bool = false) async throws -> Bool {
-        guard let endpoint, let environment else { return true }
-        let transport = PartnerPushTransport(
-            configuration: PartnerPushConfiguration(endpoint: endpoint, environment: environment),
-            container: container
-        )
-        do {
-            try await transport.send("/v1/devices/unregister", identity: self, body: [:])
-            return true
-        } catch let PartnerPushError.rejected(status)
-            where allowingGoneEndpoint && [403, 404].contains(status)
-        {
-            // The old destination is denied or gone. It cannot accept new
-            // events, so a URL migration must not stay blocked on it.
-            return false
-        }
-    }
-
-    /// Retries a revocation that a URL migration could not confirm. The old
-    /// registration is kept only as a pending cleanup target, never as the
-    /// destination for new events.
-    static func retryPendingRevocation(using container: CKContainer) async {
-        guard let identity = try? load(),
-              let endpoint = identity.pendingRevokeEndpoint,
-              let environment = identity.pendingRevokeEnvironment
-        else { return }
-        var pending = identity
-        pending.endpoint = endpoint
-        pending.environment = environment
-        do {
-            guard try await pending.revoke(using: container, allowingGoneEndpoint: true) else { return }
-            var cleared = identity
-            cleared.pendingRevokeEndpoint = nil
-            cleared.pendingRevokeEnvironment = nil
-            try cleared.save()
-        } catch {
-            // Keep the pending destination for the next launch.
-        }
-    }
-
     /// A build without a relay URL has no worker to unsubscribe. Use the
     /// endpoint remembered at registration so the server stops sending pushes
     /// to this installation instead of keeping it for the 30-day device TTL.
@@ -458,14 +408,10 @@ struct PartnerPushIdentity: Codable, Sendable {
                   bundle.object(forInfoDictionaryKey: "MalyshPartnerRelayEnvironment") as? String == "production",
                   let identity = try? load(), identity.endpoint != nil, identity.environment != nil
             else { return }
-            let container = CKContainer(identifier: AppConfiguration.cloudKitContainer)
             do {
-                try await identity.revoke(using: container)
-                try? remove()
-                PartnerPushWorker.clearRegistrationBook()
+                try await PartnerPushWorker.retireDisabled(identity: identity)
             } catch {
-                // Keep the identity so the next launch can retry, including after
-                // an ingress shutdown or a temporary network failure.
+                // Keep identity and registration journal for a safe retry.
             }
         #endif
     }
@@ -531,6 +477,13 @@ struct PartnerPushTransport {
         let (_, response) = try await Self.session.data(for: request)
         guard let status = (response as? HTTPURLResponse)?.statusCode else { throw PartnerPushError.unavailable }
         guard status == 204 else { throw PartnerPushError.rejected(status) }
+    }
+
+    func send(_ route: String, identity: PartnerPushIdentity, payload: some Encodable & Sendable) async throws {
+        let encoded = try JSONEncoder().encode(payload)
+        guard let body = try JSONSerialization.jsonObject(with: encoded) as? [String: Any]
+        else { throw PartnerPushError.unavailable }
+        try await send(route, identity: identity, body: body)
     }
 
     func postRequest(_ route: String, identity: PartnerPushIdentity,

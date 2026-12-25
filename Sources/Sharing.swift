@@ -265,6 +265,104 @@ private enum SharingThumbnail {
 }
 
 extension Persistence {
+    /// Captures the exact shared CloudKit root before any destructive action.
+    /// A fresh change tag prevents a retry from silently targeting a replaced
+    /// or modified share that happens to use the same zone coordinates.
+    func cloudDeletionTarget(id: UUID, invited: Bool) async throws
+        -> (DiaryDeletionJournal.Target, PartnerPushMembership)
+    {
+        let generation = generation
+        let accountToken = authorBackfillAccountToken
+        guard cloudEnabled, let ownership = confirmedStoreOwnership, ownership.scope == .cloud,
+              let account = ownership.account, let root = try babyObject(id: id),
+              root.objectID.persistentStore == (invited ? sharedStore : privateStore)
+        else { throw Failure.diaryChanged }
+        let rootID = root.objectID
+        let uri = rootID.uriRepresentation()
+        guard let localShare = try container.fetchShares(matching: [rootID])[rootID] else {
+            throw Failure.diaryChanged
+        }
+        let shareID = localShare.recordID
+        let cloud = CKContainer(identifier: Self.containerIdentifier)
+        let database = invited ? cloud.sharedCloudDatabase : cloud.privateCloudDatabase
+        let record = try await database.record(for: shareID)
+        try requireStoreGeneration(generation)
+        guard accountToken == authorBackfillAccountToken, confirmedStoreOwnership == ownership,
+              let currentRoot = try babyObject(id: id), currentRoot.objectID == rootID,
+              let share = record as? CKShare, share.recordID == shareID,
+              let tag = share.recordChangeTag, !tag.isEmpty,
+              let membership = cloudShareMembership(
+                  babyID: id, share: share, isOwner: !invited, includeOwnerRoster: false
+              ), membership.account == account else { throw Failure.diaryChanged }
+        let target = DiaryDeletionJournal.Target(
+            diaryID: id, scope: invited ? .sharedCloud : .privateCloud,
+            zoneName: shareID.zoneID.zoneName, zoneOwner: shareID.zoneID.ownerName,
+            shareRecordName: shareID.recordName, shareChangeTag: tag, rootURI: uri,
+            externalDiary: membership.diary
+        )
+        return (target, membership)
+    }
+
+    /// Checks the recorded zone itself after a lost response. A missing share in
+    /// a still-existing zone is ambiguous and never counts as a successful purge.
+    func observeCloudDeletionTarget(_ target: DiaryDeletionJournal.Target) async throws
+        -> DiaryDeletionJournal.TargetObservation
+    {
+        let generation = generation
+        let accountToken = authorBackfillAccountToken
+        guard cloudEnabled, let ownership = confirmedStoreOwnership, ownership.scope == .cloud,
+              target.scope == .privateCloud || target.scope == .sharedCloud,
+              let zoneName = target.zoneName, let zoneOwner = target.zoneOwner,
+              let shareName = target.shareRecordName, let expectedTag = target.shareChangeTag,
+              let diary = target.externalDiary, let id = target.diaryID, let rootURI = target.rootURI,
+              UUID(uuidString: diary.id) == id, diary.zoneName == zoneName, diary.shareRecordName == shareName,
+              diary.isOwner == (target.scope == .privateCloud),
+              diary.isOwner ? (diary.ownerRecordName == ownership.account &&
+                  (zoneOwner == CKCurrentUserDefaultName || zoneOwner == diary.ownerRecordName))
+              : zoneOwner == diary.ownerRecordName
+        else { throw Failure.diaryChanged }
+        let zoneID = CKRecordZone.ID(zoneName: zoneName, ownerName: zoneOwner)
+        let cloud = CKContainer(identifier: Self.containerIdentifier)
+        let database = target.scope == .sharedCloud ? cloud.sharedCloudDatabase : cloud.privateCloudDatabase
+        let zones = try await database.allRecordZones()
+        try requireStoreGeneration(generation)
+        guard accountToken == authorBackfillAccountToken, confirmedStoreOwnership == ownership
+        else { throw Failure.diaryChanged }
+        if let root = try babyObject(id: id) {
+            guard root.objectID.uriRepresentation() == rootURI else { throw Failure.diaryChanged }
+        }
+        guard zones.contains(where: { $0.zoneID == zoneID }) else { return .targetAbsent }
+        let shareID = CKRecord.ID(recordName: shareName, zoneID: zoneID)
+        let record = try await database.record(for: shareID)
+        try requireStoreGeneration(generation)
+        guard accountToken == authorBackfillAccountToken, confirmedStoreOwnership == ownership,
+              record is CKShare, record.recordID == shareID, record.recordChangeTag == expectedTag
+        else { throw Failure.diaryChanged }
+        if let root = try babyObject(id: id) {
+            guard root.objectID.uriRepresentation() == rootURI else { throw Failure.diaryChanged }
+        }
+        return .sameTargetPresent
+    }
+
+    /// The durable journal must already record this exact target as in-flight.
+    func purgeCloudDeletionTarget(_ target: DiaryDeletionJournal.Target) async throws {
+        let generation = generation
+        let ownership = confirmedStoreOwnership
+        let accountToken = authorBackfillAccountToken
+        guard try await observeCloudDeletionTarget(target) == .sameTargetPresent else {
+            throw Failure.diaryChanged
+        }
+        try requireStoreGeneration(generation)
+        guard confirmedStoreOwnership == ownership, accountToken == authorBackfillAccountToken,
+              let zoneName = target.zoneName, let zoneOwner = target.zoneOwner,
+              let store = target.scope == .privateCloud ? privateStore : sharedStore
+        else { throw Failure.diaryChanged }
+        try await purgeDiaryZone(CKRecordZone.ID(zoneName: zoneName, ownerName: zoneOwner), in: store)
+        try requireStoreGeneration(generation)
+        guard confirmedStoreOwnership == ownership, accountToken == authorBackfillAccountToken
+        else { throw Failure.diaryChanged }
+    }
+
     /// Used after an Apple ID switch: the old access projection alone cannot
     /// establish access for the new account.
     func partnerDiaryIDs(_ ids: Set<UUID>, verifiedAccount: String) throws -> Set<UUID> {
@@ -655,9 +753,12 @@ extension Persistence {
     }
 
     func purgeDiaryZone(_ zoneID: CKRecordZone.ID, in store: NSPersistentStore) async throws {
+        let expectedGeneration = generation
+        try requireStoreGeneration(expectedGeneration)
+        let active = container
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             // A private-store purge deletes an owned share. A shared-store purge ends only our participation.
-            container.purgeObjectsAndRecordsInZone(with: zoneID, in: store) { _, error in
+            active.purgeObjectsAndRecordsInZone(with: zoneID, in: store) { _, error in
                 if let error {
                     continuation.resume(throwing: error)
                 } else {
@@ -665,7 +766,8 @@ extension Persistence {
                 }
             }
         }
-        container.viewContext.reset()
+        try requireStoreGeneration(expectedGeneration)
+        active.viewContext.reset()
     }
 }
 

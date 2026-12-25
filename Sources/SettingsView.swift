@@ -270,6 +270,16 @@ struct SettingsView: View {
                     .disabled(!store.canChangeCloudMode || archiveInProgress)
                     .accessibilityIdentifier("diary.import")
                     NavigationLink {
+                        PairedRecoveryView(store: store)
+                            .toolbar { closeSettingsButton }
+                    } label: {
+                        settingsLabel("Восстановить дневник и здоровье", symbol: "arrow.counterclockwise",
+                                      color: .teal)
+                    }
+                    .disabled(!store.ready || !store.persistence.isLoaded || !store.healthProAccess.allowsHealth
+                        || store.pairedRecoveryInProgress || archiveInProgress)
+                    .accessibilityIdentifier("pairedRecovery.open")
+                    NavigationLink {
                         if let diaryID = store.selectedID {
                             DiaryAutoExportView(
                                 store: store,
@@ -573,7 +583,7 @@ struct SettingsView: View {
     private var closeSettingsButton: some ToolbarContent {
         ToolbarItem(placement: .confirmationAction) {
             Button("Готово") { dismissSettings() }
-                .disabled(store.diaryRemovalInProgress)
+                .disabled(store.diaryRemovalInProgress || store.pairedRecoveryInProgress)
                 .accessibilityIdentifier("settings.done")
         }
     }

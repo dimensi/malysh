@@ -337,6 +337,7 @@ struct WatchSnapshot: Codable, Equatable, Sendable {
     let diaries: [WatchDiary]
     var resolvingDiaryIDs: Set<UUID>?
     var lastBottleVolume: LastBottleVolume?
+    var allDiariesResolving: Bool?
 
     var staleAt: Date {
         generatedAt.addingTimeInterval(Self.freshnessInterval)

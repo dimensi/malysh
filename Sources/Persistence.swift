@@ -41,6 +41,7 @@ final class Persistence {
     private(set) var milestoneCloudOpenedAt: Date?
     private let model: NSManagedObjectModel?
     private let directory: URL
+    private var storeDirectory: URL
     private let inMemory: Bool
     private let configureStoreDescription: ((NSPersistentStoreDescription) -> Void)?
     private let parentProfileCache: ParentProfileCache
@@ -54,6 +55,50 @@ final class Persistence {
     private(set) var authorBackfillAccountToken = UUID()
     private var currentUserIdentityGeneration = UUID()
     private var currentUserIdentityTask: (token: UUID, task: Task<String?, Never>)?
+    private var storeOwnership: DiaryStoreOwnership?
+    var confirmedStoreOwnership: DiaryStoreOwnership? {
+        guard isLoaded else { return nil }
+        return inMemory ? .local : storeOwnership
+    }
+
+    var hasPendingPairedRecovery: Bool {
+        guard !inMemory else { return false }
+        let file = pairedRecoveryDirectory
+            .appendingPathComponent("pending.json")
+        return FileManager.default.fileExists(atPath: file.path)
+    }
+
+    var pairedRecoveryDirectory: URL {
+        directory.appendingPathComponent(PairedRecoveryJournalStore.directoryName, isDirectory: true)
+    }
+
+    var diaryDeletionDirectory: URL {
+        directory.appendingPathComponent("DiaryDeletion", isDirectory: true)
+    }
+
+    var supportsDurablePairedRecovery: Bool {
+        !inMemory
+    }
+
+    private var verifiedStoreAccount: String?
+    private var accountInvalidationTask: Task<Void, Never>?
+    var isStoreAccessSuspended: Bool {
+        !isLoaded && storeOwnership?.scope == .cloud
+    }
+
+    private var confirmedSharedAccess: [URL: DiaryAccessDecision] = [:]
+    #if DEBUG
+        var sharedAccessOverride: ((NSManagedObjectID) -> DiaryAccessDecision)?
+        var beforeCloudPairCommit: (@MainActor (Persistence) async throws -> Void)?
+    #endif
+    var storeAccountProvider: @MainActor () async throws -> String = {
+        let container = CKContainer(identifier: Persistence.containerIdentifier)
+        guard try await container.accountStatus() == .available,
+              let name = try await FamilyMember.stableRecordName(container.userRecordID().recordName)
+        else { throw Failure.accountUnavailable }
+        return name
+    }
+
     /// Called on `CKAccountChanged` with the confirmed record name captured
     /// before the identity caches clear, for the partner-card account check.
     var cloudAccountDidChange: ((String?) -> Void)?
@@ -72,7 +117,7 @@ final class Persistence {
 
     enum Failure: LocalizedError {
         case missingModel, notLoaded, missingBaby, missingStore, cloudDisabled, diaryChanged
-        case diaryAlreadyImported
+        case diaryAlreadyImported, unknownOwnership, accountUnavailable
         case cloudRollbackFailed(switchError: Error, rollbackError: Error)
 
         var errorDescription: String? {
@@ -86,6 +131,10 @@ final class Persistence {
                 String(localized: "Не удалось открыть базу данных после переключения iCloud. Повторите попытку.")
             case .diaryChanged: String(localized: "Список дневников изменился. Проверьте его и повторите действие.")
             case .diaryAlreadyImported: String(localized: "Этот дневник уже импортирован.")
+            case .unknownOwnership:
+                String(localized: "Не удалось подтвердить принадлежность дневника. Данные сохранены на устройстве.")
+            case .accountUnavailable:
+                String(localized: "Не удалось подтвердить учётную запись iCloud. Данные сохранены на устройстве.")
             }
         }
     }
@@ -98,6 +147,7 @@ final class Persistence {
     ) {
         self.cloudEnabled = cloudEnabled && !inMemory
         self.directory = directory ?? NSPersistentContainer.defaultDirectoryURL()
+        storeDirectory = self.directory
         self.inMemory = inMemory
         self.configureStoreDescription = configureStoreDescription
         let modelURL = Bundle.main.url(forResource: "Malysh", withExtension: "momd")
@@ -121,6 +171,19 @@ final class Persistence {
     /// test.
     func handleAccountChanged() {
         let confirmedAccount = currentUserRecordName
+        verifiedStoreAccount = nil
+        invalidateDiaryAccess()
+        if storeOwnership?.scope == .cloud {
+            // Invalidate reads and writes synchronously; actual store detachment
+            // waits for existing readers and is serialized by the caller.
+            isLoaded = false
+            generation = UUID()
+            let previous = accountInvalidationTask
+            accountInvalidationTask = Task { [weak self] in
+                await previous?.value
+                await self?.closeInvalidatedStores()
+            }
+        }
         try? clearEventAuthorCache()
         clearCurrentUserIdentity()
         cloudAccountDidChange?(confirmedAccount)
@@ -133,7 +196,7 @@ final class Persistence {
     ) -> NSPersistentCloudKitContainer {
         let container = NSPersistentCloudKitContainer(name: "Malysh", managedObjectModel: model)
         container.persistentStoreDescriptions = ["private", "shared"].map { name in
-            let description = NSPersistentStoreDescription(url: directory
+            let description = NSPersistentStoreDescription(url: storeDirectory
                 .appendingPathComponent("Malysh-\(name).sqlite"))
             description.type = inMemory ? NSInMemoryStoreType : NSSQLiteStoreType
             description.shouldMigrateStoreAutomatically = allowsMigration
@@ -156,42 +219,72 @@ final class Persistence {
     }
 
     func load() async throws {
+        await accountInvalidationTask?.value
         guard !openingStores else { throw Failure.notLoaded }
         guard !isLoaded else { return }
         openingStores = true
         defer { openingStores = false }
-        if !inMemory {
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        }
         if attemptedLoad {
             try await detachStores()
         }
+        if !inMemory {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            try await authorizeStoreOpen(cloudEnabled: cloudEnabled)
+        }
         attemptedLoad = true
+        let accountGeneration = currentUserIdentityGeneration
         do {
-            try await openStores(cloudEnabled: cloudEnabled, allowsMigration: true, reusePreparedContainer: true)
+            try await openStores(
+                cloudEnabled: cloudEnabled,
+                allowsMigration: true,
+                accountGeneration: accountGeneration,
+                reusePreparedContainer: true
+            )
+            guard isStoreAccountCurrent(accountGeneration) else { throw Failure.accountUnavailable }
             cloudStartupError = nil
         } catch {
             try await detachStores()
-            guard cloudEnabled else { throw error }
+            guard cloudEnabled, isStoreAccountCurrent(accountGeneration) else { throw error }
             cloudStartupError = error
             // Reopen the same files locally; retain CloudKit metadata for a later launch.
             do {
-                try await openStores(cloudEnabled: false, allowsMigration: true, milestoneCloudFallback: true)
+                try await openStores(cloudEnabled: false, allowsMigration: true, accountGeneration: accountGeneration,
+                                     milestoneCloudFallback: true)
+                guard isStoreAccountCurrent(accountGeneration) else { throw Failure.accountUnavailable }
             } catch {
                 try await detachStores()
                 throw error
             }
         }
+        try await finishStoreLoad(accountGeneration: accountGeneration)
+    }
+
+    private func finishStoreLoad(accountGeneration: UUID) async throws {
+        if isLoaded, let model {
+            await discardInactivePairs(model: model)
+        }
+        guard isStoreAccountCurrent(accountGeneration) else {
+            try? await detachStores()
+            throw Failure.accountUnavailable
+        }
+    }
+
+    func waitForAccountInvalidation() async {
+        await accountInvalidationTask?.value
     }
 
     func switchCloud(to enabled: Bool, reopen: Bool = false) async throws {
-        guard !importingDiary else { throw Failure.diaryChanged }
+        guard !importingDiary, !hasPendingPairedRecovery || enabled == cloudEnabled else { throw Failure.diaryChanged }
         guard !openingStores else { throw Failure.notLoaded }
         openingStores = true
         defer { openingStores = false }
         let enabled = enabled && !inMemory
         let previousMode = cloudEnabled
         let previousFallback = milestoneCloudFallback
+        if try await prepareCloudSwitch(to: enabled) {
+            return
+        }
+        let accountGeneration = currentUserIdentityGeneration
         if isLoaded {
             guard enabled != previousMode || previousFallback || (reopen && !inMemory) else {
                 cloudStartupError = nil
@@ -204,14 +297,19 @@ final class Persistence {
 
         do {
             try await detachStores()
-            try await openStores(cloudEnabled: enabled, allowsMigration: false)
+            try await openStores(cloudEnabled: enabled, allowsMigration: false, accountGeneration: accountGeneration)
+            guard isStoreAccountCurrent(accountGeneration) else { throw Failure.accountUnavailable }
             cloudStartupError = nil
         } catch {
             let switchError = error
+            guard isStoreAccountCurrent(accountGeneration) else {
+                try? await detachStores()
+                throw switchError
+            }
             do {
                 try await detachStores()
                 try await openStores(
-                    cloudEnabled: previousMode, allowsMigration: false,
+                    cloudEnabled: previousMode, allowsMigration: false, accountGeneration: accountGeneration,
                     milestoneCloudFallback: previousFallback
                 )
             } catch {
@@ -222,19 +320,187 @@ final class Persistence {
         }
     }
 
+    private func prepareCloudSwitch(to enabled: Bool) async throws -> Bool {
+        guard !inMemory else { return false }
+        if enabled, storeOwnership?.scope == .local {
+            try await switchLocalStoreToCloud()
+            return true
+        }
+        try await authorizeStoreOpen(cloudEnabled: enabled)
+        return false
+    }
+
+    /// The local pair remains authoritative until the isolated cloud candidate
+    /// has opened and the exact account is verified again. The proof write is
+    /// the commit point; a failed candidate is never adopted as local data.
+    private func switchLocalStoreToCloud() async throws {
+        guard isLoaded, let owner = storeOwnership, owner.scope == .local, let model else {
+            throw Failure.notLoaded
+        }
+        let account = try await verifiedAccountForStore()
+        let accountGeneration = currentUserIdentityGeneration
+        let source = storeDirectory
+        let candidate = DiaryStoreOwnership.cloud(account: account, pairID: UUID())
+        let destination = candidate.storeDirectory(in: directory)
+        if container.viewContext.hasChanges {
+            try container.viewContext.save()
+        }
+        try await detachStores()
+        do {
+            try await copyStorePair(from: source, to: destination, model: model)
+            guard accountGeneration == currentUserIdentityGeneration else { throw Failure.accountUnavailable }
+            storeDirectory = destination
+            let openedAt = Date()
+            try await openStores(cloudEnabled: true, allowsMigration: false,
+                                 accountGeneration: accountGeneration, activate: false)
+            #if DEBUG
+                try await beforeCloudPairCommit?(self)
+            #endif
+            let verified = try await storeAccountProvider()
+            guard accountGeneration == currentUserIdentityGeneration,
+                  FamilyMember.stableRecordName(verified) == account else { throw Failure.accountUnavailable }
+            try candidate.write(in: directory)
+            storeOwnership = candidate
+            activateOpenedStores(cloudEnabled: true, milestoneCloudFallback: false, milestoneCloudOpenedAt: openedAt)
+            cloudStartupError = nil
+        } catch {
+            let switchError = error
+            do {
+                try await detachStores()
+                storeOwnership = owner
+                storeDirectory = source
+                try await openStores(cloudEnabled: false, allowsMigration: false,
+                                     accountGeneration: currentUserIdentityGeneration)
+            } catch {
+                try? await detachStores()
+                throw Failure.cloudRollbackFailed(switchError: switchError, rollbackError: error)
+            }
+            await discardStorePair(at: destination, model: model, removeDirectory: true)
+            throw switchError
+        }
+        await discardStorePair(at: source, model: model, removeDirectory: false)
+        guard accountGeneration == currentUserIdentityGeneration, isLoaded else {
+            try? await detachStores()
+            throw Failure.accountUnavailable
+        }
+    }
+
+    private func copyStorePair(from source: URL, to destination: URL, model: NSManagedObjectModel) async throws {
+        let coordinator = NSPersistentStoreCoordinator(managedObjectModel: model)
+        try await coordinator.perform {
+            try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
+            for name in DiaryStoreOwnership.databaseNames {
+                try coordinator.replacePersistentStore(at: destination.appendingPathComponent(name),
+                                                       withPersistentStoreFrom: source.appendingPathComponent(name),
+                                                       type: .sqlite)
+            }
+        }
+    }
+
+    private func discardStorePair(at location: URL, model: NSManagedObjectModel, removeDirectory: Bool) async {
+        let coordinator = NSPersistentStoreCoordinator(managedObjectModel: model)
+        do {
+            try await coordinator.perform {
+                for name in DiaryStoreOwnership.databaseNames {
+                    let url = location.appendingPathComponent(name)
+                    if FileManager.default.fileExists(atPath: url.path) {
+                        try coordinator.destroyPersistentStore(at: url, type: .sqlite)
+                    }
+                }
+                if removeDirectory, FileManager.default.fileExists(atPath: location.path) {
+                    try FileManager.default.removeItem(at: location)
+                }
+            }
+        } catch {
+            Logger(subsystem: "dev.dimensi.malysh", category: "Persistence")
+                .error("Could not discard an inactive store pair: \(error.localizedDescription)")
+        }
+    }
+
+    private func discardInactivePairs(model: NSManagedObjectModel) async {
+        guard let owner = storeOwnership else { return }
+        if owner.pairID != nil {
+            await discardStorePair(at: directory, model: model, removeDirectory: false)
+        }
+        let candidates = directory.appendingPathComponent(DiaryStoreOwnership.candidatesDirectory, isDirectory: true)
+        guard let names = try? FileManager.default.contentsOfDirectory(atPath: candidates.path) else { return }
+        for name in names {
+            guard let id = UUID(uuidString: name), id != owner.pairID else { continue }
+            await discardStorePair(at: candidates.appendingPathComponent(name, isDirectory: true),
+                                   model: model, removeDirectory: true)
+        }
+    }
+
+    private func isStoreAccountCurrent(_ accountGeneration: UUID) -> Bool {
+        storeOwnership?.scope != .cloud || currentUserIdentityGeneration == accountGeneration
+    }
+
+    private func closeInvalidatedStores() async {
+        guard !openingStores, !isLoaded, storeOwnership?.scope == .cloud else { return }
+        openingStores = true
+        defer { openingStores = false }
+        do {
+            try await detachStores()
+        } catch {
+            Logger(subsystem: "dev.dimensi.malysh", category: "Persistence")
+                .error("Failed to detach an invalidated store: \(error.localizedDescription)")
+        }
+    }
+
+    /// Resolve the account before Core Data can attach a mirrored store.
+    private func authorizeStoreOpen(cloudEnabled: Bool) async throws {
+        let initial: DiaryStoreOwnership = if cloudEnabled {
+            try await .cloud(account: verifiedAccountForStore())
+        } else {
+            .local
+        }
+        let owner = try DiaryStoreOwnership.readOrCreate(in: directory, initial: initial)
+        if owner.scope == .local {
+            guard !cloudEnabled else { throw Failure.unknownOwnership }
+        } else {
+            let current = try await verifiedAccountForStore()
+            guard owner.matchesCloud(account: current) else { throw Failure.accountUnavailable }
+        }
+        storeOwnership = owner
+        storeDirectory = owner.storeDirectory(in: directory)
+    }
+
+    private func verifiedAccountForStore() async throws -> String {
+        if let verifiedStoreAccount {
+            return verifiedStoreAccount
+        }
+        let token = currentUserIdentityGeneration
+        let account: String
+        do {
+            account = try await storeAccountProvider()
+        } catch {
+            throw Failure.accountUnavailable
+        }
+        guard currentUserIdentityGeneration == token,
+              let stable = FamilyMember.stableRecordName(account) else { throw Failure.accountUnavailable }
+        verifiedStoreAccount = stable
+        return stable
+    }
+
     private func openStores(
         cloudEnabled: Bool,
         allowsMigration: Bool,
+        accountGeneration: UUID,
         reusePreparedContainer: Bool = false,
-        milestoneCloudFallback: Bool = false
+        milestoneCloudFallback: Bool = false,
+        activate: Bool = true
     ) async throws {
         let start = ContinuousClock.now
         defer {
             Logger(subsystem: "dev.dimensi.malysh", category: "Persistence")
                 .debug("Store open duration=\(String(describing: start.duration(to: .now)))")
         }
+        guard isStoreAccountCurrent(accountGeneration) else { throw Failure.accountUnavailable }
         guard let model else { throw Failure.missingModel }
-        if activeContainer == nil || !reusePreparedContainer {
+        if activeContainer == nil || !reusePreparedContainer
+            || activeContainer?.persistentStoreDescriptions.first?.url?.deletingLastPathComponent()
+            .standardizedFileURL.path != storeDirectory.standardizedFileURL.path
+        {
             activeContainer = makeContainer(model: model, cloudEnabled: cloudEnabled, allowsMigration: allowsMigration)
         }
         let container = container
@@ -243,8 +509,22 @@ final class Persistence {
             let result = StoreLoadResult(continuation: continuation, count: container.persistentStoreDescriptions.count)
             container.loadPersistentStores { _, error in result.record(error) }
         }
+        guard isStoreAccountCurrent(accountGeneration) else { throw Failure.accountUnavailable }
         let coordinator = container.persistentStoreCoordinator
         guard coordinator.persistentStores.count == 2 else { throw Failure.missingStore }
+        guard activate else { return }
+        if let owner = storeOwnership, owner.initializing {
+            let completed = owner.withInitializing(false)
+            try completed.write(in: directory)
+            storeOwnership = completed
+        }
+        activateOpenedStores(cloudEnabled: cloudEnabled, milestoneCloudFallback: milestoneCloudFallback,
+                             milestoneCloudOpenedAt: milestoneCloudOpenedAt)
+    }
+
+    private func activateOpenedStores(cloudEnabled: Bool, milestoneCloudFallback: Bool,
+                                      milestoneCloudOpenedAt: Date?)
+    {
         self.cloudEnabled = cloudEnabled
         self.milestoneCloudFallback = milestoneCloudFallback
         self.milestoneCloudOpenedAt = milestoneCloudOpenedAt
@@ -286,6 +566,12 @@ final class Persistence {
         }
     }
 
+    #if DEBUG
+        func closeStoresForTesting() async throws {
+            try await detachStores()
+        }
+    #endif
+
     var privateStore: NSPersistentStore? {
         guard isLoaded else { return nil }
         return container.persistentStoreCoordinator.persistentStores
@@ -296,6 +582,76 @@ final class Persistence {
         guard isLoaded else { return nil }
         return container.persistentStoreCoordinator.persistentStores
             .first { $0.url?.lastPathComponent == "Malysh-shared.sqlite" }
+    }
+
+    func diaryAccess(babyID: UUID) throws -> DiaryAccessDecision {
+        guard isLoaded, let record = try babyObject(id: babyID),
+              let store = record.objectID.persistentStore else { return .unavailable }
+        if store == privateStore {
+            return .readWrite
+        }
+        guard store == sharedStore else { return .unavailable }
+        return sharedDiaryAccess(record.objectID)
+    }
+
+    func sharedDiaryAccess(_ objectID: NSManagedObjectID) -> DiaryAccessDecision {
+        guard isLoaded else { return .unavailable }
+        #if DEBUG
+            if let sharedAccessOverride {
+                return sharedAccessOverride(objectID)
+            }
+        #endif
+        let key = objectID.uriRepresentation()
+        guard cloudEnabled else {
+            return confirmedSharedAccess[key] ?? (cloudStartupError == nil ? .unavailable : .resolving)
+        }
+        let participant: CKShare.Participant?
+        do {
+            participant = try container.fetchShares(matching: [objectID])[objectID]?.currentUserParticipant
+        } catch {
+            confirmedSharedAccess.removeValue(forKey: key)
+            return .resolving
+        }
+        if let access = DiaryAccessDecision.participant(status: participant?.acceptanceStatus,
+                                                        permission: participant?.permission)
+        {
+            if access.canRead {
+                confirmedSharedAccess[key] = access
+            } else {
+                confirmedSharedAccess.removeValue(forKey: key)
+            }
+            return access
+        }
+        guard !objectID.isTemporaryID, let storeURL = objectID.persistentStore?.url,
+              container.persistentStoreDescriptions.contains(where: {
+                  $0.url == storeURL && $0.cloudKitContainerOptions?.databaseScope == .shared
+              }),
+              container.canUpdateRecord(forManagedObjectWith: objectID)
+        else {
+            confirmedSharedAccess.removeValue(forKey: key)
+            return .resolving
+        }
+        confirmedSharedAccess[key] = .readWrite
+        return .readWrite
+    }
+
+    func invalidateDiaryAccess() {
+        confirmedSharedAccess.removeAll()
+    }
+
+    func requireDiaryWriteAccess(babyID: UUID) throws {
+        guard try diaryAccess(babyID: babyID).canWrite else { throw Failure.accountUnavailable }
+    }
+
+    func requireStoreGeneration(_ expected: UUID) throws {
+        guard isLoaded, generation == expected else { throw Failure.diaryChanged }
+    }
+
+    private func canReadDiary(babyID: UUID) throws -> Bool {
+        guard isLoaded else { throw Failure.notLoaded }
+        guard try babyObject(id: babyID) != nil else { return false }
+        guard try diaryAccess(babyID: babyID).canRead else { throw Failure.accountUnavailable }
+        return true
     }
 
     /// The local SQLite stores are created on the first load. Their creation date is
@@ -311,7 +667,11 @@ final class Persistence {
     }
 
     func babies() throws -> [Baby] {
-        try objects(entity: "BabyRecord", predicate: nil, sort: "birthDate").map(readBaby)
+        try objects(entity: "BabyRecord", predicate: nil, sort: "birthDate").compactMap { record in
+            guard let id = record.value(forKey: "id") as? UUID else { throw CocoaError(.coderReadCorrupt) }
+            guard try diaryAccess(babyID: id).canRead else { return nil }
+            return try readBaby(record)
+        }
     }
 
     func hasDiaries() throws -> Bool {
@@ -319,7 +679,8 @@ final class Persistence {
     }
 
     func baby(id: UUID) throws -> Baby? {
-        try babyObject(id: id).map(readBaby)
+        guard try canReadDiary(babyID: id) else { return nil }
+        return try babyObject(id: id).map(readBaby)
     }
 
     private func readBaby(_ record: NSManagedObject) throws -> Baby {
@@ -336,7 +697,9 @@ final class Persistence {
         var latest: Baby = try decode(record)
         latest.birthMeasurementsCompleted = record.value(forKey: "birthMeasurementsCompleted") as? Bool == true
         let profiles = try ParentProfile.merging(latest.parentProfiles, parentProfileCache.profiles(babyID: latest.id))
-        if profiles != latest.parentProfiles {
+        let access = try diaryAccess(babyID: incoming.id)
+        guard access.canRead else { throw Failure.accountUnavailable }
+        if profiles != latest.parentProfiles, access.canWrite {
             latest.parentProfiles = profiles
             try transaction { try record.setValue(JSONEncoder().encode(latest), forKey: "payload") }
         }
@@ -418,7 +781,9 @@ final class Persistence {
     /// without erasing the cached value. Concurrent callers share one fetch.
     @discardableResult
     func resolveCurrentUserRecordName(force: Bool = false) async -> String? {
-        if let currentUserRecordName, !force {
+        if let currentUserRecordName, !force,
+           storeOwnership?.scope != .cloud || storeOwnership?.account == currentUserRecordName
+        {
             return currentUserRecordName
         }
         let token: UUID
@@ -445,14 +810,8 @@ final class Persistence {
         do {
             let recordID = try await CKContainer(identifier: Self.containerIdentifier).userRecordID()
             guard !Task.isCancelled, generation == currentUserIdentityGeneration,
-                  let stable = FamilyMember.stableRecordName(recordID.recordName)
-            else {
-                return nil
-            }
-            if stable != currentUserRecordName {
-                rememberCurrentUserRecordName(stable)
-            }
-
+                  let stable = FamilyMember.stableRecordName(recordID.recordName),
+                  rememberCurrentUserRecordName(stable) else { return nil }
             return stable
         } catch {
             // Offline or signed out: keep the last confirmed identity.
@@ -461,8 +820,13 @@ final class Persistence {
     }
 
     /// Internal: seeds a confirmed identity from tests or after a successful fetch.
-    func rememberCurrentUserRecordName(_ recordName: String) {
-        guard let stable = FamilyMember.stableRecordName(recordName) else { return }
+    @discardableResult
+    func rememberCurrentUserRecordName(_ recordName: String) -> Bool {
+        guard let stable = FamilyMember.stableRecordName(recordName) else { return false }
+        if storeOwnership?.scope == .cloud, storeOwnership?.account != stable {
+            handleAccountChanged()
+            return false
+        }
         if currentUserRecordName != stable {
             // A different confirmed account must not reuse the previous account's
             // participant cache or unresolved legacy-author outcomes.
@@ -472,6 +836,7 @@ final class Persistence {
         }
         currentUserRecordName = stable
         try? currentUserIdentityCache.remember(stable)
+        return true
     }
 
     func clearCurrentUserIdentity() {
@@ -487,7 +852,8 @@ final class Persistence {
     }
 
     func events(babyID: UUID) throws -> [CareEvent] {
-        try eventRecords(babyID: babyID).map { try decode($0) }
+        guard try canReadDiary(babyID: babyID) else { return [] }
+        return try eventRecords(babyID: babyID).map { try decode($0) }
     }
 
     /// Indexed active-timer lookup: unrelated payload rows are never decoded.
@@ -496,7 +862,7 @@ final class Persistence {
     /// before V6 carry no scalars and are included until it completes; the
     /// decoded payload stays authoritative in case a scalar ever diverges.
     func activeEvents(babyID: UUID, kinds: [EventKind] = [.breast, .sleep]) throws -> [CareEvent] {
-        guard !kinds.isEmpty else { return [] }
+        guard !kinds.isEmpty, try canReadDiary(babyID: babyID) else { return [] }
         let rows = try objects(
             entity: "EventRecord",
             predicate: NSPredicate(format: "babyID == %@ AND (kind == nil OR (kind IN %@ AND endAt == nil))",
@@ -512,7 +878,8 @@ final class Persistence {
     }
 
     func event(id: UUID, babyID: UUID) throws -> CareEvent? {
-        try objects(
+        guard try canReadDiary(babyID: babyID) else { return nil }
+        return try objects(
             entity: "EventRecord",
             predicate: NSPredicate(format: "id == %@ AND babyID == %@", id as NSUUID, babyID as NSUUID),
             sort: "start",
@@ -561,18 +928,27 @@ final class Persistence {
     }
 
     func measurements(babyID: UUID) throws -> [ChildMeasurement] {
-        try objects(entity: "MeasurementRecord", predicate: NSPredicate(format: "babyID == %@", babyID as NSUUID))
-            .map { try decode($0) as ChildMeasurement }.sorted(by: ChildMeasurement.newestFirst)
+        guard try canReadDiary(babyID: babyID) else { return [] }
+        return try objects(
+            entity: "MeasurementRecord",
+            predicate: NSPredicate(format: "babyID == %@", babyID as NSUUID)
+        )
+        .map { try decode($0) as ChildMeasurement }.sorted(by: ChildMeasurement.newestFirst)
     }
 
     func measurement(id: UUID) throws -> ChildMeasurement? {
-        try objects(entity: "MeasurementRecord", predicate: NSPredicate(format: "id == %@", id as NSUUID),
-                    limit: 1).first.map { try decode($0) }
+        guard let record = try objects(entity: "MeasurementRecord",
+                                       predicate: NSPredicate(format: "id == %@", id as NSUUID), limit: 1).first
+        else { return nil }
+        guard let babyID = record.value(forKey: "babyID") as? UUID, try canReadDiary(babyID: babyID)
+        else { throw Failure.accountUnavailable }
+        return try decode(record)
     }
 
     /// Each measurement is its own CloudKit record. Saving replaces its complete payload;
     /// concurrent edits of the same measurement use Core Data's object-trump policy.
     func saveMeasurement(_ measurement: ChildMeasurement) throws {
+        try requireDiaryWriteAccess(babyID: measurement.babyID)
         try transaction {
             guard let baby = try babyObject(id: measurement.babyID) else { throw Failure.missingBaby }
             let existing = try objects(entity: "MeasurementRecord",
@@ -604,33 +980,40 @@ final class Persistence {
 
     func deleteMeasurement(id: UUID) throws {
         try transaction {
-            for object in try objects(
+            let records = try objects(
                 entity: "MeasurementRecord",
                 predicate: NSPredicate(format: "id == %@", id as NSUUID)
-            ) {
+            )
+            try requireWriteAccess(for: records)
+            for object in records {
                 container.viewContext.delete(object)
             }
         }
     }
 
     func photos(babyID: UUID) throws -> [BabyPhoto] {
-        try objects(entity: "PhotoRecord", predicate: NSPredicate(format: "babyID == %@", babyID as NSUUID))
+        guard try canReadDiary(babyID: babyID) else { return [] }
+        return try objects(entity: "PhotoRecord", predicate: NSPredicate(format: "babyID == %@", babyID as NSUUID))
             .map { try decode($0) as BabyPhoto }.sorted(by: BabyPhoto.newestFirst)
     }
 
     func photoData(id: UUID, thumbnail: Bool = false) throws -> Data? {
-        try objects(entity: "PhotoRecord", predicate: NSPredicate(format: "id == %@", id as NSUUID))
-            .first?.value(forKey: thumbnail ? "thumbnailData" : "imageData") as? Data
+        guard let record = try objects(entity: "PhotoRecord",
+                                       predicate: NSPredicate(format: "id == %@", id as NSUUID)).first
+        else { return nil }
+        guard let babyID = record.value(forKey: "babyID") as? UUID, try canReadDiary(babyID: babyID)
+        else { throw Failure.accountUnavailable }
+        return record.value(forKey: thumbnail ? "thumbnailData" : "imageData") as? Data
     }
 
     @discardableResult
     func requirePhotoWriteAccess(babyID: UUID) throws -> NSManagedObject {
         guard let baby = try babyObject(id: babyID) else { throw Failure.missingBaby }
-        if baby.objectID.persistentStore == sharedStore, !cloudEnabled {
+        let access = try diaryAccess(babyID: babyID)
+        if access == .unavailable || access == .resolving {
             throw PhotoFailure.sharedDiaryUnavailable
         }
-        guard container.canUpdateRecord(forManagedObjectWith: baby.objectID)
-        else { throw PhotoFailure.diaryReadOnly }
+        guard access.canWrite else { throw PhotoFailure.diaryReadOnly }
         return baby
     }
 
@@ -645,6 +1028,7 @@ final class Persistence {
     }
 
     func updatePhoto(_ photo: BabyPhoto) throws {
+        try requireDiaryWriteAccess(babyID: photo.babyID)
         try transaction {
             guard let baby = try babyObject(id: photo.babyID) else { throw Failure.missingBaby }
             let object = try photoObject(for: photo, baby: baby, create: false)
@@ -654,7 +1038,9 @@ final class Persistence {
 
     func deletePhoto(id: UUID) throws {
         try transaction {
-            for object in try objects(entity: "PhotoRecord", predicate: NSPredicate(format: "id == %@", id as NSUUID)) {
+            let records = try objects(entity: "PhotoRecord", predicate: NSPredicate(format: "id == %@", id as NSUUID))
+            try requireWriteAccess(for: records)
+            for object in records {
                 container.viewContext.delete(object)
             }
         }
@@ -683,6 +1069,9 @@ final class Persistence {
 
     @discardableResult
     func saveBaby(_ baby: Baby) throws -> [String: ParentProfile] {
+        if try babyObject(id: baby.id) != nil {
+            try requireDiaryWriteAccess(babyID: baby.id)
+        }
         var mergedProfiles = baby.parentProfiles
         try transaction {
             let object = try babyObject(id: baby.id) ?? insert(entity: "BabyRecord", store: privateStore)
@@ -694,6 +1083,7 @@ final class Persistence {
 
     /// An empty array completes onboarding by skipping it. A nil array only saves the profile.
     func saveChildProfile(_ baby: Baby, initialMeasurements: [ChildMeasurement]?) throws {
+        try requireDiaryWriteAccess(babyID: baby.id)
         try transaction {
             guard let object = try babyObject(id: baby.id) else { throw Failure.missingBaby }
             _ = try writeBaby(baby, to: object)
@@ -840,6 +1230,7 @@ final class Persistence {
 
     func saveEvent(_ event: CareEvent, transactionAuthor: String? = nil, replacing original: CareEvent? = nil) throws {
         guard isLoaded else { throw Failure.notLoaded }
+        try requireDiaryWriteAccess(babyID: event.babyID)
         let context = container.viewContext
         let previousAuthor = context.transactionAuthor
         let previousMergePolicy = context.mergePolicy
@@ -958,7 +1349,48 @@ final class Persistence {
         return record.objectID.persistentStore == sharedStore
     }
 
+    /// Captures the physical root rather than treating a reused diary UUID as
+    /// authority to delete whatever happens to have that UUID after a retry.
+    func localDeletionTarget(id: UUID, healthScopes: Set<String> = []) throws -> DiaryDeletionJournal.Target {
+        guard !cloudEnabled, let baby = try babyObject(id: id),
+              baby.objectID.persistentStore == privateStore else { throw Failure.diaryChanged }
+        try requireDiaryWriteAccess(babyID: id)
+        guard try container.fetchShares(matching: [baby.objectID])[baby.objectID] == nil else {
+            throw Failure.cloudDisabled
+        }
+        return DiaryDeletionJournal.Target(
+            diaryID: id, scope: .local, rootURI: baby.objectID.uriRepresentation(),
+            localHealthScopes: healthScopes.sorted(), localHealthCleanup: healthScopes.isEmpty ? .notRequired : .pending
+        )
+    }
+
+    func observeLocalDeletionTarget(_ target: DiaryDeletionJournal.Target) throws
+        -> DiaryDeletionJournal.TargetObservation
+    {
+        guard isLoaded, !cloudEnabled, target.scope == .local, let id = target.diaryID,
+              let uri = target.rootURI else { throw Failure.diaryChanged }
+        guard let current = try babyObject(id: id) else { return .targetAbsent }
+        guard current.objectID.persistentStore == privateStore,
+              current.objectID.uriRepresentation() == uri else { throw Failure.diaryChanged }
+        return .sameTargetPresent
+    }
+
+    func removeLocalDeletionTarget(_ target: DiaryDeletionJournal.Target) throws {
+        guard let id = target.diaryID,
+              try observeLocalDeletionTarget(target) == .sameTargetPresent,
+              let store = privateStore, let baby = try babyObject(id: id),
+              try container.fetchShares(matching: [baby.objectID])[baby.objectID] == nil
+        else {
+            throw Failure.diaryChanged
+        }
+        try requireDiaryWriteAccess(babyID: id)
+        try transaction { try deleteDiaryRecords(babyID: id, in: store) }
+        forgetDiaryCaches(ids: [id])
+    }
+
     func removeDiary(id: UUID, invited: Bool) async throws {
+        let expectedGeneration = generation
+        try requireStoreGeneration(expectedGeneration)
         guard let baby = try babyObject(id: id) else { return }
         guard let store = baby.objectID.persistentStore,
               store == (invited ? sharedStore : privateStore) else { throw Failure.diaryChanged }
@@ -966,6 +1398,7 @@ final class Persistence {
         if let share {
             guard cloudEnabled else { throw Failure.cloudDisabled }
             try await purgeDiaryZone(share.recordID.zoneID, in: store)
+            try requireStoreGeneration(expectedGeneration)
         } else {
             guard !invited else { throw cloudEnabled ? Failure.diaryChanged : Failure.cloudDisabled }
             try transaction { try deleteDiaryRecords(babyID: id, in: store) }
@@ -974,6 +1407,8 @@ final class Persistence {
     }
 
     func resetDiaries() async throws {
+        let expectedGeneration = generation
+        try requireStoreGeneration(expectedGeneration)
         guard let privateStore, let sharedStore else { throw Failure.missingStore }
         let records = try objects(entity: "BabyRecord", predicate: nil)
         let ids = Set(records.compactMap { $0.value(forKey: "id") as? UUID })
@@ -981,12 +1416,18 @@ final class Persistence {
             let cloud = CKContainer(identifier: Self.containerIdentifier)
             // This container is dedicated to diaries. Include zones without an imported root.
             let sharedZones = try await cloud.sharedCloudDatabase.allRecordZones()
+            try requireStoreGeneration(expectedGeneration)
             let privateZones = try await cloud.privateCloudDatabase.allRecordZones()
+            try requireStoreGeneration(expectedGeneration)
             for zone in sharedZones {
+                try requireStoreGeneration(expectedGeneration)
                 try await purgeDiaryZone(zone.zoneID, in: sharedStore)
+                try requireStoreGeneration(expectedGeneration)
             }
             for zone in privateZones where zone.zoneID != CKRecordZone.default().zoneID {
+                try requireStoreGeneration(expectedGeneration)
                 try await purgeDiaryZone(zone.zoneID, in: privateStore)
+                try requireStoreGeneration(expectedGeneration)
             }
         }
         // Never save deletes of individual records in the shared database.
@@ -1030,11 +1471,20 @@ final class Persistence {
         }
         defer { context.transactionAuthor = previousAuthor }
         try transaction {
-            for object in try objects(entity: "EventRecord", predicate: NSPredicate(format: "id == %@", id as NSUUID)) {
+            let records = try objects(entity: "EventRecord", predicate: NSPredicate(format: "id == %@", id as NSUUID))
+            try requireWriteAccess(for: records)
+            for object in records {
                 container.viewContext.delete(object)
             }
         }
         try? eventAuthorBackfillCache.remove(eventIDs: [id])
+    }
+
+    private func requireWriteAccess(for records: [NSManagedObject]) throws {
+        for record in records {
+            guard let babyID = record.value(forKey: "babyID") as? UUID else { throw Failure.missingBaby }
+            try requireDiaryWriteAccess(babyID: babyID)
+        }
     }
 
     func babyObject(id: UUID) throws -> NSManagedObject? {

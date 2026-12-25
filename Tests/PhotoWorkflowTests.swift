@@ -28,7 +28,12 @@ final class PhotoWorkflowTests: XCTestCase {
             error == nil
         }
 
-        func saveOriginal(_: Data, capturedAt _: Date, requestPermission _: Bool) async throws -> String {
+        var onAuthorization: (() -> Void)?
+        func saveOriginal(_: Data, capturedAt _: Date, requestPermission _: Bool,
+                          validateAccess: @MainActor () throws -> Void) async throws -> String
+        {
+            onAuthorization?()
+            try validateAccess()
             calls += 1
             if holdFirstWrite, calls == 1 {
                 await withCheckedContinuation { continuation in
@@ -191,6 +196,36 @@ final class PhotoWorkflowTests: XCTestCase {
         )
     }
 
+    func testRevocationDuringPhotosAuthorizationDoesNotExportOriginal() async throws {
+        let persistence = Persistence(inMemory: true)
+        try await persistence.load()
+        let baby = Baby(name: "Семейный")
+        let context = persistence.container.viewContext
+        let root = NSEntityDescription.insertNewObject(forEntityName: "BabyRecord", into: context)
+        try context.assign(root, to: XCTUnwrap(persistence.sharedStore))
+        root.setValue(baby.id, forKey: "id")
+        root.setValue(baby.name, forKey: "name")
+        root.setValue(baby.birthDate, forKey: "birthDate")
+        try root.setValue(JSONEncoder().encode(baby), forKey: "payload")
+        try context.save()
+        var access: DiaryAccessDecision = .readWrite
+        persistence.sharedAccessOverride = { _ in access }
+        let photo = BabyPhoto(babyID: baby.id, capturedAt: Date(), addedBy: "owner", pixelWidth: 16, pixelHeight: 16)
+        let bytes = image()
+        try persistence.savePhoto(photo, imageData: bytes, thumbnailData: bytes)
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let writer = Writer()
+        writer.onAuthorization = { access = .resolving }
+        let gallery = PhotoGalleryStore(persistence: persistence, library: writer, directory: directory)
+
+        await gallery.saveToPhotos(photo)
+        XCTAssertEqual(writer.calls, 0)
+        XCTAssertNotNil(gallery.errorMessage)
+        access = .readWrite
+        XCTAssertEqual(try persistence.photoData(id: photo.id), bytes)
+    }
+
     func testConfirmedPhotosWriteSurvivesFamilySaveFailureAndRelaunch() async throws {
         let persistence = Persistence(inMemory: true); try await persistence.load()
         let baby = Baby(name: "Малыш"); try persistence.saveBaby(baby)
@@ -218,6 +253,10 @@ final class PhotoWorkflowTests: XCTestCase {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let persistence = Persistence(directory: directory, cloudEnabled: true) { $0.cloudKitContainerOptions = nil }
+        persistence.storeAccountProvider = { "test-account" }
+        persistence.sharedAccessOverride = { [weak persistence] _ in
+            persistence?.cloudEnabled == true ? .readWrite : .resolving
+        }
         try await persistence.load()
         let baby = Baby(name: "Общий")
         let context = persistence.container.viewContext
@@ -254,10 +293,11 @@ final class PhotoWorkflowTests: XCTestCase {
         XCTAssertEqual(gallery.pendingCount, 1)
         let original = photoDirectory.appendingPathComponent(pending.id.uuidString + ".original")
         XCTAssertEqual(try Data(contentsOf: original), secondImage)
-        XCTAssertEqual(try gallery.photos(babyID: baby.id), photos)
+        XCTAssertThrowsError(try gallery.photos(babyID: baby.id))
         XCTAssertEqual(writer.calls, 1)
 
         try await persistence.switchCloud(to: true)
+        XCTAssertEqual(try gallery.photos(babyID: baby.id), photos)
         let reopened = PhotoGalleryStore(persistence: persistence, library: writer, directory: photoDirectory)
         await reopened.retryPending()
         await reopened.retryPending()

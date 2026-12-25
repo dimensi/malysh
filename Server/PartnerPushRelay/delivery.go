@@ -23,14 +23,21 @@ type delivery struct {
 	endWithoutToken                            bool
 }
 
-func (r *relay) deliver(ctx context.Context, env string, access shareAccess, installID, eventID string, event *eventInput, cleanupOnly bool, cleanupDiary string) error {
+type exactCleanupFence struct {
+	installation   installationRequest
+	operationID    string
+	registrationID string
+	revision       uint64
+}
+
+func (r *relay) deliver(ctx context.Context, env string, access shareAccess, installID, eventID string, event *eventInput, cleanupOnly bool, cleanupDiary string, fence *exactCleanupFence) error {
 	// Attempt each channel once per invocation. A transient failure on one
 	// channel leaves it pending while the other channels can still deliver.
 	attempted := make(map[string]bool)
 	var pending error
 	batch := observation(ctx)
 	for range 6 {
-		claim, err := r.claim(ctx, access, installID, eventID, event, cleanupOnly, attempted)
+		claim, err := r.claim(ctx, access, installID, eventID, event, cleanupOnly, attempted, fence)
 		if batch != nil && claim.diary == "" {
 			claim.diary = cleanupDiary
 		}
@@ -71,7 +78,7 @@ func (r *relay) deliver(ctx context.Context, env string, access shareAccess, ins
 	return pending
 }
 
-func (r *relay) claim(ctx context.Context, access shareAccess, installID, eventID string, event *eventInput, cleanupOnly bool, attempted map[string]bool) (delivery, error) {
+func (r *relay) claim(ctx context.Context, access shareAccess, installID, eventID string, event *eventInput, cleanupOnly bool, attempted map[string]bool, fence *exactCleanupFence) (delivery, error) {
 	var claimed delivery
 	var random [16]byte
 	if _, err := rand.Read(random[:]); err != nil {
@@ -88,6 +95,21 @@ func (r *relay) claim(ctx context.Context, access shareAccess, installID, eventI
 		if err != nil {
 			return err
 		}
+		if fence != nil {
+			// A concurrent retry can finish and permit a newer registration
+			// after cleanup read its index. Fence the claim, not just the
+			// final delete, so it cannot dismiss the new registration's card.
+			var install installation
+			found, err := tx.load(fence.installation.key(), now, &install)
+			if err != nil {
+				return err
+			}
+			if !found || install.PendingUnregister[access.Family] != fence.operationID ||
+				!registered || !device.Inactive || device.RegistrationID != fence.registrationID ||
+				device.Revision != fence.revision {
+				return nil
+			}
+		}
 		var state eventState
 		ok, err := tx.load(eventKey(access.Family, eventID), now, &state)
 		if err != nil || !ok {
@@ -101,7 +123,7 @@ func (r *relay) claim(ctx context.Context, access shareAccess, installID, eventI
 		if _, err := tx.load(qKey, now, &q); err != nil {
 			return err
 		}
-		accepted := registered && access.Accepted[device.Participant]
+		accepted := registered && !device.Inactive && access.Accepted[device.Participant]
 		if observed {
 			defer func() {
 				actual := state.Current
@@ -398,7 +420,7 @@ func (r *relay) cleanupFamily(ctx context.Context, env string, access shareAcces
 		group.Add(1)
 		go func() {
 			defer group.Done()
-			failures <- r.cleanupDevice(ctx, env, access, id, "")
+			failures <- r.cleanupDevice(ctx, env, access, id, "", nil)
 		}()
 	}
 	group.Wait()
@@ -411,7 +433,7 @@ func (r *relay) cleanupFamily(ctx context.Context, env string, access shareAcces
 	return nil
 }
 
-func (r *relay) cleanupDevice(ctx context.Context, env string, access shareAccess, id, diary string) error {
+func (r *relay) cleanupDevice(ctx context.Context, env string, access shareAccess, id, diary string, fence *exactCleanupFence) error {
 	now := r.now()
 	index := make(map[string]time.Time)
 	err := r.store.transact(ctx, func(tx rows) error {
@@ -430,7 +452,7 @@ func (r *relay) cleanupDevice(ctx context.Context, env string, access shareAcces
 	var pending error
 	for eventID, expiry := range index {
 		if expiry.After(now) {
-			pending = errors.Join(pending, r.deliver(ctx, env, access, id, eventID, nil, true, diary))
+			pending = errors.Join(pending, r.deliver(ctx, env, access, id, eventID, nil, true, diary, fence))
 		}
 	}
 	return pending

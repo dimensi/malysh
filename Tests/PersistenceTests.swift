@@ -4,6 +4,354 @@ import XCTest
 
 @MainActor
 final class PersistenceTests: XCTestCase {
+    // DR: a retry of a completed local deletion must not erase a new root
+    // that happens to reuse the old diary UUID.
+    func testLocalDeletionTargetDoesNotFollowRecreatedDiaryID() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let persistence = Persistence(directory: directory)
+        try await persistence.load()
+        let original = Baby(name: "Исходный")
+        try persistence.saveBaby(original)
+        let target = try persistence.localDeletionTarget(id: original.id)
+        XCTAssertEqual(try persistence.observeLocalDeletionTarget(target), .sameTargetPresent)
+        try persistence.removeLocalDeletionTarget(target)
+        XCTAssertEqual(try persistence.observeLocalDeletionTarget(target), .targetAbsent)
+
+        var replacement = original
+        replacement.name = "Новая запись"
+        try persistence.saveBaby(replacement)
+        XCTAssertThrowsError(try persistence.observeLocalDeletionTarget(target))
+        XCTAssertThrowsError(try persistence.removeLocalDeletionTarget(target))
+        XCTAssertEqual(try persistence.baby(id: replacement.id)?.name, replacement.name)
+        try await persistence.closeStoresForTesting()
+    }
+
+    func testUnknownStoreOwnershipDoesNotOpenExistingSQLite() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        addTeardownBlock { try FileManager.default.removeItem(at: directory) }
+        let initial = Persistence(directory: directory)
+        try await initial.load()
+        let baby = Baby(name: "Сохранённые данные")
+        try initial.saveBaby(baby)
+        for store in initial.container.persistentStoreCoordinator.persistentStores {
+            try initial.container.persistentStoreCoordinator.remove(store)
+        }
+        // Simulate an existing installation without a proven owner, not a fresh store.
+        let proof = directory.appendingPathComponent("DiaryStoreAccess.json")
+        if FileManager.default.fileExists(atPath: proof.path) {
+            try FileManager.default.removeItem(at: proof)
+        }
+        let privateURL = directory.appendingPathComponent("Malysh-private.sqlite")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: privateURL.path))
+        let reopened = Persistence(directory: directory)
+        do {
+            try await reopened.load()
+            XCTFail("An existing store with unknown ownership must not be opened")
+            for store in reopened.container.persistentStoreCoordinator.persistentStores {
+                try reopened.container.persistentStoreCoordinator.remove(store)
+            }
+        } catch {
+            XCTAssertFalse(reopened.isLoaded)
+            XCTAssertTrue(FileManager.default.fileExists(atPath: privateURL.path))
+        }
+        let recoveryOnly = directory.appendingPathComponent("recovery-only")
+        try FileManager.default.createDirectory(
+            at: recoveryOnly.appendingPathComponent(PairedRecoveryJournalStore.directoryName),
+            withIntermediateDirectories: true
+        )
+        XCTAssertThrowsError(try DiaryStoreOwnership.readOrCreate(in: recoveryOnly, initial: .local))
+    }
+
+    func testMissingStoreOfBoundPairIsNotRecreatedAsAnEmptyDiary() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
+        let initial = Persistence(directory: directory)
+        try await initial.load()
+        try initial.saveBaby(Baby(name: "Сохранённый дневник"))
+        for store in initial.container.persistentStoreCoordinator.persistentStores {
+            try initial.container.persistentStoreCoordinator.remove(store)
+        }
+        let missing = directory.appendingPathComponent("Malysh-shared.sqlite")
+        try FileManager.default.removeItem(at: missing)
+        let reopened = Persistence(directory: directory)
+        do {
+            try await reopened.load()
+            XCTFail("A missing store in an established pair must not be silently recreated")
+            for store in reopened.container.persistentStoreCoordinator.persistentStores {
+                try reopened.container.persistentStoreCoordinator.remove(store)
+            }
+        } catch {
+            XCTAssertFalse(reopened.isLoaded)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: missing.path))
+            XCTAssertTrue(FileManager.default.fileExists(
+                atPath: directory.appendingPathComponent("Malysh-private.sqlite").path
+            ))
+        }
+    }
+
+    // DA: an interruption during the first proven creation must be recoverable,
+    // unlike a missing half of an already committed pair.
+    func testInterruptedFirstLocalStoreCreationCanResumeOffline() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let initial = try DiaryStoreOwnership.readOrCreate(in: directory, initial: .local)
+        XCTAssertTrue(initial.initializing)
+        let prepared = Persistence(directory: directory)
+        let coordinator = NSPersistentStoreCoordinator(managedObjectModel: prepared.container.managedObjectModel)
+        let privateStore = try coordinator.addPersistentStore(
+            ofType: NSSQLiteStoreType, configurationName: nil,
+            at: directory.appendingPathComponent("Malysh-private.sqlite"), options: nil
+        )
+        try coordinator.remove(privateStore)
+        let resumed = Persistence(directory: directory)
+        resumed.storeAccountProvider = { throw Persistence.Failure.accountUnavailable }
+        try await resumed.load()
+        XCTAssertTrue(resumed.isLoaded)
+        XCTAssertTrue(try resumed.babies().isEmpty)
+        let proof = try JSONDecoder().decode(
+            DiaryStoreOwnership.self,
+            from: Data(contentsOf: directory.appendingPathComponent(DiaryStoreOwnership.filename))
+        )
+        XCTAssertFalse(proof.initializing)
+        XCTAssertEqual(proof.scope, .local)
+        try await resumed.closeStoresForTesting()
+        let reopened = Persistence(directory: directory)
+        reopened.storeAccountProvider = { throw Persistence.Failure.accountUnavailable }
+        try await reopened.load()
+        XCTAssertTrue(try reopened.babies().isEmpty)
+        try await reopened.closeStoresForTesting()
+    }
+
+    func testAccountBoundStoreIsNotOpenedForAnotherAccount() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        addTeardownBlock { try FileManager.default.removeItem(at: directory) }
+        let initial = Persistence(directory: directory) { $0.cloudKitContainerOptions = nil }
+        initial.storeAccountProvider = { "account-A" }
+        try await initial.load()
+        let baby = Baby(name: "Владелец A")
+        try initial.saveBaby(baby)
+        try await initial.switchCloud(to: true)
+        for store in initial.container.persistentStoreCoordinator.persistentStores {
+            try initial.container.persistentStoreCoordinator.remove(store)
+        }
+
+        let other = Persistence(directory: directory, cloudEnabled: true) { $0.cloudKitContainerOptions = nil }
+        other.storeAccountProvider = { "account-B" }
+        do {
+            try await other.load()
+            XCTFail("Account B must not open account A's store")
+            for store in other.container.persistentStoreCoordinator.persistentStores {
+                try other.container.persistentStoreCoordinator.remove(store)
+            }
+        } catch {
+            XCTAssertFalse(other.isLoaded)
+            XCTAssertTrue(other.container.persistentStoreCoordinator.persistentStores.isEmpty)
+        }
+
+        let offline = Persistence(directory: directory)
+        offline.storeAccountProvider = { throw Persistence.Failure.accountUnavailable }
+        do {
+            try await offline.load()
+            XCTFail("An account-bound store must not become local merely because identity is unavailable")
+            for store in offline.container.persistentStoreCoordinator.persistentStores {
+                try offline.container.persistentStoreCoordinator.remove(store)
+            }
+        } catch {
+            XCTAssertFalse(offline.isLoaded)
+            XCTAssertTrue(offline.container.persistentStoreCoordinator.persistentStores.isEmpty)
+        }
+
+        let original = Persistence(directory: directory, cloudEnabled: true) { $0.cloudKitContainerOptions = nil }
+        original.storeAccountProvider = { "account-A" }
+        try await original.load()
+        XCTAssertEqual(try original.babies(), [baby])
+        original.storeAccountProvider = { throw Persistence.Failure.accountUnavailable }
+        try await original.switchCloud(to: false)
+        XCTAssertEqual(try original.babies(), [baby], "A verified session must remain usable without the network")
+        XCTAssertFalse(original.rememberCurrentUserRecordName("account-B"))
+        XCTAssertFalse(original.isLoaded, "A newly verified different account must immediately suspend the old store")
+        for store in original.container.persistentStoreCoordinator.persistentStores {
+            try original.container.persistentStoreCoordinator.remove(store)
+        }
+    }
+
+    func testAccountChangeDuringIdentityResolutionCannotAttachStores() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
+        let persistence = Persistence(directory: directory, cloudEnabled: true) { $0.cloudKitContainerOptions = nil }
+        let entered = expectation(description: "identity request started")
+        var identityReply: CheckedContinuation<String, Error>?
+        persistence.storeAccountProvider = {
+            try await withCheckedThrowingContinuation { continuation in
+                identityReply = continuation
+                entered.fulfill()
+            }
+        }
+        let opening = Task { try await persistence.load() }
+        await fulfillment(of: [entered], timeout: 5)
+        persistence.handleAccountChanged()
+        try XCTUnwrap(identityReply).resume(returning: "account-A")
+        do {
+            try await opening.value
+            XCTFail("An identity reply from before the account change must not attach stores")
+        } catch {
+            XCTAssertFalse(persistence.isLoaded)
+            XCTAssertTrue(persistence.container.persistentStoreCoordinator.persistentStores.isEmpty)
+        }
+    }
+
+    func testLocalToCloudCandidateDoesNotReplaceSourceBeforeCommit() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
+        let original = Persistence(directory: directory) { $0.cloudKitContainerOptions = nil }
+        original.storeAccountProvider = { "account-A" }
+        try await original.load()
+        let baby = Baby(name: "Локальный")
+        let candidateOnly = Baby(name: "Только кандидат")
+        try original.saveBaby(baby)
+        try await assertRecoveryBlocksOwnershipChange(original, directory: directory, baby: baby)
+        let candidates = directory.appendingPathComponent(DiaryStoreOwnership.candidatesDirectory)
+        try Data("not a directory".utf8).write(to: candidates)
+        do {
+            try await original.switchCloud(to: true)
+            XCTFail("Candidate preparation failure must not replace the local stores")
+        } catch {}
+        XCTAssertEqual(try original.babies(), [baby])
+        XCTAssertFalse(original.cloudEnabled)
+        try FileManager.default.removeItem(at: candidates)
+        original.beforeCloudPairCommit = { candidate in
+            let coordinator = candidate.container.persistentStoreCoordinator
+            let privateStore = try XCTUnwrap(coordinator.persistentStores.first {
+                $0.url?.lastPathComponent == "Malysh-private.sqlite"
+            })
+            let context = candidate.container.viewContext
+            let row = NSEntityDescription.insertNewObject(forEntityName: "BabyRecord", into: context)
+            try context.assign(row, to: privateStore)
+            row.setValue(candidateOnly.id, forKey: "id")
+            row.setValue(candidateOnly.name, forKey: "name")
+            row.setValue(candidateOnly.birthDate, forKey: "birthDate")
+            try row.setValue(JSONEncoder().encode(candidateOnly), forKey: "payload")
+            try context.save()
+            throw CocoaError(.userCancelled)
+        }
+        do {
+            try await original.switchCloud(to: true)
+            XCTFail("The interrupted candidate must not be adopted")
+        } catch {}
+        XCTAssertEqual(try original.babies(), [baby])
+        let event = CareEvent(babyID: baby.id, kind: .bottle, volumeML: 90)
+        try original.saveEvent(event)
+        try await original.closeStoresForTesting()
+
+        let offline = Persistence(directory: directory) { $0.cloudKitContainerOptions = nil }
+        offline.storeAccountProvider = { throw Persistence.Failure.accountUnavailable }
+        try await offline.load()
+        XCTAssertEqual(try offline.babies(), [baby])
+        XCTAssertEqual(try offline.events(babyID: baby.id), [event])
+        offline.storeAccountProvider = { "account-A" }
+        try await offline.switchCloud(to: true)
+        XCTAssertEqual(try offline.babies(), [baby])
+        XCTAssertEqual(try offline.events(babyID: baby.id), [event])
+        XCTAssertTrue(offline.container.persistentStoreCoordinator.persistentStores.allSatisfy {
+            $0.url?.path.contains(DiaryStoreOwnership.candidatesDirectory) == true
+        })
+        let model = offline.container.managedObjectModel
+        try await offline.closeStoresForTesting()
+
+        // Core Data can truncate an SQLite store rather than unlink it. Verify
+        // the old pair contains no diary rows, not just whether files exist.
+        let oldCoordinator = NSPersistentStoreCoordinator(managedObjectModel: model)
+        for name in DiaryStoreOwnership.databaseNames {
+            _ = try oldCoordinator.addPersistentStore(
+                ofType: NSSQLiteStoreType, configurationName: nil,
+                at: directory.appendingPathComponent(name), options: nil
+            )
+        }
+        let oldContext = NSManagedObjectContext(concurrencyType: .mainQueueConcurrencyType)
+        oldContext.persistentStoreCoordinator = oldCoordinator
+        for entity in ["BabyRecord", "EventRecord"] {
+            XCTAssertEqual(try oldContext.count(for: NSFetchRequest<NSFetchRequestResult>(entityName: entity)), 0)
+        }
+        oldContext.reset()
+        for store in oldCoordinator.persistentStores {
+            try oldCoordinator.remove(store)
+        }
+
+        let reopened = Persistence(directory: directory, cloudEnabled: true) { $0.cloudKitContainerOptions = nil }
+        reopened.storeAccountProvider = { "account-A" }
+        try await reopened.load()
+        XCTAssertEqual(try reopened.babies(), [baby])
+        XCTAssertEqual(try reopened.events(babyID: baby.id), [event])
+        try await reopened.closeStoresForTesting()
+        // Losing the selection proof must not make a committed candidate look
+        // like a fresh installation, even after the old source was discarded.
+        for name in DiaryStoreOwnership.databaseNames {
+            for suffix in ["", "-wal", "-shm"] {
+                let source = directory.appendingPathComponent(name + suffix)
+                if FileManager.default.fileExists(atPath: source.path) {
+                    try FileManager.default.removeItem(at: source)
+                }
+            }
+        }
+        try FileManager.default.removeItem(at: directory.appendingPathComponent(DiaryStoreOwnership.filename))
+        let unproven = Persistence(directory: directory)
+        do {
+            try await unproven.load()
+            XCTFail("A surviving candidate without a proof is not an empty local diary")
+            for store in unproven.container.persistentStoreCoordinator.persistentStores {
+                try unproven.container.persistentStoreCoordinator.remove(store)
+            }
+        } catch {
+            XCTAssertFalse(unproven.isLoaded)
+            let pairDirectories = try FileManager.default.contentsOfDirectory(atPath: candidates.path)
+            XCTAssertEqual(pairDirectories.count, 1)
+        }
+    }
+
+    private func assertRecoveryBlocksOwnershipChange(
+        _ persistence: Persistence, directory: URL, baby: Baby
+    ) async throws {
+        let recovery = directory.appendingPathComponent(PairedRecoveryJournalStore.directoryName)
+        try FileManager.default.createDirectory(at: recovery, withIntermediateDirectories: true)
+        try Data("unfinished".utf8).write(to: recovery.appendingPathComponent("pending.json"))
+        do {
+            try await persistence.switchCloud(to: true)
+            XCTFail("A pending paired recovery must not be rebound to another ownership scope")
+        } catch {}
+        XCTAssertTrue(persistence.hasPendingPairedRecovery)
+        XCTAssertEqual(try persistence.babies(), [baby])
+        try FileManager.default.removeItem(at: recovery)
+    }
+
+    func testSharedWritesRequireCurrentPermissionAtStorageBoundary() async throws {
+        let persistence = Persistence(inMemory: true)
+        try await persistence.load()
+        let baby = Baby(name: "Общий")
+        let context = persistence.container.viewContext
+        let root = NSEntityDescription.insertNewObject(forEntityName: "BabyRecord", into: context)
+        try context.assign(root, to: XCTUnwrap(persistence.sharedStore))
+        root.setValue(baby.id, forKey: "id")
+        root.setValue(baby.name, forKey: "name")
+        root.setValue(baby.birthDate, forKey: "birthDate")
+        try root.setValue(JSONEncoder().encode(baby), forKey: "payload")
+        try context.save()
+
+        var access: DiaryAccessDecision = .readOnly
+        persistence.sharedAccessOverride = { _ in access }
+        let event = CareEvent(babyID: baby.id, kind: .bottle, volumeML: 80)
+        XCTAssertThrowsError(try persistence.saveEvent(event))
+        XCTAssertTrue(try persistence.events(babyID: baby.id).isEmpty)
+        access = .readWrite
+        try persistence.saveEvent(event)
+        access = .resolving
+        XCTAssertThrowsError(try persistence.deleteEvent(id: event.id))
+        XCTAssertThrowsError(try persistence.events(babyID: baby.id))
+        access = .readWrite
+        XCTAssertEqual(try persistence.events(babyID: baby.id), [event])
+    }
+
     func testCloudModeReopensBothSQLiteStoresAndSavesPendingChanges() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         addTeardownBlock { try FileManager.default.removeItem(at: directory) }
@@ -18,6 +366,8 @@ final class PersistenceTests: XCTestCase {
                 description.cloudKitContainerOptions = nil
             }
         }
+        persistence.storeAccountProvider = { "test-account" }
+        persistence.sharedAccessOverride = { _ in .readWrite }
         try await persistence.load()
         let privateID = try XCTUnwrap(persistence.privateStore?.identifier)
         let sharedID = try XCTUnwrap(persistence.sharedStore?.identifier)
@@ -72,6 +422,7 @@ final class PersistenceTests: XCTestCase {
                 description.url = directory
             }
         }
+        persistence.storeAccountProvider = { "test-account" }
         try await persistence.load()
         let baby = Baby(name: "До переключения")
         try persistence.saveBaby(baby)
@@ -89,6 +440,13 @@ final class PersistenceTests: XCTestCase {
         let event = CareEvent(babyID: baby.id, kind: .bottle, volumeML: 80)
         try persistence.saveEvent(event)
         XCTAssertEqual(try persistence.events(babyID: baby.id), [event])
+        for store in persistence.container.persistentStoreCoordinator.persistentStores {
+            try persistence.container.persistentStoreCoordinator.remove(store)
+        }
+        let offline = Persistence(directory: directory)
+        offline.storeAccountProvider = { throw Persistence.Failure.accountUnavailable }
+        try await offline.load()
+        XCTAssertEqual(try offline.events(babyID: baby.id), [event])
     }
 
     func testCloudOpenAndRollbackFailureAllowRetry() async throws {
@@ -101,6 +459,7 @@ final class PersistenceTests: XCTestCase {
                 description.url = directory
             }
         }
+        persistence.storeAccountProvider = { "test-account" }
         try await persistence.load()
         let baby = Baby(name: "До ошибки")
         try persistence.saveBaby(baby)
@@ -195,7 +554,11 @@ final class PersistenceTests: XCTestCase {
             try old.persistentStoreCoordinator.remove(store)
         }
 
+        try createEmptyCompanionStore(in: directory, existingStore: storeName)
+        // This fixture tests Core Data migration after ownership was independently proven.
+        try DiaryStoreOwnership.local.write(in: directory)
         let current = Persistence(directory: directory)
+        current.sharedAccessOverride = { _ in .readWrite }
         try await current.load()
         XCTAssertEqual(try current.babies(), [baby])
         XCTAssertEqual(try current.events(babyID: baby.id), [event])
@@ -247,6 +610,7 @@ final class PersistenceTests: XCTestCase {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let persistence = Persistence(directory: directory)
+        persistence.sharedAccessOverride = { _ in .readWrite }
         try await persistence.load()
         let date = Calendar.current.startOfDay(for: Date())
         let baby = Baby(name: "Общий", birthDate: date, birthDateConfirmed: true)
@@ -280,6 +644,7 @@ final class PersistenceTests: XCTestCase {
             try persistence.container.persistentStoreCoordinator.remove(store)
         }
         let reopened = Persistence(directory: directory)
+        reopened.sharedAccessOverride = { _ in .readWrite }
         try await reopened.load()
         let reloaded = try XCTUnwrap(reopened.babies().first)
         XCTAssertEqual(reloaded.name, renamed.name)
@@ -593,6 +958,8 @@ final class PersistenceTests: XCTestCase {
         let finishedAt = start.addingTimeInterval(-300)
         let finished = CareEvent(babyID: baby.id, kind: .bottle, start: finishedAt, end: finishedAt, volumeML: 120)
         try insertV5Rows(baby: baby, events: [active, finished], storeName: "private", directory: directory)
+        try createEmptyCompanionStore(in: directory, existingStore: "private")
+        try DiaryStoreOwnership.local.write(in: directory)
 
         let current = Persistence(directory: directory)
         try await current.load()
@@ -653,8 +1020,11 @@ final class PersistenceTests: XCTestCase {
         let baby = Baby(name: "Общий до обновления")
         let active = CareEvent(babyID: baby.id, kind: .breast, start: Date().addingTimeInterval(-600))
         try insertV5Rows(baby: baby, events: [active], storeName: "shared", directory: directory)
+        try createEmptyCompanionStore(in: directory, existingStore: "shared")
+        try DiaryStoreOwnership.local.write(in: directory)
 
         let current = Persistence(directory: directory)
+        current.sharedAccessOverride = { _ in .readOnly }
         try await current.load()
         XCTAssertEqual(try current.babies(), [baby])
         XCTAssertEqual(try current.events(babyID: baby.id), [active])
@@ -716,4 +1086,18 @@ final class PersistenceTests: XCTestCase {
             return (kind: row?.value(forKey: "kind") as? String, endAt: row?.value(forKey: "endAt") as? Date)
         }
     }
+}
+
+/// Synthetic migration fixtures start with one old-version store; the other
+/// member of the already-proven pair is an empty current-version store.
+@MainActor
+func createEmptyCompanionStore(in directory: URL, existingStore: String) throws {
+    let modelURL = try XCTUnwrap(Bundle.main.url(forResource: "Malysh", withExtension: "momd"))
+    let model = try XCTUnwrap(NSManagedObjectModel(contentsOf: modelURL))
+    let coordinator = NSPersistentStoreCoordinator(managedObjectModel: model)
+    let companion = existingStore == "private" ? "shared" : "private"
+    let url = directory.appendingPathComponent("Malysh-\(companion).sqlite")
+    let store = try coordinator.addPersistentStore(ofType: NSSQLiteStoreType, configurationName: nil,
+                                                   at: url, options: nil)
+    try coordinator.remove(store)
 }

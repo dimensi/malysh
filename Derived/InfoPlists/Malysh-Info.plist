@@ -41,6 +41,8 @@
 	<string>$(MALYSH_APP_GROUP)</string>
 	<key>MalyshCloudKitContainer</key>
 	<string>$(MALYSH_CLOUDKIT_CONTAINER)</string>
+	<key>MalyshCloudKitEnvironment</key>
+	<string>$(CLOUDKIT_ENVIRONMENT)</string>
 	<key>MalyshHealthSyncEnvironment</key>
 	<string>$(MALYSH_HEALTH_SYNC_ENVIRONMENT)</string>
 	<key>MalyshHealthSyncURL</key>

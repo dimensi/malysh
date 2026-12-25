@@ -37,6 +37,14 @@ func (r *relay) authorize(ctx context.Context, input installationRequest, auth c
 	defer func() { r.observeAuth(ctx, "installation", err) }()
 	now := r.now()
 	return r.store.transact(ctx, func(tx rows) error {
+		var retirement string
+		retired, err := tx.load(retiredSecretKey(input, auth.hash), now, &retirement)
+		if err != nil {
+			return err
+		}
+		if retired {
+			return errUnauthorized
+		}
 		var install installation
 		ok, err := tx.load(input.key(), now, &install)
 		if err != nil {
@@ -112,9 +120,10 @@ func saveRevocation(tx rows, key string, now time.Time) error {
 // table never keeps plaintext identities. A revoked roster is the owner-only
 // tombstone: only the owner stays authorized.
 type storedRoster struct {
-	IssuedAt     int64             `json:"issuedAt"`
-	Participants map[string]string `json:"participants"` // digest(environment, recordName) -> permission
-	Revoked      bool              `json:"revoked,omitempty"`
+	IssuedAt      int64             `json:"issuedAt"`
+	Participants  map[string]string `json:"participants"` // digest(environment, recordName) -> permission
+	Revoked       bool              `json:"revoked,omitempty"`
+	FinalDeletion bool              `json:"finalDeletion,omitempty"`
 }
 
 // The roster expires with the device rows: owners re-register within 30 days,
@@ -128,7 +137,8 @@ func rosterKey(environment string, d diaryRef) string {
 // sameParticipants reports whether two rosters carry the same revoked state
 // and the same participant set, i.e. an identical re-upload.
 func sameParticipants(previous, incoming storedRoster) bool {
-	if previous.Revoked != incoming.Revoked || len(previous.Participants) != len(incoming.Participants) {
+	if previous.Revoked != incoming.Revoked || previous.FinalDeletion != incoming.FinalDeletion ||
+		len(previous.Participants) != len(incoming.Participants) {
 		return false
 	}
 	for name, permission := range previous.Participants {
@@ -161,6 +171,29 @@ func (r *relay) loadRoster(ctx context.Context, environment string, d diaryRef) 
 // through the public CloudKit identity, so the relay never trusts the roster
 // itself: only the diary owner can install or replace it.
 func (r *relay) storeRoster(ctx context.Context, req devicesRequest) (storedRoster, error) {
+	return r.storeRosterWithMode(ctx, req, false)
+}
+
+func (r *relay) storeRosterWithMode(ctx context.Context, req devicesRequest, finalDeletion bool) (storedRoster, error) {
+	incoming, err := r.prepareOwnerRoster(ctx, req, finalDeletion)
+	if err != nil {
+		return storedRoster{}, err
+	}
+	now := r.now()
+	var result storedRoster
+	err = r.store.transact(ctx, func(tx rows) error {
+		var save bool
+		var err error
+		result, save, err = selectRoster(tx, req, incoming, now)
+		if err != nil || !save {
+			return err
+		}
+		return saveRoster(tx, req, result, now)
+	})
+	return result, err
+}
+
+func (r *relay) prepareOwnerRoster(ctx context.Context, req devicesRequest, finalDeletion bool) (storedRoster, error) {
 	if req.Roster == nil || !*req.Diary.IsOwner || !req.Roster.valid(req.Diary) {
 		return storedRoster{}, errInvalid
 	}
@@ -175,9 +208,10 @@ func (r *relay) storeRoster(ctx context.Context, req devicesRequest) (storedRost
 		return storedRoster{}, errForbidden
 	}
 	incoming := storedRoster{
-		IssuedAt:     req.Roster.IssuedAt,
-		Revoked:      req.Roster.Revoked,
-		Participants: make(map[string]string, len(req.Roster.Participants)),
+		IssuedAt:      req.Roster.IssuedAt,
+		Revoked:       req.Roster.Revoked,
+		FinalDeletion: finalDeletion,
+		Participants:  make(map[string]string, len(req.Roster.Participants)),
 	}
 	for _, participant := range req.Roster.Participants {
 		incoming.Participants[digest(req.Environment, participant.RecordName)] = participant.Permission
@@ -190,32 +224,54 @@ func (r *relay) storeRoster(ctx context.Context, req devicesRequest) (storedRost
 	if incoming.IssuedAt > now.Add(24*time.Hour).UnixMilli() {
 		return storedRoster{}, errInvalid
 	}
-	// The incoming roster stays immutable across attempts: a retried
-	// transaction must save the request's value, never one captured by an
-	// earlier attempt. Each attempt assigns the result before returning.
-	var result storedRoster
-	err = r.store.transact(ctx, func(tx rows) error {
-		var previous storedRoster
-		found, err := tx.load(rosterKey(req.Environment, req.Diary), now, &previous)
-		if err != nil {
-			return err
-		}
-		// An older upload never rolls the stored roster back or refreshes its
-		// TTL. An equal timestamp may only re-upload identical content; a
-		// different participant set at the same timestamp is fenced out, so
-		// a conflicting roster cannot silently replace the stored one.
-		if found && (previous.IssuedAt > incoming.IssuedAt ||
-			(previous.IssuedAt == incoming.IssuedAt && !sameParticipants(previous, incoming))) {
-			result = previous
-			return nil
-		}
-		result = incoming
-		return tx.save(rosterKey(req.Environment, req.Diary), now.Add(rosterTTL), incoming)
-	})
+	return incoming, nil
+}
+
+func selectRoster(tx rows, req devicesRequest, incoming storedRoster, now time.Time) (storedRoster, bool, error) {
+	var previous storedRoster
+	found, err := tx.load(rosterKey(req.Environment, req.Diary), now, &previous)
 	if err != nil {
-		return storedRoster{}, err
+		return storedRoster{}, false, err
 	}
-	return result, nil
+	if found && previous.FinalDeletion {
+		if incoming.FinalDeletion && previous.IssuedAt == incoming.IssuedAt && sameParticipants(previous, incoming) {
+			return previous, false, nil
+		}
+		return storedRoster{}, false, errConflict
+	}
+	if found && (previous.IssuedAt > incoming.IssuedAt ||
+		(previous.IssuedAt == incoming.IssuedAt && !sameParticipants(previous, incoming))) {
+		return previous, false, nil
+	}
+	return incoming, true, nil
+}
+
+func saveRoster(tx rows, req devicesRequest, roster storedRoster, now time.Time) error {
+	expiry := now.Add(rosterTTL)
+	if roster.FinalDeletion {
+		expiry = time.Time{}
+	}
+	return tx.save(rosterKey(req.Environment, req.Diary), expiry, roster)
+}
+
+// The owner explicitly confirms the exact share target after the corresponding
+// action. Legacy registration requests cannot distinguish an attempted delete
+// from a completed one and therefore cannot install a revoked roster.
+func (r *relay) confirmRosterRevocation(ctx context.Context, req rosterRevocationRequest, auth credentials) error {
+	if req.Roster == nil || !req.Roster.Revoked {
+		return errInvalid
+	}
+	if err := r.authorize(ctx, req.installationRequest, auth, true); err != nil {
+		return err
+	}
+	stored, err := r.storeRosterWithMode(ctx, req.devicesRequest, req.FinalDeletion)
+	if err != nil {
+		return err
+	}
+	if stored.IssuedAt != req.Roster.IssuedAt || !stored.Revoked || stored.FinalDeletion != req.FinalDeletion {
+		return errConflict
+	}
+	return nil
 }
 
 // access resolves the caller's share access from the stored roster. The
@@ -223,12 +279,16 @@ func (r *relay) storeRoster(ctx context.Context, req devicesRequest) (storedRost
 // same diary, so both paths address one family. A revoked roster authorizes
 // only the owner; everyone else is rejected without a CloudKit fallback.
 func (s storedRoster) access(environment, caller string, d diaryRef) (shareAccess, error) {
-	current := digest(environment, caller)
+	return s.accessForParticipant(environment, digest(environment, caller), d)
+}
+
+func (s storedRoster) accessForParticipant(environment, current string, d diaryRef) (shareAccess, error) {
+	owner := digest(environment, d.OwnerRecordName)
 	permission, ok := s.Participants[current]
-	if !ok || s.Participants[digest(environment, d.OwnerRecordName)] != "owner" {
+	if !ok || s.Participants[owner] != "owner" {
 		return shareAccess{}, errForbidden
 	}
-	if s.Revoked && caller != d.OwnerRecordName {
+	if s.FinalDeletion || (s.Revoked && current != owner) {
 		return shareAccess{}, errForbidden
 	}
 	accepted := make(map[string]bool, len(s.Participants))
@@ -243,17 +303,15 @@ func (s storedRoster) access(environment, caller string, d diaryRef) (shareAcces
 	}, nil
 }
 
-// membership resolves the caller's access to a diary. A stored owner roster
-// is authoritative when present; otherwise the relay falls back to the
-// private/shared CloudKit share lookup, which serves older clients and
-// accounts without Advanced Data Protection.
+// membership resolves the caller's access solely from an owner-published
+// roster and public identity. Missing evidence is not a grant of access.
 func (r *relay) membership(ctx context.Context, req signedRequest) (shareAccess, error) {
 	stored, found, err := r.loadRoster(ctx, req.Environment, req.Diary)
 	if err != nil {
 		return shareAccess{}, err
 	}
 	if !found {
-		return r.ck.verify(ctx, req)
+		return shareAccess{}, errForbidden
 	}
 	if r.identity == nil {
 		return shareAccess{}, errUnavailable
@@ -269,17 +327,22 @@ func (r *relay) register(ctx context.Context, req devicesRequest, auth credentia
 	if err := r.authorize(ctx, req.installationRequest, auth, true); err != nil {
 		return err
 	}
+	if req.Roster != nil && req.Roster.Revoked {
+		return errConflict
+	}
 	var access shareAccess
 	var err error
+	var incoming *storedRoster
 	if req.Roster != nil {
-		var stored storedRoster
-		stored, err = r.storeRoster(ctx, req)
+		var prepared storedRoster
+		prepared, err = r.prepareOwnerRoster(ctx, req, false)
 		if err != nil {
 			r.observeAuth(ctx, "membership", err)
 			return err
 		}
-		// storeRoster confirmed the caller is the diary owner.
-		access, err = stored.access(req.Environment, req.Diary.OwnerRecordName, req.Diary)
+		incoming = &prepared
+		// prepareOwnerRoster confirmed the caller is the diary owner.
+		access, err = prepared.access(req.Environment, req.Diary.OwnerRecordName, req.Diary)
 		r.observeAuth(ctx, "membership", err)
 		if err != nil {
 			return err
@@ -296,6 +359,37 @@ func (r *relay) register(ctx context.Context, req devicesRequest, auth credentia
 	registered := false
 	err = r.store.transact(ctx, func(tx rows) error {
 		registered = false
+		var retirement string
+		retired, err := tx.load(retiredSecretKey(req.installationRequest, auth.hash), now, &retirement)
+		if err != nil {
+			return err
+		}
+		if retired {
+			return errUnauthorized
+		}
+		// Membership and identity resolution can suspend. Validate the
+		// authoritative roster inside the same transaction as the write.
+		var roster storedRoster
+		var saveIncoming bool
+		if incoming != nil {
+			roster, saveIncoming, err = selectRoster(tx, req, *incoming, now)
+			if err != nil {
+				return err
+			}
+		} else {
+			var found bool
+			found, err = tx.load(rosterKey(req.Environment, req.Diary), now, &roster)
+			if err != nil {
+				return err
+			}
+			if !found {
+				return errForbidden
+			}
+		}
+		access, err = roster.accessForParticipant(req.Environment, access.Current, req.Diary)
+		if err != nil {
+			return err
+		}
 		var install installation
 		ok, err := tx.load(req.key(), now, &install)
 		if err != nil {
@@ -326,6 +420,23 @@ func (r *relay) register(ctx context.Context, req devicesRequest, auth credentia
 		} else {
 			install = installation{SecretHash: auth.hash, Participant: access.Current, Families: make(map[string]string)}
 		}
+		if install.FencedFamilies[access.Family] && req.RegistrationID == "" {
+			return errConflict
+		}
+		if install.PendingUnregister[access.Family] != "" {
+			return errUnavailable
+		}
+		if req.RegistrationID != "" {
+			var tombstone bool
+			found, err := tx.load(exactRegistrationFence(req.installationRequest, access.Family, req.RegistrationID, auth.hash),
+				now, &tombstone)
+			if err != nil {
+				return err
+			}
+			if found {
+				return errConflict
+			}
+		}
 		if _, exists := install.Families[access.Family]; !exists && len(install.Families) >= maxFamilies {
 			return errForbidden
 		}
@@ -337,7 +448,14 @@ func (r *relay) register(ctx context.Context, req devicesRequest, auth credentia
 			return err
 		}
 		if exists && req.Revision < previous.Revision {
+			if req.RegistrationID != "" {
+				return errConflict
+			}
 			return nil
+		}
+		// A legacy registration cannot replace one fenced by a newer client.
+		if exists && previous.RegistrationID != "" && req.RegistrationID == "" {
+			return errConflict
 		}
 		kinds := slices.Clone(req.Kinds)
 		slices.Sort(kinds)
@@ -345,6 +463,9 @@ func (r *relay) register(ctx context.Context, req devicesRequest, auth credentia
 		startToken := strings.ToLower(req.PushToStartToken)
 		fingerprint := digest(req.Diary.ID, deviceToken, startToken, strings.Join(kinds, ","),
 			strconv.FormatBool(req.RetainDeviceToken))
+		if req.RegistrationID != "" {
+			fingerprint = digest(fingerprint, req.RegistrationID)
+		}
 		if req.SuppressActivities {
 			fingerprint = digest(fingerprint, "suppressActivities")
 		}
@@ -358,7 +479,7 @@ func (r *relay) register(ctx context.Context, req devicesRequest, auth credentia
 			deviceToken = previous.DeviceToken
 		}
 		member := registration{
-			Revision: req.Revision, Fingerprint: fingerprint, Participant: access.Current,
+			Revision: req.Revision, RegistrationID: req.RegistrationID, Fingerprint: fingerprint, Participant: access.Current,
 			DiaryID: req.Diary.ID, Kinds: kinds,
 			DeviceToken: deviceToken, PushToStartToken: startToken, SuppressActivities: req.SuppressActivities,
 			LocalizedAlertsV1: req.LocalizedAlertsV1, AlertLanguage: req.AlertLanguage,
@@ -398,6 +519,11 @@ func (r *relay) register(ctx context.Context, req devicesRequest, auth credentia
 		if err := tx.save(key, expiry, member); err != nil {
 			return err
 		}
+		if saveIncoming {
+			if err := saveRoster(tx, req, roster, now); err != nil {
+				return err
+			}
+		}
 		registered = true
 		return tx.save(req.key(), expiry, install)
 	})
@@ -414,6 +540,277 @@ func (r *relay) register(ctx context.Context, req devicesRequest, auth credentia
 		}
 	}
 	return r.cleanupFamily(ctx, req.Environment, access, req.InstallationID)
+}
+
+type unregisterReceipt struct {
+	Family         string
+	DiaryID        string
+	Revision       uint64
+	RegistrationID string
+	Completed      bool
+}
+
+func exactRegistrationFence(input installationRequest, family, registrationID, secretHash string) string {
+	return "exact-unregister/" + digest(input.key(), family, registrationID, secretHash)
+}
+
+func retiredSecretKey(input installationRequest, secretHash string) string {
+	return "retired-installation/" + digest(input.key(), secretHash)
+}
+
+// Fence an unconfirmed attempt only when that exact generation is not the
+// current registration. An active match must use exact unregister instead.
+// Both paths are idempotent and cannot remove a newer generation.
+func (r *relay) fenceUnconfirmedRegistration(ctx context.Context, req exactUnregisterRequest, auth credentials) error {
+	now := r.now()
+	family := digest(req.Environment, req.Diary.OwnerRecordName, req.Diary.ZoneName, req.Diary.ShareRecordName)
+	receipt := unregisterReceipt{
+		Family: family, DiaryID: req.Diary.ID, Revision: req.Revision, RegistrationID: req.RegistrationID, Completed: true,
+	}
+	receiptKey := "registration-fence-receipt/" + digest(req.key(), req.OperationID, auth.hash)
+	return r.store.transact(ctx, func(tx rows) error {
+		var install installation
+		found, err := tx.load(req.key(), now, &install)
+		if err != nil {
+			return err
+		}
+		if found && (install.Revoked || !install.matches(auth.hash)) {
+			return errUnauthorized
+		}
+		if found {
+			if err := charge(tx, now, "unregister/"+req.key(), 60); err != nil {
+				return err
+			}
+		} else if err := chargeAnonymous(tx, now, "registration-fence", auth.source); err != nil {
+			return err
+		}
+		var previous unregisterReceipt
+		found, err = tx.load(receiptKey, now, &previous)
+		if err != nil {
+			return err
+		}
+		if found {
+			if previous != receipt {
+				return errConflict
+			}
+			return nil
+		}
+		var current registration
+		found, err = tx.load(deviceKey(family, req.InstallationID), now, &current)
+		if err != nil {
+			return err
+		}
+		if found && current.RegistrationID == req.RegistrationID {
+			return errConflict
+		}
+		if err := tx.save(exactRegistrationFence(req.installationRequest, family, req.RegistrationID, auth.hash), time.Time{}, true); err != nil {
+			return err
+		}
+		return tx.save(receiptKey, time.Time{}, receipt)
+	})
+}
+
+// The request must match the exact previously confirmed registration. A
+// receipt makes a retry idempotent even after a newer registration is installed.
+func (r *relay) unregisterExact(ctx context.Context, req exactUnregisterRequest, auth credentials) error {
+	now := r.now()
+	family := digest(req.Environment, req.Diary.OwnerRecordName, req.Diary.ZoneName, req.Diary.ShareRecordName)
+	receipt := unregisterReceipt{
+		Family: family, DiaryID: req.Diary.ID, Revision: req.Revision, RegistrationID: req.RegistrationID,
+	}
+	receiptKey := "unregister-receipt/" + digest(req.key(), req.OperationID)
+	needsCleanup := false
+	err := r.store.transact(ctx, func(tx rows) error {
+		var install installation
+		found, err := tx.load(req.key(), now, &install)
+		if err != nil {
+			return err
+		}
+		if !found || install.Revoked || !install.matches(auth.hash) {
+			return errUnauthorized
+		}
+		if err := charge(tx, now, "unregister/"+req.key(), 60); err != nil {
+			return err
+		}
+		var previous unregisterReceipt
+		found, err = tx.load(receiptKey, now, &previous)
+		if err != nil {
+			return err
+		}
+		if found {
+			completed := previous.Completed
+			previous.Completed = false
+			if previous != receipt {
+				return errConflict
+			}
+			if !completed && install.PendingUnregister[family] != req.OperationID {
+				return errConflict
+			}
+			needsCleanup = !completed
+			return nil
+		}
+		var device registration
+		found, err = tx.load(deviceKey(family, req.InstallationID), now, &device)
+		if err != nil {
+			return err
+		}
+		if !found || install.Families[family] != req.Diary.ID || device.DiaryID != req.Diary.ID ||
+			device.Participant != install.Participant ||
+			device.Revision != req.Revision || device.RegistrationID != req.RegistrationID {
+			return errConflict
+		}
+		if install.PendingUnregister[family] != "" {
+			return errConflict
+		}
+		device.Inactive = true
+		expiry := now.Add(deviceTTL)
+		if err := tx.save(deviceKey(family, req.InstallationID), expiry, device); err != nil {
+			return err
+		}
+		if install.PendingUnregister == nil {
+			install.PendingUnregister = make(map[string]string)
+		}
+		install.PendingUnregister[family] = req.OperationID
+		if err := tx.save(req.key(), expiry, install); err != nil {
+			return err
+		}
+		if err := tx.save(receiptKey, expiry, receipt); err != nil {
+			return err
+		}
+		needsCleanup = true
+		return nil
+	})
+	if err != nil || !needsCleanup {
+		return err
+	}
+	fence := &exactCleanupFence{
+		installation: req.installationRequest, operationID: req.OperationID,
+		registrationID: req.RegistrationID, revision: req.Revision,
+	}
+	if err := r.cleanupDevice(ctx, req.Environment, shareAccess{Family: family}, req.InstallationID, req.Diary.ID, fence); err != nil {
+		return err
+	}
+	return r.store.transact(ctx, func(tx rows) error {
+		now := r.now()
+		var install installation
+		found, err := tx.load(req.key(), now, &install)
+		if err != nil {
+			return err
+		}
+		if !found || install.Revoked || !install.matches(auth.hash) {
+			return errUnauthorized
+		}
+		// Another retry may have completed while this invocation was cleaning
+		// up. Acknowledge only the same completed operation; never touch a
+		// registration that was installed after that completion.
+		var previous unregisterReceipt
+		found, err = tx.load(receiptKey, now, &previous)
+		if err != nil {
+			return err
+		}
+		if !found {
+			return errConflict
+		}
+		completed := previous.Completed
+		previous.Completed = false
+		if previous != receipt {
+			return errConflict
+		}
+		if completed {
+			return nil
+		}
+		if install.PendingUnregister[family] != req.OperationID {
+			return errConflict
+		}
+		var device registration
+		found, err = tx.load(deviceKey(family, req.InstallationID), now, &device)
+		if err != nil {
+			return err
+		}
+		if !found || device.RegistrationID != req.RegistrationID || device.Revision != req.Revision {
+			return errConflict
+		}
+		if err := tx.remove(deviceKey(family, req.InstallationID)); err != nil {
+			return err
+		}
+		var members map[string]time.Time
+		if _, err := tx.load(familyKey(family), now, &members); err != nil {
+			return err
+		}
+		delete(members, req.InstallationID)
+		if err := saveMemberIndex(tx, family, members, now); err != nil {
+			return err
+		}
+		delete(install.Families, family)
+		delete(install.PendingUnregister, family)
+		if install.FencedFamilies == nil {
+			install.FencedFamilies = make(map[string]bool)
+		}
+		install.FencedFamilies[family] = true
+		expiry := now.Add(deviceTTL)
+		if err := tx.save(req.key(), expiry, install); err != nil {
+			return err
+		}
+		// A delayed registration can outlive the normal device TTL. Its exact
+		// generation must never replace a newer registration after expiry.
+		if err := tx.save(exactRegistrationFence(req.installationRequest, family, req.RegistrationID, auth.hash), time.Time{}, true); err != nil {
+			return err
+		}
+		receipt.Completed = true
+		return tx.save(receiptKey, expiry, receipt)
+	})
+}
+
+// An installation can be retired only after every exact family registration
+// has been removed. A retry cannot retire an installation with newer families.
+func (r *relay) retireInstallation(ctx context.Context, req retireInstallationRequest, auth credentials) error {
+	now := r.now()
+	return r.store.transact(ctx, func(tx rows) error {
+		var retirement string
+		retired, err := tx.load(retiredSecretKey(req.installationRequest, auth.hash), now, &retirement)
+		if err != nil {
+			return err
+		}
+		if retired {
+			if retirement == req.OperationID {
+				return nil
+			}
+			return errConflict
+		}
+		var install installation
+		found, err := tx.load(req.key(), now, &install)
+		if err != nil {
+			return err
+		}
+		if !found {
+			if err := chargeAnonymous(tx, now, "retire", auth.source); err != nil {
+				return err
+			}
+			return tx.save(retiredSecretKey(req.installationRequest, auth.hash), time.Time{}, req.OperationID)
+		}
+		if !install.matches(auth.hash) {
+			return errUnauthorized
+		}
+		if install.Revoked {
+			if install.RetireOperationID == req.OperationID {
+				return nil
+			}
+			return errConflict
+		}
+		if len(install.Families) != 0 || len(install.PendingUnregister) != 0 || len(install.Cleanup) != 0 {
+			return errConflict
+		}
+		install.Revoked = true
+		install.Participant = ""
+		install.Families = nil
+		install.Cleanup = nil
+		install.FencedFamilies = nil
+		install.PendingUnregister = nil
+		install.RetireOperationID = req.OperationID
+		// Retirement is an account-switch privacy fence, not an expiring
+		// device registration. A delayed legacy request must never revive it.
+		return tx.save(req.key(), time.Time{}, install)
+	})
 }
 
 func (r *relay) unregister(ctx context.Context, req unregisterRequest, auth credentials) error {
@@ -482,7 +879,7 @@ func (r *relay) unregister(ctx context.Context, req unregisterRequest, auth cred
 			continue
 		}
 		verifyObservation(ctx)
-		if err := r.cleanupDevice(ctx, req.Environment, shareAccess{Family: family}, req.InstallationID, diary); err != nil {
+		if err := r.cleanupDevice(ctx, req.Environment, shareAccess{Family: family}, req.InstallationID, diary, nil); err != nil {
 			failures = errors.Join(failures, err)
 			continue
 		}
@@ -623,7 +1020,7 @@ func (r *relay) event(ctx context.Context, req eventRequest, auth credentials) e
 		group.Add(1)
 		go func() {
 			defer group.Done()
-			if err := r.deliver(ctx, req.Environment, access, id, event.EventID, &event, false, ""); err != nil {
+			if err := r.deliver(ctx, req.Environment, access, id, event.EventID, &event, false, "", nil); err != nil {
 				failures <- err
 			}
 		}()
@@ -773,5 +1170,5 @@ func (r *relay) activity(ctx context.Context, req activitiesRequest, auth creden
 	if err != nil || !deliver {
 		return err
 	}
-	return r.deliver(ctx, req.Environment, access, req.InstallationID, req.EventID, nil, false, "")
+	return r.deliver(ctx, req.Environment, access, req.InstallationID, req.EventID, nil, false, "", nil)
 }

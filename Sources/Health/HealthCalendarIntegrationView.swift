@@ -2,8 +2,11 @@ import EventKit
 import SwiftUI
 
 struct HealthCalendarIntegrationView: View {
+    let health: HealthStore
+    let epoch: UUID
     let babyID: UUID
     let visitID: UUID
+    let visitSnapshot: HealthRecord
     let title: String
     let displayTitle: String
     let doctor: String
@@ -13,19 +16,30 @@ struct HealthCalendarIntegrationView: View {
     let timeZoneID: String
     @Binding var calendarSheet: CalendarSheet?
     let calendarDismissals: Int
-    let applyTime: (Date, Int) async throws -> Void
+    let applyTime: (
+        HealthCalendarIntegrationStore.Event, HealthCalendarIntegrationStore.Link,
+        HealthCalendarVisitIdentity, UUID?
+    ) async throws -> Bool
 
     @State private var record: HealthCalendarIntegrationStore.Record?
+    @State private var identity: HealthCalendarVisitIdentity?
+    @State private var loadFailed = false
     @State private var resolution: HealthCalendarIntegrationStore.Resolution?
     @State private var refresh = 0
     @State private var checkingLink = false
     @State private var savedCopy = false
     @State private var confirmingUnlink = false
+    @State private var unlinkTarget: (identity: HealthCalendarVisitIdentity, revision: UUID?)?
     @State private var applyingTime = false
     @State private var proposal: HealthCalendarIntegrationStore.Event?
     @State private var message: String?
 
     private let store = HealthCalendarIntegrationStore.shared
+
+    private struct LoadKey: Equatable {
+        let refresh: Int
+        let visitSnapshot: HealthRecord
+    }
 
     enum CalendarSheet: Identifiable {
         case copy(HealthCalendarIntegrationStore.Visit, URL, (Bool) -> Void)
@@ -67,12 +81,25 @@ struct HealthCalendarIntegrationView: View {
         Section {
             if canAddCopy {
                 Button {
+                    let openedVisit = visitSnapshot
                     calendarSheet = .copy(visit, HealthLink.visitURL(babyID: babyID, visitID: visitID)) { saved in
                         calendarSheet = nil
                         guard saved else { return }
                         savedCopy = true
                         Task {
-                            await perform { try await store.markCopied(babyID: babyID, visitID: visitID) }
+                            do {
+                                let target = try await health.calendarVisitIdentity(openedVisit, epoch: epoch)
+                                let current = try await health.calendarRecord(target, epoch: epoch)
+                                try await health.writeCalendar(
+                                    .copied, identity: target, expectedRevision: current.revision, epoch: epoch
+                                )
+                            } catch {
+                                message = String(localized: """
+                                Событие сохранено в Календаре, но отметку сохранить не удалось. \
+                                Проверьте Календарь перед повторным добавлением.
+                                """)
+                            }
+                            refresh += 1
                         }
                     }
                 } label: {
@@ -89,19 +116,34 @@ struct HealthCalendarIntegrationView: View {
                 Button("Проверить связанное событие") { checkingLink = true }
                     .disabled(checkingLink)
                 Button("Выбрать другое событие", action: showPicker)
-                Button("Отвязать событие", role: .destructive) { confirmingUnlink = true }
-                    .alert("Отвязать событие?", isPresented: $confirmingUnlink) {
-                        Button("Отвязать", role: .destructive) {
-                            Task {
-                                await perform { try await store.setLink(nil, babyID: babyID, visitID: visitID) }
+                Button("Отвязать событие", role: .destructive) {
+                    guard let identity, let record else { return }
+                    unlinkTarget = (identity, record.revision)
+                    confirmingUnlink = true
+                }
+                .alert("Отвязать событие?", isPresented: $confirmingUnlink) {
+                    Button("Отвязать", role: .destructive) {
+                        guard let target = unlinkTarget else { return }
+                        unlinkTarget = nil
+                        Task {
+                            await perform {
+                                try await health.writeCalendar(
+                                    .unlink, identity: target.identity, expectedRevision: target.revision,
+                                    epoch: epoch
+                                )
                             }
                         }
-                        Button("Отмена", role: .cancel) {}
-                    } message: {
-                        Text("Визит и событие останутся без изменений.")
                     }
+                    Button("Отмена", role: .cancel) { unlinkTarget = nil }
+                } message: {
+                    Text("Визит и событие останутся без изменений.")
+                }
             } else {
                 Button("Связать с событием", action: showPicker)
+                    .disabled(identity == nil || record == nil)
+            }
+            if loadFailed {
+                Button("Повторить") { refresh += 1 }
             }
         } header: {
             Text("Apple Календарь")
@@ -117,17 +159,25 @@ struct HealthCalendarIntegrationView: View {
         .onChange(of: calendarDismissals) {
             refresh += 1
         }
-        .task(id: refresh) {
+        .onChange(of: visitSnapshot) {
+            resetLoadedLink()
+        }
+        .task(id: LoadKey(refresh: refresh, visitSnapshot: visitSnapshot)) {
             do {
-                let current = try await store.record(babyID: babyID, visitID: visitID)
+                let target = try await health.calendarVisitIdentity(visitSnapshot, epoch: epoch)
+                let current = try await health.calendarRecord(target, epoch: epoch)
                 try Task.checkCancellation()
                 if current.link?.salt != record?.link?.salt {
                     resolution = nil
                 }
+                identity = target
                 record = current
+                loadFailed = false
             } catch is CancellationError {
                 return
             } catch {
+                resetLoadedLink()
+                loadFailed = true
                 message = String(localized: "Не удалось прочитать локальную связь с календарём.")
             }
         }
@@ -154,9 +204,22 @@ struct HealthCalendarIntegrationView: View {
         }
     }
 
+    private func resetLoadedLink() {
+        identity = nil
+        record = nil
+        resolution = nil
+        savedCopy = false
+    }
+
     private func showPicker() {
+        guard let identity, let record else { return }
+        let selectedVisit = visit
+        let expected = record.revision
         calendarSheet = .picker(visit) { event in
-            try await store.link(event, visit: visit, babyID: babyID, visitID: visitID)
+            try await health.writeCalendar(
+                .select(event, selectedVisit), identity: identity,
+                expectedRevision: expected, epoch: epoch
+            )
         }
     }
 
@@ -234,13 +297,16 @@ struct HealthCalendarIntegrationView: View {
     }
 
     private func apply(_ event: HealthCalendarIntegrationStore.Event, link: HealthCalendarIntegrationStore.Link) {
+        guard let identity, let record else { return }
+        let expected = record.revision
         applyingTime = true
         Task {
             defer { applyingTime = false }
             await perform {
-                try await store.check(event)
-                try await applyTime(event.start, event.minutes)
-                try await store.recordAppliedTime(event, link: link, babyID: babyID, visitID: visitID)
+                let savedLink = try await applyTime(event, link, identity, expected)
+                if !savedLink {
+                    message = String(localized: "Время визита сохранено, но связь с календарём не удалось обновить.")
+                }
             }
         }
     }
