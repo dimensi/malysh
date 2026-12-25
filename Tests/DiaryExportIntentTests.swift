@@ -24,9 +24,9 @@ final class DiaryExportIntentTests: XCTestCase {
         // DA/RE: a live CloudKit response for B must not authorize A's open pair,
         // even if B can fetch a record with the same CloudKit identity.
         let owner = DiaryStoreOwnership.cloud(account: "account-A")
-        XCTAssertNoThrow(try DiaryAutoExportRuntime.requireMatchingCloudAccount("account-A", ownership: owner))
-        XCTAssertThrowsError(try DiaryAutoExportRuntime.requireMatchingCloudAccount("account-B", ownership: owner))
-        XCTAssertThrowsError(try DiaryAutoExportRuntime.requireMatchingCloudAccount("account-A", ownership: .local))
+        XCTAssertTrue(owner.matchesCloud(account: "account-A"))
+        XCTAssertFalse(owner.matchesCloud(account: "account-B"))
+        XCTAssertFalse(DiaryStoreOwnership.local.matchesCloud(account: "account-A"))
         XCTAssertNoThrow(try DiaryAutoExportRuntime.requireReadableDiary(diary.id, in: persistence))
     }
 
@@ -83,6 +83,7 @@ final class DiaryExportIntentTests: XCTestCase {
             let namesAfterSwitch = try await shortcut.profiles(matching: [profile.id])
             XCTAssertEqual(account, "account-B", "The descriptor must have read the name before the transition")
             XCTAssertTrue(namesAfterSwitch.isEmpty)
+            XCTAssertFalse(persistence.isLoaded, "Denying the catalogue must also suspend A's open pair")
 
             account = "account-B"
             await assertFailure(.diaryUnavailable) { _ = try await exporterRuntime.shortcutDescriptor(for: binding) }
@@ -117,12 +118,23 @@ final class DiaryExportIntentTests: XCTestCase {
             var iterator = entered.stream.makeAsyncIterator()
             _ = await iterator.next()
             // B is already observable through CloudKit, before any account notification.
+            let previousGeneration = persistence.generation
             account = "account-B"
             release.continuation.yield()
             await assertFailure(.diaryUnavailable) { try await validation.value }
+            XCTAssertFalse(persistence.isLoaded)
             XCTAssertEqual(receiver.requests.count, 1)
 
             account = "account-A"
+            try await runtime.ensureStoresOpen()
+            XCTAssertThrowsError(try persistence.requireLiveStoreAccount("account-B", generation: previousGeneration))
+            XCTAssertThrowsError(try persistence.requireLiveStoreAccount(
+                CKCurrentUserDefaultName,
+                generation: persistence.generation
+            ))
+            XCTAssertTrue(persistence.isLoaded)
+            let reopenedCatalogue = try await exporterRuntime.catalogueGuard()
+            XCTAssertTrue(reopenedCatalogue())
             let interrupted = Task {
                 try await exporterRuntime.validate(binding) {
                     entered.continuation.yield()
@@ -135,6 +147,7 @@ final class DiaryExportIntentTests: XCTestCase {
             _ = await iterator.next()
             persistence.handleAccountChanged()
             XCTAssertFalse(catalogueStillValid())
+            XCTAssertFalse(reopenedCatalogue())
             release.continuation.yield()
             await assertFailure(.diaryUnavailable) { try await interrupted.value }
             XCTAssertEqual(receiver.requests.count, 1)

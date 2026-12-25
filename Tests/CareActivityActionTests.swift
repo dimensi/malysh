@@ -6,6 +6,174 @@ import XCTest
 
 @MainActor
 final class CareActivityActionTests: XCTestCase {
+    // DA/SI/I: a direct remote Stop must use the open pair's live account,
+    // recheck access after suspension, and leave local offline timers usable.
+    func testRemoteStopRequiresLiveAccountWithoutBreakingOfflineStop() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let persistence = Persistence(directory: directory, cloudEnabled: true) {
+            $0.cloudKitContainerOptions = nil
+        }
+        persistence.storeAccountProvider = { "account-A" }
+        try await persistence.load()
+        let baby = Baby(name: "A")
+        try persistence.saveBaby(baby)
+        let store = AppStore(persistence: persistence, activityCoordinator: RecordingCareCoordinator())
+        await store.load(checkCloudAccount: false)
+        persistence.cloudAccountDidChange = { _ in store.handleCloudAccountChange() }
+        let babyID = baby.id
+        let active = CareEvent(babyID: babyID, kind: .sleep, start: Date().addingTimeInterval(-60))
+        try store.save(active)
+
+        var checks = 0
+        persistence.storeAccountProvider = {
+            checks += 1
+            return "account-B"
+        }
+        do {
+            _ = try await store.finishRemote(eventID: UUID(), babyID: babyID)
+            XCTFail("B must not reach the remote operation using A's open pair")
+        } catch {
+            guard case Persistence.Failure.accountUnavailable = error else { throw error }
+        }
+        XCTAssertEqual(checks, 1)
+        XCTAssertFalse(persistence.isLoaded, "A confirmed account B must suspend A even before CKAccountChanged")
+        XCTAssertTrue(store.visibleBabies.isEmpty)
+        persistence.storeAccountProvider = { "account-A" }
+        await store.load(checkCloudAccount: false)
+        XCTAssertNil(try persistence.event(id: active.id, babyID: babyID)?.end)
+
+        persistence.storeAccountProvider = { throw Persistence.Failure.accountUnavailable }
+        try store.finish(eventID: active.id, babyID: babyID)
+        XCTAssertNotNil(try persistence.event(id: active.id, babyID: babyID)?.end)
+        try await persistence.closeStoresForTesting()
+    }
+
+    // DA/I: resolving access, a replaced root or an old account reply cannot
+    // authorize the next remote step; no share is created for a background Stop.
+    func testRemoteAuthorizationRechecksAccessAndTargetAfterWaiting() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let persistence = Persistence(directory: directory, cloudEnabled: true) {
+            $0.cloudKitContainerOptions = nil
+        }
+        persistence.storeAccountProvider = { "account-A" }
+        try await persistence.load()
+        let baby = Baby(name: "A")
+        try persistence.saveBaby(baby)
+        let babyID = baby.id
+        let shared = Baby(name: "Общий")
+        let context = persistence.container.viewContext
+        let root = NSEntityDescription.insertNewObject(forEntityName: "BabyRecord", into: context)
+        try context.assign(root, to: XCTUnwrap(persistence.sharedStore))
+        root.setValue(shared.id, forKey: "id")
+        root.setValue(shared.name, forKey: "name")
+        root.setValue(shared.birthDate, forKey: "birthDate")
+        try root.setValue(JSONEncoder().encode(shared), forKey: "payload")
+        try context.save()
+        let rootURI = root.objectID.uriRepresentation()
+        let generation = persistence.generation
+        var access: DiaryAccessDecision = .readWrite
+        persistence.sharedAccessOverride = { _ in access }
+        persistence.storeAccountProvider = {
+            access = .resolving
+            return "account-A"
+        }
+        do {
+            try await persistence.requireRemoteDiaryAccess(babyID: shared.id, generation: generation, rootURI: rootURI)
+            XCTFail("Access becoming unknown while identity resolves must stop the remote operation")
+        } catch {
+            guard case Persistence.Failure.accountUnavailable = error else { throw error }
+        }
+        access = .readWrite
+        XCTAssertNil(persistence.currentUserRecordName)
+        persistence.storeAccountProvider = {
+            XCTAssertTrue(persistence.rememberCurrentUserRecordName("account-A"))
+            return "account-A"
+        }
+        try await persistence.requireRemoteDiaryAccess(babyID: shared.id, generation: generation, rootURI: rootURI)
+        XCTAssertNotNil(try persistence.baby(id: shared.id))
+
+        XCTAssertNil(try persistence.container.fetchShares(matching: [root.objectID])[root.objectID])
+        var checksWithoutShare = 0
+        do {
+            _ = try await persistence.remoteEventRecord(id: UUID(), babyID: shared.id) {
+                checksWithoutShare += 1
+            }
+            XCTFail("A background Stop must not create a missing share")
+        } catch {
+            guard case Persistence.Failure.accountUnavailable = error else { throw error }
+            XCTAssertEqual(checksWithoutShare, 1)
+        }
+
+        var lifecycleAllowed = true
+        var lifecycleChecks = 0
+        persistence.storeAccountProvider = {
+            lifecycleAllowed = false
+            return "account-A"
+        }
+        do {
+            _ = try await persistence.remoteEventRecord(id: UUID(), babyID: shared.id) {
+                lifecycleChecks += 1
+                guard lifecycleAllowed else { throw Persistence.Failure.diaryChanged }
+            }
+            XCTFail("A deletion started during identity resolution must prevent the CloudKit read")
+        } catch {
+            guard case Persistence.Failure.diaryChanged = error else { throw error }
+        }
+        XCTAssertEqual(lifecycleChecks, 1)
+
+        var replacementURI: URL?
+        persistence.storeAccountProvider = {
+            context.delete(root)
+            try context.save()
+            let replacement = NSEntityDescription.insertNewObject(forEntityName: "BabyRecord", into: context)
+            try context.assign(replacement, to: XCTUnwrap(persistence.sharedStore))
+            replacement.setValue(shared.id, forKey: "id")
+            replacement.setValue(shared.name, forKey: "name")
+            replacement.setValue(shared.birthDate, forKey: "birthDate")
+            try replacement.setValue(JSONEncoder().encode(shared), forKey: "payload")
+            try context.save()
+            replacementURI = replacement.objectID.uriRepresentation()
+            return "account-A"
+        }
+        do {
+            try await persistence.requireRemoteDiaryAccess(babyID: shared.id, generation: generation, rootURI: rootURI)
+            XCTFail("A replacement with the same diary ID must not inherit an in-flight authorization")
+        } catch {
+            guard case Persistence.Failure.diaryChanged = error else { throw error }
+        }
+        let currentRootURI = try XCTUnwrap(replacementURI)
+        XCTAssertNotEqual(currentRootURI, rootURI)
+
+        let started = expectation(description: "live account check suspended")
+        var reply: CheckedContinuation<String, Error>?
+        persistence.storeAccountProvider = {
+            try await withCheckedThrowingContinuation {
+                reply = $0
+                started.fulfill()
+            }
+        }
+        let pending = Task {
+            try await persistence.requireRemoteDiaryAccess(
+                babyID: shared.id, generation: generation, rootURI: currentRootURI
+            )
+        }
+        await fulfillment(of: [started], timeout: 5)
+        persistence.handleAccountChanged()
+        try XCTUnwrap(reply).resume(returning: "account-A")
+        do {
+            try await pending.value
+            XCTFail("A reply from the previous generation must not authorize the remote operation")
+        } catch {
+            XCTAssertFalse(persistence.isLoaded)
+        }
+        persistence.storeAccountProvider = { "account-A" }
+        try await persistence.load()
+        XCTAssertNotNil(try persistence.baby(id: babyID))
+        try await persistence.closeStoresForTesting()
+    }
+
     // P: A coalesced SQLite notification must skip work already done by save and keep external writes.
     func testStoreChangesSkipRefreshedEventsAndIncludeExternalWrites() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

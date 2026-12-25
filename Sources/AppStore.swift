@@ -4195,12 +4195,14 @@ final class AppStore {
         guard ready, !diaryRemovalInProgress else { throw ActivityActionFailure.unavailable }
         try requireWritableProjection(babyID: babyID)
         let generation = persistence.generation
-        guard try persistence.babyObject(id: babyID) != nil else {
+        guard let rootURI = try persistence.babyObject(id: babyID)?.objectID.uriRepresentation() else {
             commitRemovedDiaries([babyID])
             throw ActivityActionFailure.unavailable
         }
-        let fetched = try await persistence.remoteEventRecord(id: eventID, babyID: babyID)
-        try requireCurrentStore(generation: generation)
+        let fetched = try await persistence.remoteEventRecord(id: eventID, babyID: babyID) {
+            try self.requireWritableProjection(babyID: babyID)
+        }
+        try persistence.requireRemoteDiaryTarget(babyID: babyID, generation: generation, rootURI: rootURI)
         try requireWritableProjection(babyID: babyID)
         guard let remote = fetched else {
             if let projected = eventsByID[eventID], projected.babyID == babyID {
@@ -4208,13 +4210,16 @@ final class AppStore {
             }
             throw ActivityActionFailure.unavailable
         }
+        try await persistence.requireRemoteDiaryAccess(babyID: babyID, generation: generation, rootURI: rootURI)
+        try requireCurrentStore(generation: generation)
+        try requireWritableProjection(babyID: babyID)
         guard remote.event.end == nil else { return remote.event }
         let author = try? persistence.currentEventAuthor(babyID: babyID)
         do {
             let ended = endedEvent(remote.event, author: author, at: date)
             try applyEnd(ended, to: remote.record)
             _ = try await remote.database.save(remote.record)
-            try requireCurrentStore(generation: generation)
+            try persistence.requireRemoteDiaryTarget(babyID: babyID, generation: generation, rootURI: rootURI)
             try requireWritableProjection(babyID: babyID)
             enqueuePartnerMutation(
                 PartnerPushMutation(event: ended, previous: remote.event, date: date, actorRole: author?.role),
@@ -4225,14 +4230,18 @@ final class AppStore {
             // The server record moved on: re-apply the end to its newer version once.
             try requireCurrentStore(generation: generation)
             try requireWritableProjection(babyID: babyID)
-            guard let record = error.serverRecord, let event = try? RemoteEventRecord.event(from: record),
-                  event.babyID == babyID
+            try await persistence.requireRemoteDiaryAccess(babyID: babyID, generation: generation, rootURI: rootURI)
+            try requireCurrentStore(generation: generation)
+            try requireWritableProjection(babyID: babyID)
+            guard let record = error.serverRecord, record.recordID == remote.record.recordID,
+                  let event = try? RemoteEventRecord.event(from: record),
+                  event.id == eventID, event.babyID == babyID
             else { throw error }
             guard event.end == nil else { return event }
             let ended = endedEvent(event, author: author, at: date)
             try applyEnd(ended, to: record)
             _ = try await remote.database.save(record)
-            try requireCurrentStore(generation: generation)
+            try persistence.requireRemoteDiaryTarget(babyID: babyID, generation: generation, rootURI: rootURI)
             try requireWritableProjection(babyID: babyID)
             enqueuePartnerMutation(
                 PartnerPushMutation(event: ended, previous: event, date: date, actorRole: author?.role),

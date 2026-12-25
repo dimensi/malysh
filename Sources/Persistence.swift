@@ -166,9 +166,20 @@ final class Persistence {
             .sink { [weak self] _ in self?.handleAccountChanged() }
     }
 
-    /// One `.CKAccountChanged` delivery: capture the confirmed identity before
-    /// clearing it, then hand it to the observer. Internal for the regression
-    /// test.
+    /// A live lookup may observe a switch before `.CKAccountChanged`. Never
+    /// let a late reply suspend a newer pair, or treat an unknown ID as logout.
+    func requireLiveStoreAccount(_ account: String, generation expected: UUID) throws {
+        try requireStoreGeneration(expected)
+        guard let ownership = confirmedStoreOwnership, ownership.scope == .cloud,
+              let name = FamilyMember.stableRecordName(account)
+        else { throw Failure.accountUnavailable }
+        guard ownership.matchesCloud(account: name) else {
+            handleAccountChanged()
+            throw Failure.accountUnavailable
+        }
+    }
+
+    /// Capture the confirmed identity before clearing it, then notify the observer.
     func handleAccountChanged() {
         let confirmedAccount = currentUserRecordName
         verifiedStoreAccount = nil
@@ -887,15 +898,45 @@ final class Persistence {
         ).first.map { try decode($0) }
     }
 
+    func requireRemoteDiaryTarget(babyID: UUID, generation: UUID, rootURI: URL) throws {
+        try requireStoreGeneration(generation)
+        guard try babyObject(id: babyID)?.objectID.uriRepresentation() == rootURI
+        else { throw Failure.diaryChanged }
+    }
+
+    /// Direct CloudKit actions need a fresh identity, not the cached account
+    /// that originally opened the pair. Keep the target stable across the await.
+    func requireRemoteDiaryAccess(babyID: UUID, generation expected: UUID, rootURI: URL) async throws {
+        try requireRemoteDiaryTarget(babyID: babyID, generation: expected, rootURI: rootURI)
+        guard cloudEnabled, let ownership = confirmedStoreOwnership, ownership.scope == .cloud,
+              try diaryAccess(babyID: babyID).canWrite
+        else { throw Failure.accountUnavailable }
+        let accountGeneration = currentUserIdentityGeneration
+        let account = try await storeAccountProvider()
+        try requireLiveStoreAccount(account, generation: expected)
+        try requireRemoteDiaryTarget(babyID: babyID, generation: expected, rootURI: rootURI)
+        guard cloudEnabled, confirmedStoreOwnership == ownership, currentUserIdentityGeneration == accountGeneration,
+              try diaryAccess(babyID: babyID).canWrite
+        else { throw Failure.accountUnavailable }
+    }
+
     /// Reads a mirrored event straight from CloudKit when the local import has
     /// not delivered its row yet. The diary's share resolves the database and
     /// zone matching its store; Core Data does not guarantee UUID string case,
     /// so an empty query retries with the lowercased spelling.
-    func remoteEventRecord(id: UUID, babyID: UUID) async throws -> RemoteEventRecord? {
-        let share = try await share(babyID: babyID)
+    func remoteEventRecord(id: UUID, babyID: UUID, validate: () throws -> Void) async throws -> RemoteEventRecord? {
+        let generation = generation
+        guard isLoaded, let rootURI = try babyObject(id: babyID)?.objectID.uriRepresentation()
+        else { throw Failure.missingBaby }
+        try await requireRemoteDiaryAccess(babyID: babyID, generation: generation, rootURI: rootURI)
+        try validate()
         guard let baby = try babyObject(id: babyID), let store = baby.objectID.persistentStore else {
             throw Failure.missingStore
         }
+        // A partner timer requires an existing share. Do not create or update
+        // a share as a side effect of resolving a background Stop.
+        guard let share = try container.fetchShares(matching: [baby.objectID])[baby.objectID]
+        else { throw Failure.accountUnavailable }
         let cloud = CKContainer(identifier: Self.containerIdentifier)
         let database = store == privateStore ? cloud.privateCloudDatabase : cloud.sharedCloudDatabase
         func matching(_ idString: String) async throws -> [CKRecord] {
@@ -904,6 +945,9 @@ final class Persistence {
                 predicate: NSPredicate(format: "CD_id == %@", idString)
             )
             let (results, _) = try await database.records(matching: query, inZoneWith: share.recordID.zoneID)
+            try validate()
+            try await requireRemoteDiaryAccess(babyID: babyID, generation: generation, rootURI: rootURI)
+            try validate()
             return results.compactMap { try? $0.1.get() }
         }
         var records = try await matching(id.uuidString)

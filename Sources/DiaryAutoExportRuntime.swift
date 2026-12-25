@@ -245,8 +245,7 @@ final class DiaryAutoExportRuntime {
             try await CareActivityRuntime.current.ensureStoresOpen()
             let stamp = try stamp(for: store)
             let root = try root(for: id, store: store)
-            let identity = try await verify(root.location, ownership: stamp.ownership)
-            try checkAccount(identity, ownership: stamp.ownership)
+            let identity = try await verify(root.location, stamp: stamp)
             try Task.checkCancellation()
             try check(store, stamp: stamp)
             guard try self.root(for: id, store: store) == root else {
@@ -355,33 +354,31 @@ final class DiaryAutoExportRuntime {
         }
     }
 
-    static func requireMatchingCloudAccount(_ account: String, ownership: DiaryStoreOwnership) throws {
-        guard ownership.matchesCloud(account: account) else { throw DiaryAutoExportError.diaryUnavailable }
-    }
-
-    private func checkAccount(_ identity: VerifiedIdentity, ownership: DiaryStoreOwnership) throws {
-        guard ownership.scope == .cloud else { return }
+    private func checkAccount(_ identity: VerifiedIdentity, stamp: Stamp) throws {
+        guard stamp.ownership.scope == .cloud else { return }
         guard case let .account(account) = identity,
               let accountName = FamilyMember.stableRecordName(account.recordName)
         else { throw DiaryAutoExportError.diaryUnavailable }
-        try Self.requireMatchingCloudAccount(accountName, ownership: ownership)
+        try store.persistence.requireLiveStoreAccount(accountName, generation: stamp.generation)
     }
 
-    private func verify(_ location: Location, ownership: DiaryStoreOwnership) async throws -> VerifiedIdentity {
+    private func verify(_ location: Location, stamp: Stamp) async throws -> VerifiedIdentity {
         #if DEBUG
             if let verifiedIdentityOverride {
-                return try await verifiedIdentityOverride()
+                let identity = try await verifiedIdentityOverride()
+                try checkAccount(identity, stamp: stamp)
+                return identity
             }
         #endif
-        return try await verifyLive(location, ownership: ownership)
+        return try await verifyLive(location, stamp: stamp)
     }
 
-    private func verifyLive(_ location: Location, ownership: DiaryStoreOwnership) async throws -> VerifiedIdentity {
+    private func verifyLive(_ location: Location, stamp: Stamp) async throws -> VerifiedIdentity {
         let cloud = CKContainer(identifier: Persistence.containerIdentifier)
         let configuration = CKOperation.Configuration()
         configuration.timeoutIntervalForRequest = 8
         configuration.timeoutIntervalForResource = 15
-        if location == .local, ownership.scope == .local {
+        if location == .local, stamp.ownership.scope == .local {
             // A local diary still lives on a device where the iCloud account
             // can change. Never interpret an unresolved status as signed out.
             switch try await cloud
@@ -396,7 +393,7 @@ final class DiaryAutoExportRuntime {
         guard let accountName = FamilyMember.stableRecordName(account.recordName) else {
             throw DiaryAutoExportError.diaryUnavailable
         }
-        try checkAccount(.account(account), ownership: ownership)
+        try checkAccount(.account(account), stamp: stamp)
         switch location {
         case .local: break
         case let .owned(record):
