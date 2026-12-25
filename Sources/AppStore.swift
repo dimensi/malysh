@@ -265,6 +265,10 @@ final class AppStore {
     private(set) var diaryRemovalInProgress = false
     private var importingDiary = false
     private(set) var pairedRecoveryInProgress = false
+    @ObservationIgnored var pairedReceiptCleanupTask: Task<Void, Never>?
+    #if DEBUG
+        @ObservationIgnored var beforePairedReceiptCleanupWait: (() -> Void)?
+    #endif
     private(set) var replacingDiaryID: UUID?
     private var cloudSwitchDeferredByImport = false
     private var cloudSetup = CloudSetupState()
@@ -361,13 +365,17 @@ final class AppStore {
         canBeginDiaryOperation && !pairedRecoveryInProgress && !persistence.hasPendingPairedRecovery
     }
 
+    var canImportDiary: Bool {
+        canBeginDiaryOperation && !pairedRecoveryInProgress
+    }
+
     private var canBeginDiaryOperation: Bool {
         ready && !cloudSwitchInProgress && !cloudBusy && !acceptingInvitation && !diaryRemovalInProgress
             && pendingShare == nil && !importingDiary && !pendingDiaryDeletion
     }
 
     var canReplaceSelectedDiary: Bool {
-        guard canChangeCloudMode, persistence.isLoaded, let selectedID,
+        guard canImportDiary, persistence.isLoaded, let selectedID,
               visibleBabies.contains(where: { $0.id == selectedID }),
               !photoGallery.hasPendingImport(babyID: selectedID)
         else { return false }
@@ -2752,23 +2760,26 @@ final class AppStore {
         _ snapshot: DiarySnapshot, replacing target: UUID?, pairedRecovery: Bool
     ) async throws {
         appReview.cancelScheduledRequest()
+        // Receipt cleanup may suspend. Resolve the confirmed physical target
+        // before the wait, never from a replacement that inherited its UUID.
+        let targetObjectID = try target.map { try persistence.replaceableDiaryObjectID($0) }
+        try await waitForPairedReceiptCleanup(unlessPaired: pairedRecovery)
         guard canBeginDiaryOperation,
-              pairedRecovery || (!pairedRecoveryInProgress && !persistence.hasPendingPairedRecovery),
+              pairedRecovery || !pairedRecoveryInProgress,
               persistence.isLoaded
         else { throw ActivityActionFailure.unavailable }
         if let target, target != selectedID || !canReplaceSelectedDiary {
             throw Persistence.Failure.diaryChanged
         }
-        let targetObjectID = try target.map { try persistence.replaceableDiaryObjectID($0) }
         importingDiary = true
         replacingDiaryID = target
+        defer { finishDiaryImport() }
+        try await checkIndependentDiaryImport(snapshotID: snapshot.baby.id, replacing: target, paired: pairedRecovery)
         if target != nil {
             bindHealth()
             reconcileMilestoneNotifications()
             await milestoneLifecycle?.suspend()
         }
-        defer { finishDiaryImport() }
-
         let generation = persistence.generation
         let accessRevision = autoExportAccessRevision
         let accountToken = persistence.authorBackfillAccountToken
@@ -2831,6 +2842,7 @@ final class AppStore {
         let wasReplacing = replacingDiaryID != nil
         replacingDiaryID = nil
         importingDiary = false
+        Task { await cleanupOrphanedPairedReceipt() }
         if wasReplacing {
             bindHealth()
         }
@@ -3424,6 +3436,9 @@ final class AppStore {
     }
 
     private func observeHealthWrites() {
+        health.didLoad = { [weak self] in
+            Task { await self?.cleanupOrphanedPairedReceipt() }
+        }
         health.didWrite = { [weak self] in
             guard let self, let id = health.babyID, healthCandidateIDs.contains(id) else { return }
             scheduleHealthCandidateCheck(healthCandidateIDs, force: true)
@@ -4839,6 +4854,15 @@ final class AppStore {
             await checkAccount()
             scheduleRefresh()
         }
+    }
+
+    var pairedRecoveryBlocksCloudRetry: Bool {
+        guard persistence.hasPendingPairedRecovery, !pendingDiaryDeletion, accessBlockedDiaryIDs.isEmpty else {
+            return false
+        }
+        return failedCloudTarget != nil || !persistence.cloudEnabled
+            || cloudSetup.failure(expected: expectedCloudStores) != nil
+            || cloudImport.failure(expected: expectedCloudStores) != nil
     }
 
     func invite() async {

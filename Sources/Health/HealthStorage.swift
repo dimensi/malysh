@@ -76,6 +76,13 @@ struct HealthCalendarVisitIdentity: Sendable {
     let incarnation: UUID
 }
 
+/// Identifies one recovery without storing a backup key or medical records.
+struct HealthRecoveryReceipt: Sendable {
+    let operationID: UUID
+    let babyID: UUID
+    let ownership: Data
+}
+
 actor HealthStorage {
     private nonisolated static let firstBindingLock = NSLock()
     private nonisolated static let transactionLock = NSLock()
@@ -86,6 +93,7 @@ actor HealthStorage {
     enum Write: Sendable {
         case commit(creating: [HealthRecord], updating: [HealthRecord])
         case restore([HealthRecord]), delete(HealthRecord)
+        case pairedRestore([HealthRecord], HealthRecoveryReceipt)
     }
 
     struct Snapshot: Sendable {
@@ -532,10 +540,20 @@ actor HealthStorage {
         let calendarDirectory = calendarDirectory
         return try transaction { context in
             let scope = try Self.resolveScope(access, in: context)
+            let (receipt, alreadyApplied) = try Self.prepareRecoveryReceipt(
+                for: write, scope: scope, access: access, context: context
+            )
+            if alreadyApplied {
+                try access.checkWritable()
+                try Self.save(context, access: access)
+                return []
+            }
             let changes: [(HealthRecord, Change)] = switch write {
             case let .commit(creating, updating):
                 creating.map { ($0, .create) } + updating.map { ($0, .update) }
             case let .restore(batch):
+                batch.map { ($0, .restore) }
+            case let .pairedRestore(batch, _):
                 batch.map { ($0, .restore) }
             case let .delete(record):
                 [(record, .delete)]
@@ -562,12 +580,67 @@ actor HealthStorage {
                 try draftDisk.consume(staged, scope: draftLocation.scope, bound: draftLocation.bound, access: access)
             }
             let removedCalendar = Self.deletedCalendarIncarnations(in: context)
+            if let receipt {
+                let row = try Self.recoveryReceipt(in: context)
+                    ?? NSEntityDescription.insertNewObject(forEntityName: "HealthRecoveryReceipt", into: context)
+                row.setValue(receipt.operationID, forKey: "operationID")
+                row.setValue(receipt.babyID, forKey: "babyID")
+                row.setValue(scope, forKey: "scope")
+                row.setValue(receipt.ownership, forKey: "ownership")
+            }
             try access.checkWritable()
             try Self.save(context, access: access)
             Self.removeCalendarFiles(removedCalendar, directory: calendarDirectory)
 
             return changed
         }
+    }
+
+    private static func prepareRecoveryReceipt(
+        for write: Write, scope: String, access: HealthAccess, context: NSManagedObjectContext
+    ) throws -> (HealthRecoveryReceipt?, Bool) {
+        guard case let .pairedRestore(records, intent) = write else { return (nil, false) }
+        guard intent.babyID == access.babyID else { throw HealthStorageError.conflict }
+        try validateSyncRecords(records, babyID: access.babyID)
+        let existing = try recoveryReceipt(in: context)
+        guard let existing, existing.value(forKey: "operationID") as? UUID == intent.operationID else {
+            return (intent, false)
+        }
+        guard existing.value(forKey: "babyID") as? UUID == intent.babyID,
+              existing.value(forKey: "scope") as? String == scope,
+              existing.value(forKey: "ownership") as? Data == intent.ownership
+        else { throw HealthStorageError.conflict }
+        return (nil, true)
+    }
+
+    /// Removing an obsolete receipt is best effort; the singleton bounds any
+    /// orphan left by a crash and the next recovery replaces it.
+    func clearRecoveryReceipt(_ receipt: HealthRecoveryReceipt) throws {
+        try transaction { context in
+            guard let row = try Self.recoveryReceipt(in: context),
+                  row.value(forKey: "operationID") as? UUID == receipt.operationID,
+                  row.value(forKey: "babyID") as? UUID == receipt.babyID,
+                  row.value(forKey: "ownership") as? Data == receipt.ownership else { return }
+            context.delete(row)
+            try context.save()
+        }
+    }
+
+    /// Caller holds the recovery lease and has proved the journal is absent.
+    func clearOrphanedRecoveryReceipt() throws {
+        try transaction { context in
+            guard let row = try Self.recoveryReceipt(in: context) else { return }
+            context.delete(row)
+            try context.save()
+        }
+    }
+
+    private static func recoveryReceipt(in context: NSManagedObjectContext) throws -> NSManagedObject? {
+        let request = NSFetchRequest<NSManagedObject>(entityName: "HealthRecoveryReceipt")
+        request.fetchLimit = 2
+        let rows = try context.fetch(request)
+        guard rows.count <= 1 else { throw HealthStorageError.damagedRecords }
+        return rows.first
     }
 
     private static func save(_ context: NSManagedObjectContext, access: HealthAccess) throws {
@@ -633,6 +706,12 @@ actor HealthStorage {
         bases.predicate = NSPredicate(format: "babyID == %@ AND scope == %@", babyID as NSUUID, source)
         for row in try rows + context.fetch(bases) {
             row.setValue(target, forKey: "scope")
+        }
+        if let receipt = try recoveryReceipt(in: context),
+           receipt.value(forKey: "babyID") as? UUID == babyID,
+           receipt.value(forKey: "scope") as? String == source
+        {
+            receipt.setValue(target, forKey: "scope")
         }
     }
 
@@ -931,7 +1010,8 @@ actor HealthStorage {
             ofType: NSSQLiteStoreType, at: url, options: sqliteOptions
         )
         guard !model.isConfiguration(withName: nil, compatibleWithStoreMetadata: metadata) else { return }
-        guard let source = [Self.model(includeCalendarIncarnation: false),
+        guard let source = [Self.model(includeRecoveryReceipt: false),
+                            Self.model(includeCalendarIncarnation: false, includeRecoveryReceipt: false),
                             legacyModel(hasSync: false), legacyModel(hasSync: true)].first(where: {
             $0.isConfiguration(withName: nil, compatibleWithStoreMetadata: metadata)
         }) else {
@@ -1002,7 +1082,7 @@ actor HealthStorage {
     }
 
     static func legacyModel(hasSync: Bool) -> NSManagedObjectModel {
-        let model = model(includeCalendarIncarnation: false)
+        let model = model(includeCalendarIncarnation: false, includeRecoveryReceipt: false)
         guard let row = model.entitiesByName["HealthRow"] else { return model }
         row.uniquenessConstraints = [["id"]]
         if !hasSync {
@@ -1030,7 +1110,9 @@ actor HealthStorage {
         return record
     }
 
-    static func model(includeCalendarIncarnation: Bool = true) -> NSManagedObjectModel {
+    static func model(
+        includeCalendarIncarnation: Bool = true, includeRecoveryReceipt: Bool = true
+    ) -> NSManagedObjectModel {
         let row = NSEntityDescription()
         row.name = "HealthRow"
         row.managedObjectClassName = NSStringFromClass(NSManagedObject.self)
@@ -1076,6 +1158,18 @@ actor HealthStorage {
 
         let model = NSManagedObjectModel()
         model.entities = [row, binding, base]
+        if includeRecoveryReceipt {
+            let receipt = NSEntityDescription()
+            receipt.name = "HealthRecoveryReceipt"
+            receipt.managedObjectClassName = NSStringFromClass(NSManagedObject.self)
+            receipt.properties = [
+                attribute("operationID", .UUIDAttributeType),
+                attribute("babyID", .UUIDAttributeType),
+                attribute("scope", .stringAttributeType),
+                attribute("ownership", .binaryDataAttributeType),
+            ]
+            model.entities.append(receipt)
+        }
         model.versionIdentifiers = ["HealthV1"]
 
         return model

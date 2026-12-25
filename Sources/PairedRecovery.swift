@@ -1,6 +1,85 @@
 import Foundation
 
+struct PairedRecoveryDiscard {
+    let candidate: PairedRecoveryJournalStore.DiscardCandidate
+    let generation: UUID
+}
+
 extension AppStore {
+    func waitForPairedReceiptCleanup(unlessPaired: Bool = false) async throws {
+        guard !unlessPaired else { return }
+        let generation = persistence.generation
+        let accessRevision = autoExportAccessRevision
+        while let cleanup = pairedReceiptCleanupTask {
+            #if DEBUG
+                beforePairedReceiptCleanupWait?()
+            #endif
+            await cleanup.value
+        }
+        try Task.checkCancellation()
+        guard persistence.generation == generation, autoExportAccessRevision == accessRevision
+        else { throw Persistence.Failure.diaryChanged }
+    }
+
+    /// Cleanup is best effort and never competes with either kind of import.
+    /// A failed journal read is not proof that the journal is absent.
+    func cleanupOrphanedPairedReceipt() async {
+        if let task = pairedReceiptCleanupTask {
+            await task.value
+            return
+        }
+        let task = Task { [weak self] in
+            guard let self else { return }
+            defer { pairedReceiptCleanupTask = nil }
+            await performOrphanedPairedReceiptCleanup()
+        }
+        pairedReceiptCleanupTask = task
+        await task.value
+    }
+
+    private func performOrphanedPairedReceiptCleanup() async {
+        guard !persistence.hasPendingPairedRecovery,
+              let lease = try? PairedRecoveryJournalStore.acquireLease() else { return }
+        defer { PairedRecoveryJournalStore.releaseLease(lease) }
+        guard canImportDiary, persistence.isLoaded, health.isReady else { return }
+        let store = PairedRecoveryJournalStore(directory: persistence.pairedRecoveryDirectory)
+        do {
+            guard try await store.load() == nil else { return }
+            try await health.clearOrphanedRecoveryReceipt()
+        } catch {
+            // Retry on a later normal Health load or diary import.
+        }
+    }
+
+    /// An ordinary import may proceed while a different recovery is pending,
+    /// but cannot replace or reuse that recovery's reserved diary identity.
+    func checkIndependentDiaryImport(snapshotID: UUID, replacing target: UUID?, paired: Bool) async throws {
+        guard !paired, persistence.hasPendingPairedRecovery else { return }
+        guard let owner = persistence.confirmedStoreOwnership else { throw PairedRecoveryError.differentOwner }
+        let generation = persistence.generation
+        let store = PairedRecoveryJournalStore(directory: persistence.pairedRecoveryDirectory)
+        guard let journal = try await store.load() else { throw PairedRecoveryError.incompleteOperation }
+        try Task.checkCancellation()
+        guard persistence.isLoaded, persistence.generation == generation,
+              persistence.confirmedStoreOwnership == owner
+        else { throw PairedRecoveryError.differentOwner }
+        guard snapshotID != journal.diary.baby.id, target != journal.diary.baby.id else {
+            throw PairedRecoveryError.diaryChanged
+        }
+    }
+
+    func canOfferDiaryReplacement(_ target: UUID) async -> Bool {
+        guard persistence.hasPendingPairedRecovery else { return true }
+        let generation = persistence.generation
+        let store = PairedRecoveryJournalStore(directory: persistence.pairedRecoveryDirectory)
+        do {
+            guard let journal = try await store.load() else { return false }
+            return persistence.isLoaded && persistence.generation == generation && journal.diary.baby.id != target
+        } catch {
+            return false
+        }
+    }
+
     /// Validates the two selected archives without writing either store.
     func preparePairedRecovery(
         diaryData: Data, healthData: Data, key: String
@@ -37,6 +116,9 @@ extension AppStore {
     func startPairedRecovery(
         _ proposal: PairedRecoveryJournal, diaryData: Data, healthData: Data, key: String
     ) async throws {
+        try await waitForPairedReceiptCleanup()
+        let lease = try PairedRecoveryJournalStore.acquireLease()
+        defer { PairedRecoveryJournalStore.releaseLease(lease) }
         try beginPairedRecovery()
         defer { finishPairedRecovery() }
         guard proposal.phase == .prepared else { throw PairedRecoveryError.invalidTransition }
@@ -55,6 +137,9 @@ extension AppStore {
 
     /// A restart requires the same two files and the Health key again.
     func resumePairedRecovery(diaryData: Data, healthData: Data, key: String) async throws {
+        try await waitForPairedReceiptCleanup()
+        let lease = try PairedRecoveryJournalStore.acquireLease()
+        defer { PairedRecoveryJournalStore.releaseLease(lease) }
         try beginPairedRecovery()
         defer { finishPairedRecovery() }
         let generation = persistence.generation
@@ -69,12 +154,43 @@ extension AppStore {
         try await completePairedRecovery(journal, records: records, store: store, generation: generation)
     }
 
+    /// Loads the exact pending intent before asking for confirmation. No
+    /// backup files, key or Health entitlement are needed to stop it.
+    func preparePairedRecoveryDiscard() async throws -> PairedRecoveryDiscard {
+        guard canImportDiary, persistence.supportsDurablePairedRecovery,
+              let owner = persistence.confirmedStoreOwnership else { throw ActivityActionFailure.unavailable }
+        let generation = persistence.generation
+        let store = PairedRecoveryJournalStore(directory: persistence.pairedRecoveryDirectory)
+        guard let candidate = try await store.discardCandidate() else { throw PairedRecoveryError.incompleteOperation }
+        try Task.checkCancellation()
+        guard canImportDiary, persistence.isLoaded, persistence.generation == generation,
+              persistence.confirmedStoreOwnership == owner, candidate.journal.belongs(to: owner)
+        else { throw PairedRecoveryError.differentOwner }
+        return PairedRecoveryDiscard(candidate: candidate, generation: generation)
+    }
+
+    /// Checks the owner and removes only the previously confirmed file, with
+    /// no suspension between the final ownership check and unlink.
+    func discardPairedRecovery(_ pending: PairedRecoveryDiscard) async throws {
+        let lease = try PairedRecoveryJournalStore.acquireLease()
+        defer { PairedRecoveryJournalStore.releaseLease(lease) }
+        try Task.checkCancellation()
+        guard canImportDiary, persistence.isLoaded, persistence.generation == pending.generation,
+              persistence.confirmedStoreOwnership == pending.candidate.journal.ownership
+        else { throw PairedRecoveryError.differentOwner }
+        try PairedRecoveryJournalStore.discard(
+            pending.candidate, directory: persistence.pairedRecoveryDirectory, lease: lease
+        )
+        finishPairedRecovery()
+    }
+
     private func completePairedRecovery(
         _ initial: PairedRecoveryJournal, records: [HealthRecord], store: PairedRecoveryJournalStore,
         generation: UUID
     ) async throws {
         var journal = initial
         let id = journal.diary.baby.id
+        let receipt = try journal.healthReceipt()
         try Task.checkCancellation()
         if journal.phase == .prepared {
             if try persistence.baby(id: id) == nil {
@@ -89,9 +205,9 @@ extension AppStore {
             try await store.save(journal)
             try checkPairedRecoveryContext(journal.ownership, generation: generation)
         }
-        try await requirePairedDiary(journal, generation: generation)
         if journal.phase == .diaryCommitted {
-            try await restorePairedHealth(records, journal: journal, generation: generation)
+            try await requirePairedDiary(journal, generation: generation)
+            try await restorePairedHealth(records, receipt: receipt, journal: journal, generation: generation)
             #if DEBUG
                 try afterPairedHealthWrite?()
             #endif
@@ -99,6 +215,10 @@ extension AppStore {
             try await store.save(journal)
             try checkPairedRecoveryContext(journal.ownership, generation: generation)
         }
+        // The completed phase is durable before receipt cleanup. If cleanup
+        // fails, retain the journal for a safe retry; it will not reapply Health.
+        try await health.clearRecoveryReceipt(receipt)
+        try checkPairedRecoveryContext(journal.ownership, generation: generation)
         try await store.removeCompleted(journal)
     }
 
@@ -112,7 +232,7 @@ extension AppStore {
     }
 
     private func restorePairedHealth(
-        _ records: [HealthRecord], journal: PairedRecoveryJournal, generation: UUID
+        _ records: [HealthRecord], receipt: HealthRecoveryReceipt, journal: PairedRecoveryJournal, generation: UUID
     ) async throws {
         let id = journal.diary.baby.id
         if !visibleBabies.contains(where: { $0.id == id }) {
@@ -127,12 +247,7 @@ extension AppStore {
         let epoch = health.epoch
         guard selectedID == id, health.isReady, health.babyID == id,
               health.canAccessEditor(babyID: id, epoch: epoch) else { throw PairedRecoveryError.healthUnavailable }
-        let existing = health.records
-        let preview = try await HealthBackup().previewRecoveryCopy(records, babyID: id, existing: existing)
-        try checkPairedRecoveryContext(journal.ownership, generation: generation)
-        guard selectedID == id, health.canAccessEditor(babyID: id, epoch: epoch)
-        else { throw PairedRecoveryError.healthUnavailable }
-        try await health.restore(preview.additions, epoch: epoch)
+        try await health.restorePaired(records, receipt: receipt, epoch: epoch)
         try checkPairedRecoveryContext(journal.ownership, generation: generation)
         guard selectedID == id, health.canAccessEditor(babyID: id, epoch: epoch)
         else { throw PairedRecoveryError.healthUnavailable }

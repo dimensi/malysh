@@ -19,6 +19,8 @@ struct PairedRecoveryView: View {
     @State private var choosingHealth = false
     @State private var preview: Preview?
     @State private var confirmsRestore = false
+    @State private var confirmsDiscard = false
+    @State private var pendingDiscard: PairedRecoveryDiscard?
     @State private var operation: Task<Void, Never>?
     @State private var failure: String?
     @State private var message: String?
@@ -32,6 +34,18 @@ struct PairedRecoveryView: View {
             if store.persistence.hasPendingPairedRecovery {
                 Section {
                     Text("Восстановление было прервано. Выберите те же два файла и введите ключ ещё раз.")
+                    Button("Прекратить восстановление", role: .destructive, action: prepareDiscard)
+                        .disabled(operation != nil || store.pairedRecoveryInProgress)
+                        .accessibilityIdentifier("pairedRecovery.discard")
+                        .alert("Прекратить восстановление?", isPresented: $confirmsDiscard) {
+                            Button("Прекратить", role: .destructive, action: discard)
+                            Button("Отмена", role: .cancel) { pendingDiscard = nil }
+                        } message: {
+                            Text("""
+                            Уже записанные данные сохранятся, но копия может быть неполной. \
+                            Новый импорт создаст ещё одну копию.
+                            """)
+                        }
                 }
             }
             Section {
@@ -83,8 +97,8 @@ struct PairedRecoveryView: View {
                     LabeledContent("Здоровье", value: String(localized: "На этом устройстве"))
                     if preview.resuming {
                         Text("""
-                        Восстановление личной копии будет продолжено. Семейный доступ и ключ синхронизации не переносятся. \
-                        Фото и документы, которых нет в файлах, не восстанавливаются.
+                        Восстановление личной копии будет продолжено. Семейный доступ и ключ синхронизации \
+                        не переносятся. Фото и документы, которых нет в файлах, не восстанавливаются.
                         """)
                     } else {
                         Text("""
@@ -241,8 +255,37 @@ struct PairedRecoveryView: View {
         }
     }
 
+    private func prepareDiscard() {
+        guard operation == nil else { return }
+        operation = Task {
+            defer { operation = nil }
+            do {
+                pendingDiscard = try await store.preparePairedRecoveryDiscard()
+                confirmsDiscard = true
+            } catch {
+                failure = error.localizedDescription
+            }
+        }
+    }
+
+    private func discard() {
+        guard operation == nil, let pending = pendingDiscard else { return }
+        pendingDiscard = nil
+        operation = Task {
+            defer { operation = nil }
+            do {
+                try await store.discardPairedRecovery(pending)
+                clearSelection()
+                message = String(localized: "Восстановление прекращено. Уже записанные данные сохранены.")
+            } catch {
+                failure = error.localizedDescription
+            }
+        }
+    }
+
     private func clearSelection() {
         preview = nil
+        pendingDiscard = nil
         diaryURL = nil
         healthURL = nil
         key = ""
@@ -254,6 +297,9 @@ struct PairedRecoveryView: View {
                   ProcessInfo.processInfo.arguments.contains("--paired-recovery-fixture"),
                   !fixturePrepared, let babyID = store.baby?.id else { return }
             fixturePrepared = true
+            if ProcessInfo.processInfo.arguments.contains("--paired-recovery-interrupt") {
+                store.afterPairedDiaryWrite = { throw CocoaError(.userCancelled) }
+            }
             do {
                 let diaryData = try await store.persistence.exportDiary(id: babyID).data
                 let visit = HealthRecord(

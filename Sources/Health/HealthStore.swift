@@ -21,6 +21,7 @@ final class HealthStore {
     @ObservationIgnored private var pendingPurges = 0
     @ObservationIgnored private var syncStates: [String: HealthSyncState] = [:]
     @ObservationIgnored var didWrite: (() -> Void)?
+    @ObservationIgnored var didLoad: (() -> Void)?
     @ObservationIgnored var syncNow: (() -> Void)?
     @ObservationIgnored var currentAuthor: (() -> String?)?
 
@@ -85,6 +86,7 @@ final class HealthStore {
                 records = snapshot.records.sorted(by: Self.newestFirst)
                 error = snapshot.hasDamage ? HealthStorageError.damagedRecords.localizedDescription : nil
                 isReady = true
+                didLoad?()
             } catch {
                 guard !Task.isCancelled, let self, self.access === access else { return }
                 self.error = HealthStorageError.unavailable.localizedDescription
@@ -177,6 +179,18 @@ final class HealthStore {
 
     func restore(_ records: [HealthRecord], epoch: UUID? = nil) async throws {
         try await mutate(.restore(records), epoch: epoch ?? self.epoch)
+    }
+
+    func restorePaired(_ records: [HealthRecord], receipt: HealthRecoveryReceipt, epoch: UUID) async throws {
+        try await mutate(.pairedRestore(records, receipt), epoch: epoch)
+    }
+
+    func clearRecoveryReceipt(_ receipt: HealthRecoveryReceipt) async throws {
+        try await storage.clearRecoveryReceipt(receipt)
+    }
+
+    func clearOrphanedRecoveryReceipt() async throws {
+        try await storage.clearOrphanedRecoveryReceipt()
     }
 
     func syncState(channel: String, epoch: UUID) async throws -> HealthSyncState {

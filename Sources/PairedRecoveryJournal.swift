@@ -42,6 +42,14 @@ struct PairedRecoveryJournal: Codable, Equatable {
         ownership == current
     }
 
+    func healthReceipt() throws -> HealthRecoveryReceipt {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        return try HealthRecoveryReceipt(
+            operationID: id, babyID: diary.baby.id, ownership: encoder.encode(ownership)
+        )
+    }
+
     mutating func markDiaryCommitted() throws {
         guard phase == .prepared else { throw PairedRecoveryError.invalidTransition }
         phase = .diaryCommitted
@@ -107,6 +115,8 @@ enum PairedRecoveryError: LocalizedError {
 actor PairedRecoveryJournalStore {
     nonisolated static let directoryName = "PairedRecovery"
     private static let lock = NSRecursiveLock()
+    private static let leaseLock = NSLock()
+    private nonisolated(unsafe) static var activeLease: UUID?
     private let directory: URL
     private var file: URL {
         directory.appendingPathComponent("pending.json")
@@ -114,6 +124,35 @@ actor PairedRecoveryJournalStore {
 
     init(directory: URL) {
         self.directory = directory
+    }
+
+    struct FileStamp: Equatable, Sendable {
+        let device: UInt64
+        let inode: UInt64
+        let size: UInt64
+        let modified: Date
+    }
+
+    struct DiscardCandidate {
+        let journal: PairedRecoveryJournal
+        let stamp: FileStamp
+    }
+
+    nonisolated static func acquireLease() throws -> UUID {
+        try leaseLock.withLock {
+            guard activeLease == nil else { throw PairedRecoveryError.existingOperation }
+            let lease = UUID()
+            activeLease = lease
+            return lease
+        }
+    }
+
+    nonisolated static func releaseLease(_ lease: UUID) {
+        leaseLock.withLock {
+            if activeLease == lease {
+                activeLease = nil
+            }
+        }
     }
 
     func load() throws -> PairedRecoveryJournal? {
@@ -128,6 +167,37 @@ actor PairedRecoveryJournalStore {
         let journal = try JSONDecoder().decode(PairedRecoveryJournal.self, from: data)
         try journal.validate()
         return journal
+    }
+
+    func discardCandidate() throws -> DiscardCandidate? {
+        Self.lock.lock()
+        defer { Self.lock.unlock() }
+        let before = try? Self.fileStamp(file)
+        guard let journal = try load() else { return nil }
+        guard let before, try Self.fileStamp(file) == before else { throw PairedRecoveryError.differentOperation }
+        return DiscardCandidate(journal: journal, stamp: before)
+    }
+
+    /// Called synchronously on the main actor after rechecking store ownership.
+    /// Only filesystem metadata is read here; decoding stays in `load()`.
+    nonisolated static func discard(_ candidate: DiscardCandidate, directory: URL, lease: UUID) throws {
+        guard lock.try() else { throw PairedRecoveryError.existingOperation }
+        defer { lock.unlock() }
+        guard leaseLock.withLock({ activeLease == lease }) else { throw PairedRecoveryError.existingOperation }
+        let file = directory.appendingPathComponent("pending.json")
+        guard try fileStamp(file) == candidate.stamp else { throw PairedRecoveryError.differentOperation }
+        try FileManager.default.removeItem(at: file)
+    }
+
+    private nonisolated static func fileStamp(_ url: URL) throws -> FileStamp {
+        let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
+        guard let device = attributes[.systemNumber] as? NSNumber,
+              let inode = attributes[.systemFileNumber] as? NSNumber,
+              let size = attributes[.size] as? NSNumber,
+              let modified = attributes[.modificationDate] as? Date
+        else { throw PairedRecoveryError.invalidJournal }
+        return FileStamp(device: device.uint64Value, inode: inode.uint64Value,
+                         size: size.uint64Value, modified: modified)
     }
 
     func create(_ journal: PairedRecoveryJournal) throws {

@@ -130,10 +130,18 @@ struct DiaryRootView: View {
         case let .restoreFailed(message):
             heading("Не удалось восстановить дневники", symbol: "exclamationmark.icloud")
             Text(message).foregroundStyle(.secondary)
-            primary("Попробовать снова", id: "onboarding.restore.retry") {
-                Task { await store.retryRestoration() }
+            if store.persistence.hasPendingPairedRecovery, store.ready, store.persistence.isLoaded {
+                pairedRecoveryButton
             }
-            if !store.hasPendingDiaryDeletion {
+            if store.pairedRecoveryBlocksCloudRetry {
+                Text("Чтобы повторить восстановление iCloud, продолжите или прекратите парное восстановление.")
+                    .foregroundStyle(.secondary)
+            } else {
+                primary("Попробовать снова", id: "onboarding.restore.retry") {
+                    Task { await store.retryRestoration() }
+                }
+            }
+            if !store.hasPendingDiaryDeletion, !store.persistence.hasPendingPairedRecovery {
                 useLocalButton
             }
         case .joining:
@@ -172,18 +180,26 @@ struct DiaryRootView: View {
                 choice("Присоединиться к семье", detail: "Если другой родитель уже создал дневник",
                        symbol: "person.2", prominent: false) { step = .waitForInvitation }
             }
-            if !store.persistence.cloudEnabled {
+            if !store.persistence.cloudEnabled, !store.persistence.hasPendingPairedRecovery {
                 Button("Восстановить из iCloud") { store.requestCloud(true) }
                     .frame(minHeight: AppDesign.Metrics.minimumTouch)
                     .accessibilityIdentifier("onboarding.restore")
             }
-            Button("Восстановить дневник и здоровье") { showsPairedRecovery = true }
-                .frame(minHeight: AppDesign.Metrics.minimumTouch)
-                .disabled(!store.ready || !store.persistence.isLoaded || !store.healthProAccess.allowsHealth
-                    || store.pairedRecoveryInProgress)
-                .accessibilityIdentifier("onboarding.pairedRecovery")
+            if !store.persistence.cloudEnabled, store.persistence.hasPendingPairedRecovery {
+                Text("Чтобы повторить восстановление iCloud, продолжите или прекратите парное восстановление.")
+                    .foregroundStyle(.secondary)
+            }
+            pairedRecoveryButton
         }
         .padding(.top, AppDesign.Spacing.section)
+    }
+
+    private var pairedRecoveryButton: some View {
+        Button("Восстановить дневник и здоровье") { showsPairedRecovery = true }
+            .frame(minHeight: AppDesign.Metrics.minimumTouch)
+            .disabled(!store.canImportDiary || !store.persistence.isLoaded
+                || (!store.healthProAccess.allowsHealth && !store.persistence.hasPendingPairedRecovery))
+            .accessibilityIdentifier("onboarding.pairedRecovery")
     }
 
     private var create: some View {

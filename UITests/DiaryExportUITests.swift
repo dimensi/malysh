@@ -119,6 +119,60 @@ final class DiaryExportUITests: XCTestCase {
         }
     }
 
+    // DP: after interruption and relaunch the user can cancel the warning or
+    // stop recovery without selecting either file or entering the key again.
+    func testInterruptedPairedRecoveryCanBeAbandonedAfterRelaunch() {
+        let app = testApplication()
+        app.launchArguments = testLaunchArguments(
+            ["--ui-testing", "--reset-data", "--paired-recovery-fixture", "--paired-recovery-interrupt"]
+        )
+        app.launch()
+        openPairedRecovery(app)
+        let check = app.buttons["pairedRecovery.check"]
+        XCTAssertTrue(check.waitUntilEnabled())
+        check.tap()
+        let restore = app.buttons["pairedRecovery.restore"]
+        XCTAssertTrue(restore.waitUntilHittable(timeout: 10))
+        restore.tap()
+        let confirmation = app.alerts["Восстановить личную копию?"]
+        XCTAssertTrue(confirmation.waitUntilExists())
+        confirmation.buttons["Восстановить"].tap()
+        XCTAssertTrue(app.alerts["Не удалось восстановить копии"].waitUntilExists(timeout: 15))
+        app.terminate()
+
+        app.launchArguments = testLaunchArguments(["--ui-testing"])
+        app.launch()
+        openPairedRecovery(app)
+        let stop = app.buttons["pairedRecovery.discard"]
+        XCTAssertTrue(stop.waitUntilHittable(timeout: 10))
+        stop.tap()
+        let warning = app.alerts["Прекратить восстановление?"]
+        XCTAssertTrue(warning.waitUntilExists())
+        attachFrame("paired-recovery-discard-warning")
+        warning.buttons["Отмена"].tap()
+        XCTAssertTrue(stop.waitUntilHittable())
+        stop.tap()
+        XCTAssertTrue(warning.waitUntilExists())
+        warning.buttons["Прекратить"].tap()
+        XCTAssertTrue(
+            app.staticTexts["Восстановление прекращено. Уже записанные данные сохранены."].waitUntilExists(timeout: 10)
+        )
+        XCTAssertFalse(stop.exists)
+        attachFrame("paired-recovery-discarded")
+    }
+
+    private func openPairedRecovery(_ app: XCUIApplication) {
+        XCTAssertTrue(app.buttons["settings.open"].waitUntilHittable(timeout: 10))
+        app.buttons["settings.open"].tap()
+        let entry = app.buttons["pairedRecovery.open"]
+        for _ in 0 ..< 6 where !entry.isHittable {
+            app.swipeUp()
+        }
+        XCTAssertTrue(entry.waitUntilHittable())
+        entry.tap()
+        XCTAssertTrue(app.navigationBars["Восстановление"].waitUntilExists())
+    }
+
     private func attachFrame(_ name: String) {
         let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         attachment.name = name

@@ -267,7 +267,7 @@ struct SettingsView: View {
                         }
                     }
                     .tint(.primary)
-                    .disabled(!store.canChangeCloudMode || archiveInProgress)
+                    .disabled(!store.canImportDiary || archiveInProgress)
                     .accessibilityIdentifier("diary.import")
                     NavigationLink {
                         PairedRecoveryView(store: store)
@@ -276,8 +276,9 @@ struct SettingsView: View {
                         settingsLabel("Восстановить дневник и здоровье", symbol: "arrow.counterclockwise",
                                       color: .teal)
                     }
-                    .disabled(!store.ready || !store.persistence.isLoaded || !store.healthProAccess.allowsHealth
-                        || store.pairedRecoveryInProgress || archiveInProgress)
+                    .disabled(!store.canImportDiary || !store.persistence.isLoaded
+                        || (!store.healthProAccess.allowsHealth && !store.persistence.hasPendingPairedRecovery)
+                        || archiveInProgress)
                     .accessibilityIdentifier("pairedRecovery.open")
                     NavigationLink {
                         if let diaryID = store.selectedID {
@@ -432,7 +433,7 @@ struct SettingsView: View {
                 Button("Добавить новый") {
                     importDiary(preview.snapshot, replacing: nil)
                 }
-                .disabled(!store.canChangeCloudMode)
+                .disabled(!store.canImportDiary)
                 if let target = preview.target, canReplace(target) {
                     Button("Заменить текущий") { replacementPreview = preview }
                 }
@@ -934,7 +935,15 @@ struct SettingsView: View {
                 worker.cancel()
             }
             try Task.checkCancellation()
-            importPreview = ImportPreview(snapshot: snapshot, target: target)
+            let replacementTarget: ImportTarget? = if let target,
+                                                      await store.canOfferDiaryReplacement(target.archive.id)
+            {
+                target
+            } else {
+                nil
+            }
+            try Task.checkCancellation()
+            importPreview = ImportPreview(snapshot: snapshot, target: replacementTarget)
         } catch where Task.isCancelled {
             return
         } catch {
