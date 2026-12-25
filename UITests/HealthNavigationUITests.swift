@@ -428,7 +428,7 @@ final class HealthNavigationUITests: XCTestCase {
         let reactionField = app.textFields["health.fact.reaction"]
         XCTAssertTrue(reactionField.waitUntilHittable())
         reactionField.tap()
-        reactionField.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.5)).press(forDuration: 1)
+        reactionField.press(forDuration: 1)
         let selectAll = app.menuItems.matching(
             NSPredicate(format: "label IN %@", ["Выбрать всё", "Выбрать все", "Select All"])
         ).firstMatch
