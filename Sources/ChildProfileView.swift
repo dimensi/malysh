@@ -357,6 +357,7 @@ struct ChildProfileView: View {
     private func album(babyID: UUID) -> some View {
         let gallery = store.photoGallery
         _ = gallery.revision
+        let target = try? gallery.target(for: babyID)
         let photos = try? gallery.photos(babyID: babyID)
         let latest = Array((photos ?? []).sorted(by: BabyPhoto.newestFirst).prefix(3))
         return VStack(alignment: .leading, spacing: AppDesign.Spacing.row) {
@@ -381,11 +382,10 @@ struct ChildProfileView: View {
                     .frame(minHeight: AppDesign.Metrics.minimumTouch)
                     HStack(spacing: AppDesign.Spacing.group) {
                         ForEach(0 ..< 3) { index in
-                            let data = latest.indices.contains(index) ? gallery.data(
-                                for: latest[index],
-                                thumbnail: true
-                            ) :
-                                nil
+                            let data = target.flatMap { target in
+                                latest.indices.contains(index)
+                                    ? gallery.data(for: latest[index], target: target, thumbnail: true) : nil
+                            }
                             AppDesign.Palette.cardBackground
                                 .aspectRatio(1, contentMode: .fit)
                                 .overlay {

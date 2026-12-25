@@ -1297,6 +1297,16 @@ final class Persistence {
         return record.value(forKey: thumbnail ? "thumbnailData" : "imageData") as? Data
     }
 
+    func photoData(id: UUID, babyID: UUID, expectedRootURI: URL, thumbnail: Bool = false) throws -> Data? {
+        guard let baby = try babyObject(id: babyID), baby.objectID.uriRepresentation() == expectedRootURI,
+              try canReadDiary(babyID: babyID) else { throw Failure.diaryChanged }
+        let records = try objects(entity: "PhotoRecord", predicate: NSPredicate(
+            format: "id == %@ AND baby == %@", id as NSUUID, baby
+        ))
+        guard records.count == 1 else { return nil }
+        return records[0].value(forKey: thumbnail ? "thumbnailData" : "imageData") as? Data
+    }
+
     @discardableResult
     func requirePhotoWriteAccess(babyID: UUID) throws -> NSManagedObject {
         guard let baby = try babyObject(id: babyID) else { throw Failure.missingBaby }
@@ -1308,10 +1318,18 @@ final class Persistence {
         return baby
     }
 
-    func savePhoto(_ photo: BabyPhoto, imageData: Data, thumbnailData: Data) throws {
+    func savePhoto(_ photo: BabyPhoto, imageData: Data, thumbnailData: Data, expectedRootURI: URL? = nil) throws {
         try transaction {
             let baby = try requirePhotoWriteAccess(babyID: photo.babyID)
+            if let expectedRootURI, baby.objectID.uriRepresentation() != expectedRootURI {
+                throw Failure.diaryChanged
+            }
             let object = try photoObject(for: photo, baby: baby, create: true)
+            if expectedRootURI != nil,
+               (object.value(forKey: "baby") as? NSManagedObject)?.objectID != baby.objectID
+            {
+                throw Failure.diaryChanged
+            }
             try Self.writePhotoFields(photo, to: object)
             object.setValue(imageData, forKey: "imageData")
             object.setValue(thumbnailData, forKey: "thumbnailData")

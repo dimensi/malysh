@@ -12,6 +12,11 @@ final class PhotoGalleryStore {
     private let library: any PhotoLibraryWriting
     private let directory: URL
     private var journal: Journal
+    private var issuedTargets: [Target] = []
+    private var transferredTargets: [(old: Target, new: Target)] = []
+    private var exclusiveTargets: [Target] = []
+    private var collectingLocalTargets = false
+    private var lateLocalTargets: [Target] = []
     private var journalUnavailable = false
     private var idleWaiters: [CheckedContinuation<Void, Never>] = []
     var isBusy = false
@@ -22,19 +27,26 @@ final class PhotoGalleryStore {
     }
 
     func hasPendingImport(babyID: UUID) -> Bool {
-        journal.pending.contains { $0.photo.babyID == babyID }
+        journal.pending.contains { $0.photo.babyID == babyID && targetMatches($0.target) }
     }
 
     /// Called after the Core Data commit, while the caller still owns gallery access.
     func moveImportKeys(from oldID: UUID, to newID: UUID, preserving photoIDs: Set<UUID>) {
         let prefix = oldID.uuidString + ":"
         let oldEntries = journal.imports.filter { $0.key.hasPrefix(prefix) }
-        guard !oldEntries.isEmpty else { return }
-
         for (key, photoID) in oldEntries {
             journal.imports.removeValue(forKey: key)
             if photoIDs.contains(photoID) {
                 journal.imports[newID.uuidString + ":" + key.dropFirst(prefix.count)] = photoID
+            }
+        }
+        if let destination = try? target(for: newID) {
+            for (key, source) in journal.assetTargets ?? [:] {
+                let raw = key.hasPrefix("saving:") ? String(key.dropFirst("saving:".count)) : key
+                guard let id = UUID(uuidString: raw), photoIDs.contains(id), source.babyID == oldID,
+                      exclusiveTargets.contains(source), source.ownership == destination.ownership
+                else { continue }
+                journal.assetTargets?[key] = destination
             }
         }
         persistOrReport()
@@ -42,13 +54,19 @@ final class PhotoGalleryStore {
 
     var pendingPhotos: [BabyPhoto] {
         let exports = ((try? persistence.babies()) ?? []).flatMap { (try? persistence.photos(babyID: $0.id)) ?? [] }
-            .filter { journal.assets["saving:" + $0.id.uuidString] != nil }
-        return journal.pending.map(\.photo) + exports
+            .filter {
+                let key = "saving:" + $0.id.uuidString
+                return journal.assets[key] != nil && targetReadable(journal.assetTargets?[key])
+            }
+        return journal.pending.filter { targetReadable($0.target) }.map(\.photo) + exports
     }
 
     func needsReconciliation(_ photo: BabyPhoto) -> Bool {
-        journal.pending.first(where: { $0.photo.id == photo.id })?.writing == true || journal
-            .assets["saving:" + photo.id.uuidString] != nil
+        if let pending = journal.pending.first(where: { $0.photo.id == photo.id }) {
+            return pending.writing && targetReadable(pending.target)
+        }
+        let key = "saving:" + photo.id.uuidString
+        return journal.assets[key] != nil && targetReadable(journal.assetTargets?[key])
     }
 
     private(set) var autoSaveReceived: Bool {
@@ -57,19 +75,87 @@ final class PhotoGalleryStore {
     }
 
     private var fixtureBabyIDs: Set<UUID> = []
+    struct Target: Codable, Equatable {
+        let babyID: UUID
+        let rootURI: URL
+        let ownership: DiaryStoreOwnership
+    }
+
     private struct Pending: Codable {
         var photo: BabyPhoto
         var sourceKey: String
         var needsPhotos: Bool
         var writing = false
         var assetID: String?
+        var target: Target?
     }
 
     private struct Journal: Codable {
         var pending: [Pending] = []
         var assets: [String: String] = [:]
+        var assetTargets: [String: Target]?
         var imports: [String: UUID] = [:]
         var autoSaveReceived = false
+    }
+
+    func target(for babyID: UUID) throws -> Target {
+        guard persistence.isLoaded, let ownership = persistence.confirmedStoreOwnership,
+              let root = try persistence.babyObject(id: babyID), !root.objectID.isTemporaryID,
+              root.objectID.persistentStore === persistence.privateStore
+              || root.objectID.persistentStore === persistence.sharedStore
+        else { throw PhotoFailure.sharedDiaryUnavailable }
+        return Target(babyID: babyID, rootURI: root.objectID.uriRepresentation(), ownership: ownership)
+    }
+
+    private func targetMatches(_ target: Target?) -> Bool {
+        guard let target, persistence.confirmedStoreOwnership == target.ownership else { return false }
+        return (try? self.target(for: target.babyID)) == target
+    }
+
+    func captureTarget(for babyID: UUID) throws -> Target {
+        let target = try target(for: babyID)
+        track(target)
+        return target
+    }
+
+    private func track(_ target: Target) {
+        guard target.ownership == .local, targetMatches(target) else { return }
+        if !issuedTargets.contains(target) {
+            issuedTargets.append(target)
+        }
+        if collectingLocalTargets, !lateLocalTargets.contains(target) {
+            lateLocalTargets.append(target)
+        }
+    }
+
+    private func resolvedTarget(_ target: Target) -> Target {
+        guard let moved = transferredTargets.last(where: { $0.old == target }), targetMatches(moved.new)
+        else { return target }
+        return moved.new
+    }
+
+    private func targetReadable(_ target: Target?) -> Bool {
+        guard let target, targetMatches(target) else { return false }
+        return (try? persistence.diaryAccess(babyID: target.babyID).canRead) == true
+    }
+
+    private func requireTargetWrite(_ target: Target) throws {
+        guard targetMatches(target) else { throw PhotoFailure.sharedDiaryUnavailable }
+        try persistence.requirePhotoWriteAccess(babyID: target.babyID)
+    }
+
+    func isTargetWritable(_ target: Target) -> Bool {
+        do { try validateTargetWrite(target); return true } catch { return false }
+    }
+
+    func validateTargetWrite(_ target: Target) throws {
+        try requireTargetWrite(resolvedTarget(target))
+    }
+
+    func waitForTargetWrite(_ target: Target) async throws {
+        await acquire(); defer { release() }
+        try Task.checkCancellation()
+        try validateTargetWrite(target)
     }
 
     init(persistence: Persistence, library: (any PhotoLibraryWriting)? = nil, directory: URL? = nil) {
@@ -126,21 +212,41 @@ final class PhotoGalleryStore {
     }
 
     func hasLocalAsset(_ photo: BabyPhoto) -> Bool {
-        journal.assets[photo.id.uuidString] != nil
+        let key = photo.id.uuidString
+        guard let target = journal.assetTargets?[key], target.babyID == photo.babyID else { return false }
+        return journal.assets[key] != nil && targetReadable(target)
+    }
+
+    func reconciliationTarget(for id: UUID) -> Target? {
+        let rows = journal.pending.filter { $0.photo.id == id }
+        let key = "saving:" + id.uuidString
+        guard rows.count <= 1, rows.isEmpty || journal.assets[key] == nil else { return nil }
+        let target = rows.isEmpty ? journal.assetTargets?[key] : rows.first?.target
+        guard let target, targetReadable(target) else { return nil }
+        return target
     }
 
     /// Resolve an interrupted write only after the user explicitly selects its existing original.
-    func reconcilePending(_ id: UUID, existingAssetIdentifier: String) async {
+    func reconcilePending(_ id: UUID, existingAssetIdentifier: String, expectedTarget: Target? = nil) async {
+        guard let captured = expectedTarget ?? reconciliationTarget(for: id) else { return }
         await acquire(); defer { release() }
         guard !existingAssetIdentifier.isEmpty else { return }
-        if journal.assets["saving:" + id.uuidString] != nil {
+        let target = resolvedTarget(captured)
+        guard reconciliationTarget(for: id) == target else { return }
+        let savingKey = "saving:" + id.uuidString
+        if journal.assets[savingKey] != nil {
+            guard journal.assetTargets?[savingKey] == target, targetReadable(target) else { return }
             journal.assets[id.uuidString] = existingAssetIdentifier
-            journal.assets.removeValue(forKey: "saving:" + id.uuidString)
+            journal.assetTargets?[id.uuidString] = target
+            journal.assets.removeValue(forKey: savingKey)
+            journal.assetTargets?.removeValue(forKey: savingKey)
             persistOrReport()
             revision += 1
             return
         }
-        guard let index = journal.pending.firstIndex(where: { $0.photo.id == id }) else { return }
+        guard let index = journal.pending.firstIndex(where: { $0.photo.id == id }),
+              journal.pending[index].target == target else { return }
+        do { try requireTargetWrite(target) } catch { errorMessage = error.localizedDescription; return }
         journal.pending[index].assetID = existingAssetIdentifier
         journal.pending[index].writing = false
         do { try persist(); try await finish(id) } catch { errorMessage = error.localizedDescription }
@@ -175,29 +281,37 @@ final class PhotoGalleryStore {
         return try persistence.photos(babyID: babyID)
     }
 
-    func data(for photo: BabyPhoto, thumbnail: Bool = false) -> Data? {
-        try? persistence.photoData(
+    func data(for photo: BabyPhoto, target: Target, thumbnail: Bool = false) -> Data? {
+        let target = resolvedTarget(target)
+        guard photo.babyID == target.babyID, targetReadable(target) else { return nil }
+        return try? persistence.photoData(
             id: photo.id,
+            babyID: target.babyID,
+            expectedRootURI: target.rootURI,
             thumbnail: thumbnail
         )
     }
 
-    func capture(data: Data, babyID: UUID) async {
+    func capture(data: Data, babyID: UUID, target: Target? = nil) async {
         await add(
             data: data,
             assetIdentifier: nil,
             babyID: babyID,
-            camera: true
+            camera: true,
+            expectedTarget: target
         )
     }
 
-    func importPhoto(data: Data, assetIdentifier: String?, babyID: UUID, capturedAt: Date? = nil) async {
+    func importPhoto(data: Data, assetIdentifier: String?, babyID: UUID, capturedAt: Date? = nil,
+                     target: Target? = nil) async
+    {
         await add(
             data: data,
             assetIdentifier: assetIdentifier,
             babyID: babyID,
             camera: false,
-            capturedAt: capturedAt
+            capturedAt: capturedAt,
+            expectedTarget: target
         )
     }
 
@@ -210,36 +324,38 @@ final class PhotoGalleryStore {
         return PHAsset.fetchAssets(withLocalIdentifiers: [assetIdentifier], options: nil).firstObject?.creationDate
     }
 
-    private func add(data: Data, assetIdentifier: String?, babyID: UUID, camera: Bool, capturedAt: Date? = nil) async {
+    private func add(data: Data, assetIdentifier: String?, babyID: UUID, camera: Bool, capturedAt: Date? = nil,
+                     expectedTarget: Target? = nil) async
+    {
         guard !journalUnavailable else { return }
+        let captured: Target
+        do {
+            captured = try expectedTarget ?? captureTarget(for: babyID)
+            guard captured.babyID == babyID else { throw PhotoFailure.sharedDiaryUnavailable }
+            track(captured)
+        } catch {
+            errorMessage = error.localizedDescription
+            return
+        }
         await acquire()
         defer { release() }
+        let target = resolvedTarget(captured)
         do {
             let source = assetIdentifier ?? SHA256.hash(data: data).map { String(
                 format: "%02x",
                 $0
             ) }.joined()
             let key = babyID.uuidString + ":" + source
-            if try alreadyImported(key: key, source: source, assetIdentifier: assetIdentifier, babyID: babyID) {
-                return
+            if !camera {
+                try requireTargetWrite(target)
             }
-            if let pending = journal.pending.first(where: {
-                $0.photo.babyID == babyID && assetIdentifier != nil && $0.assetID == assetIdentifier
-            }) {
-                try await finish(pending.photo.id)
-                return
-            }
-            if let pending = journal.pending
-                .first(where: { $0.sourceKey == key })
+            if targetReadable(target),
+               try alreadyImported(key: key, source: source, assetIdentifier: assetIdentifier, babyID: babyID)
             {
-                try await finish(pending.photo.id); return
+                return
             }
-            let stagedBytes = journal.pending.reduce(0) { total, item in
-                let attributes = try? FileManager.default.attributesOfItem(atPath: originalURL(item.photo.id).path)
-                return total + ((attributes?[.size] as? NSNumber)?.intValue ?? 0)
-            }
-            guard journal.pending.count < 30, stagedBytes + data.count <= 256_000_000 else {
-                throw PhotoFailure.storageFull
+            if try await resumePending(key: key, assetIdentifier: assetIdentifier, target: target) {
+                return
             }
             let knownDate = await importDate(for: data, assetIdentifier: assetIdentifier)
             let sourceDate = knownDate ?? capturedAt
@@ -254,17 +370,41 @@ final class PhotoGalleryStore {
             )
             // The picker retains its source. A camera original needs a durable retry after access changes.
             if !camera {
-                try persistence.requirePhotoWriteAccess(babyID: babyID)
+                try requireTargetWrite(target)
+            }
+            if targetMatches(target) {
+                try requireStagingSpace(for: data.count)
             }
             try prepareDirectory()
             try data.write(
                 to: originalURL(photo.id),
                 options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication]
             )
-            journal.pending.append(Pending(photo: photo, sourceKey: key, needsPhotos: camera, assetID: assetIdentifier))
+            journal.pending.append(Pending(photo: photo, sourceKey: key, needsPhotos: camera,
+                                           assetID: assetIdentifier, target: target))
             try persist()
             try await finish(photo.id)
         } catch { errorMessage = error.localizedDescription }
+    }
+
+    private func requireStagingSpace(for bytes: Int) throws {
+        let active = journal.pending.filter { targetMatches($0.target) }
+        let stagedBytes = active.reduce(0) { total, item in
+            let attributes = try? FileManager.default.attributesOfItem(atPath: originalURL(item.photo.id).path)
+            return total + ((attributes?[.size] as? NSNumber)?.intValue ?? 0)
+        }
+        guard active.count < 30, stagedBytes + bytes <= 256_000_000 else { throw PhotoFailure.storageFull }
+    }
+
+    private func resumePending(key: String, assetIdentifier: String?, target: Target) async throws -> Bool {
+        guard targetMatches(target) else { return false }
+        let byAsset = journal.pending.first {
+            $0.target == target && assetIdentifier != nil && $0.assetID == assetIdentifier
+        }
+        guard let pending = byAsset ?? journal.pending.first(where: { $0.target == target && $0.sourceKey == key })
+        else { return false }
+        try await finish(pending.photo.id)
+        return true
     }
 
     private func alreadyImported(key: String, source: String, assetIdentifier: String?, babyID: UUID) throws -> Bool {
@@ -287,7 +427,8 @@ final class PhotoGalleryStore {
         guard !journalUnavailable else { return }
         await acquire()
         defer { release() }
-        for id in journal.pending.map(\.photo.id) {
+        do { try persist() } catch { errorMessage = error.localizedDescription; return }
+        for id in journal.pending.filter({ targetMatches($0.target) }).map(\.photo.id) {
             do { try await finish(id) } catch { errorMessage = error.localizedDescription }
         }
     }
@@ -295,21 +436,22 @@ final class PhotoGalleryStore {
     private func finish(_ id: UUID) async throws {
         guard let index = journal.pending.firstIndex(where: { $0.photo.id == id }) else { return }
         var pending = journal.pending[index]
+        guard let target = pending.target else { throw PhotoFailure.sharedDiaryUnavailable }
+        try requireTargetWrite(target)
+        let generation = persistence.generation
         let original = try Data(contentsOf: originalURL(id))
         if pending.needsPhotos, pending.assetID == nil {
             guard !pending.writing else { throw PhotoFailure.unknownWrite }
-            try persistence.requirePhotoWriteAccess(babyID: pending.photo.babyID)
             journal.pending[index].writing = true
             try persist()
             do {
-                let generation = persistence.generation
                 let asset = try await library.saveOriginal(
                     original,
                     capturedAt: pending.photo.capturedAt,
                     requestPermission: true,
                     validateAccess: {
                         try self.persistence.requireStoreGeneration(generation)
-                        try self.persistence.requirePhotoWriteAccess(babyID: pending.photo.babyID)
+                        try self.requireTargetWrite(target)
                     }
                 )
                 journal.pending[index].assetID = asset
@@ -317,6 +459,8 @@ final class PhotoGalleryStore {
                 // A persistence failure after confirmed Photos success must not reset to an unsafe retry.
                 try persist()
                 pending = journal.pending[index]
+                try persistence.requireStoreGeneration(generation)
+                try requireTargetWrite(target)
             } catch {
                 // A known Photos failure can retry. Unknown outcome remains quarantined.
                 if journal.pending[index].assetID == nil,
@@ -336,14 +480,17 @@ final class PhotoGalleryStore {
             try persist()
         }
         let media = try await Task.detached { try PhotoMedia.prepare(original) }.value
-        try persistence.savePhoto(pending.photo, imageData: media.image, thumbnailData: media.thumbnail)
+        try persistence.requireStoreGeneration(generation)
+        try requireTargetWrite(target)
+        try persistence.savePhoto(pending.photo, imageData: media.image, thumbnailData: media.thumbnail,
+                                  expectedRootURI: target.rootURI)
         journal.imports[pending.sourceKey] = id
         if let asset = pending.assetID {
-            journal.assets[id.uuidString] = asset
+            rememberAsset(asset, id: id, target: target)
             journal.imports[pending.photo.babyID.uuidString + ":" + asset] = id
         } else if !pending.needsPhotos {
             // Picker data already comes from Photos even when its identifier is unavailable.
-            journal.assets[id.uuidString] = "picker-existing-no-identifier"
+            rememberAsset("picker-existing-no-identifier", id: id, target: target)
         }
         journal.pending.removeAll { $0.photo.id == id }
         try persist()
@@ -351,19 +498,42 @@ final class PhotoGalleryStore {
         revision += 1
     }
 
-    func saveToPhotos(_ photo: BabyPhoto, requestPermission: Bool = true) async {
-        await acquire(); defer { release() }
-        await saveToPhotosImpl(photo, requestPermission: requestPermission)
+    private func rememberAsset(_ asset: String, id: UUID, target: Target) {
+        journal.assets[id.uuidString] = asset
+        if journal.assetTargets == nil {
+            journal.assetTargets = [:]
+        }
+        journal.assetTargets?[id.uuidString] = target
     }
 
-    private func saveToPhotosImpl(_ photo: BabyPhoto, requestPermission: Bool) async {
-        guard !journalUnavailable, journal.assets[photo.id.uuidString] == nil else { return }
+    func saveToPhotos(_ photo: BabyPhoto, requestPermission: Bool = true) async {
+        guard let target = try? captureTarget(for: photo.babyID), targetReadable(target) else { return }
+        await acquire(); defer { release() }
+        await saveToPhotosImpl(photo, target: resolvedTarget(target), requestPermission: requestPermission)
+    }
+
+    private func saveToPhotosImpl(_ photo: BabyPhoto, target: Target, requestPermission: Bool) async {
+        guard !journalUnavailable, targetReadable(target),
+              !journal.pending.contains(where: { $0.photo.id == photo.id && $0.target != target }),
+              !hasExistingAsset(photo, target: target, reportError: requestPermission)
+        else { return }
         let key = "saving:" + photo.id.uuidString
-        guard journal.assets[key] == nil else { errorMessage = PhotoFailure.unknownWrite.localizedDescription; return }
+        guard journal.assets[key] == nil else {
+            if requestPermission || journal.assetTargets?[key] == target {
+                errorMessage = (journal.assetTargets?[key] == target ? PhotoFailure.unknownWrite
+                    : .sharedDiaryUnavailable).localizedDescription
+            }
+            return
+        }
         do {
-            guard let bytes = try persistence.photoData(id: photo.id) else { throw PhotoFailure.invalidImage }
+            guard let bytes = data(for: photo, target: target) else { throw PhotoFailure.invalidImage }
             let generation = persistence.generation
-            journal.assets[key] = "pending"; try persist()
+            journal.assets[key] = "pending"
+            if journal.assetTargets == nil {
+                journal.assetTargets = [:]
+            }
+            journal.assetTargets?[key] = target
+            try persist()
             do {
                 let asset = try await library.saveOriginal(
                     bytes,
@@ -371,20 +541,36 @@ final class PhotoGalleryStore {
                     requestPermission: requestPermission,
                     validateAccess: {
                         try self.persistence.requireStoreGeneration(generation)
-                        guard try self.persistence.photoData(id: photo.id) == bytes
+                        guard self.data(for: photo, target: target) == bytes
                         else { throw PhotoFailure.sharedDiaryUnavailable }
                     }
                 )
                 journal.assets[photo.id.uuidString] = asset
+                journal.assetTargets?[photo.id.uuidString] = target
                 journal.assets.removeValue(forKey: key)
+                journal.assetTargets?.removeValue(forKey: key)
                 try persist()
+                try persistence.requireStoreGeneration(generation)
+                guard targetReadable(target) else { throw PhotoFailure.sharedDiaryUnavailable }
             } catch {
-                if !(error is PhotoFailure && (error as? PhotoFailure) == .unknownWrite) {
-                    journal.assets.removeValue(forKey: key); try? persist()
+                if journal.assets[photo.id.uuidString] == nil,
+                   !(error is PhotoFailure && (error as? PhotoFailure) == .unknownWrite)
+                {
+                    journal.assets.removeValue(forKey: key)
+                    journal.assetTargets?.removeValue(forKey: key)
+                    try? persist()
                 }
                 throw error
             }
         } catch { errorMessage = error.localizedDescription }
+    }
+
+    private func hasExistingAsset(_ photo: BabyPhoto, target: Target, reportError: Bool) -> Bool {
+        guard journal.assets[photo.id.uuidString] != nil else { return false }
+        if reportError, journal.assetTargets?[photo.id.uuidString] != target {
+            errorMessage = PhotoFailure.sharedDiaryUnavailable.localizedDescription
+        }
+        return true
     }
 
     func saveReceivedIfEnabled() async {
@@ -394,9 +580,10 @@ final class PhotoGalleryStore {
         do {
             for baby in try persistence.babies() {
                 guard let current = try persistence.currentEventAuthor(babyID: baby.id)?.id else { continue }
+                let target = try target(for: baby.id)
                 for photo in try photos(babyID: baby.id) where !photo.addedBy.isEmpty && photo.addedBy != current {
                     guard autoSaveReceived else { return }
-                    await saveToPhotosImpl(photo, requestPermission: false)
+                    await saveToPhotosImpl(photo, target: target, requestPermission: false)
                 }
             }
         } catch { errorMessage = error.localizedDescription }
@@ -419,8 +606,55 @@ final class PhotoGalleryStore {
     /// Serialize work that needs an open store with the photo journal's writes.
     func withExclusiveAccess<Value>(_ action: () async throws -> Value) async rethrows -> Value {
         await acquire()
-        defer { release() }
-        return try await action()
+        defer {
+            exclusiveTargets = []; lateLocalTargets = []; collectingLocalTargets = false
+            release()
+        }
+        let previousOwner = persistence.confirmedStoreOwnership
+        let previousGeneration = persistence.generation
+        collectingLocalTargets = previousOwner == .local
+        let all = journal.pending.compactMap(\.target) + Array((journal.assetTargets ?? [:]).values) + issuedTargets
+        for target in all where !exclusiveTargets.contains(target) && targetMatches(target) {
+            exclusiveTargets.append(target)
+        }
+        let result = try await action()
+        if previousOwner == .local, persistence.generation != previousGeneration,
+           let owner = persistence.confirmedStoreOwnership, owner.scope == .cloud, owner.pairID != nil
+        {
+            var candidates = exclusiveTargets.filter { $0.ownership == .local }
+            for target in lateLocalTargets where !candidates.contains(target) {
+                candidates.append(target)
+            }
+            rebindLocalTargets(candidates, to: owner)
+        }
+        return result
+    }
+
+    /// Only the serialized, observed local-to-cloud copy can transfer a
+    /// pending intent. A transition whose proof was lost stays quarantined.
+    private func rebindLocalTargets(_ candidates: [Target], to owner: DiaryStoreOwnership) {
+        let original = journal
+        let transfers = candidates.compactMap { old -> (old: Target, new: Target)? in
+            guard let current = try? target(for: old.babyID),
+                  current.ownership == owner, current.rootURI == old.rootURI else { return nil }
+            return (old, current)
+        }
+        transferredTargets.append(contentsOf: transfers)
+        func migrated(_ target: Target?) -> Target? {
+            guard let target else { return nil }
+            return transfers.first(where: { $0.old == target })?.new ?? target
+        }
+        for index in journal.pending.indices {
+            journal.pending[index].target = migrated(journal.pending[index].target)
+        }
+        for (key, target) in journal.assetTargets ?? [:] {
+            journal.assetTargets?[key] = migrated(target)
+        }
+        guard journal.pending.map(\.target) != original.pending.map(\.target)
+            || journal.assetTargets != original.assetTargets else { return }
+        do {
+            try persist()
+        } catch { errorMessage = error.localizedDescription }
     }
 
     private func acquire() async {

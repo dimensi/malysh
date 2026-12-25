@@ -9,7 +9,9 @@ struct ChildPhotoAvatar: View {
         let photos = (try? gallery.photos(babyID: store.baby?.id ?? UUID())) ?? []
         let avatar = BabyPhoto.avatar(in: photos, pinnedID: store.baby?.pinnedPhotoID)
         Group {
-            if let avatar, let data = gallery.data(for: avatar, thumbnail: true), let image = UIImage(data: data) {
+            if let avatar, let target = try? gallery.target(for: avatar.babyID),
+               let data = gallery.data(for: avatar, target: target, thumbnail: true), let image = UIImage(data: data)
+            {
                 Image(uiImage: image).resizable().scaledToFill().accessibilityIdentifier("photo.avatar.image")
             } else {
                 Image("BrandMark").resizable().scaledToFill().accessibilityIdentifier("photo.avatar.brand")
@@ -103,10 +105,11 @@ private struct PhotoAddPresentation<Content: View>: View {
     @State private var camera = false
     @State private var items: [PhotosPickerItem] = []
     @State private var localError: String?
-    @State private var captureBabyID: UUID?
+    @State private var presentationTarget: PhotoGalleryStore.Target?
+    @State private var captureTarget: PhotoGalleryStore.Target?
     @State private var pendingError: String?
     @State private var cameraCoverActive = false
-    @State private var importBabyID: UUID?
+    @State private var importTarget: PhotoGalleryStore.Target?
     @State private var isImporting = false
     @State private var choosingDate = false
     @State private var chosenImportDate: Date?
@@ -127,12 +130,12 @@ private struct PhotoAddPresentation<Content: View>: View {
                 pendingError = nil
                 onDismiss()
             }) {
-                let capturedBabyID = captureBabyID
+                let capturedTarget = captureTarget
                 PhotoCaptureView { data in
                     camera = false
-                    guard let id = capturedBabyID else { return }
+                    guard let target = capturedTarget else { return }
                     Task {
-                        await store.photoGallery.capture(data: data, babyID: id)
+                        await store.photoGallery.capture(data: data, babyID: target.babyID, target: target)
                         reportServiceError()
                     }
                 } onError: { message in
@@ -142,12 +145,12 @@ private struct PhotoAddPresentation<Content: View>: View {
                     .ignoresSafeArea()
             }
             .onChange(of: items) { _, selected in
-                guard !selected.isEmpty, let id = importBabyID else { return }
+                guard !selected.isEmpty, let target = importTarget else { return }
                 let session = beginImport()
                 importTask = Task {
                     var transferError: String?
                     for item in selected {
-                        guard isCurrentImport(session) else { return }
+                        guard await isCurrentImport(session, target: target) else { return }
                         do {
                             guard let data = try await item.loadTransferable(type: Data.self) else {
                                 transferError = String(
@@ -155,11 +158,11 @@ private struct PhotoAddPresentation<Content: View>: View {
                                 )
                                 continue
                             }
-                            guard isCurrentImport(session) else { return }
+                            guard await isCurrentImport(session, target: target) else { return }
                             await importResource(
                                 data,
                                 assetIdentifier: item.itemIdentifier,
-                                babyID: id,
+                                target: target,
                                 session: session
                             )
                         } catch {
@@ -186,6 +189,7 @@ private struct PhotoAddPresentation<Content: View>: View {
                     let wasImporting = importSession != nil
                     let waitsForDateDismissal = choosingDate
                     sourceDialog = false; picker = false; camera = false
+                    presentationTarget = nil
                     cancelImport()
                     if wasImporting, !waitsForDateDismissal {
                         onDismiss()
@@ -226,12 +230,14 @@ private struct PhotoAddPresentation<Content: View>: View {
                         chooseSource: chooseSource, openCamera: openCamera, openLibrary: openLibrary)
     }
 
-    private func beginPresentation() -> UUID? {
+    private func beginPresentation() -> PhotoGalleryStore.Target? {
         guard !cameraCoverActive, !picker, !isImporting, let babyID = store.baby?.id else { return nil }
         do {
-            try store.persistence.requirePhotoWriteAccess(babyID: babyID)
+            let target = try presentationTarget ?? store.photoGallery.captureTarget(for: babyID)
+            try store.photoGallery.validateTargetWrite(target)
+            presentationTarget = target
             isPresenting = true
-            return babyID
+            return target
         } catch {
             localError = error.localizedDescription
             return nil
@@ -244,15 +250,15 @@ private struct PhotoAddPresentation<Content: View>: View {
     }
 
     private func openCamera() {
-        guard let babyID = beginPresentation() else { return }
-        captureBabyID = babyID
+        guard let target = beginPresentation() else { return }
+        captureTarget = target
         cameraCoverActive = true
         camera = true
     }
 
     private func openLibrary() {
-        guard let babyID = beginPresentation() else { return }
-        importBabyID = babyID
+        guard let target = beginPresentation() else { return }
+        importTarget = target
         #if DEBUG
             if ProcessInfo.processInfo.arguments.contains("--ui-testing"),
                ProcessInfo.processInfo.arguments.contains("--photo-import-date-fixture")
@@ -264,10 +270,12 @@ private struct PhotoAddPresentation<Content: View>: View {
         picker = true
     }
 
-    private func importResource(_ data: Data, assetIdentifier: String?, babyID: UUID, session: UUID) async {
-        guard isCurrentImport(session) else { return }
+    private func importResource(_ data: Data, assetIdentifier: String?,
+                                target: PhotoGalleryStore.Target, session: UUID) async
+    {
+        guard await isCurrentImport(session, target: target) else { return }
         let metadataDate = await store.photoGallery.importDate(for: data, assetIdentifier: assetIdentifier)
-        guard isCurrentImport(session) else { return }
+        guard await isCurrentImport(session, target: target) else { return }
         let date: Date? = if let metadataDate {
             metadataDate
         } else {
@@ -277,9 +285,9 @@ private struct PhotoAddPresentation<Content: View>: View {
                 choosingDate = true
             }
         }
-        guard isCurrentImport(session), let date else { return }
+        guard await isCurrentImport(session, target: target), let date else { return }
         await store.photoGallery.importPhoto(
-            data: data, assetIdentifier: assetIdentifier, babyID: babyID, capturedAt: date
+            data: data, assetIdentifier: assetIdentifier, babyID: target.babyID, capturedAt: date, target: target
         )
     }
 
@@ -293,6 +301,18 @@ private struct PhotoAddPresentation<Content: View>: View {
 
     private func isCurrentImport(_ session: UUID) -> Bool {
         importSession == session && !Task.isCancelled
+    }
+
+    private func isCurrentImport(_ session: UUID, target: PhotoGalleryStore.Target) async -> Bool {
+        guard isCurrentImport(session) else { return false }
+        do {
+            try await store.photoGallery.waitForTargetWrite(target)
+        } catch {
+            guard isCurrentImport(session) else { return false }
+            finishImport(session, error: error.localizedDescription)
+            return false
+        }
+        return isCurrentImport(session)
     }
 
     private func cancelImport() {
@@ -330,7 +350,7 @@ private struct PhotoAddPresentation<Content: View>: View {
 
     #if DEBUG
         private func importDateFixture() {
-            guard let id = importBabyID else { return }
+            guard let target = importTarget else { return }
             let session = beginImport()
             let renderer = UIGraphicsImageRenderer(size: CGSize(width: 240, height: 240))
             let data = renderer.pngData { context in
@@ -341,7 +361,7 @@ private struct PhotoAddPresentation<Content: View>: View {
                 let count = ProcessInfo.processInfo.arguments.contains("--photo-import-date-batch-fixture") ? 2 : 1
                 for _ in 0 ..< count {
                     guard isCurrentImport(session) else { return }
-                    await importResource(data, assetIdentifier: nil, babyID: id, session: session)
+                    await importResource(data, assetIdentifier: nil, target: target, session: session)
                 }
                 finishImport(session)
             }
@@ -399,6 +419,7 @@ struct PhotoGalleryView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var photos: [BabyPhoto] = []
+    @State private var photosTarget: PhotoGalleryStore.Target?
     @State private var loadError: String?
     @State private var selectedID: UUID?
     @State private var topVisiblePhotoID: UUID?
@@ -410,6 +431,7 @@ struct PhotoGalleryView: View {
     @State private var gridPosition = ScrollPosition(idType: UUID.self)
     @State private var adding = false
     @State private var recoveryPhoto: BabyPhoto?
+    @State private var recoveryTarget: PhotoGalleryStore.Target?
     @State private var recoveryItem: PhotosPickerItem?
     @State private var recoveryPicker = false
     @State private var sharedFiles: PhotoShareFiles?
@@ -475,7 +497,7 @@ struct PhotoGalleryView: View {
         .photosPicker(isPresented: $recoveryPicker, selection: $recoveryItem, matching: .images,
                       preferredItemEncoding: .current)
         .onChange(of: recoveryItem) { _, item in
-            guard let item, let photo = recoveryPhoto else { return }
+            guard let item, let photo = recoveryPhoto, let target = recoveryTarget else { return }
             guard let identifier = item.itemIdentifier else {
                 store.photoGallery.errorMessage = String(
                     localized: "Не удалось определить снимок в Фото. Выберите его снова."
@@ -483,8 +505,10 @@ struct PhotoGalleryView: View {
                 return
             }
             Task {
-                await store.photoGallery.reconcilePending(photo.id, existingAssetIdentifier: identifier)
-                recoveryPhoto = nil; recoveryItem = nil
+                await store.photoGallery.reconcilePending(
+                    photo.id, existingAssetIdentifier: identifier, expectedTarget: target
+                )
+                recoveryPhoto = nil; recoveryItem = nil; recoveryTarget = nil
             }
         }
         .onAppear { reload() }
@@ -509,6 +533,7 @@ struct PhotoGalleryView: View {
         .onChange(of: isPresenting) { _, presenting in
             if !presenting {
                 recoveryPhoto = nil
+                recoveryTarget = nil
                 recoveryPicker = false
                 adding = false
                 sharedFiles = nil
@@ -519,7 +544,7 @@ struct PhotoGalleryView: View {
             PhotoShareSheet(urls: files.urls)
         }
         .navigationDestination(isPresented: $showingViewer) {
-            PhotoViewer(store: store, photos: photos, selection: $selectedID)
+            PhotoViewer(store: store, photos: photos, target: photosTarget, selection: $selectedID)
                 .navigationTransition(.zoom(sourceID: selectedID, in: photoTransition))
                 .onChange(of: isPresenting) { _, presenting in
                     if !presenting {
@@ -587,8 +612,10 @@ struct PhotoGalleryView: View {
                                     )
                                     .font(.subheadline).foregroundStyle(.secondary)
                                     Button("Проверить в Фото") {
+                                        guard let target = store.photoGallery.reconciliationTarget(for: photo.id)
+                                        else { return }
                                         isPresenting = true
-                                        recoveryPhoto = photo; recoveryPicker = true
+                                        recoveryPhoto = photo; recoveryTarget = target; recoveryPicker = true
                                     }.accessibilityIdentifier("photo.pending.reconcile")
                                 }
                             }
@@ -726,7 +753,7 @@ struct PhotoGalleryView: View {
             AppDesign.Palette.cardBackground
                 .aspectRatio(1, contentMode: .fit)
                 .overlay {
-                    PhotoImage(gallery: store.photoGallery, photo: photo)
+                    PhotoImage(gallery: store.photoGallery, photo: photo, target: photosTarget)
                 }
                 .clipShape(RoundedRectangle(cornerRadius: 2))
                 .overlay(alignment: .bottomTrailing) {
@@ -793,17 +820,19 @@ struct PhotoGalleryView: View {
     }
 
     private func share(_ photos: [BabyPhoto]) {
-        guard !photos.isEmpty, sharedFiles == nil else { return }
+        guard !photos.isEmpty, sharedFiles == nil, let photosTarget else { return }
         do {
-            sharedFiles = try PhotoShareFiles(photos: photos, gallery: store.photoGallery)
+            sharedFiles = try PhotoShareFiles(photos: photos, gallery: store.photoGallery, target: photosTarget)
             isPresenting = true
         } catch { store.photoGallery.errorMessage = error.localizedDescription }
     }
 
     private func reload() {
-        guard let id = store.baby?.id else { photos = []; return }
+        guard let id = store.baby?.id else { photos = []; photosTarget = nil; return }
         do {
+            let target = try store.photoGallery.captureTarget(for: id)
             photos = try store.photoGallery.photos(babyID: id)
+            photosTarget = target
             markedIDs.formIntersection(photos.map(\.id))
             if photos.isEmpty {
                 endSelection()
@@ -814,6 +843,7 @@ struct PhotoGalleryView: View {
             }
             loadError = nil
         } catch {
+            photosTarget = nil
             endSelection()
             showingViewer = false
             loadError = String(localized: "Попробуйте открыть галерею снова.")
@@ -824,8 +854,11 @@ struct PhotoGalleryView: View {
 private struct PhotoImage: View {
     let gallery: PhotoGalleryStore
     let photo: BabyPhoto
+    let target: PhotoGalleryStore.Target?
     var body: some View {
-        if let data = gallery.data(for: photo, thumbnail: true), let image = UIImage(data: data) {
+        if let target, let data = gallery.data(for: photo, target: target, thumbnail: true),
+           let image = UIImage(data: data)
+        {
             Image(uiImage: image).resizable().scaledToFill()
         } else {
             ContentUnavailableView("Снимок недоступен", systemImage: "photo")
@@ -836,6 +869,7 @@ private struct PhotoImage: View {
 private struct PhotoViewer: View {
     let store: AppStore
     let photos: [BabyPhoto]
+    let target: PhotoGalleryStore.Target?
     @State private var details: BabyPhoto?
     @State private var deletion: BabyPhoto?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -1033,7 +1067,7 @@ private struct PhotoViewer: View {
         return Button {
             selection = photo.id
         } label: {
-            PhotoImage(gallery: store.photoGallery, photo: photo)
+            PhotoImage(gallery: store.photoGallery, photo: photo, target: target)
                 .frame(width: width, height: stripThumbnailHeight)
                 .clipped()
                 .clipShape(shape)
@@ -1071,7 +1105,7 @@ private struct PhotoViewer: View {
 
     @ViewBuilder
     private func page(_ photo: BabyPhoto) -> some View {
-        if let data = store.photoGallery.data(for: photo, thumbnail: false),
+        if let target, let data = store.photoGallery.data(for: photo, target: target, thumbnail: false),
            let image = UIImage(data: data)
         {
             PhotoZoomView(
@@ -1123,9 +1157,9 @@ private struct PhotoViewer: View {
     }
 
     private func share(_ photo: BabyPhoto) {
-        guard sharedFiles == nil else { return }
+        guard sharedFiles == nil, let target else { return }
         do {
-            sharedFiles = try PhotoShareFiles(photos: [photo], gallery: store.photoGallery)
+            sharedFiles = try PhotoShareFiles(photos: [photo], gallery: store.photoGallery, target: target)
         } catch { errorMessage = error.localizedDescription }
     }
 }
@@ -1135,7 +1169,7 @@ private final class PhotoShareFiles: Identifiable {
     let urls: [URL]
 
     @MainActor
-    init(photos: [BabyPhoto], gallery: PhotoGalleryStore) throws {
+    init(photos: [BabyPhoto], gallery: PhotoGalleryStore, target: PhotoGalleryStore.Target) throws {
         let fileManager = FileManager.default
         let root = fileManager.temporaryDirectory.appendingPathComponent("PhotoShares", isDirectory: true)
         let directory = root.appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -1144,7 +1178,7 @@ private final class PhotoShareFiles: Identifiable {
             try? fileManager.removeItem(at: root)
             try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
             urls = try photos.map { photo in
-                guard let data = gallery.data(for: photo, thumbnail: false) else {
+                guard let data = gallery.data(for: photo, target: target, thumbnail: false) else {
                     throw CocoaError(.fileReadUnknown)
                 }
                 let suffix = data.starts(with: [0xFF, 0xD8]) ? "jpg" : "heic"
