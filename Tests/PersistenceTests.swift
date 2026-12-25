@@ -403,6 +403,242 @@ final class PersistenceTests: XCTestCase {
         }
     }
 
+    // DA/P: a committed source change after one physical copy must not be
+    // mistaken for a change already included in both candidate stores.
+    func testSourceWriteBetweenStoreCopiesDoesNotCommitOrEraseNewData() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let persistence = Persistence(directory: directory) { $0.cloudKitContainerOptions = nil }
+        persistence.storeAccountProvider = { "account-A" }
+        try await persistence.load()
+        let original = Baby(name: "До копирования пары")
+        let concurrent = Baby(name: "Между копиями")
+        try persistence.saveBaby(original)
+        let model = persistence.container.managedObjectModel
+        var wroteSource = false
+        persistence.afterFirstStoreCopy = {
+            try Self.writeDetachedBaby(concurrent, directory: directory, model: model)
+            wroteSource = true
+        }
+        do {
+            try await persistence.switchCloud(to: true)
+            XCTFail("A write between physical copies must prevent commit")
+        } catch {}
+        XCTAssertTrue(wroteSource)
+        try await assertLocalSourceSurvives(persistence, directory: directory, babies: [original, concurrent])
+    }
+
+    func testSourceWriteDuringCloudPreflightDoesNotCommitOrEraseNewData() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let persistence = Persistence(directory: directory) { $0.cloudKitContainerOptions = nil }
+        persistence.storeAccountProvider = { "account-A" }
+        try await persistence.load()
+        let original = Baby(name: "До проверки")
+        let concurrent = Baby(name: "Во время проверки")
+        try persistence.saveBaby(original)
+        var wroteSource = false
+        persistence.beforeCloudPairCommit = { candidate in
+            try Self.writeDetachedBaby(concurrent, directory: directory, model: candidate.container.managedObjectModel)
+            wroteSource = true
+        }
+        do {
+            try await persistence.switchCloud(to: true)
+            XCTFail("A write during preflight must prevent commit")
+        } catch {}
+        XCTAssertTrue(wroteSource)
+        try await assertLocalSourceSurvives(persistence, directory: directory, babies: [original, concurrent])
+    }
+
+    func testSourceWriteDuringFinalAccountCheckDoesNotCommitOrEraseNewData() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let persistence = Persistence(directory: directory) { $0.cloudKitContainerOptions = nil }
+        try await persistence.load()
+        let original = Baby(name: "Исходный")
+        let concurrent = Baby(name: "Во время проверки аккаунта")
+        try persistence.saveBaby(original)
+        let model = persistence.container.managedObjectModel
+        var calls = 0
+        persistence.storeAccountProvider = {
+            calls += 1
+            if calls == 2 {
+                try Self.writeDetachedBaby(concurrent, directory: directory, model: model)
+            }
+            return "account-A"
+        }
+        do {
+            try await persistence.switchCloud(to: true)
+            XCTFail("A write during the last account check must prevent commit")
+        } catch {}
+        XCTAssertEqual(calls, 2)
+        try await assertLocalSourceSurvives(persistence, directory: directory, babies: [original, concurrent])
+    }
+
+    private nonisolated static func writeDetachedBaby(
+        _ baby: Baby, directory: URL, model: NSManagedObjectModel
+    ) throws {
+        let coordinator = NSPersistentStoreCoordinator(managedObjectModel: model)
+        let store = try coordinator.addPersistentStore(
+            ofType: NSSQLiteStoreType, configurationName: nil,
+            at: directory.appendingPathComponent("Malysh-private.sqlite"),
+            options: [NSPersistentHistoryTrackingKey: true]
+        )
+        let context = NSManagedObjectContext(concurrencyType: .privateQueueConcurrencyType)
+        context.persistentStoreCoordinator = coordinator
+        try context.performAndWait {
+            let row = NSEntityDescription.insertNewObject(forEntityName: "BabyRecord", into: context)
+            try context.assign(row, to: store)
+            row.setValue(baby.id, forKey: "id")
+            row.setValue(baby.name, forKey: "name")
+            row.setValue(baby.birthDate, forKey: "birthDate")
+            try row.setValue(JSONEncoder().encode(baby), forKey: "payload")
+            try context.save()
+            context.reset()
+        }
+        try coordinator.remove(store)
+    }
+
+    private func assertLocalSourceSurvives(
+        _ persistence: Persistence, directory: URL, babies: [Baby]
+    ) async throws {
+        let expected = Set(babies.map(\.id))
+        XCTAssertTrue(persistence.isLoaded)
+        XCTAssertFalse(persistence.cloudEnabled)
+        XCTAssertEqual(try Set(persistence.babies().map(\.id)), expected)
+        let proof = try JSONDecoder().decode(
+            DiaryStoreOwnership.self,
+            from: Data(contentsOf: directory.appendingPathComponent(DiaryStoreOwnership.filename))
+        )
+        XCTAssertEqual(proof.scope, .local)
+        try await persistence.closeStoresForTesting()
+        let offline = Persistence(directory: directory)
+        offline.storeAccountProvider = { throw Persistence.Failure.accountUnavailable }
+        try await offline.load()
+        XCTAssertEqual(try Set(offline.babies().map(\.id)), expected)
+        try await offline.closeStoresForTesting()
+        let retry = Persistence(directory: directory) { $0.cloudKitContainerOptions = nil }
+        retry.storeAccountProvider = { "account-A" }
+        try await retry.load()
+        try await retry.switchCloud(to: true)
+        XCTAssertTrue(retry.cloudEnabled)
+        XCTAssertEqual(try Set(retry.babies().map(\.id)), expected)
+        try await retry.closeStoresForTesting()
+    }
+
+    // P/P1/DA: pending changes and external binary data must survive a
+    // normal local-to-cloud switch and reopening without the old support path.
+    func testLocalToCloudPreservesPendingSaveAndExternalPhoto() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let persistence = Persistence(directory: directory) { $0.cloudKitContainerOptions = nil }
+        persistence.storeAccountProvider = { "account-A" }
+        try await persistence.load()
+        let baby = Baby(name: "Фотография")
+        try persistence.saveBaby(baby)
+        let photo = BabyPhoto(babyID: baby.id, capturedAt: Date(), addedBy: "owner", pixelWidth: 100, pixelHeight: 100)
+        let image = Data(repeating: 42, count: 2_000_000)
+        let thumbnail = Data(repeating: 17, count: 400_000)
+        try persistence.savePhoto(photo, imageData: image, thumbnailData: thumbnail)
+        let support = directory.appendingPathComponent(".Malysh-private_SUPPORT", isDirectory: true)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: support.path), "Fixture must exercise external BLOBs")
+
+        let pending = Baby(name: "Несохранённая запись")
+        let context = persistence.container.viewContext
+        let row = NSEntityDescription.insertNewObject(forEntityName: "BabyRecord", into: context)
+        try context.assign(row, to: XCTUnwrap(persistence.privateStore))
+        row.setValue(pending.id, forKey: "id")
+        row.setValue(pending.name, forKey: "name")
+        row.setValue(pending.birthDate, forKey: "birthDate")
+        try row.setValue(JSONEncoder().encode(pending), forKey: "payload")
+        XCTAssertTrue(context.hasChanges)
+
+        try await persistence.switchCloud(to: true)
+        XCTAssertEqual(try Set(persistence.babies().map(\.id)), [baby.id, pending.id])
+        XCTAssertEqual(try persistence.photoData(id: photo.id), image)
+        XCTAssertEqual(try persistence.photoData(id: photo.id, thumbnail: true), thumbnail)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: support.path))
+        try await persistence.closeStoresForTesting()
+
+        let reopened = Persistence(directory: directory, cloudEnabled: true) { $0.cloudKitContainerOptions = nil }
+        reopened.storeAccountProvider = { "account-A" }
+        try await reopened.load()
+        XCTAssertEqual(try Set(reopened.babies().map(\.id)), [baby.id, pending.id])
+        XCTAssertEqual(try reopened.photoData(id: photo.id), image)
+        XCTAssertEqual(try reopened.photoData(id: photo.id, thumbnail: true), thumbnail)
+        try await reopened.closeStoresForTesting()
+    }
+
+    // DA/P1: a changed external BLOB after move is not the verified source.
+    func testChangedExternalBlobAfterMoveIsNotMarkedOrDeleted() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let persistence = Persistence(directory: directory) { $0.cloudKitContainerOptions = nil }
+        persistence.storeAccountProvider = { "account-A" }
+        try await persistence.load()
+        let baby = Baby(name: "Защищённое фото")
+        try persistence.saveBaby(baby)
+        let photo = BabyPhoto(babyID: baby.id, capturedAt: Date(), addedBy: "owner", pixelWidth: 10, pixelHeight: 10)
+        try persistence.savePhoto(photo, imageData: Data(repeating: 42, count: 2_000_000), thumbnailData: Data([1]))
+        let replacement = Data(repeating: 99, count: 2_000_000)
+        var changedURL: URL?
+        persistence.afterSourceQuarantineMoves = { quarantine in
+            let external = quarantine.appendingPathComponent(".Malysh-private_SUPPORT/_EXTERNAL_DATA")
+            let names = try FileManager.default.contentsOfDirectory(atPath: external.path)
+            let url = try external.appendingPathComponent(XCTUnwrap(names.first))
+            try replacement.write(to: url)
+            changedURL = url
+        }
+        do {
+            try await persistence.switchCloud(to: true)
+            XCTFail("A changed quarantined BLOB must not be marked or erased")
+        } catch {}
+        XCTAssertFalse(persistence.isLoaded)
+        let proofURL = directory.appendingPathComponent(DiaryStoreOwnership.filename)
+        let proof = try JSONDecoder().decode(DiaryStoreOwnership.self, from: Data(contentsOf: proofURL))
+        XCTAssertEqual(proof.scope, .cloud)
+        XCTAssertNotEqual(proof.sourceQuarantined, true)
+        XCTAssertEqual(try Data(contentsOf: XCTUnwrap(changedURL)), replacement)
+    }
+
+    // DA/P1: an unproven support file cannot be discarded just because the
+    // source tree stayed unchanged during copying.
+    func testUncopiedSupportFilePreventsSourceCleanup() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let persistence = Persistence(directory: directory) { $0.cloudKitContainerOptions = nil }
+        persistence.storeAccountProvider = { "account-A" }
+        try await persistence.load()
+        let baby = Baby(name: "Фото с неизвестным файлом")
+        try persistence.saveBaby(baby)
+        let photo = BabyPhoto(babyID: baby.id, capturedAt: Date(), addedBy: "owner", pixelWidth: 10, pixelHeight: 10)
+        try persistence.savePhoto(photo, imageData: Data(repeating: 42, count: 2_000_000), thumbnailData: Data([1]))
+        let support = directory.appendingPathComponent(".Malysh-private_SUPPORT")
+        let unknown = support.appendingPathComponent("unknown-file")
+        let data = Data("unproven data".utf8)
+        try data.write(to: unknown)
+        var reachedPreflight = false
+        persistence.beforeCloudPairCommit = { _ in
+            let candidates = directory.appendingPathComponent(DiaryStoreOwnership.candidatesDirectory)
+            let name = try XCTUnwrap(FileManager.default.contentsOfDirectory(atPath: candidates.path).first)
+            let copied = candidates.appendingPathComponent(name)
+                .appendingPathComponent(".Malysh-private_SUPPORT/unknown-file")
+            if FileManager.default.fileExists(atPath: copied.path) {
+                try FileManager.default.removeItem(at: copied)
+            }
+            reachedPreflight = true
+        }
+        do {
+            try await persistence.switchCloud(to: true)
+            XCTFail("An uncopied support file must prevent source cleanup")
+        } catch {}
+        XCTAssertTrue(reachedPreflight)
+        XCTAssertEqual(try Data(contentsOf: unknown), data)
+        XCTAssertFalse(persistence.cloudEnabled)
+        XCTAssertEqual(try persistence.photoData(id: photo.id), Data(repeating: 42, count: 2_000_000))
+        try await persistence.closeStoresForTesting()
+    }
+
     // DA: a later installation may have written to the old paths. Those files
     // are not proved to be the inactive source of the previous switch.
     func testReopeningCloudPairDoesNotDestroyUnprovenOldPaths() async throws {
@@ -494,6 +730,24 @@ final class PersistenceTests: XCTestCase {
                     fingerprints[key] = "absent"
                 }
             }
+            let key = "." + String(name.dropLast(".sqlite".count)) + "_SUPPORT"
+            let url = directory.appendingPathComponent(key)
+            if FileManager.default.fileExists(atPath: url.path) {
+                let paths = try FileManager.default.subpathsOfDirectory(atPath: url.path).sorted()
+                var manifest = ""
+                for path in paths {
+                    var isDirectory: ObjCBool = false
+                    XCTAssertTrue(FileManager.default.fileExists(atPath: url.appendingPathComponent(path).path,
+                                                                 isDirectory: &isDirectory))
+                    XCTAssertTrue(isDirectory.boolValue, "The fixture must contain no external files")
+                    fingerprints[key + "/" + path] = "directory"
+                    manifest += "\(path.utf8.count):\(path):directory\n"
+                }
+                fingerprints[key] = "directory:" + SHA256.hash(data: Data(manifest.utf8))
+                    .map { String(format: "%02x", $0) }.joined()
+            } else {
+                fingerprints[key] = "absent"
+            }
         }
         let proof = directory.appendingPathComponent(DiaryStoreOwnership.filename)
         let owner = try JSONDecoder().decode(DiaryStoreOwnership.self, from: Data(contentsOf: proof))
@@ -575,6 +829,23 @@ final class PersistenceTests: XCTestCase {
             XCTAssertEqual(committed.scope, .cloud)
             XCTAssertEqual(committed.sourceQuarantined, true)
 
+            if interruption == 1 {
+                let remaining = committed.storeDirectory(in: directory)
+                    .appendingPathComponent("CommittedSource/Malysh-shared.sqlite")
+                let saved = try Data(contentsOf: remaining)
+                var changed = saved
+                changed.append(0x42)
+                try changed.write(to: remaining)
+                let blocked = Persistence(directory: directory) { $0.cloudKitContainerOptions = nil }
+                blocked.storeAccountProvider = { "account-A" }
+                do {
+                    try await blocked.load()
+                    XCTFail("A changed quarantined file must not be erased on retry")
+                } catch {}
+                XCTAssertEqual(try Data(contentsOf: remaining), changed)
+                try saved.write(to: remaining)
+            }
+
             // A later installation's file at the old path isn't quarantine.
             let oldPath = directory.appendingPathComponent("Malysh-private.sqlite")
             let laterData = Data("new unproven file".utf8)
@@ -590,6 +861,148 @@ final class PersistenceTests: XCTestCase {
             XCTAssertEqual(try Data(contentsOf: oldPath), laterData)
             try await retry.closeStoresForTesting()
         }
+    }
+
+    // DA: legacy cleanup proofs cannot establish copy provenance. Preserve
+    // all remaining source files without making the selected pair unavailable.
+    func testLegacyCleanupProofPreservesSourceAndOpensCommittedPair() async throws {
+        for marked in [false, true] {
+            let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: directory) }
+            let original = Persistence(directory: directory) { $0.cloudKitContainerOptions = nil }
+            original.storeAccountProvider = { "account-A" }
+            try await original.load()
+            let baby = Baby(name: "Дневник с прежним proof")
+            try original.saveBaby(baby)
+            original.afterSourceQuarantineMoves = { _ in throw CocoaError(.userCancelled) }
+            do {
+                try await original.switchCloud(to: true)
+                XCTFail("Expected interrupted cleanup")
+            } catch {}
+            let proofURL = directory.appendingPathComponent(DiaryStoreOwnership.filename)
+            let committed = try JSONDecoder().decode(DiaryStoreOwnership.self, from: Data(contentsOf: proofURL))
+            let digests = try XCTUnwrap(committed.sourceDigests).filter { !$0.key.hasSuffix("_SUPPORT") }
+            var legacy = committed.withSourceDigests(digests)
+            if marked {
+                legacy = legacy.withSourceQuarantined()
+            }
+            try legacy.write(in: directory)
+            let quarantine = committed.storeDirectory(in: directory).appendingPathComponent("CommittedSource")
+            let source = quarantine.appendingPathComponent("Malysh-private.sqlite")
+            let bytes = try Data(contentsOf: source)
+            let unknown = quarantine.appendingPathComponent(".Malysh-private_SUPPORT/unknown-file")
+            try FileManager.default.createDirectory(
+                at: unknown.deletingLastPathComponent(),
+                withIntermediateDirectories: true
+            )
+            let unknownData = Data("unproven".utf8)
+            try unknownData.write(to: unknown)
+            let reopened = Persistence(directory: directory) { $0.cloudKitContainerOptions = nil }
+            reopened.storeAccountProvider = { "account-A" }
+            try await reopened.load()
+            XCTAssertEqual(try reopened.babies(), [baby])
+            XCTAssertEqual(try Data(contentsOf: source), bytes)
+            XCTAssertEqual(try Data(contentsOf: unknown), unknownData)
+            let retained = try JSONDecoder().decode(DiaryStoreOwnership.self, from: Data(contentsOf: proofURL))
+            XCTAssertNotNil(retained.sourceDigests)
+            try await reopened.closeStoresForTesting()
+        }
+    }
+
+    func testChangedQuarantinedWALPreservesBothWALAndDatabase() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let persistence = Persistence(directory: directory) { $0.cloudKitContainerOptions = nil }
+        persistence.storeAccountProvider = { "account-A" }
+        try await persistence.load()
+        try persistence.saveBaby(Baby(name: "До прерывания"))
+        persistence.afterSourceQuarantineMarked = { throw CocoaError(.userCancelled) }
+        do {
+            try await persistence.switchCloud(to: true)
+            XCTFail("Expected interrupted cleanup")
+        } catch {}
+        let proofURL = directory.appendingPathComponent(DiaryStoreOwnership.filename)
+        let proof = try JSONDecoder().decode(DiaryStoreOwnership.self, from: Data(contentsOf: proofURL))
+        XCTAssertEqual(proof.sourceQuarantined, true)
+        let quarantine = proof.storeDirectory(in: directory).appendingPathComponent("CommittedSource")
+        let db = quarantine.appendingPathComponent("Malysh-private.sqlite")
+        let wal = quarantine.appendingPathComponent("Malysh-private.sqlite-wal")
+        let dbBytes = try Data(contentsOf: db)
+        let oldWAL = try? Data(contentsOf: wal)
+        let changed = Data("unproven WAL".utf8)
+        try changed.write(to: wal)
+        let reopened = Persistence(directory: directory) { $0.cloudKitContainerOptions = nil }
+        reopened.storeAccountProvider = { "account-A" }
+        do {
+            try await reopened.load()
+            XCTFail("Changed WAL must block cleanup")
+        } catch {}
+        XCTAssertEqual(try Data(contentsOf: db), dbBytes)
+        XCTAssertEqual(try Data(contentsOf: wal), changed)
+        if let oldWAL {
+            try oldWAL.write(to: wal)
+        } else {
+            try FileManager.default.removeItem(at: wal)
+        }
+        // A regular file ending in _SUPPORT is not a directory. Simulate an
+        // earlier verified proof for it at the already-marked boundary.
+        let support = ".Malysh-private_SUPPORT"
+        let notes = quarantine.appendingPathComponent(support + "/notes_SUPPORT")
+        let notesData = Data("retained notes".utf8)
+        try notesData.write(to: notes)
+        var digests = try XCTUnwrap(proof.sourceDigests)
+        XCTAssertNotEqual(digests[support], "absent")
+        digests[support + "/notes_SUPPORT"] = SHA256.hash(data: notesData)
+            .map { String(format: "%02x", $0) }.joined()
+        try proof.withSourceDigests(digests).withSourceQuarantined().write(in: directory)
+        let retry = Persistence(directory: directory) { $0.cloudKitContainerOptions = nil }
+        retry.storeAccountProvider = { "account-A" }
+        try await retry.load()
+        XCTAssertNil(retry.confirmedStoreOwnership?.sourceDigests)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: notes.path))
+        try await retry.closeStoresForTesting()
+    }
+
+    func testCleanupResumesAfterPartialExternalBlobRemoval() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let persistence = Persistence(directory: directory) { $0.cloudKitContainerOptions = nil }
+        persistence.storeAccountProvider = { "account-A" }
+        try await persistence.load()
+        let baby = Baby(name: "Фото после прерывания")
+        try persistence.saveBaby(baby)
+        let photo = BabyPhoto(babyID: baby.id, capturedAt: Date(), addedBy: "owner", pixelWidth: 10, pixelHeight: 10)
+        let image = Data(repeating: 42, count: 2_000_000)
+        let thumbnail = Data(repeating: 17, count: 400_000)
+        try persistence.savePhoto(photo, imageData: image, thumbnailData: thumbnail)
+        let external = directory.appendingPathComponent(".Malysh-private_SUPPORT/_EXTERNAL_DATA")
+        let count = try FileManager.default.contentsOfDirectory(atPath: external.path).count
+        XCTAssertGreaterThanOrEqual(count, 2)
+        var interrupted = false
+        persistence.afterQuarantinedFileRemoved = {
+            let proof = try JSONDecoder().decode(
+                DiaryStoreOwnership.self,
+                from: Data(contentsOf: directory.appendingPathComponent(DiaryStoreOwnership.filename))
+            )
+            let moved = proof.storeDirectory(in: directory)
+                .appendingPathComponent("CommittedSource/.Malysh-private_SUPPORT/_EXTERNAL_DATA")
+            guard let remaining = try? FileManager.default.contentsOfDirectory(atPath: moved.path).count,
+                  remaining > 0, remaining < count else { return }
+            interrupted = true
+            throw CocoaError(.userCancelled)
+        }
+        do {
+            try await persistence.switchCloud(to: true)
+            XCTFail("Expected interruption during external file cleanup")
+        } catch {}
+        XCTAssertTrue(interrupted)
+        let reopened = Persistence(directory: directory) { $0.cloudKitContainerOptions = nil }
+        reopened.storeAccountProvider = { "account-A" }
+        try await reopened.load()
+        XCTAssertEqual(try reopened.photoData(id: photo.id), image)
+        XCTAssertEqual(try reopened.photoData(id: photo.id, thumbnail: true), thumbnail)
+        XCTAssertNil(reopened.confirmedStoreOwnership?.sourceDigests)
+        try await reopened.closeStoresForTesting()
     }
 
     func testAccountChangeDuringCommittedCleanupSuspendsPair() async throws {

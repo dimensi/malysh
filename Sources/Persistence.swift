@@ -2,6 +2,7 @@ import CloudKit
 import Combine
 @preconcurrency import CoreData
 import CryptoKit
+import Darwin
 import Foundation
 import OSLog
 
@@ -10,6 +11,107 @@ import OSLog
 /// its transactions without decoding rows. File scope so the reader queue can
 /// reference it: a class static would be main-actor isolated.
 let eventScalarBackfillAuthor = "Malysh.backfill"
+
+/// Fingerprints only detached local files. SHM participates in the physical
+/// cleanup proof, but not in the logical-content comparison around copying.
+private enum StoreFingerprint {
+    static let absent = "absent"
+    static let empty = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+
+    static func supportName(for database: String) -> String {
+        "." + String(database.dropLast(".sqlite".count)) + "_SUPPORT"
+    }
+
+    static var physicalKeys: [String] {
+        DiaryStoreOwnership.databaseNames.flatMap { [$0, $0 + "-wal", $0 + "-shm", supportName(for: $0)] }
+    }
+
+    static func capture(at directory: URL, physical: Bool) async throws -> [String: String] {
+        try await Task.detached(priority: .utility) {
+            var result: [String: String] = [:]
+            for name in DiaryStoreOwnership.databaseNames {
+                let base = directory.appendingPathComponent(name)
+                result[name] = try file(at: base)
+                let wal = try file(at: directory.appendingPathComponent(name + "-wal"))
+                result[name + "-wal"] = !physical && wal == empty ? absent : wal
+                if physical {
+                    result[name + "-shm"] = try file(at: directory.appendingPathComponent(name + "-shm"))
+                }
+                let support = supportName(for: name)
+                let contents = try directoryContents(at: directory.appendingPathComponent(support))
+                result[support] = contents.digest
+                if physical {
+                    for (path, value) in contents.entries {
+                        result[support + "/" + path] = value
+                    }
+                }
+            }
+            return result
+        }.value
+    }
+
+    static func captureSupport(at directory: URL) async throws -> [String: String] {
+        try await Task.detached(priority: .utility) {
+            try Dictionary(uniqueKeysWithValues: DiaryStoreOwnership.databaseNames.map { name in
+                let key = supportName(for: name)
+                return try (key, directoryContents(at: directory.appendingPathComponent(key)).digest)
+            })
+        }.value
+    }
+
+    private static func type(at url: URL) throws -> FileAttributeType? {
+        do {
+            guard let type = try FileManager.default.attributesOfItem(atPath: url.path)[.type] as? FileAttributeType
+            else { throw CocoaError(.fileReadUnknown) }
+            return type
+        } catch let error as NSError
+            where error.domain == NSCocoaErrorDomain && error.code == NSFileReadNoSuchFileError
+        {
+            return nil
+        }
+    }
+
+    private static func file(at url: URL) throws -> String {
+        guard let type = try type(at: url) else { return absent }
+        guard type == .typeRegular else { throw CocoaError(.fileReadCorruptFile) }
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        var hash = SHA256()
+        while let data = try handle.read(upToCount: 1024 * 1024), !data.isEmpty {
+            hash.update(data: data)
+        }
+        return hash.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+
+    private static func directoryContents(at directory: URL) throws -> (digest: String, entries: [String: String]) {
+        guard let type = try type(at: directory) else { return (absent, [:]) }
+        guard type == .typeDirectory else { throw CocoaError(.fileReadCorruptFile) }
+        var traversalError: Error?
+        guard let enumerator = FileManager.default.enumerator(
+            at: directory, includingPropertiesForKeys: nil, options: [],
+            errorHandler: { _, error in traversalError = error; return false }
+        ) else { throw CocoaError(.fileReadUnknown) }
+        var entries: [(String, URL)] = []
+        for case let url as URL in enumerator {
+            let path = String(url.path.dropFirst(directory.path.count + 1))
+            entries.append((path, url))
+        }
+        if let traversalError {
+            throw traversalError
+        }
+        var hash = SHA256()
+        var fingerprints: [String: String] = [:]
+        for (path, url) in entries.sorted(by: { $0.0 < $1.0 }) {
+            let entryType = try Self.type(at: url)
+            guard entryType == .typeDirectory || entryType == .typeRegular
+            else { throw CocoaError(.fileReadCorruptFile) }
+            let value = entryType == .typeDirectory ? "directory" : try file(at: url)
+            fingerprints[path] = value
+            hash.update(data: Data("\(path.utf8.count):\(path):\(value)\n".utf8))
+        }
+        return ("directory:" + hash.finalize().map { String(format: "%02x", $0) }.joined(), fingerprints)
+    }
+}
 
 /// A diary event mirrored in CloudKit before this device imported its row.
 /// Stop on a partner card can beat the first import, so the intent reads the
@@ -116,6 +218,9 @@ final class Persistence {
         var afterQuarantinedFileRemoved: (() throws -> Void)?
         var beforeCleanupProofCleared: (() throws -> Void)?
         var beforeStoreOpen: ((Bool) async throws -> Void)?
+        var afterFirstStoreCopy: (() throws -> Void)?
+        var afterSourceQuarantineMoves: ((URL) throws -> Void)?
+        var afterSourceQuarantineMarked: (() throws -> Void)?
     #endif
     var shouldCommitCloudSwitch: (() -> Bool)?
     var isCloudSwitchCurrent: (() -> Bool)?
@@ -439,6 +544,9 @@ final class Persistence {
         }
         do {
             try await detachStores()
+            // This content snapshot precedes the first physical store copy.
+            // Any change during copy, preflight, or account verification aborts.
+            let sourceContents = try await captureSourceContents(at: source)
             try await copyStorePair(from: source, to: destination, model: model)
             guard accountGeneration == currentUserIdentityGeneration else { throw Failure.accountUnavailable }
             storeDirectory = destination
@@ -448,8 +556,12 @@ final class Persistence {
                 try await beforeCloudPairCommit?(self)
             #endif
             try await detachStores()
-            let digests = try await sourceStoreDigests(at: source)
             let verified = try await storeAccountProvider()
+            let candidateSupport = try await StoreFingerprint.captureSupport(at: destination)
+            let digests = try await StoreFingerprint.capture(at: source, physical: true)
+            let currentContents = try await StoreFingerprint.capture(at: source, physical: false)
+            guard sourceContents == currentContents else { throw Failure.diaryChanged }
+            try validateCopiedSupport(source: sourceContents, candidate: candidateSupport)
             try validateCloudCommit(account: account, verified: verified, generation: accountGeneration)
             candidate = candidate.withSourceDigests(digests).withCloudRequested(true)
             try candidate.write(in: directory)
@@ -500,6 +612,21 @@ final class Persistence {
         guard shouldCommitCloudSwitch?() != false else { throw CocoaError(.userCancelled) }
     }
 
+    private func captureSourceContents(at source: URL) async throws -> [String: String] {
+        let contents = try await StoreFingerprint.capture(at: source, physical: false)
+        guard DiaryStoreOwnership.databaseNames.allSatisfy({ contents[$0] != StoreFingerprint.absent })
+        else { throw Failure.missingStore }
+        return contents
+    }
+
+    private func validateCopiedSupport(source: [String: String], candidate: [String: String]) throws {
+        for name in DiaryStoreOwnership.databaseNames {
+            let key = StoreFingerprint.supportName(for: name)
+            guard source[key] == StoreFingerprint.absent || source[key] == candidate[key]
+            else { throw Failure.diaryChanged }
+        }
+    }
+
     private func ensureNoUnprovenCandidates() throws {
         let candidates = directory.appendingPathComponent(DiaryStoreOwnership.candidatesDirectory, isDirectory: true)
         guard FileManager.default.fileExists(atPath: candidates.path) else { return }
@@ -510,12 +637,20 @@ final class Persistence {
 
     private func copyStorePair(from source: URL, to destination: URL, model: NSManagedObjectModel) async throws {
         let coordinator = NSPersistentStoreCoordinator(managedObjectModel: model)
+        #if DEBUG
+            let afterFirstStoreCopy = afterFirstStoreCopy
+        #endif
         try await coordinator.perform {
             try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
             for name in DiaryStoreOwnership.databaseNames {
                 try coordinator.replacePersistentStore(at: destination.appendingPathComponent(name),
                                                        withPersistentStoreFrom: source.appendingPathComponent(name),
                                                        type: .sqlite)
+                #if DEBUG
+                    if name == DiaryStoreOwnership.databaseNames.first {
+                        try afterFirstStoreCopy?()
+                    }
+                #endif
             }
         }
     }
@@ -541,31 +676,35 @@ final class Persistence {
     }
 
     private func sourceStoreDigests(at location: URL) async throws -> [String: String] {
-        try await Task.detached(priority: .utility) {
-            var digests: [String: String] = [:]
-            for name in DiaryStoreOwnership.databaseNames {
-                for suffix in ["", "-wal", "-shm"] {
-                    let key = name + suffix
-                    let url = location.appendingPathComponent(key)
-                    guard FileManager.default.fileExists(atPath: url.path) else {
-                        digests[key] = "absent"
-                        continue
-                    }
-                    let handle = try FileHandle(forReadingFrom: url)
-                    defer { try? handle.close() }
-                    var hash = SHA256()
-                    while let data = try handle.read(upToCount: 1024 * 1024), !data.isEmpty {
-                        hash.update(data: data)
-                    }
-                    digests[key] = hash.finalize().map { String(format: "%02x", $0) }.joined()
-                }
-            }
-            return digests
-        }.value
+        try await StoreFingerprint.capture(at: location, physical: true)
+    }
+
+    private func expectedPhysicalDigest(_ expected: [String: String], key: String) throws -> String {
+        if let value = expected[key] {
+            return value
+        }
+        throw Failure.sourceCleanupPending
+    }
+
+    private func samePhysicalDigest(_ lhs: String?, _ rhs: String?, key: String) -> Bool {
+        guard let lhs, let rhs else { return false }
+        if lhs == rhs {
+            return true
+        }
+        return key.hasSuffix("-wal")
+            && ((lhs == StoreFingerprint.absent && rhs == StoreFingerprint.empty)
+                || (lhs == StoreFingerprint.empty && rhs == StoreFingerprint.absent))
     }
 
     private func cleanupCommittedSource(model _: NSManagedObjectModel) async throws {
         guard var owner = storeOwnership, owner.pairID != nil, let expected = owner.sourceDigests else { return }
+        let supports = DiaryStoreOwnership.databaseNames.map(StoreFingerprint.supportName)
+        // Earlier proofs did not bind the candidate to the pre-copy source.
+        // Preserve every remaining file; the committed pair can still open.
+        if supports.allSatisfy({ expected[$0] == nil }) {
+            return
+        }
+        guard supports.allSatisfy({ expected[$0] != nil }) else { throw Failure.sourceCleanupPending }
         let quarantine = owner.storeDirectory(in: directory).appendingPathComponent(
             "CommittedSource",
             isDirectory: true
@@ -577,22 +716,23 @@ final class Persistence {
             owner = owner.withCloudRequested(latest.cloudRequested).withSourceQuarantined()
             try owner.write(in: directory)
             storeOwnership = owner
+            #if DEBUG
+                try afterSourceQuarantineMarked?()
+            #endif
         }
         // Only this pair's private quarantine is touched after the durable
         // move marker. Missing files mean a previous cleanup already removed
         // them; files subsequently created at the old paths are never touched.
-        for name in DiaryStoreOwnership.databaseNames {
-            for suffix in ["", "-wal", "-shm"] {
-                let key = name + suffix
-                guard expected[key] != "absent" else { continue }
-                let url = quarantine.appendingPathComponent(key)
-                if FileManager.default.fileExists(atPath: url.path) {
-                    try FileManager.default.removeItem(at: url)
-                    #if DEBUG
-                        try afterQuarantinedFileRemoved?()
-                    #endif
-                }
-            }
+        let currentQuarantine = try await sourceStoreDigests(at: quarantine)
+        let removals = try verifiedQuarantineRemovals(expected: expected, current: currentQuarantine)
+        for key in removals {
+            let url = quarantine.appendingPathComponent(key)
+            let isRoot = DiaryStoreOwnership.databaseNames.contains { StoreFingerprint.supportName(for: $0) == key }
+            let result = currentQuarantine[key] == "directory" || isRoot ? rmdir(url.path) : unlink(url.path)
+            guard result == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+            #if DEBUG
+                try afterQuarantinedFileRemoved?()
+            #endif
         }
         #if DEBUG
             try beforeCleanupProofCleared?()
@@ -603,29 +743,67 @@ final class Persistence {
         storeOwnership = completed
     }
 
-    private func quarantineCommittedSource(expected: [String: String], destination: URL) async throws {
-        let source = try await sourceStoreDigests(at: directory)
-        let moved = try await sourceStoreDigests(at: destination)
-        for name in DiaryStoreOwnership.databaseNames {
-            for suffix in ["", "-wal", "-shm"] {
-                let key = name + suffix
-                guard let fingerprint = expected[key] else { throw Failure.sourceCleanupPending }
-                if fingerprint == "absent" {
-                    guard source[key] == "absent", moved[key] == "absent" else { throw Failure.sourceCleanupPending }
-                } else {
-                    guard (source[key] == fingerprint && moved[key] == "absent")
-                        || (source[key] == "absent" && moved[key] == fingerprint)
-                    else { throw Failure.sourceCleanupPending }
-                }
+    private func verifiedQuarantineRemovals(expected: [String: String], current: [String: String]) throws -> [String] {
+        var removals: [String] = []
+        for key in StoreFingerprint.physicalKeys where !key.hasSuffix("_SUPPORT") {
+            let fingerprint = try expectedPhysicalDigest(expected, key: key)
+            guard let found = current[key],
+                  found == StoreFingerprint.absent || samePhysicalDigest(found, fingerprint, key: key)
+            else { throw Failure.sourceCleanupPending }
+            if !samePhysicalDigest(found, StoreFingerprint.absent, key: key) {
+                removals.append(key)
             }
         }
         for name in DiaryStoreOwnership.databaseNames {
-            for suffix in ["", "-wal", "-shm"] {
-                let key = name + suffix
-                guard expected[key] != "absent", moved[key] == "absent" else { continue }
-                try FileManager.default.moveItem(at: directory.appendingPathComponent(key),
-                                                 to: destination.appendingPathComponent(key))
+            let support = StoreFingerprint.supportName(for: name)
+            let fingerprint = try expectedPhysicalDigest(expected, key: support)
+            guard let found = current[support] else { throw Failure.sourceCleanupPending }
+            if found == StoreFingerprint.absent {
+                continue
             }
+            guard fingerprint != StoreFingerprint.absent else { throw Failure.sourceCleanupPending }
+            let children = current.keys.filter { $0.hasPrefix(support + "/") }
+            for child in children {
+                guard current[child] == expected[child] else { throw Failure.sourceCleanupPending }
+            }
+            removals.append(contentsOf: children.sorted { $0.count > $1.count })
+            removals.append(support)
+        }
+        return removals
+    }
+
+    private func quarantineCommittedSource(expected: [String: String], destination: URL) async throws {
+        let source = try await sourceStoreDigests(at: directory)
+        let moved = try await sourceStoreDigests(at: destination)
+        for key in StoreFingerprint.physicalKeys {
+            let fingerprint = try expectedPhysicalDigest(expected, key: key)
+            if samePhysicalDigest(fingerprint, StoreFingerprint.absent, key: key) {
+                guard samePhysicalDigest(source[key], StoreFingerprint.absent, key: key),
+                      samePhysicalDigest(moved[key], StoreFingerprint.absent, key: key)
+                else { throw Failure.sourceCleanupPending }
+            } else {
+                guard (source[key] == fingerprint && moved[key] == StoreFingerprint.absent)
+                    || (source[key] == StoreFingerprint.absent && moved[key] == fingerprint)
+                else { throw Failure.sourceCleanupPending }
+            }
+        }
+        for key in StoreFingerprint.physicalKeys {
+            let fingerprint = try expectedPhysicalDigest(expected, key: key)
+            guard !samePhysicalDigest(fingerprint, StoreFingerprint.absent, key: key),
+                  moved[key] == StoreFingerprint.absent else { continue }
+            try FileManager.default.moveItem(at: directory.appendingPathComponent(key),
+                                             to: destination.appendingPathComponent(key))
+        }
+        #if DEBUG
+            try afterSourceQuarantineMoves?(destination)
+        #endif
+        let finalSource = try await sourceStoreDigests(at: directory)
+        let finalMoved = try await sourceStoreDigests(at: destination)
+        for key in StoreFingerprint.physicalKeys {
+            let fingerprint = try expectedPhysicalDigest(expected, key: key)
+            guard samePhysicalDigest(finalSource[key], StoreFingerprint.absent, key: key),
+                  samePhysicalDigest(finalMoved[key], fingerprint, key: key)
+            else { throw Failure.sourceCleanupPending }
         }
     }
 
