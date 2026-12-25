@@ -2,6 +2,15 @@ import CryptoKit
 import Foundation
 import Observation
 
+struct HealthPurgeResult: Sendable {
+    let removed: [UUID: Set<UUID>]
+    let preserved: Set<UUID>
+
+    subscript(_ id: UUID) -> Set<UUID>? {
+        removed[id]
+    }
+}
+
 @MainActor @Observable
 final class HealthStore {
     private(set) var records: [HealthRecord] = []
@@ -21,8 +30,12 @@ final class HealthStore {
     @ObservationIgnored private var pendingPurges = 0
     @ObservationIgnored private var syncStates: [String: HealthSyncState] = [:]
     @ObservationIgnored var didWrite: (() -> Void)?
+    @ObservationIgnored var didLoad: (() -> Void)?
     @ObservationIgnored var syncNow: (() -> Void)?
     @ObservationIgnored var currentAuthor: (() -> String?)?
+    #if DEBUG
+        @ObservationIgnored var beforePurgeValidation: (() async throws -> Void)?
+    #endif
 
     init(inMemory: Bool = false, testing: Bool = ProcessInfo.processInfo.arguments.contains("--ui-testing"),
          directory: URL? = nil)
@@ -30,9 +43,11 @@ final class HealthStore {
         storage = HealthStorage(inMemory: inMemory, testing: testing, directory: directory)
     }
 
-    func bind(babyID: UUID?, scope: String?, promoteLocal: Bool = false, localMode: Bool = false) {
+    func bind(babyID: UUID?, scope: String?, promoteLocal: Bool = false, localMode: Bool = false,
+              writable: Bool = true, rootURI: URL? = nil)
+    {
         if let access, access.babyID == babyID, access.scope == scope, access.promoteLocal == promoteLocal,
-           access.localMode == localMode
+           access.localMode == localMode, access.writable == writable, access.rootURI == rootURI
         {
             return
         }
@@ -53,7 +68,8 @@ final class HealthStore {
         isReady = false
         error = nil
         guard let babyID, let scope else { return }
-        let access = HealthAccess(babyID: babyID, scope: scope, promoteLocal: promoteLocal, localMode: localMode)
+        let access = HealthAccess(babyID: babyID, scope: scope, promoteLocal: promoteLocal, localMode: localMode,
+                                  writable: writable, rootURI: rootURI)
         self.access = access
         self.babyID = babyID
         retry()
@@ -82,6 +98,7 @@ final class HealthStore {
                 records = snapshot.records.sorted(by: Self.newestFirst)
                 error = snapshot.hasDamage ? HealthStorageError.damagedRecords.localizedDescription : nil
                 isReady = true
+                didLoad?()
             } catch {
                 guard !Task.isCancelled, let self, self.access === access else { return }
                 self.error = HealthStorageError.unavailable.localizedDescription
@@ -95,7 +112,50 @@ final class HealthStore {
 
     func canAccessEditor(babyID: UUID, epoch: UUID) -> Bool {
         guard let access = try? readyAccess(epoch: epoch), access.babyID == babyID else { return false }
-        return (try? access.check()) != nil
+        return (try? access.checkWritable()) != nil
+    }
+
+    func calendarVisitIdentity(_ visit: HealthRecord, epoch: UUID) async throws -> HealthCalendarVisitIdentity {
+        let access = try readyAccess(epoch: epoch)
+        let identity = try await storage.calendarVisitIdentity(visit, access: access)
+        guard self.access === access, self.epoch == epoch else { throw HealthStorageError.contextChanged }
+        try access.check()
+        return identity
+    }
+
+    func calendarRecord(
+        _ identity: HealthCalendarVisitIdentity, epoch: UUID
+    ) async throws -> HealthCalendarIntegrationStore.Record {
+        guard try readyAccess(epoch: epoch) === identity.access else { throw HealthStorageError.contextChanged }
+        let record = try await storage.calendarRecord(identity)
+        guard access === identity.access, self.epoch == epoch else { throw HealthStorageError.contextChanged }
+        return record
+    }
+
+    func writeCalendar(
+        _ write: HealthStorage.CalendarWrite, identity: HealthCalendarVisitIdentity, expectedRevision: UUID?,
+        epoch: UUID
+    ) async throws {
+        guard try readyAccess(epoch: epoch) === identity.access else { throw HealthStorageError.contextChanged }
+        try await storage.writeCalendar(write, identity: identity, expectedRevision: expectedRevision)
+    }
+
+    func applyCalendarTime(
+        _ record: HealthRecord, request: HealthStorage.CalendarTimeRequest, epoch: UUID
+    ) async throws -> Bool {
+        let identity = request.identity
+        guard try readyAccess(epoch: epoch) === identity.access else { throw HealthStorageError.contextChanged }
+        return try await enqueueWrite {
+            guard self.access === identity.access else { throw HealthStorageError.contextChanged }
+            let committed = try await self.storage.applyCalendarTime(record, request: request)
+            guard self.access === identity.access else { return committed.savedLink }
+            self.syncStates.removeAll()
+            self.records = (self.records.filter { $0.id != committed.record.id } + [committed.record])
+                .sorted(by: Self.newestFirst)
+            self.didWrite?()
+            self.syncNow?()
+            return committed.savedLink
+        }
     }
 
     func create(_ records: [HealthRecord], epoch: UUID) async throws {
@@ -133,6 +193,22 @@ final class HealthStore {
         try await mutate(.restore(records), epoch: epoch ?? self.epoch)
     }
 
+    func restorePaired(_ records: [HealthRecord], receipt: HealthRecoveryReceipt, epoch: UUID) async throws {
+        try await mutate(.pairedRestore(records, receipt), epoch: epoch)
+    }
+
+    func clearRecoveryReceipt(_ receipt: HealthRecoveryReceipt) async throws {
+        try await storage.clearRecoveryReceipt(receipt)
+    }
+
+    func clearOrphanedRecoveryReceipt() async throws {
+        try await storage.clearOrphanedRecoveryReceipt()
+    }
+
+    var isReadOnly: Bool {
+        access?.writable == false
+    }
+
     func syncState(channel: String, epoch: UUID) async throws -> HealthSyncState {
         let access = try readyAccess(epoch: epoch)
         let state: HealthSyncState = try await enqueueWrite {
@@ -157,6 +233,7 @@ final class HealthStore {
         channel: String, epoch: UUID, expected: [HealthRecord], records: [HealthRecord], version: Int64
     ) async throws {
         let access = try readyAccess(epoch: epoch)
+        try access.checkWritable()
         let storage = storage
         try await enqueueWrite {
             try await storage.markSyncPending(
@@ -203,10 +280,24 @@ final class HealthStore {
         try await storage.occupiedDiaries(ids)
     }
 
+    /// The deletion journal remains present until this marker is durable.
+    func preserveAmbiguousDiary(_ id: UUID) async throws {
+        if babyID == id {
+            bind(babyID: nil, scope: nil)
+        }
+        let operation = queueOperation {
+            await self.draftTail?.value
+            try await self.storage.preserveAmbiguousDiary(id)
+        }
+        try await operation.value
+    }
+
     @discardableResult
     func purge(
-        _ ids: Set<UUID>? = nil, scopes: Set<String>, unboundLocalDiaries: Set<UUID> = []
-    ) async throws -> [UUID: Set<UUID>] {
+        _ ids: Set<UUID>? = nil, scopes: Set<String>, unboundLocalDiaries: Set<UUID> = [],
+        expectedRoot: URL? = nil,
+        validate: (@MainActor () throws -> Void)? = nil
+    ) async throws -> HealthPurgeResult {
         pendingPurges += 1
         defer {
             pendingPurges -= 1
@@ -222,10 +313,24 @@ final class HealthStore {
         let operation = queueOperation {
             defer { self.syncStates.removeAll() }
             await self.draftTail?.value
-            let unbound = try await storage.unboundLocalDiaries(unboundLocalDiaries, ids: ids)
-            let bound = try await storage.boundDiaries(ids)
-            try await storage.withDraft { try $0.purge(ids, scopes: scopes, unbound: unbound, bound: bound) }
-            return try await storage.purge(ids, scopes: scopes, unboundLocalDiaries: unboundLocalDiaries)
+            #if DEBUG
+                try await self.beforePurgeValidation?()
+            #endif
+            try validate?()
+            let checkedScopes = unboundLocalDiaries.isEmpty ? scopes : scopes.union(["local"])
+            let preserved = try await storage.preservedDiaries(ids, scopes: checkedScopes, expectedRoot: expectedRoot)
+            let selected = ids.map { $0.subtracting(preserved) }
+            let unbound = try await storage.unboundLocalDiaries(unboundLocalDiaries, ids: selected)
+            let bound = try await storage.boundDiaries(selected)
+            try validate?()
+            try await storage.withDraft {
+                try $0.purge(selected, scopes: scopes, unbound: unbound, bound: bound, preserving: preserved)
+            }
+            try validate?()
+            let removed = try await storage.purge(
+                selected, scopes: scopes, unboundLocalDiaries: unboundLocalDiaries
+            )
+            return HealthPurgeResult(removed: removed, preserved: preserved)
         }
         return try await operation.value
     }
@@ -300,9 +405,11 @@ final class HealthStore {
         _ write: HealthStorage.Write, epoch: UUID, validating: (@MainActor () -> Bool)? = nil
     ) async throws {
         let access = try readyAccess(epoch: epoch)
+        try access.checkWritable()
         let storage = storage
         try await enqueueWrite { [weak self] in
             guard let self, self.access === access else { throw HealthStorageError.contextChanged }
+            try access.checkWritable()
             guard validating?() ?? true else { throw HealthStorageError.conflict }
             let deleting = Self.draftDeletion(write)
             if let deleting {
@@ -740,18 +847,15 @@ final class HealthDraftDisk: @unchecked Sendable {
         }
     }
 
-    func purge(_ ids: Set<UUID>?, scopes: Set<String>, unbound: Set<UUID>, bound: Set<UUID>) throws {
+    func purge(
+        _ ids: Set<UUID>?, scopes: Set<String>, unbound: Set<UUID>, bound: Set<UUID>,
+        preserving: Set<UUID> = []
+    ) throws {
         guard ids?.isEmpty != true else { return }
-        try purgePending(ids, scopes: scopes, bound: bound)
+        try purgePending(ids, scopes: scopes, bound: bound.subtracting(preserving))
         for scope in scopes where scope != "local" {
             guard let folder = scopeDirectory(scope) else { continue }
-            if let ids {
-                for id in ids {
-                    try Self.removeIfPresent(folder.appendingPathComponent(id.uuidString, isDirectory: true))
-                }
-            } else {
-                try Self.removeIfPresent(folder)
-            }
+            try purgeScope(folder, ids: ids, preserving: preserving)
         }
         if let local = scopeDirectory("local") {
             var candidates = unbound
@@ -759,8 +863,25 @@ final class HealthDraftDisk: @unchecked Sendable {
                 let selected = try ids ?? Set(fileNames(in: local).compactMap(UUID.init(uuidString:)))
                 candidates.formUnion(selected.subtracting(bound))
             }
-            for id in candidates {
+            for id in candidates.subtracting(preserving) {
                 try Self.removeIfPresent(local.appendingPathComponent(id.uuidString, isDirectory: true))
+            }
+        }
+    }
+
+    private func purgeScope(_ folder: URL, ids: Set<UUID>?, preserving: Set<UUID>) throws {
+        if let ids {
+            for id in ids {
+                try Self.removeIfPresent(folder.appendingPathComponent(id.uuidString, isDirectory: true))
+            }
+        } else if preserving.isEmpty {
+            try Self.removeIfPresent(folder)
+        } else {
+            for name in try fileNames(in: folder) {
+                if let id = UUID(uuidString: name), preserving.contains(id) {
+                    continue
+                }
+                try Self.removeIfPresent(folder.appendingPathComponent(name))
             }
         }
     }

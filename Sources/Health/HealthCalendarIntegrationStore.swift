@@ -172,6 +172,7 @@ actor HealthCalendarIntegrationStore {
     }
 
     struct Record: Codable, Sendable {
+        var revision: UUID?
         var copied = false
         var link: Link?
     }
@@ -188,12 +189,10 @@ actor HealthCalendarIntegrationStore {
         let candidates: @Sendable (EventID, DateInterval?) -> [Event]
     }
 
-    private let directory: URL?
     private let lookup: CalendarLookup?
     private lazy var eventStore = EKEventStore()
 
-    init(directory: URL? = nil, lookup: CalendarLookup? = nil) {
-        self.directory = directory
+    init(lookup: CalendarLookup? = nil) {
         self.lookup = lookup
     }
 
@@ -254,15 +253,24 @@ actor HealthCalendarIntegrationStore {
     func resolve(_ id: EventID, near start: Date) -> Resolution {
         let authorization = lookup?.authorization() ?? EKEventStore.authorizationStatus(for: .event)
         guard authorization == .fullAccess else { return .revoked }
+        let interval = Self.searchInterval(id, near: start)
+        let candidates = lookup?.candidates(id, interval) ?? Self.eventKitCandidates(id, interval: interval,
+                                                                                     store: eventStore)
+        return Self.resolve(id, candidates: candidates)
+    }
+
+    private nonisolated static func searchInterval(_ id: EventID, near start: Date) -> DateInterval? {
         // Search near the last known start; match the original occurrence date below.
         let margin: TimeInterval = 30 * 24 * 60 * 60
-        let interval = id.occurrence.map { _ in
+        return id.occurrence.map { _ in
             DateInterval(
                 start: start.addingTimeInterval(-margin),
                 end: start.addingTimeInterval(margin)
             )
         }
-        let candidates = lookup?.candidates(id, interval) ?? eventKitCandidates(id, interval: interval)
+    }
+
+    private nonisolated static func resolve(_ id: EventID, candidates: [Event]) -> Resolution {
         let matches = candidates.filter { id.matches($0.id) }
         let exact = matches.filter { $0.id.item == id.item }
         let resolved = exact.isEmpty ? matches : exact
@@ -273,25 +281,27 @@ actor HealthCalendarIntegrationStore {
         }
     }
 
-    private func eventKitCandidates(_ id: EventID, interval: DateInterval?) -> [Event] {
-        guard let calendar = eventStore.calendar(withIdentifier: id.calendar),
+    private nonisolated static func eventKitCandidates(
+        _ id: EventID, interval: DateInterval?, store: EKEventStore
+    ) -> [Event] {
+        guard let calendar = store.calendar(withIdentifier: id.calendar),
               calendar.source?.sourceIdentifier == id.source else { return [] }
 
         let candidates: [EKEvent]
         if let interval {
             // A series lookup may return the first occurrence, not the one the user selected.
-            let predicate = eventStore.predicateForEvents(
+            let predicate = store.predicateForEvents(
                 withStart: interval.start,
                 end: interval.end,
                 calendars: [calendar]
             )
-            candidates = eventStore.events(matching: predicate)
-        } else if let exact = eventStore.calendarItem(withIdentifier: id.item) as? EKEvent,
+            candidates = store.events(matching: predicate)
+        } else if let exact = store.calendarItem(withIdentifier: id.item) as? EKEvent,
                   let event = Event(exact), id.matches(event.id)
         {
             return [event]
         } else if !id.external.isEmpty {
-            candidates = eventStore.calendarItems(withExternalIdentifier: id.external).compactMap { $0 as? EKEvent }
+            candidates = store.calendarItems(withExternalIdentifier: id.external).compactMap { $0 as? EKEvent }
         } else {
             return []
         }
@@ -299,104 +309,20 @@ actor HealthCalendarIntegrationStore {
         return candidates.compactMap(Event.init)
     }
 
-    func record(babyID: UUID, visitID: UUID) throws -> Record {
-        try records(babyID: babyID)[visitID.uuidString] ?? Record()
-    }
-
-    func markCopied(babyID: UUID, visitID: UUID) throws {
-        try update(babyID: babyID, visitID: visitID) { $0.copied = true }
-    }
-
-    func setLink(_ link: Link?, babyID: UUID, visitID: UUID) throws {
-        try update(babyID: babyID, visitID: visitID) { $0.link = link }
-    }
-
     func check(_ event: Event) throws {
         guard case let .event(current) = resolve(event.id, near: event.start),
               current == event else { throw HealthCalendarSelectionChanged() }
     }
 
-    func link(_ event: Event, visit: Visit, babyID: UUID, visitID: UUID) throws {
-        try check(event)
-        try Task.checkCancellation()
-        try setLink(Link(event: event, visit: visit), babyID: babyID, visitID: visitID)
-    }
-
-    func recordAppliedTime(_ event: Event, link: Link, babyID: UUID, visitID: UUID) throws {
-        guard var current = try record(babyID: babyID, visitID: visitID).link,
-              current.salt == link.salt else { return }
-        current.calendarStart = event.start
-        current.calendarEnd = event.end
-        current.visitStart = event.start
-        current.visitMinutes = event.minutes
-        try setLink(current, babyID: babyID, visitID: visitID)
-    }
-
-    func removeVisits(_ visitsByBaby: [UUID: Set<UUID>]) throws {
-        for (babyID, visitIDs) in visitsByBaby {
-            var entries = try records(babyID: babyID)
-            let count = entries.count
-            for visitID in visitIDs {
-                entries.removeValue(forKey: visitID.uuidString)
-            }
-            guard entries.count != count else { continue }
-            let file = try fileURL(babyID: babyID)
-            if entries.isEmpty {
-                try removeIfPresent(file)
-            } else {
-                try write(entries, to: file)
-            }
+    nonisolated static func validateCurrent(_ event: Event) throws {
+        guard EKEventStore.authorizationStatus(for: .event) == .fullAccess else {
+            throw HealthCalendarSelectionChanged()
         }
-    }
-
-    func removeAll() throws {
-        try removeIfPresent(storageDirectory())
-    }
-
-    private func removeIfPresent(_ url: URL) throws {
-        do {
-            try FileManager.default.removeItem(at: url)
-        } catch CocoaError.fileNoSuchFile {}
-    }
-
-    private func records(babyID: UUID) throws -> [String: Record] {
-        do {
-            let data = try Data(contentsOf: fileURL(babyID: babyID))
-
-            return try JSONDecoder().decode([String: Record].self, from: data)
-        } catch CocoaError.fileReadNoSuchFile {
-            return [:]
-        }
-    }
-
-    private func update(babyID: UUID, visitID: UUID, mutation: (inout Record) -> Void) throws {
-        var entries = try records(babyID: babyID)
-        let key = visitID.uuidString
-        var record = entries[key] ?? Record()
-        mutation(&record)
-        entries[key] = record.copied || record.link != nil ? record : nil
-
-        try write(entries, to: fileURL(babyID: babyID))
-    }
-
-    private func write(_ entries: [String: Record], to file: URL) throws {
-        var folder = file.deletingLastPathComponent()
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        var values = URLResourceValues()
-        values.isExcludedFromBackup = true
-        try folder.setResourceValues(values)
-        try JSONEncoder().encode(entries).write(to: file, options: [.atomic, .completeFileProtection])
-    }
-
-    private func fileURL(babyID: UUID) throws -> URL {
-        try storageDirectory().appendingPathComponent(babyID.uuidString).appendingPathExtension("json")
-    }
-
-    private func storageDirectory() throws -> URL {
-        try directory ?? FileManager.default.url(
-            for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true
-        )
-        .appendingPathComponent("HealthCalendarIntegration", isDirectory: true)
+        let store = EKEventStore()
+        let interval = searchInterval(event.id, near: event.start)
+        let candidates = eventKitCandidates(event.id, interval: interval, store: store)
+        guard case let .event(current) = resolve(event.id, candidates: candidates),
+              current == event else { throw HealthCalendarSelectionChanged() }
     }
 
     private static func words(_ text: String) -> Set<String> {

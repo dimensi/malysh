@@ -26,13 +26,14 @@ struct WatchLocalState: Codable, Equatable, Sendable {
         guard let snapshot else { return nil }
         let candidates = [preferredDiaryID, snapshot.selectedID, snapshot.diaries.first?.id]
         return candidates.compactMap(\.self).first { id in
-            snapshot.resolvingDiaryIDs?.contains(id) == true || snapshot.diaries.contains { $0.id == id }
+            snapshot.allDiariesResolving == true || snapshot.resolvingDiaryIDs?.contains(id) == true
+                || snapshot.diaries.contains { $0.id == id }
         }
     }
 
     var isResolvingSelectedDiary: Bool {
         guard let selectedID else { return false }
-        return snapshot?.resolvingDiaryIDs?.contains(selectedID) == true
+        return snapshot?.allDiariesResolving == true || snapshot?.resolvingDiaryIDs?.contains(selectedID) == true
     }
 
     var selectedDiary: WatchDiary? {
@@ -46,6 +47,9 @@ struct WatchLocalState: Codable, Equatable, Sendable {
             guard diary.canWrite else { return diary }
             let now = Date()
             for operation in pending where operation.babyID == diary.id {
+                if let root = operation.rootURI, root != diary.rootURI {
+                    continue
+                }
                 if operation.action.createsEvent,
                    diary.events.contains(where: { $0.id == operation.eventID })
                    || diary.statisticsWindow?.entries.contains(where: { $0.id == operation.eventID }) == true
@@ -127,8 +131,12 @@ struct WatchLocalState: Codable, Equatable, Sendable {
                 retiredStreams.insert(current.streamID)
             }
         }
+        if snapshot.allDiariesResolving == true, preferredDiaryID == nil {
+            preferredDiaryID = selectedID
+        }
         clearRecoveredAccessNotice(with: snapshot)
         if let diaryID = preferredDiaryID ?? selectedID,
+           snapshot.allDiariesResolving != true,
            snapshot.resolvingDiaryIDs?.contains(diaryID) != true,
            !snapshot.diaries.contains(where: { $0.id == diaryID })
         {

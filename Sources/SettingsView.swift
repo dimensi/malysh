@@ -63,9 +63,12 @@ struct SettingsView: View {
     }
 
     private struct ArchiveTarget: Equatable {
-        let id: UUID
-        let generation: UUID
+        let diary: DiaryExportTarget
         let accessRevision: UUID
+
+        var id: UUID {
+            diary.id
+        }
     }
 
     private enum Destination: Hashable {
@@ -87,7 +90,7 @@ struct SettingsView: View {
     private var canContinueArchive: Bool {
         guard let target = archiveTarget else { return false }
         return store.selectedID == target.id && target.accessRevision == store.autoExportAccessRevision
-            && store.canExportDiary(target.id, generation: target.generation)
+            && store.exportTarget(for: target.id) == target.diary
     }
 
     var body: some View {
@@ -226,12 +229,12 @@ struct SettingsView: View {
                 }
                 Section {
                     Button {
-                        guard let diaryID = store.baby?.id else { return }
+                        guard let id = store.baby?.id, let diary = store.exportTarget(for: id) else {
+                            exportError = String(localized: "Дневник недоступен.")
+                            return
+                        }
                         preparingExport = true
-                        archiveTarget = ArchiveTarget(
-                            id: diaryID, generation: store.persistence.generation,
-                            accessRevision: store.autoExportAccessRevision
-                        )
+                        archiveTarget = ArchiveTarget(diary: diary, accessRevision: store.autoExportAccessRevision)
                     } label: {
                         HStack {
                             settingsLabel("Экспорт", symbol: "square.and.arrow.up", color: .blue)
@@ -247,13 +250,10 @@ struct SettingsView: View {
                     .accessibilityIdentifier("diary.export")
                     Button {
                         importedDiaryID = nil
-                        importTarget = store.baby.map { baby in
+                        importTarget = store.baby.flatMap { store.exportTarget(for: $0.id) }.map { diary in
                             ImportTarget(
-                                archive: ArchiveTarget(
-                                    id: baby.id, generation: store.persistence.generation,
-                                    accessRevision: store.autoExportAccessRevision
-                                ),
-                                name: store.diaryExportDisplayName(for: baby.id)
+                                archive: ArchiveTarget(diary: diary, accessRevision: store.autoExportAccessRevision),
+                                name: store.diaryExportDisplayName(for: diary.id)
                             )
                         }
                         presentsImport = true
@@ -267,16 +267,23 @@ struct SettingsView: View {
                         }
                     }
                     .tint(.primary)
-                    .disabled(!store.canChangeCloudMode || archiveInProgress)
+                    .disabled(!store.canImportDiary || archiveInProgress)
                     .accessibilityIdentifier("diary.import")
                     NavigationLink {
-                        if let diaryID = store.selectedID {
-                            DiaryAutoExportView(
-                                store: store,
-                                diaryID: diaryID,
-                                generation: store.persistence.generation
-                            )
+                        PairedRecoveryView(store: store)
                             .toolbar { closeSettingsButton }
+                    } label: {
+                        settingsLabel("Восстановить дневник и здоровье", symbol: "arrow.counterclockwise",
+                                      color: .teal)
+                    }
+                    .disabled(!store.canImportDiary || !store.persistence.isLoaded
+                        || (!store.healthProAccess.allowsHealth && !store.persistence.hasPendingPairedRecovery)
+                        || archiveInProgress)
+                    .accessibilityIdentifier("pairedRecovery.open")
+                    NavigationLink {
+                        if let diaryID = store.selectedID {
+                            DiaryAutoExportView(store: store, diaryID: diaryID)
+                                .toolbar { closeSettingsButton }
                         }
                     } label: {
                         settingsLabel(
@@ -426,7 +433,7 @@ struct SettingsView: View {
                 Button("Добавить новый") {
                     importDiary(preview.snapshot, replacing: nil)
                 }
-                .disabled(!store.canChangeCloudMode)
+                .disabled(!store.canImportDiary)
                 if let target = preview.target, canReplace(target) {
                     Button("Заменить текущий") { replacementPreview = preview }
                 }
@@ -573,7 +580,7 @@ struct SettingsView: View {
     private var closeSettingsButton: some ToolbarContent {
         ToolbarItem(placement: .confirmationAction) {
             Button("Готово") { dismissSettings() }
-                .disabled(store.diaryRemovalInProgress)
+                .disabled(store.diaryRemovalInProgress || store.pairedRecoveryInProgress)
                 .accessibilityIdentifier("settings.done")
         }
     }
@@ -928,7 +935,15 @@ struct SettingsView: View {
                 worker.cancel()
             }
             try Task.checkCancellation()
-            importPreview = ImportPreview(snapshot: snapshot, target: target)
+            let replacementTarget: ImportTarget? = if let target,
+                                                      await store.canOfferDiaryReplacement(target.archive.id)
+            {
+                target
+            } else {
+                nil
+            }
+            try Task.checkCancellation()
+            importPreview = ImportPreview(snapshot: snapshot, target: replacementTarget)
         } catch where Task.isCancelled {
             return
         } catch {
@@ -987,7 +1002,7 @@ struct SettingsView: View {
 
     private func canReplace(_ target: ImportTarget) -> Bool {
         store.canReplaceSelectedDiary && store.selectedID == target.archive.id
-            && store.persistence.generation == target.archive.generation
+            && store.exportTarget(for: target.archive.id) == target.archive.diary
             && store.autoExportAccessRevision == target.archive.accessRevision
             && store.diaryExportDisplayName(for: target.archive.id) == target.name
     }
@@ -1635,6 +1650,9 @@ private struct DiaryManagementView: View {
 
     @State private var confirmsReset = false
     @State private var errorMessage: String?
+    @State private var checkingRemoval = false
+    @State private var confirmsMissingHealthKey = false
+    @State private var pendingRiskPreview: AppStore.CloudDiaryRemovalPreview?
 
     private var canRemove: Bool {
         store.canChangeCloudMode && cloudEnabled == store.persistence.cloudEnabled
@@ -1674,7 +1692,7 @@ private struct DiaryManagementView: View {
                     )
                 }
             }
-            .disabled(!canRemove || store.diaryRemovalInProgress)
+            .disabled(!canRemove || store.diaryRemovalInProgress || checkingRemoval)
             Section {
                 Button("Начать заново", role: .destructive) { confirmsReset = true }
                     .accessibilityIdentifier("diary.reset")
@@ -1693,20 +1711,52 @@ private struct DiaryManagementView: View {
                     Text("Чтобы сбросить дневники в iCloud, включите синхронизацию и дождитесь её готовности.")
                 }
             }
-            .disabled(!canRemove || store.diaryRemovalInProgress)
+            .disabled(!canRemove || store.diaryRemovalInProgress || checkingRemoval)
+            if store.hasPendingDiaryDeletion {
+                Section {
+                    Button("Продолжить удаление") { retryRemoval() }
+                        .accessibilityIdentifier("diary.deletion.retry")
+                } footer: {
+                    Text(
+                        "Результат предыдущего удаления ещё не подтверждён. Повторная проверка не удалит другую семью."
+                    )
+                }
+                .disabled(store.diaryRemovalInProgress || checkingRemoval)
+            }
         }
         .listStyle(.insetGrouped)
         .overlay {
-            if store.diaryRemovalInProgress {
-                ProgressView("Обновляем дневники…")
-                    .padding()
-                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
+            if store.diaryRemovalInProgress || checkingRemoval {
+                Group {
+                    if checkingRemoval {
+                        ProgressView("Проверяем дневники…")
+                    } else {
+                        ProgressView("Обновляем дневники…")
+                    }
+                }
+                .padding()
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
             }
         }
         .navigationTitle("Дневники")
         .navigationBarTitleDisplayMode(.inline)
-        .navigationBarBackButtonHidden(store.diaryRemovalInProgress)
-        .interactiveDismissDisabled(store.diaryRemovalInProgress)
+        .navigationBarBackButtonHidden(store.diaryRemovalInProgress || checkingRemoval)
+        .interactiveDismissDisabled(store.diaryRemovalInProgress || checkingRemoval)
+        .alert("Ключ семейной копии здоровья не найден", isPresented: $confirmsMissingHealthKey) {
+            Button(pendingRiskPreview?.fullReset == true ? "Удалить и начать заново" : "Удалить дневник",
+                   role: .destructive) { confirmMissingHealthKey() }
+                .accessibilityIdentifier("diary.healthRisk.confirm")
+            Button("Отмена", role: .cancel) { pendingRiskPreview = nil }
+                .accessibilityIdentifier("diary.healthRisk.cancel")
+        } message: {
+            Text(
+                """
+                Сначала можно отменить удаление и удалить семейную копию здоровья на устройстве с ключом. \
+                Если продолжить, зашифрованная копия останется на сервере, а партнёр может временно сохранить \
+                к ней доступ. Без ключа удалить копию позднее может быть невозможно. Продолжить?
+                """
+            )
+        }
         .alert("Не удалось завершить действие", isPresented: Binding(
             get: { errorMessage != nil },
             set: {
@@ -1721,19 +1771,62 @@ private struct DiaryManagementView: View {
 
     private func remove(_ removal: AppStore.DiaryRemoval) {
         Task {
+            checkingRemoval = true
+            defer { checkingRemoval = false }
             do {
-                try await store.removeDiaries(removal)
-            } catch {
-                let detail = error is Persistence.Failure
-                    ? error.localizedDescription
-                    : String(localized: "Проверьте подключение к iCloud и повторите действие.")
-                if case .all = removal {
-                    errorMessage = String(localized: "Часть дневников уже могла быть удалена. \(detail)")
+                #if DEBUG
+                    if let preview = store.cloudDeletionRiskPreviewForUITesting(removal) {
+                        pendingRiskPreview = preview
+                        confirmsMissingHealthKey = true
+                        return
+                    }
+                #endif
+                if store.persistence.cloudEnabled {
+                    let preview = try await store.prepareCloudDiaryRemoval(removal)
+                    if preview.hasMissingHealthKey {
+                        pendingRiskPreview = preview
+                        confirmsMissingHealthKey = true
+                    } else {
+                        checkingRemoval = false
+                        try await store.performCloudDiaryRemoval(preview, healthRiskAccepted: false)
+                    }
                 } else {
-                    errorMessage = detail
+                    checkingRemoval = false
+                    try await store.removeDiaries(removal)
                 }
+            } catch {
+                showRemovalError(error, fullReset: removal.isFullReset)
             }
         }
+    }
+
+    private func confirmMissingHealthKey() {
+        guard let preview = pendingRiskPreview else { return }
+        pendingRiskPreview = nil
+        Task {
+            do {
+                try await store.performCloudDiaryRemoval(preview, healthRiskAccepted: true)
+            } catch {
+                showRemovalError(error, fullReset: preview.fullReset)
+            }
+        }
+    }
+
+    private func retryRemoval() {
+        Task {
+            do {
+                try await store.retryPendingDiaryDeletion()
+            } catch {
+                showRemovalError(error, fullReset: true)
+            }
+        }
+    }
+
+    private func showRemovalError(_ error: Error, fullReset: Bool) {
+        let detail = error is Persistence.Failure
+            ? error.localizedDescription
+            : String(localized: "Проверьте подключение к iCloud и повторите действие.")
+        errorMessage = fullReset ? String(localized: "Часть дневников уже могла быть удалена. \(detail)") : detail
     }
 }
 

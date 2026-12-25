@@ -15,19 +15,20 @@ import (
 	"github.com/ydb-platform/ydb-go-sdk/v3/table"
 )
 
-func TestHealthRepositoryYDB(t *testing.T) {
+func disposableYDB(t *testing.T, schemaFile string) (context.Context, *ydb.Driver) {
+	t.Helper()
 	dsn := os.Getenv("HEALTH_TEST_YDB_CONNECTION_STRING")
 	if dsn == "" {
 		t.Skip("set HEALTH_TEST_YDB_CONNECTION_STRING to a disposable local YDB database")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
+	t.Cleanup(cancel)
 	db, err := ydb.Open(ctx, dsn, ydb.WithBalancer(balancers.SingleConn()))
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close(context.Background())
-	schema, err := os.ReadFile("health_schema.sql")
+	t.Cleanup(func() { db.Close(context.Background()) })
+	schema, err := os.ReadFile(schemaFile)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -43,6 +44,11 @@ func TestHealthRepositoryYDB(t *testing.T) {
 		}
 	}
 
+	return ctx, db
+}
+
+func TestHealthRepositoryYDB(t *testing.T) {
+	ctx, db := disposableYDB(t, "health_schema.sql")
 	repo := ydbHealthRepository{db}
 	family := uuid.NewString()
 	legacy := healthAuthorization{}
@@ -112,6 +118,132 @@ func TestHealthRepositoryYDB(t *testing.T) {
 		t.Fatalf("erased page: rows=%d, err=%v", len(page), err)
 	}
 
+	t.Run("deletion fence rollback and finalization", func(t *testing.T) {
+		family := uuid.NewString()
+		capability := strings.Repeat("a", 64)
+		if err := repo.CAS(ctx, family, 0,
+			healthSnapshot{Version: 1, Capability: capability, Blob: []byte("encrypted")}, legacy); err != nil {
+			t.Fatal(err)
+		}
+		intent := healthDeletionIntent{OperationID: uuid.NewString(), Mode: "present", Version: 1, Capability: capability}
+		firstIntent := intent
+		if _, err := repo.PrepareDeletion(ctx, family, intent); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := repo.Load(ctx, family, legacy); !errors.Is(err, errUnavailable) {
+			t.Fatalf("pending read must not expose or report the copy missing: %v", err)
+		}
+		if err := repo.CAS(ctx, family, 1, healthSnapshot{Version: 2, Capability: capability, Blob: []byte("raced")}, legacy); !errors.Is(err, errUnavailable) {
+			t.Fatalf("pending write was not fenced: %v", err)
+		}
+		if _, err := repo.ResolveDeletion(ctx, family, intent.OperationID, capability, false); err != nil {
+			t.Fatal(err)
+		}
+		restored, err := repo.Load(ctx, family, legacy)
+		if err != nil || restored.Version != 1 || restored.Capability != capability || restored.DeletionRevision != 2 {
+			t.Fatalf("rollback: %+v, %v", restored, err)
+		}
+		// A delayed publication from before the fence cannot re-enable a guest.
+		// The same cancellation receipt must not expire a subsequent publication.
+		roster := &storedRoster{IssuedAt: 42, Participants: map[string]string{"guest": "readOnly"}}
+		if _, _, err := repo.UpdateRoster(ctx, family, capability, roster, &intent.Revision); !errors.Is(err, errHealthRosterStale) {
+			t.Fatalf("stale roster after cancellation: %v", err)
+		}
+		if _, _, err := repo.UpdateRoster(ctx, family, capability, roster, &restored.DeletionRevision); err != nil {
+			t.Fatal(err)
+		}
+		status, _, err := repo.ReconcileDeletion(ctx, family, intent, false)
+		if err != nil || status != "cancelled" {
+			t.Fatalf("cancellation status: %q, %v", status, err)
+		}
+		if _, err := repo.ResolveDeletion(ctx, family, intent.OperationID, capability, false); err != nil {
+			t.Fatalf("replayed cancellation: %v", err)
+		}
+		if _, err := repo.Load(ctx, family, healthAuthorization{guest: "guest"}); err != nil {
+			t.Fatalf("replayed cancellation suspended the new guest: %v", err)
+		}
+		page, err := repo.Changes(ctx, family, 0, 1, legacy)
+		if err != nil || len(page) != 1 || string(page[0].Blob) != "encrypted" {
+			t.Fatalf("rollback lost encrypted patches: %v", err)
+		}
+		intent.OperationID, intent.Revision = uuid.NewString(), 2
+		if status, _, err := repo.ReconcileDeletion(ctx, family, intent, true); err != nil || status != "abandoned" {
+			t.Fatalf("abandon intent: %q, %v", status, err)
+		}
+		if _, err := repo.PrepareDeletion(ctx, family, intent); !errors.Is(err, errHealthConflict) {
+			t.Fatalf("late prepare installed a fence after abandonment: %v", err)
+		}
+		intent.OperationID = uuid.NewString()
+		if _, err := repo.PrepareDeletion(ctx, family, intent); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := repo.ResolveDeletion(ctx, family, intent.OperationID, capability, false); err != nil {
+			t.Fatal(err)
+		}
+		intent.OperationID, intent.Revision = uuid.NewString(), 4
+		if _, err := repo.PrepareDeletion(ctx, family, intent); err != nil {
+			t.Fatal(err)
+		}
+		status, _, err = repo.ReconcileDeletion(ctx, family, firstIntent, false)
+		if err != nil || status != "cancelled" {
+			t.Fatalf("older cancellation receipt was lost: %q, %v", status, err)
+		}
+		if _, err := repo.ResolveDeletion(ctx, family, firstIntent.OperationID, capability, false); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := repo.Load(ctx, family, legacy); !errors.Is(err, errUnavailable) {
+			t.Fatalf("old cancellation changed the newer fence: %v", err)
+		}
+		if _, err := repo.ResolveDeletion(ctx, family, intent.OperationID, capability, true); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := repo.ResolveDeletion(ctx, family, intent.OperationID, capability, false); !errors.Is(err, errHealthConflict) {
+			t.Fatalf("final deletion was cancelled: %v", err)
+		}
+	})
+
+	t.Run("access-only fence preserves encrypted data", func(t *testing.T) {
+		family := uuid.NewString()
+		capability := strings.Repeat("a", 64)
+		if err := repo.CAS(ctx, family, 0,
+			healthSnapshot{Version: 1, Capability: capability, Blob: []byte("encrypted")}, legacy); err != nil {
+			t.Fatal(err)
+		}
+		intent := healthDeletionIntent{OperationID: uuid.NewString(), Mode: "accessOnly"}
+		if _, err := repo.PrepareDeletion(ctx, family, intent); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := repo.Load(ctx, family, legacy); !errors.Is(err, errUnavailable) {
+			t.Fatalf("pending read was not blocked: %v", err)
+		}
+		if _, err := repo.ResolveDeletion(ctx, family, intent.OperationID, "", false); err != nil {
+			t.Fatal(err)
+		}
+		intent.OperationID, intent.Revision = uuid.NewString(), 2
+		if _, err := repo.PrepareDeletion(ctx, family, intent); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := repo.ResolveDeletion(ctx, family, intent.OperationID, "", true); err != nil {
+			t.Fatal(err)
+		}
+		if err := repo.transact(ctx, func(ctx context.Context, tx table.TransactionActor) error {
+			head, err := readHealthHead(ctx, tx, family)
+			if err != nil {
+				return err
+			}
+			page, err := readHealthPage(ctx, tx, family, 0, 1)
+			if err != nil {
+				return err
+			}
+			if head.Version != 1 || head.Capability != capability || len(page) != 1 || string(page[0].Blob) != "encrypted" {
+				t.Fatalf("access-only finalization changed data: head=%+v patches=%d", head, len(page))
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	})
+
 	t.Run("roster fence and revocation between load and transaction", func(t *testing.T) {
 		family := uuid.NewString()
 		ownerHash, guestHash := digest("sandbox", stubHealthOwner), digest("sandbox", stubHealthWriter)
@@ -131,7 +263,7 @@ func TestHealthRepositoryYDB(t *testing.T) {
 		}
 		update := func(roster *storedRoster, expected error) {
 			t.Helper()
-			version, found, err := repo.UpdateRoster(ctx, family, "cap", roster)
+			version, found, err := repo.UpdateRoster(ctx, family, "cap", roster, nil)
 			if !errors.Is(err, expected) || !found || version != head.Version {
 				t.Fatalf("update roster: version %d, found %t, %v; want %v", version, found, err, expected)
 			}

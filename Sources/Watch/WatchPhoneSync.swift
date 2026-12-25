@@ -1,4 +1,3 @@
-import CloudKit
 import CoreData
 import Foundation
 
@@ -14,17 +13,22 @@ final class WatchPhoneSync {
         var revision: UInt64 = 0
     }
 
+    private struct SnapshotContent {
+        let diaries: [WatchDiary]
+        let selectedID: UUID?
+        let resolvingDiaryIDs: Set<UUID>?
+        let lastBottleVolume: LastBottleVolume?
+        let allDiariesResolving: Bool
+    }
+
     let store: AppStore
     private let directory: URL
     private var lastSnapshot: WatchSnapshot?
-    private let sharedAccess: (NSManagedObjectID, Persistence) -> DiaryAccess
     private let activePartnerTimer: (UUID, EventKind) -> Bool
 
     init(store: AppStore, directory: URL? = nil,
-         sharedAccess: ((NSManagedObjectID, Persistence) -> DiaryAccess)? = nil,
          activePartnerTimer: @escaping (UUID, EventKind) -> Bool = { _, _ in false })
     {
-        self.sharedAccess = sharedAccess ?? Self.checkSharedAccess
         self.store = store
         self.directory = directory ?? URL.applicationSupportDirectory.appending(
             path: "WatchSync",
@@ -46,9 +50,9 @@ final class WatchPhoneSync {
         // The entire snapshot, including all diaries, travels in one WatchConnectivity message.
         // Never report truncated totals for a diary that exceeds the remaining budget.
         var statisticsBudget = 192
-        var resolving: [UUID] = []
+        var resolving = Array(store.resolvingDiaryIDs)
         let diaries = try store.visibleBabies.compactMap { baby -> WatchDiary? in
-            let access = try access(babyID: baby.id)
+            let access = try store.persistence.diaryAccess(babyID: baby.id)
             switch access {
             case .resolving:
                 resolving.append(baby.id)
@@ -74,6 +78,7 @@ final class WatchPhoneSync {
             var diary = WatchDiary(id: baby.id, name: baby.name, canWrite: canWrite, events: events,
                                    supportsStoolDetails: true, birthDay: baby.watchBirthDay,
                                    includesBreastfeeding: store.feedingReminders.includesBreastfeeding)
+            diary.rootURI = try store.persistence.babyObject(id: baby.id)?.objectID.uriRepresentation()
             let completedFeed = diary.latestCompletedFeeding(at: now)
             if store.feedingReminders.showsInterval {
                 diary.feedingInterval = .init(
@@ -117,17 +122,36 @@ final class WatchPhoneSync {
             return diary
         }
         let resolvingDiaryIDs = resolving.isEmpty ? nil : Set(resolving)
-        let selectedID = if let id = store.selectedID,
-                            resolvingDiaryIDs?.contains(id) == true || diaries.contains(where: { $0.id == id })
+        let selectedID = if let id = store.accessBlockedSelectionID, resolvingDiaryIDs?.contains(id) == true {
+            id
+        } else if let id = store.selectedID,
+                  resolvingDiaryIDs?.contains(id) == true || diaries.contains(where: { $0.id == id })
         {
             id
         } else {
             diaries.first?.id
         }
+        return try makeSnapshot(SnapshotContent(diaries: diaries, selectedID: selectedID,
+                                                resolvingDiaryIDs: resolvingDiaryIDs,
+                                                lastBottleVolume: store.lastBottleVolume,
+                                                allDiariesResolving: false), refresh: refresh)
+    }
+
+    /// Redacts the old Watch projection while the current account is unresolved.
+    /// No store access is needed, and pending operations remain retryable.
+    func redactedSnapshot() throws -> WatchSnapshot {
+        let known = Set(lastSnapshot?.diaries.map(\.id) ?? []).union(lastSnapshot?.resolvingDiaryIDs ?? [])
+        return try makeSnapshot(SnapshotContent(diaries: [], selectedID: nil,
+                                                resolvingDiaryIDs: known.isEmpty ? nil : known,
+                                                lastBottleVolume: nil, allDiariesResolving: true), refresh: false)
+    }
+
+    private func makeSnapshot(_ content: SnapshotContent, refresh: Bool) throws -> WatchSnapshot {
         if let lastSnapshot, !refresh, lastSnapshot.staleAt > .now,
-           lastSnapshot.diaries == diaries, lastSnapshot.selectedID == selectedID,
-           lastSnapshot.resolvingDiaryIDs == resolvingDiaryIDs,
-           lastSnapshot.lastBottleVolume == store.lastBottleVolume
+           lastSnapshot.diaries == content.diaries, lastSnapshot.selectedID == content.selectedID,
+           lastSnapshot.resolvingDiaryIDs == content.resolvingDiaryIDs,
+           lastSnapshot.lastBottleVolume == content.lastBottleVolume,
+           (lastSnapshot.allDiariesResolving == true) == content.allDiariesResolving
         {
             return lastSnapshot
         }
@@ -144,11 +168,12 @@ final class WatchPhoneSync {
         let snapshot = WatchSnapshot(
             streamID: stream.id,
             revision: stream.revision,
-            generatedAt: now,
-            selectedID: selectedID,
-            diaries: diaries,
-            resolvingDiaryIDs: resolvingDiaryIDs,
-            lastBottleVolume: store.lastBottleVolume
+            generatedAt: Date(),
+            selectedID: content.selectedID,
+            diaries: content.diaries,
+            resolvingDiaryIDs: content.resolvingDiaryIDs,
+            lastBottleVolume: content.lastBottleVolume,
+            allDiariesResolving: content.allDiariesResolving ? true : nil
         )
         try write(stream, to: streamURL)
         lastSnapshot = snapshot
@@ -201,18 +226,29 @@ final class WatchPhoneSync {
                                 snapshot: snapshot(rejectedDiary: rejectedDiary))
     }
 
-    /// Returns the authoritative events only when the timer no longer matches the command.
-    private func apply(_ operation: WatchOperation, author: String) throws -> [CareEvent]? {
-        guard store.visibleBabies.contains(where: { $0.id == operation.babyID }) else {
-            throw WatchRejection.diaryUnavailable
-        }
-        switch try access(babyID: operation.babyID) {
+    private func requireWritableDiary(_ id: UUID) throws {
+        switch try store.persistence.diaryAccess(babyID: id) {
         case .readWrite:
-            break
+            guard store.visibleBabies.contains(where: { $0.id == id }) else {
+                if store.resolvingDiaryIDs.contains(id) {
+                    throw Retry.storeUnavailable
+                }
+                throw WatchRejection.diaryUnavailable
+            }
         case .readOnly, .unavailable:
             throw WatchRejection.diaryUnavailable
         case .resolving:
             throw Retry.storeUnavailable
+        }
+    }
+
+    /// Returns the authoritative events only when the timer no longer matches the command.
+    private func apply(_ operation: WatchOperation, author: String) throws -> [CareEvent]? {
+        try requireWritableDiary(operation.babyID)
+        if let root = operation.rootURI,
+           try store.persistence.babyObject(id: operation.babyID)?.objectID.uriRepresentation() != root
+        {
+            throw WatchRejection.diaryUnavailable
         }
         if case .stoolDetails = operation.action {
             try applyStoolDetails(operation, author: author)
@@ -277,57 +313,6 @@ final class WatchPhoneSync {
             throw Retry.storeUnavailable
         }
         return !transactions.isEmpty
-    }
-
-    enum DiaryAccess {
-        case unavailable, resolving, readOnly, readWrite
-    }
-
-    private func access(babyID: UUID) throws -> DiaryAccess {
-        let persistence = store.persistence
-        guard let record = try persistence.babyObject(id: babyID),
-              let persistentStore = record.objectID.persistentStore else { return .unavailable }
-        if persistentStore == persistence.privateStore {
-            return .readWrite
-        }
-        guard persistentStore == persistence.sharedStore else { return .unavailable }
-        return sharedAccess(record.objectID, persistence)
-    }
-
-    static func checkSharedAccess(_ objectID: NSManagedObjectID, persistence: Persistence) -> DiaryAccess {
-        // The cached shared SQLite can also be open without CloudKit mirroring.
-        guard persistence.cloudEnabled else {
-            return persistence.cloudStartupError == nil ? .unavailable : .resolving
-        }
-        let container = persistence.container
-        let participant = (try? container.fetchShares(matching: [objectID]))?[objectID]?.currentUserParticipant
-        if let access = participantAccess(status: participant?.acceptanceStatus, permission: participant?.permission) {
-            return access
-        }
-        // The per-record API can verify a write even if CKShare lacks the current participant.
-        // For a local-only or temporary record, Core Data's result can't establish CloudKit permission.
-        guard !objectID.isTemporaryID, let storeURL = objectID.persistentStore?.url,
-              container.persistentStoreDescriptions.contains(where: {
-                  $0.url == storeURL && $0.cloudKitContainerOptions?.databaseScope == .shared
-              }),
-              container.canUpdateRecord(forManagedObjectWith: objectID)
-        else { return .resolving }
-        return .readWrite
-    }
-
-    static func participantAccess(
-        status: CKShare.ParticipantAcceptanceStatus?,
-        permission: CKShare.ParticipantPermission?
-    ) -> DiaryAccess? {
-        if status == .removed || permission == CKShare.ParticipantPermission.none {
-            return .unavailable
-        }
-        guard status == .accepted else { return nil }
-        switch permission {
-        case .readOnly: return .readOnly
-        case .readWrite: return .readWrite
-        default: return nil
-        }
     }
 
     private func checkReady() throws {

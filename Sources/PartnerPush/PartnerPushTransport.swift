@@ -74,12 +74,21 @@ enum PartnerPushRosterBuilder {
                        sourceModifiedAt: sourceModifiedAt, tombstone: true)
     }
 
+    /// Prepare an exact tombstone for a durable journal without changing the
+    /// cache before the CloudKit deletion is confirmed.
+    static func proposedOwnerOnly(diary: PartnerPushDiary, sourceModifiedAt: Int64? = nil) -> PartnerPushRoster? {
+        guard isUsableName(diary.ownerRecordName) else { return nil }
+        let members = [PartnerPushRosterParticipant(recordName: diary.ownerRecordName, permission: "owner")]
+        return resolve(diary: diary, ownerRecordName: diary.ownerRecordName, members: members,
+                       sourceModifiedAt: sourceModifiedAt, tombstone: true, persist: false)
+    }
+
     private static func resolve(diary: PartnerPushDiary, ownerRecordName: String,
                                 members: [PartnerPushRosterParticipant], sourceModifiedAt: Int64?,
-                                tombstone: Bool) -> PartnerPushRoster?
+                                tombstone: Bool, persist: Bool = true) -> PartnerPushRoster?
     {
         let source = sourceModifiedAt ?? nowMilliseconds()
-        let key = "partnerPush.roster." + diary.id
+        let key = cacheKey(for: diary)
         let cached: Cache? = UserDefaults.standard.data(forKey: key)
             .flatMap { try? JSONDecoder().decode(Cache.self, from: $0) }
         let content = rosterContent(diary: diary, participants: members)
@@ -90,13 +99,15 @@ enum PartnerPushRosterBuilder {
             // snapshot newer than the cached full roster cannot be undercut.
             let fence = max(source, cachedFence)
             // Repeat revocations reuse the cached tombstone.
-            if let cached, cached.revoked, cached.content == content, source <= fence {
+            if persist, let cached, cached.revoked, cached.content == content, source <= fence {
                 return cached.roster
             }
             let roster = PartnerPushRoster(version: 1, diaryID: diary.id, ownerRecordName: ownerRecordName,
                                            issuedAt: max(fence, (cached?.roster.issuedAt ?? 0) + 1),
                                            participants: members, revoked: true)
-            saveCache(key: key, content: content, roster: roster, sourceModifiedAt: fence, revoked: true)
+            if persist {
+                saveCache(key: key, content: content, roster: roster, sourceModifiedAt: fence, revoked: true)
+            }
             return roster
         }
 
@@ -129,6 +140,15 @@ enum PartnerPushRosterBuilder {
 
     private static func sourceFence(_ cached: Cache) -> Int64 {
         cached.sourceModifiedAt ?? cached.roster.issuedAt
+    }
+
+    /// A diary UUID alone does not identify a CloudKit family. Encode the
+    /// entire tuple without delimiter ambiguity and keep environments apart.
+    static func cacheKey(for diary: PartnerPushDiary) -> String {
+        let fields = [AppConfiguration.cloudKitEnvironment, diary.id, diary.ownerRecordName,
+                      diary.zoneName, diary.shareRecordName, String(diary.isOwner)]
+        let bytes = Data(fields.map { "\($0.utf8.count):\($0)" }.joined().utf8)
+        return "partnerPush.roster.v2." + bytes.base64EncodedString()
     }
 
     private static func saveCache(key: String, content: String, roster: PartnerPushRoster,
@@ -342,6 +362,12 @@ struct PartnerPushIdentity: Codable, Sendable {
     /// or has already dropped the unregister request. Retry it in the background.
     var pendingRevokeEndpoint: URL?
     var pendingRevokeEnvironment: String?
+    /// Immutable proposal for one server-confirmed, time-bounded epoch.
+    var epochID: String?
+    var epochIssuedAt: Int64?
+    /// False only for a newly generated identity before any epoch was
+    /// acknowledged; nil from an older encoding is deliberately unknown.
+    var epochConfirmed: Bool?
 
     private static let key: [String: String] = [
         kSecClass as String: kSecClassGenericPassword as String,
@@ -363,17 +389,7 @@ struct PartnerPushIdentity: Codable, Sendable {
     }
 
     static func create(account: String, configuration: PartnerPushConfiguration) throws -> Self {
-        var random = Data(count: 32)
-        let result = random.withUnsafeMutableBytes {
-            SecRandomCopyBytes(kSecRandomDefault, $0.count, $0.baseAddress!)
-        }
-        guard result == errSecSuccess else { throw PartnerPushError.unavailable }
-        let identity = Self(account: account, id: UUID().uuidString.lowercased(),
-                            secret: random.base64EncodedString()
-                                .replacingOccurrences(of: "+", with: "-")
-                                .replacingOccurrences(of: "/", with: "_")
-                                .replacingOccurrences(of: "=", with: ""),
-                            endpoint: configuration.endpoint, environment: configuration.environment)
+        let identity = try fresh(account: account, configuration: configuration)
         var query: [String: Any] = key
         query[kSecValueData as String] = try JSONEncoder().encode(identity)
         query[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
@@ -381,68 +397,80 @@ struct PartnerPushIdentity: Codable, Sendable {
         return identity
     }
 
-    static func remove() throws {
-        let status = SecItemDelete(key as CFDictionary)
-        guard status == errSecSuccess || status == errSecItemNotFound else { throw PartnerPushError.unavailable }
+    /// A one-request credential for owner-authenticated final roster deletion.
+    /// It is never saved to Keychain or registered as a device.
+    static func ephemeral(account: String, configuration: PartnerPushConfiguration) throws -> Self {
+        try fresh(account: account, configuration: configuration)
     }
 
-    func with(configuration: PartnerPushConfiguration) -> Self {
-        var copy = self
-        copy.endpoint = configuration.endpoint
-        copy.environment = configuration.environment
-        return copy
+    /// Replace the Keychain item only after the old epoch is durably closed.
+    static func rotateClosedEpoch(_ old: Self, configuration: PartnerPushConfiguration) throws -> Self {
+        guard let current = try load(), current.id == old.id, current.account == old.account,
+              current.secret == old.secret, current.epochID == old.epochID,
+              current.epochIssuedAt == old.epochIssuedAt, current.epochConfirmed == old.epochConfirmed,
+              current.endpoint == old.endpoint,
+              current.environment == old.environment else { throw PartnerPushError.unavailable }
+        let replacement = try fresh(account: old.account, configuration: configuration)
+        let status = try SecItemUpdate(key as CFDictionary, [
+            kSecValueData as String: JSONEncoder().encode(replacement),
+        ] as CFDictionary)
+        guard status == errSecSuccess else { throw PartnerPushError.unavailable }
+        return replacement
     }
 
-    func save() throws {
-        let data = try JSONEncoder().encode(self)
-        let status = SecItemUpdate(
-            Self.key as CFDictionary,
-            [kSecValueData as String: data] as CFDictionary
-        )
+    static func confirmEpoch(_ expected: Self) throws {
+        guard var current = try load(), current.id == expected.id, current.account == expected.account,
+              current.secret == expected.secret, current.epochID == expected.epochID,
+              current.epochIssuedAt == expected.epochIssuedAt, current.epochConfirmed != nil
+        else { throw PartnerPushError.unavailable }
+        guard current.epochConfirmed == false else { return }
+        current.epochConfirmed = true
+        let status = try SecItemUpdate(key as CFDictionary, [
+            kSecValueData as String: JSONEncoder().encode(current),
+        ] as CFDictionary)
         guard status == errSecSuccess else { throw PartnerPushError.unavailable }
     }
 
-    /// Returns true when the destination confirmed the revocation, false when
-    /// a migration may treat a denied or gone destination as unreachable.
-    @discardableResult
-    func revoke(using container: CKContainer, allowingGoneEndpoint: Bool = false) async throws -> Bool {
-        guard let endpoint, let environment else { return true }
-        let transport = PartnerPushTransport(
-            configuration: PartnerPushConfiguration(endpoint: endpoint, environment: environment),
-            container: container
-        )
-        do {
-            try await transport.send("/v1/devices/unregister", identity: self, body: [:])
-            return true
-        } catch let PartnerPushError.rejected(status)
-            where allowingGoneEndpoint && [403, 404].contains(status)
-        {
-            // The old destination is denied or gone. It cannot accept new
-            // events, so a URL migration must not stay blocked on it.
-            return false
-        }
+    static func rotateUnconfirmedEpoch(_ old: Self, configuration: PartnerPushConfiguration) throws -> Self {
+        guard let current = try load(), current.id == old.id, current.secret == old.secret,
+              current.epochID == old.epochID, current.epochIssuedAt == old.epochIssuedAt,
+              current.epochConfirmed == false else { throw PartnerPushError.unavailable }
+        return try rotateClosedEpoch(current, configuration: configuration)
     }
 
-    /// Retries a revocation that a URL migration could not confirm. The old
-    /// registration is kept only as a pending cleanup target, never as the
-    /// destination for new events.
-    static func retryPendingRevocation(using container: CKContainer) async {
-        guard let identity = try? load(),
-              let endpoint = identity.pendingRevokeEndpoint,
-              let environment = identity.pendingRevokeEnvironment
-        else { return }
-        var pending = identity
-        pending.endpoint = endpoint
-        pending.environment = environment
-        do {
-            guard try await pending.revoke(using: container, allowingGoneEndpoint: true) else { return }
-            var cleared = identity
-            cleared.pendingRevokeEndpoint = nil
-            cleared.pendingRevokeEnvironment = nil
-            try cleared.save()
-        } catch {
-            // Keep the pending destination for the next launch.
+    static func removeUnconfirmedEpoch(_ old: Self) throws {
+        guard let current = try load(), current.id == old.id, current.secret == old.secret,
+              current.epochID == old.epochID, current.epochIssuedAt == old.epochIssuedAt,
+              current.epochConfirmed == false else { throw PartnerPushError.unavailable }
+        try remove()
+    }
+
+    static func removeClosedEpoch(_ old: Self) throws {
+        guard let current = try load(), current.id == old.id, current.account == old.account,
+              current.secret == old.secret, current.epochID == old.epochID,
+              current.epochIssuedAt == old.epochIssuedAt else { throw PartnerPushError.unavailable }
+        try remove()
+    }
+
+    private static func fresh(account: String, configuration: PartnerPushConfiguration) throws -> Self {
+        var random = Data(count: 32)
+        let result = random.withUnsafeMutableBytes {
+            SecRandomCopyBytes(kSecRandomDefault, $0.count, $0.baseAddress!)
         }
+        guard result == errSecSuccess else { throw PartnerPushError.unavailable }
+        return Self(account: account, id: UUID().uuidString.lowercased(),
+                    secret: random.base64EncodedString()
+                        .replacingOccurrences(of: "+", with: "-")
+                        .replacingOccurrences(of: "/", with: "_")
+                        .replacingOccurrences(of: "=", with: ""),
+                    endpoint: configuration.endpoint, environment: configuration.environment,
+                    epochID: UUID().uuidString.lowercased(),
+                    epochIssuedAt: Int64(Date().timeIntervalSince1970 * 1000), epochConfirmed: false)
+    }
+
+    static func remove() throws {
+        let status = SecItemDelete(key as CFDictionary)
+        guard status == errSecSuccess || status == errSecItemNotFound else { throw PartnerPushError.unavailable }
     }
 
     /// A build without a relay URL has no worker to unsubscribe. Use the
@@ -458,14 +486,10 @@ struct PartnerPushIdentity: Codable, Sendable {
                   bundle.object(forInfoDictionaryKey: "MalyshPartnerRelayEnvironment") as? String == "production",
                   let identity = try? load(), identity.endpoint != nil, identity.environment != nil
             else { return }
-            let container = CKContainer(identifier: AppConfiguration.cloudKitContainer)
             do {
-                try await identity.revoke(using: container)
-                try? remove()
-                PartnerPushWorker.clearRegistrationBook()
+                try await PartnerPushWorker.retireDisabled(identity: identity)
             } catch {
-                // Keep the identity so the next launch can retry, including after
-                // an ingress shutdown or a temporary network failure.
+                // Keep identity and registration journal for a safe retry.
             }
         #endif
     }
@@ -516,6 +540,22 @@ struct PartnerPushTransport {
         return token
     }
 
+    func verifyDeletionProtocol() async throws {
+        let (data, response) = try await Self.session.data(from: configuration.url(for: "/v2/config"))
+        guard Self.supportsDeletionProtocol(
+            data: data, status: (response as? HTTPURLResponse)?.statusCode, environment: configuration.environment
+        )
+        else { throw PartnerPushError.unavailable }
+    }
+
+    static func supportsDeletionProtocol(data: Data, status: Int?, environment: String) -> Bool {
+        guard status == 200, let config = try? JSONDecoder().decode([String: String].self, from: data)
+        else { return false }
+        return config["deletionProtocol"] == "2" && config["finalOwnerRevoke"] == "1" &&
+            config["expiredExactRegistration"] == "1" &&
+            config[environment] == "available"
+    }
+
     func authenticate(apiToken: String) async throws -> String {
         try await withCheckedThrowingContinuation { continuation in
             let operation = CKFetchWebAuthTokenOperation(apiToken: apiToken)
@@ -531,6 +571,13 @@ struct PartnerPushTransport {
         let (_, response) = try await Self.session.data(for: request)
         guard let status = (response as? HTTPURLResponse)?.statusCode else { throw PartnerPushError.unavailable }
         guard status == 204 else { throw PartnerPushError.rejected(status) }
+    }
+
+    func send(_ route: String, identity: PartnerPushIdentity, payload: some Encodable & Sendable) async throws {
+        let encoded = try JSONEncoder().encode(payload)
+        guard let body = try JSONSerialization.jsonObject(with: encoded) as? [String: Any]
+        else { throw PartnerPushError.unavailable }
+        try await send(route, identity: identity, body: body)
     }
 
     func postRequest(_ route: String, identity: PartnerPushIdentity,
@@ -550,15 +597,31 @@ struct PartnerPushTransport {
 
     func send(
         _ route: String, identity: PartnerPushIdentity, diary: PartnerPushDiary, apiToken: String,
-        payload: some Encodable
+        payload: some Encodable, validate: @escaping @Sendable () async throws -> Void = {}
     ) async throws {
         let encoder = JSONEncoder()
         let payload = try JSONSerialization.jsonObject(with: encoder.encode(payload))
         guard var body = payload as? [String: Any] else { throw PartnerPushError.unavailable }
         body["diary"] = try JSONSerialization.jsonObject(with: encoder.encode(diary))
-        body["webAuthToken"] = try await authenticate(apiToken: apiToken)
-        guard try await container.userRecordID().recordName == identity.account
-        else { throw PartnerPushError.unavailable }
-        try await send(route, identity: identity, body: body)
+        try await Self.sendAfterAuthentication {
+            let token = try await authenticate(apiToken: apiToken)
+            guard try await container.userRecordID().recordName == identity.account
+            else { throw PartnerPushError.unavailable }
+            return token
+        } validate: {
+            try await validate()
+        } send: { token in
+            body["webAuthToken"] = token
+            try await send(route, identity: identity, body: body)
+        }
+    }
+
+    nonisolated(nonsending) static func sendAfterAuthentication(
+        authenticate: () async throws -> String, validate: @Sendable () async throws -> Void,
+        send: (String) async throws -> Void
+    ) async throws {
+        let token = try await authenticate()
+        try await validate()
+        try await send(token)
     }
 }

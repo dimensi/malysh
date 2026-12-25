@@ -57,6 +57,7 @@ final class MilestoneLifecycleTests: XCTestCase {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let persistence = Persistence(directory: directory, cloudEnabled: true) { $0.cloudKitContainerOptions = nil }
+        persistence.storeAccountProvider = { "parent-a" }
         try await persistence.load()
         try persistence.saveBaby(baby)
         persistence.rememberCurrentUserRecordName("parent-a")

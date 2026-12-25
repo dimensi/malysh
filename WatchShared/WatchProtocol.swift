@@ -6,6 +6,7 @@ struct WatchOperation: Codable, Equatable, Sendable {
     let eventID: UUID
     let date: Date
     let action: WatchAction
+    var rootURI: URL?
     /// For a bottle, when Save was pressed as stamped on the Watch (`LastBottleVolume.updatedAt`).
     /// `date` keeps the wall-clock event time; older Watch apps omit it.
     var volumeChosenAt: Date?
@@ -198,6 +199,7 @@ struct WatchDiary: Codable, Equatable, Identifiable, Sendable {
     let id: UUID
     let name: String
     let canWrite: Bool
+    var rootURI: URL?
     var events: [CareEvent]
     /// Partner events delivered by push before their CloudKit import: their
     /// timers run read-only on the Watch. Older snapshots decode nil.
@@ -337,6 +339,7 @@ struct WatchSnapshot: Codable, Equatable, Sendable {
     let diaries: [WatchDiary]
     var resolvingDiaryIDs: Set<UUID>?
     var lastBottleVolume: LastBottleVolume?
+    var allDiariesResolving: Bool?
 
     var staleAt: Date {
         generatedAt.addingTimeInterval(Self.freshnessInterval)

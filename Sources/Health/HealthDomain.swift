@@ -7,11 +7,14 @@ public struct HealthRecord: Identifiable, Codable, Equatable, Sendable {
     public var createdAt: Date
     public var modifiedAt: Date
     public var author: String?
+    /// Identity of a visit's lifetime. Missing in records written by older clients.
+    public var visitInstanceID: UUID?
     public var body: HealthBody
 
     public init(
         id: UUID = UUID(), babyID: UUID, revision: UUID = UUID(),
-        createdAt: Date = Date(), modifiedAt: Date? = nil, author: String? = nil, body: HealthBody
+        createdAt: Date = Date(), modifiedAt: Date? = nil, author: String? = nil,
+        visitInstanceID: UUID? = nil, body: HealthBody
     ) {
         self.id = id
         self.babyID = babyID
@@ -19,6 +22,7 @@ public struct HealthRecord: Identifiable, Codable, Equatable, Sendable {
         self.createdAt = createdAt
         self.modifiedAt = modifiedAt ?? createdAt
         self.author = author
+        self.visitInstanceID = visitInstanceID
         self.body = body
     }
 }

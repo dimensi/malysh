@@ -460,6 +460,50 @@ final class DiaryAutoExportTests: XCTestCase {
         await expect(.cancelled) { _ = try await duringStartInvalidation.value }
         XCTAssertEqual(receiver.requests.count, 1)
 
+        // DR / RE: the durable deletion fence wins over a request that has
+        // already passed its first access check and over a queued profile save.
+        pauseValidation.withLock { $0 = true }
+        let duringDeletion = Task {
+            try await exporter.testConnection(for: fixture.binding, revision: enabled.revision)
+        }
+        _ = await validations.next()
+        exporter.blockDeletionTargets([(fixture.binding.diaryID, fixture.binding.expectedRecordURI)])
+        await expect(.diaryUnavailable) {
+            _ = try await exporter.save(
+                for: fixture.binding, url: receiver.url.absoluteString, token: .keep, period: .last7Days
+            )
+        }
+        pauseValidation.withLock { $0 = false }
+        validationRelease.continuation.yield()
+        await expect(.cancelled) { _ = try await duringDeletion.value }
+        await expect(.diaryUnavailable) { try await exporter.removeLocalProfile(diaryID: fixture.binding.diaryID) }
+        XCTAssertEqual(receiver.requests.count, 1)
+        let stillEnabled = try await exporter.profile(for: fixture.binding)
+        XCTAssertEqual(stillEnabled?.revision, enabled.revision)
+        exporter.unblockDeletionTargets([fixture.binding.diaryID])
+
+        pauseValidation.withLock { $0 = true }
+        let staleSave = Task {
+            try await exporter.saveVerified(
+                for: fixture.binding, url: receiver.url.absoluteString, token: .keep,
+                period: .last7Days, format: (method: .post, headers: nil)
+            )
+        }
+        _ = await validations.next()
+        let staleLocalEpoch = try XCTUnwrap(exporter.localMutationEpoch(for: fixture.binding.diaryID))
+        exporter.blockDeletionTargets([(fixture.binding.diaryID, fixture.binding.expectedRecordURI)])
+        exporter.unblockDeletionTargets([fixture.binding.diaryID])
+        pauseValidation.withLock { $0 = false }
+        validationRelease.continuation.yield()
+        await expect(.diaryUnavailable) { _ = try await staleSave.value }
+        await expect(.diaryUnavailable) {
+            try await exporter.removeLocalProfile(
+                diaryID: fixture.binding.diaryID, expectedWriteEpoch: staleLocalEpoch
+            )
+        }
+        let afterStaleSave = try await exporter.profile(for: fixture.binding)
+        XCTAssertEqual(afterStaleSave?.revision, enabled.revision)
+
         var reads = readStarted.stream.makeAsyncIterator()
         let duringEntitlementChange = Task { try await exporter.send(
             for: fixture.binding,
@@ -537,6 +581,19 @@ final class DiaryAutoExportTests: XCTestCase {
             for: fixture.binding,
             revision: edited.revision
         ) }
+        // The deletion can begin after the last access check but before the
+        // response is persisted. No history or consent may be written then.
+        receiver.reply(.status(200))
+        await exporter.setBeforeRecordForTesting {
+            exporter.blockDeletionTargets([(fixture.binding.diaryID, fixture.binding.expectedRecordURI)])
+        }
+        await expect(.cancelled) {
+            _ = try await exporter.testConnection(for: fixture.binding, revision: edited.revision)
+        }
+        await exporter.setBeforeRecordForTesting(nil)
+        let afterBlockedRecord = try await exporter.history(for: fixture.binding)
+        XCTAssertEqual(afterBlockedRecord.map(\.id), deniedJournal.map(\.id))
+        exporter.unblockDeletionTargets([fixture.binding.diaryID])
     }
 
     func testOfflineConsentRevocationAndConfirmedCleanupOnlyAffectLocalProfiles() async throws {
@@ -567,7 +624,63 @@ final class DiaryAutoExportTests: XCTestCase {
         let shortcuts = try await exporter.shortcutProfiles()
         XCTAssertTrue(shortcuts.isEmpty)
 
-        try await exporter.removeProfiles(for: [fixture.binding.diaryID])
+        let originalURI = try XCTUnwrap(fixture.binding.expectedRecordURI)
+        let replacementURI = try XCTUnwrap(URL(string: "x-coredata://test/BabyRecord/replacement"))
+        let capturedValue = try await exporter.deletionProfile(
+            diaryID: fixture.binding.diaryID, expectedRecordURI: originalURI, expectedScope: fixture.binding.scope
+        )
+        let captured = try XCTUnwrap(capturedValue)
+        let conflicts = try await exporter.hasConflictingProfile(
+            diaryID: fixture.binding.diaryID, expectedRecordURI: replacementURI,
+            scope: captured.scope, revision: captured.revision
+        )
+        XCTAssertTrue(conflicts)
+        let replacementCapture = try await exporter.deletionProfile(
+            diaryID: fixture.binding.diaryID, expectedRecordURI: replacementURI, expectedScope: fixture.binding.scope
+        )
+        XCTAssertNil(replacementCapture)
+        let wrongScopeCapture = try await exporter.deletionProfile(
+            diaryID: fixture.binding.diaryID, expectedRecordURI: originalURI, expectedScope: "different-account"
+        )
+        XCTAssertNil(wrongScopeCapture)
+        let replacementBinding = DiaryAutoExportBinding(
+            diaryID: fixture.binding.diaryID, scope: "replacement-scope", expectedRecordURI: replacementURI
+        )
+        await expect(.diaryUnavailable) {
+            _ = try await exporter.save(
+                for: replacementBinding, url: receiver.url.absoluteString, token: .keep, period: .today
+            )
+        }
+        await expect(.diaryUnavailable) {
+            try await exporter.removeProfile(
+                diaryID: fixture.binding.diaryID, expectedRecordURI: replacementURI,
+                scope: captured.scope, revision: captured.revision
+            )
+        }
+        let preserved = try await exporter.profile(for: fixture.binding)
+        XCTAssertNotNil(preserved)
+        _ = try await exporter.save(
+            for: fixture.binding, url: receiver.url.absoluteString, token: .keep, period: .last7Days
+        )
+        let revisionConflict = try await exporter.hasConflictingProfile(
+            diaryID: fixture.binding.diaryID, expectedRecordURI: originalURI,
+            scope: captured.scope, revision: captured.revision
+        )
+        XCTAssertTrue(revisionConflict)
+        await expect(.diaryUnavailable) {
+            try await exporter.removeProfile(
+                diaryID: fixture.binding.diaryID, expectedRecordURI: originalURI,
+                scope: captured.scope, revision: captured.revision
+            )
+        }
+        let currentValue = try await exporter.deletionProfile(
+            diaryID: fixture.binding.diaryID, expectedRecordURI: originalURI, expectedScope: fixture.binding.scope
+        )
+        let current = try XCTUnwrap(currentValue)
+        try await exporter.removeProfile(
+            diaryID: fixture.binding.diaryID, expectedRecordURI: originalURI,
+            scope: current.scope, revision: current.revision
+        )
         try await exporter.removeLocalProfile(diaryID: fixture.binding.diaryID)
         let removed = try await exporter.profile(for: fixture.binding)
         XCTAssertNil(removed)

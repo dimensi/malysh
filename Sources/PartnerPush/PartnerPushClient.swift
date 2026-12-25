@@ -125,14 +125,39 @@ final class PartnerPushClient {
         }.value
     }
 
-    /// Revocation when the fresh membership is already gone; the worker
-    /// resolves the diary from its registration book.
-    func revokePartnerRoster(diaryID: String) async {
-        await submit { [worker] in await worker.revokePartnerRoster(diaryID: diaryID) }.value
+    func verifyDeletionProtocol() async throws {
+        try await worker.verifyDeletionProtocol()
     }
 
-    func revokeAllPartnerRosters() async {
-        await submit { [worker] in await worker.revokeAllPartnerRosters() }.value
+    func deletionRegistration(
+        for diary: PartnerPushDiary, account: String, operationID: UUID
+    ) async throws -> DiaryDeletionJournal.RelayRegistration? {
+        try await worker.deletionRegistration(for: diary, account: account, operationID: operationID)
+    }
+
+    @discardableResult
+    func completeDeletionRegistration(
+        for diary: PartnerPushDiary, account: String, captured: DiaryDeletionJournal.RelayRegistration
+    ) async throws -> PartnerPushWorker.DeletionRegistrationOutcome {
+        try await worker.completeDeletionRegistration(for: diary, account: account, captured: captured)
+    }
+
+    func acknowledgeDeletionRegistration(
+        for diary: PartnerPushDiary, account: String, captured: DiaryDeletionJournal.RelayRegistration,
+        outcome: PartnerPushWorker.DeletionRegistrationOutcome
+    ) async throws {
+        try await worker.acknowledgeDeletionRegistration(for: diary, account: account, captured: captured,
+                                                         outcome: outcome)
+    }
+
+    func deletionRoster(for diary: PartnerPushDiary, account: String) async throws -> (Int64, URL) {
+        try await worker.deletionRoster(for: diary, account: account)
+    }
+
+    func completeDeletionRoster(
+        for diary: PartnerPushDiary, account: String, issuedAt: Int64, endpoint: URL
+    ) async throws {
+        try await worker.completeDeletionRoster(for: diary, account: account, issuedAt: issuedAt, endpoint: endpoint)
     }
 
     /// The raw signal drops account-bound state immediately but does not close

@@ -111,6 +111,7 @@ let project = Project(
                     "MalyshHealthSyncURL": "$(MALYSH_HEALTH_SYNC_URL)",
                     "MalyshAppGroup": "$(MALYSH_APP_GROUP)",
                     "MalyshCloudKitContainer": "$(MALYSH_CLOUDKIT_CONTAINER)",
+                    "MalyshCloudKitEnvironment": "$(CLOUDKIT_ENVIRONMENT)",
                     "MalyshWidgetURLScheme": "$(MALYSH_WIDGET_URL_SCHEME)",
                     "CFBundleURLTypes": [["CFBundleURLName": "$(PRODUCT_BUNDLE_IDENTIFIER).widgets",
                                           "CFBundleURLSchemes": ["$(MALYSH_WIDGET_URL_SCHEME)"]]],

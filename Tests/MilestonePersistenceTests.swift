@@ -178,6 +178,7 @@ final class MilestonePersistenceTests: XCTestCase {
     func testCancellationAndStoreGenerationRejectStaleWrites() async throws {
         let fixture = MilestoneFixture.edgeCases()
         let persistence = Persistence(directory: temporaryDirectory()) { $0.cloudKitContainerOptions = nil }
+        persistence.storeAccountProvider = { "account-A" }
         try await persistence.load()
         try persistence.saveBaby(fixture.baby)
         let repository = CoreDataMilestoneRepository(persistence: persistence)
@@ -268,14 +269,19 @@ final class MilestonePersistenceTests: XCTestCase {
             pairs.append((baby, event))
         }
 
+        try DiaryStoreOwnership.local.write(in: directory)
         let persistence = Persistence(directory: directory)
         try await persistence.load()
+        // Inspect migrated payloads with explicit read access, then remove
+        // that proof before exercising the unavailable shared-store path.
+        persistence.sharedAccessOverride = { _ in .readOnly }
         for (index, (baby, event)) in pairs.enumerated() {
             XCTAssertEqual(try persistence.baby(id: baby.id), baby)
             XCTAssertEqual(try persistence.events(babyID: baby.id), [event])
             let store = index == 0 ? persistence.privateStore : persistence.sharedStore
             XCTAssertEqual(try persistence.babyObject(id: baby.id)?.objectID.persistentStore, store)
         }
+        persistence.sharedAccessOverride = nil
         let repository = CoreDataMilestoneRepository(persistence: persistence)
         let asOf = MilestoneFixture.date("2024-02-08T06:00:00Z")
         let generated = try await repository.generate(
@@ -325,6 +331,9 @@ final class MilestonePersistenceTests: XCTestCase {
         }
         try await readOnly.load()
         XCTAssertEqual(readOnly.privateStore?.isReadOnly, true)
+        // DA/MI-P: the common command policy must not advertise a write
+        // which the repository refuses on the same physical private store.
+        XCTAssertEqual(try readOnly.diaryAccess(babyID: fixture.baby.id), .readOnly)
         let reader = CoreDataMilestoneRepository(persistence: readOnly)
         let fetched = try await reader.fetch(babyID: fixture.baby.id, generation: readOnly.generation)
         XCTAssertEqual(fetched, snapshots)

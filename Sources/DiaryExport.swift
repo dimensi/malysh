@@ -152,10 +152,37 @@ private struct DiaryExport: Encodable {
     }
 }
 
-struct DiarySnapshot: Sendable {
+struct DiarySnapshot: Codable, Equatable, Sendable {
     let baby: Baby
     let events: [CareEvent]
     let measurements: [ChildMeasurement]
+
+    private enum CodingKeys: String, CodingKey {
+        case baby, birthMeasurementsCompleted, events, measurements
+    }
+
+    init(baby: Baby, events: [CareEvent], measurements: [ChildMeasurement]) {
+        self.baby = baby
+        self.events = events
+        self.measurements = measurements
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        var baby = try values.decode(Baby.self, forKey: .baby)
+        baby.birthMeasurementsCompleted = try values.decode(Bool.self, forKey: .birthMeasurementsCompleted)
+        self.baby = baby
+        events = try values.decode([CareEvent].self, forKey: .events)
+        measurements = try values.decode([ChildMeasurement].self, forKey: .measurements)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var values = encoder.container(keyedBy: CodingKeys.self)
+        try values.encode(baby, forKey: .baby)
+        try values.encode(baby.birthMeasurementsCompleted, forKey: .birthMeasurementsCompleted)
+        try values.encode(events, forKey: .events)
+        try values.encode(measurements, forKey: .measurements)
+    }
 
     var activeTimerKinds: Set<EventKind> {
         Set(events.lazy.filter { $0.kind.isDiaryTimer && $0.end == nil }.map(\.kind))
@@ -198,7 +225,7 @@ extension DiaryExport: Decodable {
 }
 
 extension DiaryExport.Profile: Decodable {
-    func importedCopy(now: Date) throws -> Baby {
+    func importedCopy(now: Date, previouslyValidatedBirthDay: CivilDay? = nil, localTimeZone: TimeZone) throws -> Baby {
         guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw ChildProfileError.emptyName
         }
@@ -220,13 +247,22 @@ extension DiaryExport.Profile: Decodable {
             throw DiaryImportError.invalidExport
         }
         let day = CivilDay(date: date, timeZone: utc)
+        // A pending paired restore already validated this exact archive.
+        // Crossing the date line can make its civil birthday appear to be in
+        // the future locally; do not reject that same day on retry.
+        let previouslyValidated = birthTimeZone == nil && day == previouslyValidatedBirthDay
         var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = timeZone ?? .current
-        guard let birthday = day.date(calendar: calendar), birthday <= now else {
+        // The civil time may not exist in the new zone because of a DST
+        // transition. GMT validates its components without inventing a new
+        // location; the journal's already accepted instant is retained later.
+        calendar.timeZone = previouslyValidated ? .gmt : (timeZone ?? localTimeZone)
+        guard let birthday = day.date(calendar: calendar), birthday <= now || previouslyValidated else {
             throw ChildProfileError.futureBirthday
         }
         if let birthTime {
-            guard let instant = birthTime.date(on: day, calendar: calendar), instant <= now else {
+            guard let instant = birthTime.date(on: day, calendar: calendar),
+                  instant <= now || previouslyValidated
+            else {
                 throw ChildProfileError.invalidBirthTime
             }
         }
@@ -300,6 +336,14 @@ extension DiaryExport.Measurement: Decodable {
 
 extension DiarySnapshot {
     static func importedCopy(from data: Data) throws -> DiarySnapshot {
+        try importedCopyWithSource(from: data).snapshot
+    }
+
+    /// A paired Health restore needs the archive's original identity before
+    /// either copy is persisted. Ordinary JSON import still creates fresh IDs.
+    static func importedCopyWithSource(
+        from data: Data, previouslyValidatedBirthDay: CivilDay? = nil, localTimeZone: TimeZone = .current
+    ) throws -> (sourceID: UUID, snapshot: DiarySnapshot) {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .custom { decoder in
             let value = try decoder.singleValueContainer().decode(String.self)
@@ -319,22 +363,26 @@ extension DiarySnapshot {
         else { throw DiaryImportError.duplicateID }
 
         let now = Date()
-        let baby = try export.profile.importedCopy(now: now)
+        let baby = try export.profile.importedCopy(
+            now: now, previouslyValidatedBirthDay: previouslyValidatedBirthDay, localTimeZone: localTimeZone
+        )
         let events = try export.events.map { try $0.importedCopy(babyID: baby.id, now: now) }
         let measurements = try export.measurements.map { try $0.importedCopy(babyID: baby.id, now: now) }
 
-        return DiarySnapshot(baby: baby, events: events, measurements: measurements)
+        return (export.profile.id, DiarySnapshot(baby: baby, events: events, measurements: measurements))
     }
 }
 
 private extension DiarySnapshot {
-    init(id: UUID, context: NSManagedObjectContext) throws {
+    init(id: UUID, expectedRecordURI: URL, context: NSManagedObjectContext) throws {
         let roots = NSFetchRequest<NSManagedObject>(entityName: "BabyRecord")
         roots.predicate = NSPredicate(format: "id == %@", id as NSUUID)
         roots.fetchLimit = 2
         let matches = try context.fetch(roots)
         guard !matches.isEmpty else { throw Persistence.Failure.missingBaby }
-        guard matches.count == 1, let root = matches.first, let store = root.objectID.persistentStore else {
+        guard matches.count == 1, let root = matches.first, root.objectID.uriRepresentation() == expectedRecordURI,
+              let store = root.objectID.persistentStore
+        else {
             throw Persistence.Failure.diaryChanged
         }
 
@@ -371,8 +419,26 @@ private extension DiarySnapshot {
 }
 
 extension Persistence {
+    func exportRootURI(_ id: UUID, expected: URL? = nil) throws -> URL {
+        let uri = try readableDiaryRoot(id).uriRepresentation()
+        if let expected, expected != uri {
+            throw Failure.diaryChanged
+        }
+        return uri
+    }
+
     func readDiarySnapshot(id: UUID) async throws -> DiarySnapshot {
         try await withDiarySnapshot(id: id) { $0 }
+    }
+
+    func matchesDiarySnapshot(_ expected: DiarySnapshot) async throws -> Bool {
+        try await withDiarySnapshot(id: expected.baby.id) { current in
+            current.baby == expected.baby
+                && current.events.sorted { $0.id.uuidString < $1.id.uuidString }
+                == expected.events.sorted { $0.id.uuidString < $1.id.uuidString }
+                && current.measurements.sorted { $0.id.uuidString < $1.id.uuidString }
+                == expected.measurements.sorted { $0.id.uuidString < $1.id.uuidString }
+        }
     }
 
     func exportDiary(id: UUID) async throws -> DiaryExportDocument {
@@ -384,11 +450,16 @@ extension Persistence {
         id: UUID, transform: @escaping @Sendable (DiarySnapshot) throws -> Result
     ) async throws -> Result {
         guard isLoaded else { throw Failure.notLoaded }
+        let uri = try exportRootURI(id)
+        let expectedGeneration = generation
         let context = container.newBackgroundContext()
-        return try await context.perform {
+        let result = try await context.perform {
             // Pin all three fetches to the same committed SQLite snapshot.
             try context.setQueryGenerationFrom(.current)
-            return try transform(DiarySnapshot(id: id, context: context))
+            return try transform(DiarySnapshot(id: id, expectedRecordURI: uri, context: context))
         }
+        guard isLoaded, generation == expectedGeneration, try exportRootURI(id) == uri
+        else { throw Failure.accountUnavailable }
+        return result
     }
 }

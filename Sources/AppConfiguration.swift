@@ -3,6 +3,7 @@ import Foundation
 enum AppConfiguration {
     static let appGroup = requiredValue(for: "MalyshAppGroup")
     static let cloudKitContainer = requiredValue(for: "MalyshCloudKitContainer")
+    static let cloudKitEnvironment = requiredValue(for: "MalyshCloudKitEnvironment")
     static let widgetURLScheme = requiredValue(for: "MalyshWidgetURLScheme")
 
     private static func requiredValue(for key: String) -> String {

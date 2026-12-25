@@ -22,6 +22,7 @@ extension Persistence {
         transform: @escaping @Sendable (CompactDiaryRead) throws -> Result
     ) async throws -> Result {
         guard isLoaded else { throw Failure.notLoaded }
+        let uri = try exportRootURI(id, expected: expectedRecordURI)
         try Task.checkCancellation()
         let generation = generation
         let context = container.newBackgroundContext()
@@ -30,7 +31,7 @@ extension Persistence {
             try await context.perform {
                 defer { context.reset() }
                 let read = try CompactDiaryRead(
-                    id: id, range: range, asOf: asOf, expectedRecordURI: expectedRecordURI,
+                    id: id, range: range, asOf: asOf, expectedRecordURI: uri,
                     context: context, cancelled: cancelled, includeBody: includeBody
                 )
                 return try transform(read)
@@ -40,7 +41,8 @@ extension Persistence {
             cancelled.withLock { $0 = true }
         }
         try Task.checkCancellation()
-        guard isLoaded, self.generation == generation else { throw Failure.diaryChanged }
+        guard isLoaded, self.generation == generation, try exportRootURI(id) == uri
+        else { throw Failure.diaryChanged }
 
         return result
     }
@@ -51,7 +53,7 @@ private struct CompactDiaryRead: Sendable {
     let events: [CompactDiaryBody.Event]
     let measurements: [CompactDiaryBody.Measurement]
 
-    init(id: UUID, range: DiaryExportRange, asOf: Date, expectedRecordURI: URL?, context: NSManagedObjectContext,
+    init(id: UUID, range: DiaryExportRange, asOf: Date, expectedRecordURI: URL, context: NSManagedObjectContext,
          cancelled: OSAllocatedUnfairLock<Bool>, includeBody: Bool) throws
     {
         func checkCancellation() throws {
@@ -67,10 +69,9 @@ private struct CompactDiaryRead: Sendable {
         roots.fetchLimit = 2
         let matches = try context.fetch(roots)
         guard !matches.isEmpty else { throw Persistence.Failure.missingBaby }
-        guard matches.count == 1, let root = matches.first, let store = root.persistentStore else {
-            throw Persistence.Failure.diaryChanged
-        }
-        if let expectedRecordURI, root.uriRepresentation() != expectedRecordURI {
+        guard matches.count == 1, let root = matches.first, let store = root.persistentStore,
+              root.uriRepresentation() == expectedRecordURI
+        else {
             throw Persistence.Failure.diaryChanged
         }
 

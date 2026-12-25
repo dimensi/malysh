@@ -6,6 +6,287 @@ import XCTest
 #if DEBUG
     @MainActor
     final class HealthSyncControllerTests: XCTestCase {
+        // DR: preflight must not mistake a missing or unreadable key for an
+        // absent remote copy, or mutate any target while the user can cancel.
+        func testDiaryRemovalPreflightDistinguishesKeyAndRemoteCopyStates() async throws {
+            XCTAssertTrue(HealthSyncTransport.supportsDeletionProtocol(
+                data: Data(#"{"healthDeletionProtocol":"3"}"#.utf8), status: 200
+            ))
+            XCTAssertFalse(HealthSyncTransport.supportsDeletionProtocol(data: Data(#"{}"#.utf8), status: 200))
+            XCTAssertFalse(HealthSyncTransport.supportsDeletionProtocol(
+                data: Data(#"{"healthDeletionProtocol":"3"}"#.utf8), status: 503
+            ))
+            let diary = PartnerPushDiary(id: UUID().uuidString.lowercased(), shareRecordName: "share",
+                                         zoneName: "zone", ownerRecordName: "owner", isOwner: true)
+            let context = try HealthSyncContext(
+                membership: PartnerPushMembership(diary: diary, account: "owner", roster: nil),
+                configuration: PartnerPushConfiguration(endpoint: XCTUnwrap(URL(string: "https://example.invalid")),
+                                                        environment: "sandbox"),
+                container: .default()
+            )
+            let oldKey = Data(repeating: 2, count: 32)
+            let goodKey = Data(repeating: 1, count: 32)
+            let networkKey = Data(repeating: 3, count: 32)
+            let presentKey = Data(repeating: 4, count: 32)
+            let deniedKey = Data(repeating: 5, count: 32)
+            let incompleteKey = Data(repeating: 6, count: 32)
+            var stored: [String: Data] = [:]
+            var readFails = false
+            let keys = HealthSyncController.Keys(
+                load: {
+                    if readFails {
+                        throw HealthSyncError.storage
+                    }
+                    return stored[$0]
+                },
+                save: { _, _ in XCTFail("preflight must not save keys") },
+                remove: { _ in XCTFail("preflight must not remove keys") },
+                generate: { XCTFail("preflight must not generate keys"); return Data() }
+            )
+            let controller = HealthSyncController(exchange: { _, action, _, key, _, _, _, _ in
+                XCTAssertEqual(action, "inspect")
+                if key == oldKey {
+                    throw HealthSyncError.code
+                }
+                if key == networkKey {
+                    throw HealthSyncError.network
+                }
+                if key == deniedKey {
+                    throw HealthSyncError.denied
+                }
+                if key == presentKey {
+                    return HealthSyncReply(version: 7, records: nil, missing: false, deletionRevision: 2)
+                }
+                if key == incompleteKey {
+                    return HealthSyncReply(version: 7, records: nil, missing: false)
+                }
+                return HealthSyncReply(version: 0, records: nil, missing: true, deletionRevision: 2)
+            }, keys: keys)
+
+            var result = try await controller.inspectCopyForDiaryRemoval(context)
+            XCTAssertEqual(result, .missingKey)
+            readFails = true
+            result = try await controller.inspectCopyForDiaryRemoval(context)
+            XCTAssertEqual(result, .keyReadFailed)
+            readFails = false
+            stored[context.channel + ".rotation"] = oldKey
+            stored[context.channel] = goodKey
+            result = try await controller.inspectCopyForDiaryRemoval(context)
+            XCTAssertEqual(result, try .absent(
+                version: 0, keySuffix: "", keyFingerprint: HealthSyncCrypto.deletionKeyFingerprint(goodKey),
+                deletionRevision: 2
+            ))
+            stored[context.channel] = presentKey
+            result = try await controller.inspectCopyForDiaryRemoval(context)
+            XCTAssertEqual(result, try .present(
+                version: 7, keySuffix: "", keyFingerprint: HealthSyncCrypto.deletionKeyFingerprint(presentKey),
+                deletionRevision: 2
+            ))
+            stored[context.channel] = networkKey
+            do {
+                _ = try await controller.inspectCopyForDiaryRemoval(context)
+                XCTFail("A network failure must not be treated as an absent copy")
+            } catch HealthSyncError.network {}
+            stored[context.channel] = deniedKey
+            do {
+                _ = try await controller.inspectCopyForDiaryRemoval(context)
+                XCTFail("A denied response must not be classified as a missing or invalid key")
+            } catch HealthSyncError.denied {}
+            stored[context.channel] = incompleteKey
+            do {
+                _ = try await controller.inspectCopyForDiaryRemoval(context)
+                XCTFail("A missing deletion fence revision must not authorize a target")
+            } catch HealthSyncError.damaged {}
+            stored = [context.channel: Data([1])]
+            result = try await controller.inspectCopyForDiaryRemoval(context)
+            XCTAssertEqual(result, .keyReadFailed)
+            stored = [context.channel: goodKey]
+            let cancelled = Task { @MainActor in
+                try await controller.inspectCopyForDiaryRemoval(context)
+            }
+            cancelled.cancel()
+            do {
+                _ = try await cancelled.value
+                XCTFail("A cancelled preflight must not proceed")
+            } catch is CancellationError {}
+        }
+
+        // DR: the exact server barrier survives a lost response; a changed
+        // copy or invalidated account must not authorize the next step.
+        func testDiaryRemovalHealthBarrierIsFencedAndLostResponseIsRechecked() async throws {
+            let diary = PartnerPushDiary(id: UUID().uuidString.lowercased(), shareRecordName: "share",
+                                         zoneName: "zone", ownerRecordName: "owner", isOwner: true)
+            let context = try HealthSyncContext(
+                membership: PartnerPushMembership(diary: diary, account: "owner", roster: nil),
+                configuration: PartnerPushConfiguration(endpoint: XCTUnwrap(URL(string: "https://example.invalid")),
+                                                        environment: "sandbox"),
+                container: .default()
+            )
+            let key = Data(repeating: 1, count: 32)
+            let fingerprint = try HealthSyncCrypto.deletionKeyFingerprint(key)
+            var keysByChannel = [context.channel + ".rotation": key]
+            let keys = HealthSyncController.Keys(
+                load: { keysByChannel[$0] }, save: { keysByChannel[$1] = $0 },
+                remove: { keysByChannel.removeValue(forKey: $0) }, generate: { key }
+            )
+            let server = HealthRemovalProbe()
+            let controller = HealthSyncController(exchange: { _, _, _, _, _, _, _, _ in
+                XCTFail("Barrier must not use pull or erase")
+                throw HealthSyncError.unavailable
+            }, keys: keys, deletionExchange: { _, command, _ in
+                try await server.exchange(command)
+            }, deletionStatusExchange: { _, id, _, _, _, _ in
+                await server.status(id)
+            })
+            let operation = UUID()
+            let pinnedChannel = context.channel + ".deletion." + operation.uuidString.lowercased()
+            let prepare = HealthDeletionCommand.prepare(operationID: operation, mode: .present, version: 7, revision: 0)
+            var checks = 0
+            do {
+                _ = try await controller.changeDiaryDeletionBarrier(
+                    context, command: prepare, keySuffix: ".rotation", keyFingerprint: fingerprint
+                ) {
+                    checks += 1
+                    if checks == 3 {
+                        throw HealthSyncError.identityUnavailable
+                    }
+                }
+                XCTFail("Account change after the head must stop deletion")
+            } catch HealthSyncError.identityUnavailable {}
+            var actions = await server.actions
+            XCTAssertEqual(actions, ["prepare"])
+            XCTAssertEqual(keysByChannel[pinnedChannel], key)
+            keysByChannel[context.channel] = key
+            keysByChannel.removeValue(forKey: context.channel + ".rotation")
+            let statusIntent = HealthDeletionStatusIntent(
+                operationID: operation, mode: .present, version: 7, revision: 0, keyFingerprint: fingerprint
+            )
+            let statusAfterShareLoss = try await controller.diaryDeletionStatus(
+                context, intent: statusIntent
+            ) {}
+            XCTAssertEqual(statusAfterShareLoss, .status(.init(status: .pending, revision: 1)))
+            let afterRotation = try await controller.changeDiaryDeletionBarrier(
+                context, command: prepare, keySuffix: ".rotation", keyFingerprint: fingerprint
+            ) {}
+            XCTAssertEqual(afterRotation, .applied(revision: 1))
+            var keyChecks = 0
+            do {
+                _ = try await controller.changeDiaryDeletionBarrier(
+                    context, command: prepare, keySuffix: ".rotation", keyFingerprint: fingerprint
+                ) {
+                    keyChecks += 1
+                    if keyChecks == 3 {
+                        keysByChannel.removeValue(forKey: pinnedChannel)
+                    }
+                }
+                XCTFail("A key change after a server response must leave the operation in flight")
+            } catch HealthSyncError.stale {}
+            keysByChannel[pinnedChannel] = key
+            let stale = HealthDeletionCommand.prepare(operationID: operation, mode: .present, version: 6, revision: 0)
+            let changed = try await controller.changeDiaryDeletionBarrier(
+                context, command: stale, keySuffix: ".rotation", keyFingerprint: fingerprint
+            ) {}
+            XCTAssertEqual(changed, .changed)
+            let prepared = try await controller.changeDiaryDeletionBarrier(
+                context, command: prepare, keySuffix: ".rotation", keyFingerprint: fingerprint
+            ) {}
+            XCTAssertEqual(prepared, .applied(revision: 1))
+            let commit = HealthDeletionCommand.resolve(operationID: operation, commit: true)
+            do {
+                _ = try await controller.changeDiaryDeletionBarrier(
+                    context, command: commit, keySuffix: ".rotation", keyFingerprint: fingerprint
+                ) {}
+                XCTFail("The synthetic server loses its final acknowledgement")
+            } catch HealthSyncError.network {}
+            let recovered = try await controller.changeDiaryDeletionBarrier(
+                context, command: commit, keySuffix: ".rotation", keyFingerprint: fingerprint
+            ) {}
+            XCTAssertEqual(recovered, .applied(revision: 2))
+            let finalStatus = try await controller.diaryDeletionStatus(
+                context, intent: statusIntent
+            ) {}
+            XCTAssertEqual(finalStatus, .status(.init(status: .committed, revision: 2)))
+            try controller.removeDiaryDeletionKey(context, operationID: operation)
+            XCTAssertNil(keysByChannel[pinnedChannel])
+            actions = await server.actions
+            XCTAssertEqual(actions.filter { $0 == "commit" }.count, 2)
+        }
+
+        // DR/HE-SYNC: consent does not replace the access barrier, and an
+        // unreadable or existing key never selects the missing-key mode.
+        func testAccessOnlyBarrierRequiresConsentAndConfirmedMissingKey() async throws {
+            let diary = PartnerPushDiary(id: UUID().uuidString.lowercased(), shareRecordName: "share",
+                                         zoneName: "zone", ownerRecordName: "owner", isOwner: true)
+            let context = try HealthSyncContext(
+                membership: PartnerPushMembership(diary: diary, account: "owner", roster: nil),
+                configuration: PartnerPushConfiguration(endpoint: XCTUnwrap(URL(string: "https://example.invalid")),
+                                                        environment: "sandbox"),
+                container: .default()
+            )
+            var stored: [String: Data] = [:]
+            var readFails = false
+            let keys = HealthSyncController.Keys(
+                load: {
+                    if readFails {
+                        throw HealthSyncError.storage
+                    }
+                    return stored[$0]
+                },
+                save: { _, _ in XCTFail("access-only must not write a key") },
+                remove: { _ in XCTFail("access-only must not remove a key") },
+                generate: { XCTFail("access-only must not generate a key"); return Data() }
+            )
+            let server = AccessOnlyRemovalProbe()
+            let controller = HealthSyncController(exchange: { _, _, _, _, _, _, _, _ in
+                XCTFail("access-only must not inspect or erase with a guessed key")
+                throw HealthSyncError.unavailable
+            }, keys: keys, accessOnlyExchange: { _, command in
+                try await server.exchange(command)
+            }, accessOnlyStatusExchange: { _, id, _ in
+                await server.status(id)
+            })
+            let id = UUID()
+            let prepare = HealthDeletionCommand.prepare(operationID: id, mode: .accessOnly, version: 0, revision: 0)
+            do {
+                _ = try await controller.changeAccessOnlyDeletionBarrier(
+                    context, command: prepare, riskAccepted: false
+                ) {}
+                XCTFail("Consent is mandatory")
+            } catch HealthSyncError.permission {}
+            readFails = true
+            let unreadable = try await controller.changeAccessOnlyDeletionBarrier(
+                context, command: prepare, riskAccepted: true
+            ) {}
+            XCTAssertEqual(unreadable, .keyReadFailed)
+            readFails = false
+            stored[context.channel + ".start"] = Data(repeating: 1, count: 32)
+            let existing = try await controller.changeAccessOnlyDeletionBarrier(
+                context, command: prepare, riskAccepted: true
+            ) {}
+            XCTAssertEqual(existing, .changed)
+            stored.removeAll()
+            do {
+                _ = try await controller
+                    .changeAccessOnlyDeletionBarrier(context, command: prepare, riskAccepted: true) {}
+                XCTFail("The server loses the first acknowledgement")
+            } catch HealthSyncError.network {}
+            let status = try await controller.accessOnlyDeletionStatus(
+                context, operationID: id, revision: 0, riskAccepted: true
+            ) {}
+            XCTAssertEqual(status, HealthDeletionRemoteStatus(status: .pending, revision: 1))
+            let replay = try await controller.changeAccessOnlyDeletionBarrier(
+                context, command: prepare, riskAccepted: true
+            ) {}
+            XCTAssertEqual(replay, .applied(revision: 1))
+            let commit = HealthDeletionCommand.resolve(operationID: id, commit: true)
+            let finalized = try await controller.changeAccessOnlyDeletionBarrier(
+                context, command: commit, riskAccepted: true
+            ) {}
+            XCTAssertEqual(finalized, .applied(revision: 2))
+            let actions = await server.actions
+            XCTAssertEqual(actions, ["prepare", "prepare", "commit"])
+        }
+
         // HE-SYNC: a participant cannot create the initial snapshot, and the owner cannot share an unconfirmed key.
         func testOnlyOwnerCanStartAndPartnerJoinsAfterServerAcknowledges() async throws {
             let baby = UUID()
@@ -172,6 +453,24 @@ import XCTest
             pair.second.controller.retry()
             try await waitForCheckpoint(pair.second, version: 5, records: [ownerUpdate, unsent])
 
+            // A native read-only decision predates any relay rejection. Keep
+            // the unsent edit but still consume the owner's deletion.
+            pair.first.controller.retry()
+            try await waitForCheckpoint(pair.first, version: 5, records: [ownerUpdate, unsent])
+            try await pair.first.store.delete(ownerUpdate)
+            pair.first.controller.retry()
+            try await waitForCheckpoint(pair.first, version: 6, records: [unsent])
+            try await pair.second.store.save([edit(unsent, title: "Offline")])
+            let offline = try XCTUnwrap(pair.second.store.records.first { $0.id == unsent.id })
+            let beforeReadOnly = await pair.server.pushVersions
+            pair.second.store.bind(babyID: unsent.babyID, scope: "partner", writable: false)
+            await pair.second.store.waitForLoad()
+            pair.second.controller.bind(store: pair.second.store, context: pair.second.context)
+            pair.second.controller.retry()
+            try await waitForCheckpoint(pair.second, version: 6, records: [offline], baseline: [unsent])
+            let afterReadOnly = await pair.server.pushVersions
+            XCTAssertEqual(afterReadOnly, beforeReadOnly)
+
             await pair.server.rejectPartner(with: .rosterExpired)
             pair.second.controller.setActive(true)
             try await until("automatic refresh observes an expired roster without disconnecting") {
@@ -187,7 +486,7 @@ import XCTest
             }
             XCTAssertFalse(pair.second.controller.connected)
             XCTAssertEqual(HealthSyncMerge.ordered(pair.second.store.records),
-                           HealthSyncMerge.ordered([ownerUpdate, unsent]))
+                           HealthSyncMerge.ordered([offline]))
             pair.second.controller.bind(store: pair.second.store, context: nil)
             pair.second.controller.bind(store: pair.second.store, context: pair.second.context)
             XCTAssertFalse(pair.second.controller.connected, "Confirmed revocation removes the persisted key")
@@ -314,6 +613,72 @@ import XCTest
             }
             XCTFail("Timed out waiting for \(effect)", file: file, line: line)
             throw HealthSyncError.unavailable
+        }
+    }
+
+    private actor HealthRemovalProbe {
+        private(set) var actions: [String] = []
+        private var pending: UUID?
+        private var finished = false
+
+        func exchange(_ command: HealthDeletionCommand) throws -> UInt64 {
+            switch command {
+            case let .prepare(operationID, mode, version, revision):
+                actions.append("prepare")
+                guard mode == .present, version == 7, revision == 0, !finished,
+                      pending == nil || pending == operationID else { throw HealthSyncError.stale }
+                pending = operationID
+                return 1
+            case .abandon:
+                throw HealthSyncError.stale
+            case let .resolve(operationID, commit):
+                actions.append("commit")
+                guard commit, pending == operationID else { throw HealthSyncError.stale }
+                if finished {
+                    return 2
+                }
+                finished = true
+                throw HealthSyncError.network
+            }
+        }
+
+        func status(_ operationID: UUID) -> HealthDeletionRemoteStatus {
+            guard pending == operationID else { return .init(status: .notApplied, revision: 0) }
+            return .init(status: finished ? .committed : .pending, revision: finished ? 2 : 1)
+        }
+    }
+
+    private actor AccessOnlyRemovalProbe {
+        private(set) var actions: [String] = []
+        private var pending: UUID?
+        private var lost = false
+        private var committed = false
+
+        func exchange(_ command: HealthDeletionCommand) throws -> UInt64 {
+            switch command {
+            case let .prepare(id, mode, version, revision):
+                guard mode == .accessOnly, version == 0, revision == 0, pending == nil || pending == id
+                else { throw HealthSyncError.stale }
+                actions.append("prepare")
+                pending = id
+                if !lost {
+                    lost = true
+                    throw HealthSyncError.network
+                }
+                return 1
+            case .abandon:
+                throw HealthSyncError.stale
+            case let .resolve(id, commit):
+                guard pending == id, commit else { throw HealthSyncError.stale }
+                actions.append("commit")
+                committed = true
+                return 2
+            }
+        }
+
+        func status(_ id: UUID) -> HealthDeletionRemoteStatus {
+            guard pending == id else { return .init(status: .notApplied, revision: 0) }
+            return .init(status: committed ? .committed : .pending, revision: committed ? 2 : 1)
         }
     }
 

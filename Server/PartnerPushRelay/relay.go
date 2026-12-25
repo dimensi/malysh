@@ -164,7 +164,7 @@ func configuredRelay(ctx context.Context) (*relay, error) {
 
 func knownRoute(path string) bool {
 	switch path {
-	case "/health", "/v1/config", "/v1/devices", "/v1/devices/unregister", "/v1/events", "/v1/activities", "/v1/acks":
+	case "/health", "/v1/config", "/v2/config", "/v1/devices", "/v1/devices/unregister", "/v1/events", "/v1/activities", "/v1/acks", "/v2/rosters/revoke", "/v2/rosters/finalize", "/v2/devices", "/v2/devices/status", "/v2/devices/bootstrap", "/v2/devices/abandon", "/v2/devices/prepare", "/v2/devices/unregister", "/v2/devices/expired", "/v2/devices/fence", "/v2/devices/retire":
 		return true
 	default:
 		return false
@@ -179,7 +179,7 @@ func (r *relay) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	ctx := req.Context()
-	if path == "/health" || path == "/v1/config" {
+	if path == "/health" || path == "/v1/config" || path == "/v2/config" {
 		if req.Method != http.MethodGet {
 			w.WriteHeader(http.StatusMethodNotAllowed)
 			return
@@ -200,6 +200,16 @@ func (r *relay) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
+		if path == "/v2/config" {
+			config := map[string]string{"deletionProtocol": "2", "finalOwnerRevoke": "1", "expiredExactRegistration": "1"}
+			for _, environment := range []string{"sandbox", "production"} {
+				if r.config[environment] != "" {
+					config[environment] = "available"
+				}
+			}
+			_ = json.NewEncoder(w).Encode(config)
+			return
+		}
 		_ = json.NewEncoder(w).Encode(r.config)
 		return
 	}
@@ -231,6 +241,8 @@ func (r *relay) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		w.WriteHeader(http.StatusUnauthorized)
 	case errors.Is(err, errForbidden):
 		w.WriteHeader(http.StatusForbidden)
+	case errors.Is(err, errConflict):
+		w.WriteHeader(http.StatusConflict)
 	case errors.Is(err, errThrottled):
 		w.Header().Set("Retry-After", "60")
 		w.WriteHeader(http.StatusTooManyRequests)
@@ -244,9 +256,85 @@ func (r *relay) process(req *http.Request, path string, auth credentials) error 
 	decoder := json.NewDecoder(req.Body)
 	decoder.DisallowUnknownFields()
 	switch path {
+	case "/v2/devices/status":
+		var input installationRequest
+		if !singleJSON(decoder, &input) || !input.valid() {
+			return errInvalid
+		}
+		return r.authorize(ctx, input, auth, false)
+	case "/v2/devices/abandon":
+		var input epochBootstrapRequest
+		if !singleJSON(decoder, &input) {
+			return errInvalid
+		}
+		return r.abandonEpoch(ctx, input, auth)
+	case "/v2/devices/prepare":
+		var input devicesRequest
+		if !singleJSON(decoder, &input) {
+			return errInvalid
+		}
+		return r.prepareEpochRegistration(ctx, input, auth)
+	case "/v2/devices/bootstrap":
+		var input epochBootstrapRequest
+		if !singleJSON(decoder, &input) {
+			return errInvalid
+		}
+		return r.bootstrapRegistrationEpoch(ctx, input, auth)
+	case "/v2/devices/fence":
+		var input exactUnregisterRequest
+		if !singleJSON(decoder, &input) || !input.installationRequest.valid() || !validDiaryRef(input.Diary) ||
+			input.Revision == 0 || !validUUID(input.RegistrationID) || !validUUID(input.OperationID) {
+			return errInvalid
+		}
+		return r.fenceUnconfirmedRegistration(ctx, input, auth)
+	case "/v2/devices/retire":
+		var input retireInstallationRequest
+		if !singleJSON(decoder, &input) || !input.installationRequest.valid() || !validUUID(input.OperationID) {
+			return errInvalid
+		}
+		return r.retireInstallation(ctx, input, auth)
+	case "/v2/devices/unregister":
+		var input exactUnregisterRequest
+		if !singleJSON(decoder, &input) || !input.installationRequest.valid() || !validDiaryRef(input.Diary) ||
+			input.Revision == 0 || !validUUID(input.RegistrationID) || !validUUID(input.OperationID) {
+			return errInvalid
+		}
+		if r.deliveryLog != nil {
+			b := &deliveryBatch{base: deliveryRow{senderVersion: auth.appVersion}}
+			err := r.unregisterExact(context.WithValue(ctx, deliveryBatchKey{}, b), input, auth)
+			r.flushDelivery(ctx, b)
+			return err
+		}
+		return r.unregisterExact(ctx, input, auth)
+	case "/v2/devices/expired":
+		var input exactUnregisterRequest
+		if !singleJSON(decoder, &input) || !input.installationRequest.valid() || !validDiaryRef(input.Diary) ||
+			input.Revision == 0 || !validUUID(input.RegistrationID) || !validUUID(input.OperationID) ||
+			!validUUID(input.EpochID) {
+			return errInvalid
+		}
+		return r.proveExpiredRegistration(ctx, input, auth)
+	case "/v2/devices":
+		var input devicesRequest
+		if !singleJSON(decoder, &input) || !input.valid() || !validUUID(input.RegistrationID) {
+			return errInvalid
+		}
+		return r.register(ctx, input, auth)
+	case "/v2/rosters/revoke":
+		var input rosterRevocationRequest
+		if !singleJSON(decoder, &input) || !input.devicesRequest.valid() {
+			return errInvalid
+		}
+		return r.confirmRosterRevocation(ctx, input, auth)
+	case "/v2/rosters/finalize":
+		var input rosterRevocationRequest
+		if !singleJSON(decoder, &input) || !input.devicesRequest.valid() || !input.FinalDeletion {
+			return errInvalid
+		}
+		return r.finalizeOwnerRoster(ctx, input, auth)
 	case "/v1/devices":
 		var input devicesRequest
-		if !singleJSON(decoder, &input) || !input.valid() {
+		if !singleJSON(decoder, &input) || !input.valid() || input.RegistrationID != "" {
 			return errInvalid
 		}
 		return r.observeRequest(ctx, path, auth, input.signedRequest, "", "", "", "", "", func(ctx context.Context) error {
@@ -258,13 +346,11 @@ func (r *relay) process(req *http.Request, path string, auth credentials) error 
 			(input.DiaryID != "" && !validUUID(input.DiaryID)) {
 			return errInvalid
 		}
-		if r.deliveryLog != nil {
-			b := &deliveryBatch{base: deliveryRow{senderVersion: auth.appVersion}}
-			err := r.unregister(context.WithValue(ctx, deliveryBatchKey{}, b), input, auth)
-			r.flushDelivery(ctx, b)
+		// The legacy request lacks both family and registration generation.
+		if err := r.authorize(ctx, input.installationRequest, auth, false); err != nil {
 			return err
 		}
-		return r.unregister(ctx, input, auth)
+		return errConflict
 	case "/v1/events":
 		var input eventRequest
 		if !singleJSON(decoder, &input) || !input.signedRequest.valid() || !input.eventInput.valid(auth.started) {

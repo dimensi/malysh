@@ -4,6 +4,34 @@ import XCTest
 
 @MainActor
 final class PhotoPersistenceTests: XCTestCase {
+    // P1/DA: a UUID reused by a new root cannot authorize a pending photo's
+    // already-captured target at the persistence transaction boundary.
+    func testExpectedRootRejectsSequentialDiaryReplacement() async throws {
+        let persistence = Persistence(inMemory: true)
+        try await persistence.load()
+        let baby = Baby(name: "Первый")
+        try persistence.saveBaby(baby)
+        let originalURI = try XCTUnwrap(persistence.babyObject(id: baby.id)?.objectID.uriRepresentation())
+        let root = try XCTUnwrap(persistence.babyObject(id: baby.id))
+        persistence.container.viewContext.delete(root)
+        try persistence.container.viewContext.save()
+        try persistence.saveBaby(baby)
+        let replacementURI = try XCTUnwrap(persistence.babyObject(id: baby.id)?.objectID.uriRepresentation())
+        XCTAssertNotEqual(originalURI, replacementURI)
+        let photo = BabyPhoto(babyID: baby.id, capturedAt: Date(), addedBy: "", pixelWidth: 1, pixelHeight: 1)
+        XCTAssertThrowsError(try persistence.savePhoto(
+            photo, imageData: Data([1]), thumbnailData: Data([2]), expectedRootURI: originalURI
+        ))
+        XCTAssertTrue(try persistence.photos(babyID: baby.id).isEmpty)
+        try persistence.savePhoto(
+            photo,
+            imageData: Data([1]),
+            thumbnailData: Data([2]),
+            expectedRootURI: replacementURI
+        )
+        XCTAssertEqual(try persistence.photos(babyID: baby.id).map(\.id), [photo.id])
+    }
+
     func testResourcesReopenOfflineMetadataUpdateDuplicateAndIndependentDeletion() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -53,6 +81,8 @@ final class PhotoPersistenceTests: XCTestCase {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let persistence = Persistence(directory: directory, cloudEnabled: true) { $0.cloudKitContainerOptions = nil }
+        persistence.storeAccountProvider = { "test-account" }
+        persistence.sharedAccessOverride = { _ in .readWrite }
         try await persistence.load()
         let baby = Baby(name: "Общий")
         let context = persistence.container.viewContext
@@ -114,7 +144,11 @@ final class PhotoPersistenceTests: XCTestCase {
             {
                 try old.persistentStoreCoordinator.remove(store)
             }
+            try createEmptyCompanionStore(in: directory, existingStore: storeName)
+            try DiaryStoreOwnership.cloud(account: "test-account").write(in: directory)
             let migrated = Persistence(directory: directory, cloudEnabled: true) { $0.cloudKitContainerOptions = nil }
+            migrated.storeAccountProvider = { "test-account" }
+            migrated.sharedAccessOverride = { _ in .readWrite }
             try await migrated.load()
             XCTAssertEqual(try migrated.babies(), [baby])
             XCTAssertEqual(try migrated.events(babyID: baby.id), [event])

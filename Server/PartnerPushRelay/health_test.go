@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -41,18 +42,26 @@ func (r *healthMemoryRepository) Load(_ context.Context, family string, auth hea
 	if r.fail == "load" {
 		return healthSnapshot{}, errUnavailable
 	}
+	if r.rosters[family].Deletion != nil {
+		return healthSnapshot{}, errUnavailable
+	}
 	if auth.guest != "" {
 		if err := auth.checkGuest(r.rosters[family], r.now); err != nil {
 			return healthSnapshot{}, err
 		}
 	}
-	return r.rows[family], nil
+	head := r.rows[family]
+	head.DeletionRevision = r.rosters[family].DeletionRevision
+	return head, nil
 }
 
 func (r *healthMemoryRepository) Changes(_ context.Context, family string, after, head int64, auth healthAuthorization) ([]healthSnapshot, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.fail == "changes" {
+		return nil, errUnavailable
+	}
+	if r.rosters[family].Deletion != nil {
 		return nil, errUnavailable
 	}
 	if auth.guest != "" {
@@ -64,7 +73,7 @@ func (r *healthMemoryRepository) Changes(_ context.Context, family string, after
 		return nil, errHealthConflict
 	}
 	if auth.roster != nil && r.rows[family].Capability != "" {
-		if err := r.confirm(family, auth.roster, false, false); err != nil {
+		if err := r.confirm(family, auth.roster, auth.rosterRevision, false, false); err != nil {
 			return nil, err
 		}
 	}
@@ -89,6 +98,9 @@ func (r *healthMemoryRepository) CAS(_ context.Context, family string, expected 
 	if r.fail == "cas" {
 		return errUnavailable
 	}
+	if r.rosters[family].Deletion != nil {
+		return errUnavailable
+	}
 	if auth.guest != "" {
 		if err := auth.checkGuest(r.rosters[family], r.now); err != nil {
 			return err
@@ -98,7 +110,7 @@ func (r *healthMemoryRepository) CAS(_ context.Context, family string, expected 
 		return errHealthConflict
 	}
 	if auth.roster != nil {
-		if err := r.confirm(family, auth.roster, next.Capability == "", false); err != nil {
+		if err := r.confirm(family, auth.roster, auth.rosterRevision, next.Capability == "", false); err != nil {
 			return err
 		}
 	}
@@ -112,9 +124,12 @@ func (r *healthMemoryRepository) CAS(_ context.Context, family string, expected 
 	return nil
 }
 
-func (r *healthMemoryRepository) UpdateRoster(_ context.Context, family, capability string, roster *storedRoster) (int64, bool, error) {
+func (r *healthMemoryRepository) UpdateRoster(_ context.Context, family, capability string, roster *storedRoster, revision *uint64) (int64, bool, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.rosters[family].Deletion != nil {
+		return 0, false, errUnavailable
+	}
 	head := r.rows[family]
 	if head.Capability == "" {
 		return head.Version, false, nil
@@ -122,15 +137,55 @@ func (r *healthMemoryRepository) UpdateRoster(_ context.Context, family, capabil
 	if head.Capability != capability {
 		return 0, false, healthWrongCode
 	}
-	return head.Version, true, r.confirm(family, roster, false, true)
+	return head.Version, true, r.confirm(family, roster, revision, false, true)
 }
 
-func (r *healthMemoryRepository) confirm(family string, roster *storedRoster, erase, explicit bool) error {
-	current := r.rosters[family]
-	if current.Revoked && !explicit {
-		return nil
+func (r *healthMemoryRepository) PrepareDeletion(_ context.Context, family string, intent healthDeletionIntent) (healthSnapshot, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	state, head, err := beginHealthDeletion(r.rosters[family], r.rows[family], intent)
+	if err != nil {
+		return healthSnapshot{}, err
 	}
-	next, err := current.confirm(roster, r.now, erase)
+	r.rosters[family], r.rows[family] = state, head
+	head.DeletionRevision = state.DeletionRevision
+	return head, nil
+}
+
+func (r *healthMemoryRepository) ResolveDeletion(_ context.Context, family, operationID, capability string, commit bool) (healthSnapshot, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	previous := r.rosters[family]
+	state, head, err := resolveHealthDeletion(previous, r.rows[family], operationID, capability, commit)
+	if err != nil {
+		return healthSnapshot{}, err
+	}
+	if commit && previous.Deletion != nil && previous.Deletion.Mode == "present" {
+		delete(r.history, family)
+	}
+	r.rosters[family], r.rows[family] = state, head
+	head.DeletionRevision = state.DeletionRevision
+	return head, nil
+}
+
+func (r *healthMemoryRepository) ReconcileDeletion(_ context.Context, family string, intent healthDeletionIntent, abandon bool) (string, healthSnapshot, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	state, head := r.rosters[family], r.rows[family]
+	status, receipt, err := reconcileHealthDeletion(state, head, intent, abandon)
+	if receipt != nil {
+		if state.DeletionReceipts == nil {
+			state.DeletionReceipts = make(map[string]healthDeletionReceipt)
+		}
+		state.DeletionReceipts[intent.OperationID] = *receipt
+		r.rosters[family] = state
+	}
+	head.DeletionRevision = state.DeletionRevision
+	return status, head, err
+}
+
+func (r *healthMemoryRepository) confirm(family string, roster *storedRoster, revision *uint64, erase, explicit bool) error {
+	next, err := r.rosters[family].confirm(roster, revision, r.now, erase, explicit)
 	if err != nil {
 		return err
 	}
@@ -138,32 +193,23 @@ func (r *healthMemoryRepository) confirm(family string, roster *storedRoster, er
 	return nil
 }
 
-type healthVerifierFunc func(context.Context, signedRequest) (shareAccess, error)
-
-func (f healthVerifierFunc) verify(ctx context.Context, req signedRequest) (shareAccess, error) {
-	return f(ctx, req)
-}
-
-func verifyHealthStub(_ context.Context, req signedRequest) (shareAccess, error) {
-	if req.Environment != "sandbox" || req.Diary.ID != stubHealthDiaryID ||
-		req.Diary.ShareRecordName != stubHealthShare || req.Diary.ZoneName != stubHealthZone ||
-		req.Diary.OwnerRecordName != stubHealthOwner {
-		return shareAccess{}, errForbidden
-	}
+func stubHealthIdentity(_ context.Context, environment, token string) (string, error) {
 	account, ok := map[string]string{
 		"health-stub-owner-token":  stubHealthOwner,
 		"health-stub-writer-token": stubHealthWriter,
 		"health-stub-reader-token": stubHealthReader,
-	}[req.WebAuthToken]
-	if !ok || *req.Diary.IsOwner != (account == stubHealthOwner) {
-		return shareAccess{}, errForbidden
+	}[token]
+	if !ok || environment != "sandbox" {
+		return "", errForbidden
 	}
-	return shareAccess{
-		Family:   digest(req.Environment, stubHealthOwner, stubHealthZone, stubHealthShare),
-		Current:  digest(req.Environment, account),
-		Accepted: map[string]bool{digest(req.Environment, account): true},
-		CanWrite: account == stubHealthWriter,
-	}, nil
+	return account, nil
+}
+
+func stubHealthRoster() *partnerRoster {
+	return &partnerRoster{
+		Version: 1, DiaryID: stubHealthDiaryID, OwnerRecordName: stubHealthOwner, IssuedAt: 1000,
+		Participants: []rosterParticipant{{stubHealthOwner, "owner"}, {stubHealthWriter, "readWrite"}, {stubHealthReader, "readOnly"}},
+	}
 }
 
 func newStubHealthHandler() (healthHandler, *healthMemoryRepository) {
@@ -173,7 +219,7 @@ func newStubHealthHandler() (healthHandler, *healthMemoryRepository) {
 	}
 	return healthHandler{
 		environment: "sandbox", apiToken: "health-stub-api-token",
-		authorize: healthShareAuthorization(healthVerifierFunc(verifyHealthStub)),
+		authorize: healthIdentityAuthorization(stubHealthIdentity, false),
 		open: func(context.Context) (healthRepository, func(), error) {
 			return repo, func() {}, nil
 		},
@@ -190,7 +236,7 @@ func TestHealthCloudAuthorization(t *testing.T) {
 		{"identity denied", "sandbox", "/v1/health", 403, 403, `{"serverErrorCode":"ACCESS_DENIED"}`, "identity_denied"},
 		{"identity unavailable", "sandbox", "/v1/health", 429, 503, "", "identity_unavailable"},
 		{"different caller", "sandbox", "/v1/health", 200, 403, `{"userRecordName":"_other"}`, "identity_denied"},
-		{"legacy production", "production", "/v1/health", 403, 403, `{"serverErrorCode":"ACCESS_DENIED"}`, "share_denied"},
+		{"legacy production", "production", "/v1/health", 403, 403, `{"serverErrorCode":"ACCESS_DENIED"}`, "identity_denied"},
 		{"production identity denied", "production", "/v2/health", 403, 403, `{"serverErrorCode":"ACCESS_DENIED"}`, "identity_denied"},
 		{"production identity unavailable", "production", "/v2/health", 429, 503, "", "identity_unavailable"},
 		{"production different caller", "production", "/v2/health", 200, 403, `{"userRecordName":"_other"}`, "identity_denied"},
@@ -199,13 +245,10 @@ func TestHealthCloudAuthorization(t *testing.T) {
 			calls := 0
 			client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 				calls++
-				if (tc.env == "sandbox" || tc.path == "/v2/health") && (req.Method != http.MethodGet ||
+				if req.Method != http.MethodGet ||
 					!strings.HasSuffix(req.URL.Path, "/public/users/current") || !req.Close ||
-					req.URL.Query().Get("ckWebAuthToken") != "health-stub-reader-token") {
+					req.URL.Query().Get("ckWebAuthToken") != "health-stub-reader-token" {
 					t.Fatalf("invalid public identity upstream request: %s %s", req.Method, req.URL.Path)
-				}
-				if tc.name == "legacy production" && !strings.HasSuffix(req.URL.Path, "/shared/records/lookup") {
-					t.Fatalf("production changed upstream path: %s", req.URL.Path)
 				}
 				return &http.Response{StatusCode: tc.upstream, Body: io.NopCloser(strings.NewReader(tc.body))}, nil
 			})}
@@ -250,25 +293,15 @@ func TestHealthRosterLifecycle(t *testing.T) {
 	t.Run("existing production copy", testHealthProductionLegacyCopy)
 }
 
-// HE-SYNC: switching a production family to the roster protocol preserves the
-// existing family key, capability and history, including installed v1 clients.
+// HE-SYNC: legacy wire requests keep their existing data when an owner has
+// published proof; without a roster, the guest is denied rather than trusted.
 func testHealthProductionLegacyCopy(t *testing.T) {
 	handler, _ := newStubHealthHandler()
 	handler.environment = "production"
-	owner := participant(stubHealthOwner, "OWNER", "READ_WRITE", "ACCEPTED")
-	guest := participant(stubHealthReader, "PRIVATE_USER", "READ_ONLY", "ACCEPTED")
-	share := ckShare{Name: stubHealthShare, Type: "cloudKit.share", Permission: "NONE",
-		Owner: owner, Current: owner, Participants: []ckParticipant{owner, guest}}
 	ck := cloudKit{apiTokens: map[string]string{"production": "api-token"}, client: &http.Client{
 		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 			var value any
 			switch {
-			case strings.HasSuffix(req.URL.Path, "/private/records/lookup"):
-				value = map[string]any{"records": []ckShare{share}}
-			case strings.HasSuffix(req.URL.Path, "/shared/records/lookup"):
-				guestShare := share
-				guestShare.Current = guest
-				value = map[string]any{"records": []ckShare{guestShare}}
 			case strings.HasSuffix(req.URL.Path, "/public/users/current"):
 				value = publicUser{UserRecordName: req.URL.Query().Get("ckWebAuthToken")}
 			default:
@@ -300,12 +333,14 @@ func testHealthProductionLegacyCopy(t *testing.T) {
 	input.Action, input.Blob = "pull", nil
 	want := `{"version":1,"changes":[{"version":1,"blob":"AAEC","reset":true}],"more":false}`
 	input.Diary.IsOwner, input.Account, input.WebAuthToken = &isGuest, stubHealthReader, stubHealthReader
-	if w := send("/v1/health"); w.Code != 200 || strings.TrimSpace(w.Body.String()) != want {
-		t.Fatalf("legacy guest before roster: HTTP %d, %s", w.Code, w.Body.String())
+	if w := send("/v1/health"); w.Code != 403 || w.Header().Get("X-Health-Error") != "roster_expired" {
+		t.Fatalf("legacy guest without proof: HTTP %d, %s", w.Code, w.Body.String())
 	}
 	input.Diary.IsOwner, input.Account, input.WebAuthToken = &isOwner, stubHealthOwner, stubHealthOwner
 	input.Roster = &partnerRoster{Version: 1, DiaryID: stubHealthDiaryID, OwnerRecordName: stubHealthOwner,
-		IssuedAt: time.Now().UnixMilli(), Participants: []rosterParticipant{{stubHealthOwner, "owner"}, {stubHealthReader, "readOnly"}}}
+		IssuedAt: time.Now().UnixMilli(), Participants: []rosterParticipant{
+			{stubHealthOwner, "owner"}, {stubHealthReader, "readOnly"}, {stubHealthWriter, "readWrite"},
+		}}
 	if w := send("/v2/health"); w.Code != 200 || strings.TrimSpace(w.Body.String()) != want {
 		t.Fatalf("upgraded owner: HTTP %d, %s", w.Code, w.Body.String())
 	}
@@ -319,6 +354,21 @@ func testHealthProductionLegacyCopy(t *testing.T) {
 	}
 	if w := send("/v1/health"); w.Code != 200 || strings.TrimSpace(w.Body.String()) != want {
 		t.Fatalf("legacy guest after roster: HTTP %d, %s", w.Code, w.Body.String())
+	}
+	version = 1
+	input.Action, input.Blob = "push", &blob
+	if w := send("/v1/health"); w.Code != 403 || w.Header().Get("X-Health-Error") != "permission" {
+		t.Fatalf("legacy read-only write: HTTP %d, %s", w.Code, w.Body.String())
+	}
+	input.Account, input.WebAuthToken = stubHealthWriter, stubHealthWriter
+	if w := send("/v1/health"); w.Code != 200 || strings.TrimSpace(w.Body.String()) != `{"version":2}` {
+		t.Fatalf("legacy writer after roster: HTTP %d, %s", w.Code, w.Body.String())
+	}
+	version = 0
+	input.Action, input.Blob = "pull", nil
+	input.Account, input.WebAuthToken = stubHealthReader, stubHealthReader
+	if w := send("/v1/health"); w.Code != 200 {
+		t.Fatalf("legacy reader after write: HTTP %d, %s", w.Code, w.Body.String())
 	}
 	input.Diary.IsOwner, input.Account, input.WebAuthToken = &isOwner, stubHealthOwner, stubHealthOwner
 	input.Action = "revoke"
@@ -354,11 +404,8 @@ func testHealthRosterLifecycle(t *testing.T, environment, path string) {
 	version := int64(0)
 	capability, wrongCode := strings.Repeat("a", 64), strings.Repeat("b", 64)
 	blob := "AAEC"
-	roster := &partnerRoster{
-		Version: 1, DiaryID: stubHealthDiaryID, OwnerRecordName: stubHealthOwner,
-		IssuedAt:     repo.now.UnixMilli(),
-		Participants: []rosterParticipant{{stubHealthOwner, "owner"}, {stubHealthWriter, "readWrite"}, {stubHealthReader, "readOnly"}},
-	}
+	roster := stubHealthRoster()
+	roster.IssuedAt = repo.now.UnixMilli()
 	ownerReq := healthRequest{
 		Environment: environment, Account: stubHealthOwner, WebAuthToken: stubHealthOwner,
 		Diary:  diaryRef{stubHealthDiaryID, stubHealthShare, stubHealthZone, stubHealthOwner, &owner},
@@ -382,7 +429,7 @@ func testHealthRosterLifecycle(t *testing.T, environment, path string) {
 
 	input := ownerReq
 	input.Roster = nil
-	send(input, 400, "")
+	send(input, 404, "") // the owner's missing copy is readable without publishing a roster
 	input = ownerReq
 	input.Diary.IsOwner = &guest
 	send(input, 403, "identity_denied")
@@ -394,6 +441,11 @@ func testHealthRosterLifecycle(t *testing.T, environment, path string) {
 	send(input, 403, "permission")
 	send(ownerReq, 404, "")
 	input = ownerReq
+	input.Action = "inspect"
+	send(input, 404, "")
+	// An absent inspection is only a point-in-time observation. An owner on
+	// another device can still create a copy before a share is removed.
+	input = ownerReq
 	input.Action = "roster"
 	send(input, 404, "")
 	send(guestReq, 403, "roster_expired")
@@ -401,12 +453,28 @@ func testHealthRosterLifecycle(t *testing.T, environment, path string) {
 	input.Action, input.Blob = "push", &blob
 	send(input, 200, "")
 	send(guestReq, 200, "")
+	family := digest(environment, stubHealthOwner, stubHealthZone, stubHealthShare)
+	beforeInspect := repo.rosters[family]
+	inspectRoster := *roster
+	inspectRoster.IssuedAt++
+	inspectRoster.Participants = []rosterParticipant{{stubHealthOwner, "owner"}}
+	input = ownerReq
+	input.Action, input.Roster = "inspect", &inspectRoster
+	send(input, 200, "")
+	if !reflect.DeepEqual(repo.rosters[family], beforeInspect) {
+		t.Fatal("read-only inspection changed the saved roster")
+	}
+	input.Capability = wrongCode
+	send(input, 403, "code")
+	input = guestReq
+	input.Action = "inspect"
+	send(input, 403, "permission")
+	send(guestReq, 200, "")
 	input = guestReq
 	input.Account, input.WebAuthToken = stubHealthReader, stubHealthReader
 	input.Action, input.Blob = "push", &blob
 	send(input, 403, "permission")
 
-	family := digest(environment, stubHealthOwner, stubHealthZone, stubHealthShare)
 	expires := repo.rosters[family].ExpiresAt
 	repo.now = repo.now.Add(time.Minute)
 	send(ownerReq, 200, "")
@@ -446,18 +514,22 @@ func testHealthRosterLifecycle(t *testing.T, environment, path string) {
 	input.Action = "erase"
 	send(input, 200, "")
 	send(guestReq, 403, "revoked")
+	// Erase alone does not fence a subsequent owner start using compact.
+	version = 2
+	input.Action, input.Blob = "compact", &blob
+	send(input, 200, "")
 }
 
 func TestHealthSnapshotLifecycle(t *testing.T) {
 	handler, repo := newStubHealthHandler()
 	verifications, opens, closes := 0, 0, 0
-	handler.authorize = healthShareAuthorization(healthVerifierFunc(func(ctx context.Context, req signedRequest) (shareAccess, error) {
+	handler.authorize = healthIdentityAuthorization(func(ctx context.Context, environment, token string) (string, error) {
 		verifications++
-		if req.WebAuthToken == "unavailable" {
-			return shareAccess{}, errUnavailable
+		if token == "unavailable" {
+			return "", errUnavailable
 		}
-		return verifyHealthStub(ctx, req)
-	}))
+		return stubHealthIdentity(ctx, environment, token)
+	}, false)
 	handler.open = func(context.Context) (healthRepository, func(), error) {
 		if repo.fail == "open" {
 			return nil, nil, errUnavailable
@@ -475,6 +547,9 @@ func TestHealthSnapshotLifecycle(t *testing.T) {
 			Diary:  diaryRef{stubHealthDiaryID, stubHealthShare, stubHealthZone, stubHealthOwner, &owner},
 			Action: action, Version: &version, Capability: capability, Blob: content, NewCapability: rotation,
 		}
+		if owner {
+			input.Roster = stubHealthRoster()
+		}
 		if role == "offline" {
 			input.WebAuthToken = "unavailable"
 		}
@@ -491,9 +566,11 @@ func TestHealthSnapshotLifecycle(t *testing.T) {
 				action, account, version, w.Code, w.Body.String(), got, code, verifications-before, opens, closes)
 		}
 	}
+	// HE-SYNC: the loopback Swift fixture must enforce the same roster gate as the deployed handler.
+	check("pull", stubHealthReader, "reader", capA, 0, nil, nil, 403, "", "roster_expired")
 	check("pull", stubHealthOwner, "owner", capA, 0, nil, nil, 404, `{"version":0}`, "")
 	check("compact", stubHealthOwner, "owner", capA, 0, &blob, nil, 404, `{"version":0}`, "")
-	check("push", stubHealthWriter, "writer", capA, 0, &blob, nil, 403, "", "permission")
+	check("push", stubHealthWriter, "writer", capA, 0, &blob, nil, 403, "", "roster_expired")
 	check("push", stubHealthOwner, "owner", capA, 0, &blob, nil, 200, `{"version":1}`, "")
 	check("pull", stubHealthReader, "reader", capA, 0, nil, nil, 200, `{"version":1,"changes":[{"version":1,"blob":"AAEC","reset":true}],"more":false}`, "")
 	check("pull", stubHealthReader, "reader", capA, 1, nil, nil, 200, `{"version":1,"changes":[],"more":false}`, "")
@@ -516,7 +593,8 @@ func TestHealthSnapshotLifecycle(t *testing.T) {
 	check("compact", stubHealthOwner, "owner", capB, 3, &blob, nil, 200, `{"version":4}`, "")
 	check("pull", stubHealthReader, "reader", capB, 0, nil, nil, 200, `{"version":4,"changes":[{"version":4,"blob":"AAEC","reset":true}],"more":false}`, "")
 	check("erase", stubHealthOwner, "owner", capB, 4, nil, nil, 200, `{"version":5}`, "")
-	check("pull", stubHealthWriter, "writer", capB, 4, nil, nil, 404, `{"version":5}`, "")
+	check("pull", stubHealthWriter, "writer", capB, 4, nil, nil, 403, "", "roster_expired")
+	check("pull", stubHealthOwner, "owner", capB, 4, nil, nil, 404, `{"version":5}`, "")
 	check("push", stubHealthOwner, "owner", capA, 0, &blob, nil, 409, "", "")
 	check("push", stubHealthOwner, "owner", capA, 5, &blob, nil, 409, "", "")
 	check("compact", stubHealthWriter, "writer", capA, 5, &blob, nil, 403, "", "permission")
@@ -524,9 +602,9 @@ func TestHealthSnapshotLifecycle(t *testing.T) {
 	check("compact", stubHealthOwner, "owner", capA, 5, &blob, nil, 200, `{"version":6}`, "")
 	check("pull", stubHealthReader, "reader", capA, 5, nil, nil, 200, `{"version":6,"changes":[{"version":6,"blob":"AAEC","reset":true}],"more":false}`, "")
 	before := opens
-	check("pull", stubHealthOwner, "writer", capA, 5, nil, nil, 403, "", "membership")
-	check("pull", stubHealthReader, "revoked", capA, 5, nil, nil, 403, "", "share_denied")
-	check("pull", stubHealthReader, "offline", capA, 5, nil, nil, 503, "", "share_unavailable")
+	check("pull", stubHealthOwner, "writer", capA, 5, nil, nil, 403, "", "identity_denied")
+	check("pull", stubHealthReader, "revoked", capA, 5, nil, nil, 403, "", "identity_denied")
+	check("pull", stubHealthReader, "offline", capA, 5, nil, nil, 503, "", "identity_unavailable")
 	if opens != before {
 		t.Fatal("repository opened without a verified identity")
 	}
@@ -548,7 +626,7 @@ func TestHealthConcurrentEditsAndPagination(t *testing.T) {
 		data, _ := json.Marshal(healthRequest{
 			Environment: "sandbox", Account: stubHealthOwner, WebAuthToken: "health-stub-owner-token",
 			Diary:  diaryRef{stubHealthDiaryID, stubHealthShare, stubHealthZone, stubHealthOwner, &owner},
-			Action: action, Version: &version, Capability: capability, Blob: blob,
+			Action: action, Version: &version, Capability: capability, Blob: blob, Roster: stubHealthRoster(),
 		})
 		w := httptest.NewRecorder()
 		handler.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/v1/health", bytes.NewReader(data)))
@@ -611,8 +689,12 @@ func TestHealthInvocationIsolation(t *testing.T) {
 		if err != nil || res.Status != tc.status {
 			t.Fatalf("%s %s: %+v, %v", tc.method, tc.path, res, err)
 		}
-		if tc.path == "/v1/config" && strings.TrimSpace(res.Body) != `{"sandbox":"sandbox-token"}` {
-			t.Fatalf("unexpected config: %q", res.Body)
+		if tc.path == "/v1/config" {
+			var config map[string]string
+			if err := json.Unmarshal([]byte(res.Body), &config); err != nil ||
+				config["sandbox"] != "sandbox-token" || config["healthDeletionProtocol"] != "3" {
+				t.Fatalf("unexpected config: %q, %v", res.Body, err)
+			}
 		}
 	}
 }
@@ -625,7 +707,7 @@ func TestHealthRejectsCrossEnvironmentRequestsBeforeAccess(t *testing.T) {
 		t.Run(tc.request+"_to_"+tc.service, func(t *testing.T) {
 			handler := healthHandler{
 				environment: tc.service, apiToken: "health-stub-api-token",
-				authorize: func(http.ResponseWriter, context.Context, healthRequest, signedRequest) (string, bool, healthAuthorization) {
+				authorize: func(http.ResponseWriter, context.Context, healthRequest) (string, bool, healthAuthorization) {
 					t.Fatal("mismatched request reached CloudKit verification")
 					return "", false, healthAuthorization{}
 				},

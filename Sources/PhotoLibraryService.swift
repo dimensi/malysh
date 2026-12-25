@@ -4,12 +4,17 @@ import Synchronization
 
 @MainActor
 protocol PhotoLibraryWriting {
-    func saveOriginal(_ data: Data, capturedAt: Date, requestPermission: Bool) async throws -> String
+    func saveOriginal(_ data: Data, capturedAt: Date, requestPermission: Bool,
+                      validateAccess: @MainActor () throws -> Void) async throws -> String
     func saveVideo(_ fileURL: URL, requestPermission: Bool) async throws -> String
     func authorizeAdding() async -> Bool
 }
 
 extension PhotoLibraryWriting {
+    func saveOriginal(_ data: Data, capturedAt: Date, requestPermission: Bool) async throws -> String {
+        try await saveOriginal(data, capturedAt: capturedAt, requestPermission: requestPermission, validateAccess: {})
+    }
+
     func saveVideo(_: URL, requestPermission _: Bool) async throws -> String {
         throw PhotoFailure.invalidImage
     }
@@ -52,12 +57,15 @@ final class PhotoLibraryService: PhotoLibraryWriting {
         return status == .authorized || status == .limited
     }
 
-    func saveOriginal(_ data: Data, capturedAt: Date, requestPermission: Bool) async throws -> String {
+    func saveOriginal(_ data: Data, capturedAt: Date, requestPermission: Bool,
+                      validateAccess: @MainActor () throws -> Void) async throws -> String
+    {
         var status = PHPhotoLibrary.authorizationStatus(for: .addOnly)
         if status == .notDetermined, requestPermission {
             status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
         }
         guard status == .authorized || status == .limited else { throw PhotoFailure.permission }
+        try validateAccess()
         // The resource is passed unchanged; Photos receives the camera original.
         let identifier = PhotoAssetIdentifier()
         try await PHPhotoLibrary.shared().performChanges(Self.creationChanges(

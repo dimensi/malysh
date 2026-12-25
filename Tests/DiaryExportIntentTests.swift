@@ -1,3 +1,4 @@
+import CloudKit
 @testable import Malysh
 import XCTest
 
@@ -19,6 +20,143 @@ final class DiaryExportIntentTests: XCTestCase {
         XCTAssertTrue(runtime.store.ready)
         XCTAssertEqual(persistence.generation, generation)
         XCTAssertEqual(runtime.store.selectedID, diary.id)
+
+        // DA/RE: a live CloudKit response for B must not authorize A's open pair,
+        // even if B can fetch a record with the same CloudKit identity.
+        let owner = DiaryStoreOwnership.cloud(account: "account-A")
+        XCTAssertTrue(owner.matchesCloud(account: "account-A"))
+        XCTAssertFalse(owner.matchesCloud(account: "account-B"))
+        XCTAssertFalse(DiaryStoreOwnership.local.matchesCloud(account: "account-A"))
+        XCTAssertNoThrow(try DiaryAutoExportRuntime.requireReadableDiary(diary.id, in: persistence))
+    }
+
+    // DA/RE/SI: an account-bound pair with mirroring off is still A's data.
+    // The runtime must reject B and a generation change while authorization waits.
+    func testRuntimeRejectsAnotherAccountAndRechecksAfterAuthorization() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let persistence = Persistence(directory: directory) { $0.cloudKitContainerOptions = nil }
+        persistence.storeAccountProvider = { "account-A" }
+        try await persistence.load()
+        let diary = Baby(name: "A's private diary")
+        try persistence.saveBaby(diary)
+        try await persistence.switchCloud(to: true)
+        try await persistence.switchCloud(to: false)
+        let runtime = CareActivityRuntime(persistence: persistence)
+        let exporterRuntime = DiaryAutoExportRuntime.shared
+        var account = "account-A"
+        exporterRuntime.verifiedIdentityOverride = { .account(CKRecord.ID(recordName: account)) }
+        defer { exporterRuntime.verifiedIdentityOverride = nil }
+        let receiver = try DiaryAutoExportStub.Receiver()
+        let keychainService = "DiaryExportIntentTests.runtime.\(UUID())"
+        defer { try? DiaryAutoExportKeychain(service: keychainService).remove(for: diary.id) }
+        let service = DiaryAutoExport(
+            authorize: { true },
+            validateAccess: { binding, authorize in
+                try await DiaryAutoExportRuntime.shared.validate(binding, authorize: authorize)
+            },
+            read: { _, range, cutoff in try CompactDiaryExport.sample(range: range, asOf: cutoff) },
+            keychainService: keychainService,
+            protocolClasses: [DiaryAutoExportStub.self]
+        )
+
+        try await CareActivityRuntime.$actionRuntime.withValue(runtime) {
+            let binding = try await exporterRuntime.binding(for: diary.id)
+            let profile = try await service.save(for: binding, url: receiver.url.absoluteString,
+                                                 token: .keep, period: .today)
+            _ = try await service.testConnection(for: binding, revision: profile.revision)
+            _ = try await service.setEnabled(true, for: binding, revision: profile.revision)
+            XCTAssertEqual(receiver.requests.count, 1)
+
+            // SI: the name was read as A, then the live identity changes before
+            // the complete catalogue is returned, without a notification.
+            let shortcut = DiaryExportShortcut(
+                service: service,
+                descriptor: { binding in
+                    let descriptor = try await exporterRuntime.shortcutDescriptor(for: binding)
+                    account = "account-B"
+                    return descriptor
+                },
+                catalogueGuard: exporterRuntime.catalogueGuard,
+                validateCatalogue: exporterRuntime.validateCatalogue
+            )
+            let namesAfterSwitch = try await shortcut.profiles(matching: [profile.id])
+            XCTAssertEqual(account, "account-B", "The descriptor must have read the name before the transition")
+            XCTAssertTrue(namesAfterSwitch.isEmpty)
+            XCTAssertFalse(persistence.isLoaded, "Denying the catalogue must also suspend A's open pair")
+
+            account = "account-B"
+            await assertFailure(.diaryUnavailable) { _ = try await exporterRuntime.shortcutDescriptor(for: binding) }
+            await assertFailure(.diaryUnavailable) {
+                _ = try await service.send(for: binding, profileID: profile.id, source: .shortcut)
+            }
+            XCTAssertEqual(receiver.requests.count, 1)
+
+            account = "account-A"
+            let validCatalogue = try await exporterRuntime.validateCatalogue([binding])
+            XCTAssertTrue(validCatalogue)
+            account = "account-B"
+            await assertFailure(.diaryUnavailable) { _ = try await exporterRuntime.validateCatalogue([binding]) }
+            account = "account-A"
+            let catalogueStillValid = try await exporterRuntime.catalogueGuard()
+            XCTAssertTrue(catalogueStillValid())
+            let entered = AsyncStream<Void>.makeStream()
+            let release = AsyncStream<Void>.makeStream()
+            defer {
+                entered.continuation.finish()
+                release.continuation.finish()
+            }
+            let validation = Task {
+                try await exporterRuntime.validate(binding) {
+                    entered.continuation.yield()
+                    for await _ in release.stream {
+                        break
+                    }
+                    return true
+                }
+            }
+            var iterator = entered.stream.makeAsyncIterator()
+            _ = await iterator.next()
+            // B is already observable through CloudKit, before any account notification.
+            let previousGeneration = persistence.generation
+            account = "account-B"
+            release.continuation.yield()
+            await assertFailure(.diaryUnavailable) { try await validation.value }
+            XCTAssertFalse(persistence.isLoaded)
+            XCTAssertEqual(receiver.requests.count, 1)
+
+            account = "account-A"
+            try await runtime.ensureStoresOpen()
+            XCTAssertThrowsError(try persistence.requireLiveStoreAccount("account-B", generation: previousGeneration))
+            XCTAssertThrowsError(try persistence.requireLiveStoreAccount(
+                CKCurrentUserDefaultName,
+                generation: persistence.generation
+            ))
+            XCTAssertTrue(persistence.isLoaded)
+            let reopenedCatalogue = try await exporterRuntime.catalogueGuard()
+            XCTAssertTrue(reopenedCatalogue())
+            let interrupted = Task {
+                try await exporterRuntime.validate(binding) {
+                    entered.continuation.yield()
+                    for await _ in release.stream {
+                        break
+                    }
+                    return true
+                }
+            }
+            _ = await iterator.next()
+            persistence.handleAccountChanged()
+            XCTAssertFalse(catalogueStillValid())
+            XCTAssertFalse(reopenedCatalogue())
+            release.continuation.yield()
+            await assertFailure(.diaryUnavailable) { try await interrupted.value }
+            XCTAssertEqual(receiver.requests.count, 1)
+
+            // An unknown transition did not revoke the profile: A can retry.
+            try await service.send(for: binding, profileID: profile.id, source: .shortcut)
+            XCTAssertEqual(receiver.requests.count, 2)
+        }
+        try await persistence.closeStoresForTesting()
     }
 
     func testShortcutUsesOnlyExplicitOptedInProfileAndCanRetryAfterUnlock() async throws {
@@ -72,6 +210,19 @@ final class DiaryExportIntentTests: XCTestCase {
             "Общий iCloud · \(shownProfile.id.uuidString.prefix(8))",
             "Общий iCloud · \(chosenProfile.id.uuidString.prefix(8))",
         ])
+        var catalogueValid = true
+        let switchingShortcut = DiaryExportShortcut(
+            service: service,
+            descriptor: { binding in
+                if binding == chosen {
+                    catalogueValid = false
+                }
+                return .init(name: "Старое имя", kind: .shared)
+            },
+            catalogueGuard: { { catalogueValid } }
+        )
+        let switched = try await switchingShortcut.profiles(matching: [shownProfile.id, chosenProfile.id])
+        XCTAssertTrue(switched.isEmpty, "A previously collected name must not survive an account transition")
 
         await state.revoke(shown)
         let listed = try await shortcut.profiles(matching: [shownProfile.id, chosenProfile.id, disabledProfile.id])

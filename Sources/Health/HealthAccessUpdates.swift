@@ -152,6 +152,7 @@ final class HealthAccessUpdates {
         if rejectedKey {
             throw HealthSyncError.code
         }
+        throw HealthSyncError.storage
     }
 
     private func finishPass(account: String) {

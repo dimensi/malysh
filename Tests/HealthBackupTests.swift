@@ -4,6 +4,85 @@ import XCTest
 
 @MainActor
 final class HealthBackupTests: XCTestCase {
+    // DP: independent copies need new identifiers while retaining internal
+    // visit, facility and manual-plan links, including after a retry.
+    func testPairedRecoveryRemapsHealthLinksAndReusesSavedIdentifiers() async throws {
+        let source = UUID()
+        let target = UUID()
+        let facility = HealthRecord(babyID: source, body: .facility(MedicalFacility(name: "Клиника")))
+        let snapshot = HealthFacilitySnapshot(id: facility.id, facility: MedicalFacility(name: "Клиника"))
+        let manual = HealthPlanItem(key: UUID().uuidString, title: "План", kind: .exam,
+                                    facility: snapshot, personalization: HealthPlanPersonalization(facility: snapshot))
+        let builtin = HealthPlanItem(key: "routine-exam", title: "Осмотр", kind: .exam)
+        let visit = HealthRecord(babyID: source, visitInstanceID: UUID(), body: .visit(MedicalVisit(
+            title: "Приём", start: .now, facility: snapshot, items: [manual, builtin]
+        )))
+        let fact = HealthRecord(babyID: source, body: .fact(HealthFact(
+            title: "Осмотр", kind: .exam, day: CivilDay(date: .now), items: [manual, builtin],
+            visitID: visit.id, facility: snapshot
+        )))
+        let plan = HealthRecord(babyID: source, body: .plan(manual))
+        let originals = [facility, visit, fact, plan]
+        let backup = HealthBackup()
+        let copy = try await backup.remapHealth(originals, sourceBabyID: source, targetBabyID: target)
+        let copiedFacility = copy.records[0]
+        let copiedVisit = copy.records[1]
+        let copiedFact = copy.records[2]
+        let copiedPlan = copy.records[3]
+        XCTAssertTrue(copy.records.allSatisfy { $0.babyID == target })
+        XCTAssertTrue(Set(copy.records.map(\.id)).isDisjoint(with: originals.map(\.id)))
+        XCTAssertNotEqual(copiedVisit.visitInstanceID, visit.visitInstanceID)
+        guard case let .visit(visitBody) = copiedVisit.body, case let .fact(factBody) = copiedFact.body,
+              case let .plan(planBody) = copiedPlan.body else { return XCTFail("Unexpected copied record kinds") }
+        XCTAssertEqual(factBody.visitID, copiedVisit.id)
+        XCTAssertEqual(visitBody.facility?.id, copiedFacility.id)
+        XCTAssertEqual(factBody.facility?.id, copiedFacility.id)
+        XCTAssertEqual(planBody.facility?.id, copiedFacility.id)
+        XCTAssertEqual(planBody.personalization?.facility?.id, copiedFacility.id)
+        XCTAssertNotEqual(planBody.key, manual.key)
+        XCTAssertEqual(visitBody.items[0].key, planBody.key)
+        XCTAssertEqual(factBody.items[0].key, planBody.key)
+        XCTAssertEqual(visitBody.items[1].key, builtin.key)
+        let persisted = try JSONDecoder().decode([UUID: UUID].self, from: JSONEncoder().encode(copy.identifiers))
+        let retry = try await backup.remapHealth(originals, sourceBabyID: source, targetBabyID: target,
+                                                 identifiers: persisted)
+        XCTAssertEqual(retry.records, copy.records)
+        let destination = try await openStore(babyID: target)
+        try await destination.restore(copy.records, epoch: destination.epoch)
+        let initiallyRestored = destination.records
+        let reopened = try await openStore(babyID: target, cleanUp: false)
+        let afterCommit = try await backup.previewRecoveryCopy(retry.records, babyID: target,
+                                                               existing: reopened.records)
+        XCTAssertTrue(afterCommit.additions.isEmpty)
+        try await reopened.restore(retry.records, epoch: reopened.epoch)
+        XCTAssertEqual(reopened.records, initiallyRestored)
+        var stored = copy.records
+        for index in stored.indices {
+            stored[index].revision = UUID()
+            if case .visit = stored[index].body {
+                stored[index].visitInstanceID = UUID()
+            }
+        }
+        let reconciled = try await backup.previewRecoveryCopy(retry.records, babyID: target, existing: stored)
+        XCTAssertEqual(reconciled.unchangedCount, copy.records.count)
+        XCTAssertTrue(reconciled.additions.isEmpty)
+        if case var .fact(value) = stored[2].body {
+            value.note = "Другая запись"
+            stored[2].body = .fact(value)
+        }
+        do {
+            _ = try await backup.previewRecoveryCopy(retry.records, babyID: target, existing: stored)
+            XCTFail("A changed destination record must not be silently overwritten")
+        } catch {}
+        var incomplete = persisted
+        incomplete.removeValue(forKey: visit.id)
+        do {
+            _ = try await backup.remapHealth(originals, sourceBabyID: source, targetBabyID: target,
+                                             identifiers: incomplete)
+            XCTFail("An incomplete saved map cannot generate different IDs on retry")
+        } catch {}
+    }
+
     // HE-S: a same-diary transfer retains the full medical payload — including personalization and
     // vaccine details — and is safe to repeat.
     func testRoundTripPreservesCombinedVaccineAndFacilitySnapshot() async throws {
@@ -36,18 +115,25 @@ final class HealthBackupTests: XCTestCase {
                 disposition: .exempt, reason: "Причина", exemptionUntil: day
             )
         )))
+        let visit = HealthRecord(
+            babyID: babyID, visitInstanceID: UUID(), body: .visit(MedicalVisit(title: "Visit", start: .now))
+        )
         let backup = HealthBackup()
-        let export = try await backup.makeExport(babyID: babyID, records: [record, planRecord, exemptRecord])
+        let export = try await backup.makeExport(babyID: babyID, records: [record, planRecord, exemptRecord, visit])
         let url = try writeFile(export.data)
         let destination = try await openStore(babyID: babyID)
 
+        // Paired recovery must compare the source ID before creating either copy.
+        let archive = try await backup.readArchive(url: url, key: export.key)
+        XCTAssertEqual(archive.babyID, babyID)
+        XCTAssertEqual(archive.records, [record, planRecord, exemptRecord, visit])
         let preview = try await backup.preview(url: url, key: export.key, babyID: babyID, existing: destination.records)
-        XCTAssertEqual(Set(preview.additions.map(\.id)), Set([record, planRecord, exemptRecord].map(\.id)))
+        XCTAssertEqual(Set(preview.additions.map(\.id)), Set([record, planRecord, exemptRecord, visit].map(\.id)))
         XCTAssertTrue(destination.records.isEmpty)
         try await destination.restore(preview.additions, epoch: destination.epoch)
 
         let reopened = try await openStore(babyID: babyID, cleanUp: false)
-        XCTAssertEqual(Set(reopened.records.map(\.id)), Set([record, planRecord, exemptRecord].map(\.id)))
+        XCTAssertEqual(Set(reopened.records.map(\.id)), Set([record, planRecord, exemptRecord, visit].map(\.id)))
         let restoredFact = try XCTUnwrap(reopened.records.first { $0.id == record.id })
         var expectedFact = record
         expectedFact.revision = restoredFact.revision
@@ -61,9 +147,11 @@ final class HealthBackupTests: XCTestCase {
         var expectedExempt = exemptRecord
         expectedExempt.revision = restoredExempt.revision
         XCTAssertEqual(restoredExempt, expectedExempt)
+        let restoredVisit = try XCTUnwrap(reopened.records.first { $0.id == visit.id })
+        XCTAssertNotEqual(restoredVisit.visitInstanceID, visit.visitInstanceID)
         let repeated = try await backup.preview(url: url, key: export.key, babyID: babyID, existing: reopened.records)
         XCTAssertTrue(repeated.additions.isEmpty)
-        XCTAssertEqual(repeated.unchangedCount, 3)
+        XCTAssertEqual(repeated.unchangedCount, 4)
     }
 
     // HE-S: v2 keeps per-diary course records and dose metadata in encrypted copies.

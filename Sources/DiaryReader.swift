@@ -28,6 +28,15 @@ enum DiaryRecord: Equatable, Sendable {
         case let .photo(value): Key(entity: "PhotoRecord", id: value.id)
         }
     }
+
+    var babyID: UUID {
+        switch self {
+        case let .baby(value, _): value.id
+        case let .event(value, _): value.babyID
+        case let .measurement(value): value.babyID
+        case let .photo(value): value.babyID
+        }
+    }
 }
 
 struct DiaryRead: Sendable {
@@ -95,6 +104,12 @@ actor DiaryReader {
     func materialize(_ keys: Set<DiaryRecord.Key>) async throws -> [DiaryRecord.Key: DiaryRecord] {
         let queue = queue
         return try await queue.context.perform { try queue.materialize(keys) }
+    }
+
+    /// Reprojects already decoded rows after an access change without rereading history.
+    func cachedRecords(babyIDs: Set<UUID>) async throws -> [DiaryRecord] {
+        let queue = queue
+        return try await queue.context.perform { try queue.cachedRecords(babyIDs: babyIDs) }
     }
 
     func widgetAvatarJPEG(babyID: UUID, photoID: UUID) async throws -> Data? {
@@ -282,7 +297,10 @@ private final class ReadQueue: @unchecked Sendable {
             let value = next.record(for: key)
             let oldIdentity = previous?.identity(for: key)
             let changedIdentity = next.identity(for: key) != oldIdentity
-            guard replacing || changedIdentity || value != previous?.record(for: key) else { continue }
+            // A second physical root invalidates UUID-based access even if
+            // the row chosen for display and its payload have not changed.
+            let rootsChanged = key.entity == "BabyRecord" && next.rows[key]?.count != previous?.rows[key]?.count
+            guard replacing || changedIdentity || rootsChanged || value != previous?.record(for: key) else { continue }
             if !replacing, oldIdentity != nil, changedIdentity {
                 removals.insert(key)
             }
@@ -297,6 +315,11 @@ private final class ReadQueue: @unchecked Sendable {
         return DiaryRead(generation: generation, revision: revision, replacesProjection: replacing,
                          upserts: upserts, removals: removals, importedEventIDs: importedEventIDs,
                          scalarRepairIDs: scalarRepairIDs)
+    }
+
+    func cachedRecords(babyIDs: Set<UUID>) throws -> [DiaryRecord] {
+        guard !invalidated, let state else { throw Persistence.Failure.missingStore }
+        return state.rows.keys.compactMap { state.record(for: $0) }.filter { babyIDs.contains($0.babyID) }
     }
 
     private static func requiresResync(_ error: Error) -> Bool {

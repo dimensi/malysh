@@ -16,6 +16,12 @@ type shareAccess struct {
 	Current  string
 	Accepted map[string]bool
 	CanWrite bool
+	// Cleanup selected from a revoked roster must stop if access is restored.
+	RequireRevoked         bool
+	CheckCleanupGeneration bool
+	CleanupRegistrationID  string
+	CleanupRevision        uint64
+	CleanupWasRegistered   bool
 }
 
 type shareVerifier interface {

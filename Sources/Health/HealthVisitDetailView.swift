@@ -267,12 +267,15 @@ struct HealthVisitDetailView: View {
 
     private func calendar(_ record: HealthRecord, visit: MedicalVisit) -> some View {
         HealthCalendarIntegrationView(
-            babyID: baby.id, visitID: id, title: visit.title, displayTitle: visit.displayTitle,
+            health: store, epoch: epoch, babyID: baby.id, visitID: id, visitSnapshot: record,
+            title: visit.title, displayTitle: visit.displayTitle,
             doctor: visit.doctor ?? "",
             facility: visit.facility?.facility.name ?? "", start: visit.start, durationMinutes: visit.durationMinutes,
             timeZoneID: visit.timeZoneID, calendarSheet: calendarSheetBinding,
             calendarDismissals: calendarDismissals
-        ) { start, duration in
+        ) { event, link, identity, expectedRevision in
+            let start = event.start
+            let duration = event.minutes
             var updated = visit
             updated.start = start
             updated.durationMinutes = duration
@@ -286,7 +289,11 @@ struct HealthVisitDetailView: View {
             }
             var replacement = record
             replacement.body = .visit(updated)
-            try await store.save([replacement], epoch: epoch)
+            return try await store.applyCalendarTime(
+                replacement,
+                request: .init(event: event, link: link, identity: identity, expectedRevision: expectedRevision),
+                epoch: epoch
+            )
         }
     }
 

@@ -771,10 +771,9 @@ final class WatchSyncTests: XCTestCase {
         let privateID = try XCTUnwrap(store.baby?.id)
 
         let shared = try await insertCachedSharedDiary(in: store)
-        XCTAssertTrue(store.visibleBabies.contains { $0.id == shared.id })
+        XCTAssertFalse(store.visibleBabies.contains { $0.id == shared.id })
 
-        // SI: UI selection does not authorize shortcuts to use a cached shared diary with iCloud off.
-        try store.selectAndReload(shared.id)
+        // SI: a cached shared diary without confirmed access is neither visible nor usable by shortcuts.
         XCTAssertFalse(store.canUseCareShortcuts(for: shared.id, generation: persistence.generation, writing: true))
         XCTAssertFalse(store.canUseCareShortcuts(for: shared.id, generation: persistence.generation, writing: false))
         try store.selectAndReload(privateID)
@@ -784,7 +783,7 @@ final class WatchSyncTests: XCTestCase {
         let receipt = try sync.receive(pendingShared)
         XCTAssertEqual(receipt.rejection, .diaryUnavailable)
         XCTAssertEqual(receipt.snapshot.diaries.map(\.id), [privateID])
-        XCTAssertTrue(try persistence.events(babyID: shared.id).isEmpty)
+        XCTAssertThrowsError(try persistence.events(babyID: shared.id))
 
         let pendingPrivate = WatchOperation(babyID: privateID, action: .bottle(.expressed, 120))
         XCTAssertNil(try sync.receive(pendingPrivate).rejection)
@@ -800,11 +799,22 @@ final class WatchSyncTests: XCTestCase {
         await store.load(checkCloudAccount: false)
         try store.createFirstDiary(name: "Личный", birthDate: nil)
         let privateID = try XCTUnwrap(store.baby?.id)
+        var access: DiaryAccessDecision = .readWrite
+        persistence.sharedAccessOverride = { _ in access }
         let shared = try await insertCachedSharedDiary(in: store)
         try store.selectAndReload(shared.id)
+        // RE/AW: auto-export and Watch use the same current access decision.
+        // Resolving must stop delivery without treating the diary as revoked.
+        XCTAssertNoThrow(try DiaryAutoExportRuntime.requireReadableDiary(shared.id, in: persistence))
+        access = .readOnly
+        XCTAssertNoThrow(try DiaryAutoExportRuntime.requireReadableDiary(shared.id, in: persistence))
+        access = .resolving
+        XCTAssertThrowsError(try DiaryAutoExportRuntime.requireReadableDiary(shared.id, in: persistence))
+        access = .unavailable
+        XCTAssertThrowsError(try DiaryAutoExportRuntime.requireReadableDiary(shared.id, in: persistence))
+        access = .readWrite
         let receipts = directory.appending(path: "receipts")
-        var access: WatchPhoneSync.DiaryAccess = .readWrite
-        let sync = WatchPhoneSync(store: store, directory: receipts, sharedAccess: { _, _ in access })
+        let sync = WatchPhoneSync(store: store, directory: receipts)
         var state = WatchLocalState()
         try state.receive(sync.snapshot())
         state.select(shared.id)
@@ -824,9 +834,11 @@ final class WatchSyncTests: XCTestCase {
         legacyState = try JSONDecoder().decode(WatchLocalState.self, from: legacyData)
 
         access = .resolving
+        try store.refreshAccess()
+        XCTAssertFalse(store.visibleBabies.contains { $0.id == shared.id })
         XCTAssertThrowsError(try sync.receive(operation))
         XCTAssertFalse(FileManager.default.fileExists(atPath: receipts.appending(path: operation.id.uuidString).path))
-        XCTAssertTrue(try persistence.events(babyID: shared.id).isEmpty)
+        XCTAssertThrowsError(try persistence.events(babyID: shared.id))
 
         let resolving = try sync.snapshot()
         let message = try JSONEncoder().encode(resolving)
@@ -848,11 +860,19 @@ final class WatchSyncTests: XCTestCase {
         try store.selectAndReload(privateID)
         try coldState.receive(sync.snapshot())
         XCTAssertEqual(coldState.selectedDiary?.id, privateID)
-        try store.selectAndReload(shared.id)
+        XCTAssertThrowsError(try store.selectAndReload(shared.id))
         legacyState.receive(resolving)
         XCTAssertEqual(legacyState.rejection, .diaryUnavailable)
 
         access = .readWrite
+        // AW: permission can recover before the hidden projection is restored.
+        // A terminal receipt here would discard the queued start on the Watch.
+        XCTAssertThrowsError(try sync.receive(operation))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: receipts.appending(path: operation.id.uuidString).path))
+        XCTAssertTrue(try sync.snapshot().resolvingDiaryIDs?.contains(shared.id) == true)
+        try await store.refresh()
+        try store.selectAndReload(shared.id)
+        XCTAssertTrue(try persistence.events(babyID: shared.id).isEmpty)
         let receipt = try sync.receive(operation)
         state.receive(receipt)
         legacyState.receive(receipt)
@@ -867,6 +887,47 @@ final class WatchSyncTests: XCTestCase {
         XCTAssertEqual(state.selectedDiary?.active(.sleep)?.id, operation.id)
         XCTAssertNil(try sync.receive(operation).rejection)
         XCTAssertEqual(try persistence.events(babyID: shared.id).map(\.id), [operation.id])
+    }
+
+    func testRedactedSnapshotClearsOldDiaryAndKeepsPendingOperation() async throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let persistence = Persistence(directory: directory)
+        defer { closeStores(persistence) }
+        let store = AppStore(persistence: persistence)
+        await store.load(checkCloudAccount: false)
+        try store.createFirstDiary(name: "Частный дневник", birthDate: nil)
+        let babyID = try XCTUnwrap(store.baby?.id)
+        let sync = WatchPhoneSync(store: store, directory: directory)
+        var watch = WatchLocalState()
+        let initial = try sync.snapshot()
+        watch.receive(initial)
+        var operation = WatchOperation(babyID: babyID, action: .diaper(.wet))
+        operation.rootURI = try XCTUnwrap(initial.diaries.first?.rootURI)
+        try watch.enqueue(operation)
+
+        let redacted = try sync.redactedSnapshot()
+        XCTAssertEqual(redacted.streamID, initial.streamID)
+        XCTAssertGreaterThan(redacted.revision, initial.revision)
+        XCTAssertTrue(redacted.diaries.isEmpty)
+        XCTAssertEqual(redacted.allDiariesResolving, true)
+        watch.receive(redacted)
+        XCTAssertTrue(watch.diaries.isEmpty)
+        XCTAssertTrue(watch.isResolvingSelectedDiary)
+        XCTAssertEqual(watch.pending, [operation])
+
+        let original = try XCTUnwrap(store.baby)
+        let context = persistence.container.viewContext
+        try context.delete(XCTUnwrap(persistence.babyObject(id: babyID)))
+        try context.save()
+        try persistence.saveBaby(original)
+        try await store.refresh()
+        let replacement = try sync.snapshot()
+        XCTAssertNotEqual(replacement.diaries.first?.rootURI, operation.rootURI)
+        watch.receive(replacement)
+        XCTAssertTrue(try XCTUnwrap(watch.selectedDiary).events.isEmpty)
+        XCTAssertEqual(try sync.receive(operation).rejection, .diaryUnavailable)
+        XCTAssertTrue(try persistence.events(babyID: babyID).isEmpty)
     }
 
     // H: the Watch command path reads only the target and active timers, not the whole diary.
@@ -1017,6 +1078,64 @@ final class WatchSyncTests: XCTestCase {
         XCTAssertTrue(fallback.stopped.contains(remoteOperation.eventID))
     }
 
+    // AW/DA: the notification callback can outlive the store generation that
+    // committed the timer. Do not transmit its old snapshot on either transport.
+    func testWatchReplyCannotOutliveAccountDuringFallback() async throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let persistence = Persistence(directory: directory.appending(path: "store"), cloudEnabled: true) {
+            $0.cloudKitContainerOptions = nil
+        }
+        persistence.storeAccountProvider = { "account-A" }
+        try await persistence.load()
+        let diary = Baby(name: "A")
+        try persistence.saveBaby(diary)
+        let runtime = CareActivityRuntime(persistence: persistence, coordinator: RecordingCareCoordinator(),
+                                          isApplicationActive: { false })
+        let fallback = RecordingWatchFallback()
+        fallback.onStarted = { persistence.handleAccountChanged() }
+        let bridge = WatchPhoneBridge(
+            runtime: runtime,
+            sync: WatchPhoneSync(store: runtime.store, directory: directory.appending(path: "receipts")),
+            fallback: fallback, liveActivitiesEnabled: { true }, hasActiveActivity: { _ in false }, session: nil
+        )
+        let operation = WatchOperation(babyID: diary.id, action: .startSleep)
+        let data = try JSONEncoder().encode(operation)
+        let reply = await bridge.handle(operation: data, refresh: false)
+        XCTAssertEqual(fallback.started.map(\.eventID), [operation.eventID])
+        XCTAssertFalse(persistence.isLoaded)
+        XCTAssertTrue(fallback.stopped.contains(operation.eventID))
+        XCTAssertTrue(reply.isEmpty)
+        await persistence.waitForAccountInvalidation()
+
+        // A cold background delivery under B must not use A's durable success
+        // to reopen the pair or return a snapshot before the scene is ready.
+        let cold = Persistence(directory: directory.appending(path: "store"), cloudEnabled: true) {
+            $0.cloudKitContainerOptions = nil
+        }
+        let coldContainer = cold.container
+        cold.storeAccountProvider = { "account-B" }
+        let other = CareActivityRuntime(persistence: cold, coordinator: RecordingCareCoordinator(),
+                                        isApplicationActive: { false })
+        let retry = WatchPhoneBridge(
+            runtime: other,
+            sync: WatchPhoneSync(store: other.store, directory: directory.appending(path: "receipts")),
+            fallback: fallback, session: nil
+        )
+        let denied = await retry.handle(operation: data, refresh: false)
+        XCTAssertTrue(denied.isEmpty)
+        XCTAssertFalse(cold.isLoaded)
+        XCTAssertTrue(coldContainer.persistentStoreCoordinator.persistentStores.isEmpty)
+        XCTAssertTrue(other.store.visibleBabies.isEmpty)
+
+        fallback.onStarted = nil
+        let replay = await bridge.handle(operation: data, refresh: false)
+        let receipt = try JSONDecoder().decode(WatchReceipt.self, from: XCTUnwrap(replay[WatchWire.receipt] as? Data))
+        XCTAssertNil(receipt.rejection)
+        XCTAssertEqual(try persistence.events(babyID: diary.id).map(\.id), [operation.eventID])
+        try await persistence.closeStoresForTesting()
+    }
+
     // AW/AT: a start correction moves the same timer on the phone, keeps its side
     // switch time, rejects a stale expectation, and replays from the offline queue.
     func testWatchStartAdjustmentSyncsAndReplaysOffline() async throws {
@@ -1143,9 +1262,11 @@ final class WatchSyncTests: XCTestCase {
 private final class RecordingWatchFallback: WatchTimerFallbackNotifying {
     var started: [(eventID: UUID, kind: EventKind)] = []
     var stopped: [UUID] = []
+    var onStarted: (() -> Void)?
 
     func timerStarted(eventID: UUID, kind: EventKind) async {
         started.append((eventID, kind))
+        onStarted?()
     }
 
     func timerStopped(eventID: UUID) {

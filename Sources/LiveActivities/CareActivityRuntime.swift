@@ -74,6 +74,7 @@ final class CareActivityRuntime {
             .sink { [weak self] notice in
                 guard let store = self?.store, store.persistence.isLoaded else { return }
                 if notice.name == .malyshSharingChanged {
+                    store.persistence.invalidateDiaryAccess()
                     if store.persistence.cloudEnabled {
                         Task { await DiaryAutoExportRuntime.shared.invalidateRevokedDeliveries(in: store) }
                     }
@@ -114,6 +115,7 @@ final class CareActivityRuntime {
                 if store.persistence.cloudEnabled,
                    notice.event.type == .import, notice.event.succeeded, notice.event.endDate != nil
                 {
+                    store.persistence.invalidateDiaryAccess()
                     Task { await DiaryAutoExportRuntime.shared.invalidateRevokedDeliveries(in: store) }
                     guard !store.ready else { return }
                     // A stores-only launch still publishes a completed CloudKit
@@ -349,7 +351,11 @@ final class CareActivityRuntime {
             if localEvent != nil {
                 try store.finish(eventID: eventID, babyID: babyID)
             } else {
+                let generation = store.persistence.generation
                 let ended = try await store.finishRemote(eventID: eventID, babyID: babyID)
+                guard store.ready, store.persistence.isLoaded, generation == store.persistence.generation,
+                      try store.persistence.diaryAccess(babyID: babyID).canWrite
+                else { throw AppStore.ActivityActionFailure.unavailable }
                 // The in-app pending row shows the final time before the import lands;
                 // the overlay end reconciles the remote card through the output
                 // coordinator, which stays the only ActivityKit writer.

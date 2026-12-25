@@ -12,6 +12,10 @@ final class DiaryAutoExportRuntime {
     let service: DiaryAutoExport
     private var observesProAccess = false
 
+    #if DEBUG
+        var verifiedIdentityOverride: (@MainActor () async throws -> VerifiedIdentity)?
+    #endif
+
     private static let localEpochKey = "diaryAutoExport.localEpoch"
 
     private init() {
@@ -48,6 +52,43 @@ final class DiaryAutoExportRuntime {
         try await verifiedTarget(for: diaryID).binding
     }
 
+    func catalogueGuard() async throws -> @MainActor () -> Bool {
+        do {
+            try await CareActivityRuntime.current.ensureStoresOpen()
+            let store = store
+            let expected = try stamp(for: store)
+            return { [weak self] in
+                guard let self else { return false }
+                return (try? stamp(for: store)) == expected
+            }
+        } catch {
+            throw safePersistenceError(error)
+        }
+    }
+
+    func validateCatalogue(_ bindings: [DiaryAutoExportBinding]) async throws -> Bool {
+        guard let first = bindings.first else { return true }
+        do {
+            let target = try await verifiedTarget(for: first.diaryID)
+            guard target.binding == first else { return false }
+            let store = store
+            try check(target, store: store)
+            for binding in bindings {
+                guard try root(for: binding.diaryID, store: store).uri == binding.expectedRecordURI
+                else { return false }
+            }
+            return true
+        } catch {
+            throw safePersistenceError(error)
+        }
+    }
+
+    func bindingForLocalDeletion(_ diaryID: UUID, in expectedStore: AppStore) async throws -> DiaryAutoExportBinding {
+        guard store === expectedStore, expectedStore.diaryRemovalInProgress, !expectedStore.persistence.cloudEnabled
+        else { throw DiaryAutoExportError.diaryUnavailable }
+        return try await verifiedTarget(for: diaryID, allowRemoval: true).binding
+    }
+
     struct ShortcutDescriptor {
         let name: String
         let kind: ShortcutDiaryKind
@@ -78,7 +119,7 @@ final class DiaryAutoExportRuntime {
             let store = store
             return try await store.photoGallery.withExclusiveAccess {
                 try Task.checkCancellation()
-                try check(store, stamp: target.stamp)
+                try check(target, store: store)
                 let container = store.persistence.container
                 guard let objectID = container.persistentStoreCoordinator.managedObjectID(
                     forURIRepresentation: target.root.uri
@@ -101,7 +142,7 @@ final class DiaryAutoExportRuntime {
     }
 
     private var store: AppStore {
-        CareActivityRuntime.shared.store
+        CareActivityRuntime.current.store
     }
 
     func invalidateRevokedDeliveries(in store: AppStore) async {
@@ -131,16 +172,19 @@ final class DiaryAutoExportRuntime {
         return expectedURI.map { root.uriRepresentation() != $0 } ?? false
     }
 
-    private func validate(_ binding: DiaryAutoExportBinding, authorize: DiaryAutoExport.Authorization) async throws {
+    func validate(_ binding: DiaryAutoExportBinding, authorize: DiaryAutoExport.Authorization) async throws {
         let target = try await verifiedTarget(for: binding.diaryID)
         guard target.binding == binding else {
             throw DiaryAutoExportError.diaryUnavailable
         }
         guard await authorize() else { throw DiaryAutoExportError.notEntitled }
         try Task.checkCancellation()
-        // The entitlement refresh suspends after the live CloudKit proof.
-        // Recheck local identity before giving the sender permission to start.
-        try check(target, store: store)
+        // Pro authorization can suspend across an account transition even before
+        // CKAccountChanged is delivered. Obtain a fresh live proof afterwards.
+        let refreshed = try await verifiedTarget(for: binding.diaryID)
+        guard refreshed.binding == target.binding, refreshed.stamp == target.stamp, refreshed.root == target.root
+        else { throw DiaryAutoExportError.diaryUnavailable }
+        try check(refreshed, store: store)
     }
 
     private func read(_ binding: DiaryAutoExportBinding, range: DiaryExportRange, asOf: Date) async throws
@@ -150,13 +194,13 @@ final class DiaryAutoExportRuntime {
         guard target.binding == binding else { throw DiaryAutoExportError.diaryUnavailable }
         let store = store
         return try await store.photoGallery.withExclusiveAccess {
-            try check(store, stamp: target.stamp)
+            try check(target, store: store)
             do {
                 let result = try await store.persistence.exportCompactDiary(
                     id: binding.diaryID, range: range, asOf: asOf, expectedRecordURI: target.root.uri
                 )
                 try Task.checkCancellation()
-                try check(store, stamp: target.stamp)
+                try check(target, store: store)
                 return result
             } catch {
                 throw safePersistenceError(error)
@@ -168,6 +212,7 @@ final class DiaryAutoExportRuntime {
         let generation: UUID
         let accountToken: UUID
         let localEpoch: String
+        let ownership: DiaryStoreOwnership
     }
 
     private enum Location: Equatable {
@@ -188,28 +233,42 @@ final class DiaryAutoExportRuntime {
         let kind: ShortcutDiaryKind
     }
 
-    private func verifiedTarget(for id: UUID) async throws -> Target {
+    enum VerifiedIdentity {
+        case signedOut
+        case account(CKRecord.ID)
+
+        var parts: [String] {
+            switch self {
+            case .signedOut: ["noAccount"]
+            case let .account(record): ["account"] + DiaryAutoExportRuntime.identity(of: record)
+            }
+        }
+    }
+
+    private func verifiedTarget(for id: UUID, allowRemoval: Bool = false) async throws -> Target {
         let store = store
         do {
-            try await CareActivityRuntime.shared.ensureStoresOpen()
-            let stamp = try stamp(for: store)
+            try await CareActivityRuntime.current.ensureStoresOpen()
+            guard !store.diaryDeletionBlocks(id) else { throw DiaryAutoExportError.diaryUnavailable }
+            let stamp = try stamp(for: store, allowRemoval: allowRemoval)
             let root = try root(for: id, store: store)
-            let account = try await verify(root.location)
+            let identity = try await verify(root.location, stamp: stamp)
             try Task.checkCancellation()
-            try check(store, stamp: stamp)
-            guard try self.root(for: id, store: store) == root else {
+            try check(store, stamp: stamp, allowRemoval: allowRemoval)
+            guard !store.diaryDeletionBlocks(id), try self.root(for: id, store: store) == root else {
                 throw DiaryAutoExportError.diaryUnavailable
             }
 
             let (kind, parts): (ShortcutDiaryKind, [String]) = switch root.location {
             case .local:
-                (.local, ["local", stamp.localEpoch, root.uri.absoluteString] + account)
+                (.local, ["local", stamp.localEpoch, root.uri.absoluteString] + identity.parts)
             case let .owned(record):
-                (.owned, ["owned", root.uri.absoluteString] + Self.identity(of: record) + account)
+                (.owned, ["owned", root.uri.absoluteString] + Self.identity(of: record) + identity.parts)
             case let .shared(record, share):
                 (
                     .shared,
-                    ["shared", root.uri.absoluteString] + Self.identity(of: record) + Self.identity(of: share) + account
+                    ["shared", root.uri.absoluteString] + Self.identity(of: record) + Self.identity(of: share)
+                        + identity.parts
                 )
             }
             let digest = try SHA256.hash(data: JSONEncoder().encode(parts))
@@ -222,11 +281,13 @@ final class DiaryAutoExportRuntime {
         }
     }
 
-    private func stamp(for store: AppStore) throws -> Stamp {
+    private func stamp(for store: AppStore, allowRemoval: Bool = false) throws -> Stamp {
         let persistence = store.persistence
         guard persistence.isLoaded, persistence.cloudStartupError == nil,
+              let ownership = persistence.confirmedStoreOwnership,
+              ownership.scope == .cloud || !persistence.cloudEnabled,
               store.cloudRequested == persistence.cloudEnabled,
-              !store.cloudSwitchInProgress, !store.diaryRemovalInProgress
+              !store.cloudSwitchInProgress, allowRemoval || !store.diaryRemovalInProgress
         else { throw DiaryAutoExportError.diaryUnavailable }
         let localEpoch: String
         if let existing = UserDefaults.standard.string(forKey: Self.localEpochKey) {
@@ -238,17 +299,21 @@ final class DiaryAutoExportRuntime {
         return Stamp(
             generation: persistence.generation,
             accountToken: persistence.authorBackfillAccountToken,
-            localEpoch: localEpoch
+            localEpoch: localEpoch,
+            ownership: ownership
         )
     }
 
-    private func check(_ store: AppStore, stamp: Stamp) throws {
-        guard try self.stamp(for: store) == stamp else { throw DiaryAutoExportError.diaryUnavailable }
+    private func check(_ store: AppStore, stamp: Stamp, allowRemoval: Bool = false) throws {
+        guard try self.stamp(for: store, allowRemoval: allowRemoval) == stamp
+        else { throw DiaryAutoExportError.diaryUnavailable }
     }
 
     private func check(_ target: Target, store: AppStore) throws {
         try check(store, stamp: target.stamp)
-        guard try root(for: target.binding.diaryID, store: store) == target.root else {
+        guard !store.diaryDeletionBlocks(target.binding.diaryID),
+              try root(for: target.binding.diaryID, store: store) == target.root
+        else {
             throw DiaryAutoExportError.diaryUnavailable
         }
         if case .shared = target.root.location,
@@ -269,11 +334,9 @@ final class DiaryAutoExportRuntime {
     private func root(for id: UUID, store: AppStore) throws -> Root {
         guard store.replacingDiaryID != id else { throw DiaryAutoExportError.diaryUnavailable }
         let persistence = store.persistence
+        let objectID = try Self.requireReadableDiary(id, in: persistence)
         let container = persistence.container
-        let matches = try rootIDs(for: id, in: persistence)
-        guard matches.count == 1, let objectID = matches.first,
-              let physicalStore = objectID.persistentStore
-        else { throw DiaryAutoExportError.diaryUnavailable }
+        guard let physicalStore = objectID.persistentStore else { throw DiaryAutoExportError.diaryUnavailable }
 
         let uri = objectID.uriRepresentation()
         if !persistence.cloudEnabled {
@@ -292,18 +355,45 @@ final class DiaryAutoExportRuntime {
         return Root(uri: uri, location: .shared(record: record, share: share.recordID))
     }
 
-    private func verify(_ location: Location) async throws -> [String] {
+    static func requireReadableDiary(_ id: UUID, in persistence: Persistence) throws -> NSManagedObjectID {
+        do {
+            return try persistence.readableDiaryRoot(id)
+        } catch is Persistence.Failure {
+            throw DiaryAutoExportError.diaryUnavailable
+        }
+    }
+
+    private func checkAccount(_ identity: VerifiedIdentity, stamp: Stamp) throws {
+        guard stamp.ownership.scope == .cloud else { return }
+        guard case let .account(account) = identity,
+              let accountName = FamilyMember.stableRecordName(account.recordName)
+        else { throw DiaryAutoExportError.diaryUnavailable }
+        try store.persistence.requireLiveStoreAccount(accountName, generation: stamp.generation)
+    }
+
+    private func verify(_ location: Location, stamp: Stamp) async throws -> VerifiedIdentity {
+        #if DEBUG
+            if let verifiedIdentityOverride {
+                let identity = try await verifiedIdentityOverride()
+                try checkAccount(identity, stamp: stamp)
+                return identity
+            }
+        #endif
+        return try await verifyLive(location, stamp: stamp)
+    }
+
+    private func verifyLive(_ location: Location, stamp: Stamp) async throws -> VerifiedIdentity {
         let cloud = CKContainer(identifier: Persistence.containerIdentifier)
         let configuration = CKOperation.Configuration()
         configuration.timeoutIntervalForRequest = 8
         configuration.timeoutIntervalForResource = 15
-        if location == .local {
+        if location == .local, stamp.ownership.scope == .local {
             // A local diary still lives on a device where the iCloud account
             // can change. Never interpret an unresolved status as signed out.
             switch try await cloud
                 .configuredWith(configuration: configuration, body: { try await $0.accountStatus() })
             {
-            case .noAccount: return ["noAccount"]
+            case .noAccount: return .signedOut
             case .available: break
             default: throw DiaryAutoExportError.diaryUnavailable
             }
@@ -312,6 +402,7 @@ final class DiaryAutoExportRuntime {
         guard let accountName = FamilyMember.stableRecordName(account.recordName) else {
             throw DiaryAutoExportError.diaryUnavailable
         }
+        try checkAccount(.account(account), stamp: stamp)
         switch location {
         case .local: break
         case let .owned(record):
@@ -337,7 +428,7 @@ final class DiaryAutoExportRuntime {
                 try await Self.verifyRecord(record, in: database)
             }
         }
-        return ["account"] + Self.identity(of: account)
+        return .account(account)
     }
 
     private nonisolated static func verifyRecord(_ record: CKRecord.ID, in database: CKDatabase) async throws {

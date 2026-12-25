@@ -158,6 +158,14 @@ import XCTest
             XCTAssertEqual(head.version, 3)
             XCTAssertFalse(head.missing)
             XCTAssertNil(head.records)
+            let inspected = try await large.exchange(action: "inspect", version: 0, key: key)
+            XCTAssertEqual(inspected.version, head.version)
+            XCTAssertFalse(inspected.missing)
+            XCTAssertNil(inspected.records)
+            XCTAssertEqual(inspected.deletionRevision, 0)
+            await assertError(.code) {
+                _ = try await large.exchange(action: "inspect", version: 0, key: self.wrongKey)
+            }
             await assertError(.stale) {
                 _ = try await large.exchange(action: "erase", version: head.version - 1, key: self.key)
             }
@@ -165,6 +173,10 @@ import XCTest
             XCTAssertEqual(erased.version, 4)
             let missing = try await large.exchange(action: "head", version: 0, key: key)
             XCTAssertTrue(missing.missing)
+            let missingInspection = try await large.exchange(action: "inspect", version: 0, key: key)
+            XCTAssertTrue(missingInspection.missing)
+            XCTAssertEqual(missingInspection.version, erased.version)
+            XCTAssertEqual(missingInspection.deletionRevision, 0)
 
             try await assertConflictAfterLostAcknowledgement(endpoint: endpoint, session: session)
         }
@@ -187,15 +199,31 @@ import XCTest
             shot.vaccineDose = HealthVaccineDose(
                 direction: .rotavirus, productID: "rota-v-aid", schemeID: "fixture", ordinal: 1, rulesVersion: 1
             )
+            let visit = HealthRecord(babyID: diary, visitInstanceID: UUID(),
+                                     body: .visit(MedicalVisit(title: "Visit", start: Date())))
             let records = [
                 HealthRecord(babyID: diary, body: .vaccinationCourse(.init(direction: .rotavirus, enabled: true))),
                 HealthRecord(babyID: diary, body: .fact(shot)),
+                visit,
             ]
             let blob = try HealthSyncCrypto.seal(HealthSyncPatch(records: records, base: [], reset: true), key: key,
                                                  context: context, version: 1, reset: true)
             let decoded = try HealthSyncCrypto.open(blob, key: key, context: context, version: 1, reset: true)
             XCTAssertEqual(decoded.upserts, records)
             XCTAssertTrue(decoded.deletes.isEmpty)
+            struct LegacyRecord: Codable {
+                let id: UUID
+                let babyID: UUID
+                let revision: UUID
+                let createdAt: Date
+                let modifiedAt: Date
+                let author: String?
+                let body: HealthBody
+            }
+            let legacy = try JSONDecoder().decode(LegacyRecord.self, from: JSONEncoder().encode(visit))
+            let rewritten = try JSONDecoder().decode(HealthRecord.self, from: JSONEncoder().encode(legacy))
+            XCTAssertEqual(rewritten.id, visit.id)
+            XCTAssertNil(rewritten.visitInstanceID)
         }
 
         // HE-SYNC: check membership even between pull pages; losing access must stop the next POST.
@@ -268,11 +296,16 @@ import XCTest
             await assertError(.shareMissing) {
                 try await stoppedSharing.updateAccess(key: self.key, revoke: false)
             }
-            XCTAssertEqual(HealthRelayProtocol.postCount(diary), posts + 2)
-            try await stoppedSharing.updateAccess(key: key, revoke: true)
-            XCTAssertEqual(ownerChecks.withLock { $0 }, 1)
+            // The read-only owner inspection gets the revision before the
+            // fresh native share check; no roster publication was sent.
             XCTAssertEqual(HealthRelayProtocol.postCount(diary), posts + 3)
+            try await stoppedSharing.updateAccess(key: key, revoke: true)
+            XCTAssertEqual(ownerChecks.withLock { $0 }, 2)
+            XCTAssertEqual(HealthRelayProtocol.postCount(diary), posts + 4)
             XCTAssertNil(HealthRelayProtocol.lastRoster(diary))
+            let ownerCopy = try await stoppedSharing.exchange(action: "pull", version: 0, key: key)
+            XCTAssertEqual(ownerCopy.version, 2)
+            XCTAssertFalse(ownerCopy.missing)
         }
 
         // HE-SYNC: a lost push acknowledgement must not hide a subsequent edit/delete conflict.
@@ -347,14 +380,69 @@ import XCTest
             let owner = stubTransport("owner", diary: diaryID, endpoint: endpoint, session: session)
             let writer = stubTransport("writer", diary: diaryID, endpoint: endpoint, session: session)
             let reader = stubTransport("reader", diary: diaryID, endpoint: endpoint, session: session)
+            let ownerWithoutShare = stubTransport(
+                "owner", diary: diaryID, endpoint: endpoint, session: session, shareMissing: true
+            )
             let base = records(diary: diaryID, count: 3)
+            await assertError(.rosterExpired) {
+                _ = try await reader.exchange(action: "pull", version: 0, key: self.key)
+            }
             let empty = try await owner.exchange(action: "pull", version: 0, key: key)
             XCTAssertTrue(empty.missing)
             XCTAssertEqual(empty.version, 0, "Start a fresh local Go stub for each run")
+            let initialInspection = try await owner.exchange(action: "inspect", version: 0, key: key)
+            XCTAssertTrue(initialInspection.missing)
+            XCTAssertEqual(initialInspection.version, 0)
+            XCTAssertEqual(initialInspection.deletionRevision, 0)
 
             let edited = try await seedAndEdit(owner, records: base)
             let merged = try await mergeAndRetry(writer, base: base, edited: edited)
             try await assertPull(reader, since: 0, reaches: 3, records: merged)
+            let accessOnlyID = UUID()
+            let beforeAccessOnly = try await owner.accessOnlyDeletionStatus(operationID: accessOnlyID, revision: 0)
+            XCTAssertEqual(beforeAccessOnly.status, .notApplied)
+            XCTAssertEqual(beforeAccessOnly.revision, 0)
+            let staleAccess = UUID()
+            let abandonedAccess = try await ownerWithoutShare.abandonDiaryDeletion(
+                key: nil, operationID: staleAccess, mode: .accessOnly, version: 0, revision: 0
+            )
+            XCTAssertEqual(abandonedAccess, 0)
+            await assertError(.stale) {
+                _ = try await owner.prepareAccessOnlyDeletion(operationID: staleAccess, revision: 0)
+            }
+            let accessOnlyFence = try await owner.prepareAccessOnlyDeletion(operationID: accessOnlyID, revision: 0)
+            XCTAssertEqual(accessOnlyFence, 1)
+            let accessOnlyPending = try await ownerWithoutShare.accessOnlyDeletionStatus(
+                operationID: accessOnlyID, revision: 0
+            )
+            XCTAssertEqual(accessOnlyPending.status, .pending)
+            await assertError(.storage) {
+                _ = try await reader.exchange(action: "pull", version: 0, key: self.key)
+            }
+            let accessOnlyCancelled = try await ownerWithoutShare.resolveAccessOnlyDeletion(
+                operationID: accessOnlyID, commit: false
+            )
+            XCTAssertEqual(accessOnlyCancelled, 2)
+            // A keyless fence cannot attest to the old roster. Cancellation
+            // preserves the ciphertext, not an unverified guest grant.
+            await assertError(.rosterExpired) {
+                _ = try await reader.exchange(action: "pull", version: 0, key: self.key)
+            }
+            // The owner republishes before the lost ACK is recovered.
+            try await assertPull(owner, since: 0, reaches: 3, records: merged)
+            let receipt = try await ownerWithoutShare.accessOnlyDeletionStatus(operationID: accessOnlyID, revision: 0)
+            XCTAssertEqual(receipt.status, .cancelled)
+            let replay = try await ownerWithoutShare.resolveAccessOnlyDeletion(operationID: accessOnlyID, commit: false)
+            XCTAssertEqual(replay, accessOnlyCancelled)
+            try await assertPull(reader, since: 0, reaches: 3, records: merged)
+            let inspection = try await owner.exchange(action: "inspect", version: 0, key: key)
+            XCTAssertFalse(inspection.missing)
+            XCTAssertEqual(inspection.version, 3)
+            XCTAssertNil(inspection.records)
+            XCTAssertEqual(inspection.deletionRevision, 2)
+            await assertError(.code) {
+                _ = try await owner.exchange(action: "inspect", version: 0, key: self.wrongKey)
+            }
             await assertError(.permission) {
                 _ = try await reader.exchange(action: "erase", version: 3, key: self.key)
             }
@@ -362,12 +450,104 @@ import XCTest
                 _ = try await writer.exchange(action: "pull", version: 0, key: self.wrongKey)
             }
 
+            let operation = UUID()
+            let capturedRevision = try XCTUnwrap(inspection.deletionRevision)
+            let notApplied = try await owner.diaryDeletionStatus(
+                key: key, operationID: operation, mode: .present, version: inspection.version,
+                revision: capturedRevision
+            )
+            XCTAssertEqual(notApplied.status, .notApplied)
+            let late = UUID()
+            _ = try await ownerWithoutShare.abandonDiaryDeletion(
+                key: key, operationID: late, mode: .present, version: inspection.version, revision: capturedRevision
+            )
+            let closed = try await ownerWithoutShare.diaryDeletionStatus(
+                key: key, operationID: late, mode: .present, version: inspection.version, revision: capturedRevision
+            )
+            XCTAssertEqual(closed.status, .abandoned)
+            await assertError(.stale) {
+                _ = try await owner.prepareDiaryDeletion(
+                    key: self.key, operationID: late, mode: .present, version: inspection.version,
+                    revision: capturedRevision
+                )
+            }
+            let fenced = try await owner.prepareDiaryDeletion(
+                key: key, operationID: operation, mode: .present, version: inspection.version,
+                revision: capturedRevision
+            )
+            XCTAssertEqual(fenced, capturedRevision + 1)
+            let replayedFence = try await owner.prepareDiaryDeletion(
+                key: key, operationID: operation, mode: .present, version: inspection.version,
+                revision: capturedRevision
+            )
+            XCTAssertEqual(replayedFence, fenced)
+            let pendingStatus = try await ownerWithoutShare.diaryDeletionStatus(
+                key: key, operationID: operation, mode: .present, version: inspection.version,
+                revision: capturedRevision
+            )
+            XCTAssertEqual(pendingStatus.status, .pending)
+            await assertError(.shareMissing) {
+                _ = try await ownerWithoutShare.prepareDiaryDeletion(
+                    key: self.key, operationID: operation, mode: .present, version: inspection.version,
+                    revision: capturedRevision
+                )
+            }
+            await assertError(.storage) {
+                _ = try await reader.exchange(action: "pull", version: 0, key: self.key)
+            }
+            let cancelledFence = try await owner.resolveDiaryDeletion(key: key, operationID: operation, commit: false)
+            XCTAssertEqual(cancelledFence, fenced + 1)
+            await assertError(.rosterExpired) {
+                _ = try await reader.exchange(action: "pull", version: 0, key: self.key)
+            }
+            try await assertPull(owner, since: 0, reaches: 3, records: merged)
+            let cancelledStatus = try await owner.diaryDeletionStatus(
+                key: key, operationID: operation, mode: .present, version: inspection.version,
+                revision: capturedRevision
+            )
+            XCTAssertEqual(cancelledStatus.status, .cancelled)
+            let replayed = try await ownerWithoutShare.resolveDiaryDeletion(
+                key: key, operationID: operation, commit: false
+            )
+            XCTAssertEqual(replayed, cancelledFence)
+            try await assertPull(reader, since: 0, reaches: 3, records: merged)
+
             let erased = try await owner.exchange(action: "erase", version: 3, key: key)
             XCTAssertEqual(erased.version, 4)
-            let afterErase = try await reader.exchange(action: "pull", version: 3, key: key, base: merged)
+            await assertError(.rosterExpired) {
+                _ = try await reader.exchange(action: "pull", version: 3, key: self.key, base: merged)
+            }
+            let afterErase = try await owner.exchange(action: "pull", version: 3, key: key, base: merged)
             XCTAssertTrue(afterErase.missing)
             XCTAssertNil(afterErase.records)
             XCTAssertEqual(afterErase.version, erased.version)
+            let emptyInspection = try await owner.exchange(action: "inspect", version: 0, key: key)
+            let emptyRevision = try XCTUnwrap(emptyInspection.deletionRevision)
+            let finalOperation = UUID()
+            let emptyFence = try await owner.prepareDiaryDeletion(
+                key: key, operationID: finalOperation, mode: .absent, version: emptyInspection.version,
+                revision: emptyRevision
+            )
+            let finalRevision = try await owner.resolveDiaryDeletion(
+                key: key,
+                operationID: finalOperation,
+                commit: true
+            )
+            XCTAssertEqual(finalRevision, emptyFence + 1)
+            let replayedFinal = try await owner.resolveDiaryDeletion(
+                key: key,
+                operationID: finalOperation,
+                commit: true
+            )
+            XCTAssertEqual(replayedFinal, finalRevision)
+            let finalStatus = try await owner.diaryDeletionStatus(
+                key: key, operationID: finalOperation, mode: .absent, version: emptyInspection.version,
+                revision: emptyRevision
+            )
+            XCTAssertEqual(finalStatus.status, .committed)
+            await assertError(.storage) {
+                _ = try await reader.exchange(action: "pull", version: 0, key: self.key)
+            }
         }
 
         private func transport(
@@ -388,14 +568,27 @@ import XCTest
         }
 
         private func stubTransport(_ role: String, diary: UUID, endpoint: URL,
-                                   session: URLSession) -> HealthSyncTransport
+                                   session: URLSession, shareMissing: Bool = false) -> HealthSyncTransport
         {
             let reference = PartnerPushDiary(id: diary.uuidString.lowercased(), shareRecordName: "health-stub-share",
                                              zoneName: "health-stub-zone", ownerRecordName: "_health_stub_owner",
                                              isOwner: role == "owner")
 
             return transport(reference: reference, account: "_health_stub_\(role)", token: "health-stub-\(role)-token",
-                             endpoint: endpoint, session: session)
+                             endpoint: endpoint, session: session, freshMembership: {
+                                 if shareMissing {
+                                     throw HealthSyncError.shareMissing
+                                 }
+                                 let roster = reference.isOwner ? PartnerPushRoster(
+                                     version: 1, diaryID: reference.id, ownerRecordName: reference.ownerRecordName,
+                                     issuedAt: 1000, participants: [
+                                         .init(recordName: reference.ownerRecordName, permission: "owner"),
+                                         .init(recordName: "_health_stub_writer", permission: "readWrite"),
+                                         .init(recordName: "_health_stub_reader", permission: "readOnly"),
+                                     ], revoked: nil
+                                 ) : nil
+                                 return HealthSyncMembership(canWrite: true, roster: roster)
+                             }, verifyAccount: {})
         }
 
         private func transport(
@@ -538,6 +731,7 @@ import XCTest
             let version: Int64
             let changes: [Change]?
             var more = false
+            var deletionRevision: UInt64?
         }
 
         private struct Reply {
@@ -670,11 +864,28 @@ import XCTest
             return try Reply(200, body: JSONEncoder().encode(Response(version: next, changes: nil)))
         }
 
+        private static func recordRoster(_ request: Request, diary: inout Diary) {
+            if request.action != "inspect" {
+                diary.roster = request.roster
+            }
+        }
+
+        private static func read(_ request: Request, diary: Diary, head: Int64) throws -> Reply {
+            if request.action == "pull" {
+                return try pull(request, diary: diary, head: head)
+            }
+            guard request.diary.isOwner, request.version == 0, request.blob == nil,
+                  request.newCapability == nil else { return Reply(403, reason: "permission") }
+            return try Reply(diary.capability == nil ? 404 : 200,
+                             body: JSONEncoder().encode(Response(version: head, changes: nil,
+                                                                 deletionRevision: 0)))
+        }
+
         private static func respond(to request: Request) throws -> Reply {
             guard let id = UUID(uuidString: request.diary.id) else { throw URLError(.badURL) }
             return try diaries.withLock { diaries in
                 diaries[id, default: Diary()].posts += 1
-                diaries[id]?.roster = request.roster
+                recordRoster(request, diary: &diaries[id, default: Diary()])
                 let diary = diaries[id, default: Diary()]
                 let head = diary.changes.last?.version ?? diary.erasedVersion
                 if case let .reject(status, reason, check) = diary.fault {
@@ -688,8 +899,8 @@ import XCTest
                 switch request.action {
                 case "push":
                     return try push(request, head: head, diary: &diaries[id, default: Diary()])
-                case "pull":
-                    return try pull(request, diary: diary, head: head)
+                case "pull", "inspect":
+                    return try read(request, diary: diary, head: head)
                 case "erase":
                     return try erase(request, head: head, diary: &diaries[id])
                 case "roster", "revoke":

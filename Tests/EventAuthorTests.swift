@@ -83,6 +83,8 @@ final class EventAuthorTests: XCTestCase {
 
     func testUnknownSharedActorRemainsUnknownAndDoesNotUseSelectedPrivateOwner() async throws {
         let persistence = Persistence(inMemory: true)
+        // A: writing is allowed even though the participant's name is unknown.
+        persistence.sharedAccessOverride = { _ in .readWrite }
         let store = AppStore(persistence: persistence)
         await store.load()
         let local = Baby(
@@ -238,7 +240,8 @@ final class EventAuthorTests: XCTestCase {
         let personalBaby = Baby(name: "Личный дневник")
         let personalEvent = CareEvent(babyID: personalBaby.id, kind: .diaper)
         do {
-            let local = Persistence(directory: directory)
+            let local = Persistence(directory: directory) { $0.cloudKitContainerOptions = nil }
+            local.storeAccountProvider = { "test-account" }
             try await local.load()
             try local.saveBaby(baby)
             try local.saveEvent(legacy)
@@ -246,12 +249,15 @@ final class EventAuthorTests: XCTestCase {
             try local.saveEvent(authored)
             try local.saveBaby(personalBaby)
             try local.saveEvent(personalEvent)
+            try await local.switchCloud(to: true)
+            try await local.closeStoresForTesting()
         }
 
         // Reopen the SQLite stores through the cloud-enabled app path, before any export.
         let persistence = Persistence(directory: directory, cloudEnabled: true) { description in
             description.cloudKitContainerOptions = nil
         }
+        persistence.storeAccountProvider = { "test-account" }
         let store = AppStore(persistence: persistence)
         // AppStore.load exercises the cloud-enabled bootstrap with author recovery off.
         await store.load(checkCloudAccount: false)
@@ -266,7 +272,7 @@ final class EventAuthorTests: XCTestCase {
         XCTAssertEqual(store.events.first { $0.id == authored.id }?.createdBy, author)
 
         let reader = try XCTUnwrap(persistence.diaryReader)
-        // A: without a confirmed iCloud account the offline launch must not run
+        // A: opening a verified pair does not itself enable author recovery or run
         // any `record(for:)` lookup, so the reader queue never blocks on CloudKit.
         var lookups = await reader.authorRecoveryLookups()
         XCTAssertEqual(lookups.idBatches, 0)
@@ -323,6 +329,7 @@ final class EventAuthorTests: XCTestCase {
         let persistence = Persistence(directory: directory, cloudEnabled: true) {
             $0.cloudKitContainerOptions = nil
         }
+        persistence.storeAccountProvider = { "test-account" }
         try await persistence.load()
         let baby = Baby(name: "Малыш",
                         parentProfiles: ["owner": ParentProfile(name: "Никита", role: .father)])
@@ -414,6 +421,7 @@ final class EventAuthorTests: XCTestCase {
         let reopened = Persistence(directory: directory, cloudEnabled: true) {
             $0.cloudKitContainerOptions = nil
         }
+        reopened.storeAccountProvider = { "test-account" }
         try await reopened.load()
         XCTAssertEqual(try reopened.event(id: legacy.id, babyID: baby.id), expected)
         let reopenedReader = try XCTUnwrap(reopened.diaryReader)
@@ -435,6 +443,7 @@ final class EventAuthorTests: XCTestCase {
         let persistence = Persistence(directory: directory, cloudEnabled: true) {
             $0.cloudKitContainerOptions = nil
         }
+        persistence.storeAccountProvider = { "old-record" }
         try await persistence.load()
         let baby = Baby(name: "Малыш",
                         parentProfiles: ["owner": ParentProfile(name: "Никита", role: .father)])
@@ -484,6 +493,7 @@ final class EventAuthorTests: XCTestCase {
         let reopened = Persistence(directory: directory, cloudEnabled: true) {
             $0.cloudKitContainerOptions = nil
         }
+        reopened.storeAccountProvider = { "old-record" }
         try await reopened.load()
         XCTAssertEqual(Set(reopened.authorBackfillAttempts().keys), Set([unresolved.id, noRecord.id]))
         XCTAssertNil(try reopened.event(id: unresolved.id, babyID: baby.id)?.createdBy)
@@ -503,13 +513,17 @@ final class EventAuthorTests: XCTestCase {
         reopened.rememberCurrentUserRecordName("old-record")
         reopened.rememberAuthorBackfillAttempts(plan.attempts)
         XCTAssertEqual(Set(reopened.authorBackfillAttempts().keys), Set([unresolved.id, noRecord.id]))
-        reopened.rememberCurrentUserRecordName("new-record")
+        XCTAssertFalse(reopened.rememberCurrentUserRecordName("new-record"))
+        XCTAssertFalse(reopened.isLoaded)
         XCTAssertTrue(reopened.authorBackfillAttempts().isEmpty)
 
         // Clearing the identity also clears them. A successful CloudKit export
         // drops only the remembered "no record" outcomes so those can be retried.
+        try await reopened.load()
+        reopened.rememberAuthorBackfillAttempts(plan.attempts)
         reopened.clearCurrentUserIdentity()
         XCTAssertTrue(reopened.authorBackfillAttempts().isEmpty)
+        try await reopened.load()
         reopened.rememberAuthorBackfillAttempts(plan.attempts)
         reopened.removeAuthorBackfillMissingOrigins()
         XCTAssertEqual(Set(reopened.authorBackfillAttempts().keys), Set([unresolved.id]))

@@ -7,6 +7,37 @@ enum HealthSyncFailureIssue: Equatable, Sendable {
     case tooLarge
 }
 
+enum HealthCopyInspection: Equatable {
+    case missingKey
+    case keyReadFailed
+    case absent(version: Int64, keySuffix: String, keyFingerprint: String, deletionRevision: UInt64)
+    case present(version: Int64, keySuffix: String, keyFingerprint: String, deletionRevision: UInt64)
+}
+
+enum HealthDeletionBarrierResult: Equatable {
+    case missingKey, keyReadFailed, changed
+    case applied(revision: UInt64)
+}
+
+enum HealthDeletionStatusResult: Equatable {
+    case missingKey, keyReadFailed, changed
+    case status(HealthDeletionRemoteStatus)
+}
+
+enum HealthDeletionCommand: Sendable {
+    case prepare(operationID: UUID, mode: HealthDiaryDeletionMode, version: Int64, revision: UInt64)
+    case abandon(operationID: UUID, mode: HealthDiaryDeletionMode, version: Int64, revision: UInt64)
+    case resolve(operationID: UUID, commit: Bool)
+}
+
+struct HealthDeletionStatusIntent: Sendable {
+    let operationID: UUID
+    let mode: HealthDiaryDeletionMode
+    let version: Int64
+    let revision: UInt64
+    let keyFingerprint: String
+}
+
 enum HealthSyncPhase: Equatable, Sendable {
     case unavailable
     case disabled
@@ -43,6 +74,14 @@ final class HealthSyncController {
     typealias Exchange = @Sendable (
         HealthSyncContext, String, Int64, Data, [HealthRecord]?, Data?, [HealthRecord], Int64?
     ) async throws -> HealthSyncReply
+    typealias DeletionExchange = @Sendable (HealthSyncContext, HealthDeletionCommand, Data) async throws -> UInt64
+    typealias DeletionStatusExchange = @Sendable (
+        HealthSyncContext, UUID, HealthDiaryDeletionMode, Int64, UInt64, Data
+    ) async throws -> HealthDeletionRemoteStatus
+    typealias AccessOnlyExchange = @Sendable (HealthSyncContext, HealthDeletionCommand) async throws -> UInt64
+    typealias AccessOnlyStatusExchange = @Sendable (
+        HealthSyncContext, UUID, UInt64
+    ) async throws -> HealthDeletionRemoteStatus
 
     @MainActor struct Keys {
         let load: (String) throws -> Data?
@@ -97,6 +136,10 @@ final class HealthSyncController {
     private var rotating = false
     private var conflict: Conflict?
     @ObservationIgnored private let exchange: Exchange
+    @ObservationIgnored private let deletionExchange: DeletionExchange
+    @ObservationIgnored private let deletionStatusExchange: DeletionStatusExchange
+    @ObservationIgnored private let accessOnlyExchange: AccessOnlyExchange
+    @ObservationIgnored private let accessOnlyStatusExchange: AccessOnlyStatusExchange
     @ObservationIgnored private let keys: Keys
     @ObservationIgnored private weak var store: HealthStore?
     @ObservationIgnored private var epoch: UUID?
@@ -172,9 +215,294 @@ final class HealthSyncController {
         }, keys: .keychain)
     }
 
-    init(exchange: @escaping Exchange, keys: Keys) {
+    init(
+        exchange: @escaping Exchange, keys: Keys,
+        deletionExchange: @escaping DeletionExchange = { context, command, key in
+            let transport = HealthSyncTransport(context: context)
+            switch command {
+            case let .prepare(operationID, mode, version, revision):
+                return try await transport.prepareDiaryDeletion(
+                    key: key, operationID: operationID, mode: mode, version: version, revision: revision
+                )
+            case let .abandon(operationID, mode, version, revision):
+                return try await transport.abandonDiaryDeletion(
+                    key: key, operationID: operationID, mode: mode, version: version, revision: revision
+                )
+            case let .resolve(operationID, commit):
+                return try await transport.resolveDiaryDeletion(
+                    key: key, operationID: operationID, commit: commit
+                )
+            }
+        },
+        deletionStatusExchange: @escaping DeletionStatusExchange = { context, id, mode, version, revision, key in
+            try await HealthSyncTransport(context: context).diaryDeletionStatus(
+                key: key, operationID: id, mode: mode, version: version, revision: revision
+            )
+        },
+        accessOnlyExchange: @escaping AccessOnlyExchange = { context, command in
+            let transport = HealthSyncTransport(context: context)
+            switch command {
+            case let .prepare(id, mode, version, revision):
+                guard mode == .accessOnly, version == 0 else { throw HealthSyncError.permission }
+                return try await transport.prepareAccessOnlyDeletion(operationID: id, revision: revision)
+            case let .abandon(id, mode, version, revision):
+                return try await transport.abandonDiaryDeletion(
+                    key: nil, operationID: id, mode: mode, version: version, revision: revision
+                )
+            case let .resolve(id, commit):
+                return try await transport.resolveAccessOnlyDeletion(
+                    operationID: id, commit: commit
+                )
+            }
+        },
+        accessOnlyStatusExchange: @escaping AccessOnlyStatusExchange = { context, id, revision in
+            try await HealthSyncTransport(context: context)
+                .accessOnlyDeletionStatus(operationID: id, revision: revision)
+        }
+    ) {
         self.exchange = exchange
         self.keys = keys
+        self.deletionExchange = deletionExchange
+        self.deletionStatusExchange = deletionStatusExchange
+        self.accessOnlyExchange = accessOnlyExchange
+        self.accessOnlyStatusExchange = accessOnlyStatusExchange
+    }
+
+    /// Inspects the exact owner's copy without changing the key, share, or relay.
+    /// A missing local key cannot establish whether a remote copy exists.
+    func inspectCopyForDiaryRemoval(_ context: HealthSyncContext) async throws -> HealthCopyInspection {
+        try Task.checkCancellation()
+        guard context.membership.diary.isOwner,
+              context.membership.diary.ownerRecordName == context.membership.account
+        else { throw HealthSyncError.permission }
+        let suffixes = [".rotation", "", ".start"]
+        var available: [(String, Data)] = []
+        do {
+            for suffix in suffixes {
+                if let key = try keys.load(context.channel + suffix) {
+                    guard key.count == 32 else { return .keyReadFailed }
+                    available.append((suffix, key))
+                }
+            }
+        } catch {
+            return .keyReadFailed
+        }
+        guard !available.isEmpty else { return .missingKey }
+        for (suffix, key) in available {
+            try Task.checkCancellation()
+            do {
+                let reply = try await exchange(context, "inspect", 0, key, nil, nil, [], nil)
+                try Task.checkCancellation()
+                try validateHealthHead(reply)
+                guard let revision = reply.deletionRevision else { throw HealthSyncError.damaged }
+                let fingerprint = try HealthSyncCrypto.deletionKeyFingerprint(key)
+                if reply.missing {
+                    return .absent(version: reply.version, keySuffix: suffix, keyFingerprint: fingerprint,
+                                   deletionRevision: revision)
+                }
+                return .present(version: reply.version, keySuffix: suffix, keyFingerprint: fingerprint,
+                                deletionRevision: revision)
+            } catch HealthSyncError.code {
+                continue
+            }
+        }
+        throw HealthSyncError.code
+    }
+
+    /// The durable journal supplies the same exact command after a lost
+    /// response. The relay, not a second read, fences concurrent writes.
+    func changeDiaryDeletionBarrier(
+        _ context: HealthSyncContext, command: HealthDeletionCommand, keySuffix: String, keyFingerprint: String,
+        validate: @MainActor () throws -> Void
+    ) async throws -> HealthDeletionBarrierResult {
+        guard context.membership.diary.isOwner,
+              context.membership.diary.ownerRecordName == context.membership.account,
+              ["", ".rotation", ".start"].contains(keySuffix)
+        else { throw HealthSyncError.permission }
+        if case let .prepare(_, mode, _, _) = command, mode == .accessOnly {
+            throw HealthSyncError.permission
+        }
+        try Task.checkCancellation()
+        try validate()
+        let operationID: UUID = switch command {
+        case let .prepare(id, _, _, _), let .abandon(id, _, _, _), let .resolve(id, _): id
+        }
+        let channel = deletionKeyChannel(context: context, operationID: operationID)
+        let key: Data
+        switch pinnedDeletionKey(
+            context, command: command, keySuffix: keySuffix, fingerprint: keyFingerprint, channel: channel
+        ) {
+        case let .success(value): key = value
+        case .failure(.missing): return .missingKey
+        case .failure(.unreadable): return .keyReadFailed
+        case .failure(.changed): return .changed
+        }
+        try Task.checkCancellation()
+        try validate()
+        let revision: UInt64
+        do {
+            revision = try await deletionExchange(context, command, key)
+        } catch HealthSyncError.stale {
+            return .changed
+        }
+        try Task.checkCancellation()
+        try validate()
+        let currentKey: Data?
+        do {
+            currentKey = try keys.load(channel)
+        } catch {
+            // The relay may already have applied the operation. A caller must
+            // retain its in-flight journal entry rather than retry as new.
+            throw HealthSyncError.storage
+        }
+        guard currentKey == key else { throw HealthSyncError.stale }
+        return .applied(revision: revision)
+    }
+
+    private enum DeletionKeyFailure: Error {
+        case missing, unreadable, changed
+    }
+
+    /// Status never creates a barrier, so it remains usable after CKShare is
+    /// gone. A missing or unrecognized receipt is not evidence of no effect.
+    func diaryDeletionStatus(
+        _ context: HealthSyncContext, intent: HealthDeletionStatusIntent, validate: @MainActor () throws -> Void
+    ) async throws -> HealthDeletionStatusResult {
+        guard context.membership.diary.isOwner,
+              context.membership.diary.ownerRecordName == context.membership.account, intent.mode != .accessOnly
+        else { throw HealthSyncError.permission }
+        try Task.checkCancellation()
+        try validate()
+        let channel = deletionKeyChannel(context: context, operationID: intent.operationID)
+        let key: Data
+        do {
+            guard let loaded = try keys.load(channel) else { return .missingKey }
+            guard loaded.count == 32 else { return .keyReadFailed }
+            guard try HealthSyncCrypto.deletionKeyFingerprint(loaded) == intent.keyFingerprint else { return .changed }
+            key = loaded
+        } catch {
+            return .keyReadFailed
+        }
+        let status = try await deletionStatusExchange(
+            context, intent.operationID, intent.mode, intent.version, intent.revision, key
+        )
+        try Task.checkCancellation()
+        try validate()
+        let current: Data?
+        do {
+            current = try keys.load(channel)
+        } catch {
+            throw HealthSyncError.storage
+        }
+        guard current == key else { throw HealthSyncError.stale }
+        return .status(status)
+    }
+
+    /// `riskAccepted` must come from the explicitly confirmed durable target.
+    /// It does not stand in for a server barrier acknowledgement.
+    func changeAccessOnlyDeletionBarrier(
+        _ context: HealthSyncContext, command: HealthDeletionCommand, riskAccepted: Bool,
+        validate: @MainActor () throws -> Void
+    ) async throws -> HealthDeletionBarrierResult {
+        guard riskAccepted, context.membership.diary.isOwner,
+              context.membership.diary.ownerRecordName == context.membership.account
+        else { throw HealthSyncError.permission }
+        try Task.checkCancellation()
+        try validate()
+        if case let .prepare(_, mode, version, _) = command {
+            guard mode == .accessOnly, version == 0 else { throw HealthSyncError.permission }
+            do {
+                for suffix in [".rotation", "", ".start"] where try keys.load(context.channel + suffix) != nil {
+                    return .changed
+                }
+            } catch {
+                return .keyReadFailed
+            }
+        }
+        try Task.checkCancellation()
+        try validate()
+        let revision: UInt64
+        do {
+            revision = try await accessOnlyExchange(context, command)
+        } catch HealthSyncError.stale {
+            return .changed
+        }
+        try Task.checkCancellation()
+        try validate()
+        return .applied(revision: revision)
+    }
+
+    func accessOnlyDeletionStatus(
+        _ context: HealthSyncContext, operationID: UUID, revision: UInt64, riskAccepted: Bool,
+        validate: @MainActor () throws -> Void
+    ) async throws -> HealthDeletionRemoteStatus {
+        guard riskAccepted, context.membership.diary.isOwner,
+              context.membership.diary.ownerRecordName == context.membership.account
+        else { throw HealthSyncError.permission }
+        try Task.checkCancellation()
+        try validate()
+        let result = try await accessOnlyStatusExchange(context, operationID, revision)
+        try Task.checkCancellation()
+        try validate()
+        return result
+    }
+
+    /// Persist the exact key before the journal records an in-flight request.
+    /// A missing pin later cannot prove that the server never saw the request.
+    func pinDiaryDeletionKey(
+        _ context: HealthSyncContext, intent: HealthDeletionStatusIntent, suffix: String
+    ) throws {
+        guard context.membership.diary.isOwner,
+              context.membership.diary.ownerRecordName == context.membership.account,
+              intent.mode != .accessOnly, ["", ".rotation", ".start"].contains(suffix)
+        else { throw HealthSyncError.permission }
+        let command = HealthDeletionCommand.prepare(
+            operationID: intent.operationID, mode: intent.mode, version: intent.version, revision: intent.revision
+        )
+        let channel = deletionKeyChannel(context: context, operationID: intent.operationID)
+        switch pinnedDeletionKey(
+            context, command: command, keySuffix: suffix, fingerprint: intent.keyFingerprint, channel: channel
+        ) {
+        case .success: return
+        case .failure(.unreadable): throw HealthSyncError.storage
+        case .failure(.missing), .failure(.changed): throw HealthSyncError.stale
+        }
+    }
+
+    private func pinnedDeletionKey(
+        _ context: HealthSyncContext, command: HealthDeletionCommand, keySuffix: String, fingerprint: String,
+        channel: String
+    ) -> Result<Data, DeletionKeyFailure> {
+        do {
+            var loaded = try keys.load(channel)
+            if loaded == nil, case .prepare = command {
+                guard let original = try keys.load(context.channel + keySuffix) else { return .failure(.missing) }
+                guard try HealthSyncCrypto.deletionKeyFingerprint(original) == fingerprint
+                else { return .failure(.changed) }
+                try keys.save(original, channel)
+                loaded = try keys.load(channel)
+            }
+            guard let loaded else { return .failure(.missing) }
+            guard loaded.count == 32 else { return .failure(.unreadable) }
+            guard try HealthSyncCrypto.deletionKeyFingerprint(loaded) == fingerprint
+            else { return .failure(.changed) }
+            return .success(loaded)
+        } catch {
+            return .failure(.unreadable)
+        }
+    }
+
+    /// Call only after the server outcome is durable in the deletion journal.
+    func removeDiaryDeletionKey(_ context: HealthSyncContext, operationID: UUID) throws {
+        try keys.remove(deletionKeyChannel(context: context, operationID: operationID))
+    }
+
+    private func deletionKeyChannel(context: HealthSyncContext, operationID: UUID) -> String {
+        context.channel + ".deletion." + operationID.uuidString.lowercased()
+    }
+
+    private func validateHealthHead(_ reply: HealthSyncReply) throws {
+        guard reply.version >= 0, reply.missing || reply.version > 0 else { throw HealthSyncError.damaged }
     }
 
     deinit {
@@ -572,6 +900,8 @@ final class HealthSyncController {
         _ session: Session, optimistic: Bool = false, decision: (Conflict, Bool)? = nil
     ) async throws -> Bool {
         guard let existing = key else { return false }
+        readOnly = readOnly || session.store.isReadOnly
+        guard !readOnly || decision == nil else { throw HealthSyncError.permission }
         let wasRotating = rotating
         try await recoverRotation(session, key: existing)
         guard let key else { return false }

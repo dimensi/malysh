@@ -163,11 +163,14 @@ struct DiaryExportShortcutProfileQuery: EntityQuery {
 struct DiaryExportShortcut {
     static var current: Self {
         let runtime = DiaryAutoExportRuntime.shared
-        return Self(service: runtime.service, descriptor: runtime.shortcutDescriptor(for:))
+        return Self(service: runtime.service, descriptor: runtime.shortcutDescriptor(for:),
+                    catalogueGuard: runtime.catalogueGuard, validateCatalogue: runtime.validateCatalogue)
     }
 
     let service: DiaryAutoExport
     let descriptor: (DiaryAutoExportBinding) async throws -> DiaryAutoExportRuntime.ShortcutDescriptor
+    var catalogueGuard: @MainActor () async throws -> (@MainActor () -> Bool) = { { true } }
+    var validateCatalogue: @MainActor ([DiaryAutoExportBinding]) async throws -> Bool = { _ in true }
 
     fileprivate static func performIntent(
         dialog: IntentDialog,
@@ -186,19 +189,33 @@ struct DiaryExportShortcut {
 
     func profiles(matching identifiers: [UUID]? = nil) async throws -> [DiaryExportShortcutProfile] {
         let saved = try await service.shortcutProfiles()
+        guard !saved.isEmpty else { return [] }
+        let stillValid: @MainActor () -> Bool
+        do {
+            stillValid = try await catalogueGuard()
+        } catch DiaryAutoExportError.diaryUnavailable {
+            return []
+        }
         let catalogue = Dictionary(uniqueKeysWithValues: saved.map { ($0.profile.id, $0.binding) })
         var profiles: [DiaryExportShortcutProfile] = []
+        var collected: [DiaryAutoExportBinding] = []
         for identifier in identifiers ?? Array(catalogue.keys) {
             guard let binding = catalogue[identifier] else { continue }
             do {
                 let descriptor = try await descriptor(binding)
                 let detail = String(localized: "\(descriptor.kind.label) · \(identifier.uuidString.prefix(8))")
                 profiles.append(DiaryExportShortcutProfile(id: identifier, name: descriptor.name, detail: detail))
+                collected.append(binding)
             } catch DiaryAutoExportError.diaryUnavailable {
                 continue
             }
         }
-        return profiles
+        do {
+            guard stillValid(), try await validateCatalogue(collected), stillValid() else { return [] }
+            return profiles
+        } catch DiaryAutoExportError.diaryUnavailable {
+            return []
+        }
     }
 
     func send(profileID: UUID, period: DiaryExportShortcutPeriod) async throws {

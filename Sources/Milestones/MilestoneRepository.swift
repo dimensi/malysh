@@ -115,13 +115,11 @@ final class CoreDataMilestoneRepository: MilestoneRepository {
         guard let objectID = coordinator.managedObjectID(forURIRepresentation: root.uri),
               let store = objectID.persistentStore, store.identifier == root.storeID
         else { throw Persistence.Failure.diaryChanged }
-        if store == persistence.privateStore {
-            return !store.isReadOnly
+        if store == persistence.sharedStore, persistence.milestoneCloudFallback {
+            throw MilestoneRepositoryFailure.unavailable
         }
-        guard store == persistence.sharedStore else { throw Persistence.Failure.diaryChanged }
-        guard !persistence.milestoneCloudFallback else { throw MilestoneRepositoryFailure.unavailable }
-        switch WatchPhoneSync.checkSharedAccess(objectID, persistence: persistence) {
-        case .readWrite: return !store.isReadOnly
+        switch persistence.diaryAccess(to: objectID) {
+        case .readWrite: return true
         case .readOnly: return false
         case .unavailable, .resolving: throw MilestoneRepositoryFailure.unavailable
         }

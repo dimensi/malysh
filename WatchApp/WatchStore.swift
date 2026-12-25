@@ -92,9 +92,10 @@ final class WatchStore: NSObject, WCSessionDelegate {
 
     @discardableResult
     func record(_ action: WatchAction, eventID: UUID? = nil) -> Bool {
-        guard loadState(), let diary = selectedDiary else { return false }
+        guard loadState(), let diary = selectedDiary, let rootURI = diary.rootURI else { return false }
         let operationID = (action.createsEvent ? eventID : nil) ?? UUID()
         var operation = WatchOperation(id: operationID, babyID: diary.id, eventID: eventID, action: action)
+        operation.rootURI = rootURI
         if state.pending.contains(where: { $0.id == operationID }) {
             return true
         }
