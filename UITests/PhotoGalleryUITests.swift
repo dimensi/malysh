@@ -202,12 +202,11 @@ final class PhotoGalleryUITests: XCTestCase {
         let share = app.buttons["photo.selection.share"]
         XCTAssertTrue(share.waitUntilExists(timeout: 3))
         share.tap()
-        XCTAssertTrue(app.otherElements["ActivityListView"].waitUntilExists(timeout: 5)
-            || app.buttons["Copy"].exists || app.buttons["Скопировать"].exists)
         let sheet = app.otherElements["ActivityListView"]
-        let handle = sheet.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.05))
-        let bottom = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.95))
-        handle.press(forDuration: 0.1, thenDragTo: bottom)
+        let close = app.buttons["header.closeButton"]
+        XCTAssertTrue(close.waitUntilExists(timeout: 5))
+        XCTAssertTrue(sheet.exists)
+        close.tap()
         XCTAssertTrue(sheet.waitUntilGone(timeout: 5))
         let delete = app.buttons["photo.selection.delete"]
         XCTAssertTrue(delete.waitUntilHittable(timeout: 5))

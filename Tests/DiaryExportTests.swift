@@ -411,7 +411,9 @@ final class DiaryExportTests: XCTestCase {
         XCTAssertFalse(reservedOffered)
         XCTAssertTrue(originalOffered)
         let separate = try DiarySnapshot.importedCopy(from: diaryData)
-        await app.cleanupOrphanedPairedReceipt()
+        // A queued post-import cleanup may start while we await its predecessor.
+        // Never replace a live task: its defer would clear the simulated lease.
+        try await app.waitForPairedReceiptCleanup()
         let (stream, continuation) = AsyncStream<Void>.makeStream()
         let (waiting, started) = AsyncStream<Void>.makeStream()
         app.beforePairedReceiptCleanupWait = { started.yield(()) }
@@ -421,10 +423,13 @@ final class DiaryExportTests: XCTestCase {
             }
             app.pairedReceiptCleanupTask = nil
         }
-        let importing = Task { try await app.importDiary(separate) }
-        for await _ in waiting {
-            break
+        let importing = Task {
+            defer { started.finish() }
+            try await app.importDiary(separate)
         }
+        var iterator = waiting.makeAsyncIterator()
+        let didWait = await iterator.next() != nil
+        XCTAssertTrue(didWait, "Import must wait for the receipt cleanup lease")
         started.finish()
         app.beforePairedReceiptCleanupWait = nil
         XCTAssertTrue(app.canImportDiary, "Background cleanup must not disable an independent import")
@@ -436,7 +441,7 @@ final class DiaryExportTests: XCTestCase {
         let replacement = try DiarySnapshot.importedCopy(from: diaryData)
         // E/DP: a confirmed replacement cannot follow an identical UUID to
         // another private root while waiting for the Health receipt lease.
-        await app.cleanupOrphanedPairedReceipt()
+        try await app.waitForPairedReceiptCleanup()
         let previous = try XCTUnwrap(persistence.babyObject(id: original.id))
         app.beforePairedReceiptCleanupWait = {
             app.beforePairedReceiptCleanupWait = nil
@@ -467,7 +472,7 @@ final class DiaryExportTests: XCTestCase {
         XCTAssertNotNil(try persistence.baby(id: proposal.diary.baby.id))
         XCTAssertNil(try persistence.baby(id: blocked.baby.id))
         XCTAssertTrue(persistence.hasPendingPairedRecovery)
-        await app.cleanupOrphanedPairedReceipt()
+        try await app.waitForPairedReceiptCleanup()
         let (pause, release) = AsyncStream<Void>.makeStream()
         let (waitingForCleanup, waitStarted) = AsyncStream<Void>.makeStream()
         app.beforePairedReceiptCleanupWait = { waitStarted.yield(()) }
@@ -477,10 +482,13 @@ final class DiaryExportTests: XCTestCase {
             }
             app.pairedReceiptCleanupTask = nil
         }
-        let staleImport = Task { try await app.importDiary(DiarySnapshot.importedCopy(from: diaryData)) }
-        for await _ in waitingForCleanup {
-            break
+        let staleImport = Task {
+            defer { waitStarted.finish() }
+            try await app.importDiary(DiarySnapshot.importedCopy(from: diaryData))
         }
+        var staleIterator = waitingForCleanup.makeAsyncIterator()
+        let staleDidWait = await staleIterator.next() != nil
+        XCTAssertTrue(staleDidWait, "The store must change while import is waiting")
         waitStarted.finish()
         app.beforePairedReceiptCleanupWait = nil
         try await persistence.closeStoresForTesting()

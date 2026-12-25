@@ -629,10 +629,9 @@ final class CareActivityActionTests: XCTestCase {
                 failure = error
             }
         }
-        let error = try XCTUnwrap(failure) as NSError
-        XCTAssertEqual(error.domain, NSCocoaErrorDomain)
+        XCTAssertEqual(failure as? AppStore.ActivityActionFailure, .unavailable)
         XCTAssertFalse(failure is EventValidationError)
-        XCTAssertFalse(readOnly.container.viewContext.hasChanges, "Failed save must roll back inserted events")
+        XCTAssertFalse(readOnly.container.viewContext.hasChanges, "Read-only access must stop before insertion")
         XCTAssertTrue(try readOnly.events(babyID: baby.id).isEmpty)
         XCTAssertTrue(runtime.store.events.isEmpty)
         XCTAssertEqual(coordinator.flushes, 1)
@@ -641,6 +640,27 @@ final class CareActivityActionTests: XCTestCase {
         try detach(readOnly)
         let writable = Persistence(directory: directory)
         let restored = CareActivityRuntime(persistence: writable, coordinator: RecordingCareCoordinator())
+        await restored.ensureReady(checkCloudAccount: false)
+        // DA/W: a read-only store no longer gets as far as Core Data save.
+        // Force a genuine optimistic-lock conflict on a writable store too.
+        let context = writable.container.viewContext
+        context.automaticallyMergesChangesFromParent = false
+        context.mergePolicy = NSMergePolicy(merge: .errorMergePolicyType)
+        let root = try XCTUnwrap(writable.babyObject(id: baby.id))
+        root.setValue("Pending", forKey: "name")
+        let other = NSManagedObjectContext(concurrencyType: .mainQueueConcurrencyType)
+        other.persistentStoreCoordinator = writable.container.persistentStoreCoordinator
+        let concurrent = try other.existingObject(with: root.objectID)
+        concurrent.setValue("Concurrent", forKey: "name")
+        try other.save()
+        XCTAssertThrowsError(try restored.store.recordWidgetAction(.wetDiaper, babyID: baby.id, commandID: command)) {
+            XCTAssertEqual(($0 as NSError).domain, NSCocoaErrorDomain)
+        }
+        XCTAssertFalse(context.hasChanges, "Failed save must roll back inserted events")
+        XCTAssertTrue(try writable.events(babyID: baby.id).isEmpty)
+        XCTAssertFalse((UserDefaults.standard.stringArray(forKey: "widgetCommands.\(baby.id.uuidString)") ?? [])
+            .contains(command.uuidString))
+        context.refresh(root, mergeChanges: false)
         try await restored.recordWidgetAction(.wetDiaper, babyID: baby.id, commandID: command)
         XCTAssertEqual(try writable.events(babyID: baby.id).map(\.id), [command])
         try detach(writable)
