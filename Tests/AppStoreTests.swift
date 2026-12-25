@@ -5,6 +5,455 @@ import XCTest
 
 @MainActor
 final class AppStoreTests: XCTestCase {
+    func testUnwrittenCloudIntentDoesNotSurviveRetry() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let original = Persistence(directory: directory, cloudEnabled: true) { $0.cloudKitContainerOptions = nil }
+        original.storeAccountProvider = { "account-A" }
+        try await original.load()
+        let baby = Baby(name: "Сохранённый дневник")
+        try original.saveBaby(baby)
+        try await original.switchCloud(to: false)
+        try await original.closeStoresForTesting()
+        let proofURL = directory.appendingPathComponent(DiaryStoreOwnership.filename)
+        let proof = try JSONDecoder().decode(DiaryStoreOwnership.self, from: Data(contentsOf: proofURL))
+        try proof.withCloudRequested(nil).write(in: directory)
+
+        let persistence = Persistence(directory: directory) { $0.cloudKitContainerOptions = nil }
+        persistence.storeAccountProvider = { "account-A" }
+        let store = AppStore(persistence: persistence)
+        await store.load(checkCloudAccount: false)
+        XCTAssertTrue(store.ready)
+        XCTAssertNil(persistence.durableCloudRequest)
+        try FileManager.default.removeItem(at: proofURL)
+        try FileManager.default.createDirectory(at: proofURL, withIntermediateDirectories: false)
+        store.requestCloud(true)
+        XCTAssertNotNil(store.cloudSwitchFailure)
+        let completed = expectation(description: "retry with an unwritable ownership proof")
+        var done = false
+        store.watchSnapshotDidChange = {
+            if !done, !store.cloudSwitchInProgress, store.cloudSwitchFailure != nil {
+                done = true
+                completed.fulfill()
+            }
+        }
+        await store.retryRestoration()
+        await fulfillment(of: [completed], timeout: 10)
+        XCTAssertFalse(store.cloudRequested)
+        XCTAssertFalse(persistence.cloudEnabled)
+        XCTAssertNil(persistence.durableCloudRequest)
+        XCTAssertEqual(try persistence.babies(), [baby])
+        store.watchSnapshotDidChange = nil
+        try await persistence.closeStoresForTesting()
+    }
+
+    func testDeferredInvitationDoesNotBlockExistingOfflineDiary() async throws {
+        let persistence = Persistence(inMemory: true)
+        try await persistence.load()
+        let baby = Baby(name: "Доступный дневник")
+        try persistence.saveBaby(baby)
+        let store = AppStore(persistence: persistence)
+        await store.load(checkCloudAccount: false)
+        store.pendingInvitationForTesting = true
+        XCTAssertFalse(store.cloudRequested)
+        XCTAssertEqual(store.launchState, .diary)
+        XCTAssertEqual(store.babies.map(\.id), [baby.id])
+    }
+
+    func testConfirmedAccountDenialSuspendsBoundStoresButNotLocal() async throws {
+        for cloudEnabled in [true, false] {
+            for status in [CKAccountStatus.noAccount, .restricted] {
+                let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+                defer { try? FileManager.default.removeItem(at: directory) }
+                let persistence = Persistence(directory: directory) { $0.cloudKitContainerOptions = nil }
+                persistence.storeAccountProvider = { "account-A" }
+                try await persistence.load()
+                let baby = Baby(name: "Подтверждённый дневник")
+                try persistence.saveBaby(baby)
+                try await persistence.switchCloud(to: true)
+                if !cloudEnabled {
+                    try await persistence.switchCloud(to: false)
+                }
+                let store = AppStore(persistence: persistence)
+                await store.load(checkCloudAccount: false)
+                var invalidations = 0
+                persistence.cloudAccountDidChange = { _ in
+                    invalidations += 1
+                    store.handleCloudAccountChange()
+                }
+                let container = persistence.container
+                await store.applyAccountStatusForTesting(.failure(
+                    NSError(domain: CKErrorDomain, code: CKError.networkUnavailable.rawValue)
+                ))
+                XCTAssertTrue(persistence.isLoaded, "A transient error must not be treated as sign-out")
+                XCTAssertTrue(store.ready)
+                await store.applyAccountStatusForTesting(.success(status))
+                XCTAssertFalse(persistence.isLoaded)
+                XCTAssertFalse(store.ready)
+                XCTAssertEqual(invalidations, 1)
+                await persistence.waitForAccountInvalidation()
+                XCTAssertTrue(container.persistentStoreCoordinator.persistentStores.isEmpty)
+            }
+        }
+
+        let local = Persistence(inMemory: true)
+        let localStore = AppStore(persistence: local)
+        await localStore.load(checkCloudAccount: false)
+        await localStore.applyAccountStatusForTesting(.success(.noAccount))
+        XCTAssertTrue(local.isLoaded)
+        XCTAssertTrue(localStore.ready)
+    }
+
+    func testConfirmedDenialDuringStoreReopenInvalidatesOnlyOnce() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let persistence = Persistence(directory: directory) { $0.cloudKitContainerOptions = nil }
+        persistence.storeAccountProvider = { "account-A" }
+        try await persistence.load()
+        try await persistence.switchCloud(to: true)
+        let store = AppStore(persistence: persistence)
+        await store.load(checkCloudAccount: false)
+        var invalidations = 0
+        persistence.cloudAccountDidChange = { _ in
+            invalidations += 1
+            store.handleCloudAccountChange()
+        }
+        let entered = expectation(description: "store reopen is suspended before attach")
+        var continuation: CheckedContinuation<Void, Never>?
+        persistence.beforeStoreOpen = { enabled in
+            guard !enabled else { return }
+            await withCheckedContinuation {
+                continuation = $0
+                entered.fulfill()
+            }
+        }
+        let switching = Task { try await persistence.switchCloud(to: false) }
+        await fulfillment(of: [entered], timeout: 5)
+        await store.applyAccountStatusForTesting(.failure(
+            NSError(domain: CKErrorDomain, code: CKError.networkUnavailable.rawValue)
+        ))
+        XCTAssertFalse(persistence.isStoreAuthorizationUnavailable)
+        await store.applyAccountStatusForTesting(.success(.restricted))
+        await store.applyAccountStatusForTesting(.success(.restricted))
+        XCTAssertTrue(persistence.isStoreAuthorizationUnavailable)
+        XCTAssertEqual(invalidations, 1)
+        try XCTUnwrap(continuation).resume()
+        do {
+            try await switching.value
+            XCTFail("The previous account generation must not reopen")
+        } catch {}
+        await persistence.waitForAccountInvalidation()
+        XCTAssertFalse(persistence.isLoaded)
+        XCTAssertFalse(store.ready)
+    }
+
+    func testCloudSwitchDistinguishesSignOutFromUnconfirmedAccount() async throws {
+        for noAccount in [true, false] {
+            let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: directory) }
+            let persistence = Persistence(directory: directory)
+            persistence.storeAccountProvider = {
+                if noAccount {
+                    throw Persistence.Failure.noAccount
+                }
+                throw CocoaError(.fileReadUnknown)
+            }
+            let store = AppStore(persistence: persistence)
+            await store.load(checkCloudAccount: false)
+            let completed = expectation(description: "cloud failure resolved")
+            var done = false
+            store.watchSnapshotDidChange = {
+                if !done, !store.cloudSwitchInProgress, store.cloudSwitchFailure != nil {
+                    done = true
+                    completed.fulfill()
+                }
+            }
+            store.requestCloud(true)
+            await fulfillment(of: [completed], timeout: 10)
+            XCTAssertEqual(
+                store.cloudSwitchFailure,
+                noAccount ? "Войдите в iCloud в настройках iPhone." : "Не удалось включить iCloud. Повторите попытку."
+            )
+            XCTAssertTrue(store.ready)
+            XCTAssertFalse(persistence.cloudEnabled)
+            store.watchSnapshotDidChange = nil
+            try await persistence.closeStoresForTesting()
+        }
+    }
+
+    // DA/K: a crash after ownership commit must not lose the pending cloud request.
+    func testCommittedCloudRequestIsRestoredAtColdStartup() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let original = Persistence(directory: directory) { $0.cloudKitContainerOptions = nil }
+        original.storeAccountProvider = { "account-A" }
+        try await original.load()
+        let baby = Baby(name: "Данные после включения")
+        try original.saveBaby(baby)
+        try await original.switchCloud(to: true)
+        try await original.closeStoresForTesting()
+
+        // The preference has not yet been saved by AppStore.
+        let resumed = Persistence(directory: directory) { $0.cloudKitContainerOptions = nil }
+        resumed.storeAccountProvider = { "account-A" }
+        let store = AppStore(persistence: resumed)
+        XCTAssertFalse(store.cloudRequested)
+        await store.load(checkCloudAccount: false)
+        XCTAssertTrue(store.ready)
+        XCTAssertTrue(store.cloudRequested)
+        XCTAssertTrue(resumed.cloudEnabled)
+        XCTAssertEqual(store.babies.map(\.id), [baby.id])
+        try await resumed.closeStoresForTesting()
+
+        // An explicit off switch before load must not open mirroring first.
+        let cancelling = Persistence(directory: directory, cloudEnabled: true) { description in
+            guard description.cloudKitContainerOptions != nil else { return }
+            description.cloudKitContainerOptions = nil
+            if description.url?.lastPathComponent == "Malysh-shared.sqlite" {
+                description.url = directory
+            }
+        }
+        cancelling.storeAccountProvider = { "account-A" }
+        try await cancelling.switchCloud(to: false)
+        XCTAssertFalse(cancelling.hasDurableCloudRequest)
+        try await cancelling.closeStoresForTesting()
+        // Even a stale preference of true cannot override the durable off.
+        let disabled = Persistence(directory: directory, cloudEnabled: true) { $0.cloudKitContainerOptions = nil }
+        disabled.storeAccountProvider = { "account-A" }
+        let disabledStore = AppStore(persistence: disabled)
+        await disabledStore.load(checkCloudAccount: false)
+        XCTAssertTrue(disabledStore.ready)
+        XCTAssertFalse(disabledStore.cloudRequested)
+        XCTAssertFalse(disabled.cloudEnabled)
+        XCTAssertEqual(try disabled.babies(), [baby])
+        try await disabled.closeStoresForTesting()
+    }
+
+    func testNewLocalRequestCancelsUncommittedCloudSwitch() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let persistence = Persistence(directory: directory) { $0.cloudKitContainerOptions = nil }
+        persistence.storeAccountProvider = { "account-A" }
+        let store = AppStore(persistence: persistence)
+        await store.load(checkCloudAccount: false)
+        let baby = Baby(name: "Локальный дневник")
+        try persistence.saveBaby(baby)
+        try await store.refresh()
+        let completed = expectation(description: "newer local request applied")
+        var done = false
+        store.watchSnapshotDidChange = {
+            if !done, !store.cloudSwitchInProgress, !store.cloudRequested {
+                done = true
+                completed.fulfill()
+            }
+        }
+        persistence.beforeCloudPairCommit = { _ in store.requestCloud(false) }
+        store.requestCloud(true)
+        await fulfillment(of: [completed], timeout: 10)
+        XCTAssertFalse(store.cloudRequested)
+        XCTAssertFalse(persistence.cloudEnabled)
+        XCTAssertEqual(persistence.confirmedStoreOwnership?.scope, .local)
+        XCTAssertEqual(try persistence.babies(), [baby])
+        try await persistence.closeStoresForTesting()
+    }
+
+    func testNewLocalRequestAfterCommitTurnsOffMirroring() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let persistence = Persistence(directory: directory) { $0.cloudKitContainerOptions = nil }
+        persistence.storeAccountProvider = { "account-A" }
+        let store = AppStore(persistence: persistence)
+        await store.load(checkCloudAccount: false)
+        let baby = Baby(name: "Дневник после фиксации")
+        try persistence.saveBaby(baby)
+        try await store.refresh()
+        let completed = expectation(description: "newer local request finishes after commit")
+        var done = false
+        store.watchSnapshotDidChange = {
+            if !done, !store.cloudSwitchInProgress, !store.cloudRequested, !persistence.cloudEnabled {
+                done = true
+                completed.fulfill()
+            }
+        }
+        var requested = false
+        persistence.afterQuarantinedFileRemoved = {
+            guard !requested else { return }
+            requested = true
+            store.requestCloud(false)
+        }
+        store.requestCloud(true)
+        await fulfillment(of: [completed], timeout: 10)
+        XCTAssertTrue(requested)
+        XCTAssertEqual(persistence.confirmedStoreOwnership?.scope, .cloud)
+        XCTAssertEqual(persistence.durableCloudRequest, false)
+        XCTAssertEqual(try persistence.babies(), [baby])
+        try await persistence.closeStoresForTesting()
+    }
+
+    func testRuntimeCloudRequestWinsOverStaleDurableOffAtStartup() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let original = Persistence(directory: directory) { $0.cloudKitContainerOptions = nil }
+        original.storeAccountProvider = { "account-A" }
+        try await original.load()
+        let baby = Baby(name: "Существующий дневник")
+        try original.saveBaby(baby)
+        try await original.switchCloud(to: true)
+        try await original.switchCloud(to: false)
+        try await original.closeStoresForTesting()
+
+        let resumed = Persistence(directory: directory) { $0.cloudKitContainerOptions = nil }
+        resumed.storeAccountProvider = { "account-A" }
+        let store = AppStore(persistence: resumed)
+        let completed = expectation(description: "runtime request switches cloud on")
+        var done = false
+        store.watchSnapshotDidChange = {
+            if !done, !store.cloudSwitchInProgress, store.cloudRequested, resumed.cloudEnabled {
+                done = true
+                completed.fulfill()
+            }
+        }
+        store.requestCloud(true)
+        await store.load(checkCloudAccount: false)
+        await fulfillment(of: [completed], timeout: 10)
+        XCTAssertTrue(store.cloudRequested)
+        XCTAssertEqual(resumed.durableCloudRequest, true)
+        XCTAssertEqual(try resumed.babies(), [baby])
+        try await resumed.closeStoresForTesting()
+    }
+
+    func testRuntimeOffRequestPreventsMirroringDuringColdStartup() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let original = Persistence(directory: directory) { $0.cloudKitContainerOptions = nil }
+        original.storeAccountProvider = { "account-A" }
+        try await original.load()
+        let baby = Baby(name: "Локальная работа")
+        try original.saveBaby(baby)
+        try await original.switchCloud(to: true)
+        try await original.closeStoresForTesting()
+
+        let resumed = Persistence(directory: directory, cloudEnabled: true) { description in
+            guard description.cloudKitContainerOptions != nil else { return }
+            description.cloudKitContainerOptions = nil
+            if description.url?.lastPathComponent == "Malysh-shared.sqlite" {
+                description.url = directory
+            }
+        }
+        resumed.storeAccountProvider = { "account-A" }
+        let store = AppStore(persistence: resumed)
+        store.requestCloud(false)
+        await store.load(checkCloudAccount: false)
+        XCTAssertTrue(store.ready)
+        XCTAssertFalse(store.cloudRequested)
+        XCTAssertFalse(resumed.cloudEnabled)
+        XCTAssertEqual(resumed.durableCloudRequest, false)
+        XCTAssertEqual(try resumed.babies(), [baby])
+        try await resumed.closeStoresForTesting()
+    }
+
+    func testColdRequestFromOtherAccountCannotChangeOwnerIntent() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let original = Persistence(directory: directory) { $0.cloudKitContainerOptions = nil }
+        original.storeAccountProvider = { "account-A" }
+        try await original.load()
+        let baby = Baby(name: "Данные A")
+        try original.saveBaby(baby)
+        try await original.switchCloud(to: true)
+        try await original.switchCloud(to: false)
+        try await original.closeStoresForTesting()
+        let proofURL = directory.appendingPathComponent(DiaryStoreOwnership.filename)
+        let proof = try Data(contentsOf: proofURL)
+
+        let resumed = Persistence(directory: directory) { $0.cloudKitContainerOptions = nil }
+        resumed.storeAccountProvider = { "account-B" }
+        let store = AppStore(persistence: resumed)
+        store.requestCloud(true)
+        await store.load(checkCloudAccount: false)
+        XCTAssertFalse(store.ready)
+        XCTAssertFalse(store.cloudRequested)
+        XCTAssertEqual(try Data(contentsOf: proofURL), proof)
+        resumed.handleAccountChanged()
+        resumed.storeAccountProvider = { "account-A" }
+        await resumed.waitForAccountInvalidation()
+        await store.load(checkCloudAccount: false)
+        XCTAssertTrue(store.ready)
+        XCTAssertFalse(store.cloudRequested)
+        XCTAssertFalse(resumed.cloudEnabled)
+        XCTAssertEqual(try resumed.babies(), [baby])
+        try await resumed.closeStoresForTesting()
+    }
+
+    func testColdRequestDoesNotSurviveAccountSignalBeforeProofRead() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let original = Persistence(directory: directory) { $0.cloudKitContainerOptions = nil }
+        original.storeAccountProvider = { "account-A" }
+        try await original.load()
+        let baby = Baby(name: "Данные A")
+        try original.saveBaby(baby)
+        try await original.switchCloud(to: true)
+        try await original.switchCloud(to: false)
+        try await original.closeStoresForTesting()
+        let proofURL = directory.appendingPathComponent(DiaryStoreOwnership.filename)
+        let proof = try Data(contentsOf: proofURL)
+
+        let resumed = Persistence(directory: directory) { $0.cloudKitContainerOptions = nil }
+        resumed.storeAccountProvider = { "account-A" }
+        let store = AppStore(persistence: resumed)
+        resumed.cloudAccountDidChange = { _ in store.handleCloudAccountChange() }
+        store.requestCloud(true)
+        resumed.handleAccountChanged()
+        await store.load(checkCloudAccount: false)
+        XCTAssertTrue(store.ready)
+        XCTAssertFalse(store.cloudRequested)
+        XCTAssertFalse(resumed.cloudEnabled)
+        XCTAssertEqual(try Data(contentsOf: proofURL), proof)
+        XCTAssertEqual(try resumed.babies(), [baby])
+        try await resumed.closeStoresForTesting()
+    }
+
+    func testNewCloudRequestWinsDuringOldDisable() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var duringLocalOpen: (() -> Void)?
+        let persistence = Persistence(directory: directory) { description in
+            if description.cloudKitContainerOptions != nil {
+                description.cloudKitContainerOptions = nil
+            } else {
+                duringLocalOpen?()
+            }
+        }
+        persistence.storeAccountProvider = { "account-A" }
+        try await persistence.load()
+        let baby = Baby(name: "Включение после отключения")
+        try persistence.saveBaby(baby)
+        try await persistence.switchCloud(to: true)
+        let store = AppStore(persistence: persistence)
+        await store.load(checkCloudAccount: false)
+        let completed = expectation(description: "newer cloud request finishes")
+        var requested = false
+        var done = false
+        store.watchSnapshotDidChange = {
+            if requested, !done, !store.cloudSwitchInProgress, store.cloudRequested, persistence.cloudEnabled {
+                done = true
+                completed.fulfill()
+            }
+        }
+        duringLocalOpen = {
+            guard !requested else { return }
+            requested = true
+            store.requestCloud(true)
+        }
+        store.requestCloud(false)
+        await fulfillment(of: [completed], timeout: 10)
+        XCTAssertTrue(requested)
+        XCTAssertEqual(persistence.durableCloudRequest, true)
+        XCTAssertEqual(try persistence.babies(), [baby])
+        try await persistence.closeStoresForTesting()
+    }
+
     func testAccountChangeHidesProjectionUntilOwnershipIsReconfirmed() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -18,6 +467,9 @@ final class AppStoreTests: XCTestCase {
         try await persistence.switchCloud(to: true)
         try await store.refresh()
         XCTAssertEqual(store.babies.map(\.id), [baby.id])
+        await store.checkAccount()
+        XCTAssertTrue(persistence.isLoaded)
+        XCTAssertEqual(persistence.currentUserRecordName, "account-A")
         persistence.cloudAccountDidChange = { _ in store.handleCloudAccountChange() }
 
         persistence.handleAccountChanged()

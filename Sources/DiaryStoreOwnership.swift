@@ -42,13 +42,20 @@ struct DiaryStoreOwnership: Codable, Equatable {
     let environment: String?
     let pairID: UUID?
     let initializing: Bool
+    /// Fingerprints of the detached local source at the commit boundary.
+    /// Missing in older proofs; a pathname alone never authorizes cleanup.
+    let sourceDigests: [String: String]?
+    let sourceQuarantined: Bool?
+    let cloudRequested: Bool?
 
     static let local = Self(scope: .local, account: nil, container: nil, environment: nil,
-                            pairID: nil, initializing: false)
+                            pairID: nil, initializing: false, sourceDigests: nil,
+                            sourceQuarantined: nil, cloudRequested: nil)
 
     static func cloud(account: String, pairID: UUID? = nil) -> Self {
         Self(scope: .cloud, account: account, container: AppConfiguration.cloudKitContainer,
-             environment: AppConfiguration.cloudKitEnvironment, pairID: pairID, initializing: false)
+             environment: AppConfiguration.cloudKitEnvironment, pairID: pairID, initializing: false,
+             sourceDigests: nil, sourceQuarantined: nil, cloudRequested: nil)
     }
 
     static let filename = "DiaryStoreAccess.json"
@@ -63,7 +70,26 @@ struct DiaryStoreOwnership: Codable, Equatable {
 
     func withInitializing(_ value: Bool) -> Self {
         Self(scope: scope, account: account, container: container, environment: environment,
-             pairID: pairID, initializing: value)
+             pairID: pairID, initializing: value, sourceDigests: sourceDigests,
+             sourceQuarantined: sourceQuarantined, cloudRequested: cloudRequested)
+    }
+
+    func withSourceDigests(_ value: [String: String]?) -> Self {
+        Self(scope: scope, account: account, container: container, environment: environment,
+             pairID: pairID, initializing: initializing, sourceDigests: value,
+             sourceQuarantined: nil, cloudRequested: cloudRequested)
+    }
+
+    func withSourceQuarantined() -> Self {
+        Self(scope: scope, account: account, container: container, environment: environment,
+             pairID: pairID, initializing: initializing, sourceDigests: sourceDigests,
+             sourceQuarantined: true, cloudRequested: cloudRequested)
+    }
+
+    func withCloudRequested(_ value: Bool?) -> Self {
+        Self(scope: scope, account: account, container: container, environment: environment,
+             pairID: pairID, initializing: initializing, sourceDigests: sourceDigests,
+             sourceQuarantined: sourceQuarantined, cloudRequested: value)
     }
 
     func matchesCloud(account: String) -> Bool {

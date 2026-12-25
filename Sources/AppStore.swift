@@ -253,7 +253,12 @@ final class AppStore {
     private var cloudImport = CloudSetupState()
     private let storesPreferences: Bool
     private(set) var cloudRequested = false
+    private var cloudRequestRevision = UUID()
+    private var hasRuntimeCloudRequest = false
     private(set) var invitation: PendingFamilyInvitation?
+    #if DEBUG
+        var pendingInvitationForTesting = false
+    #endif
     private(set) var invitationFailure: String?
     private(set) var joinedDiaryID: UUID?
     private(set) var inviteSuggestionID: UUID?
@@ -317,13 +322,13 @@ final class AppStore {
                 String(localized: "Удаление дневника не завершено. Повторите проверку перед созданием нового.")
             )
         }
-        if baby != nil, invitation == nil || hasOpenedDiary {
+        if baby != nil, !hasPendingInvitation || hasOpenedDiary || !cloudRequested {
             return .diary
         }
         if babies.isEmpty, !accessBlockedDiaryIDs.isEmpty {
             return .restoreFailed(String(localized: "Доступ к дневнику пока не подтверждён. Данные сохранены."))
         }
-        if invitation != nil || invitationFailure != nil {
+        if hasPendingInvitation || invitationFailure != nil {
             return .joining
         }
         if cloudSwitchInProgress {
@@ -342,6 +347,15 @@ final class AppStore {
     }
 
     private var hasOpenedDiary = false
+
+    private var hasPendingInvitation: Bool {
+        #if DEBUG
+            if pendingInvitationForTesting {
+                return true
+            }
+        #endif
+        return invitation != nil
+    }
 
     var canChangeCloudMode: Bool {
         canBeginDiaryOperation && !pairedRecoveryInProgress && !persistence.hasPendingPairedRecovery
@@ -648,9 +662,13 @@ final class AppStore {
 
     private static func configureUIFamilyAccess(_ persistence: Persistence, testing: Bool, enabled: Bool) {
         #if DEBUG
-            if testing, enabled {
+            if testing {
+                // Mirroring is disabled for all UI-test descriptions. Keep
+                // their store identity isolated from the host Apple account.
                 persistence.storeAccountProvider = { "ui-fixture-account" }
-                persistence.sharedAccessOverride = { _ in .readWrite }
+                if enabled {
+                    persistence.sharedAccessOverride = { _ in .readWrite }
+                }
             }
         #endif
     }
@@ -948,8 +966,10 @@ final class AppStore {
         prepareLaunchPreferences()
         do {
             try await photoGallery.withExclusiveAccess {
-                try await persistence.load()
+                try await persistence
+                    .load(cloudRequestOverride: hasRuntimeCloudRequest && !cloudRequested ? false : nil)
             }
+            try restoreDurableCloudRequest()
             try await resumePendingDiaryDeletion()
             #if DEBUG
                 try await prepareLaunchFixtures()
@@ -993,9 +1013,18 @@ final class AppStore {
                 await checkAccount()
             }
         } catch {
-            loadFailed = true
-            errorMessage = launchFailureMessage(error)
+            handleStoreLaunchFailure(error)
         }
+    }
+
+    private func handleStoreLaunchFailure(_ error: Error) {
+        if persistence.isStoreAuthorizationUnavailable {
+            cloudRequestRevision = UUID()
+            hasRuntimeCloudRequest = false
+            cloudRequested = false
+        }
+        loadFailed = true
+        errorMessage = launchFailureMessage(error)
     }
 
     private func resumePendingDiaryDeletion() async throws {
@@ -2557,6 +2586,11 @@ final class AppStore {
     }
 
     func handleCloudAccountChange() {
+        cloudRequestRevision = UUID()
+        if hasRuntimeCloudRequest {
+            hasRuntimeCloudRequest = false
+            cloudRequested = persistence.durableCloudRequest ?? false
+        }
         if persistence.isStoreAccessSuspended {
             // A raw account signal is not a confirmed sign-out. Hide the old
             // projection without deleting data while the store is reverified.
@@ -2704,7 +2738,7 @@ final class AppStore {
 
     func finishPairedRecovery() {
         pairedRecoveryInProgress = false
-        if cloudRequested != persistence.cloudEnabled {
+        if hasRuntimeCloudRequest || cloudRequested != persistence.cloudEnabled {
             scheduleCloudSwitch()
         }
     }
@@ -2810,7 +2844,23 @@ final class AppStore {
     }
 
     func requestCloud(_ enabled: Bool) {
+        guard !persistence.isStoreAuthorizationUnavailable else {
+            cloudSwitchFailure = Persistence.Failure.accountUnavailable.localizedDescription
+            return
+        }
         cloudRequested = enabled
+        cloudRequestRevision = UUID()
+        hasRuntimeCloudRequest = true
+        do {
+            if !pairedRecoveryInProgress {
+                try persistence.recordCloudRequest(enabled)
+            }
+        } catch {
+            cloudRequested = persistence.cloudEnabled
+            failedCloudTarget = enabled
+            cloudSwitchFailure = error.localizedDescription
+            return
+        }
         cloudSwitchFailure = nil
         failedCloudTarget = nil
         if importingDiary, enabled != persistence.cloudEnabled {
@@ -2823,6 +2873,12 @@ final class AppStore {
     private func scheduleCloudSwitch(reopen: Bool = false) {
         guard ready, cloudSwitchTask == nil else { return }
         if !reopen, cloudRequested == persistence.cloudEnabled, persistence.cloudStartupError == nil {
+            do {
+                try persistence.recordCloudRequest(cloudRequested)
+            } catch {
+                cloudSwitchFailure = error.localizedDescription
+                return
+            }
             saveCloudPreference()
             updateCloudStatus()
             return
@@ -2839,10 +2895,12 @@ final class AppStore {
             invalidateAutoExport()
         }
         cloudSwitchTask = Task {
+            var appliedRevision: UUID?
             await photoGallery.withExclusiveAccess {
                 // Onboarding can choose local mode while a photo operation is finishing.
                 if reopen || cloudRequested != persistence.cloudEnabled || persistence.cloudStartupError != nil {
-                    await applyCloudMode(cloudRequested, reopen: reopen)
+                    appliedRevision = cloudRequestRevision
+                    await applyCloudMode(cloudRequested, reopen: reopen, revision: cloudRequestRevision)
                 } else {
                     saveCloudPreference()
                 }
@@ -2857,31 +2915,40 @@ final class AppStore {
             }
             updateCloudStatus()
             watchSnapshotDidChange?()
+            if let appliedRevision, appliedRevision != cloudRequestRevision {
+                scheduleCloudSwitch()
+                return
+            }
             if ready, persistence.cloudEnabled || storesPreferences {
                 await checkAccount()
             }
         }
     }
 
-    private func applyCloudMode(_ enabled: Bool, reopen: Bool) async {
+    private func applyCloudMode(_ enabled: Bool, reopen: Bool, revision: UUID) async {
         let previousGeneration = persistence.generation
         let previousHealthAccount = confirmedHealthAccount
         if let refreshTask {
             _ = try? await refreshTask.value
         }
         await milestoneLifecycle?.suspend()
+        guard revision == cloudRequestRevision else { return }
+        persistence.shouldCommitCloudSwitch = { [weak self] in self?.cloudRequested == true }
+        persistence.isCloudSwitchCurrent = { [weak self] in self?.cloudRequestRevision == revision }
+        defer {
+            persistence.shouldCommitCloudSwitch = nil
+            persistence.isCloudSwitchCurrent = nil
+        }
         do {
+            try persistence.recordCloudRequest(enabled)
             try await persistence.switchCloud(to: enabled, reopen: reopen)
             saveCloudPreference()
         } catch {
-            failedCloudTarget = enabled
-            cloudRequested = persistence.cloudEnabled
-            if persistence.isLoaded {
-                cloudSwitchFailure = enabled
-                    ? String(localized: "Не удалось включить iCloud. Повторите попытку.")
-                    : String(localized: "Не удалось отключить iCloud. Повторите попытку.")
+            if cloudRequestRevision != revision {
+                failedCloudTarget = nil
+                cloudSwitchFailure = nil
             } else {
-                cloudSwitchFailure = error.localizedDescription
+                applyCloudSwitchFailure(error, enabled: enabled)
             }
         }
         if persistence.generation != previousGeneration || !persistence.isLoaded {
@@ -2922,6 +2989,38 @@ final class AppStore {
         }
         if widgetProjectionGeneration != persistence.generation || !persistence.isLoaded {
             scheduleOutputs()
+        }
+    }
+
+    private func restoreDurableCloudRequest() throws {
+        if hasRuntimeCloudRequest {
+            try persistence.recordCloudRequest(cloudRequested)
+            return
+        }
+        guard let requested = persistence.durableCloudRequest else { return }
+        cloudRequested = requested
+        if invitation != nil, !requested {
+            return
+        }
+        saveCloudPreference()
+    }
+
+    private func applyCloudSwitchFailure(_ error: Error, enabled: Bool) {
+        failedCloudTarget = enabled
+        if enabled, persistence.hasCloudStoreOwnership, persistence.durableCloudRequest == true {
+            cloudRequested = true
+            saveCloudPreference()
+        } else {
+            cloudRequested = persistence.cloudEnabled
+        }
+        if case Persistence.Failure.noAccount = error {
+            cloudSwitchFailure = error.localizedDescription
+        } else if persistence.isLoaded {
+            cloudSwitchFailure = enabled
+                ? String(localized: "Не удалось включить iCloud. Повторите попытку.")
+                : String(localized: "Не удалось отключить iCloud. Повторите попытку.")
+        } else {
+            cloudSwitchFailure = error.localizedDescription
         }
     }
 
@@ -4355,7 +4454,7 @@ final class AppStore {
 
     func checkAccount() async {
         #if DEBUG
-            if ProcessInfo.processInfo.arguments.contains("--cached-family-fixture"), familyRosterCache != nil {
+            if useDebugAccountFixtureIfNeeded() {
                 return
             }
         #endif
@@ -4411,6 +4510,35 @@ final class AppStore {
         await recoverLegacyEventAuthors()
     }
 
+    #if DEBUG
+        private func useDebugAccountFixtureIfNeeded() -> Bool {
+            if ProcessInfo.processInfo.arguments.contains("--cached-family-fixture"), familyRosterCache != nil {
+                return true
+            }
+            guard shouldUseSyntheticAccountFixture else { return false }
+            applySyntheticAccountFixture()
+            return true
+        }
+
+        private var shouldUseSyntheticAccountFixture: Bool {
+            let arguments = ProcessInfo.processInfo.arguments
+            let uiTesting = arguments.contains("--ui-testing")
+            return (!storesPreferences && !uiTesting) || (uiTesting && arguments.contains("--family-fixture"))
+        }
+
+        private func applySyntheticAccountFixture() {
+            guard ready, persistence.isLoaded, !cloudSwitchInProgress,
+                  let owner = persistence.confirmedStoreOwnership, owner.scope == .cloud,
+                  let account = owner.account else { return }
+            let previous = persistence.currentUserRecordName
+            guard persistence.rememberCurrentUserRecordName(account) else { return }
+            cloudAccountAvailable = true
+            cloudAccountFailure = nil
+            applyVerifiedPartnerAccount(account, previous: previous)
+            updateCloudStatus()
+        }
+    #endif
+
     private func resolvePartnerAccountSignOut(_ result: Result<CKAccountStatus, Error>) {
         switch result {
         case .success(.noAccount), .success(.restricted):
@@ -4431,6 +4559,7 @@ final class AppStore {
             milestoneCloudAccountDenied = false
             bindHealth()
         case .success(.noAccount), .success(.restricted):
+            invalidateStoreOnAccountDenial()
             verifiedHealthAccount = nil
             bindHealth()
             if persistence.milestoneCloudFallback {
@@ -4452,6 +4581,35 @@ final class AppStore {
         UserDefaults.standard.removeObject(forKey: Self.hadHealthAccountKey)
     }
 
+    private func invalidateStoreOnAccountDenial() {
+        #if DEBUG
+            // UI tests exercise .noAccount presentation with a synthetic,
+            // non-mirroring store identity, not a real sign-out transition.
+            if ProcessInfo.processInfo.arguments.contains("--ui-testing") {
+                return
+            }
+        #endif
+        guard persistence.invalidateCloudStoreForConfirmedDenial() else { return }
+        if ready, persistence.isStoreAccessSuspended {
+            handleCloudAccountChange()
+        }
+        // The invalidation can reset the check ID before checkAccount resumes.
+        // Resolve synchronously after accountDidChange armed the card decision.
+        PartnerPushClient.shared?.accountCheckResolved(outcome: .signedOut)
+    }
+
+    #if DEBUG
+        func applyAccountStatusForTesting(_ result: Result<CKAccountStatus, Error>) async {
+            let checkID = UUID()
+            cloudAccountCheckID = checkID
+            if persistence.cloudEnabled {
+                await applyCloudAccountStatus(result)
+            } else {
+                await resolveLocalHealthAccount(result, checkID: checkID)
+            }
+        }
+    #endif
+
     private func rememberHealthAccount() {
         guard !hadHealthAccount else { return }
         hadHealthAccount = true
@@ -4467,6 +4625,7 @@ final class AppStore {
             cloudAccountFailure = cloudAccountAvailable ? nil :
                 String(localized: "Войдите в iCloud в настройках iPhone.")
             if status == .noAccount || status == .restricted {
+                invalidateStoreOnAccountDenial()
                 healthAccessUpdates?.setAccount(nil)
                 healthAccountBlocked = true
                 milestoneCloudAccountDenied = true
@@ -4743,6 +4902,10 @@ final class AppStore {
         String(localized: "Не удалось открыть приглашение. Попросите другого родителя отправить его ещё раз.")
 
     func receiveInvitation(_ metadata: CKShare.Metadata) {
+        guard !persistence.isStoreAuthorizationUnavailable else {
+            invitationFailure = Persistence.Failure.accountUnavailable.localizedDescription
+            return
+        }
         if acceptingInvitation, invitation?.metadata.share.recordID == metadata.share.recordID {
             return
         }

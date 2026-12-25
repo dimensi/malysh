@@ -1093,6 +1093,26 @@ final class WatchSyncTests: XCTestCase {
         XCTAssertTrue(reply.isEmpty)
         await persistence.waitForAccountInvalidation()
 
+        // A cold background delivery under B must not use A's durable success
+        // to reopen the pair or return a snapshot before the scene is ready.
+        let cold = Persistence(directory: directory.appending(path: "store"), cloudEnabled: true) {
+            $0.cloudKitContainerOptions = nil
+        }
+        let coldContainer = cold.container
+        cold.storeAccountProvider = { "account-B" }
+        let other = CareActivityRuntime(persistence: cold, coordinator: RecordingCareCoordinator(),
+                                        isApplicationActive: { false })
+        let retry = WatchPhoneBridge(
+            runtime: other,
+            sync: WatchPhoneSync(store: other.store, directory: directory.appending(path: "receipts")),
+            fallback: fallback, session: nil
+        )
+        let denied = await retry.handle(operation: data, refresh: false)
+        XCTAssertTrue(denied.isEmpty)
+        XCTAssertFalse(cold.isLoaded)
+        XCTAssertTrue(coldContainer.persistentStoreCoordinator.persistentStores.isEmpty)
+        XCTAssertTrue(other.store.visibleBabies.isEmpty)
+
         fallback.onStarted = nil
         let replay = await bridge.handle(operation: data, refresh: false)
         let receipt = try JSONDecoder().decode(WatchReceipt.self, from: XCTUnwrap(replay[WatchWire.receipt] as? Data))
