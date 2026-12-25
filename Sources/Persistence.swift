@@ -837,17 +837,17 @@ final class Persistence {
         return root
     }
 
-    private func diaryAccess(to root: NSManagedObjectID) -> DiaryAccessDecision {
-        guard let store = root.persistentStore else { return .unavailable }
+    func diaryAccess(to root: NSManagedObjectID) -> DiaryAccessDecision {
+        guard isLoaded, let store = root.persistentStore else { return .unavailable }
         if store == privateStore {
-            return .readWrite
+            return store.isReadOnly ? .readOnly : .readWrite
         }
         guard store == sharedStore else { return .unavailable }
-        return sharedDiaryAccess(root)
+        let access = sharedDiaryAccess(root)
+        return store.isReadOnly && access.canWrite ? .readOnly : access
     }
 
-    func sharedDiaryAccess(_ objectID: NSManagedObjectID) -> DiaryAccessDecision {
-        guard isLoaded else { return .unavailable }
+    private func sharedDiaryAccess(_ objectID: NSManagedObjectID) -> DiaryAccessDecision {
         #if DEBUG
             if let sharedAccessOverride {
                 return sharedAccessOverride(objectID)

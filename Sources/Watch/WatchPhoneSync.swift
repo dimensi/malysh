@@ -1,4 +1,3 @@
-import CloudKit
 import CoreData
 import Foundation
 
@@ -53,7 +52,7 @@ final class WatchPhoneSync {
         var statisticsBudget = 192
         var resolving = Array(store.resolvingDiaryIDs)
         let diaries = try store.visibleBabies.compactMap { baby -> WatchDiary? in
-            let access = try access(babyID: baby.id)
+            let access = try store.persistence.diaryAccess(babyID: baby.id)
             switch access {
             case .resolving:
                 resolving.append(baby.id)
@@ -227,7 +226,7 @@ final class WatchPhoneSync {
     }
 
     private func requireWritableDiary(_ id: UUID) throws {
-        switch try access(babyID: id) {
+        switch try store.persistence.diaryAccess(babyID: id) {
         case .readWrite:
             guard store.visibleBabies.contains(where: { $0.id == id }) else {
                 if store.resolvingDiaryIDs.contains(id) {
@@ -308,23 +307,6 @@ final class WatchPhoneSync {
             throw Retry.storeUnavailable
         }
         return !transactions.isEmpty
-    }
-
-    typealias DiaryAccess = DiaryAccessDecision
-
-    private func access(babyID: UUID) throws -> DiaryAccess {
-        try store.persistence.diaryAccess(babyID: babyID)
-    }
-
-    static func checkSharedAccess(_ objectID: NSManagedObjectID, persistence: Persistence) -> DiaryAccess {
-        persistence.sharedDiaryAccess(objectID)
-    }
-
-    static func participantAccess(
-        status: CKShare.ParticipantAcceptanceStatus?,
-        permission: CKShare.ParticipantPermission?
-    ) -> DiaryAccess? {
-        DiaryAccessDecision.participant(status: status, permission: permission)
     }
 
     private func checkReady() throws {

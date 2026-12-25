@@ -799,7 +799,7 @@ final class WatchSyncTests: XCTestCase {
         await store.load(checkCloudAccount: false)
         try store.createFirstDiary(name: "Личный", birthDate: nil)
         let privateID = try XCTUnwrap(store.baby?.id)
-        var access: WatchPhoneSync.DiaryAccess = .readWrite
+        var access: DiaryAccessDecision = .readWrite
         persistence.sharedAccessOverride = { _ in access }
         let shared = try await insertCachedSharedDiary(in: store)
         try store.selectAndReload(shared.id)
