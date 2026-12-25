@@ -105,8 +105,8 @@ final class WatchPhoneBridge: NSObject, WCSessionDelegate {
                 let operation = try JSONDecoder().decode(WatchOperation.self, from: data)
                 let receipt = try sync.receive(operation)
                 publish(receipt.snapshot)
-                await updateFallback(for: operation, receipt: receipt)
-                return try [WatchWire.receipt: JSONEncoder().encode(receipt)]
+                let reply = try await updateFallback(for: operation, receipt: receipt)
+                return try [WatchWire.receipt: JSONEncoder().encode(reply)]
             }
             if refresh {
                 let snapshot = try sync.snapshot(refresh: true)
@@ -122,7 +122,7 @@ final class WatchPhoneBridge: NSObject, WCSessionDelegate {
     /// A Watch delivery cannot request a new Live Activity: ActivityKit permits that only
     /// in the foreground or from a `LiveActivityIntent`. Keep the saved timer and explain
     /// through an authorized local notification how to reveal its card.
-    private func updateFallback(for operation: WatchOperation, receipt: WatchReceipt) async {
+    private func updateFallback(for operation: WatchOperation, receipt: WatchReceipt) async throws -> WatchReceipt {
         if case .finish = operation.action {
             // A rejected finish can mean the timer was already ended elsewhere (remove
             // the stale hint) or that only its side changed (keep the hint).
@@ -134,33 +134,39 @@ final class WatchPhoneBridge: NSObject, WCSessionDelegate {
             if receipt.rejection == nil || stillActive == false {
                 clearFallback(for: operation.eventID)
             }
-            return
+            return receipt
         }
         guard receipt.rejection == nil,
               let kind = operation.action.startedTimerKind
-        else { return }
+        else { return receipt }
         // A replayed start still succeeds after a later finish. The receipt's fresh
         // snapshot is authoritative; do not resurrect a hint for an ended timer.
         guard isActive(operation, in: receipt), liveActivitiesEnabled(),
               !hasActiveActivity(operation.eventID)
         else {
             clearFallback(for: operation.eventID)
-            return
+            return receipt
         }
         // Reuse the same gate as the coordinator: foreground or a LiveActivityIntent
         // action can start the card now, so the hint is unnecessary.
         guard !runtime.isApplicationActive, !runtime.store.allowsActivityStart() else {
             fallbackScheduled.remove(operation.eventID)
-            return
+            return receipt
         }
-        guard fallbackScheduled.insert(operation.eventID).inserted else { return }
+        guard fallbackScheduled.insert(operation.eventID).inserted else { return receipt }
+        let generation = runtime.store.persistence.generation
         await fallback.timerStarted(eventID: operation.eventID, kind: kind)
         // A concurrent finish or scene activation can clear the marker while the
         // notification is being scheduled; do not let the stale hint survive it.
-        guard fallbackScheduled.contains(operation.eventID) else {
+        if !fallbackScheduled.contains(operation.eventID) {
             clearFallback(for: operation.eventID)
-            return
         }
+        // The outcome is durable, but the snapshot can lose access during
+        // notification scheduling. Retry on a new generation, never resend it.
+        try runtime.store.persistence.requireStoreGeneration(generation)
+        let snapshot = try sync.snapshot()
+        publish(snapshot)
+        return WatchReceipt(operationID: receipt.operationID, rejection: receipt.rejection, snapshot: snapshot)
     }
 
     private func clearFallback(for eventID: UUID) {

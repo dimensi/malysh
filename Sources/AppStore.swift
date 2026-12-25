@@ -175,7 +175,8 @@ final class AppStore {
     @ObservationIgnored private(set) var accessBlockedSelectionID: UUID?
     @ObservationIgnored private var accessVisibilityChanged = false
     var resolvingDiaryIDs: Set<UUID> {
-        Set(accessBlockedDiaryIDs.filter { (try? persistence.diaryAccess(babyID: $0)) == .resolving })
+        // Permission may recover before refresh restores the hidden projection.
+        accessBlockedDiaryIDs.filter { (try? persistence.diaryAccess(babyID: $0)) != .unavailable }
     }
 
     @ObservationIgnored private var revokedDiaryIDs: Set<UUID> = []
@@ -2585,6 +2586,7 @@ final class AppStore {
             accessBlockedSelectionID = nil
             daySections = [:]
             pendingPartnerNotifications = []
+            activeTimersDidChange?([])
             publishOutputsNow(forceReminder: true, forceWidgetReload: true)
         }
         healthAccessUpdates?.setAccount(nil)

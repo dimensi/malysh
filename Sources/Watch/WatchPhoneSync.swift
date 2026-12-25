@@ -226,19 +226,25 @@ final class WatchPhoneSync {
                                 snapshot: snapshot(rejectedDiary: rejectedDiary))
     }
 
-    /// Returns the authoritative events only when the timer no longer matches the command.
-    private func apply(_ operation: WatchOperation, author: String) throws -> [CareEvent]? {
-        switch try access(babyID: operation.babyID) {
+    private func requireWritableDiary(_ id: UUID) throws {
+        switch try access(babyID: id) {
         case .readWrite:
-            break
+            guard store.visibleBabies.contains(where: { $0.id == id }) else {
+                if store.resolvingDiaryIDs.contains(id) {
+                    throw Retry.storeUnavailable
+                }
+                throw WatchRejection.diaryUnavailable
+            }
         case .readOnly, .unavailable:
             throw WatchRejection.diaryUnavailable
         case .resolving:
             throw Retry.storeUnavailable
         }
-        guard store.visibleBabies.contains(where: { $0.id == operation.babyID }) else {
-            throw WatchRejection.diaryUnavailable
-        }
+    }
+
+    /// Returns the authoritative events only when the timer no longer matches the command.
+    private func apply(_ operation: WatchOperation, author: String) throws -> [CareEvent]? {
+        try requireWritableDiary(operation.babyID)
         if case .stoolDetails = operation.action {
             try applyStoolDetails(operation, author: author)
             return nil

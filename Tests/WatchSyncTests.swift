@@ -865,6 +865,11 @@ final class WatchSyncTests: XCTestCase {
         XCTAssertEqual(legacyState.rejection, .diaryUnavailable)
 
         access = .readWrite
+        // AW: permission can recover before the hidden projection is restored.
+        // A terminal receipt here would discard the queued start on the Watch.
+        XCTAssertThrowsError(try sync.receive(operation))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: receipts.appending(path: operation.id.uuidString).path))
+        XCTAssertTrue(try sync.snapshot().resolvingDiaryIDs?.contains(shared.id) == true)
         try await store.refresh()
         try store.selectAndReload(shared.id)
         XCTAssertTrue(try persistence.events(babyID: shared.id).isEmpty)
@@ -1058,6 +1063,44 @@ final class WatchSyncTests: XCTestCase {
         XCTAssertTrue(fallback.stopped.contains(remoteOperation.eventID))
     }
 
+    // AW/DA: the notification callback can outlive the store generation that
+    // committed the timer. Do not transmit its old snapshot on either transport.
+    func testWatchReplyCannotOutliveAccountDuringFallback() async throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let persistence = Persistence(directory: directory.appending(path: "store"), cloudEnabled: true) {
+            $0.cloudKitContainerOptions = nil
+        }
+        persistence.storeAccountProvider = { "account-A" }
+        try await persistence.load()
+        let diary = Baby(name: "A")
+        try persistence.saveBaby(diary)
+        let runtime = CareActivityRuntime(persistence: persistence, coordinator: RecordingCareCoordinator(),
+                                          isApplicationActive: { false })
+        let fallback = RecordingWatchFallback()
+        fallback.onStarted = { persistence.handleAccountChanged() }
+        let bridge = WatchPhoneBridge(
+            runtime: runtime,
+            sync: WatchPhoneSync(store: runtime.store, directory: directory.appending(path: "receipts")),
+            fallback: fallback, liveActivitiesEnabled: { true }, hasActiveActivity: { _ in false }, session: nil
+        )
+        let operation = WatchOperation(babyID: diary.id, action: .startSleep)
+        let data = try JSONEncoder().encode(operation)
+        let reply = await bridge.handle(operation: data, refresh: false)
+        XCTAssertEqual(fallback.started.map(\.eventID), [operation.eventID])
+        XCTAssertFalse(persistence.isLoaded)
+        XCTAssertTrue(fallback.stopped.contains(operation.eventID))
+        XCTAssertTrue(reply.isEmpty)
+        await persistence.waitForAccountInvalidation()
+
+        fallback.onStarted = nil
+        let replay = await bridge.handle(operation: data, refresh: false)
+        let receipt = try JSONDecoder().decode(WatchReceipt.self, from: XCTUnwrap(replay[WatchWire.receipt] as? Data))
+        XCTAssertNil(receipt.rejection)
+        XCTAssertEqual(try persistence.events(babyID: diary.id).map(\.id), [operation.eventID])
+        try await persistence.closeStoresForTesting()
+    }
+
     // AW/AT: a start correction moves the same timer on the phone, keeps its side
     // switch time, rejects a stale expectation, and replays from the offline queue.
     func testWatchStartAdjustmentSyncsAndReplaysOffline() async throws {
@@ -1184,9 +1227,11 @@ final class WatchSyncTests: XCTestCase {
 private final class RecordingWatchFallback: WatchTimerFallbackNotifying {
     var started: [(eventID: UUID, kind: EventKind)] = []
     var stopped: [UUID] = []
+    var onStarted: (() -> Void)?
 
     func timerStarted(eventID: UUID, kind: EventKind) async {
         started.append((eventID, kind))
+        onStarted?()
     }
 
     func timerStopped(eventID: UUID) {
