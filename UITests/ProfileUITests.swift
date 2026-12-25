@@ -211,7 +211,7 @@ final class ProfileUITests: XCTestCase {
         XCTAssertTrue(parent.label.contains("Nikita"))
         XCTAssertTrue(parent.label.contains("Папа"))
         returnToSettingsRoot(app, from: "Семья и доступ")
-        enableCloudSync(app)
+        setCloudSync(app, enabled: true)
         returnToSettingsRoot(app, from: "iCloud")
         XCTAssertTrue(family.waitUntilHittable())
         family.tap()
@@ -219,6 +219,11 @@ final class ProfileUITests: XCTestCase {
         let familyStatus = app.descendants(matching: .any).matching(identifier: "family.status").firstMatch
         XCTAssertTrue(familyStatus.waitUntilExists(timeout: 5))
         reveal(app.buttons["invite-family"], in: app)
+        // DA: the committed cloud request survives relaunch. Explicitly
+        // return to local mode before checking the private profile offline.
+        returnToSettingsRoot(app, from: "Семья и доступ")
+        setCloudSync(app, enabled: false)
+        XCTAssertTrue(app.staticTexts["Записи сохраняются на этом iPhone"].waitUntilExists(timeout: 5))
         app.terminate()
         app.launchArguments = testLaunchArguments(["--ui-testing", "--pro-locked"])
         app.launch()
@@ -233,12 +238,13 @@ final class ProfileUITests: XCTestCase {
         XCTAssertTrue(parent.label.contains("Папа"))
     }
 
-    private func enableCloudSync(_ app: XCUIApplication) {
+    private func setCloudSync(_ app: XCUIApplication, enabled: Bool) {
         let cloud = app.buttons["settings.icloud"]
         reveal(cloud, in: app)
         cloud.tap()
         let toggle = app.switches["cloud-toggle"]
         reveal(toggle, in: app)
+        XCTAssertEqual(toggle.value as? String, enabled ? "0" : "1")
         let control = toggle.switches.firstMatch
         if control.exists {
             control.tap()
@@ -246,7 +252,7 @@ final class ProfileUITests: XCTestCase {
             toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
         }
         reveal(toggle, in: app)
-        XCTAssertEqual(toggle.value as? String, "1")
+        XCTAssertEqual(toggle.value as? String, enabled ? "1" : "0")
     }
 
     func testLanguageSettingsEntryOpensSystemSettings() {
