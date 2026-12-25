@@ -128,6 +128,25 @@ func TestHealthDeletionFenceHTTP(t *testing.T) {
 	sendTo("/v2/health", compact, 503)
 	other.Action, other.Blob = "pull", nil
 	send(other, 200)
+	// Another owner device can rotate the key while a prepare is in
+	// transit. Retiring that old intent must not require or change the new key.
+	stale := other
+	stale.Action, stale.Version = "prepareDeletion", &one
+	stale.OperationID = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+	stale.DeletionMode, stale.DeletionRevision = "present", &rev0
+	status(stale, "notApplied")
+	rotate := other
+	rotate.Action, rotate.Version, rotate.Blob, rotate.NewCapability = "push", &one, &blob, &wrongKey
+	send(rotate, 200)
+	status(stale, "notApplied")
+	retire := stale
+	retire.Action, retire.Roster = "abandonDeletion", nil
+	send(retire, 200)
+	status(stale, "abandoned")
+	send(stale, 409)
+	send(other, 403)
+	other.Capability = wrongKey
+	send(other, 200)
 
 	cancel := ownerReq
 	cancel.Action, cancel.OperationID, cancel.Roster = "cancelDeletion", prepare.OperationID, nil

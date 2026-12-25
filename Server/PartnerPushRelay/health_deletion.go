@@ -197,15 +197,19 @@ func healthDeletionStatus(state healthRosterState, head healthSnapshot, intent h
 		}
 		return receipt.Outcome, nil
 	}
+	// Only the verified owner can query or retire an intent. A rotation can
+	// change the head capability without installing any deletion fence. Do
+	// not bind the original intent to the new key: this result authorizes
+	// neither access to the new head nor preparation of its deletion.
+	if state.Deletion == nil && state.DeletionRevision == intent.Revision {
+		return "notApplied", nil
+	}
 	if state.Deletion != nil && !matchesHealthCapability(state.Deletion.CapabilityHash, digest(intent.Capability)) {
 		return "", healthWrongCode
 	}
 	if state.Deletion == nil && intent.Mode != "accessOnly" && head.Capability != "" &&
 		!matchesHealthCapability(head.Capability, intent.Capability) {
 		return "", healthWrongCode
-	}
-	if state.Deletion == nil && state.DeletionRevision == intent.Revision {
-		return "notApplied", nil
 	}
 	return "unknown", nil
 }
