@@ -45,7 +45,7 @@ type healthRepository interface {
 	UpdateRoster(ctx context.Context, family, capability string, roster *storedRoster, revision *uint64) (version int64, found bool, err error)
 	PrepareDeletion(ctx context.Context, family string, intent healthDeletionIntent) (healthSnapshot, error)
 	ResolveDeletion(ctx context.Context, family, operationID, capability string, commit bool) (healthSnapshot, error)
-	DeletionStatus(ctx context.Context, family string, intent healthDeletionIntent) (string, healthSnapshot, error)
+	ReconcileDeletion(ctx context.Context, family string, intent healthDeletionIntent, abandon bool) (string, healthSnapshot, error)
 }
 
 type healthAuthorize func(http.ResponseWriter, context.Context, healthRequest) (string, bool, healthAuthorization)
@@ -179,7 +179,7 @@ func (h healthHandler) sync(w http.ResponseWriter, req *http.Request) {
 		Diary:               input.Diary, WebAuthToken: input.WebAuthToken,
 	}
 	deletionAction := input.Action == "prepareDeletion" || input.Action == "cancelDeletion" ||
-		input.Action == "commitDeletion" || input.Action == "statusDeletion"
+		input.Action == "commitDeletion" || input.Action == "statusDeletion" || input.Action == "abandonDeletion"
 	accessOnly := deletionAction && input.DeletionMode == "accessOnly"
 	if input.Environment != h.environment || !validString(input.Account, 255) ||
 		!signed.validCloudKitCredentials() || input.Version == nil || *input.Version < 0 ||
@@ -215,7 +215,7 @@ func (h healthHandler) sync(w http.ResponseWriter, req *http.Request) {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-	case "prepareDeletion", "statusDeletion":
+	case "prepareDeletion", "statusDeletion", "abandonDeletion":
 		if !validUUID(input.OperationID) || input.DeletionRevision == nil ||
 			(input.DeletionMode != "present" && input.DeletionMode != "absent" && !accessOnly) ||
 			(accessOnly && *input.Version != 0) ||
@@ -253,13 +253,13 @@ func (h healthHandler) sync(w http.ResponseWriter, req *http.Request) {
 	if deletionAction {
 		var result healthSnapshot
 		var err error
-		if input.Action == "prepareDeletion" || input.Action == "statusDeletion" {
+		if input.Action != "commitDeletion" && input.Action != "cancelDeletion" {
 			intent := healthDeletionIntent{
 				OperationID: input.OperationID, Mode: input.DeletionMode, Version: *input.Version,
 				Revision: *input.DeletionRevision, Capability: input.Capability,
 			}
-			if input.Action == "statusDeletion" {
-				status, snapshot, statusErr := repo.DeletionStatus(ctx, family, intent)
+			if input.Action != "prepareDeletion" {
+				status, snapshot, statusErr := repo.ReconcileDeletion(ctx, family, intent, input.Action == "abandonDeletion")
 				if statusErr != nil {
 					writeHealthRepositoryError(w, statusErr)
 					return

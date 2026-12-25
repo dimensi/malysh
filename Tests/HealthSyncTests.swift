@@ -402,6 +402,14 @@ import XCTest
             let beforeAccessOnly = try await owner.accessOnlyDeletionStatus(operationID: accessOnlyID, revision: 0)
             XCTAssertEqual(beforeAccessOnly.status, .notApplied)
             XCTAssertEqual(beforeAccessOnly.revision, 0)
+            let staleAccess = UUID()
+            let abandonedAccess = try await ownerWithoutShare.abandonDiaryDeletion(
+                key: nil, operationID: staleAccess, mode: .accessOnly, version: 0, revision: 0
+            )
+            XCTAssertEqual(abandonedAccess, 0)
+            await assertError(.stale) {
+                _ = try await owner.prepareAccessOnlyDeletion(operationID: staleAccess, revision: 0)
+            }
             let accessOnlyFence = try await owner.prepareAccessOnlyDeletion(operationID: accessOnlyID, revision: 0)
             XCTAssertEqual(accessOnlyFence, 1)
             let accessOnlyPending = try await ownerWithoutShare.accessOnlyDeletionStatus(
@@ -449,6 +457,20 @@ import XCTest
                 revision: capturedRevision
             )
             XCTAssertEqual(notApplied.status, .notApplied)
+            let late = UUID()
+            _ = try await ownerWithoutShare.abandonDiaryDeletion(
+                key: key, operationID: late, mode: .present, version: inspection.version, revision: capturedRevision
+            )
+            let closed = try await ownerWithoutShare.diaryDeletionStatus(
+                key: key, operationID: late, mode: .present, version: inspection.version, revision: capturedRevision
+            )
+            XCTAssertEqual(closed.status, .abandoned)
+            await assertError(.stale) {
+                _ = try await owner.prepareDiaryDeletion(
+                    key: self.key, operationID: late, mode: .present, version: inspection.version,
+                    revision: capturedRevision
+                )
+            }
             let fenced = try await owner.prepareDiaryDeletion(
                 key: key, operationID: operation, mode: .present, version: inspection.version,
                 revision: capturedRevision

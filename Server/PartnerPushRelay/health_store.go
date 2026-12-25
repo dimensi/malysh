@@ -334,7 +334,7 @@ func (r ydbHealthRepository) ResolveDeletion(ctx context.Context, family, operat
 	return result, err
 }
 
-func (r ydbHealthRepository) DeletionStatus(ctx context.Context, family string, intent healthDeletionIntent) (string, healthSnapshot, error) {
+func (r ydbHealthRepository) ReconcileDeletion(ctx context.Context, family string, intent healthDeletionIntent, abandon bool) (string, healthSnapshot, error) {
 	var status string
 	var result healthSnapshot
 	err := r.transact(ctx, func(ctx context.Context, tx table.TransactionActor) error {
@@ -349,10 +349,17 @@ func (r ydbHealthRepository) DeletionStatus(ctx context.Context, family string, 
 		if err := loadHealthDeletionReceipt(ctx, tx, family, intent.OperationID, &state); err != nil {
 			return err
 		}
-		status, err = healthDeletionStatus(state, head, intent)
+		var receipt *healthDeletionReceipt
+		status, receipt, err = reconcileHealthDeletion(state, head, intent, abandon)
+		if err != nil {
+			return err
+		}
 		result = head
 		result.DeletionRevision = state.DeletionRevision
-		return err
+		if receipt != nil {
+			return writeHealthDeletionReceipt(ctx, tx, family, *receipt)
+		}
+		return nil
 	})
 	return status, result, err
 }

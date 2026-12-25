@@ -82,6 +82,16 @@ func TestHealthDeletionFenceHTTP(t *testing.T) {
 	prepare.OperationID = "11111111-1111-4111-8111-111111111111"
 	prepare.DeletionMode, prepare.DeletionRevision = "present", &rev0
 	status(prepare, "notApplied")
+	// A status read is not a fence against a delayed prepare. Close only
+	// the stale intent, without interrupting the guest or a newer operation.
+	late := prepare
+	late.OperationID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+	abandon := late
+	abandon.Action, abandon.Roster = "abandonDeletion", nil
+	send(abandon, 200)
+	send(abandon, 200)
+	status(late, "abandoned")
+	send(late, 409)
 	changed := prepare
 	changed.Version = &zero
 	send(changed, 409)
@@ -101,6 +111,8 @@ func TestHealthDeletionFenceHTTP(t *testing.T) {
 	sendTo("/v2/health", guestBeforeFence, 200)
 	send(prepare, 200)
 	status(prepare, "pending")
+	abandon.OperationID = prepare.OperationID
+	send(abandon, 409)
 	send(prepare, 200) // lost acknowledgement
 	pull := ownerReq
 	pull.Action = "pull"
@@ -227,6 +239,14 @@ func TestHealthAccessOnlyDeletionFenceHTTP(t *testing.T) {
 	if got := send("/v2/health", status, 200).DeletionStatus; got != "notApplied" {
 		t.Fatalf("initial status: %s", got)
 	}
+	late := prepare
+	late.OperationID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+	abandon := late
+	abandon.Action = "abandonDeletion"
+	if got := send("/v2/health", abandon, 200).DeletionStatus; got != "abandoned" {
+		t.Fatalf("abandon status: %s", got)
+	}
+	send("/v2/health", late, 409)
 	send("/v2/health", prepare, 200)
 	send("/v2/health", prepare, 200)
 	if got := send("/v2/health", status, 200).DeletionStatus; got != "pending" {

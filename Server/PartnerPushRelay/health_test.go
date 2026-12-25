@@ -168,11 +168,18 @@ func (r *healthMemoryRepository) ResolveDeletion(_ context.Context, family, oper
 	return head, nil
 }
 
-func (r *healthMemoryRepository) DeletionStatus(_ context.Context, family string, intent healthDeletionIntent) (string, healthSnapshot, error) {
+func (r *healthMemoryRepository) ReconcileDeletion(_ context.Context, family string, intent healthDeletionIntent, abandon bool) (string, healthSnapshot, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	state, head := r.rosters[family], r.rows[family]
-	status, err := healthDeletionStatus(state, head, intent)
+	status, receipt, err := reconcileHealthDeletion(state, head, intent, abandon)
+	if receipt != nil {
+		if state.DeletionReceipts == nil {
+			state.DeletionReceipts = make(map[string]healthDeletionReceipt)
+		}
+		state.DeletionReceipts[intent.OperationID] = *receipt
+		r.rosters[family] = state
+	}
 	head.DeletionRevision = state.DeletionRevision
 	return status, head, err
 }

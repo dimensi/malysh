@@ -146,7 +146,7 @@ func TestHealthRepositoryYDB(t *testing.T) {
 		if _, _, err := repo.UpdateRoster(ctx, family, capability, roster, &restored.DeletionRevision); err != nil {
 			t.Fatal(err)
 		}
-		status, _, err := repo.DeletionStatus(ctx, family, intent)
+		status, _, err := repo.ReconcileDeletion(ctx, family, intent, false)
 		if err != nil || status != "cancelled" {
 			t.Fatalf("cancellation status: %q, %v", status, err)
 		}
@@ -161,6 +161,13 @@ func TestHealthRepositoryYDB(t *testing.T) {
 			t.Fatalf("rollback lost encrypted patches: %v", err)
 		}
 		intent.OperationID, intent.Revision = uuid.NewString(), 2
+		if status, _, err := repo.ReconcileDeletion(ctx, family, intent, true); err != nil || status != "abandoned" {
+			t.Fatalf("abandon intent: %q, %v", status, err)
+		}
+		if _, err := repo.PrepareDeletion(ctx, family, intent); !errors.Is(err, errHealthConflict) {
+			t.Fatalf("late prepare installed a fence after abandonment: %v", err)
+		}
+		intent.OperationID = uuid.NewString()
 		if _, err := repo.PrepareDeletion(ctx, family, intent); err != nil {
 			t.Fatal(err)
 		}
@@ -171,7 +178,7 @@ func TestHealthRepositoryYDB(t *testing.T) {
 		if _, err := repo.PrepareDeletion(ctx, family, intent); err != nil {
 			t.Fatal(err)
 		}
-		status, _, err = repo.DeletionStatus(ctx, family, firstIntent)
+		status, _, err = repo.ReconcileDeletion(ctx, family, firstIntent, false)
 		if err != nil || status != "cancelled" {
 			t.Fatalf("older cancellation receipt was lost: %q, %v", status, err)
 		}

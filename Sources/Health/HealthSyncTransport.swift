@@ -66,7 +66,7 @@ enum HealthDiaryDeletionMode: String, Codable, Sendable {
 }
 
 enum HealthDiaryDeletionStatus: String, Decodable, Sendable {
-    case notApplied, pending, cancelled, committed, unknown
+    case notApplied, pending, cancelled, committed, abandoned, unknown
 }
 
 struct HealthDeletionRemoteStatus: Equatable, Sendable {
@@ -204,6 +204,23 @@ struct HealthSyncTransport: Sendable {
             headOnly: true, operationID: operationID, deletionMode: mode, deletionRevision: revision
         )
         return try Self.deletionStatus(reply, missing: missing)
+    }
+
+    /// A status read cannot exclude a prepare still in transit. Only an
+    /// operation-scoped receipt proves that it will no longer be accepted.
+    func abandonDiaryDeletion(
+        key: Data?, operationID: UUID, mode: HealthDiaryDeletionMode, version: Int64, revision: UInt64
+    ) async throws -> UInt64 {
+        guard context.membership.diary.isOwner, (mode == .accessOnly) == (key == nil),
+              mode != .accessOnly || version == 0 else { throw HealthSyncError.permission }
+        let capability = try key.map { try HealthSyncCrypto.capability(for: $0) } ?? ""
+        let (reply, missing) = try await post(
+            "abandonDeletion", version: version, capability: capability, newCapability: nil, blob: nil,
+            headOnly: true, operationID: operationID, deletionMode: mode, deletionRevision: revision, accountOnly: true
+        )
+        let result = try Self.deletionStatus(reply, missing: missing)
+        guard result.status == .abandoned else { throw HealthSyncError.damaged }
+        return result.revision
     }
 
     /// Access-only never supplies a capability and never deletes the copy.

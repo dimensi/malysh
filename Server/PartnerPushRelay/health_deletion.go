@@ -161,6 +161,23 @@ func resolveHealthDeletion(state healthRosterState, head healthSnapshot, operati
 	return state, head, nil
 }
 
+// A read of "notApplied" cannot exclude a delayed prepare. Persist the
+// operation receipt in the same transaction as the check, without changing
+// the family revision, membership or encrypted head. Prepare reads this row.
+func reconcileHealthDeletion(state healthRosterState, head healthSnapshot, intent healthDeletionIntent, abandon bool) (string, *healthDeletionReceipt, error) {
+	status, err := healthDeletionStatus(state, head, intent)
+	if err != nil || !abandon || status == "abandoned" {
+		return status, nil, err
+	}
+	if status != "notApplied" {
+		return "", nil, errHealthConflict
+	}
+	return "abandoned", &healthDeletionReceipt{
+		OperationID: intent.OperationID, Outcome: "abandoned",
+		CapabilityHash: digest(intent.Capability), Fingerprint: intent.fingerprint(),
+	}, nil
+}
+
 // Status never creates or removes a fence. If history cannot prove this
 // operation's outcome, report unknown instead of interpreting it as absent.
 func healthDeletionStatus(state healthRosterState, head healthSnapshot, intent healthDeletionIntent) (string, error) {

@@ -611,6 +611,8 @@ import XCTest
                       pending == nil || pending == operationID else { throw HealthSyncError.stale }
                 pending = operationID
                 return 1
+            case .abandon:
+                throw HealthSyncError.stale
             case let .resolve(operationID, commit):
                 actions.append("commit")
                 guard commit, pending == operationID else { throw HealthSyncError.stale }
@@ -646,6 +648,8 @@ import XCTest
                     throw HealthSyncError.network
                 }
                 return 1
+            case .abandon:
+                throw HealthSyncError.stale
             case let .resolve(id, commit):
                 guard pending == id, commit else { throw HealthSyncError.stale }
                 actions.append("commit")

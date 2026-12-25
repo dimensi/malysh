@@ -26,6 +26,7 @@ enum HealthDeletionStatusResult: Equatable {
 
 enum HealthDeletionCommand: Sendable {
     case prepare(operationID: UUID, mode: HealthDiaryDeletionMode, version: Int64, revision: UInt64)
+    case abandon(operationID: UUID, mode: HealthDiaryDeletionMode, version: Int64, revision: UInt64)
     case resolve(operationID: UUID, commit: Bool)
 }
 
@@ -223,6 +224,10 @@ final class HealthSyncController {
                 return try await transport.prepareDiaryDeletion(
                     key: key, operationID: operationID, mode: mode, version: version, revision: revision
                 )
+            case let .abandon(operationID, mode, version, revision):
+                return try await transport.abandonDiaryDeletion(
+                    key: key, operationID: operationID, mode: mode, version: version, revision: revision
+                )
             case let .resolve(operationID, commit):
                 return try await transport.resolveDiaryDeletion(
                     key: key, operationID: operationID, commit: commit
@@ -240,6 +245,10 @@ final class HealthSyncController {
             case let .prepare(id, mode, version, revision):
                 guard mode == .accessOnly, version == 0 else { throw HealthSyncError.permission }
                 return try await transport.prepareAccessOnlyDeletion(operationID: id, revision: revision)
+            case let .abandon(id, mode, version, revision):
+                return try await transport.abandonDiaryDeletion(
+                    key: nil, operationID: id, mode: mode, version: version, revision: revision
+                )
             case let .resolve(id, commit):
                 return try await transport.resolveAccessOnlyDeletion(
                     operationID: id, commit: commit
@@ -316,7 +325,7 @@ final class HealthSyncController {
         try Task.checkCancellation()
         try validate()
         let operationID: UUID = switch command {
-        case let .prepare(id, _, _, _), let .resolve(id, _): id
+        case let .prepare(id, _, _, _), let .abandon(id, _, _, _), let .resolve(id, _): id
         }
         let channel = deletionKeyChannel(context: context, operationID: operationID)
         let key: Data

@@ -123,7 +123,8 @@ func healthIdentityAuthorization(resolve func(context.Context, string, string) (
 		if owner {
 			if input.Action == "revoke" || input.Action == "cancelDeletion" || input.Action == "commitDeletion" ||
 				(input.Action == "prepareDeletion" && input.DeletionMode == "accessOnly") ||
-				input.Action == "statusDeletion" || (input.Action == "inspect" && input.Roster == nil) {
+				input.Action == "statusDeletion" || input.Action == "abandonDeletion" ||
+				(input.Action == "inspect" && input.Roster == nil) {
 				if input.Roster != nil {
 					w.WriteHeader(http.StatusBadRequest)
 					return "", false, auth
