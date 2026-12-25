@@ -1074,6 +1074,22 @@ final class MalyshUITests: XCTestCase {
             XCTAssertTrue(language.waitUntilHittable(timeout: 5),
                           "\(item.language): language row is not reachable")
             XCTAssertEqual(language.label, item.languageSettingsLabel)
+            if !item.largeText {
+                let recovery = app.buttons["pairedRecovery.open"]
+                for _ in 0 ..< 6 where !recovery.isHittable {
+                    app.swipeDown()
+                }
+                XCTAssertTrue(recovery.waitUntilHittable(timeout: 5))
+                recovery.tap()
+                let diary = app.buttons["pairedRecovery.chooseDiary"]
+                let health = app.buttons["pairedRecovery.chooseHealth"]
+                XCTAssertTrue(diary.waitUntilHittable(timeout: 5))
+                XCTAssertEqual(diary.label, item.language == "kk-KZ" ? "Күнделік файлын таңдау" : "Choose diary file")
+                XCTAssertEqual(health.label, item.language == "kk-KZ" ? "Денсаулық көшірмесін таңдау"
+                    : "Choose health backup")
+                capture(app, name: "paired-recovery-\(item.language)")
+                app.buttons["settings.done"].tap()
+            }
             if item.language == "en", item.region == "DE" {
                 let done = app.buttons["settings.done"].firstMatch
                 XCTAssertTrue(done.waitUntilHittable(timeout: 5))

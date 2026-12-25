@@ -323,6 +323,39 @@ final class DiaryExportTests: XCTestCase {
         try await thirdHealth.closeForTesting()
     }
 
+    // DP: recovery is also available before the first diary exists.
+    func testPairedRecoveryIntoEmptyPersonalStore() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let original = Baby(name: "Исходный")
+        let source = Persistence(directory: directory.appendingPathComponent("Source"))
+        try await source.load()
+        try source.saveBaby(original)
+        let diaryData = try await source.exportDiary(id: original.id).data
+        try await source.closeStoresForTesting()
+        let visit = HealthRecord(babyID: original.id, body: .visit(MedicalVisit(title: "Приём", start: .now)))
+        let healthBackup = try await HealthBackup().makeExport(babyID: original.id, records: [visit])
+
+        let persistence = Persistence(directory: directory.appendingPathComponent("Destination"))
+        let health = HealthStore(testing: false, directory: directory.appendingPathComponent("Health"))
+        let app = AppStore(persistence: persistence, healthStore: health, milestonesEnabled: false)
+        await app.load(checkCloudAccount: false)
+        XCTAssertTrue(app.visibleBabies.isEmpty)
+        let proposal = try await app.preparePairedRecovery(
+            diaryData: diaryData, healthData: healthBackup.data, key: healthBackup.key
+        )
+        try await app.startPairedRecovery(
+            proposal, diaryData: diaryData, healthData: healthBackup.data, key: healthBackup.key
+        )
+        XCTAssertEqual(app.visibleBabies.map(\.id), [proposal.diary.baby.id])
+        XCTAssertNotEqual(proposal.diary.baby.id, original.id)
+        XCTAssertEqual(health.records.count, 1)
+        XCTAssertNotEqual(health.records.first?.id, visit.id)
+        XCTAssertFalse(persistence.hasPendingPairedRecovery)
+        try await persistence.closeStoresForTesting()
+        try await health.closeForTesting()
+    }
+
     func testImportOfExportedDiaryCreatesIndependentVisibleCopies() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         addTeardownBlock { try FileManager.default.removeItem(at: directory) }
@@ -378,6 +411,80 @@ final class DiaryExportTests: XCTestCase {
             XCTAssertNotEqual(pair.health[0].id, healthRecord.id)
             XCTAssertEqual(pair.health[0].body, healthRecord.body)
             XCTAssertNotEqual(pair.diary.baby.id, baby.id)
+            // DP: a civil birthday without a saved time zone remains the same
+            // archive when the device changes time zone before resuming.
+            var beforeTravel = pair.diary.baby
+            beforeTravel.birthDate = beforeTravel.birthDate.addingTimeInterval(-20 * 3600)
+            let travelPair = HealthBackup.PairedSources(
+                sourceID: pair.sourceID,
+                diary: DiarySnapshot(
+                    baby: beforeTravel,
+                    events: pair.diary.events,
+                    measurements: pair.diary.measurements
+                ),
+                health: pair.health, healthIdentifiers: pair.healthIdentifiers
+            )
+            let travelJournal = try PairedRecoveryJournal(
+                pair: travelPair, ownership: .local, diaryData: document.data, healthData: selectedHealth
+            )
+            let parsedAfterTravel = try DiarySnapshot.importedCopyWithSource(from: document.data)
+            XCTAssertNotEqual(parsedAfterTravel.snapshot.baby.birthDate, travelJournal.diary.baby.birthDate)
+            XCTAssertEqual(parsedAfterTravel.snapshot.baby.birthDay, travelJournal.diary.baby.birthDay)
+            let afterTravel = try await health.recoveryRecords(
+                journal: travelJournal, diaryData: document.data, healthData: selectedHealth, key: healthExport.key
+            )
+            XCTAssertEqual(afterTravel.count, 1)
+            // The date line can also make the previously accepted birthday
+            // fall on tomorrow locally. A fresh ordinary import still rejects it.
+            let tomorrow = try XCTUnwrap(Calendar.current.date(byAdding: .day, value: 1, to: Date()))
+            let futureDay = CivilDay(date: tomorrow)
+            var futureArchive = archive
+            var futureProfile = try XCTUnwrap(futureArchive["profile"] as? [String: Any])
+            futureProfile["birthDate"] = String(
+                format: "%04d-%02d-%02d",
+                futureDay.year,
+                futureDay.month,
+                futureDay.day
+            )
+            futureArchive["profile"] = futureProfile
+            let futureData = try JSONSerialization.data(withJSONObject: futureArchive)
+            XCTAssertThrowsError(try DiarySnapshot.importedCopy(from: futureData))
+            var futureBaby = pair.diary.baby
+            futureBaby.birthDay = futureDay
+            futureBaby.birthDate = tomorrow
+            let futurePair = HealthBackup.PairedSources(
+                sourceID: pair.sourceID,
+                diary: DiarySnapshot(
+                    baby: futureBaby,
+                    events: pair.diary.events,
+                    measurements: pair.diary.measurements
+                ),
+                health: pair.health, healthIdentifiers: pair.healthIdentifiers
+            )
+            let futureJournal = try PairedRecoveryJournal(
+                pair: futurePair, ownership: .local, diaryData: futureData, healthData: selectedHealth
+            )
+            let afterDateLine = try await health.recoveryRecords(
+                journal: futureJournal, diaryData: futureData, healthData: selectedHealth, key: healthExport.key
+            )
+            XCTAssertEqual(afterDateLine.count, 1)
+            // An already validated local clock time can fall in the spring
+            // DST gap of the device's new zone.
+            var gapArchive = archive
+            var gapProfile = try XCTUnwrap(gapArchive["profile"] as? [String: Any])
+            gapProfile["birthDate"] = "2024-03-10"
+            gapProfile["birthTime"] = ["hour": 2, "minute": 30]
+            gapArchive["profile"] = gapProfile
+            let gapData = try JSONSerialization.data(withJSONObject: gapArchive)
+            let losAngeles = try XCTUnwrap(TimeZone(identifier: "America/Los_Angeles"))
+            let gapDay = CivilDay(date: Date(timeIntervalSince1970: 1_710_028_800), timeZone: .gmt)
+            XCTAssertThrowsError(try DiarySnapshot.importedCopyWithSource(from: gapData, localTimeZone: losAngeles))
+            let afterDST = try DiarySnapshot.importedCopyWithSource(
+                from: gapData, previouslyValidatedBirthDay: gapDay, localTimeZone: losAngeles
+            )
+            XCTAssertEqual(afterDST.snapshot.baby.birthDay, gapDay)
+            XCTAssertEqual(afterDST.snapshot.baby.birthTime?.hour, 2)
+            XCTAssertEqual(afterDST.snapshot.baby.birthTime?.minute, 30)
             var alteredBaby = pair.diary.baby
             alteredBaby.name = "Другой дневник"
             let alteredPair = HealthBackup.PairedSources(

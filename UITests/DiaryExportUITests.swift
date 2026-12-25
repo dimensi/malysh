@@ -94,6 +94,31 @@ final class DiaryExportUITests: XCTestCase {
         app.buttons["settings.done"].tap()
     }
 
+    // DP: the recovery entry must be usable before the first diary exists.
+    func testPairedRecoveryOpensFromFirstLaunch() {
+        for appearance in [["--light-mode"], ["--light-mode", "--large-text"], ["--dark-mode"]] {
+            let app = testApplication()
+            app.launchArguments = testLaunchArguments(
+                ["--ui-testing", "--test-onboarding", "--reset-data"] + appearance
+            )
+            app.launch()
+            let entry = app.buttons["onboarding.pairedRecovery"]
+            XCTAssertTrue(entry.waitUntilExists(timeout: 10))
+            for _ in 0 ..< 6 where !entry.isHittable {
+                app.swipeUp()
+            }
+            XCTAssertTrue(entry.waitUntilHittable())
+            entry.tap()
+            XCTAssertTrue(app.navigationBars["Восстановление"].waitUntilExists(timeout: 5))
+            XCTAssertTrue(app.buttons["pairedRecovery.chooseDiary"].exists)
+            XCTAssertTrue(app.buttons["pairedRecovery.chooseHealth"].exists)
+            attachFrame("onboarding-paired-recovery-" + appearance.joined(separator: "-"))
+            app.buttons["Готово"].tap()
+            XCTAssertTrue(entry.waitUntilExists(timeout: 5))
+            app.terminate()
+        }
+    }
+
     private func attachFrame(_ name: String) {
         let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         attachment.name = name

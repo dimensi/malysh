@@ -199,7 +199,10 @@ actor HealthBackup {
         guard journal.matches(diaryData: diaryData, healthData: healthData) else {
             throw PairedRecoveryError.differentFiles
         }
-        let sourceDiary = try DiarySnapshot.importedCopyWithSource(from: diaryData)
+        let sourceDiary = try DiarySnapshot.importedCopyWithSource(
+            from: diaryData,
+            previouslyValidatedBirthDay: journal.diary.baby.birthDateConfirmed ? journal.diary.baby.birthDay : nil
+        )
         guard sourceDiary.sourceID == journal.sourceID, Self.matchesCopiedDiary(sourceDiary.snapshot, journal.diary)
         else { throw PairedRecoveryError.invalidJournal }
         let archive = try readArchive(data: healthData, key: key)
@@ -213,7 +216,9 @@ actor HealthBackup {
               parsed.measurements.count == saved.measurements.count else { return false }
         var baby = parsed.baby
         baby.id = saved.baby.id
-        if !baby.birthDateConfirmed {
+        // A date without an explicit time zone is a civil day. Parsing the
+        // same archive after travel can produce a different midnight instant.
+        if !baby.birthDateConfirmed || (baby.birthTimeZoneIdentifier == nil && baby.birthDay == saved.baby.birthDay) {
             baby.birthDate = saved.baby.birthDate
         }
         guard baby == saved.baby else { return false }

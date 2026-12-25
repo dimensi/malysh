@@ -8,6 +8,7 @@ struct DiaryRootView: View {
     @State private var born = false
     @State private var birthday = Date()
     @State private var showsMedicalArchive = false
+    @State private var showsPairedRecovery = false
     @State private var archiveHasPendingScan = false
     @State private var archiveDismissalGeneration = UUID()
     @State private var archivePresentationActive = false
@@ -78,6 +79,19 @@ struct DiaryRootView: View {
                     }
             }
             .interactiveDismissDisabled(archiveHasPendingScan)
+        }
+        .sheet(isPresented: $showsPairedRecovery) {
+            NavigationStack {
+                PairedRecoveryView(store: store)
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("Готово") { showsPairedRecovery = false }
+                                .disabled(store.pairedRecoveryInProgress)
+                        }
+                    }
+            }
+            .dynamicTypeSize(dynamicTypeSize)
+            .interactiveDismissDisabled(store.pairedRecoveryInProgress)
         }
     }
 
@@ -163,6 +177,11 @@ struct DiaryRootView: View {
                     .frame(minHeight: AppDesign.Metrics.minimumTouch)
                     .accessibilityIdentifier("onboarding.restore")
             }
+            Button("Восстановить дневник и здоровье") { showsPairedRecovery = true }
+                .frame(minHeight: AppDesign.Metrics.minimumTouch)
+                .disabled(!store.ready || !store.persistence.isLoaded || !store.healthProAccess.allowsHealth
+                    || store.pairedRecoveryInProgress)
+                .accessibilityIdentifier("onboarding.pairedRecovery")
         }
         .padding(.top, AppDesign.Spacing.section)
     }

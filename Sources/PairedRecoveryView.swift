@@ -80,17 +80,44 @@ struct PairedRecoveryView: View {
                 Section("Предпросмотр") {
                     LabeledContent("Дневник", value: preview.journal.diary.baby.name)
                     LabeledContent("Получатель", value: recipient(preview.journal.ownership))
-                    Text("Будет создана личная копия. Семейный доступ и ключ синхронизации не переносятся. "
-                        + "Фото и документы, которых нет в файлах, не восстанавливаются.")
-                    Button(preview.resuming ? "Продолжить восстановление" : "Восстановить личную копию") {
+                    LabeledContent("Здоровье", value: String(localized: "На этом устройстве"))
+                    if preview.resuming {
+                        Text("""
+                        Восстановление личной копии будет продолжено. Семейный доступ и ключ синхронизации не переносятся. \
+                        Фото и документы, которых нет в файлах, не восстанавливаются.
+                        """)
+                    } else {
+                        Text("""
+                        Будет создана личная копия. Семейный доступ и ключ синхронизации не переносятся. \
+                        Фото и документы, которых нет в файлах, не восстанавливаются.
+                        """)
+                    }
+                    Button(preview.resuming ? String(localized: "Продолжить восстановление")
+                        : String(localized: "Восстановить личную копию"))
+                    {
                         confirmsRestore = true
                     }
                     .accessibilityIdentifier("pairedRecovery.restore")
-                    .alert("Восстановить личную копию?", isPresented: $confirmsRestore) {
-                        Button("Восстановить") { restore(preview) }
+                    .alert(preview.resuming ? String(localized: "Продолжить восстановление?")
+                        : String(localized: "Восстановить личную копию?"), isPresented: $confirmsRestore)
+                    {
+                        Button(preview.resuming ? String(localized: "Продолжить")
+                            : String(localized: "Восстановить")) { restore(preview) }
                         Button("Отмена", role: .cancel) {}
                     } message: {
-                        Text("Дневник и здоровье будут восстановлены в \(recipient(preview.journal.ownership)).")
+                        if preview.resuming {
+                            Text(
+                                "Восстановление личной копии продолжится. Данные здоровья сохраняются на этом устройстве."
+                            )
+                        } else if preview.journal.ownership.scope == .cloud, store.persistence.cloudEnabled {
+                            Text(
+                                "Будет создан личный дневник в iCloud текущей учётной записи. Данные здоровья останутся на этом устройстве."
+                            )
+                        } else {
+                            Text(
+                                "Будет создан личный дневник на этом устройстве. Данные здоровья останутся на этом устройстве."
+                            )
+                        }
                     }
                     Button("Отменить", role: .cancel) { clearSelection() }
                 }
@@ -133,9 +160,9 @@ struct PairedRecoveryView: View {
     }
 
     private func recipient(_ ownership: DiaryStoreOwnership) -> String {
-        ownership.scope == .local
-            ? String(localized: "Личное хранилище на этом устройстве")
-            : String(localized: "Личный дневник в iCloud текущей учётной записи")
+        ownership.scope == .cloud && store.persistence.cloudEnabled
+            ? String(localized: "Личный дневник в iCloud текущей учётной записи")
+            : String(localized: "Личный дневник на этом устройстве")
     }
 
     private func selectDiary(_ result: Result<[URL], Error>) {

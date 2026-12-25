@@ -225,7 +225,7 @@ extension DiaryExport: Decodable {
 }
 
 extension DiaryExport.Profile: Decodable {
-    func importedCopy(now: Date) throws -> Baby {
+    func importedCopy(now: Date, previouslyValidatedBirthDay: CivilDay? = nil, localTimeZone: TimeZone) throws -> Baby {
         guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw ChildProfileError.emptyName
         }
@@ -247,13 +247,22 @@ extension DiaryExport.Profile: Decodable {
             throw DiaryImportError.invalidExport
         }
         let day = CivilDay(date: date, timeZone: utc)
+        // A pending paired restore already validated this exact archive.
+        // Crossing the date line can make its civil birthday appear to be in
+        // the future locally; do not reject that same day on retry.
+        let previouslyValidated = birthTimeZone == nil && day == previouslyValidatedBirthDay
         var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = timeZone ?? .current
-        guard let birthday = day.date(calendar: calendar), birthday <= now else {
+        // The civil time may not exist in the new zone because of a DST
+        // transition. GMT validates its components without inventing a new
+        // location; the journal's already accepted instant is retained later.
+        calendar.timeZone = previouslyValidated ? .gmt : (timeZone ?? localTimeZone)
+        guard let birthday = day.date(calendar: calendar), birthday <= now || previouslyValidated else {
             throw ChildProfileError.futureBirthday
         }
         if let birthTime {
-            guard let instant = birthTime.date(on: day, calendar: calendar), instant <= now else {
+            guard let instant = birthTime.date(on: day, calendar: calendar),
+                  instant <= now || previouslyValidated
+            else {
                 throw ChildProfileError.invalidBirthTime
             }
         }
@@ -332,7 +341,9 @@ extension DiarySnapshot {
 
     /// A paired Health restore needs the archive's original identity before
     /// either copy is persisted. Ordinary JSON import still creates fresh IDs.
-    static func importedCopyWithSource(from data: Data) throws -> (sourceID: UUID, snapshot: DiarySnapshot) {
+    static func importedCopyWithSource(
+        from data: Data, previouslyValidatedBirthDay: CivilDay? = nil, localTimeZone: TimeZone = .current
+    ) throws -> (sourceID: UUID, snapshot: DiarySnapshot) {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .custom { decoder in
             let value = try decoder.singleValueContainer().decode(String.self)
@@ -352,7 +363,9 @@ extension DiarySnapshot {
         else { throw DiaryImportError.duplicateID }
 
         let now = Date()
-        let baby = try export.profile.importedCopy(now: now)
+        let baby = try export.profile.importedCopy(
+            now: now, previouslyValidatedBirthDay: previouslyValidatedBirthDay, localTimeZone: localTimeZone
+        )
         let events = try export.events.map { try $0.importedCopy(babyID: baby.id, now: now) }
         let measurements = try export.measurements.map { try $0.importedCopy(babyID: baby.id, now: now) }
 

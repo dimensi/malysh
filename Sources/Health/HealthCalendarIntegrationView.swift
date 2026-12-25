@@ -27,7 +27,6 @@ struct HealthCalendarIntegrationView: View {
     @State private var resolution: HealthCalendarIntegrationStore.Resolution?
     @State private var refresh = 0
     @State private var checkingLink = false
-    @State private var savedCopy = false
     @State private var confirmingUnlink = false
     @State private var unlinkTarget: (identity: HealthCalendarVisitIdentity, revision: UUID?)?
     @State private var applyingTime = false
@@ -66,7 +65,11 @@ struct HealthCalendarIntegrationView: View {
     }
 
     private var copied: Bool {
-        savedCopy || record?.copied == true
+        record?.copied == true
+    }
+
+    private var canChangeCalendar: Bool {
+        identity != nil && record != nil && health.canAccessEditor(babyID: babyID, epoch: epoch)
     }
 
     private var canAddCopy: Bool {
@@ -81,17 +84,18 @@ struct HealthCalendarIntegrationView: View {
         Section {
             if canAddCopy {
                 Button {
-                    let openedVisit = visitSnapshot
+                    let openedIdentity = identity
+                    let openedRecord = record
                     calendarSheet = .copy(visit, HealthLink.visitURL(babyID: babyID, visitID: visitID)) { saved in
                         calendarSheet = nil
                         guard saved else { return }
-                        savedCopy = true
                         Task {
                             do {
-                                let target = try await health.calendarVisitIdentity(openedVisit, epoch: epoch)
-                                let current = try await health.calendarRecord(target, epoch: epoch)
+                                guard let target = openedIdentity, let openedRecord else {
+                                    throw HealthStorageError.contextChanged
+                                }
                                 try await health.writeCalendar(
-                                    .copied, identity: target, expectedRevision: current.revision, epoch: epoch
+                                    .copied, identity: target, expectedRevision: openedRecord.revision, epoch: epoch
                                 )
                             } catch {
                                 message = String(localized: """
@@ -99,7 +103,7 @@ struct HealthCalendarIntegrationView: View {
                                 Проверьте Календарь перед повторным добавлением.
                                 """)
                             }
-                            refresh += 1
+                            reloadLink()
                         }
                     }
                 } label: {
@@ -108,6 +112,11 @@ struct HealthCalendarIntegrationView: View {
                         systemImage: "calendar.badge.plus"
                     )
                 }
+                // The system editor does not need an existing local link.
+                // If its sidecar is unreadable, saving still works and the
+                // callback reports that the local copied flag was not stored.
+                .disabled(!health.canAccessEditor(babyID: babyID, epoch: epoch)
+                    || (!loadFailed && (identity == nil || record == nil)))
             }
 
             if let link = record?.link {
@@ -116,6 +125,7 @@ struct HealthCalendarIntegrationView: View {
                 Button("Проверить связанное событие") { checkingLink = true }
                     .disabled(checkingLink)
                 Button("Выбрать другое событие", action: showPicker)
+                    .disabled(!canChangeCalendar)
                 Button("Отвязать событие", role: .destructive) {
                     guard let identity, let record else { return }
                     unlinkTarget = (identity, record.revision)
@@ -138,12 +148,13 @@ struct HealthCalendarIntegrationView: View {
                 } message: {
                     Text("Визит и событие останутся без изменений.")
                 }
+                .disabled(!canChangeCalendar)
             } else {
                 Button("Связать с событием", action: showPicker)
-                    .disabled(identity == nil || record == nil)
+                    .disabled(!canChangeCalendar)
             }
             if loadFailed {
-                Button("Повторить") { refresh += 1 }
+                Button("Повторить") { reloadLink() }
             }
         } header: {
             Text("Apple Календарь")
@@ -157,7 +168,7 @@ struct HealthCalendarIntegrationView: View {
         }
         .disabled(applyingTime)
         .onChange(of: calendarDismissals) {
-            refresh += 1
+            reloadLink()
         }
         .onChange(of: visitSnapshot) {
             resetLoadedLink()
@@ -176,6 +187,7 @@ struct HealthCalendarIntegrationView: View {
             } catch is CancellationError {
                 return
             } catch {
+                guard !Task.isCancelled else { return }
                 resetLoadedLink()
                 loadFailed = true
                 message = String(localized: "Не удалось прочитать локальную связь с календарём.")
@@ -208,7 +220,12 @@ struct HealthCalendarIntegrationView: View {
         identity = nil
         record = nil
         resolution = nil
-        savedCopy = false
+        loadFailed = false
+    }
+
+    private func reloadLink() {
+        loadFailed = false
+        refresh += 1
     }
 
     private func showPicker() {
@@ -263,15 +280,20 @@ struct HealthCalendarIntegrationView: View {
                         let date = confirmed.start.formatted(dateFormat)
                         Text("Новое время: \(date), \(confirmed.minutes) мин. Само событие не изменится.")
                     }
+                    .disabled(!canChangeCalendar)
             }
         case .revoked:
             Text("Нет полного доступа к календарю. Доступ можно вернуть в настройках iOS.")
                 .foregroundStyle(.secondary)
         case .unavailable:
-            Text("Событие удалено или недоступно. Выберите событие заново или отвяжите его.")
+            Text(canChangeCalendar
+                ? String(localized: "Событие удалено или недоступно. Выберите событие заново или отвяжите его.")
+                : String(localized: "Событие удалено или недоступно. Дневник доступен только для чтения."))
                 .foregroundStyle(.secondary)
         case .ambiguous:
-            Text("Найдено несколько совпадений. Выберите событие заново или отвяжите его.")
+            Text(canChangeCalendar
+                ? String(localized: "Найдено несколько совпадений. Выберите событие заново или отвяжите его.")
+                : String(localized: "Найдено несколько совпадений. Дневник доступен только для чтения."))
                 .foregroundStyle(.secondary)
         case nil:
             if checkingLink {
@@ -319,6 +341,6 @@ struct HealthCalendarIntegrationView: View {
         } catch {
             message = String(localized: "Не удалось завершить действие. Проверьте визит и попробуйте снова.")
         }
-        refresh += 1
+        reloadLink()
     }
 }

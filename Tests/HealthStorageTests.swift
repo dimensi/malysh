@@ -585,7 +585,6 @@ final class HealthStorageTests: XCTestCase {
         XCTAssertTrue(repeated.isEmpty)
         _ = try await storage.applySync(channel: "family", access: guest, expected: [], records: initial, version: 1)
         let guestIdentity = try await storage.calendarVisitIdentity(first, access: guest)
-        try await storage.writeCalendar(.copied, identity: guestIdentity, expectedRevision: nil)
 
         var edited = first
         if case var .visit(visit) = edited.body {
@@ -599,6 +598,9 @@ final class HealthStorageTests: XCTestCase {
                                         records: editedRecords, version: 2)
         let afterEdit = try await storage.calendarVisitIdentity(changed, access: guest)
         XCTAssertEqual(afterEdit.incarnation, guestIdentity.incarnation)
+        // HE-I: a calendar editor opened before this ordinary remote edit
+        // still marks the same visit instance, not its obsolete snapshot.
+        try await storage.writeCalendar(.copied, identity: guestIdentity, expectedRevision: nil)
         let retained = try await storage.calendarRecord(afterEdit)
         XCTAssertTrue(retained.copied)
 
