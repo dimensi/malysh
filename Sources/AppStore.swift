@@ -43,6 +43,11 @@ final class AppStore {
     @ObservationIgnored private lazy var diaryDeletionJournal = DiaryDeletionJournalStore(
         directory: diaryDeletionDirectoryOverride ?? persistence.diaryDeletionDirectory
     )
+    private var pendingDiaryDeletion = false
+    var hasPendingDiaryDeletion: Bool {
+        pendingDiaryDeletion
+    }
+
     #if DEBUG
         @ObservationIgnored var afterLocalDiaryDeletion: (() throws -> Void)?
     #endif
@@ -306,6 +311,11 @@ final class AppStore {
         if !ready {
             return loadFailed ? .loadFailed : .loading
         }
+        if pendingDiaryDeletion {
+            return .restoreFailed(
+                String(localized: "Удаление дневника не завершено. Повторите проверку перед созданием нового.")
+            )
+        }
         if baby != nil, invitation == nil || hasOpenedDiary {
             return .diary
         }
@@ -338,7 +348,7 @@ final class AppStore {
 
     private var canBeginDiaryOperation: Bool {
         ready && !cloudSwitchInProgress && !cloudBusy && !acceptingInvitation && !diaryRemovalInProgress
-            && pendingShare == nil && !importingDiary
+            && pendingShare == nil && !importingDiary && !pendingDiaryDeletion
     }
 
     var canReplaceSelectedDiary: Bool {
@@ -988,6 +998,7 @@ final class AppStore {
     }
 
     private func resumePendingDiaryDeletion() async throws {
+        pendingDiaryDeletion = diaryDeletionJournal.hasPendingFile
         if let journal = try diaryDeletionJournal.load() {
             try await resumeLocalDiaryDeletion(journal)
         }
@@ -2631,7 +2642,7 @@ final class AppStore {
     }
 
     func createFirstDiary(name: String, birthDate: Date?) throws {
-        guard launchState == .welcome, !diaryRemovalInProgress else { return }
+        guard launchState == .welcome, !diaryRemovalInProgress, !pendingDiaryDeletion else { return }
         // Re-read the store before writing in case a CloudKit import just committed.
         guard try !persistence.hasDiaries() else {
             scheduleRefresh()
@@ -3489,6 +3500,32 @@ final class AppStore {
                 false
             }
         }
+
+        var isFullReset: Bool {
+            if case .all = self {
+                true
+            } else {
+                false
+            }
+        }
+    }
+
+    func retryPendingDiaryDeletion() async throws {
+        guard ready, !diaryRemovalInProgress, !cloudSwitchInProgress,
+              let journal = try diaryDeletionJournal.load(), journal.identity == nil
+        else { throw Persistence.Failure.diaryChanged }
+        diaryRemovalInProgress = true
+        bindHealth()
+        scheduleMilestoneRefresh(.access)
+        defer {
+            diaryRemovalInProgress = false
+            bindHealth()
+            scheduleMilestoneRefresh(.access)
+            refreshWidgetSnapshot()
+            scheduleRefresh()
+        }
+        await milestoneLifecycle?.suspend()
+        try await resumeLocalDiaryDeletion(journal)
     }
 
     func removeDiaries(_ removal: DiaryRemoval) async throws {
@@ -3514,11 +3551,11 @@ final class AppStore {
             }
         }
         await milestoneLifecycle?.suspend()
-        try await stopAutoExportForRemoval(removal)
-        if !persistence.cloudEnabled, case .one = removal {
+        if !persistence.cloudEnabled {
             try await removeLocalDiaries(removal)
             return
         }
+        try await stopAutoExportForRemoval(removal)
         try await removeLegacyDiaries(removal, invitedDraftViewer: invitedDraftViewer)
     }
 
@@ -3585,7 +3622,8 @@ final class AppStore {
     /// Local deletion uses the same durable per-target intent as cloud
     /// deletion. Each exact root and its Health scopes survive interruption.
     private func removeLocalDiaries(_ removal: DiaryRemoval) async throws {
-        guard persistence.confirmedStoreOwnership?.scope == .local else { throw Persistence.Failure.diaryChanged }
+        guard persistence.confirmedStoreOwnership?.scope == .local,
+              !removal.isFullReset || accessBlockedDiaryIDs.isEmpty else { throw Persistence.Failure.diaryChanged }
         let ids: Set<UUID>
         switch removal {
         case let .one(id, invited):
@@ -3600,8 +3638,14 @@ final class AppStore {
         let targets = try ids.sorted { $0.uuidString < $1.uuidString }.map {
             try persistence.localDeletionTarget(id: $0, healthScopes: scopes)
         }
-        let journal = try DiaryDeletionJournal(identity: nil, targets: targets)
-        try diaryDeletionJournal.create(journal)
+        let journal = try DiaryDeletionJournal(identity: nil, fullReset: removal.isFullReset, targets: targets)
+        pendingDiaryDeletion = true
+        do {
+            try diaryDeletionJournal.create(journal)
+        } catch {
+            pendingDiaryDeletion = diaryDeletionJournal.hasPendingFile
+            throw error
+        }
         try await runLocalDiaryDeletion(journal, recovering: false)
     }
 
@@ -3624,12 +3668,25 @@ final class AppStore {
             guard accountToken == persistence.authorBackfillAccountToken,
                   let target = journal.targets.first(where: { $0.id == targetID }),
                   let diaryID = target.diaryID else { throw Persistence.Failure.diaryChanged }
+            try await stopAutoExportForRemoval(.one(diaryID, invited: false))
+            try requireCurrentStore(generation: generation)
+            guard accountToken == persistence.authorBackfillAccountToken else { throw Persistence.Failure.diaryChanged }
             try advanceLocalDeletion(target, in: &journal, recovering: recovering)
             try await finishLocalDeletion(
                 targetID, diaryID: diaryID, journal: &journal, generation: generation, accountToken: accountToken
             )
         }
+        if journal.fullReset {
+            familyRosterCache?.replace(with: nil)
+            careObservationPreferencesByBaby.removeAll()
+            saveCareObservationPreferences()
+            cancelInvitation()
+            await cleanUpAutoExportProfiles()
+            try requireCurrentStore(generation: generation)
+            guard accountToken == persistence.authorBackfillAccountToken else { throw Persistence.Failure.diaryChanged }
+        }
         try diaryDeletionJournal.removeCompleted(journal)
+        pendingDiaryDeletion = false
     }
 
     private func advanceLocalDeletion(
@@ -4585,6 +4642,14 @@ final class AppStore {
     }
 
     func retryRestoration() async {
+        if pendingDiaryDeletion {
+            do {
+                try await retryPendingDiaryDeletion()
+            } catch {
+                errorMessage = error.localizedDescription
+            }
+            return
+        }
         if !accessBlockedDiaryIDs.isEmpty {
             try? await refresh()
             return

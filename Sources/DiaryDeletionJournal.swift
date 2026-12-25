@@ -227,11 +227,13 @@ struct DiaryDeletionJournal: Codable, Equatable {
 
     let id: UUID
     let identity: Identity?
+    let fullReset: Bool
     private(set) var targets: [Target]
 
-    init(id: UUID = UUID(), identity: Identity?, targets: [Target]) throws {
+    init(id: UUID = UUID(), identity: Identity?, fullReset: Bool = false, targets: [Target]) throws {
         self.id = id
         self.identity = identity
+        self.fullReset = fullReset
         self.targets = targets
         try validate()
     }
@@ -432,7 +434,8 @@ struct DiaryDeletionJournal: Codable, Equatable {
     }
 
     fileprivate func hasSameTargets(as other: Self) -> Bool {
-        guard id == other.id, identity == other.identity, targets.count == other.targets.count else { return false }
+        guard id == other.id, identity == other.identity, fullReset == other.fullReset,
+              targets.count == other.targets.count else { return false }
         return zip(targets, other.targets).allSatisfy { left, right in
             left.id == right.id && left.diaryID == right.diaryID && left.scope == right.scope
                 && left.zoneName == right.zoneName && left.zoneOwner == right.zoneOwner

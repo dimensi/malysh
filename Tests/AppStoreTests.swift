@@ -603,14 +603,53 @@ final class AppStoreTests: XCTestCase {
         XCTAssertEqual(interrupted.targets.first?.phase, .inFlight)
         XCTAssertNil(try persistence.babyObject(id: first.id))
         XCTAssertNotNil(try persistence.babyObject(id: second.id))
+        XCTAssertFalse(store.canChangeCloudMode)
+        do {
+            try await store.removeDiaries(.all)
+            XCTFail("A pending exact operation must not be bypassed by a reset")
+        } catch Persistence.Failure.diaryChanged {}
+        XCTAssertNotNil(try persistence.babyObject(id: second.id))
 
         let reopened = AppStore(persistence: persistence, healthStore: health, diaryDeletionDirectory: directory)
         await reopened.load()
         XCTAssertTrue(reopened.ready)
+        XCTAssertTrue(reopened.canChangeCloudMode)
         XCTAssertNil(try DiaryDeletionJournalStore(directory: directory).load())
         XCTAssertEqual(try Set(persistence.babies().map(\.id)), [second.id])
         let after = try await health.occupiedDiaries([first.id, second.id])
         XCTAssertEqual(after, [second.id])
+
+        reopened.afterLocalDiaryDeletion = { throw Persistence.Failure.diaryChanged }
+        do {
+            try await reopened.removeDiaries(.one(second.id, invited: false))
+            XCTFail("Simulated interruption must leave a pending operation")
+        } catch Persistence.Failure.diaryChanged {}
+        try await reopened.refresh()
+        guard case .restoreFailed = reopened.launchState else {
+            return XCTFail("A pending deletion is not an empty, ready-to-create diary")
+        }
+        try reopened.createFirstDiary(name: "Новый", birthDate: nil)
+        XCTAssertTrue(try persistence.babies().isEmpty)
+        await reopened.retryRestoration()
+        XCTAssertFalse(reopened.hasPendingDiaryDeletion)
+        XCTAssertEqual(reopened.launchState, .welcome)
+
+        let resetFirst = Baby(name: "Сброс первый")
+        let resetSecond = Baby(name: "Сброс второй")
+        try persistence.saveBaby(resetFirst)
+        try persistence.saveBaby(resetSecond)
+        try await reopened.refresh()
+        do {
+            try await reopened.removeDiaries(.all)
+            XCTFail("An interrupted reset must leave its exact targets in the journal")
+        } catch Persistence.Failure.diaryChanged {}
+        let resetJournal = try XCTUnwrap(DiaryDeletionJournalStore(directory: directory).load())
+        XCTAssertTrue(resetJournal.fullReset)
+        XCTAssertEqual(Set(resetJournal.targets.compactMap(\.diaryID)), [resetFirst.id, resetSecond.id])
+        let resetRecovery = AppStore(persistence: persistence, healthStore: health, diaryDeletionDirectory: directory)
+        await resetRecovery.load()
+        XCTAssertNil(try DiaryDeletionJournalStore(directory: directory).load())
+        XCTAssertTrue(try persistence.babies().isEmpty)
     }
 
     func testObservationPreferencesSurviveReloadAndStayWithTheirDiary() async throws {

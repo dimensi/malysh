@@ -119,7 +119,9 @@ struct DiaryRootView: View {
             primary("Попробовать снова", id: "onboarding.restore.retry") {
                 Task { await store.retryRestoration() }
             }
-            useLocalButton
+            if !store.hasPendingDiaryDeletion {
+                useLocalButton
+            }
         case .joining:
             join(received: true)
         case .welcome:
