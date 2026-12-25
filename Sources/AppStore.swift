@@ -1696,8 +1696,11 @@ final class AppStore {
         let allowed = Set(diaryIDs.filter {
             (try? persistence.diaryAccess(babyID: $0).canRead) == true
         })
-        let denied = diaryIDs.subtracting(allowed).filter {
-            (try? persistence.babyObject(id: $0)) != nil
+        let denied = diaryIDs.subtracting(allowed).filter { id in
+            if case .success(nil) = Result(catching: { try persistence.babyObject(id: id) }) {
+                return false
+            }
+            return true
         }
         hideAccessBlockedDiaries(Set(denied))
         let replacementRoots = Set(result.upserts.compactMap { record -> UUID? in

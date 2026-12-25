@@ -596,7 +596,10 @@ final class Persistence {
     }
 
     func diaryAccess(babyID: UUID) throws -> DiaryAccessDecision {
-        guard isLoaded, let record = try babyObject(id: babyID),
+        guard isLoaded else { return .unavailable }
+        let roots = try diaryRoots(id: babyID)
+        guard roots.count <= 1 else { return .resolving }
+        guard let record = roots.first,
               let store = record.objectID.persistentStore else { return .unavailable }
         if store == privateStore {
             return .readWrite
@@ -1532,7 +1535,14 @@ final class Persistence {
     }
 
     func babyObject(id: UUID) throws -> NSManagedObject? {
-        try objects(entity: "BabyRecord", predicate: NSPredicate(format: "id == %@", id as NSUUID)).first
+        let roots = try diaryRoots(id: id)
+        // Ambiguity must not look like absence to callers creating or deleting a root.
+        guard roots.count <= 1 else { throw Failure.diaryChanged }
+        return roots.first
+    }
+
+    private func diaryRoots(id: UUID) throws -> [NSManagedObject] {
+        try objects(entity: "BabyRecord", predicate: NSPredicate(format: "id == %@", id as NSUUID), limit: 2)
     }
 
     private func objects(entity: String, predicate: NSPredicate?, sort: String? = nil, limit: Int = 0) throws

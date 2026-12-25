@@ -297,7 +297,10 @@ private final class ReadQueue: @unchecked Sendable {
             let value = next.record(for: key)
             let oldIdentity = previous?.identity(for: key)
             let changedIdentity = next.identity(for: key) != oldIdentity
-            guard replacing || changedIdentity || value != previous?.record(for: key) else { continue }
+            // A second physical root invalidates UUID-based access even if
+            // the row chosen for display and its payload have not changed.
+            let rootsChanged = key.entity == "BabyRecord" && next.rows[key]?.count != previous?.rows[key]?.count
+            guard replacing || changedIdentity || rootsChanged || value != previous?.record(for: key) else { continue }
             if !replacing, oldIdentity != nil, changedIdentity {
                 removals.insert(key)
             }

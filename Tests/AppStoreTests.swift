@@ -106,6 +106,19 @@ final class AppStoreTests: XCTestCase {
         XCTAssertEqual(Set(store.babies.map(\.id)), [local.id, shared.id])
         XCTAssertEqual(store.eventsByID[event.id], event)
         XCTAssertEqual(try persistence.events(babyID: shared.id), [event])
+
+        // DA: a UUID shared by two physical roots is ambiguous even if each
+        // would be writable by itself. Never borrow one root's authorization.
+        try insertSharedBaby(Baby(id: local.id, name: "Другой корень"), persistence: persistence)
+        try await store.refresh()
+        XCTAssertEqual(store.visibleBabies.map(\.id), [shared.id])
+        try store.refreshAccess()
+        XCTAssertEqual(store.visibleBabies.map(\.id), [shared.id])
+        XCTAssertEqual(try persistence.diaryAccess(babyID: local.id), .resolving)
+        XCTAssertThrowsError(try persistence.baby(id: local.id))
+        XCTAssertThrowsError(try persistence.localDeletionTarget(id: local.id))
+        XCTAssertThrowsError(try persistence.saveEvent(CareEvent(babyID: local.id, kind: .diaper)))
+        XCTAssertEqual(try persistence.events(babyID: shared.id), [event])
     }
 
     #if DEBUG
