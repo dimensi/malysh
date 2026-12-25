@@ -83,6 +83,12 @@ final class DiaryAutoExportRuntime {
         }
     }
 
+    func bindingForLocalDeletion(_ diaryID: UUID, in expectedStore: AppStore) async throws -> DiaryAutoExportBinding {
+        guard store === expectedStore, expectedStore.diaryRemovalInProgress, !expectedStore.persistence.cloudEnabled
+        else { throw DiaryAutoExportError.diaryUnavailable }
+        return try await verifiedTarget(for: diaryID, allowRemoval: true).binding
+    }
+
     struct ShortcutDescriptor {
         let name: String
         let kind: ShortcutDiaryKind
@@ -239,16 +245,17 @@ final class DiaryAutoExportRuntime {
         }
     }
 
-    private func verifiedTarget(for id: UUID) async throws -> Target {
+    private func verifiedTarget(for id: UUID, allowRemoval: Bool = false) async throws -> Target {
         let store = store
         do {
             try await CareActivityRuntime.current.ensureStoresOpen()
-            let stamp = try stamp(for: store)
+            guard !store.diaryDeletionBlocks(id) else { throw DiaryAutoExportError.diaryUnavailable }
+            let stamp = try stamp(for: store, allowRemoval: allowRemoval)
             let root = try root(for: id, store: store)
             let identity = try await verify(root.location, stamp: stamp)
             try Task.checkCancellation()
-            try check(store, stamp: stamp)
-            guard try self.root(for: id, store: store) == root else {
+            try check(store, stamp: stamp, allowRemoval: allowRemoval)
+            guard !store.diaryDeletionBlocks(id), try self.root(for: id, store: store) == root else {
                 throw DiaryAutoExportError.diaryUnavailable
             }
 
@@ -274,13 +281,13 @@ final class DiaryAutoExportRuntime {
         }
     }
 
-    private func stamp(for store: AppStore) throws -> Stamp {
+    private func stamp(for store: AppStore, allowRemoval: Bool = false) throws -> Stamp {
         let persistence = store.persistence
         guard persistence.isLoaded, persistence.cloudStartupError == nil,
               let ownership = persistence.confirmedStoreOwnership,
               ownership.scope == .cloud || !persistence.cloudEnabled,
               store.cloudRequested == persistence.cloudEnabled,
-              !store.cloudSwitchInProgress, !store.diaryRemovalInProgress
+              !store.cloudSwitchInProgress, allowRemoval || !store.diaryRemovalInProgress
         else { throw DiaryAutoExportError.diaryUnavailable }
         let localEpoch: String
         if let existing = UserDefaults.standard.string(forKey: Self.localEpochKey) {
@@ -297,13 +304,16 @@ final class DiaryAutoExportRuntime {
         )
     }
 
-    private func check(_ store: AppStore, stamp: Stamp) throws {
-        guard try self.stamp(for: store) == stamp else { throw DiaryAutoExportError.diaryUnavailable }
+    private func check(_ store: AppStore, stamp: Stamp, allowRemoval: Bool = false) throws {
+        guard try self.stamp(for: store, allowRemoval: allowRemoval) == stamp
+        else { throw DiaryAutoExportError.diaryUnavailable }
     }
 
     private func check(_ target: Target, store: AppStore) throws {
         try check(store, stamp: target.stamp)
-        guard try root(for: target.binding.diaryID, store: store) == target.root else {
+        guard !store.diaryDeletionBlocks(target.binding.diaryID),
+              try root(for: target.binding.diaryID, store: store) == target.root
+        else {
             throw DiaryAutoExportError.diaryUnavailable
         }
         if case .shared = target.root.location,

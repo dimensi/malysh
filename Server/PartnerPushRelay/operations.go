@@ -50,7 +50,8 @@ func (r *relay) authorize(ctx context.Context, input installationRequest, auth c
 		if err != nil {
 			return err
 		}
-		if ok && (!install.matches(auth.hash) || install.Revoked) {
+		if ok && (!install.matches(auth.hash) || install.Revoked ||
+			(install.Epoch != nil && !install.Epoch.ExpiresAt.After(now))) {
 			return errUnauthorized
 		}
 		if !ok && !registering {
@@ -171,17 +172,39 @@ func (r *relay) loadRoster(ctx context.Context, environment string, d diaryRef) 
 // through the public CloudKit identity, so the relay never trusts the roster
 // itself: only the diary owner can install or replace it.
 func (r *relay) storeRoster(ctx context.Context, req devicesRequest) (storedRoster, error) {
-	return r.storeRosterWithMode(ctx, req, false)
+	return r.storeRosterWithMode(ctx, req, false, nil)
 }
 
-func (r *relay) storeRosterWithMode(ctx context.Context, req devicesRequest, finalDeletion bool) (storedRoster, error) {
+func (r *relay) storeRosterWithMode(ctx context.Context, req devicesRequest, finalDeletion bool, auth *credentials) (storedRoster, error) {
 	incoming, err := r.prepareOwnerRoster(ctx, req, finalDeletion)
 	if err != nil {
 		return storedRoster{}, err
 	}
-	now := r.now()
 	var result storedRoster
 	err = r.store.transact(ctx, func(tx rows) error {
+		now := r.now()
+		if auth != nil {
+			var retirement string
+			retired, err := tx.load(retiredSecretKey(req.installationRequest, auth.hash), now, &retirement)
+			if err != nil {
+				return err
+			}
+			if retired {
+				return errUnauthorized
+			}
+			var install installation
+			found, err := tx.load(req.key(), now, &install)
+			if err != nil {
+				return err
+			}
+			if !found || install.Revoked || !install.matches(auth.hash) {
+				return errUnauthorized
+			}
+			if (install.Epoch == nil && req.EpochID != "") ||
+				(install.Epoch != nil && (install.Epoch.ID != req.EpochID || !install.Epoch.ExpiresAt.After(now))) {
+				return errConflict
+			}
+		}
 		var save bool
 		var err error
 		result, save, err = selectRoster(tx, req, incoming, now)
@@ -264,7 +287,7 @@ func (r *relay) confirmRosterRevocation(ctx context.Context, req rosterRevocatio
 	if err := r.authorize(ctx, req.installationRequest, auth, true); err != nil {
 		return err
 	}
-	stored, err := r.storeRosterWithMode(ctx, req.devicesRequest, req.FinalDeletion)
+	stored, err := r.storeRosterWithMode(ctx, req.devicesRequest, req.FinalDeletion, &auth)
 	if err != nil {
 		return err
 	}
@@ -272,6 +295,43 @@ func (r *relay) confirmRosterRevocation(ctx context.Context, req rosterRevocatio
 		return errConflict
 	}
 	return nil
+}
+
+// A final deletion is authorized by the current public identity of the exact
+// family owner, not by an installation that may have expired or rotated.
+// It never registers a device and never removes any installation's tokens.
+func (r *relay) finalizeOwnerRoster(ctx context.Context, req rosterRevocationRequest, auth credentials) error {
+	if req.Roster == nil || !req.Roster.Revoked || !req.FinalDeletion {
+		return errInvalid
+	}
+	if err := r.store.transact(ctx, func(tx rows) error {
+		return chargeAnonymous(tx, r.now(), "final-roster", auth.source)
+	}); err != nil {
+		return err
+	}
+	incoming, err := r.prepareOwnerRoster(ctx, req.devicesRequest, true)
+	if err != nil {
+		return err
+	}
+	if err := r.store.transact(ctx, func(tx rows) error {
+		return charge(tx, r.now(), "final-roster-owner/"+digest(req.Environment, req.Diary.OwnerRecordName), 20)
+	}); err != nil {
+		return err
+	}
+	return r.store.transact(ctx, func(tx rows) error {
+		now := r.now()
+		current, save, err := selectRoster(tx, req.devicesRequest, incoming, now)
+		if err != nil {
+			return err
+		}
+		if current.IssuedAt != incoming.IssuedAt || !sameParticipants(current, incoming) {
+			return errConflict
+		}
+		if !save {
+			return nil
+		}
+		return saveRoster(tx, req.devicesRequest, incoming, now)
+	})
 }
 
 // access resolves the caller's share access from the stored roster. The
@@ -354,10 +414,10 @@ func (r *relay) register(ctx context.Context, req devicesRequest, auth credentia
 			return err
 		}
 	}
-	now := r.now()
-	expiry := now.Add(deviceTTL)
 	registered := false
 	err = r.store.transact(ctx, func(tx rows) error {
+		now := r.now()
+		expiry := now.Add(deviceTTL)
 		registered = false
 		var retirement string
 		retired, err := tx.load(retiredSecretKey(req.installationRequest, auth.hash), now, &retirement)
@@ -420,11 +480,65 @@ func (r *relay) register(ctx context.Context, req devicesRequest, auth credentia
 		} else {
 			install = installation{SecretHash: auth.hash, Participant: access.Current, Families: make(map[string]string)}
 		}
+		if ok && install.Epoch != nil && req.EpochID == "" {
+			return errConflict
+		}
 		if install.FencedFamilies[access.Family] && req.RegistrationID == "" {
 			return errConflict
 		}
 		if install.PendingUnregister[access.Family] != "" {
 			return errUnavailable
+		}
+		if req.EpochID != "" {
+			if !ok || install.Epoch == nil || install.Epoch.ID != req.EpochID ||
+				!install.Epoch.ExpiresAt.After(now) {
+				return errConflict
+			}
+			fingerprint, err := epochIntentFingerprint(req)
+			if err != nil {
+				return err
+			}
+			prior := install.Epoch.Families[access.Family].Current
+			priorDiary := install.Families[access.Family]
+			applied, err := install.Epoch.apply(now, req.EpochID, access.Family, epochRegistration{
+				ID: req.RegistrationID, Revision: req.Revision, Fingerprint: fingerprint,
+			})
+			if err != nil {
+				return err
+			}
+			if !applied {
+				var previous registration
+				found, err := tx.load(deviceKey(access.Family, req.InstallationID), now, &previous)
+				if err != nil {
+					return err
+				}
+				if !found || previous.Inactive || previous.RegistrationID != req.RegistrationID ||
+					previous.Revision != req.Revision || previous.Participant != access.Current {
+					return errConflict
+				}
+				// A duplicate ACK never republishes a roster, restores invalidated
+				// tokens, or extends the lifetime of a live device.
+				return nil
+			}
+			if prior != nil && priorDiary != "" {
+				previous := unregisterReceipt{
+					Family: access.Family, DiaryID: priorDiary,
+					RegistrationID: prior.ID, Revision: prior.Revision,
+				}
+				if err := saveConfirmedGeneration(tx, req.installationRequest, install.Epoch, previous, now); err != nil {
+					return err
+				}
+			}
+			history := unregisterReceipt{
+				Family: access.Family, DiaryID: req.Diary.ID,
+				RegistrationID: req.RegistrationID, Revision: req.Revision,
+			}
+			if err := saveConfirmedGeneration(tx, req.installationRequest, install.Epoch, history, now); err != nil {
+				return err
+			}
+			if install.Epoch.ExpiresAt.Before(expiry) {
+				expiry = install.Epoch.ExpiresAt
+			}
 		}
 		if req.RegistrationID != "" {
 			var tombstone bool
@@ -447,11 +561,19 @@ func (r *relay) register(ctx context.Context, req devicesRequest, auth credentia
 		if err != nil {
 			return err
 		}
-		if exists && req.Revision < previous.Revision {
-			if req.RegistrationID != "" {
+		if req.EpochID == "" {
+			// A legacy payload cannot prove a new installation or generation.
+			// It may refresh only its already verified legacy family.
+			if req.RegistrationID != "" || !ok || !exists || previous.RegistrationID != "" ||
+				previous.Inactive || previous.Participant != access.Current ||
+				previous.DiaryID != req.Diary.ID || install.Families[access.Family] != req.Diary.ID {
 				return errConflict
 			}
-			return nil
+		}
+		if exists && req.Revision < previous.Revision {
+			// A stale legacy request was not applied; acknowledging it as a
+			// success would let the client cache obsolete privacy settings.
+			return errConflict
 		}
 		// A legacy registration cannot replace one fenced by a newer client.
 		if exists && previous.RegistrationID != "" && req.RegistrationID == "" {
@@ -513,7 +635,7 @@ func (r *relay) register(ctx context.Context, req devicesRequest, auth credentia
 		}
 		install.Families[access.Family] = req.Diary.ID
 		members[req.InstallationID] = expiry
-		if err := tx.save(familyKey(access.Family), expiry, members); err != nil {
+		if err := saveMemberIndex(tx, access.Family, members, now); err != nil {
 			return err
 		}
 		if err := tx.save(key, expiry, member); err != nil {
@@ -525,7 +647,7 @@ func (r *relay) register(ctx context.Context, req devicesRequest, auth credentia
 			}
 		}
 		registered = true
-		return tx.save(req.key(), expiry, install)
+		return tx.save(req.key(), installationStorageExpiry(install, expiry), install)
 	})
 	if err != nil {
 		r.observeResult(ctx, "registered", err)
@@ -550,6 +672,104 @@ type unregisterReceipt struct {
 	Completed      bool
 }
 
+func confirmedGenerationKey(installation installationRequest, epochID string, target unregisterReceipt) string {
+	return "confirmed-generation/" + digest(installation.key(), epochID, target.Family, target.DiaryID,
+		target.RegistrationID, strconv.FormatUint(target.Revision, 10))
+}
+
+func saveConfirmedGeneration(tx rows, installation installationRequest, epoch *registrationEpoch, target unregisterReceipt, now time.Time) error {
+	key := confirmedGenerationKey(installation, epoch.ID, target)
+	var previous unregisterReceipt
+	found, err := tx.load(key, now, &previous)
+	if err != nil {
+		return err
+	}
+	if found {
+		if previous != target {
+			return errConflict
+		}
+		return nil
+	}
+	if epoch.HistoryCount >= maxEpochConfirmedGenerations {
+		return errThrottled
+	}
+	if err := tx.save(key, epochStorageExpiry(epoch), target); err != nil {
+		return err
+	}
+	epoch.HistoryCount++
+	return nil
+}
+
+// Proves only that this exact registration's permission reached its server
+// deadline. It does not claim that previously started cards were closed or
+// that an APNs message already in flight was recalled.
+func (r *relay) proveExpiredRegistration(ctx context.Context, req exactUnregisterRequest, auth credentials) error {
+	family := digest(req.Environment, req.Diary.OwnerRecordName, req.Diary.ZoneName, req.Diary.ShareRecordName)
+	target := unregisterReceipt{Family: family, DiaryID: req.Diary.ID, Revision: req.Revision, RegistrationID: req.RegistrationID}
+	proof := epochOperationProof{Kind: "expired", Family: family, DiaryID: req.Diary.ID,
+		RegistrationID: req.RegistrationID, Revision: req.Revision}
+	return r.store.transact(ctx, func(tx rows) error {
+		now := r.now()
+		var install installation
+		found, err := tx.load(req.key(), now, &install)
+		if err != nil {
+			return err
+		}
+		if !found || install.Revoked || !install.matches(auth.hash) {
+			return errUnauthorized
+		}
+		if install.Epoch == nil || install.Epoch.ID != req.EpochID || install.Epoch.ExpiresAt.After(now) {
+			return errConflict
+		}
+		if err := charge(tx, now, "unregister/"+req.key(), 60); err != nil {
+			return err
+		}
+		if previous, ok := install.Epoch.Proofs[req.OperationID]; ok {
+			if previous != proof {
+				return errConflict
+			}
+			return nil
+		}
+		var operation unregisterReceipt
+		found, err = tx.load("unregister-receipt/"+digest(req.key(), req.OperationID), now, &operation)
+		if err != nil {
+			return err
+		}
+		if found && (operation.Completed || operation != target) {
+			return errConflict
+		}
+		entry := install.Epoch.Families[family]
+		isCurrent := entry.Current != nil && entry.Current.ID == req.RegistrationID &&
+			entry.Current.Revision == req.Revision && install.Families[family] == req.Diary.ID
+		if isCurrent {
+			if pending := install.PendingUnregister[family]; pending != "" && pending != req.OperationID {
+				return errConflict
+			}
+		} else {
+			var history unregisterReceipt
+			found, err := tx.load(confirmedGenerationKey(req.installationRequest, req.EpochID, target), now, &history)
+			if err != nil {
+				return err
+			}
+			if !found || history != target {
+				return errConflict
+			}
+		}
+		var device registration
+		found, err = tx.load(deviceKey(family, req.InstallationID), now, &device)
+		if err != nil {
+			return err
+		}
+		if found {
+			return errConflict
+		}
+		if _, err := install.Epoch.bindProof(req.OperationID, proof); err != nil {
+			return err
+		}
+		return tx.save(req.key(), epochStorageExpiry(install.Epoch), install)
+	})
+}
+
 func exactRegistrationFence(input installationRequest, family, registrationID, secretHash string) string {
 	return "exact-unregister/" + digest(input.key(), family, registrationID, secretHash)
 }
@@ -562,65 +782,9 @@ func retiredSecretKey(input installationRequest, secretHash string) string {
 // current registration. An active match must use exact unregister instead.
 // Both paths are idempotent and cannot remove a newer generation.
 func (r *relay) fenceUnconfirmedRegistration(ctx context.Context, req exactUnregisterRequest, auth credentials) error {
-	now := r.now()
 	family := digest(req.Environment, req.Diary.OwnerRecordName, req.Diary.ZoneName, req.Diary.ShareRecordName)
-	receipt := unregisterReceipt{
-		Family: family, DiaryID: req.Diary.ID, Revision: req.Revision, RegistrationID: req.RegistrationID, Completed: true,
-	}
-	receiptKey := "registration-fence-receipt/" + digest(req.key(), req.OperationID, auth.hash)
 	return r.store.transact(ctx, func(tx rows) error {
-		var install installation
-		found, err := tx.load(req.key(), now, &install)
-		if err != nil {
-			return err
-		}
-		if found && (install.Revoked || !install.matches(auth.hash)) {
-			return errUnauthorized
-		}
-		if found {
-			if err := charge(tx, now, "unregister/"+req.key(), 60); err != nil {
-				return err
-			}
-		} else if err := chargeAnonymous(tx, now, "registration-fence", auth.source); err != nil {
-			return err
-		}
-		var previous unregisterReceipt
-		found, err = tx.load(receiptKey, now, &previous)
-		if err != nil {
-			return err
-		}
-		if found {
-			if previous != receipt {
-				return errConflict
-			}
-			return nil
-		}
-		var current registration
-		found, err = tx.load(deviceKey(family, req.InstallationID), now, &current)
-		if err != nil {
-			return err
-		}
-		if found && current.RegistrationID == req.RegistrationID {
-			return errConflict
-		}
-		if err := tx.save(exactRegistrationFence(req.installationRequest, family, req.RegistrationID, auth.hash), time.Time{}, true); err != nil {
-			return err
-		}
-		return tx.save(receiptKey, time.Time{}, receipt)
-	})
-}
-
-// The request must match the exact previously confirmed registration. A
-// receipt makes a retry idempotent even after a newer registration is installed.
-func (r *relay) unregisterExact(ctx context.Context, req exactUnregisterRequest, auth credentials) error {
-	now := r.now()
-	family := digest(req.Environment, req.Diary.OwnerRecordName, req.Diary.ZoneName, req.Diary.ShareRecordName)
-	receipt := unregisterReceipt{
-		Family: family, DiaryID: req.Diary.ID, Revision: req.Revision, RegistrationID: req.RegistrationID,
-	}
-	receiptKey := "unregister-receipt/" + digest(req.key(), req.OperationID)
-	needsCleanup := false
-	err := r.store.transact(ctx, func(tx rows) error {
+		now := r.now()
 		var install installation
 		found, err := tx.load(req.key(), now, &install)
 		if err != nil {
@@ -629,8 +793,79 @@ func (r *relay) unregisterExact(ctx context.Context, req exactUnregisterRequest,
 		if !found || install.Revoked || !install.matches(auth.hash) {
 			return errUnauthorized
 		}
+		if install.Epoch == nil || install.Epoch.ID != req.EpochID {
+			return errConflict
+		}
 		if err := charge(tx, now, "unregister/"+req.key(), 60); err != nil {
 			return err
+		}
+		proof := epochOperationProof{Kind: "fenced", Family: family, DiaryID: req.Diary.ID,
+			RegistrationID: req.RegistrationID, Revision: req.Revision}
+		if previous, ok := install.Epoch.Proofs[req.OperationID]; ok {
+			if previous != proof {
+				return errConflict
+			}
+			return nil
+		}
+		if !install.Epoch.ExpiresAt.After(now) {
+			return errConflict
+		}
+		var unregister unregisterReceipt
+		found, err = tx.load("unregister-receipt/"+digest(req.key(), req.OperationID), now, &unregister)
+		if err != nil {
+			return err
+		}
+		if found {
+			completed := unregister.Completed
+			unregister.Completed = false
+			if completed && unregister == (unregisterReceipt{
+				Family: family, DiaryID: req.Diary.ID, RegistrationID: req.RegistrationID, Revision: req.Revision,
+			}) {
+				return nil
+			}
+			return errConflict
+		}
+		if err := install.Epoch.fenceUnconfirmed(now, req.EpochID, family, req.RegistrationID, req.Revision); err != nil {
+			return err
+		}
+		if _, err := install.Epoch.bindProof(req.OperationID, proof); err != nil {
+			return err
+		}
+		return tx.save(req.key(), epochStorageExpiry(install.Epoch), install)
+	})
+}
+
+// The request must match the exact previously confirmed registration. A
+// receipt makes a retry idempotent even after a newer registration is installed.
+func (r *relay) unregisterExact(ctx context.Context, req exactUnregisterRequest, auth credentials) error {
+	family := digest(req.Environment, req.Diary.OwnerRecordName, req.Diary.ZoneName, req.Diary.ShareRecordName)
+	receipt := unregisterReceipt{
+		Family: family, DiaryID: req.Diary.ID, Revision: req.Revision, RegistrationID: req.RegistrationID,
+	}
+	receiptKey := "unregister-receipt/" + digest(req.key(), req.OperationID)
+	needsCleanup := false
+	err := r.store.transact(ctx, func(tx rows) error {
+		needsCleanup = false
+		now := r.now()
+		var install installation
+		found, err := tx.load(req.key(), now, &install)
+		if err != nil {
+			return err
+		}
+		if !found || install.Revoked || !install.matches(auth.hash) {
+			return errUnauthorized
+		}
+		if (install.Epoch == nil && req.EpochID != "") ||
+			(install.Epoch != nil && install.Epoch.ID != req.EpochID) {
+			return errConflict
+		}
+		if err := charge(tx, now, "unregister/"+req.key(), 60); err != nil {
+			return err
+		}
+		if install.Epoch != nil {
+			if _, bound := install.Epoch.Proofs[req.OperationID]; bound {
+				return errConflict
+			}
 		}
 		var previous unregisterReceipt
 		found, err = tx.load(receiptKey, now, &previous)
@@ -643,11 +878,24 @@ func (r *relay) unregisterExact(ctx context.Context, req exactUnregisterRequest,
 			if previous != receipt {
 				return errConflict
 			}
+			if !completed && install.Epoch != nil && !install.Epoch.ExpiresAt.After(now) {
+				return errConflict
+			}
 			if !completed && install.PendingUnregister[family] != req.OperationID {
 				return errConflict
 			}
 			needsCleanup = !completed
 			return nil
+		}
+		if install.Epoch != nil && !install.Epoch.ExpiresAt.After(now) {
+			return errConflict
+		}
+		if install.Epoch != nil {
+			entry := install.Epoch.Families[family]
+			if entry.Current == nil || entry.Current.ID != req.RegistrationID || entry.Current.Revision != req.Revision ||
+				(entry.Pending != nil && entry.Pending.ExpiresAt.After(now)) {
+				return errConflict
+			}
 		}
 		var device registration
 		found, err = tx.load(deviceKey(family, req.InstallationID), now, &device)
@@ -664,6 +912,9 @@ func (r *relay) unregisterExact(ctx context.Context, req exactUnregisterRequest,
 		}
 		device.Inactive = true
 		expiry := now.Add(deviceTTL)
+		if install.Epoch != nil && install.Epoch.ExpiresAt.Before(expiry) {
+			expiry = install.Epoch.ExpiresAt
+		}
 		if err := tx.save(deviceKey(family, req.InstallationID), expiry, device); err != nil {
 			return err
 		}
@@ -671,10 +922,10 @@ func (r *relay) unregisterExact(ctx context.Context, req exactUnregisterRequest,
 			install.PendingUnregister = make(map[string]string)
 		}
 		install.PendingUnregister[family] = req.OperationID
-		if err := tx.save(req.key(), expiry, install); err != nil {
+		if err := tx.save(req.key(), installationStorageExpiry(install, expiry), install); err != nil {
 			return err
 		}
-		if err := tx.save(receiptKey, expiry, receipt); err != nil {
+		if err := tx.save(receiptKey, installationStorageExpiry(install, expiry), receipt); err != nil {
 			return err
 		}
 		needsCleanup = true
@@ -700,6 +951,10 @@ func (r *relay) unregisterExact(ctx context.Context, req exactUnregisterRequest,
 		if !found || install.Revoked || !install.matches(auth.hash) {
 			return errUnauthorized
 		}
+		if (install.Epoch == nil && req.EpochID != "") ||
+			(install.Epoch != nil && install.Epoch.ID != req.EpochID) {
+			return errConflict
+		}
 		// Another retry may have completed while this invocation was cleaning
 		// up. Acknowledge only the same completed operation; never touch a
 		// registration that was installed after that completion.
@@ -719,6 +974,9 @@ func (r *relay) unregisterExact(ctx context.Context, req exactUnregisterRequest,
 		if completed {
 			return nil
 		}
+		if install.Epoch != nil && !install.Epoch.ExpiresAt.After(now) {
+			return errConflict
+		}
 		if install.PendingUnregister[family] != req.OperationID {
 			return errConflict
 		}
@@ -729,6 +987,15 @@ func (r *relay) unregisterExact(ctx context.Context, req exactUnregisterRequest,
 		}
 		if !found || device.RegistrationID != req.RegistrationID || device.Revision != req.Revision {
 			return errConflict
+		}
+		if install.Epoch != nil {
+			entry := install.Epoch.Families[family]
+			if entry.Current == nil || entry.Current.ID != req.RegistrationID || entry.Current.Revision != req.Revision {
+				return errConflict
+			}
+			if err := install.Epoch.remove(now, req.EpochID, family, *entry.Current); err != nil {
+				return err
+			}
 		}
 		if err := tx.remove(deviceKey(family, req.InstallationID)); err != nil {
 			return err
@@ -748,31 +1015,37 @@ func (r *relay) unregisterExact(ctx context.Context, req exactUnregisterRequest,
 		}
 		install.FencedFamilies[family] = true
 		expiry := now.Add(deviceTTL)
-		if err := tx.save(req.key(), expiry, install); err != nil {
+		if install.Epoch != nil && install.Epoch.ExpiresAt.Before(expiry) {
+			expiry = install.Epoch.ExpiresAt
+		}
+		if err := tx.save(req.key(), installationStorageExpiry(install, expiry), install); err != nil {
 			return err
 		}
 		// A delayed registration can outlive the normal device TTL. Its exact
 		// generation must never replace a newer registration after expiry.
-		if err := tx.save(exactRegistrationFence(req.installationRequest, family, req.RegistrationID, auth.hash), time.Time{}, true); err != nil {
-			return err
+		if install.Epoch == nil {
+			if err := tx.save(exactRegistrationFence(req.installationRequest, family, req.RegistrationID, auth.hash), time.Time{}, true); err != nil {
+				return err
+			}
 		}
-		receipt.Completed = true
-		return tx.save(receiptKey, expiry, receipt)
+		completedReceipt := receipt
+		completedReceipt.Completed = true
+		return tx.save(receiptKey, installationStorageExpiry(install, expiry), completedReceipt)
 	})
 }
 
 // An installation can be retired only after every exact family registration
 // has been removed. A retry cannot retire an installation with newer families.
 func (r *relay) retireInstallation(ctx context.Context, req retireInstallationRequest, auth credentials) error {
-	now := r.now()
 	return r.store.transact(ctx, func(tx rows) error {
+		now := r.now()
 		var retirement string
 		retired, err := tx.load(retiredSecretKey(req.installationRequest, auth.hash), now, &retirement)
 		if err != nil {
 			return err
 		}
 		if retired {
-			if retirement == req.OperationID {
+			if retirement == req.OperationID && req.EpochID == "" {
 				return nil
 			}
 			return errConflict
@@ -783,13 +1056,14 @@ func (r *relay) retireInstallation(ctx context.Context, req retireInstallationRe
 			return err
 		}
 		if !found {
-			if err := chargeAnonymous(tx, now, "retire", auth.source); err != nil {
-				return err
-			}
-			return tx.save(retiredSecretKey(req.installationRequest, auth.hash), time.Time{}, req.OperationID)
+			return errUnauthorized
 		}
 		if !install.matches(auth.hash) {
 			return errUnauthorized
+		}
+		if (install.Epoch == nil && req.EpochID != "") ||
+			(install.Epoch != nil && install.Epoch.ID != req.EpochID) {
+			return errConflict
 		}
 		if install.Revoked {
 			if install.RetireOperationID == req.OperationID {
@@ -797,8 +1071,29 @@ func (r *relay) retireInstallation(ctx context.Context, req retireInstallationRe
 			}
 			return errConflict
 		}
-		if len(install.Families) != 0 || len(install.PendingUnregister) != 0 || len(install.Cleanup) != 0 {
+		expired := install.Epoch != nil && !install.Epoch.ExpiresAt.After(now)
+		if expired {
+			// A retained, authenticated epoch proves its fixed deadline.
+			// Retirement does not assert that old card cleanup completed.
+			for family := range install.Epoch.Families {
+				var device registration
+				found, err := tx.load(deviceKey(family, req.InstallationID), now, &device)
+				if err != nil {
+					return err
+				}
+				if found {
+					return errConflict
+				}
+			}
+		} else if len(install.Families) != 0 || len(install.PendingUnregister) != 0 || len(install.Cleanup) != 0 {
 			return errConflict
+		}
+		if install.Epoch != nil && !expired {
+			for _, family := range install.Epoch.Families {
+				if family.Current != nil || (family.Pending != nil && family.Pending.ExpiresAt.After(now)) {
+					return errConflict
+				}
+			}
 		}
 		install.Revoked = true
 		install.Participant = ""
@@ -809,7 +1104,11 @@ func (r *relay) retireInstallation(ctx context.Context, req retireInstallationRe
 		install.RetireOperationID = req.OperationID
 		// Retirement is an account-switch privacy fence, not an expiring
 		// device registration. A delayed legacy request must never revive it.
-		return tx.save(req.key(), time.Time{}, install)
+		expiry := time.Time{}
+		if install.Epoch != nil {
+			expiry = epochStorageExpiry(install.Epoch)
+		}
+		return tx.save(req.key(), expiry, install)
 	})
 }
 
@@ -868,7 +1167,7 @@ func (r *relay) unregister(ctx context.Context, req unregisterRequest, auth cred
 			}
 		}
 		cleanup = install.Cleanup
-		return tx.save(req.key(), now.Add(deviceTTL), install)
+		return tx.save(req.key(), installationStorageExpiry(install, now.Add(deviceTTL)), install)
 	})
 	if err != nil {
 		return err
@@ -891,7 +1190,7 @@ func (r *relay) unregister(ctx context.Context, req unregisterRequest, auth cred
 				return err
 			}
 			delete(install.Cleanup, family)
-			return tx.save(req.key(), now.Add(deviceTTL), install)
+			return tx.save(req.key(), installationStorageExpiry(install, now.Add(deviceTTL)), install)
 		})
 		failures = errors.Join(failures, err)
 	}
@@ -937,7 +1236,22 @@ func saveMemberIndex(tx rows, family string, members map[string]time.Time, now t
 	return tx.save(familyKey(family), expiry, members)
 }
 
-func checkRegistration(tx rows, req signedRequest, access shareAccess, auth credentials, now time.Time) error {
+func checkRegistration(tx rows, req signedRequest, access shareAccess, auth credentials, now time.Time, requireWrite bool) error {
+	var roster storedRoster
+	found, err := tx.load(rosterKey(req.Environment, req.Diary), now, &roster)
+	if err != nil {
+		return err
+	}
+	if !found {
+		return errForbidden
+	}
+	current, err := roster.accessForParticipant(req.Environment, access.Current, req.Diary)
+	if err != nil {
+		return err
+	}
+	if requireWrite && !current.CanWrite {
+		return errForbidden
+	}
 	var install installation
 	ok, err := tx.load(req.key(), now, &install)
 	if err != nil {
@@ -986,7 +1300,8 @@ func (r *relay) event(ctx context.Context, req eventRequest, auth credentials) e
 	var registered bool
 	err = r.store.transact(ctx, func(tx rows) error {
 		registered = false
-		registrationErr = checkRegistration(tx, req.signedRequest, access, auth, now)
+		now := r.now()
+		registrationErr = checkRegistration(tx, req.signedRequest, access, auth, now, true)
 		if registrationErr != nil {
 			return registrationErr
 		}
@@ -1078,7 +1393,6 @@ func (r *relay) activity(ctx context.Context, req activitiesRequest, auth creden
 	if err != nil {
 		return err
 	}
-	now := r.now()
 	var deliver, registered bool
 	var registrationErr error
 	var outcome, reason, transition, kind string
@@ -1087,7 +1401,8 @@ func (r *relay) activity(ctx context.Context, req activitiesRequest, auth creden
 		registered = false
 		outcome, reason, transition = "ignored", "unmatched_start", ""
 		kind = ""
-		registrationErr = checkRegistration(tx, req.signedRequest, access, auth, now)
+		now := r.now()
+		registrationErr = checkRegistration(tx, req.signedRequest, access, auth, now, false)
 		if registrationErr != nil {
 			return registrationErr
 		}

@@ -8,6 +8,7 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -156,6 +157,74 @@ func post(t *testing.T, server *relay, path string, body any, secret byte, expec
 	}
 }
 
+// Seed a proven, still-live v1 registration; v1 can refresh but cannot create
+// a new installation after the epoch rollout.
+func seedLegacyRegistration(t *testing.T, server *relay, request devicesRequest, secret byte) {
+	t.Helper()
+	participant, err := server.identity(context.Background(), request.Environment, request.WebAuthToken)
+	if err != nil || participant == "" {
+		t.Fatalf("legacy participant: %q %v", participant, err)
+	}
+	current := digest(request.Environment, participant)
+	family := digest(request.Environment, request.Diary.OwnerRecordName, request.Diary.ZoneName, request.Diary.ShareRecordName)
+	kinds := slices.Clone(request.Kinds)
+	slices.Sort(kinds)
+	fingerprint := digest(request.Diary.ID, strings.ToLower(request.DeviceToken), strings.ToLower(request.PushToStartToken),
+		strings.Join(kinds, ","), strconv.FormatBool(request.RetainDeviceToken))
+	if request.SuppressActivities {
+		fingerprint = digest(fingerprint, "suppressActivities")
+	}
+	if request.LocalizedAlertsV1 {
+		fingerprint = digest(fingerprint, "localizedAlertsV1")
+	}
+	if request.AlertLanguage != "" {
+		fingerprint = digest(fingerprint, request.AlertLanguage)
+	}
+	expiry := server.now().Add(deviceTTL)
+	err = server.store.transact(context.Background(), func(tx rows) error {
+		var install installation
+		found, err := tx.load(request.key(), server.now(), &install)
+		if err != nil {
+			return err
+		}
+		if !found {
+			install = installation{SecretHash: secretHash(authorization(secret)), Participant: current,
+				Families: make(map[string]string)}
+		}
+		if !install.matches(secretHash(authorization(secret))) || install.Participant != current {
+			return errConflict
+		}
+		install.Families[family] = request.Diary.ID
+		device := registration{
+			Revision: request.Revision, Fingerprint: fingerprint, Participant: current, DiaryID: request.Diary.ID,
+			Kinds: kinds, DeviceToken: strings.ToLower(request.DeviceToken),
+			PushToStartToken: strings.ToLower(request.PushToStartToken), SuppressActivities: request.SuppressActivities,
+			LocalizedAlertsV1: request.LocalizedAlertsV1, AlertLanguage: request.AlertLanguage,
+		}
+		if err := tx.save(request.key(), expiry, install); err != nil {
+			return err
+		}
+		return tx.save(deviceKey(family, request.InstallationID), expiry, device)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Explicitly establish a new v2 epoch and lease before the tested apply.
+func prepareEpochFixture(t *testing.T, server *relay, request *devicesRequest, secret byte) {
+	t.Helper()
+	request.EpochID = request.InstallationID
+	if request.RegistrationID == "" {
+		request.RegistrationID = request.InstallationID
+	}
+	post(t, server, "/v2/devices/bootstrap", epochBootstrapRequest{
+		signedRequest: request.signedRequest, EpochID: request.EpochID, IssuedAt: server.now().UnixMilli(),
+		Roster: request.Roster,
+	}, secret, 204)
+	post(t, server, "/v2/devices/prepare", *request, secret, 204)
+}
+
 type relayFixture struct {
 	server        *relay
 	push          *stubPush
@@ -185,7 +254,10 @@ func newFixture(t *testing.T, suppressActivities bool) *relayFixture {
 	}
 	roster := rosterFixture(f.owner.Diary)
 	f.rosterVersion = roster.IssuedAt
-	post(t, f.server, "/v1/devices", devicesRequest{signedRequest: f.owner, Revision: 1, Roster: roster}, 1, 204)
+	owner := devicesRequest{signedRequest: f.owner, Revision: 1, Roster: roster}
+	seedLegacyRegistration(t, f.server, owner, 1)
+	seedLegacyRegistration(t, f.server, f.guest, 2)
+	post(t, f.server, "/v1/devices", owner, 1, 204)
 	post(t, f.server, "/v1/devices", f.guest, 2, 204)
 	return f
 }
@@ -211,6 +283,7 @@ func newExactFixture(t *testing.T) *relayFixture {
 		owner: requestFor(true),
 		guest: devicesRequest{
 			signedRequest: requestFor(false), Revision: 1, RegistrationID: "30000000-0000-4000-8000-000000000090",
+			EpochID:     "30000000-0000-4000-8000-000000000089",
 			DeviceToken: strings.Repeat("ab", 32), PushToStartToken: strings.Repeat("cd", 48),
 			Kinds: []string{"sleep", "breast", "diaper"},
 		},
@@ -224,9 +297,13 @@ func newExactFixture(t *testing.T) *relayFixture {
 	}
 	roster := rosterFixture(f.owner.Diary)
 	f.rosterVersion = roster.IssuedAt
-	post(t, f.server, "/v1/devices", devicesRequest{
-		signedRequest: f.owner, Revision: 1, Roster: roster,
-	}, 1, 204)
+	owner := devicesRequest{signedRequest: f.owner, Revision: 1, Roster: roster}
+	seedLegacyRegistration(t, f.server, owner, 1)
+	post(t, f.server, "/v1/devices", owner, 1, 204)
+	post(t, f.server, "/v2/devices/bootstrap", epochBootstrapRequest{
+		signedRequest: f.guest.signedRequest, EpochID: f.guest.EpochID, IssuedAt: f.now.UnixMilli(),
+	}, 2, 204)
+	post(t, f.server, "/v2/devices/prepare", f.guest, 2, 204)
 	post(t, f.server, "/v2/devices", f.guest, 2, 204)
 	return f
 }
@@ -234,7 +311,7 @@ func newExactFixture(t *testing.T) *relayFixture {
 func (f *relayFixture) exactUnregister() exactUnregisterRequest {
 	return exactUnregisterRequest{
 		installationRequest: f.guest.installationRequest,
-		Diary:               f.guest.Diary, Revision: f.guest.Revision, RegistrationID: f.guest.RegistrationID,
+		Diary:               f.guest.Diary, EpochID: f.guest.EpochID, Revision: f.guest.Revision, RegistrationID: f.guest.RegistrationID,
 		OperationID: "30000000-0000-4000-8000-000000000091",
 	}
 }
@@ -402,11 +479,17 @@ func TestAuthorizationRosterAndAlertFallback(t *testing.T) {
 	post(t, f.server, "/v1/devices/unregister", unregister, 2, 409)
 	post(t, f.server, "/v1/devices/unregister", unregister, 2, 409)
 	f.setGuestAccess(t, true)
-	post(t, f.server, "/v1/devices", f.guest, 2, 204)
+	// The old revoked legacy row is no longer a proof of continuity.
+	post(t, f.server, "/v1/devices", f.guest, 2, 409)
+	rejoined := f.guest
+	rejoined.InstallationID = "30000000-0000-4000-8000-000000000088"
+	prepareEpochFixture(t, f.server, &rejoined, 2)
+	post(t, f.server, "/v2/devices", rejoined, 2, 204)
 
 	exact := newExactFixture(t)
 	retire := retireInstallationRequest{
-		installationRequest: exact.guest.installationRequest, OperationID: "30000000-0000-4000-8000-000000000092",
+		installationRequest: exact.guest.installationRequest, EpochID: exact.guest.EpochID,
+		OperationID: "30000000-0000-4000-8000-000000000092",
 	}
 	post(t, exact.server, "/v2/devices/retire", retire, 2, 409)
 	post(t, exact.server, "/v2/devices/unregister", exact.exactUnregister(), 2, 204)
@@ -450,13 +533,26 @@ func TestAuthorizationRosterAndAlertFallback(t *testing.T) {
 	// PR/DR: a late legacy request must not resurrect an old account after
 	// the device TTL and create notifications on a switched installation.
 	exact.now = exact.now.Add(31 * 24 * time.Hour)
-	post(t, exact.server, "/v1/devices", devicesRequest{
-		signedRequest: exact.owner, Revision: 2, Roster: rosterFixture(exact.owner.Diary),
-	}, 1, 204)
+	freshOwner := devicesRequest{signedRequest: exact.owner, Revision: 2, Roster: rosterFixture(exact.owner.Diary)}
+	freshOwner.InstallationID = "30000000-0000-4000-8000-000000000086"
+	prepareEpochFixture(t, exact.server, &freshOwner, 1)
+	post(t, exact.server, "/v2/devices", freshOwner, 1, 204)
 	legacy := exact.guest
 	legacy.RegistrationID = ""
+	legacy.EpochID = ""
+	var expired installation
+	if found, err := exact.server.store.(*memoryStore).rows.load(exact.guest.key(), exact.now, &expired); err != nil ||
+		!found || !expired.Revoked || expired.Epoch == nil || expired.Epoch.ExpiresAt.After(exact.now) {
+		t.Fatalf("retired epoch did not retain bounded expired proof: %+v %v", expired, err)
+	}
 	post(t, exact.server, "/v1/devices", legacy, 2, 401)
 	post(t, exact.server, "/v2/devices/retire", retire, 2, 204)
+	wrongRetirement := retire
+	wrongRetirement.OperationID = "30000000-0000-4000-8000-000000000085"
+	post(t, exact.server, "/v2/devices/retire", wrongRetirement, 2, 409)
+	wrongRetirement = retire
+	wrongRetirement.EpochID = "30000000-0000-4000-8000-000000000085"
+	post(t, exact.server, "/v2/devices/retire", wrongRetirement, 2, 409)
 }
 
 func TestRevokedDevicesDoNotConsumeFamilySlots(t *testing.T) {
@@ -485,9 +581,9 @@ func TestRevokedDevicesDoNotConsumeFamilySlots(t *testing.T) {
 	}
 	installTestRoster(t, server, now)
 	auth := credentials{hash: secretHash(authorization(2)), started: now}
-	if err := server.register(context.Background(), devicesRequest{
-		signedRequest: requestFor(false), Revision: 1,
-	}, auth); err != nil {
+	request := devicesRequest{signedRequest: requestFor(false), Revision: 1}
+	prepareEpochFixture(t, server, &request, 2)
+	if err := server.register(context.Background(), request, auth); err != nil {
 		t.Fatalf("new device was rejected while revoked rows were still present: %v", err)
 	}
 	var revoked registration
@@ -564,7 +660,7 @@ func TestRevokedDeviceReactivationStillRespectsCap(t *testing.T) {
 		}
 		store.rows[deviceKey(family, id)] = memoryRow{data: data, expires: now.Add(time.Hour)}
 	}
-	revokedID := "revoked-installation"
+	revokedID := "30000000-0000-4000-8000-000000000087"
 	members[revokedID] = now.Add(time.Hour)
 	data, err := json.Marshal(registration{Participant: guest, DiaryID: guestDiary, Inactive: true})
 	if err != nil {
@@ -581,9 +677,9 @@ func TestRevokedDeviceReactivationStillRespectsCap(t *testing.T) {
 	auth := credentials{hash: secretHash(authorization(2)), started: now}
 	request := requestFor(false)
 	request.InstallationID = revokedID
-	if err := server.register(context.Background(), devicesRequest{
-		signedRequest: request, Revision: 2,
-	}, auth); err != errForbidden {
+	candidate := devicesRequest{signedRequest: request, Revision: 2}
+	prepareEpochFixture(t, server, &candidate, 2)
+	if err := server.register(context.Background(), candidate, auth); err != errForbidden {
 		t.Fatalf("reactivated revoked device got %v, want %v", err, errForbidden)
 	}
 }
@@ -897,12 +993,52 @@ func TestRevocationFencesFirstRegistration(t *testing.T) {
 	newer := f.guest
 	newer.RegistrationID = "30000000-0000-4000-8000-000000000094"
 	newer.Revision++
+	if err := f.server.prepareEpochRegistration(context.Background(), newer, auth); err != nil {
+		t.Fatal(err)
+	}
 	if err := f.server.register(context.Background(), newer, auth); err != nil {
 		t.Fatalf("fresh registration must remain possible: %v", err)
 	}
 }
 
 type delayedCleanupKey struct{}
+
+// replayingStore simulates a serializable transaction callback retried after
+// its first successful attempt was rolled back by the database.
+type replayingStore struct{ base *memoryStore }
+
+func (s replayingStore) transact(ctx context.Context, f func(rows) error) error {
+	s.base.mutex.Lock()
+	defer s.base.mutex.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	clone := func() memoryRows {
+		copied := make(memoryRows, len(s.base.rows))
+		for key, value := range s.base.rows {
+			copied[key] = value
+		}
+		return copied
+	}
+	if err := f(clone()); err != nil {
+		return err
+	}
+	committed := clone()
+	if err := f(committed); err != nil {
+		return err
+	}
+	s.base.rows = committed
+	return nil
+}
+
+// PR: a YDB callback retry after rollback cannot corrupt the captured receipt.
+func TestExactUnregisterSurvivesTransactionCallbackReplay(t *testing.T) {
+	f := newExactFixture(t)
+	f.server.store = replayingStore{base: f.server.store.(*memoryStore)}
+	target := f.exactUnregister()
+	post(t, f.server, "/v2/devices/unregister", target, 2, 204)
+	post(t, f.server, "/v2/devices/unregister", target, 2, 204)
+}
 
 type delayedCleanupStore struct {
 	rowStore
@@ -958,6 +1094,10 @@ func TestConcurrentExactUnregisterRetriesAcknowledgeCompletedReceipt(t *testing.
 	newer := f.guest
 	newer.Revision++
 	newer.RegistrationID = "30000000-0000-4000-8000-000000000093"
+	if err := f.server.prepareEpochRegistration(context.Background(), newer, auth); err != nil {
+		close(store.resume)
+		t.Fatalf("prepare new registration: %v", err)
+	}
 	if err := f.server.register(context.Background(), newer, auth); err != nil {
 		close(store.resume)
 		t.Fatalf("new registration: %v", err)
@@ -1000,6 +1140,33 @@ func TestConcurrentExactUnregisterRetriesAcknowledgeCompletedReceipt(t *testing.
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+// PR / DR: the second unregister can finish just before the deadline while
+// the first is suspended in cleanup. The completed receipt remains decisive.
+func TestConcurrentUnregisterReceiptSurvivesDeadline(t *testing.T) {
+	f := newExactFixture(t)
+	f.now = f.now.Add(deviceTTL - time.Second)
+	post(t, f.server, "/v1/events", f.event("sleep", "created", createID, 0), 1, 204)
+	post(t, f.server, "/v1/activities", f.activityReport(), 2, 204)
+	store := &delayedCleanupStore{rowStore: f.server.store, entered: make(chan struct{}), resume: make(chan struct{})}
+	f.server.store = store
+	target := f.exactUnregister()
+	auth := credentials{hash: secretHash(authorization(2)), started: f.now}
+	first := make(chan error, 1)
+	go func() {
+		first <- f.server.unregisterExact(context.WithValue(context.Background(), delayedCleanupKey{}, true), target, auth)
+	}()
+	<-store.entered
+	if err := f.server.unregisterExact(context.Background(), target, auth); err != nil {
+		close(store.resume)
+		t.Fatal(err)
+	}
+	f.now = f.now.Add(2 * time.Second)
+	close(store.resume)
+	if err := <-first; err != nil {
+		t.Fatalf("completed operation lost its ACK across deadline: %v", err)
 	}
 }
 
@@ -1096,8 +1263,8 @@ func TestStaleRegistrationCannotRestorePreferencesOrTokens(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := <-result; err != nil {
-		t.Fatalf("stale revision should be accepted as a no-op: %v", err)
+	if err := <-result; err != errConflict {
+		t.Fatalf("stale revision must not be acknowledged as applied: %v", err)
 	}
 	conflicting := newer
 	conflicting.SuppressActivities = false

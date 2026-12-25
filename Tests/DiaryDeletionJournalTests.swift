@@ -4,6 +4,38 @@ import XCTest
 
 @MainActor
 final class DiaryDeletionJournalTests: XCTestCase {
+    /// DR / RE: local cleanup must preserve an unverifiable profile after a
+    /// restart, yet still finish the journal with a partial result.
+    func testLocalPartialResultRetainsCapturedAutoExportIdentity() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let uri = try XCTUnwrap(URL(string: "x-coredata://test/BabyRecord/original"))
+        let revision = UUID()
+        let target = DiaryDeletionJournal.Target(
+            diaryID: UUID(), scope: .local, rootURI: uri, autoExportScope: "verified",
+            autoExportRevision: revision, localHealthScopes: ["local"], localHealthCleanup: .pending
+        )
+        let store = DiaryDeletionJournalStore(directory: directory)
+        var journal = try DiaryDeletionJournal(identity: nil, fullReset: true, targets: [target])
+        try store.create(journal)
+        var next = journal
+        try next.begin(target.id, actor: nil)
+        try store.save(next, expecting: journal)
+        journal = next
+        try next.resolve(target.id, observation: .targetAbsent, actor: nil)
+        try store.save(next, expecting: journal)
+        journal = next
+        try next.preserveReplacementLocalData(target.id, actor: nil)
+        try store.save(next, expecting: journal)
+        let restored = try XCTUnwrap(store.load())
+        XCTAssertEqual(restored.targets[0].autoExportScope, "verified")
+        XCTAssertEqual(restored.targets[0].autoExportRevision, revision)
+        XCTAssertEqual(restored.targets[0].localHealthCleanup, .notApplied)
+        XCTAssertTrue(restored.isComplete)
+        try store.removeCompleted(restored)
+        XCTAssertNil(try store.load())
+    }
+
     // DR: a partial reset survives a restart without applying A's effects to B
     // or blindly repeating an operation whose response was lost.
     func testPartialResetPersistsExactTargetsAndRequiresOutcomeVerification() throws {
@@ -58,6 +90,12 @@ final class DiaryDeletionJournalTests: XCTestCase {
             relayRegistration: registration, relay: .pending
         )
         XCTAssertThrowsError(try DiaryDeletionJournal(identity: actor, targets: [wrongFamily]))
+        let wrongHealthAccount = DiaryDeletionJournal.Target(
+            diaryID: secondID, scope: .privateCloud, zoneName: "zone-B", zoneOwner: "owner",
+            shareRecordName: "share-B", shareChangeTag: "tag-B", externalDiary: secondDiary,
+            localHealthScopes: ["account:account-B"], localHealthCleanup: .pending
+        )
+        XCTAssertThrowsError(try DiaryDeletionJournal(identity: actor, targets: [wrongHealthAccount]))
         let absent = DiaryDeletionJournal.Target(
             diaryID: firstID, scope: .privateCloud, zoneName: "zone-A", zoneOwner: "owner",
             shareRecordName: "share-A", shareChangeTag: "tag-A", externalDiary: firstDiary, healthChannel: "channel-A",
@@ -75,6 +113,16 @@ final class DiaryDeletionJournalTests: XCTestCase {
         )
         XCTAssertThrowsError(try DiaryDeletionJournal(identity: actor, targets: [invalidPresent]))
         let initial = try DiaryDeletionJournal(identity: actor, targets: [first, second])
+        var cancelledBeforeBarrier = initial
+        XCTAssertThrowsError(try cancelledBeforeBarrier.cancelUnstarted(
+            second.id,
+            observation: .targetAbsent,
+            actor: actor
+        ))
+        try cancelledBeforeBarrier.cancelUnstarted(second.id, observation: .sameTargetPresent, actor: actor)
+        XCTAssertEqual(cancelledBeforeBarrier.targets[1].phase, .cancelled)
+        XCTAssertTrue(cancelledBeforeBarrier.targets[1].isComplete)
+        XCTAssertThrowsError(try cancelledBeforeBarrier.begin(second.id, actor: actor))
         let store = DiaryDeletionJournalStore(directory: directory)
         try store.create(initial)
         XCTAssertThrowsError(try store.create(initial))
@@ -126,11 +174,17 @@ final class DiaryDeletionJournalTests: XCTestCase {
         XCTAssertEqual(journal.targets[0].phase, .inFlight)
         XCTAssertEqual(journal.targets[1].phase, .prepared)
         XCTAssertThrowsError(try journal.begin(first.id, actor: actor))
-        XCTAssertThrowsError(try journal.completeRelay(first.id, actor: actor))
+        XCTAssertThrowsError(try journal.completeRelay(first.id, actor: actor, outcome: .completed))
+        XCTAssertThrowsError(try journal.completeRelay(first.id, actor: actor, outcome: .expired))
         XCTAssertThrowsError(try journal.completeRoster(first.id, actor: actor))
         try journal.resolve(first.id, observation: .targetAbsent, actor: actor)
         try save(journal)
-        try journal.completeRelay(first.id, actor: actor)
+        var fenced = journal
+        try fenced.completeRelay(first.id, actor: actor, outcome: .fenced)
+        XCTAssertEqual(fenced.targets[0].relay, .fenced)
+        XCTAssertEqual(fenced.targets[0].registrationOutcome, .fenced)
+        XCTAssertThrowsError(try fenced.completeRelay(first.id, actor: actor, outcome: .completed))
+        try journal.completeRelay(first.id, actor: actor, outcome: .completed)
         try save(journal)
         try journal.completeRoster(first.id, actor: actor)
         try save(journal)

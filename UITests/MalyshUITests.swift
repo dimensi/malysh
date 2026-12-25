@@ -689,6 +689,47 @@ final class MalyshUITests: XCTestCase {
         XCTAssertFalse(event.exists)
     }
 
+    // DR: the missing-key warning is a second, cancellable decision. This UI
+    // fixture uses synthetic values; it does not simulate CloudKit.
+    func testMissingHealthKeyWarningCanBeCancelledWithoutDeletion() {
+        for (name, appearance) in [("light", ["--light-mode"]), ("dark-large", ["--dark-mode", "--large-text"])] {
+            let fixture = ["--diary-health-risk-fixture"] + appearance
+            let app = launch(appearance: fixture)
+            tap(app, id: "action.diaper")
+            tap(app, id: "diaper.wet", label: "Мокрый")
+            let event = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "event.")).firstMatch
+            XCTAssertTrue(event.waitUntilExists(timeout: 5))
+            tap(app, id: "settings.open")
+            tapSettingsRow(app, id: "diary.manage")
+            tap(app, id: "diary.reset")
+            let initial = app.alerts["Начать заново?"].firstMatch
+            XCTAssertTrue(initial.waitUntilExists(timeout: 5))
+            initial.buttons["diary.reset.confirm"].firstMatch.tap()
+            let warning = app.alerts["Ключ семейной копии здоровья не найден"].firstMatch
+            XCTAssertTrue(warning.waitUntilExists(timeout: 5))
+            XCTAssertTrue(warning.staticTexts.matching(
+                NSPredicate(format: "label CONTAINS %@", "зашифрованная копия останется на сервере")
+            ).firstMatch.exists)
+            XCTAssertTrue(warning.staticTexts.matching(
+                NSPredicate(format: "label CONTAINS %@", "на устройстве с ключом")
+            ).firstMatch.exists)
+            XCTAssertTrue(warning.staticTexts.matching(
+                NSPredicate(format: "label CONTAINS %@", "партнёр может временно сохранить")
+            ).firstMatch.exists)
+            XCTAssertTrue(warning.buttons["diary.healthRisk.confirm"].exists)
+            XCTAssertEqual(warning.buttons["diary.healthRisk.confirm"].firstMatch.label, "Удалить и начать заново")
+            let frame = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            frame.name = "missing-health-key-risk-warning-\(name)"
+            frame.lifetime = .keepAlways
+            add(frame)
+            warning.buttons["diary.healthRisk.cancel"].firstMatch.tap()
+            app.terminate()
+            _ = launch(reset: false, appearance: fixture)
+            XCTAssertTrue(event.waitUntilExists(timeout: 5))
+            app.terminate()
+        }
+    }
+
     func testFeedingReminderSettingsPersistAndShowNextReminder() {
         let fixture = ["--feeding-reminders-authorized", "--light-mode"]
         let app = launch(appearance: fixture)

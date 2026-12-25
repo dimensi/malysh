@@ -17,7 +17,7 @@ struct DiaryDeletionJournal: Codable, Equatable {
         let environment: String
     }
 
-    struct RelayRegistration: Codable, Equatable {
+    struct RelayRegistration: Codable, Equatable, Sendable {
         let installationID: UUID
         let registrationID: UUID
         let revision: UInt64
@@ -26,15 +26,15 @@ struct DiaryDeletionJournal: Codable, Equatable {
     }
 
     enum TargetScope: String, Codable {
-        case local, privateCloud, sharedCloud
+        case local, privateCloudRoot, privateCloud, sharedCloud
     }
 
     enum TargetPhase: String, Codable {
-        case prepared, inFlight, confirmed, cancelling, cancelled
+        case prepared, inFlight, rejected, confirmed, cancelling, cancelled
     }
 
     enum TargetEffect: String, Codable {
-        case notRequired, pending, inFlight, completed, notApplied
+        case notRequired, pending, inFlight, completed, notApplied, expired, fenced
     }
 
     struct Target: Codable, Equatable {
@@ -46,6 +46,9 @@ struct DiaryDeletionJournal: Codable, Equatable {
         let shareRecordName: String?
         let shareChangeTag: String?
         let rootURI: URL?
+        let rootRecordName: String?
+        let autoExportScope: String?
+        let autoExportRevision: UUID?
         let externalDiary: PartnerPushDiary?
         let relayRegistration: RelayRegistration?
         let rosterIssuedAt: Int64?
@@ -61,6 +64,7 @@ struct DiaryDeletionJournal: Codable, Equatable {
         /// Consent records the warning; it never proves the barrier exists.
         let healthRiskAccepted: Bool
         let localHealthScopes: [String]
+        let cleanUnboundLocalHealth: Bool
         private(set) var phase: TargetPhase
         private(set) var relay: TargetEffect
         private(set) var roster: TargetEffect
@@ -71,14 +75,15 @@ struct DiaryDeletionJournal: Codable, Equatable {
 
         init(id: UUID = UUID(), diaryID: UUID?, scope: TargetScope, zoneName: String? = nil,
              zoneOwner: String? = nil, shareRecordName: String? = nil, shareChangeTag: String? = nil,
-             rootURI: URL? = nil,
+             rootURI: URL? = nil, rootRecordName: String? = nil,
+             autoExportScope: String? = nil, autoExportRevision: UUID? = nil,
              externalDiary: PartnerPushDiary? = nil, relayRegistration: RelayRegistration? = nil,
              rosterIssuedAt: Int64? = nil, rosterEndpoint: URL? = nil,
              healthChannel: String? = nil, healthEndpoint: URL? = nil,
              healthVersion: Int64? = nil, healthKeySuffix: String? = nil, healthMode: HealthDiaryDeletionMode? = nil,
              healthRevision: UInt64? = nil, healthKeyFingerprint: String? = nil, healthKeyMissing: Bool = false,
              healthRiskAccepted: Bool = false,
-             localHealthScopes: [String] = [],
+             localHealthScopes: [String] = [], cleanUnboundLocalHealth: Bool = false,
              relay: TargetEffect = .notRequired, roster: TargetEffect = .notRequired,
              health: TargetEffect = .notRequired, healthFinal: TargetEffect = .notRequired,
              healthKeyCleanup: TargetEffect = .notRequired, localHealthCleanup: TargetEffect = .notRequired)
@@ -91,6 +96,9 @@ struct DiaryDeletionJournal: Codable, Equatable {
             self.shareRecordName = shareRecordName
             self.shareChangeTag = shareChangeTag
             self.rootURI = rootURI
+            self.rootRecordName = rootRecordName
+            self.autoExportScope = autoExportScope
+            self.autoExportRevision = autoExportRevision
             self.externalDiary = externalDiary
             self.relayRegistration = relayRegistration
             self.rosterIssuedAt = rosterIssuedAt
@@ -105,6 +113,7 @@ struct DiaryDeletionJournal: Codable, Equatable {
             self.healthKeyMissing = healthKeyMissing
             self.healthRiskAccepted = healthRiskAccepted
             self.localHealthScopes = localHealthScopes
+            self.cleanUnboundLocalHealth = cleanUnboundLocalHealth
             phase = .prepared
             self.relay = relay
             self.roster = roster
@@ -116,14 +125,15 @@ struct DiaryDeletionJournal: Codable, Equatable {
 
         var isComplete: Bool {
             if phase == .cancelled {
-                return healthFinal == .completed && [.notRequired, .completed].contains(healthKeyCleanup)
+                return [.notRequired, .completed].contains(healthFinal)
+                    && [.notRequired, .completed].contains(healthKeyCleanup)
             }
-            return phase == .confirmed && [.notRequired, .completed].contains(relay)
+            return phase == .confirmed && [.notRequired, .completed, .expired, .fenced].contains(relay)
                 && [.notRequired, .completed].contains(roster)
                 && [.notRequired, .completed].contains(health)
                 && [.notRequired, .completed].contains(healthFinal)
                 && [.notRequired, .completed].contains(healthKeyCleanup)
-                && [.notRequired, .completed].contains(localHealthCleanup)
+                && [.notRequired, .completed, .notApplied].contains(localHealthCleanup)
         }
 
         fileprivate mutating func begin() throws {
@@ -135,7 +145,8 @@ struct DiaryDeletionJournal: Codable, Equatable {
         /// A still-visible zone does not prove a prior asynchronous purge has
         /// stopped. Only absence or a definitive rejection resolves it.
         fileprivate mutating func resolve(_ observation: TargetObservation) throws {
-            guard phase == .inFlight else { throw DiaryDeletionJournalError.invalidTransition }
+            guard phase == .inFlight || (phase == .rejected && observation == .targetAbsent)
+            else { throw DiaryDeletionJournalError.invalidTransition }
             switch observation {
             case .targetAbsent: phase = .confirmed
             case .definitivelyNotApplied: phase = .prepared
@@ -143,9 +154,27 @@ struct DiaryDeletionJournal: Codable, Equatable {
             }
         }
 
-        fileprivate mutating func completeRelay() throws {
+        fileprivate mutating func markNotSent() throws {
+            guard phase == .inFlight || phase == .prepared else { throw DiaryDeletionJournalError.invalidTransition }
+            phase = .rejected
+        }
+
+        fileprivate mutating func completeRelay(_ outcome: PartnerPushWorker.DeletionRegistrationOutcome) throws {
             guard phase == .confirmed, relay == .pending else { throw DiaryDeletionJournalError.invalidTransition }
-            relay = .completed
+            relay = switch outcome {
+            case .completed: .completed
+            case .expired: .expired
+            case .fenced: .fenced
+            }
+        }
+
+        var registrationOutcome: PartnerPushWorker.DeletionRegistrationOutcome? {
+            switch relay {
+            case .completed: .completed
+            case .expired: .expired
+            case .fenced: .fenced
+            default: nil
+            }
         }
 
         fileprivate mutating func completeRoster() throws {
@@ -182,7 +211,7 @@ struct DiaryDeletionJournal: Codable, Equatable {
         /// The caller must freshly prove that the original CloudKit target is
         /// still present before cancelling its reversible Health fence.
         fileprivate mutating func beginCancellation(_ observation: TargetObservation) throws {
-            guard observation == .sameTargetPresent, phase == .prepared, health == .completed,
+            guard observation == .sameTargetPresent, [.prepared, .rejected].contains(phase), health == .completed,
                   healthFinal == .pending, relay == .pending || relay == .notRequired,
                   roster == .pending || roster == .notRequired
             else { throw DiaryDeletionJournalError.invalidTransition }
@@ -196,6 +225,20 @@ struct DiaryDeletionJournal: Codable, Equatable {
             }
             phase = .cancelled
             healthFinal = .completed
+        }
+
+        /// A target whose Health request has never been sent can be cancelled
+        /// without installing or revoking anything.
+        fileprivate mutating func cancelUnstarted(_ observation: TargetObservation) throws {
+            guard observation == .sameTargetPresent, [.prepared, .rejected].contains(phase),
+                  [.notRequired, .pending].contains(health),
+                  [.notRequired, .pending].contains(relay), [.notRequired, .pending].contains(roster)
+            else { throw DiaryDeletionJournalError.invalidTransition }
+            if health == .pending {
+                health = .notApplied
+                healthFinal = .completed
+            }
+            phase = .cancelled
         }
 
         /// Use only after an operation-scoped server check proves preparation
@@ -219,9 +262,16 @@ struct DiaryDeletionJournal: Codable, Equatable {
         }
 
         fileprivate mutating func completeLocalHealthCleanup() throws {
-            guard scope == .local, phase == .confirmed, localHealthCleanup == .pending
+            guard phase == .confirmed, localHealthCleanup == .pending
             else { throw DiaryDeletionJournalError.invalidTransition }
             localHealthCleanup = .completed
+        }
+
+        fileprivate mutating func preserveReplacementLocalData() throws {
+            guard phase == .confirmed,
+                  [.notRequired, .pending].contains(localHealthCleanup)
+            else { throw DiaryDeletionJournalError.invalidTransition }
+            localHealthCleanup = .notApplied
         }
     }
 
@@ -252,9 +302,16 @@ struct DiaryDeletionJournal: Codable, Equatable {
         try update(id) { try $0.resolve(observation) }
     }
 
-    mutating func completeRelay(_ id: UUID, actor: Identity?) throws {
+    mutating func markNotSent(_ id: UUID, actor: Identity?) throws {
         try requireActor(actor)
-        try update(id) { try $0.completeRelay() }
+        try update(id) { try $0.markNotSent() }
+    }
+
+    mutating func completeRelay(
+        _ id: UUID, actor: Identity?, outcome: PartnerPushWorker.DeletionRegistrationOutcome
+    ) throws {
+        try requireActor(actor)
+        try update(id) { try $0.completeRelay(outcome) }
     }
 
     mutating func completeRoster(_ id: UUID, actor: Identity?) throws {
@@ -292,6 +349,11 @@ struct DiaryDeletionJournal: Codable, Equatable {
         try update(id) { try $0.completeCancellation() }
     }
 
+    mutating func cancelUnstarted(_ id: UUID, observation: TargetObservation, actor: Identity?) throws {
+        try requireActor(actor)
+        try update(id) { try $0.cancelUnstarted(observation) }
+    }
+
     mutating func abandonRejectedHealth(
         _ id: UUID, barrier: BarrierObservation, target: TargetObservation, actor: Identity?
     ) throws {
@@ -307,6 +369,11 @@ struct DiaryDeletionJournal: Codable, Equatable {
     mutating func completeLocalHealthCleanup(_ id: UUID, actor: Identity?) throws {
         try requireActor(actor)
         try update(id) { try $0.completeLocalHealthCleanup() }
+    }
+
+    mutating func preserveReplacementLocalData(_ id: UUID, actor: Identity?) throws {
+        try requireActor(actor)
+        try update(id) { try $0.preserveReplacementLocalData() }
     }
 
     private func requireActor(_ actor: Identity?) throws {
@@ -339,8 +406,8 @@ struct DiaryDeletionJournal: Codable, Equatable {
 
     private func validate(_ target: Target) throws {
         switch target.scope {
-        case .local:
-            guard target.diaryID != nil, target.rootURI != nil, target.zoneName == nil, target.zoneOwner == nil,
+        case .local, .privateCloudRoot:
+            guard target.diaryID != nil, target.rootURI != nil, validRootCoordinates(target),
                   target.shareRecordName == nil, target.shareChangeTag == nil,
                   target.externalDiary == nil, target.relayRegistration == nil,
                   target.healthChannel == nil, target.healthEndpoint == nil, target.rosterIssuedAt == nil,
@@ -350,19 +417,23 @@ struct DiaryDeletionJournal: Codable, Equatable {
                   !target.healthKeyMissing, !target.healthRiskAccepted,
                   target.relay == .notRequired, target.roster == .notRequired,
                   target.health == .notRequired,
-                  [.notRequired, .pending, .completed].contains(target.localHealthCleanup),
-                  (target.localHealthCleanup == .notRequired) == target.localHealthScopes.isEmpty,
-                  Set(target.localHealthScopes).count == target.localHealthScopes.count,
-                  target.localHealthScopes.allSatisfy({ $0 == "local" || $0.hasPrefix("account:") ||
-                          $0.hasPrefix("offline:account:") })
+                  validLocalScope(target)
             else { throw DiaryDeletionJournalError.invalidTarget }
         case .privateCloud, .sharedCloud:
-            guard identity != nil, target.zoneName?.isEmpty == false, target.zoneOwner?.isEmpty == false,
+            guard let identity, target.zoneName?.isEmpty == false, target.zoneOwner?.isEmpty == false,
+                  target.rootRecordName == nil,
                   (target.shareRecordName == nil) == (target.shareChangeTag == nil),
-                  target.shareChangeTag?.isEmpty != true, target.localHealthScopes.isEmpty,
-                  target.localHealthCleanup == .notRequired else { throw DiaryDeletionJournalError.invalidTarget }
+                  target.shareChangeTag?.isEmpty != true,
+                  target.localHealthScopes.allSatisfy({
+                      $0 == "account:\(identity.account)" || $0 == "offline:account:\(identity.account)"
+                  }),
+                  !target.cleanUnboundLocalHealth || target.scope == .privateCloud
+            else { throw DiaryDeletionJournalError.invalidTarget }
         }
-        guard [.notRequired, .pending, .completed].contains(target.relay),
+        guard [.notRequired, .pending, .completed, .expired, .fenced].contains(target.relay),
+              (target.autoExportScope == nil) == (target.autoExportRevision == nil),
+              target.autoExportScope?.isEmpty != true,
+              target.autoExportRevision == nil || target.rootURI != nil,
               [.notRequired, .pending, .completed].contains(target.roster),
               (target.relay != .notRequired) == (target.relayRegistration != nil),
               (target.roster != .notRequired) == (target.rosterIssuedAt != nil),
@@ -380,7 +451,14 @@ struct DiaryDeletionJournal: Codable, Equatable {
               target.healthKeySuffix.map({ ["", ".rotation", ".start"].contains($0) }) != false,
               [.pending, .inFlight, .completed, .notApplied].contains(target.health) == (target.healthVersion != nil),
               (target.healthFinal != .notRequired) == (target.healthVersion != nil),
-              [.notRequired, .pending, .completed].contains(target.healthKeyCleanup)
+              [.notRequired, .pending, .completed].contains(target.healthKeyCleanup),
+              [.notRequired, .pending, .completed, .notApplied].contains(target.localHealthCleanup),
+              target.localHealthCleanup == .notApplied ||
+              (target.localHealthCleanup == .notRequired) == target.localHealthScopes.isEmpty,
+              !target.cleanUnboundLocalHealth || !target.localHealthScopes.isEmpty,
+              Set(target.localHealthScopes).count == target.localHealthScopes.count,
+              target.localHealthScopes.allSatisfy({ $0 == "local" || $0.hasPrefix("account:") ||
+                      $0.hasPrefix("offline:account:") })
         else { throw DiaryDeletionJournalError.invalidTarget }
         if target.healthMode == .accessOnly {
             guard target.healthKeyMissing, target.healthRiskAccepted, target.healthVersion == 0,
@@ -395,20 +473,38 @@ struct DiaryDeletionJournal: Codable, Equatable {
             else { throw DiaryDeletionJournalError.invalidTarget }
         }
         try validateExternalTargets(target)
-        guard target.phase == .confirmed || (target.relay != .completed && target.roster != .completed),
-              target.phase == .prepared || [.notRequired, .completed, .notApplied]
-                  .contains(target.health),
+        guard target.phase == .confirmed ||
+            ([.notRequired, .pending].contains(target.relay) && target.roster != .completed),
+            target.phase == .prepared || [.notRequired, .completed, .notApplied]
+                .contains(target.health),
               target.health != .notApplied || target.phase == .cancelled,
               target.phase != .cancelling || target.healthFinal == .inFlight,
-              target.phase != .cancelled || target.healthFinal == .completed,
+              target.phase != .cancelled || [.notRequired, .completed].contains(target.healthFinal),
               target.healthKeyCleanup != .completed ||
               ((target.phase == .confirmed || target.phase == .cancelled) && target.healthFinal == .completed),
               target.localHealthCleanup != .completed || target.phase == .confirmed,
+              target.localHealthCleanup != .notApplied || target.phase == .confirmed,
               target.phase == .confirmed || target.phase == .cancelling || target.phase == .cancelled
               || [.notRequired, .pending].contains(target.healthFinal)
         else {
             throw DiaryDeletionJournalError.invalidTransition
         }
+    }
+
+    private func validLocalScope(_ target: Target) -> Bool {
+        guard target.scope == .privateCloudRoot else { return identity == nil && !target.cleanUnboundLocalHealth }
+        guard let identity else { return false }
+        return target.localHealthScopes.allSatisfy {
+            $0 == "account:\(identity.account)" || $0 == "offline:account:\(identity.account)"
+        }
+    }
+
+    private func validRootCoordinates(_ target: Target) -> Bool {
+        if target.scope == .local {
+            return target.zoneName == nil && target.zoneOwner == nil && target.rootRecordName == nil
+        }
+        return target.zoneName?.isEmpty == false && target.zoneOwner?.isEmpty == false
+            && target.rootRecordName?.isEmpty == false
     }
 
     private func validateExternalTargets(_ target: Target) throws {
@@ -441,6 +537,8 @@ struct DiaryDeletionJournal: Codable, Equatable {
                 && left.zoneName == right.zoneName && left.zoneOwner == right.zoneOwner
                 && left.shareRecordName == right.shareRecordName && left.shareChangeTag == right.shareChangeTag
                 && left.rootURI == right.rootURI
+                && left.rootRecordName == right.rootRecordName
+                && left.autoExportScope == right.autoExportScope && left.autoExportRevision == right.autoExportRevision
                 && left.externalDiary == right.externalDiary && left.relayRegistration == right.relayRegistration
                 && left.rosterIssuedAt == right.rosterIssuedAt && left.rosterEndpoint == right.rosterEndpoint
                 && left.healthChannel == right.healthChannel && left.healthEndpoint == right.healthEndpoint
@@ -450,6 +548,7 @@ struct DiaryDeletionJournal: Codable, Equatable {
                 && left.healthKeyMissing == right.healthKeyMissing
                 && left.healthRiskAccepted == right.healthRiskAccepted
                 && left.localHealthScopes == right.localHealthScopes
+                && left.cleanUnboundLocalHealth == right.cleanUnboundLocalHealth
         }
     }
 
@@ -457,18 +556,21 @@ struct DiaryDeletionJournal: Codable, Equatable {
         guard hasSameTargets(as: other) else { return false }
         return zip(targets, other.targets).allSatisfy { old, new in
             let phaseAllowed = switch (old.phase, new.phase) {
-            case (.prepared, .prepared), (.prepared, .inFlight),
-                 (.inFlight, .inFlight), (.inFlight, .prepared), (.inFlight, .confirmed),
+            case (.prepared, .prepared), (.prepared, .inFlight), (.prepared, .rejected),
+                 (.inFlight, .inFlight), (.inFlight, .prepared), (.inFlight, .rejected), (.inFlight, .confirmed),
+                 (.rejected, .rejected), (.rejected, .confirmed), (.rejected, .cancelling), (.rejected, .cancelled),
                  (.confirmed, .confirmed), (.prepared, .cancelling),
                  (.cancelling, .cancelling), (.cancelling, .cancelled), (.prepared, .cancelled),
                  (.cancelled, .cancelled): true
             default: false
             }
-            let relayAllowed = old.relay == new.relay || (old.relay == .pending && new.relay == .completed)
+            let relayAllowed = old.relay == new.relay ||
+                (old.relay == .pending && [.completed, .expired, .fenced].contains(new.relay))
             let rosterAllowed = old.roster == new.roster || (old.roster == .pending && new.roster == .completed)
             let healthAllowed = switch (old.health, new.health) {
             case let (old, new) where old == new: true
-            case (.pending, .inFlight), (.inFlight, .pending), (.inFlight, .completed), (.inFlight, .notApplied): true
+            case (.pending, .inFlight), (.pending, .notApplied), (.inFlight, .pending),
+                 (.inFlight, .completed), (.inFlight, .notApplied): true
             default: false
             }
             let healthFinalAllowed = switch (old.healthFinal, new.healthFinal) {
@@ -479,7 +581,8 @@ struct DiaryDeletionJournal: Codable, Equatable {
             let keyCleanupAllowed = old.healthKeyCleanup == new.healthKeyCleanup ||
                 (old.healthKeyCleanup == .pending && new.healthKeyCleanup == .completed)
             let localCleanupAllowed = old.localHealthCleanup == new.localHealthCleanup ||
-                (old.localHealthCleanup == .pending && new.localHealthCleanup == .completed)
+                (old.localHealthCleanup == .pending && new.localHealthCleanup == .completed) ||
+                ([.pending, .notRequired].contains(old.localHealthCleanup) && new.localHealthCleanup == .notApplied)
             return phaseAllowed && relayAllowed && rosterAllowed && healthAllowed && healthFinalAllowed &&
                 keyCleanupAllowed && localCleanupAllowed
         }

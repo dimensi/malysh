@@ -39,6 +39,7 @@ FULL_SHARDS = {
         "MalyshUITests/MalyshUITests/testRedundantProfileCleanupRequiresConfirmationAndPreservesFamily",
         "MalyshUITests/MalyshUITests/testFirstLaunchCanReturnFromFamilyAndCreateBeforeBirthOffline",
         "MalyshUITests/MalyshUITests/testDiaryResetRequiresConfirmationAndStaysEmptyAfterRelaunch",
+        "MalyshUITests/MalyshUITests/testMissingHealthKeyWarningCanBeCancelledWithoutDeletion",
         "MalyshUITests/MalyshUITests/testSnackExcludedFromRemindersKeepsLastFeedWithoutCountdown",
     ],
     "app-rest": [

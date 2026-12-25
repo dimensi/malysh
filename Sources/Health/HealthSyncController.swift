@@ -447,6 +447,28 @@ final class HealthSyncController {
         return result
     }
 
+    /// Persist the exact key before the journal records an in-flight request.
+    /// A missing pin later cannot prove that the server never saw the request.
+    func pinDiaryDeletionKey(
+        _ context: HealthSyncContext, intent: HealthDeletionStatusIntent, suffix: String
+    ) throws {
+        guard context.membership.diary.isOwner,
+              context.membership.diary.ownerRecordName == context.membership.account,
+              intent.mode != .accessOnly, ["", ".rotation", ".start"].contains(suffix)
+        else { throw HealthSyncError.permission }
+        let command = HealthDeletionCommand.prepare(
+            operationID: intent.operationID, mode: intent.mode, version: intent.version, revision: intent.revision
+        )
+        let channel = deletionKeyChannel(context: context, operationID: intent.operationID)
+        switch pinnedDeletionKey(
+            context, command: command, keySuffix: suffix, fingerprint: intent.keyFingerprint, channel: channel
+        ) {
+        case .success: return
+        case .failure(.unreadable): throw HealthSyncError.storage
+        case .failure(.missing), .failure(.changed): throw HealthSyncError.stale
+        }
+    }
+
     private func pinnedDeletionKey(
         _ context: HealthSyncContext, command: HealthDeletionCommand, keySuffix: String, fingerprint: String,
         channel: String

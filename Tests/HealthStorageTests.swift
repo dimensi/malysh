@@ -2,6 +2,7 @@ import CoreData
 import CryptoKit
 import Foundation
 @testable import Malysh
+import Synchronization
 import XCTest
 
 @MainActor
@@ -27,6 +28,79 @@ final class HealthStorageTests: XCTestCase {
             try await store.commit(creating: [next], updating: [], epoch: store.epoch)
         }
         XCTAssertEqual(store.records, [persisted])
+
+        // Invalidation must not return while a previously authorized storage
+        // commit can still establish an account binding.
+        let access = HealthAccess(babyID: baby, scope: "account:owner")
+        let entered = AsyncStream<Void>.makeStream()
+        let attempted = AsyncStream<Void>.makeStream()
+        let release = DispatchSemaphore(value: 0)
+        let invalidated = Mutex(false)
+        let commit = Task.detached {
+            try access.whileValid {
+                entered.continuation.yield()
+                release.wait()
+            }
+        }
+        var entries = entered.stream.makeAsyncIterator()
+        _ = await entries.next()
+        let invalidate = Task.detached {
+            attempted.continuation.yield()
+            access.invalidate()
+            invalidated.withLock { $0 = true }
+        }
+        var attempts = attempted.stream.makeAsyncIterator()
+        _ = await attempts.next()
+        XCTAssertFalse(invalidated.withLock { $0 })
+        release.signal()
+        try await commit.value
+        await invalidate.value
+        XCTAssertTrue(invalidated.withLock { $0 })
+        XCTAssertThrowsError(try access.whileValid {})
+        entered.continuation.finish()
+        attempted.continuation.finish()
+    }
+
+    /// DR / HE-S / HE-DRAFT: an ambiguous replacement survives a relaunch
+    /// and a later broad cleanup without inheriting or losing the old data.
+    func testAmbiguousDiaryPreservesHealthAndDraftAcrossRestartAndPurge() async throws {
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let baby = UUID()
+        let other = UUID()
+        let scope = "account:owner"
+        let store = HealthStore(testing: false, directory: directory)
+        store.bind(babyID: baby, scope: scope)
+        await store.waitForLoad()
+        let record = HealthRecord(babyID: baby, body: .calendar("RU"))
+        try await store.create([record], epoch: store.epoch)
+        let context = HealthDraftContext.visit(recordID: nil, rescheduling: false, items: [])
+        let draft = try XCTUnwrap(store.queueEditorDraft(
+            "saved draft", context: context, creationID: UUID(), babyID: baby, epoch: store.epoch
+        ))
+        await draft.value
+        let drafts = directory.appendingPathComponent("HealthDrafts")
+        let enumerator = try XCTUnwrap(FileManager.default.enumerator(at: drafts, includingPropertiesForKeys: nil))
+        let draftFiles = enumerator.compactMap { $0 as? URL }.filter { $0.pathExtension == "json" }
+        let draftFile = try XCTUnwrap(draftFiles.first)
+        let originalDraft = try Data(contentsOf: draftFile)
+        store.bind(babyID: other, scope: scope)
+        await store.waitForLoad()
+        try await store.create([HealthRecord(babyID: other, body: .calendar("RU"))], epoch: store.epoch)
+        try await store.preserveAmbiguousDiary(baby)
+        try await store.closeForTesting()
+
+        let reopened = HealthStore(testing: false, directory: directory)
+        reopened.bind(babyID: baby, scope: scope, promoteLocal: true)
+        await reopened.waitForLoad()
+        XCTAssertFalse(reopened.isReady)
+        XCTAssertTrue(reopened.records.isEmpty)
+        let cleanup = try await reopened.purge(nil, scopes: [scope, "local"], unboundLocalDiaries: [baby, other])
+        XCTAssertEqual(cleanup.preserved, [baby])
+        let occupied = try await reopened.occupiedDiaries([baby, other])
+        XCTAssertEqual(occupied, [baby])
+        XCTAssertEqual(try Data(contentsOf: draftFile), originalDraft)
+        try await reopened.closeForTesting()
     }
 
     // HE-DRAFT: protected recovery is independent of official medical records and store lifetime.

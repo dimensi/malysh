@@ -150,6 +150,7 @@ struct DiaryAutoExportView: View {
         let id = UUID()
         let binding: DiaryAutoExportBinding?
         let revision: UUID
+        let mutationEpoch: UUID
         let action: Action
     }
 
@@ -844,7 +845,12 @@ struct DiaryAutoExportView: View {
             return
         }
         feedback = nil
-        start(Job(binding: binding, revision: revision, action: action))
+        startVerifiedJob(revision: revision, action: action)
+    }
+
+    private func startVerifiedJob(revision: UUID, action: Action) {
+        guard let mutationEpoch = service.localMutationEpoch(for: diaryID) else { return }
+        start(Job(binding: binding, revision: revision, mutationEpoch: mutationEpoch, action: action))
     }
 
     private func start(_ next: Job) {
@@ -935,14 +941,14 @@ struct DiaryAutoExportView: View {
     private func performRedacted(_ job: Job) async throws {
         switch job.action {
         case .revokeLocal:
-            try await service.revokeLocalConsent(diaryID: diaryID)
+            try await service.revokeLocalConsent(diaryID: diaryID, expectedWriteEpoch: job.mutationEpoch)
             try check(job)
             feedback = (
                 .stop,
                 Status(message: String(localized: "Автоэкспорт на этом устройстве отключён."))
             )
         case .removeLocal:
-            try await service.removeLocalProfile(diaryID: diaryID)
+            try await service.removeLocalProfile(diaryID: diaryID, expectedWriteEpoch: job.mutationEpoch)
             try check(job)
             hasLocalProfile = false
             if loadError != nil {
@@ -998,9 +1004,10 @@ struct DiaryAutoExportView: View {
     private func saveDraft(_ job: Job, for current: DiaryAutoExportBinding) async throws {
         guard let draftHeaders, canSaveDraft else { return }
         let keepsHeaders = draftHeaders == savedHeaders && isSavedAddress
-        let saved = try await service.save(
+        let saved = try await service.saveVerified(
             for: current, url: address, token: keepsHeaders ? .keep : .remove,
-            period: profile?.period ?? .yesterday, method: method, headers: keepsHeaders ? nil : draftHeaders
+            period: profile?.period ?? .yesterday,
+            format: (method: method, headers: keepsHeaders ? nil : draftHeaders)
         )
         try check(job)
         hasLocalProfile = true

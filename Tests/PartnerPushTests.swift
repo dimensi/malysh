@@ -11,7 +11,17 @@ final class PartnerPushTests: XCTestCase {
         let diaryID = UUID().uuidString.lowercased()
         let diary = PartnerPushDiary(id: diaryID, shareRecordName: "share", zoneName: "zone",
                                      ownerRecordName: "owner", isOwner: true)
+        let endpoint = try XCTUnwrap(URL(string: "https://example.invalid"))
+        let installationID = UUID()
+        let operationID = UUID()
         let preferences = PartnerPushWorker.Preferences(deviceToken: nil, pushToStartToken: nil, kinds: [])
+        var legacy = PartnerPushWorker.RegistrationBook()
+        XCTAssertFalse(legacy.canRefreshLegacy(diary))
+        legacy.diaries[diaryID] = diary
+        XCTAssertTrue(legacy.canRefreshLegacy(diary))
+        let legacyOtherFamily = PartnerPushDiary(id: diaryID, shareRecordName: "other", zoneName: "zone",
+                                                 ownerRecordName: "owner", isOwner: true)
+        XCTAssertFalse(legacy.canRefreshLegacy(legacyOtherFamily))
         var book = PartnerPushWorker.RegistrationBook()
         let first = try book.prepareFenced(diary: diary, roster: nil, preferences: preferences, now: 100,
                                            registrationID: UUID())
@@ -19,9 +29,33 @@ final class PartnerPushTests: XCTestCase {
         var reopened = try JSONDecoder().decode(PartnerPushWorker.RegistrationBook.self, from: bytes)
         XCTAssertEqual(reopened.pendingFenced?[diaryID], first)
         XCTAssertThrowsError(try reopened.exactRegistration(for: diaryID))
+        XCTAssertThrowsError(try reopened.deletionRegistration(
+            for: diary, installationID: installationID, endpoint: endpoint, operationID: operationID
+        ))
         try reopened.confirmFenced(first)
         XCTAssertEqual(try reopened.exactRegistration(for: diaryID), first.registration)
+        let captured = try XCTUnwrap(reopened.deletionRegistration(
+            for: diary, installationID: installationID, endpoint: endpoint, operationID: operationID
+        ))
+        XCTAssertEqual(captured.registrationID, first.registration.registrationID)
+        XCTAssertEqual(captured.revision, first.registration.revision)
+        XCTAssertEqual(captured.installationID, installationID)
+        XCTAssertEqual(captured.operationID, operationID)
+        let different = PartnerPushDiary(id: diaryID, shareRecordName: "other", zoneName: "zone",
+                                         ownerRecordName: "owner", isOwner: true)
+        XCTAssertThrowsError(try reopened.deletionRegistration(
+            for: different, installationID: installationID, endpoint: endpoint, operationID: operationID
+        ))
         let oldCleanup = PartnerPushWorker.FencedUnregister(registration: first.registration, operationID: UUID())
+        var expiredRetirement = reopened
+        let expiredOperation = try expiredRetirement.prepareExpiryRetirement(operationID: UUID())
+        expiredRetirement = try JSONDecoder().decode(
+            PartnerPushWorker.RegistrationBook.self, from: JSONEncoder().encode(expiredRetirement)
+        )
+        XCTAssertEqual(try expiredRetirement.prepareExpiryRetirement(operationID: UUID()), expiredOperation)
+        try expiredRetirement.completeExpiryRetirement(operationID: expiredOperation)
+        XCTAssertTrue(expiredRetirement.hasNoDeviceOperations)
+        XCTAssertEqual(expiredRetirement.retired, true)
         var uncertain = try JSONDecoder().decode(
             PartnerPushWorker.RegistrationBook.self, from: JSONEncoder().encode(reopened)
         )
@@ -47,13 +81,23 @@ final class PartnerPushTests: XCTestCase {
         let next = try reopened.prepareFenced(diary: diary, roster: nil, preferences: preferences, now: 100,
                                               registrationID: UUID())
         XCTAssertGreaterThan(next.registration.revision, first.registration.revision)
+        try reopened.prepareCapturedUnregister(oldCleanup)
+        try reopened.completeCapturedUnregister(oldCleanup)
+        XCTAssertEqual(reopened.pendingFenced?[diaryID], next)
+        XCTAssertEqual(reopened.fenced?[diaryID], first.registration)
         XCTAssertThrowsError(try reopened.completeExactUnregister(oldCleanup))
         XCTAssertThrowsError(try reopened.confirmFenced(first))
         try reopened.confirmFenced(next)
         XCTAssertThrowsError(try reopened.completeExactUnregister(oldCleanup))
         XCTAssertEqual(try reopened.exactRegistration(for: diaryID), next.registration)
+        try reopened.prepareCapturedUnregister(oldCleanup)
+        try reopened.completeCapturedUnregister(oldCleanup)
+        XCTAssertEqual(try reopened.exactRegistration(for: diaryID), next.registration)
+        XCTAssertNil(reopened.pendingUnregister?[diaryID])
         XCTAssertThrowsError(try reopened.prepareRetirement(operationID: UUID()))
-        let unregister = try reopened.prepareExactUnregister(next.registration, operationID: UUID())
+        let unregister = PartnerPushWorker.FencedUnregister(registration: next.registration, operationID: UUID())
+        try reopened.prepareCapturedUnregister(unregister)
+        XCTAssertEqual(reopened.pendingUnregister?[diaryID], unregister)
         let wire = try XCTUnwrap(JSONSerialization.jsonObject(
             with: JSONEncoder().encode(PartnerPushWorker.ExactUnregisterPayload(unregister))
         ) as? [String: Any])
@@ -63,7 +107,7 @@ final class PartnerPushTests: XCTestCase {
         let persisted = try JSONEncoder().encode(reopened)
         reopened = try JSONDecoder().decode(PartnerPushWorker.RegistrationBook.self, from: persisted)
         XCTAssertEqual(try reopened.prepareExactUnregister(next.registration, operationID: UUID()), unregister)
-        try reopened.completeExactUnregister(unregister)
+        try reopened.completeCapturedUnregister(unregister)
         XCTAssertNoThrow(try reopened.completeExactUnregister(unregister))
         XCTAssertNil(try reopened.exactRegistration(for: diaryID))
         let retirement = try reopened.prepareRetirement(operationID: UUID())
@@ -81,6 +125,94 @@ final class PartnerPushTests: XCTestCase {
         XCTAssertThrowsError(try reopened.prepareFenced(
             diary: diary, roster: nil, preferences: preferences, now: 102, registrationID: UUID()
         ))
+    }
+
+    // PR: a crash between confirmed epoch closure and Keychain replacement must
+    // never erase old registration state without a proof of that exact closure.
+    func testEpochRotationJournalSurvivesInterruption() throws {
+        let endpoint = try XCTUnwrap(URL(string: "https://example.invalid"))
+        let old = PartnerPushIdentity(
+            account: "owner", id: UUID().uuidString.lowercased(), secret: "old",
+            endpoint: endpoint, environment: "sandbox", epochID: UUID().uuidString.lowercased(), epochIssuedAt: 1234
+        )
+        var unconfirmed = old
+        unconfirmed.epochConfirmed = false
+        XCTAssertTrue(PartnerPushWorker.RegistrationBook().canDiscardUnconfirmed(unconfirmed))
+        XCTAssertFalse(PartnerPushWorker.RegistrationBook().canDiscardUnconfirmed(old))
+        let diary = PartnerPushDiary(id: UUID().uuidString.lowercased(), shareRecordName: "share",
+                                     zoneName: "zone", ownerRecordName: "owner", isOwner: true)
+        var book = PartnerPushWorker.RegistrationBook()
+        let first = try book.prepareFenced(diary: diary, roster: nil,
+                                           preferences: .init(deviceToken: nil, pushToStartToken: nil, kinds: []),
+                                           now: 100, registrationID: UUID())
+        XCTAssertFalse(book.canDiscardUnconfirmed(unconfirmed))
+        try book.confirmFenced(first)
+        let revoked = PartnerPushRoster(
+            version: 1, diaryID: diary.id, ownerRecordName: "owner", issuedAt: 10,
+            participants: [.init(recordName: "owner", permission: "owner")], revoked: true
+        )
+        book.pendingRevocations = [diary.id: .init(diary: diary, roster: revoked, confirmedStop: true,
+                                                   endpoint: endpoint, environment: "sandbox")]
+        XCTAssertFalse(book.canPreserveRevocations(endpoint: endpoint, environment: "production"))
+        let pending = try book.prepareEpochRotation(identity: old)
+        let replacement = PartnerPushIdentity(
+            account: "owner", id: UUID().uuidString.lowercased(), secret: "new",
+            endpoint: endpoint, environment: "sandbox", epochID: UUID().uuidString.lowercased(), epochIssuedAt: 5678
+        )
+        XCTAssertThrowsError(try book.completeEpochRotation(pending, replacement: replacement))
+        XCTAssertEqual(book.fenced?[diary.id], first.registration)
+        try book.confirmEpochRotation(pending)
+        var reopened = try JSONDecoder().decode(
+            PartnerPushWorker.RegistrationBook.self, from: JSONEncoder().encode(book)
+        )
+        let closed = try XCTUnwrap(reopened.epochRotation)
+        let captured = try DiaryDeletionJournal.RelayRegistration(
+            installationID: XCTUnwrap(UUID(uuidString: old.id)), registrationID: first.registration.registrationID,
+            revision: first.registration.revision, operationID: UUID(), endpoint: endpoint
+        )
+        XCTAssertTrue(reopened.provesClosedEpoch(captured, account: "owner", environment: "sandbox"))
+        XCTAssertFalse(reopened.provesClosedEpoch(captured, account: "other", environment: "sandbox"))
+        XCTAssertFalse(reopened.provesClosedEpoch(captured, account: "owner", environment: "production"))
+        let recorded = PartnerPushWorker.CapturedOperation(
+            diary: diary, account: "owner", environment: "sandbox", registration: captured, outcome: nil
+        )
+        XCTAssertNil(try reopened.prepareCapturedOperation(recorded))
+        XCTAssertFalse(reopened.hasNoPendingCapturedOperations)
+        try reopened.completeCapturedOperation(recorded, outcome: .fenced)
+        XCTAssertTrue(reopened.hasNoPendingCapturedOperations)
+        var wrong = replacement
+        wrong.environment = "production"
+        XCTAssertThrowsError(try reopened.completeEpochRotation(closed, replacement: wrong))
+        XCTAssertEqual(reopened.fenced?[diary.id], first.registration)
+        try reopened.completeEpochRotation(closed, replacement: replacement)
+        XCTAssertNil(reopened.epochRotation)
+        XCTAssertTrue(reopened.diaries.isEmpty)
+        XCTAssertNil(reopened.fenced?[diary.id])
+        XCTAssertEqual(reopened.lastRevision, first.registration.revision)
+        XCTAssertTrue(reopened.provesClosedEpoch(captured, account: "owner", environment: "sandbox"))
+        XCTAssertNotNil(reopened.pendingRevocations?[diary.id])
+        var recovered = try JSONDecoder().decode(
+            PartnerPushWorker.RegistrationBook.self, from: JSONEncoder().encode(reopened)
+        )
+        XCTAssertEqual(try recovered.prepareCapturedOperation(recorded), .fenced)
+        let changed = PartnerPushWorker.CapturedOperation(
+            diary: diary, account: "other", environment: "sandbox", registration: captured, outcome: nil
+        )
+        XCTAssertThrowsError(try recovered.prepareCapturedOperation(changed))
+        var interrupted = PartnerPushWorker.RegistrationBook()
+        XCTAssertNil(try interrupted.prepareCapturedOperation(recorded))
+        XCTAssertThrowsError(try interrupted.prepareRetirement(operationID: UUID()))
+        try interrupted.completeCapturedOperation(recorded, outcome: .expired)
+        let retirement = try interrupted.prepareRetirement(operationID: UUID())
+        let anotherCaptured = try DiaryDeletionJournal.RelayRegistration(
+            installationID: XCTUnwrap(UUID(uuidString: old.id)), registrationID: UUID(),
+            revision: 42, operationID: UUID(), endpoint: endpoint
+        )
+        let another = PartnerPushWorker.CapturedOperation(
+            diary: diary, account: "owner", environment: "sandbox", registration: anotherCaptured, outcome: nil
+        )
+        XCTAssertThrowsError(try interrupted.prepareCapturedOperation(another))
+        try interrupted.completeRetirement(operationID: retirement)
     }
 
     // PR/DR: the actual worker resumes the same operation after a lost ACK,
@@ -146,6 +278,206 @@ final class PartnerPushTests: XCTestCase {
                 ? ["/v2/devices/fence", "/v2/devices/unregister", "/v2/devices/unregister"]
                 : ["/v2/devices/fence", "/v2/devices/fence"])
         }
+
+        // A first registration with a confirmed epoch must survive a lost
+        // apply ACK without generating a new epoch or registration.
+        let file = directory.appendingPathComponent("first-epoch.json")
+        let epochID = UUID().uuidString.lowercased()
+        let epochIdentity = PartnerPushIdentity(
+            account: "owner", id: UUID().uuidString.lowercased(), secret: "test",
+            epochID: epochID, epochIssuedAt: 1234
+        )
+        var firstBook = PartnerPushWorker.RegistrationBook()
+        let firstAttempt = try firstBook.prepareFenced(
+            diary: diary, roster: nil, preferences: preferences, now: 100, registrationID: UUID()
+        )
+        try JSONEncoder().encode(firstBook).write(to: file)
+        let epochProbe = EpochRegistrationProbe()
+        let epochSender: PartnerPushWorker.EpochSender = { route, _, _, message in
+            try await epochProbe.send(route, message: message)
+        }
+        let firstWorker = PartnerPushWorker.forTesting(configuration: configuration)
+        do {
+            try await firstWorker.sendFencedAttemptForTesting(
+                firstAttempt, identity: epochIdentity, file: file, sender: epochSender
+            )
+            XCTFail("The first apply acknowledgement must be lost")
+        } catch PartnerPushError.unavailable {}
+        let afterLoss = try JSONDecoder().decode(PartnerPushWorker.RegistrationBook.self, from: Data(contentsOf: file))
+        XCTAssertEqual(afterLoss.pendingFenced?[diaryID], firstAttempt)
+        let resumed = PartnerPushWorker.forTesting(configuration: configuration)
+        try await resumed.sendFencedAttemptForTesting(
+            firstAttempt, identity: epochIdentity, file: file, sender: epochSender
+        )
+        let afterRetry = try JSONDecoder().decode(PartnerPushWorker.RegistrationBook.self, from: Data(contentsOf: file))
+        XCTAssertNil(afterRetry.pendingFenced?[diaryID])
+        XCTAssertEqual(afterRetry.fenced?[diaryID], firstAttempt.registration)
+        let epochRequests = await epochProbe.requests
+        XCTAssertEqual(epochRequests.map(\.route), [
+            "/v2/devices/bootstrap", "/v2/devices/prepare", "/v2/devices",
+            "/v2/devices/bootstrap", "/v2/devices/prepare", "/v2/devices",
+        ])
+        XCTAssertEqual(epochRequests[0].payload, epochRequests[3].payload)
+        XCTAssertEqual(epochRequests[1].payload, epochRequests[4].payload)
+        XCTAssertEqual(epochRequests[2].payload, epochRequests[5].payload)
+
+        let staleFile = directory.appendingPathComponent("stale-pass.json")
+        var staleBook = PartnerPushWorker.RegistrationBook()
+        let staleAttempt = try staleBook.prepareFenced(
+            diary: diary, roster: nil, preferences: preferences, now: 100, registrationID: UUID()
+        )
+        try JSONEncoder().encode(staleBook).write(to: staleFile)
+        let staleWorker = PartnerPushWorker.forTesting(configuration: configuration)
+        let staleProbe = EpochRegistrationProbe()
+        let staleSender: PartnerPushWorker.EpochSender = { route, _, _, message in
+            try await staleProbe.send(route, message: message)
+            await staleWorker.invalidatePassForTesting()
+        }
+        do {
+            try await staleWorker.sendFencedAttemptForTesting(
+                staleAttempt, identity: epochIdentity, file: staleFile, sender: staleSender
+            )
+            XCTFail("A replaced identity must stop the old delivery pass")
+        } catch PartnerPushError.unavailable {}
+        let staleCalls = await staleProbe.requests
+        XCTAssertEqual(staleCalls.map(\.route), ["/v2/devices/bootstrap"])
+
+        let authenticationProbe = EpochAuthenticationProbe()
+        do {
+            try await PartnerPushTransport.sendAfterAuthentication {
+                // Simulate a settings/account change while CloudKit is suspended.
+                await authenticationProbe.authenticate()
+            } validate: {
+                try await authenticationProbe.validate()
+            } send: { _ in
+                await authenticationProbe.sent()
+            }
+            XCTFail("A stale snapshot must not be sent after authentication")
+        } catch PartnerPushError.unavailable {}
+        let sentAfterChange = await authenticationProbe.didSend
+        XCTAssertFalse(sentAfterChange)
+
+        for changed in [false, true] {
+            let retryFile = directory.appendingPathComponent(changed ? "changed.json" : "expired.json")
+            var retryBook = PartnerPushWorker.RegistrationBook()
+            let stale = try retryBook.prepareFenced(
+                diary: diary, roster: nil, preferences: preferences, now: 100, registrationID: UUID()
+            )
+            try JSONEncoder().encode(retryBook).write(to: retryFile)
+            let probe = ExpiredEpochLeaseProbe()
+            let epochSender: PartnerPushWorker.EpochSender = { route, _, _, _ in
+                try await probe.sendEpoch(route)
+            }
+            let exactSender: PartnerPushWorker.ExactSender = { route, _, payload in
+                try await probe.sendExact(route, payload: payload)
+            }
+            let current = changed
+                ? PartnerPushWorker.Preferences(deviceToken: nil, pushToStartToken: nil, kinds: [.sleep])
+                : preferences
+            let worker = PartnerPushWorker.forTesting(configuration: configuration)
+            let reused = try await worker.resolvePendingFencedForTesting(
+                stale, current: (nil, current), identity: epochIdentity, file: retryFile,
+                senders: (epochSender, exactSender)
+            )
+            XCTAssertFalse(reused)
+            var recovered = try JSONDecoder().decode(
+                PartnerPushWorker.RegistrationBook.self, from: Data(contentsOf: retryFile)
+            )
+            XCTAssertNil(recovered.pendingFenced?[diaryID])
+            let fresh = try recovered.prepareFenced(
+                diary: diary, roster: nil, preferences: current, now: 101, registrationID: UUID()
+            )
+            XCTAssertGreaterThan(fresh.registration.revision, stale.registration.revision)
+            let calls = await probe.routes
+            XCTAssertEqual(calls, changed
+                ? ["/v2/devices/bootstrap", "/v2/devices/fence"]
+                : ["/v2/devices/bootstrap", "/v2/devices/prepare", "/v2/devices/fence"])
+        }
+
+        // PR: a capacity rejection must not leave a pending attempt that
+        // permanently prevents deletion; only an exact fence clears it.
+        let capacityFile = directory.appendingPathComponent("capacity.json")
+        var capacityBook = PartnerPushWorker.RegistrationBook()
+        let capacityAttempt = try capacityBook.prepareFenced(
+            diary: diary, roster: nil, preferences: preferences, now: 100, registrationID: UUID()
+        )
+        try JSONEncoder().encode(capacityBook).write(to: capacityFile)
+        let capacityProbe = ExpiredEpochLeaseProbe()
+        let capacitySender: PartnerPushWorker.EpochSender = { route, _, _, _ in
+            if route == "/v2/devices/prepare" {
+                throw PartnerPushError.rejected(403)
+            }
+        }
+        let fenceSender: PartnerPushWorker.ExactSender = { route, _, payload in
+            try await capacityProbe.sendExact(route, payload: payload)
+        }
+        let capacityWorker = PartnerPushWorker.forTesting(configuration: configuration)
+        do {
+            _ = try await capacityWorker.resolvePendingFencedForTesting(
+                capacityAttempt, current: (nil, preferences), identity: epochIdentity, file: capacityFile,
+                senders: (capacitySender, fenceSender)
+            )
+            XCTFail("Capacity rejection must not be acknowledged as registration")
+        } catch PartnerPushError.unavailable {}
+        let capacityRecovered = try JSONDecoder().decode(
+            PartnerPushWorker.RegistrationBook.self, from: Data(contentsOf: capacityFile)
+        )
+        XCTAssertNil(capacityRecovered.pendingFenced?[diaryID])
+        let capacityRoutes = await capacityProbe.routes
+        XCTAssertEqual(capacityRoutes, ["/v2/devices/fence"])
+    }
+
+    /// PR / DR: expiry is a partial result, not evidence that card cleanup ran.
+    func testCapturedUnregisterDistinguishesExpiredFromCompleted() async throws {
+        let configuration = try PartnerPushConfiguration(
+            endpoint: XCTUnwrap(URL(string: "https://example.invalid")), environment: "sandbox"
+        )
+        let identity = PartnerPushIdentity(
+            account: "owner", id: UUID().uuidString.lowercased(), secret: "test",
+            epochID: UUID().uuidString.lowercased(), epochIssuedAt: 1234
+        )
+        let diary = PartnerPushDiary(id: UUID().uuidString.lowercased(), shareRecordName: "share",
+                                     zoneName: "zone", ownerRecordName: "owner", isOwner: true)
+        let registration = PartnerPushWorker.FencedRegistration(diary: diary, registrationID: UUID(), revision: 1)
+        let operation = PartnerPushWorker.FencedUnregister(registration: registration, operationID: UUID())
+        let payload = PartnerPushWorker.ExactUnregisterPayload(operation, epochID: identity.epochID)
+        let worker = PartnerPushWorker.forTesting(configuration: configuration)
+        let expired = CapturedOutcomeProbe(statuses: [409, 409, 204])
+        let expiredSender: PartnerPushWorker.ExactSender = { route, _, _ in
+            try await expired.send(route)
+        }
+        let result = try await worker.sendCapturedUnregisterForTesting(
+            identity: identity, payload: payload, sender: expiredSender
+        )
+        XCTAssertEqual(result, .expired)
+        let routes = await expired.routes
+        XCTAssertEqual(routes, ["/v2/devices/unregister", "/v2/devices/fence", "/v2/devices/expired"])
+
+        let unknown = CapturedOutcomeProbe(statuses: [409, 409, 401])
+        let unknownSender: PartnerPushWorker.ExactSender = { route, _, _ in
+            try await unknown.send(route)
+        }
+        do {
+            _ = try await worker.sendCapturedUnregisterForTesting(identity: identity, payload: payload,
+                                                                  sender: unknownSender)
+            XCTFail("Missing expiry proof must not become a successful outcome")
+        } catch PartnerPushError.rejected(401) {}
+        let completed = CapturedOutcomeProbe(statuses: [204])
+        let completedSender: PartnerPushWorker.ExactSender = { route, _, _ in
+            try await completed.send(route)
+        }
+        let completeResult = try await worker.sendCapturedUnregisterForTesting(
+            identity: identity, payload: payload, sender: completedSender
+        )
+        XCTAssertEqual(completeResult, .completed)
+        let fenced = CapturedOutcomeProbe(statuses: [409, 204])
+        let fencedSender: PartnerPushWorker.ExactSender = { route, _, _ in
+            try await fenced.send(route)
+        }
+        let fencedResult = try await worker.sendCapturedUnregisterForTesting(
+            identity: identity, payload: payload, sender: fencedSender
+        )
+        XCTAssertEqual(fencedResult, .fenced)
     }
 
     func testAckQueuePersistsFirstObservationAndIsolatesRetryByDiaryAndInstallation() async throws {
@@ -369,6 +701,15 @@ final class PartnerPushTests: XCTestCase {
             sourceModifiedAt: 500
         ))
 
+        let cacheKey = PartnerPushRosterBuilder.cacheKey(for: diary)
+        let cacheBefore = UserDefaults.standard.data(forKey: cacheKey)
+        let proposed = try XCTUnwrap(PartnerPushRosterBuilder.proposedOwnerOnly(diary: diary, sourceModifiedAt: 1000))
+        XCTAssertEqual(proposed.issuedAt, 1001)
+        XCTAssertEqual(UserDefaults.standard.data(forKey: cacheKey), cacheBefore)
+        XCTAssertEqual(PartnerPushRosterBuilder.build(
+            diary: diary, ownerRecordName: "_owner", participants: participants, sourceModifiedAt: 1000
+        ), roster, "Preparing a deletion must not revoke the local roster before the zone is removed")
+
         // Stopping sharing publishes a revoked owner-only tombstone.
         let tombstone = try XCTUnwrap(PartnerPushRosterBuilder.ownerOnly(
             diary: diary, sourceModifiedAt: 1000
@@ -379,6 +720,12 @@ final class PartnerPushTests: XCTestCase {
 
         // A repeat revocation reuses the cached tombstone.
         XCTAssertEqual(PartnerPushRosterBuilder.ownerOnly(diary: diary, sourceModifiedAt: 1000), tombstone)
+        let afterStop = UserDefaults.standard.data(forKey: cacheKey)
+        let finalProposal = try XCTUnwrap(
+            PartnerPushRosterBuilder.proposedOwnerOnly(diary: diary, sourceModifiedAt: 1000)
+        )
+        XCTAssertGreaterThan(finalProposal.issuedAt, tombstone.issuedAt)
+        XCTAssertEqual(UserDefaults.standard.data(forKey: cacheKey), afterStop)
 
         // A full roster at or below the tombstone's source cannot clear it...
         XCTAssertNil(PartnerPushRosterBuilder.build(
@@ -451,6 +798,59 @@ final class PartnerPushTests: XCTestCase {
         let fencedWire = try XCTUnwrap(JSONSerialization
             .jsonObject(with: JSONEncoder().encode(fenced)) as? [String: Any])
         XCTAssertEqual(fencedWire["registrationID"] as? String, registrationID.uuidString.lowercased())
+        let epochID = UUID().uuidString.lowercased()
+        let previous = PartnerPushWorker.FencedRegistration(diary: diary, registrationID: UUID(), revision: 17)
+        let epochPayload = PartnerPushWorker.RegistrationPayload(
+            preferences: .init(deviceToken: nil, pushToStartToken: nil, kinds: []),
+            revision: 18, roster: nil, registrationID: registrationID, epochID: epochID, expected: previous
+        )
+        let epochWire = try XCTUnwrap(JSONSerialization.jsonObject(
+            with: JSONEncoder().encode(epochPayload)
+        ) as? [String: Any])
+        XCTAssertEqual(epochWire["epochID"] as? String, epochID)
+        XCTAssertEqual(epochWire["expectedRegistrationID"] as? String, previous.registrationID.uuidString.lowercased())
+        XCTAssertEqual(epochWire["expectedRevision"] as? Int, 17)
+        let boot = PartnerPushWorker.EpochBootstrapPayload(epochID: epochID, issuedAt: 1234, roster: nil)
+        let bootWire = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(boot)) as? [String: Any])
+        XCTAssertEqual(bootWire["epochID"] as? String, epochID)
+        XCTAssertEqual(bootWire["issuedAt"] as? Int, 1234)
+        let deletionWire = try XCTUnwrap(JSONSerialization.jsonObject(
+            with: JSONEncoder().encode(PartnerPushWorker.DeletionRosterPayload(roster: roster))
+        ) as? [String: Any])
+        XCTAssertEqual(deletionWire["finalDeletion"] as? Bool, true)
+        XCTAssertEqual(deletionWire["revision"] as? Int, 1)
+        XCTAssertEqual((deletionWire["roster"] as? [String: Any])?["revoked"] as? Bool, true)
+        let stoppedWire = try XCTUnwrap(JSONSerialization.jsonObject(
+            with: JSONEncoder().encode(PartnerPushWorker.DeletionRosterPayload(roster: roster, finalDeletion: false))
+        ) as? [String: Any])
+        XCTAssertEqual(stoppedWire["finalDeletion"] as? Bool, false)
+        let legacyPending = try JSONSerialization.data(withJSONObject: [
+            "diary": JSONSerialization.jsonObject(with: JSONEncoder().encode(diary)),
+            "roster": JSONSerialization.jsonObject(with: JSONEncoder().encode(roster)),
+        ])
+        let decodedLegacy = try JSONDecoder().decode(PartnerPushWorker.PendingRevocation.self, from: legacyPending)
+        XCTAssertNil(decodedLegacy.confirmedStop, "An old queued intent is not proof that sharing stopped")
+        XCTAssertTrue(PartnerPushTransport.supportsDeletionProtocol(
+            data: Data(#"{"deletionProtocol":"2","finalOwnerRevoke":"1","expiredExactRegistration":"1","sandbox":"available"}"#
+                .utf8),
+            status: 200, environment: "sandbox"
+        ))
+        XCTAssertFalse(PartnerPushTransport.supportsDeletionProtocol(
+            data: Data(#"{"deletionProtocol":"2","sandbox":"available"}"#.utf8), status: 200, environment: "sandbox"
+        ))
+        XCTAssertFalse(PartnerPushTransport.supportsDeletionProtocol(
+            data: Data(#"{"deletionProtocol":"2","finalOwnerRevoke":"1","sandbox":"available"}"#.utf8),
+            status: 200, environment: "sandbox"
+        ))
+        XCTAssertFalse(PartnerPushTransport.supportsDeletionProtocol(
+            data: Data(#"{"deletionProtocol":"1","sandbox":"available"}"#.utf8), status: 200, environment: "sandbox"
+        ))
+        XCTAssertFalse(PartnerPushTransport.supportsDeletionProtocol(
+            data: Data(#"{"deletionProtocol":"2","finalOwnerRevoke":"1","expiredExactRegistration":"1","sandbox":"available"}"#
+                .utf8),
+            status: 200, environment: "production"
+        ))
+        XCTAssertFalse(PartnerPushTransport.supportsDeletionProtocol(data: Data(), status: 404, environment: "sandbox"))
 
         XCTAssertEqual(AppLocalizationIdentity.partnerAlertLanguage(for: nil), "ru")
         XCTAssertEqual(AppLocalizationIdentity.partnerAlertLanguage(for: "fr"), "ru")
@@ -1136,5 +1536,81 @@ private actor PendingRegistrationProbe {
             lostAcknowledgement = true
             throw PartnerPushError.unavailable
         }
+    }
+}
+
+private actor CapturedOutcomeProbe {
+    private var statuses: [Int]
+    private(set) var routes: [String] = []
+
+    init(statuses: [Int]) {
+        self.statuses = statuses
+    }
+
+    func send(_ route: String) throws {
+        routes.append(route)
+        guard !statuses.isEmpty else { throw PartnerPushError.unavailable }
+        let status = statuses.removeFirst()
+        if status != 204 {
+            throw PartnerPushError.rejected(status)
+        }
+    }
+}
+
+private actor EpochRegistrationProbe {
+    struct Request: Sendable {
+        let route: String
+        let payload: Data
+    }
+
+    private(set) var requests: [Request] = []
+    private var lostApplyAcknowledgement = false
+
+    func send(_ route: String, message: PartnerPushWorker.EpochMessage) throws {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        let payload: Data = switch message {
+        case let .bootstrap(value): try encoder.encode(value)
+        case let .registration(value): try encoder.encode(value)
+        }
+        requests.append(Request(route: route, payload: payload))
+        if route == "/v2/devices", !lostApplyAcknowledgement {
+            lostApplyAcknowledgement = true
+            throw PartnerPushError.unavailable
+        }
+    }
+}
+
+private actor EpochAuthenticationProbe {
+    private var current = true
+    private(set) var didSend = false
+
+    func authenticate() -> String {
+        current = false
+        return "renewed-token"
+    }
+
+    func validate() throws {
+        guard current else { throw PartnerPushError.unavailable }
+    }
+
+    func sent() {
+        didSend = true
+    }
+}
+
+private actor ExpiredEpochLeaseProbe {
+    private(set) var routes: [String] = []
+
+    func sendEpoch(_ route: String) throws {
+        routes.append(route)
+        if route == "/v2/devices/prepare" {
+            throw PartnerPushError.rejected(409)
+        }
+    }
+
+    func sendExact(_ route: String, payload: PartnerPushWorker.ExactUnregisterPayload) throws {
+        routes.append(route)
+        guard route == "/v2/devices/fence", payload.epochID != nil else { throw PartnerPushError.unavailable }
     }
 }

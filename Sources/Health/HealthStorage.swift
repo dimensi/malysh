@@ -37,6 +37,7 @@ enum HealthStorageError: LocalizedError, Equatable {
 /// The UI can revoke an outstanding operation without waiting for Core Data's queue.
 final class HealthAccess: Sendable {
     let babyID: UUID
+    let rootURI: URL?
     let scope: String
     let promoteLocal: Bool
     let localMode: Bool
@@ -44,8 +45,11 @@ final class HealthAccess: Sendable {
     private let valid = NSLock()
     private nonisolated(unsafe) var active = true
 
-    init(babyID: UUID, scope: String, promoteLocal: Bool = false, localMode: Bool = false, writable: Bool = true) {
+    init(babyID: UUID, scope: String, promoteLocal: Bool = false, localMode: Bool = false,
+         writable: Bool = true, rootURI: URL? = nil)
+    {
         self.babyID = babyID
+        self.rootURI = rootURI
         self.scope = scope
         self.promoteLocal = promoteLocal
         self.localMode = localMode
@@ -65,6 +69,15 @@ final class HealthAccess: Sendable {
     func checkWritable() throws {
         try valid.withLock {
             guard active, writable else { throw HealthStorageError.contextChanged }
+        }
+    }
+
+    /// A revoked access cannot commit a first binding after invalidation
+    /// returns. The lock covers the actual Core Data save, not just a check.
+    func whileValid<T>(_ operation: () throws -> T) throws -> T {
+        try valid.withLock {
+            guard active else { throw HealthStorageError.contextChanged }
+            return try operation()
         }
     }
 }
@@ -644,16 +657,40 @@ actor HealthStorage {
     }
 
     private static func save(_ context: NSManagedObjectContext, access: HealthAccess) throws {
-        try access.check()
-        try Task.checkCancellation()
-        if context.hasChanges {
-            try context.save()
+        try access.whileValid {
+            try Task.checkCancellation()
+            if context.hasChanges {
+                try context.save()
+            }
         }
     }
 
     private static func resolveScope(
         _ access: HealthAccess, in context: NSManagedObjectContext,
         beforeFirstBinding: (@Sendable (Bool) throws -> Void)? = nil
+    ) throws -> String {
+        guard try !preservedDiaries([access.babyID], in: context).contains(access.babyID)
+        else { throw HealthStorageError.unavailable }
+        let scope = try accountScope(access, in: context, beforeFirstBinding: beforeFirstBinding)
+        // This local-only binding moves with the scope, never with a shared
+        // payload. Reusing a diary UUID must not grant access to the old rows.
+        if let uri = access.rootURI {
+            let proof = Data(uri.absoluteString.utf8)
+            if let marker = try fetchBase(channel: rootChannel, babyID: access.babyID, scope: scope, in: context) {
+                guard marker.value(forKey: "payload") as? Data == proof else { throw HealthStorageError.contextChanged }
+            } else {
+                let marker = insertBase(channel: rootChannel, babyID: access.babyID, scope: scope, in: context)
+                marker.setValue(proof, forKey: "payload")
+            }
+        }
+        return scope
+    }
+
+    private static let rootChannel = "binding:physical-diary-root"
+
+    private static func accountScope(
+        _ access: HealthAccess, in context: NSManagedObjectContext,
+        beforeFirstBinding: (@Sendable (Bool) throws -> Void)?
     ) throws -> String {
         guard access.localMode || access.promoteLocal else { return access.scope }
         let bound = try isAccountBound(access.babyID, in: context)
@@ -850,7 +887,10 @@ actor HealthStorage {
             request.returnsDistinctResults = true
             request.predicate = NSPredicate(format: "babyID IN %@", ids.map { $0 as NSUUID })
 
-            return try Set(context.fetch(request).compactMap { $0["babyID"] as? UUID })
+            let rows = try Set(context.fetch(request).compactMap { $0["babyID"] as? UUID })
+            // A retained marker can represent drafts or a sync checkpoint
+            // even when there are no HealthRow objects.
+            return try rows.union(Self.preservedDiaries(ids, in: context))
         }
     }
 
@@ -875,6 +915,55 @@ actor HealthStorage {
         }
     }
 
+    // A replacement with the same diary UUID cannot safely inherit the old
+    // account scope. Keep this durable marker in the existing Health store,
+    // outside every real sync scope; it is not a second deletion journal.
+    private static let preservedScope = "preserved:diary-deletion"
+    private static let preservedChannel = "ambiguous-ownership"
+
+    func preserveAmbiguousDiary(_ id: UUID) throws {
+        try transaction { context in
+            guard try Self.fetchBase(
+                channel: Self.preservedChannel, babyID: id, scope: Self.preservedScope, in: context
+            ) == nil else { return }
+            _ = Self.insertBase(channel: Self.preservedChannel, babyID: id, scope: Self.preservedScope, in: context)
+            try context.save()
+        }
+    }
+
+    func preservedDiaries(_ ids: Set<UUID>?, scopes: Set<String>, expectedRoot: URL?) throws -> Set<UUID> {
+        try transaction { context in
+            var preserved = try Self.preservedDiaries(ids, in: context)
+            guard let expectedRoot, let ids, ids.count == 1, let id = ids.first else { return preserved }
+            let proof = Data(expectedRoot.absoluteString.utf8)
+            for scope in scopes {
+                if let marker = try Self.fetchBase(channel: Self.rootChannel, babyID: id, scope: scope, in: context),
+                   marker.value(forKey: "payload") as? Data != proof
+                {
+                    preserved.insert(id)
+                    break
+                }
+            }
+            return preserved
+        }
+    }
+
+    private static func preservedDiaries(_ ids: Set<UUID>?, in context: NSManagedObjectContext) throws -> Set<UUID> {
+        if ids?.isEmpty == true {
+            return []
+        }
+        let request = bases()
+        var predicates = [
+            NSPredicate(format: "scope == %@", preservedScope),
+            NSPredicate(format: "channel == %@", preservedChannel),
+        ]
+        if let ids {
+            predicates.append(NSPredicate(format: "babyID IN %@", ids.map { $0 as NSUUID }))
+        }
+        request.predicate = NSCompoundPredicate(andPredicateWithSubpredicates: predicates)
+        return try Set(context.fetch(request).compactMap { $0.value(forKey: "babyID") as? UUID })
+    }
+
     @discardableResult
     func purge(
         _ ids: Set<UUID>?, scopes: Set<String>, unboundLocalDiaries: Set<UUID> = []
@@ -884,6 +973,7 @@ actor HealthStorage {
         }
         let calendarDirectory = calendarDirectory
         return try transaction { context in
+            let preserved = try Self.preservedDiaries(ids, in: context)
             let request = Self.rows()
             var scopePredicates = [NSPredicate(format: "scope IN %@", Array(scopes))]
             let local = try unboundLocalDiaries.filter { try !Self.isAccountBound($0, in: context) }
@@ -894,6 +984,9 @@ actor HealthStorage {
             var predicates: [NSPredicate] = [NSCompoundPredicate(orPredicateWithSubpredicates: scopePredicates)]
             if let ids {
                 predicates.append(NSPredicate(format: "babyID IN %@", ids.map { $0 as NSUUID }))
+            }
+            if !preserved.isEmpty {
+                predicates.append(NSPredicate(format: "NOT (babyID IN %@)", preserved.map { $0 as NSUUID }))
             }
             request.predicate = NSCompoundPredicate(andPredicateWithSubpredicates: predicates)
             var removed: [UUID: Set<UUID>] = [:]

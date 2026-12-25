@@ -37,7 +37,7 @@ func (r *relay) deliver(ctx context.Context, env string, access shareAccess, ins
 	var pending error
 	batch := observation(ctx)
 	for range 6 {
-		claim, err := r.claim(ctx, access, installID, eventID, event, cleanupOnly, attempted, fence)
+		claim, err := r.claim(ctx, env, access, installID, eventID, event, cleanupOnly, attempted, fence)
 		if batch != nil && claim.diary == "" {
 			claim.diary = cleanupDiary
 		}
@@ -78,22 +78,63 @@ func (r *relay) deliver(ctx context.Context, env string, access shareAccess, ins
 	return pending
 }
 
-func (r *relay) claim(ctx context.Context, access shareAccess, installID, eventID string, event *eventInput, cleanupOnly bool, attempted map[string]bool, fence *exactCleanupFence) (delivery, error) {
+func (r *relay) claim(ctx context.Context, env string, access shareAccess, installID, eventID string, event *eventInput, cleanupOnly bool, attempted map[string]bool, fence *exactCleanupFence) (delivery, error) {
 	var claimed delivery
 	var random [16]byte
 	if _, err := rand.Read(random[:]); err != nil {
 		return claimed, err
 	}
 	lease := hex.EncodeToString(random[:])
-	now := r.now()
 	observed := observation(ctx) != nil
 	incoming := event
 	err := r.store.transact(ctx, func(tx rows) error {
+		now := r.now()
+		event := incoming
+		currentAccess := access
 		claimed = delivery{}
+		if !cleanupOnly || (cleanupOnly && fence == nil && access.Current != "") {
+			var roster storedRoster
+			found, err := tx.load("roster/"+env+"/"+access.Family, now, &roster)
+			if err != nil {
+				return err
+			}
+			if !found {
+				return nil
+			}
+			if !cleanupOnly {
+				// Expiry proof updates the same installation row. Reading it in
+				// this transaction makes a concurrent pre-deadline claim retry
+				// rather than commit after that proof has been acknowledged.
+				var install installation
+				found, err := tx.load((installationRequest{Environment: env, InstallationID: installID}).key(), now, &install)
+				if err != nil {
+					return err
+				}
+				if !found || install.Revoked || (install.Epoch != nil && !install.Epoch.ExpiresAt.After(now)) {
+					return nil
+				}
+				permission, member := roster.Participants[access.Current]
+				if roster.FinalDeletion || !member || (roster.Revoked && permission != "owner") {
+					return nil
+				}
+			}
+			currentAccess.Accepted = make(map[string]bool, len(roster.Participants))
+			if !roster.FinalDeletion {
+				for participant := range roster.Participants {
+					currentAccess.Accepted[participant] = true
+				}
+			}
+		}
 		var device registration
 		registered, err := tx.load(deviceKey(access.Family, installID), now, &device)
 		if err != nil {
 			return err
+		}
+		if cleanupOnly && currentAccess.CheckCleanupGeneration &&
+			(registered != currentAccess.CleanupWasRegistered ||
+				(registered && (device.RegistrationID != currentAccess.CleanupRegistrationID ||
+					device.Revision != currentAccess.CleanupRevision))) {
+			return nil
 		}
 		if fence != nil {
 			// A concurrent retry can finish and permit a newer registration
@@ -123,7 +164,10 @@ func (r *relay) claim(ctx context.Context, access shareAccess, installID, eventI
 		if _, err := tx.load(qKey, now, &q); err != nil {
 			return err
 		}
-		accepted := registered && !device.Inactive && access.Accepted[device.Participant]
+		accepted := registered && !device.Inactive && currentAccess.Accepted[device.Participant]
+		if cleanupOnly && currentAccess.RequireRevoked && registered && currentAccess.Accepted[device.Participant] {
+			return nil
+		}
 		if observed {
 			defer func() {
 				actual := state.Current
@@ -183,7 +227,7 @@ func (r *relay) claim(ctx context.Context, access shareAccess, installID, eventI
 			if device.Participant == access.Current {
 				event = nil
 			}
-			claimed = nextDelivery(device, state, q, access, event, now, attempted, lease)
+			claimed = nextDelivery(device, state, q, currentAccess, event, now, attempted, lease)
 		}
 		if q.LeaseUntil.After(now) {
 			return errUnavailable
@@ -380,10 +424,27 @@ func saveActivityIndex(tx rows, key string, index map[string]time.Time, now time
 // Every authorized event and registration checks the current roster. A revoked
 // installation receives only an immediate, redacted end on its known tokens.
 func (r *relay) cleanupFamily(ctx context.Context, env string, access shareAccess, registeringID string) error {
-	now := r.now()
-	var ids []string
+	type candidate struct {
+		id         string
+		registered bool
+		generation string
+		revision   uint64
+	}
+	var ids []candidate
 	err := r.store.transact(ctx, func(tx rows) error {
+		now := r.now()
 		ids = nil
+		var roster storedRoster
+		found, err := tx.load("roster/"+env+"/"+access.Family, now, &roster)
+		if err != nil || !found {
+			return err
+		}
+		accepted := make(map[string]bool, len(roster.Participants))
+		if !roster.FinalDeletion {
+			for participant := range roster.Participants {
+				accepted[participant] = true
+			}
+		}
 		var members map[string]time.Time
 		if _, err := tx.load(familyKey(access.Family), now, &members); err != nil {
 			return err
@@ -397,10 +458,10 @@ func (r *relay) cleanupFamily(ctx context.Context, env string, access shareAcces
 			if err != nil {
 				return err
 			}
-			if !found || !access.Accepted[device.Participant] || id == registeringID {
-				ids = append(ids, id)
+			if !found || !accepted[device.Participant] || id == registeringID {
+				ids = append(ids, candidate{id: id, registered: found, generation: device.RegistrationID, revision: device.Revision})
 			}
-			if found && !access.Accepted[device.Participant] &&
+			if found && !accepted[device.Participant] &&
 				(!device.Inactive || device.DeviceToken != "" || device.PushToStartToken != "") {
 				device.DeviceToken, device.PushToStartToken = "", ""
 				device.Inactive = true
@@ -416,11 +477,17 @@ func (r *relay) cleanupFamily(ctx context.Context, env string, access shareAcces
 	}
 	var group sync.WaitGroup
 	failures := make(chan error, len(ids))
-	for _, id := range ids {
+	for _, target := range ids {
 		group.Add(1)
 		go func() {
 			defer group.Done()
-			failures <- r.cleanupDevice(ctx, env, access, id, "", nil)
+			cleanupAccess := access
+			cleanupAccess.RequireRevoked = target.id != registeringID
+			cleanupAccess.CheckCleanupGeneration = true
+			cleanupAccess.CleanupWasRegistered = target.registered
+			cleanupAccess.CleanupRegistrationID = target.generation
+			cleanupAccess.CleanupRevision = target.revision
+			failures <- r.cleanupDevice(ctx, env, cleanupAccess, target.id, "", nil)
 		}()
 	}
 	group.Wait()

@@ -1650,6 +1650,9 @@ private struct DiaryManagementView: View {
 
     @State private var confirmsReset = false
     @State private var errorMessage: String?
+    @State private var checkingRemoval = false
+    @State private var confirmsMissingHealthKey = false
+    @State private var pendingRiskPreview: AppStore.CloudDiaryRemovalPreview?
 
     private var canRemove: Bool {
         store.canChangeCloudMode && cloudEnabled == store.persistence.cloudEnabled
@@ -1689,7 +1692,7 @@ private struct DiaryManagementView: View {
                     )
                 }
             }
-            .disabled(!canRemove || store.diaryRemovalInProgress)
+            .disabled(!canRemove || store.diaryRemovalInProgress || checkingRemoval)
             Section {
                 Button("Начать заново", role: .destructive) { confirmsReset = true }
                     .accessibilityIdentifier("diary.reset")
@@ -1708,20 +1711,52 @@ private struct DiaryManagementView: View {
                     Text("Чтобы сбросить дневники в iCloud, включите синхронизацию и дождитесь её готовности.")
                 }
             }
-            .disabled(!canRemove || store.diaryRemovalInProgress)
+            .disabled(!canRemove || store.diaryRemovalInProgress || checkingRemoval)
+            if store.hasPendingDiaryDeletion {
+                Section {
+                    Button("Продолжить удаление") { retryRemoval() }
+                        .accessibilityIdentifier("diary.deletion.retry")
+                } footer: {
+                    Text(
+                        "Результат предыдущего удаления ещё не подтверждён. Повторная проверка не удалит другую семью."
+                    )
+                }
+                .disabled(store.diaryRemovalInProgress || checkingRemoval)
+            }
         }
         .listStyle(.insetGrouped)
         .overlay {
-            if store.diaryRemovalInProgress {
-                ProgressView("Обновляем дневники…")
-                    .padding()
-                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
+            if store.diaryRemovalInProgress || checkingRemoval {
+                Group {
+                    if checkingRemoval {
+                        ProgressView("Проверяем дневники…")
+                    } else {
+                        ProgressView("Обновляем дневники…")
+                    }
+                }
+                .padding()
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
             }
         }
         .navigationTitle("Дневники")
         .navigationBarTitleDisplayMode(.inline)
-        .navigationBarBackButtonHidden(store.diaryRemovalInProgress)
-        .interactiveDismissDisabled(store.diaryRemovalInProgress)
+        .navigationBarBackButtonHidden(store.diaryRemovalInProgress || checkingRemoval)
+        .interactiveDismissDisabled(store.diaryRemovalInProgress || checkingRemoval)
+        .alert("Ключ семейной копии здоровья не найден", isPresented: $confirmsMissingHealthKey) {
+            Button(pendingRiskPreview?.fullReset == true ? "Удалить и начать заново" : "Удалить дневник",
+                   role: .destructive) { confirmMissingHealthKey() }
+                .accessibilityIdentifier("diary.healthRisk.confirm")
+            Button("Отмена", role: .cancel) { pendingRiskPreview = nil }
+                .accessibilityIdentifier("diary.healthRisk.cancel")
+        } message: {
+            Text(
+                """
+                Сначала можно отменить удаление и удалить семейную копию здоровья на устройстве с ключом. \
+                Если продолжить, зашифрованная копия останется на сервере, а партнёр может временно сохранить \
+                к ней доступ. Без ключа удалить копию позднее может быть невозможно. Продолжить?
+                """
+            )
+        }
         .alert("Не удалось завершить действие", isPresented: Binding(
             get: { errorMessage != nil },
             set: {
@@ -1736,19 +1771,62 @@ private struct DiaryManagementView: View {
 
     private func remove(_ removal: AppStore.DiaryRemoval) {
         Task {
+            checkingRemoval = true
+            defer { checkingRemoval = false }
             do {
-                try await store.removeDiaries(removal)
-            } catch {
-                let detail = error is Persistence.Failure
-                    ? error.localizedDescription
-                    : String(localized: "Проверьте подключение к iCloud и повторите действие.")
-                if case .all = removal {
-                    errorMessage = String(localized: "Часть дневников уже могла быть удалена. \(detail)")
+                #if DEBUG
+                    if let preview = store.cloudDeletionRiskPreviewForUITesting(removal) {
+                        pendingRiskPreview = preview
+                        confirmsMissingHealthKey = true
+                        return
+                    }
+                #endif
+                if store.persistence.cloudEnabled {
+                    let preview = try await store.prepareCloudDiaryRemoval(removal)
+                    if preview.hasMissingHealthKey {
+                        pendingRiskPreview = preview
+                        confirmsMissingHealthKey = true
+                    } else {
+                        checkingRemoval = false
+                        try await store.performCloudDiaryRemoval(preview, healthRiskAccepted: false)
+                    }
                 } else {
-                    errorMessage = detail
+                    checkingRemoval = false
+                    try await store.removeDiaries(removal)
                 }
+            } catch {
+                showRemovalError(error, fullReset: removal.isFullReset)
             }
         }
+    }
+
+    private func confirmMissingHealthKey() {
+        guard let preview = pendingRiskPreview else { return }
+        pendingRiskPreview = nil
+        Task {
+            do {
+                try await store.performCloudDiaryRemoval(preview, healthRiskAccepted: true)
+            } catch {
+                showRemovalError(error, fullReset: preview.fullReset)
+            }
+        }
+    }
+
+    private func retryRemoval() {
+        Task {
+            do {
+                try await store.retryPendingDiaryDeletion()
+            } catch {
+                showRemovalError(error, fullReset: true)
+            }
+        }
+    }
+
+    private func showRemovalError(_ error: Error, fullReset: Bool) {
+        let detail = error is Persistence.Failure
+            ? error.localizedDescription
+            : String(localized: "Проверьте подключение к iCloud и повторите действие.")
+        errorMessage = fullReset ? String(localized: "Часть дневников уже могла быть удалена. \(detail)") : detail
     }
 }
 

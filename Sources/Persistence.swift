@@ -221,6 +221,9 @@ final class Persistence {
         var afterFirstStoreCopy: (() throws -> Void)?
         var afterSourceQuarantineMoves: ((URL) throws -> Void)?
         var afterSourceQuarantineMarked: (() throws -> Void)?
+        var cloudDeletionRecordIDOverride: ((NSManagedObjectID) -> CKRecord.ID?)?
+        var cloudDeletionRecordExistsOverride: ((CKRecord.ID) async throws -> Bool)?
+        var cloudDeletionZoneExistsOverride: ((CKRecordZone.ID) async throws -> Bool)?
     #endif
     var shouldCommitCloudSwitch: (() -> Bool)?
     var isCloudSwitchCurrent: (() -> Bool)?
@@ -256,6 +259,7 @@ final class Persistence {
     enum Failure: LocalizedError {
         case missingModel, notLoaded, missingBaby, missingStore, cloudDisabled, diaryChanged
         case diaryAlreadyImported, unknownOwnership, accountUnavailable, noAccount, sourceCleanupPending
+        case diarySyncPending, diaryDeletionPartial, diaryDeletionCardsUnconfirmed
         case cloudRollbackFailed(switchError: Error, rollbackError: Error)
 
         var errorDescription: String? {
@@ -277,6 +281,14 @@ final class Persistence {
                 String(localized: "Войдите в iCloud в настройках iPhone.")
             case .sourceCleanupPending:
                 String(localized: "Не удалось безопасно завершить переключение хранилища. Данные сохранены.")
+            case .diarySyncPending:
+                String(localized: "Дождитесь синхронизации iCloud и повторите проверку удаления.")
+            case .diaryDeletionPartial:
+                String(localized: "Удаление завершено частично. Проверьте оставшиеся данные.")
+            case .diaryDeletionCardsUnconfirmed:
+                String(
+                    localized: "Удаление завершено частично. Новые отправки остановлены. Закрытие прежних карточек не подтверждено."
+                )
             }
         }
     }
@@ -1875,7 +1887,90 @@ final class Persistence {
         forgetDiaryCaches(ids: [id])
     }
 
+    /// An unshared cloud root lives in Core Data's common private zone. Delete
+    /// only its records in one local transaction; mirroring sends those deletes.
+    func cloudDeletionRecordID(for objectID: NSManagedObjectID) -> CKRecord.ID? {
+        #if DEBUG
+            if let cloudDeletionRecordIDOverride {
+                return cloudDeletionRecordIDOverride(objectID)
+            }
+        #endif
+        return container.recordID(for: objectID)
+    }
+
+    func cloudDeletionRootIsUnique(_ id: UUID, objectID: NSManagedObjectID) throws -> Bool {
+        let roots = try objects(entity: "BabyRecord", predicate: NSPredicate(format: "id == %@", id as NSUUID))
+        return roots.count == 1 && roots.first?.objectID == objectID
+    }
+
+    func cloudDeletionHasReplacement(_ target: DiaryDeletionJournal.Target) throws -> Bool {
+        guard let id = target.diaryID, let uri = target.rootURI else { throw Failure.diaryChanged }
+        return try objects(entity: "BabyRecord", predicate: NSPredicate(format: "id == %@", id as NSUUID))
+            .contains { $0.objectID.uriRepresentation() != uri }
+    }
+
+    /// UUID may already belong to a replacement. Test absence of the captured
+    /// Core Data root, never absence of every root with that UUID.
+    func cloudDeletionOriginalRootExists(_ target: DiaryDeletionJournal.Target) throws -> Bool {
+        guard let id = target.diaryID, let uri = target.rootURI,
+              let objectID = container.persistentStoreCoordinator.managedObjectID(forURIRepresentation: uri),
+              [.privateCloudRoot, .privateCloud, .sharedCloud].contains(target.scope),
+              let expectedStore = target.scope == .sharedCloud ? sharedStore : privateStore,
+              objectID.persistentStore == expectedStore else { throw Failure.diaryChanged }
+        let roots = try objects(entity: "BabyRecord", predicate: NSPredicate(format: "SELF == %@", objectID))
+        guard roots.count <= 1 else { throw Failure.diaryChanged }
+        guard let root = roots.first else { return false }
+        guard root.value(forKey: "id") as? UUID == id else { throw Failure.diaryChanged }
+        return true
+    }
+
+    func observeCloudPrivateRootDeletionTarget(_ target: DiaryDeletionJournal.Target) throws
+        -> DiaryDeletionJournal.TargetObservation
+    {
+        guard isLoaded, cloudEnabled, confirmedStoreOwnership?.scope == .cloud,
+              target.scope == .privateCloudRoot, let id = target.diaryID, let uri = target.rootURI,
+              let objectID = container.persistentStoreCoordinator.managedObjectID(forURIRepresentation: uri),
+              objectID.persistentStore == privateStore else { throw Failure.diaryChanged }
+        let roots = try objects(entity: "BabyRecord", predicate: NSPredicate(format: "SELF == %@", objectID))
+        guard !roots.isEmpty else { return .targetAbsent }
+        guard roots.count == 1, let root = roots.first,
+              root.value(forKey: "id") as? UUID == id,
+              let record = cloudDeletionRecordID(for: root.objectID),
+              record.recordName == target.rootRecordName, record.zoneID.zoneName == target.zoneName,
+              record.zoneID.ownerName == target.zoneOwner,
+              try container.fetchShares(matching: [root.objectID])[root.objectID] == nil
+        else { throw Failure.diaryChanged }
+        return .sameTargetPresent
+    }
+
+    func removeCloudPrivateRootDeletionTarget(_ target: DiaryDeletionJournal.Target) throws {
+        guard let id = target.diaryID,
+              try observeCloudPrivateRootDeletionTarget(target) == .sameTargetPresent,
+              let uri = target.rootURI,
+              let objectID = container.persistentStoreCoordinator.managedObjectID(forURIRepresentation: uri),
+              let store = privateStore else { throw Failure.diaryChanged }
+        try requireDiaryWriteAccess(babyID: id)
+        try transaction {
+            let roots = try objects(entity: "BabyRecord", predicate: NSPredicate(format: "id == %@", id as NSUUID))
+            guard roots.count == 1, let root = roots.first, root.objectID == objectID,
+                  try observeCloudPrivateRootDeletionTarget(target) == .sameTargetPresent
+            else { throw Failure.diaryChanged }
+            // UUID-only legacy children cannot be attributed safely when a
+            // root is replaced or imported concurrently.
+            for entity in ["EventRecord", "MeasurementRecord", "PhotoRecord", "MilestoneRecord"] {
+                let records = try objects(entity: entity, predicate: NSPredicate(format: "babyID == %@", id as NSUUID))
+                guard !records.contains(where: {
+                    $0.objectID.persistentStore == store && $0.value(forKey: "baby") == nil
+                })
+                else { throw Failure.diaryChanged }
+            }
+            container.viewContext.delete(root)
+        }
+    }
+
     func removeDiary(id: UUID, invited: Bool) async throws {
+        // Cloud targets require the exact durable deletion journal.
+        guard !cloudEnabled else { throw Failure.diaryChanged }
         let expectedGeneration = generation
         try requireStoreGeneration(expectedGeneration)
         guard let baby = try babyObject(id: id) else { return }
@@ -1891,43 +1986,6 @@ final class Persistence {
             try transaction { try deleteDiaryRecords(babyID: id, in: store) }
         }
         forgetDiaryCaches(ids: [id])
-    }
-
-    func resetDiaries() async throws {
-        let expectedGeneration = generation
-        try requireStoreGeneration(expectedGeneration)
-        guard let privateStore, let sharedStore else { throw Failure.missingStore }
-        let records = try objects(entity: "BabyRecord", predicate: nil)
-        let ids = Set(records.compactMap { $0.value(forKey: "id") as? UUID })
-        if cloudEnabled {
-            let cloud = CKContainer(identifier: Self.containerIdentifier)
-            // This container is dedicated to diaries. Include zones without an imported root.
-            let sharedZones = try await cloud.sharedCloudDatabase.allRecordZones()
-            try requireStoreGeneration(expectedGeneration)
-            let privateZones = try await cloud.privateCloudDatabase.allRecordZones()
-            try requireStoreGeneration(expectedGeneration)
-            for zone in sharedZones {
-                try requireStoreGeneration(expectedGeneration)
-                try await purgeDiaryZone(zone.zoneID, in: sharedStore)
-                try requireStoreGeneration(expectedGeneration)
-            }
-            for zone in privateZones where zone.zoneID != CKRecordZone.default().zoneID {
-                try requireStoreGeneration(expectedGeneration)
-                try await purgeDiaryZone(zone.zoneID, in: privateStore)
-                try requireStoreGeneration(expectedGeneration)
-            }
-        }
-        // Never save deletes of individual records in the shared database.
-        let remaining = try objects(entity: "BabyRecord", predicate: nil)
-        guard !remaining.contains(where: { $0.objectID.persistentStore == sharedStore }) else {
-            throw cloudEnabled ? Failure.diaryChanged : Failure.cloudDisabled
-        }
-        if !cloudEnabled, try !container.fetchShares(in: privateStore).isEmpty {
-            throw Failure.cloudDisabled
-        }
-        let removedIDs = ids.union(remaining.compactMap { $0.value(forKey: "id") as? UUID })
-        try transaction { try deleteDiaryRecords(babyID: nil, in: privateStore) }
-        forgetDiaryCaches(ids: removedIDs)
     }
 
     private func deleteDiaryRecords(babyID: UUID?, in store: NSPersistentStore) throws {
@@ -1947,6 +2005,10 @@ final class Persistence {
         try? parentProfileCache.forget(babyIDs: ids)
         try? eventAuthorCache.forget(babyIDs: ids)
         try? eventAuthorBackfillCache.forget(babyIDs: ids)
+    }
+
+    func forgetConfirmedDeletedDiary(_ id: UUID) {
+        forgetDiaryCaches(ids: [id])
     }
 
     func deleteEvent(id: UUID, transactionAuthor: String? = nil) throws {

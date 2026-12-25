@@ -265,11 +265,157 @@ private enum SharingThumbnail {
 }
 
 extension Persistence {
+    struct DiaryDeletionZone: Hashable {
+        let scope: DiaryDeletionJournal.TargetScope
+        let name: String
+        let owner: String
+    }
+
+    /// A full reset must account for zones whose roots have not imported yet;
+    /// it must not silently treat an incomplete local catalog as the target.
+    func cloudDeletionZones() async throws -> (zones: Set<DiaryDeletionZone>, privateRoots: Set<CKRecord.ID>) {
+        let generation = generation
+        let accountToken = authorBackfillAccountToken
+        guard cloudEnabled, let ownership = confirmedStoreOwnership, ownership.scope == .cloud
+        else { throw Failure.diaryChanged }
+        let account = try await storeAccountProvider()
+        try requireLiveStoreAccount(account, generation: generation)
+        guard account == ownership.account, accountToken == authorBackfillAccountToken,
+              confirmedStoreOwnership == ownership else { throw Failure.accountUnavailable }
+        let cloud = CKContainer(identifier: Self.containerIdentifier)
+        let shared = try await cloud.sharedCloudDatabase.allRecordZones()
+        try requireStoreGeneration(generation)
+        guard accountToken == authorBackfillAccountToken, confirmedStoreOwnership == ownership
+        else { throw Failure.diaryChanged }
+        let owned = try await cloud.privateCloudDatabase.allRecordZones()
+        try requireStoreGeneration(generation)
+        guard accountToken == authorBackfillAccountToken, confirmedStoreOwnership == ownership
+        else { throw Failure.diaryChanged }
+        let commonZones = owned.filter { $0.zoneID.zoneName == "com.apple.coredata.cloudkit.zone" }
+        guard commonZones.count <= 1 else { throw Failure.diaryChanged }
+        var privateRoots: Set<CKRecord.ID> = []
+        if let zone = commonZones.first {
+            privateRoots = try await cloudPrivateRootRecords(in: zone.zoneID, database: cloud.privateCloudDatabase)
+            try requireStoreGeneration(generation)
+            guard accountToken == authorBackfillAccountToken, confirmedStoreOwnership == ownership
+            else { throw Failure.diaryChanged }
+        }
+        let sharedZones = shared.map {
+            DiaryDeletionZone(scope: .sharedCloud, name: $0.zoneID.zoneName, owner: $0.zoneID.ownerName)
+        }
+        // Core Data's ordinary private zone can contain several unrelated
+        // unshared roots. It is never a purge target.
+        let ownedZones = owned.filter {
+            $0.zoneID != CKRecordZone.default().zoneID && $0.zoneID.zoneName != "com.apple.coredata.cloudkit.zone"
+        }.map {
+            DiaryDeletionZone(scope: .privateCloud, name: $0.zoneID.zoneName, owner: $0.zoneID.ownerName)
+        }
+        let current = try await storeAccountProvider()
+        try requireLiveStoreAccount(current, generation: generation)
+        guard current == account, accountToken == authorBackfillAccountToken,
+              confirmedStoreOwnership == ownership else { throw Failure.accountUnavailable }
+        return (Set(sharedZones + ownedZones), privateRoots)
+    }
+
+    private func cloudPrivateRootRecords(
+        in zone: CKRecordZone.ID, database: CKDatabase
+    ) async throws -> Set<CKRecord.ID> {
+        var token: CKServerChangeToken?
+        var roots: Set<CKRecord.ID> = []
+        var moreComing = true
+        while moreComing {
+            let page = try await database.recordZoneChanges(inZoneWith: zone, since: token, desiredKeys: [])
+            let deletedIDs = Set(page.deletions.map(\.recordID))
+            guard deletedIDs.isDisjoint(with: page.modificationResultsByID.keys)
+            else { throw Failure.diarySyncPending }
+            var changedRoots: Set<CKRecord.ID> = []
+            for (id, result) in page.modificationResultsByID {
+                let modification = try result.get()
+                guard id.zoneID == zone, modification.record.recordID == id else { throw Failure.diaryChanged }
+                if modification.record.recordType == "CD_BabyRecord" {
+                    changedRoots.insert(id)
+                }
+            }
+            guard page.deletions.allSatisfy({ $0.recordID.zoneID == zone }) else { throw Failure.diaryChanged }
+            let removedRoots = Set(page.deletions.filter { $0.recordType == "CD_BabyRecord" }.map(\.recordID))
+            roots = try Self.mergeCloudRootPage(roots, changed: changedRoots, deleted: removedRoots)
+            token = page.changeToken
+            moreComing = page.moreComing
+        }
+        return roots
+    }
+
+    static func mergeCloudRootPage(
+        _ roots: Set<CKRecord.ID>, changed: Set<CKRecord.ID>, deleted: Set<CKRecord.ID>
+    ) throws -> Set<CKRecord.ID> {
+        guard changed.isDisjoint(with: deleted) else { throw Failure.diarySyncPending }
+        return roots.union(changed).subtracting(deleted)
+    }
+
+    private func cloudPrivateRootExists(_ recordID: CKRecord.ID, ownership: DiaryStoreOwnership) async throws -> Bool {
+        let generation = generation
+        let accountToken = authorBackfillAccountToken
+        let account = try await storeAccountProvider()
+        try requireLiveStoreAccount(account, generation: generation)
+        guard account == ownership.account, accountToken == authorBackfillAccountToken,
+              confirmedStoreOwnership == ownership else { throw Failure.accountUnavailable }
+        let exists: Bool
+        do {
+            #if DEBUG
+                if let cloudDeletionRecordExistsOverride {
+                    exists = try await cloudDeletionRecordExistsOverride(recordID)
+                } else {
+                    let record = try await CKContainer(identifier: Self.containerIdentifier)
+                        .privateCloudDatabase.record(for: recordID)
+                    guard record.recordID == recordID, record.recordType == "CD_BabyRecord"
+                    else { throw Failure.diaryChanged }
+                    exists = true
+                }
+            #else
+                let record = try await CKContainer(identifier: Self.containerIdentifier)
+                    .privateCloudDatabase.record(for: recordID)
+                guard record.recordID == recordID, record.recordType == "CD_BabyRecord"
+                else { throw Failure.diaryChanged }
+                exists = true
+            #endif
+        } catch let error as CKError where error.code == .unknownItem {
+            exists = false
+        } catch let error as CKError where error.code == .zoneNotFound {
+            let zoneExists: Bool
+            #if DEBUG
+                if let cloudDeletionZoneExistsOverride {
+                    zoneExists = try await cloudDeletionZoneExistsOverride(recordID.zoneID)
+                } else {
+                    zoneExists = try await CKContainer(identifier: Self.containerIdentifier)
+                        .privateCloudDatabase.allRecordZones().contains { $0.zoneID == recordID.zoneID }
+                }
+            #else
+                zoneExists = try await CKContainer(identifier: Self.containerIdentifier)
+                    .privateCloudDatabase.allRecordZones().contains { $0.zoneID == recordID.zoneID }
+            #endif
+            guard !zoneExists else { throw error }
+            exists = false
+        }
+        let current = try await storeAccountProvider()
+        try requireLiveStoreAccount(current, generation: generation)
+        guard current == account, accountToken == authorBackfillAccountToken,
+              confirmedStoreOwnership == ownership else { throw Failure.accountUnavailable }
+        return exists
+    }
+
+    func observeCloudPrivateRootRemote(_ target: DiaryDeletionJournal.Target) async throws -> Bool {
+        guard target.scope == .privateCloudRoot, let ownership = confirmedStoreOwnership, ownership.scope == .cloud,
+              let name = target.zoneName, let owner = target.zoneOwner, let record = target.rootRecordName
+        else { throw Failure.diaryChanged }
+        let zone = CKRecordZone.ID(zoneName: name, ownerName: owner)
+        return try await cloudPrivateRootExists(CKRecord.ID(recordName: record, zoneID: zone), ownership: ownership)
+    }
+
     /// Captures the exact shared CloudKit root before any destructive action.
     /// A fresh change tag prevents a retry from silently targeting a replaced
     /// or modified share that happens to use the same zone coordinates.
     func cloudDeletionTarget(id: UUID, invited: Bool) async throws
-        -> (DiaryDeletionJournal.Target, PartnerPushMembership)
+        -> (DiaryDeletionJournal.Target, PartnerPushMembership?)
     {
         let generation = generation
         let accountToken = authorBackfillAccountToken
@@ -278,9 +424,24 @@ extension Persistence {
               root.objectID.persistentStore == (invited ? sharedStore : privateStore)
         else { throw Failure.diaryChanged }
         let rootID = root.objectID
+        guard try cloudDeletionRootIsUnique(id, objectID: rootID) else { throw Failure.diaryChanged }
         let uri = rootID.uriRepresentation()
         guard let localShare = try container.fetchShares(matching: [rootID])[rootID] else {
-            throw Failure.diaryChanged
+            guard !invited else { throw Failure.diaryChanged }
+            guard let recordID = cloudDeletionRecordID(for: rootID),
+                  recordID.zoneID.zoneName == "com.apple.coredata.cloudkit.zone",
+                  try await cloudPrivateRootExists(recordID, ownership: ownership)
+            else { throw Failure.diarySyncPending }
+            try requireStoreGeneration(generation)
+            guard accountToken == authorBackfillAccountToken, confirmedStoreOwnership == ownership,
+                  let current = try babyObject(id: id), current.objectID == rootID,
+                  cloudDeletionRecordID(for: rootID) == recordID,
+                  try container.fetchShares(matching: [rootID])[rootID] == nil
+            else { throw Failure.diaryChanged }
+            return (DiaryDeletionJournal.Target(
+                diaryID: id, scope: .privateCloudRoot, zoneName: recordID.zoneID.zoneName,
+                zoneOwner: recordID.zoneID.ownerName, rootURI: uri, rootRecordName: recordID.recordName
+            ), nil)
         }
         let shareID = localShare.recordID
         let cloud = CKContainer(identifier: Self.containerIdentifier)
@@ -325,16 +486,25 @@ extension Persistence {
         let cloud = CKContainer(identifier: Self.containerIdentifier)
         let database = target.scope == .sharedCloud ? cloud.sharedCloudDatabase : cloud.privateCloudDatabase
         let zones = try await database.allRecordZones()
-        try requireStoreGeneration(generation)
+        // Absence in a newly selected account is not confirmation that the
+        // original zone was removed. CKAccountChanged may still be queued.
+        let zoneAccount = try await storeAccountProvider()
+        try requireLiveStoreAccount(zoneAccount, generation: generation)
         guard accountToken == authorBackfillAccountToken, confirmedStoreOwnership == ownership
         else { throw Failure.diaryChanged }
+        guard zones.contains(where: { $0.zoneID == zoneID }) else {
+            // A missing remote zone alone does not prove that the local mirror
+            // also removed the exact captured root. A replacement is not it.
+            guard try !cloudDeletionOriginalRootExists(target) else { throw Failure.diaryChanged }
+            return .targetAbsent
+        }
         if let root = try babyObject(id: id) {
             guard root.objectID.uriRepresentation() == rootURI else { throw Failure.diaryChanged }
         }
-        guard zones.contains(where: { $0.zoneID == zoneID }) else { return .targetAbsent }
         let shareID = CKRecord.ID(recordName: shareName, zoneID: zoneID)
         let record = try await database.record(for: shareID)
-        try requireStoreGeneration(generation)
+        let shareAccount = try await storeAccountProvider()
+        try requireLiveStoreAccount(shareAccount, generation: generation)
         guard accountToken == authorBackfillAccountToken, confirmedStoreOwnership == ownership,
               record is CKShare, record.recordID == shareID, record.recordChangeTag == expectedTag
         else { throw Failure.diaryChanged }
@@ -344,20 +514,85 @@ extension Persistence {
         return .sameTargetPresent
     }
 
+    /// Unlike a purge preflight, cancellation may tolerate a changed share
+    /// tag. The exact family and current owner/guest authority remain required.
+    func observeCloudDeletionCancellation(_ target: DiaryDeletionJournal.Target) async throws
+        -> DiaryDeletionJournal.TargetObservation
+    {
+        let generation = generation
+        let accountToken = authorBackfillAccountToken
+        guard cloudEnabled, let ownership = confirmedStoreOwnership, ownership.scope == .cloud,
+              let account = ownership.account, let id = target.diaryID, let uri = target.rootURI,
+              let zoneName = target.zoneName, let zoneOwner = target.zoneOwner,
+              let shareName = target.shareRecordName, target.shareChangeTag != nil,
+              let diary = target.externalDiary,
+              target.scope == .privateCloud || target.scope == .sharedCloud,
+              diary.isOwner == (target.scope == .privateCloud),
+              diary.isOwner ? (diary.ownerRecordName == account &&
+                  (zoneOwner == CKCurrentUserDefaultName || zoneOwner == account))
+              : zoneOwner == diary.ownerRecordName
+        else { throw Failure.diaryChanged }
+        let currentAccount = try await storeAccountProvider()
+        try requireLiveStoreAccount(currentAccount, generation: generation)
+        guard currentAccount == account, accountToken == authorBackfillAccountToken,
+              confirmedStoreOwnership == ownership else { throw Failure.accountUnavailable }
+        let zoneID = CKRecordZone.ID(zoneName: zoneName, ownerName: zoneOwner)
+        let database = target.scope == .sharedCloud
+            ? CKContainer(identifier: Self.containerIdentifier).sharedCloudDatabase
+            : CKContainer(identifier: Self.containerIdentifier).privateCloudDatabase
+        let zones = try await database.allRecordZones()
+        let zoneAccount = try await storeAccountProvider()
+        try requireLiveStoreAccount(zoneAccount, generation: generation)
+        guard zoneAccount == account, accountToken == authorBackfillAccountToken, confirmedStoreOwnership == ownership
+        else { throw Failure.diaryChanged }
+        guard zones.contains(where: { $0.zoneID == zoneID }) else {
+            guard try !cloudDeletionOriginalRootExists(target) else { throw Failure.diaryChanged }
+            return .targetAbsent
+        }
+        let shareID = CKRecord.ID(recordName: shareName, zoneID: zoneID)
+        let record = try await database.record(for: shareID)
+        let verifiedAccount = try await storeAccountProvider()
+        try requireLiveStoreAccount(verifiedAccount, generation: generation)
+        guard verifiedAccount == account, accountToken == authorBackfillAccountToken,
+              confirmedStoreOwnership == ownership,
+              let root = try babyObject(id: id), root.objectID.uriRepresentation() == uri,
+              root.objectID.persistentStore == (diary.isOwner ? privateStore : sharedStore),
+              try container.fetchShares(matching: [root.objectID])[root.objectID]?.recordID == shareID,
+              let share = record as? CKShare, share.recordID == shareID,
+              let membership = cloudShareMembership(
+                  babyID: id, share: share, isOwner: diary.isOwner, includeOwnerRoster: false
+              ), membership.account == account, membership.diary == diary
+        else { throw Failure.diaryChanged }
+        return .sameTargetPresent
+    }
+
+    /// This error is emitted only before purgeObjectsAndRecordsInZone is called.
+    struct CloudDeletionNotSent: Error {
+        let underlying: Error
+    }
+
     /// The durable journal must already record this exact target as in-flight.
     func purgeCloudDeletionTarget(_ target: DiaryDeletionJournal.Target) async throws {
         let generation = generation
         let ownership = confirmedStoreOwnership
         let accountToken = authorBackfillAccountToken
-        guard try await observeCloudDeletionTarget(target) == .sameTargetPresent else {
-            throw Failure.diaryChanged
+        let zone: CKRecordZone.ID
+        let store: NSPersistentStore
+        do {
+            guard try await observeCloudDeletionTarget(target) == .sameTargetPresent else {
+                throw Failure.diaryChanged
+            }
+            try requireStoreGeneration(generation)
+            guard confirmedStoreOwnership == ownership, accountToken == authorBackfillAccountToken,
+                  let zoneName = target.zoneName, let zoneOwner = target.zoneOwner,
+                  let selectedStore = target.scope == .privateCloud ? privateStore : sharedStore
+            else { throw Failure.diaryChanged }
+            zone = CKRecordZone.ID(zoneName: zoneName, ownerName: zoneOwner)
+            store = selectedStore
+        } catch {
+            throw CloudDeletionNotSent(underlying: error)
         }
-        try requireStoreGeneration(generation)
-        guard confirmedStoreOwnership == ownership, accountToken == authorBackfillAccountToken,
-              let zoneName = target.zoneName, let zoneOwner = target.zoneOwner,
-              let store = target.scope == .privateCloud ? privateStore : sharedStore
-        else { throw Failure.diaryChanged }
-        try await purgeDiaryZone(CKRecordZone.ID(zoneName: zoneName, ownerName: zoneOwner), in: store)
+        try await purgeDiaryZone(zone, in: store, expectedGeneration: generation, expectedAccountToken: accountToken)
         try requireStoreGeneration(generation)
         guard confirmedStoreOwnership == ownership, accountToken == authorBackfillAccountToken
         else { throw Failure.diaryChanged }
@@ -752,9 +987,18 @@ extension Persistence {
         }
     }
 
-    func purgeDiaryZone(_ zoneID: CKRecordZone.ID, in store: NSPersistentStore) async throws {
-        let expectedGeneration = generation
-        try requireStoreGeneration(expectedGeneration)
+    func purgeDiaryZone(
+        _ zoneID: CKRecordZone.ID, in store: NSPersistentStore,
+        expectedGeneration: UUID? = nil, expectedAccountToken: UUID? = nil
+    ) async throws {
+        let expectedGeneration = expectedGeneration ?? generation
+        do {
+            try requireStoreGeneration(expectedGeneration)
+            guard expectedAccountToken == nil || expectedAccountToken == authorBackfillAccountToken
+            else { throw Failure.diaryChanged }
+        } catch {
+            throw CloudDeletionNotSent(underlying: error)
+        }
         let active = container
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             // A private-store purge deletes an owned share. A shared-store purge ends only our participation.

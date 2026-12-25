@@ -15,19 +15,20 @@ import (
 	"github.com/ydb-platform/ydb-go-sdk/v3/table"
 )
 
-func TestHealthRepositoryYDB(t *testing.T) {
+func disposableYDB(t *testing.T, schemaFile string) (context.Context, *ydb.Driver) {
+	t.Helper()
 	dsn := os.Getenv("HEALTH_TEST_YDB_CONNECTION_STRING")
 	if dsn == "" {
 		t.Skip("set HEALTH_TEST_YDB_CONNECTION_STRING to a disposable local YDB database")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
+	t.Cleanup(cancel)
 	db, err := ydb.Open(ctx, dsn, ydb.WithBalancer(balancers.SingleConn()))
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close(context.Background())
-	schema, err := os.ReadFile("health_schema.sql")
+	t.Cleanup(func() { db.Close(context.Background()) })
+	schema, err := os.ReadFile(schemaFile)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -43,6 +44,11 @@ func TestHealthRepositoryYDB(t *testing.T) {
 		}
 	}
 
+	return ctx, db
+}
+
+func TestHealthRepositoryYDB(t *testing.T) {
+	ctx, db := disposableYDB(t, "health_schema.sql")
 	repo := ydbHealthRepository{db}
 	family := uuid.NewString()
 	legacy := healthAuthorization{}

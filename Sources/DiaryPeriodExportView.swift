@@ -17,7 +17,7 @@ extension AppStore {
     }
 
     func exportTarget(for id: UUID) -> DiaryExportTarget? {
-        guard ready, !cloudSwitchInProgress, !diaryRemovalInProgress,
+        guard ready, !cloudSwitchInProgress, !diaryRemovalInProgress, !diaryDeletionBlocks(id),
               visibleBabies.contains(where: { $0.id == id }),
               let rootURI = try? persistence.exportRootURI(id) else { return nil }
         return DiaryExportTarget(id: id, generation: persistence.generation, rootURI: rootURI)

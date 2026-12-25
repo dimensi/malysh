@@ -1,3 +1,4 @@
+import CloudKit
 import CoreData
 import CryptoKit
 @testable import Malysh
@@ -25,6 +26,92 @@ final class PersistenceTests: XCTestCase {
         XCTAssertThrowsError(try persistence.observeLocalDeletionTarget(target))
         XCTAssertThrowsError(try persistence.removeLocalDeletionTarget(target))
         XCTAssertEqual(try persistence.baby(id: replacement.id)?.name, replacement.name)
+        try await persistence.closeStoresForTesting()
+    }
+
+    // DR: unshared roots in the common cloud zone are deleted individually;
+    // a retry cannot follow a replacement with the same domain UUID.
+    func testCloudPrivateRootDeletionLeavesOtherRootsAndRejectsReplacement() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let persistence = Persistence(directory: directory) { $0.cloudKitContainerOptions = nil }
+        persistence.storeAccountProvider = { "account-A" }
+        try await persistence.load()
+        let original = Baby(name: "Первый")
+        let other = Baby(name: "Другой")
+        try persistence.saveBaby(original)
+        try persistence.saveBaby(other)
+        try await persistence.switchCloud(to: true)
+        let cloudID = CKRecord.ID(
+            recordName: original.id.uuidString,
+            zoneID: CKRecordZone.ID(zoneName: "com.apple.coredata.cloudkit.zone", ownerName: CKCurrentUserDefaultName)
+        )
+        let otherCloudID = CKRecord.ID(recordName: other.id.uuidString, zoneID: cloudID.zoneID)
+        let firstPage = try Persistence.mergeCloudRootPage([], changed: [cloudID], deleted: [])
+        let secondPage = try Persistence.mergeCloudRootPage(firstPage, changed: [otherCloudID], deleted: [cloudID])
+        XCTAssertEqual(secondPage, [otherCloudID])
+        XCTAssertThrowsError(try Persistence.mergeCloudRootPage(secondPage, changed: [cloudID], deleted: [cloudID]))
+        var remotePresent = true
+        persistence.cloudDeletionRecordIDOverride = { _ in nil }
+        do {
+            _ = try await persistence.cloudDeletionTarget(id: original.id, invited: false)
+            XCTFail("An unexported root cannot authorize cloud deletion")
+        } catch Persistence.Failure.diarySyncPending {}
+        persistence.cloudDeletionRecordIDOverride = { _ in cloudID }
+        persistence.cloudDeletionRecordExistsOverride = { _ in throw HealthSyncError.denied }
+        do {
+            _ = try await persistence.cloudDeletionTarget(id: original.id, invited: false)
+            XCTFail("Denied access cannot be treated as a missing root")
+        } catch HealthSyncError.denied {}
+        XCTAssertEqual(try persistence.baby(id: original.id)?.name, original.name)
+        persistence.cloudDeletionRecordExistsOverride = { recordID in
+            XCTAssertEqual(recordID, cloudID)
+            return remotePresent
+        }
+        let (target, membership) = try await persistence.cloudDeletionTarget(id: original.id, invited: false)
+        XCTAssertNil(membership)
+        XCTAssertEqual(target.scope, .privateCloudRoot)
+        XCTAssertEqual(try persistence.observeCloudPrivateRootDeletionTarget(target), .sameTargetPresent)
+        XCTAssertTrue(try persistence.cloudDeletionOriginalRootExists(target))
+        try persistence.removeCloudPrivateRootDeletionTarget(target)
+        XCTAssertEqual(try persistence.observeCloudPrivateRootDeletionTarget(target), .targetAbsent)
+        XCTAssertFalse(try persistence.cloudDeletionOriginalRootExists(target))
+        let beforeCloudExport = try await persistence.observeCloudPrivateRootRemote(target)
+        XCTAssertTrue(beforeCloudExport)
+        remotePresent = false
+        let afterCloudExport = try await persistence.observeCloudPrivateRootRemote(target)
+        XCTAssertFalse(afterCloudExport)
+        XCTAssertEqual(try persistence.baby(id: other.id)?.name, other.name)
+        var replacement = original
+        replacement.name = "Новый"
+        try persistence.saveBaby(replacement)
+        XCTAssertEqual(try persistence.observeCloudPrivateRootDeletionTarget(target), .targetAbsent)
+        XCTAssertFalse(try persistence.cloudDeletionOriginalRootExists(target))
+        XCTAssertTrue(try persistence.cloudDeletionHasReplacement(target))
+        XCTAssertThrowsError(try persistence.removeCloudPrivateRootDeletionTarget(target))
+        XCTAssertEqual(try persistence.baby(id: original.id)?.name, replacement.name)
+        remotePresent = true
+        let (replacementTarget, _) = try await persistence.cloudDeletionTarget(id: replacement.id, invited: false)
+        let context = persistence.container.viewContext
+        let orphan = NSEntityDescription.insertNewObject(forEntityName: "EventRecord", into: context)
+        try context.assign(orphan, to: XCTUnwrap(persistence.privateStore))
+        orphan.setValue(replacement.id, forKey: "babyID")
+        orphan.setValue(UUID(), forKey: "id")
+        try context.save()
+        XCTAssertThrowsError(try persistence.removeCloudPrivateRootDeletionTarget(replacementTarget))
+        XCTAssertEqual(try persistence.baby(id: replacement.id)?.name, replacement.name)
+        XCTAssertFalse(orphan.isDeleted)
+        // DA/DR: the account changed during the native read, before the
+        // notification. Its reply cannot confirm absence or leave A usable.
+        persistence.cloudDeletionRecordExistsOverride = { _ in
+            persistence.storeAccountProvider = { "account-B" }
+            return false
+        }
+        do {
+            _ = try await persistence.observeCloudPrivateRootRemote(replacementTarget)
+            XCTFail("The second account cannot acknowledge deletion in the first")
+        } catch Persistence.Failure.accountUnavailable {}
+        XCTAssertTrue(persistence.isStoreAccessSuspended)
         try await persistence.closeStoresForTesting()
     }
 

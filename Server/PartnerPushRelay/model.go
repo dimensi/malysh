@@ -139,16 +139,19 @@ func validPermission(permission string) bool {
 
 type devicesRequest struct {
 	signedRequest
-	Revision           uint64         `json:"revision"`
-	RegistrationID     string         `json:"registrationID,omitempty"`
-	DeviceToken        string         `json:"deviceToken"`
-	RetainDeviceToken  bool           `json:"retainDeviceToken"`
-	PushToStartToken   string         `json:"pushToStartToken"`
-	Kinds              []string       `json:"kinds"`
-	SuppressActivities bool           `json:"suppressActivities,omitempty"`
-	LocalizedAlertsV1  bool           `json:"localizedAlertsV1,omitempty"`
-	AlertLanguage      string         `json:"alertLanguage,omitempty"`
-	Roster             *partnerRoster `json:"roster,omitempty"`
+	EpochID                string         `json:"epochID,omitempty"`
+	ExpectedRegistrationID string         `json:"expectedRegistrationID,omitempty"`
+	ExpectedRevision       uint64         `json:"expectedRevision,omitempty"`
+	Revision               uint64         `json:"revision"`
+	RegistrationID         string         `json:"registrationID,omitempty"`
+	DeviceToken            string         `json:"deviceToken"`
+	RetainDeviceToken      bool           `json:"retainDeviceToken"`
+	PushToStartToken       string         `json:"pushToStartToken"`
+	Kinds                  []string       `json:"kinds"`
+	SuppressActivities     bool           `json:"suppressActivities,omitempty"`
+	LocalizedAlertsV1      bool           `json:"localizedAlertsV1,omitempty"`
+	AlertLanguage          string         `json:"alertLanguage,omitempty"`
+	Roster                 *partnerRoster `json:"roster,omitempty"`
 }
 
 type rosterRevocationRequest struct {
@@ -188,6 +191,7 @@ type unregisterRequest struct {
 type exactUnregisterRequest struct {
 	installationRequest
 	Diary          diaryRef `json:"diary"`
+	EpochID        string   `json:"epochID,omitempty"`
 	Revision       uint64   `json:"revision"`
 	RegistrationID string   `json:"registrationID"`
 	OperationID    string   `json:"operationID"`
@@ -195,6 +199,7 @@ type exactUnregisterRequest struct {
 
 type retireInstallationRequest struct {
 	installationRequest
+	EpochID     string `json:"epochID,omitempty"`
 	OperationID string `json:"operationID"`
 }
 
@@ -381,8 +386,9 @@ func secretHash(header string) string {
 type installation struct {
 	SecretHash        string
 	Participant       string
-	Families          map[string]string // verified family -> local diary UUID
-	Cleanup           map[string]string // revoked family -> local diary UUID, until dismissal is attempted
+	Epoch             *registrationEpoch `json:",omitempty"`
+	Families          map[string]string  // verified family -> local diary UUID
+	Cleanup           map[string]string  // revoked family -> local diary UUID, until dismissal is attempted
 	FencedFamilies    map[string]bool
 	PendingUnregister map[string]string // family -> operation ID while old activities are dismissed
 	RetireOperationID string

@@ -997,6 +997,15 @@ final class DiaryExportTests: XCTestCase {
         await reopenedGallery.importPhoto(data: image, assetIdentifier: nil, babyID: imported.baby.id)
         XCTAssertNil(reopenedGallery.errorMessage)
         XCTAssertEqual(try reopened.photos(babyID: imported.baby.id), [movedPhoto])
+
+        // DR / RE: a retained ambiguous Health marker counts as occupied even
+        // without HealthRow data, so replacement cannot erase a foreign profile.
+        try await store.health.preserveAmbiguousDiary(imported.baby.id)
+        do {
+            try await store.importDiary(imported, replacing: imported.baby.id)
+            XCTFail("A retained draft or sync checkpoint must block replacement")
+        } catch AppStore.DiaryReplacementFailure.containsHealthRecords {}
+        XCTAssertNotNil(try persistence.baby(id: imported.baby.id))
     }
 
     private struct PhotoImportJournal: Decodable {
